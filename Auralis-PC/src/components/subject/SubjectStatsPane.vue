@@ -319,7 +319,7 @@
         </section>
 
         <!-- 第三级：左下角资料卡片 + 右下角关联任务与数量总结 -->
-        <section class="subject-stats__section" aria-label="资料与任务概况">
+        <section class="subject-stats__section subject-stats__section--support" aria-label="资料与任务概况">
           <div class="subject-stats__support-grid">
             <!-- 左下：学习资料卡片 -->
             <div class="subject-stats__support-card">
@@ -1166,6 +1166,9 @@ html.dark .subject-stats {
 }
 
 .subject-stats.is-embedded {
+  flex: 1 0 auto;
+  display: flex;
+  flex-direction: column;
   height: auto;
   overflow: visible;
   padding: 0;
@@ -1174,15 +1177,18 @@ html.dark .subject-stats {
 
 .subject-stats__container {
   max-width: 1120px;
+  min-height: 100%;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 22px;
 }
 
 .subject-stats.is-embedded .subject-stats__container {
   max-width: none;
-  gap: 16px;
+  width: 100%;
+  flex: 1;
+  gap: 22px;
 }
 
 /* Custom Light Tooltip */
@@ -1319,11 +1325,11 @@ html.dark .subject-stats__notice--error {
 .subject-stats__hero-card {
   display: grid;
   grid-template-columns: 1.05fr 0.95fr;
-  gap: 24px;
+  gap: 32px;
   background: var(--surface-card);
   border: 1px solid var(--card-border-subtle);
   border-radius: 14px;
-  padding: 18px 22px;
+  padding: 24px 28px;
   box-shadow: var(--card-shadow-minimal);
 }
 
@@ -1339,8 +1345,8 @@ html.dark .subject-stats__notice--error {
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  gap: 14px;
-  padding-right: 22px;
+  gap: 18px;
+  padding-right: 28px;
   border-right: 1px solid var(--hairline-divider);
 }
 
@@ -1517,7 +1523,7 @@ html.dark .subject-stats__notice--error {
   justify-content: space-between;
   gap: 12px;
   width: 100%;
-  padding: 10px 8px;
+  padding: 12px 10px;
   border: none;
   border-bottom: 1px solid var(--hairline-divider);
   border-radius: 8px;
@@ -1640,11 +1646,11 @@ html.dark .subject-stats__action-card:hover {
 .subject-stats__trend-card {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 18px;
   background: var(--surface-card);
   border: 1px solid var(--card-border-subtle);
   border-radius: 14px;
-  padding: 18px 22px 16px;
+  padding: 22px 26px 20px;
   box-shadow: var(--card-shadow-minimal);
 }
 
@@ -1711,7 +1717,7 @@ html.dark .subject-stats__action-card:hover {
   display: flex;
   align-items: stretch;
   gap: 8px;
-  height: 120px;
+  height: 152px;
 }
 
 .subject-stats__y-axis {
@@ -1825,10 +1831,15 @@ html.dark .subject-stats__hover-line {
 }
 
 /* 第三级：左下角资料卡片 + 右下角关联任务与总结 */
+.subject-stats__section--support {
+  flex: 1 0 auto;
+}
+
 .subject-stats__support-grid {
+  flex: 1;
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 16px;
+  gap: 22px;
   align-items: stretch;
 }
 
@@ -1841,11 +1852,12 @@ html.dark .subject-stats__hover-line {
 .subject-stats__support-card {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 16px;
   background: var(--surface-card);
   border: 1px solid var(--card-border-subtle);
   border-radius: 14px;
-  padding: 18px 20px;
+  padding: 22px 24px;
+  min-height: 248px;
   box-shadow: var(--card-shadow-minimal);
   min-width: 0;
 }
@@ -1905,8 +1917,9 @@ html.dark .subject-stats__hover-line {
 .subject-stats__file-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-  max-height: 224px;
+  gap: 12px;
+  max-height: 300px;
+  align-content: start;
   overflow-y: auto;
   padding-right: 2px;
 }
@@ -1921,8 +1934,8 @@ html.dark .subject-stats__hover-line {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 4px;
-  padding: 10px 12px;
+  gap: 6px;
+  padding: 13px 15px;
   border-radius: 10px;
   background: var(--surface-subtle);
   border: 1px solid transparent;
@@ -2087,7 +2100,7 @@ html.dark .subject-stats__file-status.is-failed {
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
-  padding: 6px 10px;
+  padding: 8px 12px;
   border-radius: 8px;
   background: var(--surface-subtle);
   font-size: 12px;
@@ -2103,7 +2116,7 @@ html.dark .subject-stats__file-status.is-failed {
 .subject-stats__task-list {
   display: flex;
   flex-direction: column;
-  max-height: 196px;
+  max-height: 280px;
   overflow-y: auto;
   padding-right: 2px;
 }
@@ -2111,8 +2124,8 @@ html.dark .subject-stats__file-status.is-failed {
 .subject-stats__task-row {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 8px 2px;
+  gap: 12px;
+  padding: 10px 4px;
   border-bottom: 1px solid var(--hairline-divider);
   min-width: 0;
 }
