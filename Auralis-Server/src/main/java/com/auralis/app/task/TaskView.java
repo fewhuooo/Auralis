@@ -12,6 +12,7 @@ public record TaskView(
         Instant scheduledAt,
         Instant dueAt,
         Integer durationMinutes,
+        String location,
         String sortKey,
         long version,
         Instant createdAt,

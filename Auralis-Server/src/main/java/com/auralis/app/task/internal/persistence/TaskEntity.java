@@ -24,7 +24,7 @@ public class TaskEntity {
     @Column(name = "user_id", nullable = false)
     private UUID userId;
 
-    @Column(name = "subject_id", nullable = false)
+    @Column(name = "subject_id")
     private UUID subjectId;
 
     @Column(nullable = false, length = 240)
@@ -45,6 +45,9 @@ public class TaskEntity {
 
     @Column(name = "duration_minutes")
     private Integer durationMinutes;
+
+    @Column(length = 200)
+    private String location;
 
     @Column(name = "sort_key", nullable = false, length = 128)
     private String sortKey;
@@ -78,6 +81,7 @@ public class TaskEntity {
             Instant scheduledAt,
             Instant dueAt,
             Integer durationMinutes,
+            String location,
             String sortKey) {
         this.id = id;
         this.userId = userId;
@@ -88,6 +92,7 @@ public class TaskEntity {
         this.scheduledAt = scheduledAt;
         this.dueAt = dueAt;
         this.durationMinutes = durationMinutes;
+        this.location = location;
         this.sortKey = sortKey;
     }
 
@@ -124,6 +129,7 @@ public class TaskEntity {
     public Instant getScheduledAt() { return scheduledAt; }
     public Instant getDueAt() { return dueAt; }
     public Integer getDurationMinutes() { return durationMinutes; }
+    public String getLocation() { return location; }
     public String getSortKey() { return sortKey; }
     public long getVersion() { return version; }
     public Instant getCreatedAt() { return createdAt; }
@@ -139,6 +145,7 @@ public class TaskEntity {
             Instant scheduledAt,
             Instant dueAt,
             Integer durationMinutes,
+            String location,
             String sortKey) {
         this.subjectId = subjectId;
         this.title = title;
@@ -153,11 +160,8 @@ public class TaskEntity {
         this.scheduledAt = scheduledAt;
         this.dueAt = dueAt;
         this.durationMinutes = durationMinutes;
+        this.location = location;
         this.sortKey = sortKey == null ? "" : sortKey;
-    }
-
-    public void reschedule(Instant scheduledAt) {
-        this.scheduledAt = scheduledAt;
     }
 
     public void softDelete() { deletedAt = Instant.now(); }

@@ -412,32 +412,40 @@ class SubjectDeletionCascadeTests {
     }
 
     @Test
-    void taskSwapLocksCanonicalSubjectsBeforeConcreteTasks() {
-        var owner = register("subject-cascade-task-lock-order");
-        UUID firstSubjectId = UUID.fromString("00000000-0000-0000-0000-000000000011");
-        UUID secondSubjectId = UUID.fromString("00000000-0000-0000-0000-000000000012");
-        SubjectView firstSubject = subjectService.create(owner.user().id(), firstSubjectId,
-                new SubjectCommand("First task subject", null, null, "001"));
-        SubjectView secondSubject = subjectService.create(owner.user().id(), secondSubjectId,
-                new SubjectCommand("Second task subject", null, null, "002"));
-        UUID firstTaskId = UUID.fromString("00000000-0000-0000-0000-000000000101");
-        UUID secondTaskId = UUID.fromString("00000000-0000-0000-0000-000000000102");
-        var firstTask = taskService.create(owner.user().id(), firstTaskId, new TaskCommand(
-                firstSubject.id(), "First task", null, null,
-                java.time.Instant.parse("2026-01-01T09:00:00Z"), null, null, "001"));
-        var secondTask = taskService.create(owner.user().id(), secondTaskId, new TaskCommand(
-                secondSubject.id(), "Second task", null, null,
-                java.time.Instant.parse("2026-01-01T10:00:00Z"), null, null, "001"));
-        clearInvocations(subjectRepository, taskRepository);
+    void subjectDeletionPreservesSubjectlessTasksAndRelationsLockCleanly() {
+        var owner = register("subject-cascade-optional-task-subject");
+        SubjectView subject = subjectService.create(owner.user().id(),
+                new SubjectCommand("Subject for cascade", null, null, "001"));
+        var boundTask = taskService.create(owner.user().id(), new TaskCommand(
+                subject.id(), "Bound task", null, null,
+                java.time.Instant.parse("2026-01-01T09:00:00Z"), null, 30, "001"));
+        var unassignedTask = taskService.create(owner.user().id(), new TaskCommand(
+                null, "Standalone task", null, null,
+                java.time.Instant.parse("2026-01-01T09:00:00Z"), null, 45, "Study Room", "002"));
+        var standaloneSource = taskService.create(owner.user().id(), new TaskCommand(
+                null, "Another standalone task", null, null, null, null, 20, "003"));
 
-        taskService.swapSchedules(owner.user().id(), secondTask.id(), secondTask.version(),
-                firstTask.id(), firstTask.version());
+        var relation = relationService.create(owner.user().id(), new RelationCommand(
+                RelationNodeType.TASK, unassignedTask.id(), RelationNodeType.TASK, standaloneSource.id(),
+                RelationType.RELATED_TO, "linked"));
+        assertThat(List.of(relation.sourceId(), relation.targetId()))
+                .containsExactlyInAnyOrder(unassignedTask.id(), standaloneSource.id());
 
-        var order = inOrder(subjectRepository, taskRepository);
-        order.verify(subjectRepository).findForUpdateByIdAndUserId(firstSubject.id(), owner.user().id());
-        order.verify(subjectRepository).findForUpdateByIdAndUserId(secondSubject.id(), owner.user().id());
-        order.verify(taskRepository).findActiveForUpdate(firstTask.id(), owner.user().id());
-        order.verify(taskRepository).findActiveForUpdate(secondTask.id(), owner.user().id());
+        subjectService.delete(owner.user().id(), subject.id(), subject.version());
+
+        assertThatThrownBy(() -> taskService.get(owner.user().id(), boundTask.id()))
+                .isInstanceOf(com.auralis.app.shared.error.DomainException.class);
+        var activeStandalone = taskService.get(owner.user().id(), unassignedTask.id());
+        assertThat(activeStandalone.subjectId()).isNull();
+        assertThat(activeStandalone.location()).isEqualTo("Study Room");
+
+        var updated = taskService.update(owner.user().id(), activeStandalone.id(), activeStandalone.version(),
+                new TaskCommand(null, "Updated standalone", null, com.auralis.app.task.TaskStatus.TODO,
+                        activeStandalone.scheduledAt(), null, 60, "Library", "002"));
+        taskService.delete(owner.user().id(), updated.id(), updated.version());
+        var restored = taskService.restore(owner.user().id(), updated.id(), updated.version() + 1);
+        assertThat(restored.subjectId()).isNull();
+        assertThat(restored.location()).isEqualTo("Library");
     }
 
     private com.auralis.app.identity.AuthResult register(String suffix) {

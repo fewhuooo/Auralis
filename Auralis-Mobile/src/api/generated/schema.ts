@@ -212,38 +212,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/tasks/schedule-swaps": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post: operations["swapSchedules"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/tasks/schedule-insertions": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post: operations["insertSchedule"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/sync/push": {
         parameters: {
             query?: never;
@@ -1188,7 +1156,7 @@ export interface components {
             /** Format: int64 */
             baseVersion: number;
             /** Format: uuid */
-            subjectId: string;
+            subjectId?: string;
             title: string;
             description?: string;
             /** @enum {string} */
@@ -1199,6 +1167,7 @@ export interface components {
             dueAt?: string;
             /** Format: int32 */
             durationMinutes?: number;
+            location?: string;
             sortKey?: string;
         };
         Response: {
@@ -1216,6 +1185,7 @@ export interface components {
             dueAt?: string;
             /** Format: int32 */
             durationMinutes?: number;
+            location?: string;
             sortKey?: string;
             /** Format: int64 */
             version?: number;
@@ -1434,7 +1404,7 @@ export interface components {
             /** Format: int64 */
             baseVersion: number;
             /** Format: uuid */
-            subjectId: string;
+            subjectId?: string;
             title: string;
             description?: string;
             /** @enum {string} */
@@ -1445,44 +1415,12 @@ export interface components {
             dueAt?: string;
             /** Format: int32 */
             durationMinutes?: number;
+            location?: string;
             sortKey?: string;
         };
         VersionRequest: {
             /** Format: int64 */
             baseVersion: number;
-        };
-        ScheduleSwapRequest: {
-            /** Format: uuid */
-            sourceTaskId: string;
-            /** Format: int64 */
-            sourceBaseVersion: number;
-            /** Format: uuid */
-            targetTaskId: string;
-            /** Format: int64 */
-            targetBaseVersion: number;
-        };
-        ScheduleSwapResponse: {
-            source?: components["schemas"]["Response"];
-            target?: components["schemas"]["Response"];
-        };
-        ScheduleInsertionRequest: {
-            /** Format: uuid */
-            taskId: string;
-            /** Format: int64 */
-            baseVersion: number;
-            /** Format: date-time */
-            scheduledAt: string;
-            /** Format: date-time */
-            windowStartAt: string;
-            /** Format: date-time */
-            windowLastStartAt: string;
-            /** Format: uuid */
-            targetTaskId?: string;
-            /** @enum {string} */
-            placementMode?: "STRICT";
-        };
-        ScheduleInsertionResponse: {
-            tasks: components["schemas"]["Response"][];
         };
         MutationRequest: {
             clientMutationId: string;
@@ -1491,7 +1429,7 @@ export interface components {
             /** Format: uuid */
             resourceId: string;
             /** @enum {string} */
-            mutationType: "CREATE" | "UPDATE" | "DELETE" | "RESTORE" | "SCHEDULE_INSERTION" | "SCHEDULE_SWAP";
+            mutationType: "CREATE" | "UPDATE" | "DELETE" | "RESTORE";
             /** Format: int64 */
             baseVersion?: number;
             /** @description Fields of the command selected by resourceType and mutationType. */
@@ -1513,7 +1451,7 @@ export interface components {
             /** Format: uuid */
             resourceId?: string;
             /** @enum {string} */
-            mutationType?: "CREATE" | "UPDATE" | "DELETE" | "RESTORE" | "SCHEDULE_INSERTION" | "SCHEDULE_SWAP";
+            mutationType?: "CREATE" | "UPDATE" | "DELETE" | "RESTORE";
             changeCursor?: string;
             current?: unknown;
             code?: string;
@@ -2038,27 +1976,27 @@ export interface components {
             empty?: boolean;
             null?: boolean;
             float?: boolean;
-            object?: boolean;
             missingNode?: boolean;
+            object?: boolean;
             container?: boolean;
-            binary?: boolean;
-            int?: boolean;
             string?: boolean;
             pojo?: boolean;
-            double?: boolean;
-            number?: boolean;
-            /** @deprecated */
-            textual?: boolean;
+            int?: boolean;
             boolean?: boolean;
             short?: boolean;
             long?: boolean;
-            /** @enum {string} */
-            nodeType?: "ARRAY" | "BINARY" | "BOOLEAN" | "MISSING" | "NULL" | "NUMBER" | "OBJECT" | "POJO" | "STRING";
-            integralNumber?: boolean;
+            binary?: boolean;
+            /** @deprecated */
+            textual?: boolean;
+            double?: boolean;
+            number?: boolean;
+            floatingPointNumber?: boolean;
             bigInteger?: boolean;
             bigDecimal?: boolean;
+            integralNumber?: boolean;
             valueNode?: boolean;
-            floatingPointNumber?: boolean;
+            /** @enum {string} */
+            nodeType?: "ARRAY" | "BINARY" | "BOOLEAN" | "MISSING" | "NULL" | "NUMBER" | "OBJECT" | "POJO" | "STRING";
             embeddedValue?: boolean;
         };
         ReadingContext: {
@@ -3221,54 +3159,6 @@ export interface operations {
                 };
                 content: {
                     "*/*": components["schemas"]["Response"];
-                };
-            };
-        };
-    };
-    swapSchedules: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ScheduleSwapRequest"];
-            };
-        };
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "*/*": components["schemas"]["ScheduleSwapResponse"];
-                };
-            };
-        };
-    };
-    insertSchedule: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ScheduleInsertionRequest"];
-            };
-        };
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "*/*": components["schemas"]["ScheduleInsertionResponse"];
                 };
             };
         };

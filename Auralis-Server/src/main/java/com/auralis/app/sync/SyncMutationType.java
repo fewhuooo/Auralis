@@ -4,7 +4,5 @@ public enum SyncMutationType {
     CREATE,
     UPDATE,
     DELETE,
-    RESTORE,
-    SCHEDULE_INSERTION,
-    SCHEDULE_SWAP
+    RESTORE
 }

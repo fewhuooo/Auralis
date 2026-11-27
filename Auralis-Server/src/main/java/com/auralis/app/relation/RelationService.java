@@ -25,6 +25,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.HashMap;
+import java.util.Objects;
 import java.util.UUID;
 
 @Service
@@ -227,8 +228,12 @@ public class RelationService {
 
     private void validateEndpointForMutation(
             UUID userId, RelationNodeType type, UUID id, Map<Endpoint, UUID> ownerSubjects) {
-        UUID expectedSubjectId = ownerSubjects.get(new Endpoint(type, id));
-        if (expectedSubjectId == null) {
+        Endpoint endpoint = new Endpoint(type, id);
+        if (!ownerSubjects.containsKey(endpoint)) {
+            throw new DomainException("RESOURCE_VERSION_CONFLICT", "Relation endpoint owner changed while being validated");
+        }
+        UUID expectedSubjectId = ownerSubjects.get(endpoint);
+        if (type != RelationNodeType.TASK && expectedSubjectId == null) {
             throw new DomainException("RESOURCE_VERSION_CONFLICT", "Relation endpoint owner changed while being validated");
         }
         switch (type) {
@@ -251,7 +256,12 @@ public class RelationService {
             ownerSubjects.put(new Endpoint(relation.targetType(), relation.targetId()),
                     ownerSubjectId(userId, relation.targetType(), relation.targetId()));
         }
-        subjectLockCoordinator.lockSubjects(userId, ownerSubjects.values());
+        List<UUID> subjectIds = ownerSubjects.values().stream()
+                .filter(Objects::nonNull)
+                .toList();
+        if (!subjectIds.isEmpty()) {
+            subjectLockCoordinator.lockSubjects(userId, subjectIds);
+        }
         return ownerSubjects;
     }
 

@@ -187,53 +187,52 @@ class SyncControllerJsonCompatibilityTests {
     }
 
     @Test
-    void rejectsTaskDeadlineOverrunFromSyncWithoutCreatingOrUpdatingRows() throws Exception {
-        AuthResult auth = AuthTestAccounts.register(identityService, "sync-task-deadline-" + UUID.randomUUID(),
+    void syncAcceptsTaskWithOptionalSubjectLocationAndFlexibleSchedule() throws Exception {
+        AuthResult auth = AuthTestAccounts.register(identityService, "sync-task-flex-" + UUID.randomUUID(),
                 "sync-json-password",
-                new DeviceCommand("sync-task-deadline-device-" + UUID.randomUUID(), "Sync deadline", DevicePlatform.WEB));
+                new DeviceCommand("sync-task-flex-device-" + UUID.randomUUID(), "Sync flex", DevicePlatform.WEB));
         UUID subjectId = subjectService.create(auth.user().id(),
-                new SubjectCommand("Sync deadline subject", null, null, "001")).id();
-        UUID rejectedCreateId = UUID.randomUUID();
-        String rejectedCreate = """
+                new SubjectCommand("Sync flex subject", null, null, "001")).id();
+        UUID taskId = UUID.randomUUID();
+        String createPayload = """
                 {"serverDeviceId":"%s","mutations":[{
-                  "clientMutationId":"task-deadline-create-1","resourceType":"TASK",
+                  "clientMutationId":"task-flex-create-1","resourceType":"TASK",
                   "resourceId":"%s","mutationType":"CREATE","baseVersion":0,
-                  "payload":{"subjectId":"%s","title":"Late sync create","status":"TODO",
-                    "scheduledAt":"2026-09-25T08:00:00Z","dueAt":"2026-09-25T08:29:00Z",
-                    "durationMinutes":30,"sortKey":"001"}
+                  "payload":{"subjectId":null,"title":"Campus Errand","status":"TODO",
+                    "scheduledAt":"2026-09-25T08:00:00Z","dueAt":"2026-09-25T08:20:00Z",
+                    "durationMinutes":45,"location":"Library 3F","sortKey":"001"}
                 }]}
-                """.formatted(auth.serverDeviceId(), rejectedCreateId, subjectId);
+                """.formatted(auth.serverDeviceId(), taskId);
 
         mockMvc.perform(post("/api/sync/push")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + auth.tokens().accessToken())
-                        .contentType(MediaType.APPLICATION_JSON).content(rejectedCreate))
+                        .contentType(MediaType.APPLICATION_JSON).content(createPayload))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.results[0].decision").value("REJECTED"))
-                .andExpect(jsonPath("$.results[0].code").value("VALIDATION_FAILED"));
-        org.assertj.core.api.Assertions.assertThat(taskService.isOwnedTask(auth.user().id(), rejectedCreateId)).isFalse();
+                .andExpect(jsonPath("$.results[0].decision").value("APPLIED"))
+                .andExpect(jsonPath("$.results[0].current.subjectId").doesNotExist())
+                .andExpect(jsonPath("$.results[0].current.location").value("Library 3F"));
 
-        var existing = taskService.create(auth.user().id(), new TaskCommand(subjectId, "Existing", null,
-                TaskStatus.TODO, java.time.Instant.parse("2026-09-25T10:00:00Z"), null, 30, "002"));
-        String rejectedUpdate = """
+        String updatePayload = """
                 {"serverDeviceId":"%s","mutations":[{
-                  "clientMutationId":"task-deadline-update-1","resourceType":"TASK",
+                  "clientMutationId":"task-flex-update-1","resourceType":"TASK",
                   "resourceId":"%s","mutationType":"UPDATE","baseVersion":0,
-                  "payload":{"subjectId":"%s","title":"Existing","description":null,"status":"TODO",
-                    "scheduledAt":"2026-09-25T10:00:00Z","dueAt":"2026-09-25T10:29:00Z",
-                    "durationMinutes":30,"sortKey":"002"}
+                  "payload":{"subjectId":"%s","title":"Campus Errand Updated","description":null,"status":"TODO",
+                    "scheduledAt":"2026-09-25T23:30:00Z","dueAt":"2026-09-25T08:20:00Z",
+                    "durationMinutes":45,"location":null,"sortKey":"001"}
                 }]}
-                """.formatted(auth.serverDeviceId(), existing.id(), subjectId);
+                """.formatted(auth.serverDeviceId(), taskId, subjectId);
 
         mockMvc.perform(post("/api/sync/push")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + auth.tokens().accessToken())
-                        .contentType(MediaType.APPLICATION_JSON).content(rejectedUpdate))
+                        .contentType(MediaType.APPLICATION_JSON).content(updatePayload))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.results[0].decision").value("REJECTED"))
-                .andExpect(jsonPath("$.results[0].code").value("VALIDATION_FAILED"));
+                .andExpect(jsonPath("$.results[0].decision").value("APPLIED"))
+                .andExpect(jsonPath("$.results[0].current.subjectId").value(subjectId.toString()))
+                .andExpect(jsonPath("$.results[0].current.location").doesNotExist());
 
-        var unchanged = taskService.get(auth.user().id(), existing.id());
-        org.assertj.core.api.Assertions.assertThat(unchanged.version()).isEqualTo(existing.version());
-        org.assertj.core.api.Assertions.assertThat(unchanged.scheduledAt()).isEqualTo(existing.scheduledAt());
-        org.assertj.core.api.Assertions.assertThat(unchanged.dueAt()).isNull();
+        var updated = taskService.get(auth.user().id(), taskId);
+        org.assertj.core.api.Assertions.assertThat(updated.version()).isEqualTo(1L);
+        org.assertj.core.api.Assertions.assertThat(updated.subjectId()).isEqualTo(subjectId);
+        org.assertj.core.api.Assertions.assertThat(updated.location()).isNull();
     }
 }

@@ -128,7 +128,7 @@ class OverviewIdentityPostgresIntegrationTests {
 
             assertThat(legacy.queryForObject("select version from " + schema
                     + ".flyway_schema_history where success order by installed_rank desc limit 1",
-                    String.class)).isEqualTo("47");
+                    String.class)).isEqualTo("48");
             assertThat(legacy.queryForObject("select id from overview_results where id=?", UUID.class, resultId))
                     .isEqualTo(resultId);
             assertThat(legacy.queryForObject("select outline from overview_results where id=?", String.class, resultId))

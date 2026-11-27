@@ -68,9 +68,7 @@ public class SyncMutationProcessor {
         if (rejectionCode != null) {
             MutationDecision decision = "RESOURCE_VERSION_CONFLICT".equals(rejectionCode)
                     ? MutationDecision.CONFLICT : MutationDecision.REJECTED;
-            Object rejectionCurrent = isScheduleMutation(mutation)
-                    ? domainWritePort.currentTaskSchedule(userId, mutation) : current;
-            entity.complete(decision, null, serialize(rejectionCurrent), rejectionCode);
+            entity.complete(decision, null, serialize(current), rejectionCode);
             return response(inboundMutationRepository.saveAndFlush(entity));
         }
         if (mutation.mutationType() == SyncMutationType.CREATE && mutation.baseVersion() != 0) {
@@ -82,16 +80,14 @@ public class SyncMutationProcessor {
         try {
             Object resource = domainWritePort.apply(userId, mutation);
             List<ChangeLogEntry> changes = changeLogCapture.finish();
-            Long appliedCursor = isScheduleMutation(mutation)
-                    ? changes.stream().mapToLong(ChangeLogEntry::cursor).max().stream().boxed().findFirst().orElse(null)
-                    : changes.stream()
-                            .filter(change -> change.resourceType() == mutation.resourceType())
-                            .filter(change -> change.resourceId().equals(mutation.resourceId()))
-                            .filter(change -> change.mutationType() == mutation.mutationType())
-                            .map(ChangeLogEntry::cursor)
-                            .findFirst()
-                            .orElseThrow(() -> new DomainException(
-                                    "INTERNAL_ERROR", "Domain write did not produce a matching change log entry"));
+            Long appliedCursor = changes.stream()
+                    .filter(change -> change.resourceType() == mutation.resourceType())
+                    .filter(change -> change.resourceId().equals(mutation.resourceId()))
+                    .filter(change -> change.mutationType() == mutation.mutationType())
+                    .map(ChangeLogEntry::cursor)
+                    .findFirst()
+                    .orElseThrow(() -> new DomainException(
+                            "INTERNAL_ERROR", "Domain write did not produce a matching change log entry"));
             entity.complete(MutationDecision.APPLIED, appliedCursor, serialize(resource), null);
             return response(inboundMutationRepository.saveAndFlush(entity));
         } finally {
@@ -123,12 +119,6 @@ public class SyncMutationProcessor {
         } catch (JacksonException | NoSuchAlgorithmException exception) {
             throw new DomainException("INTERNAL_ERROR", "Mutation fingerprint could not be generated");
         }
-    }
-
-    private boolean isScheduleMutation(SyncMutation mutation) {
-        return mutation.resourceType() == SyncResourceType.TASK
-                && (mutation.mutationType() == SyncMutationType.SCHEDULE_INSERTION
-                || mutation.mutationType() == SyncMutationType.SCHEDULE_SWAP);
     }
 
     private String serialize(Object value) {

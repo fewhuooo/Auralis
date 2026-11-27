@@ -252,320 +252,50 @@ class SyncServiceTests {
     }
 
     @Test
-    void syncTaskCreateRejectsScheduleOverlapAndPersistsRejectedMutation() {
-        AuthResult auth = register("sync-task-overlap");
+    void syncTaskCreateAndUpdateAllowOverlapsOptionalSubjectAndLocation() {
+        AuthResult auth = register("sync-task-flex");
         UUID subjectId = subjectService.create(auth.user().id(), new SubjectCommand(
                 "Schedule", null, null, "001")).id();
-        java.time.Instant start = java.time.Instant.parse("2026-09-25T08:00:00Z");
+        Instant start = Instant.parse("2026-09-25T08:00:00Z");
         taskService.create(auth.user().id(), new TaskCommand(
-                subjectId, "First", null, TaskStatus.TODO, start, null, null, "001"));
-        UUID conflictingTaskId = UUID.randomUUID();
-        var payload = objectMapper.createObjectNode()
-                .put("subjectId", subjectId.toString())
-                .put("title", "Overlap")
+                subjectId, "First", null, TaskStatus.TODO, start, null, 60, "001"));
+        UUID overlapTaskId = UUID.randomUUID();
+        var createPayload = objectMapper.createObjectNode()
+                .putNull("subjectId")
+                .put("title", "Overlap standalone")
                 .put("status", "TODO")
                 .put("scheduledAt", "2026-09-25T08:15:00Z")
-                .put("durationMinutes", 30);
-        SyncMutation mutation = new SyncMutation("sync-task-overlap-create", SyncResourceType.TASK,
-                conflictingTaskId, SyncMutationType.CREATE, 0, payload);
+                .put("dueAt", "2026-09-25T08:20:00Z")
+                .put("durationMinutes", 45)
+                .put("location", "Lab 204");
+        SyncMutation createMutation = new SyncMutation("sync-task-flex-create", SyncResourceType.TASK,
+                overlapTaskId, SyncMutationType.CREATE, 0, createPayload);
 
-        var result = syncService.push(auth.user().id(), auth.serverDeviceId(), java.util.List.of(mutation)).getFirst();
+        var createdResult = syncService.push(auth.user().id(), auth.serverDeviceId(), List.of(createMutation)).getFirst();
 
-        assertThat(result.decision()).isEqualTo(com.auralis.app.sync.MutationDecision.REJECTED);
-        assertThat(result.code()).isEqualTo("VALIDATION_FAILED");
-        assertThat(taskService.list(auth.user().id(), null, 200).items()).hasSize(1);
-    }
+        assertThat(createdResult.decision()).isEqualTo(MutationDecision.APPLIED);
+        var createdTask = taskService.get(auth.user().id(), overlapTaskId);
+        assertThat(createdTask.subjectId()).isNull();
+        assertThat(createdTask.location()).isEqualTo("Lab 204");
 
-    @Test
-    void scheduleInsertionSyncMutationAppliesAtomicallyAndReplaysFullTaskArray() {
-        AuthResult auth = register("sync-schedule-insertion");
-        UUID subjectId = subjectService.create(auth.user().id(), new SubjectCommand(
-                "Schedule insertion", null, null, "001")).id();
-        TaskView existing = taskService.create(auth.user().id(), new TaskCommand(
-                subjectId, "Existing", null, TaskStatus.TODO,
-                Instant.parse("2026-09-25T09:00:00Z"), null, 60, "001"));
-        TaskView source = taskService.create(auth.user().id(), new TaskCommand(
-                subjectId, "Source", null, TaskStatus.TODO,
-                null, null, 30, "002"));
-        long cursorBefore = changeLogService.latestCursor(auth.user().id()).value();
-        var payload = objectMapper.createObjectNode()
-                .put("taskId", source.id().toString())
-                .put("baseVersion", source.version())
-                .put("scheduledAt", "2026-09-25T09:00:00Z")
-                .put("windowStartAt", "2026-09-25T08:00:00Z")
-                .put("windowLastStartAt", "2026-09-25T22:30:00Z");
-        SyncMutation mutation = new SyncMutation("schedule-insertion-1", SyncResourceType.TASK,
-                source.id(), SyncMutationType.SCHEDULE_INSERTION, source.version(), payload);
+        var updatePayload = objectMapper.createObjectNode()
+                .put("subjectId", subjectId.toString())
+                .put("title", "Moved standalone")
+                .put("status", "TODO")
+                .put("scheduledAt", "2026-09-25T23:45:00Z")
+                .put("durationMinutes", 30)
+                .putNull("location");
+        SyncMutation updateMutation = new SyncMutation("sync-task-flex-update", SyncResourceType.TASK,
+                overlapTaskId, SyncMutationType.UPDATE, createdTask.version(), updatePayload);
 
-        var first = syncService.push(auth.user().id(), auth.serverDeviceId(), java.util.List.of(mutation)).getFirst();
-        var replay = syncService.push(auth.user().id(), auth.serverDeviceId(), java.util.List.of(mutation)).getFirst();
+        var updatedResult = syncService.push(auth.user().id(), auth.serverDeviceId(), List.of(updateMutation)).getFirst();
 
-        assertThat(first.decision()).isEqualTo(com.auralis.app.sync.MutationDecision.APPLIED);
-        assertThat(first.current()).isInstanceOf(tools.jackson.databind.JsonNode.class);
-        assertThat((tools.jackson.databind.JsonNode) first.current()).hasSize(2);
-        assertThat(replay.current()).isEqualTo(first.current());
-        assertThat(replay.changeCursor()).isEqualTo(first.changeCursor());
-        assertThat(changeLogService.latestCursor(auth.user().id()).value() - cursorBefore).isEqualTo(2);
-        assertThat(jdbcTemplate.queryForObject(
-                "select count(*) from change_log where user_id = ? and cursor > ? and resource_type = 'TASK' and mutation_type = 'UPDATE'",
-                Long.class, auth.user().id(), cursorBefore)).isEqualTo(2L);
-        assertThat(taskService.get(auth.user().id(), source.id()).scheduledAt())
-                .isEqualTo(Instant.parse("2026-09-25T09:00:00Z"));
-        assertThat(taskService.get(auth.user().id(), existing.id()).scheduledAt())
-                .isEqualTo(Instant.parse("2026-09-25T09:30:00Z"));
-    }
-
-    @Test
-    void strictScheduleInsertionRejectsOverlapAndAppliesOnlyTheSourceAtAnExactSlot() {
-        AuthResult auth = register("sync-strict-placement");
-        UUID userId = auth.user().id();
-        UUID subjectId = subjectService.create(userId, new SubjectCommand(
-                "Strict placement", null, null, "001")).id();
-        var beforeWindow = taskService.create(userId, new TaskCommand(
-                subjectId, "Before window", null, TaskStatus.TODO,
-                Instant.parse("2099-10-06T07:45:00+08:00"), null, 30, "001"));
-        var later = taskService.create(userId, new TaskCommand(
-                subjectId, "Later", null, TaskStatus.TODO,
-                Instant.parse("2099-10-06T09:30:00+08:00"), null, 30, "002"));
-        var source = taskService.create(userId, new TaskCommand(
-                subjectId, "Source", null, TaskStatus.TODO, null,
-                Instant.parse("2099-10-06T09:00:00+08:00"), 30, "003"));
-        long cursorBefore = changeLogService.latestCursor(userId).value();
-        var payload = objectMapper.createObjectNode()
-                .put("taskId", source.id().toString())
-                .put("baseVersion", source.version())
-                .put("scheduledAt", "2099-10-06T08:00:00+08:00")
-                .put("windowStartAt", "2099-10-06T08:00:00+08:00")
-                .put("windowLastStartAt", "2099-10-06T22:30:00+08:00")
-                .put("placementMode", "STRICT");
-        var overlap = new SyncMutation("strict-overlap", SyncResourceType.TASK, source.id(),
-                SyncMutationType.SCHEDULE_INSERTION, source.version(), payload);
-
-        var rejected = syncService.push(userId, auth.serverDeviceId(), List.of(overlap)).getFirst();
-
-        assertThat(rejected.decision()).isEqualTo(MutationDecision.REJECTED);
-        assertThat(rejected.code()).isEqualTo("VALIDATION_FAILED");
-        assertThat((JsonNode) rejected.current()).hasSize(1);
-        assertThat(((JsonNode) rejected.current()).get(0).path("id").asText()).isEqualTo(source.id().toString());
-        assertThat(changeLogService.latestCursor(userId).value()).isEqualTo(cursorBefore);
-        assertThat(taskService.get(userId, source.id())).extracting(TaskView::scheduledAt, TaskView::version)
-                .containsExactly(null, source.version());
-
-        var placement = new SyncMutation("strict-placement", SyncResourceType.TASK, source.id(),
-                SyncMutationType.SCHEDULE_INSERTION, source.version(),
-                payload.deepCopy().put("scheduledAt", "2099-10-06T08:30:00+08:00"));
-        var applied = syncService.push(userId, auth.serverDeviceId(), List.of(placement)).getFirst();
-        var replay = syncService.push(userId, auth.serverDeviceId(), List.of(placement)).getFirst();
-
-        assertThat(applied.decision()).isEqualTo(MutationDecision.APPLIED);
-        assertThat((JsonNode) applied.current()).hasSize(1);
-        assertThat(((JsonNode) applied.current()).get(0).path("id").asText()).isEqualTo(source.id().toString());
-        assertThat(replay.current()).isEqualTo(applied.current());
-        assertThat(replay.changeCursor()).isEqualTo(applied.changeCursor());
-        assertThat(changeLogService.latestCursor(userId).value()).isEqualTo(cursorBefore + 1);
-        assertThat(taskService.get(userId, source.id()).scheduledAt())
-                .isEqualTo(Instant.parse("2099-10-06T08:30:00+08:00"));
-        assertThat(taskService.get(userId, source.id()).version()).isEqualTo(source.version() + 1);
-        assertThat(taskService.get(userId, beforeWindow.id())).extracting(TaskView::scheduledAt, TaskView::version)
-                .containsExactly(beforeWindow.scheduledAt(), beforeWindow.version());
-        assertThat(taskService.get(userId, later.id())).extracting(TaskView::scheduledAt, TaskView::version)
-                .containsExactly(later.scheduledAt(), later.version());
-
-        var stale = new SyncMutation("strict-stale", SyncResourceType.TASK, source.id(),
-                SyncMutationType.SCHEDULE_INSERTION, source.version(), placement.payload());
-        var conflict = syncService.push(userId, auth.serverDeviceId(), List.of(stale)).getFirst();
-        assertThat(conflict.decision()).isEqualTo(MutationDecision.CONFLICT);
-        assertThat(conflict.code()).isEqualTo("RESOURCE_VERSION_CONFLICT");
-        assertThat((JsonNode) conflict.current()).hasSize(1);
-        assertThat(((JsonNode) conflict.current()).get(0).path("version").asLong()).isEqualTo(source.version() + 1);
-        assertThat(changeLogService.latestCursor(userId).value()).isEqualTo(cursorBefore + 1);
-    }
-
-    @Test
-    void scheduleInsertionBusinessRejectionPersistsCurrentTasks() {
-        AuthResult auth = register("sync-sched-reject");
-        UUID subjectId = subjectService.create(auth.user().id(), new SubjectCommand(
-                "Schedule deadline", null, null, "001")).id();
-        TaskView source = taskService.create(auth.user().id(), new TaskCommand(
-                subjectId, "Deadline source", null, TaskStatus.TODO, null,
-                Instant.parse("2026-09-25T08:15:00Z"), 30, "001"));
-        var payload = objectMapper.createObjectNode()
-                .put("taskId", source.id().toString())
-                .put("baseVersion", source.version())
-                .put("scheduledAt", "2026-09-25T08:00:00Z")
-                .put("windowStartAt", "2026-09-25T08:00:00Z")
-                .put("windowLastStartAt", "2026-09-25T22:30:00Z");
-        SyncMutation mutation = new SyncMutation("schedule-insertion-rejected-1", SyncResourceType.TASK,
-                source.id(), SyncMutationType.SCHEDULE_INSERTION, source.version(), payload);
-
-        var result = syncService.push(auth.user().id(), auth.serverDeviceId(), java.util.List.of(mutation)).getFirst();
-
-        assertThat(result.decision()).isEqualTo(com.auralis.app.sync.MutationDecision.REJECTED);
-        assertThat(result.code()).isEqualTo("VALIDATION_FAILED");
-        assertThat(result.current()).isInstanceOf(tools.jackson.databind.JsonNode.class);
-        assertThat((tools.jackson.databind.JsonNode) result.current()).hasSize(1);
-        assertThat(taskService.get(auth.user().id(), source.id()).scheduledAt()).isNull();
-    }
-
-    @Test
-    void scheduleInsertionRejectsPayloadIdentityOrVersionThatDiffersFromOuterMutation() {
-        AuthResult auth = register("sched-ins-id");
-        UUID subjectId = subjectService.create(auth.user().id(), new SubjectCommand(
-                "Schedule insertion identity", null, null, "001")).id();
-        TaskView source = taskService.create(auth.user().id(), new TaskCommand(
-                subjectId, "Source", null, TaskStatus.TODO, null, null, 30, "001"));
-        TaskView payloadTask = taskService.create(auth.user().id(), new TaskCommand(
-                subjectId, "Payload task", null, TaskStatus.TODO,
-                Instant.parse("2026-09-25T09:00:00Z"), null, 30, "002"));
-
-        var mismatchedIdentityPayload = objectMapper.createObjectNode()
-                .put("taskId", payloadTask.id().toString())
-                .put("baseVersion", payloadTask.version())
-                .put("scheduledAt", "2026-09-25T08:00:00Z")
-                .put("windowStartAt", "2026-09-25T08:00:00Z")
-                .put("windowLastStartAt", "2026-09-25T22:30:00Z");
-        var mismatchedVersionPayload = objectMapper.createObjectNode()
-                .put("taskId", source.id().toString())
-                .put("baseVersion", source.version() + 1)
-                .put("scheduledAt", "2026-09-25T08:00:00Z")
-                .put("windowStartAt", "2026-09-25T08:00:00Z")
-                .put("windowLastStartAt", "2026-09-25T22:30:00Z");
-
-        var identityResult = syncService.push(auth.user().id(), auth.serverDeviceId(), java.util.List.of(
-                new SyncMutation("schedule-insertion-wrong-task", SyncResourceType.TASK, source.id(),
-                        SyncMutationType.SCHEDULE_INSERTION, source.version(), mismatchedIdentityPayload))).getFirst();
-        var versionResult = syncService.push(auth.user().id(), auth.serverDeviceId(), java.util.List.of(
-                new SyncMutation("schedule-insertion-wrong-version", SyncResourceType.TASK, source.id(),
-                        SyncMutationType.SCHEDULE_INSERTION, source.version(), mismatchedVersionPayload))).getFirst();
-
-        for (var result : java.util.List.of(identityResult, versionResult)) {
-            assertThat(result.decision()).isEqualTo(com.auralis.app.sync.MutationDecision.REJECTED);
-            assertThat(result.code()).isEqualTo("VALIDATION_FAILED");
-            var current = (tools.jackson.databind.JsonNode) result.current();
-            assertThat(current).hasSize(1);
-            assertThat(current.get(0).get("id").asText()).isEqualTo(source.id().toString());
-        }
-        assertThat(taskService.get(auth.user().id(), source.id()).scheduledAt()).isNull();
-        assertThat(taskService.get(auth.user().id(), payloadTask.id()).scheduledAt())
-                .isEqualTo(Instant.parse("2026-09-25T09:00:00Z"));
-    }
-
-    @Test
-    void scheduleSwapRejectsPayloadIdentityOrVersionThatDiffersFromOuterMutation() {
-        AuthResult auth = register("sched-swap-id");
-        UUID subjectId = subjectService.create(auth.user().id(), new SubjectCommand(
-                "Schedule swap identity", null, null, "001")).id();
-        TaskView source = taskService.create(auth.user().id(), new TaskCommand(
-                subjectId, "Source", null, TaskStatus.TODO,
-                Instant.parse("2026-09-25T08:00:00Z"), null, 30, "001"));
-        TaskView target = taskService.create(auth.user().id(), new TaskCommand(
-                subjectId, "Target", null, TaskStatus.TODO,
-                Instant.parse("2026-09-25T09:00:00Z"), null, 30, "002"));
-        TaskView payloadTask = taskService.create(auth.user().id(), new TaskCommand(
-                subjectId, "Payload task", null, TaskStatus.TODO,
-                Instant.parse("2026-09-25T10:00:00Z"), null, 30, "003"));
-
-        var mismatchedIdentityPayload = objectMapper.createObjectNode()
-                .put("sourceTaskId", payloadTask.id().toString())
-                .put("sourceBaseVersion", payloadTask.version())
-                .put("targetTaskId", target.id().toString())
-                .put("targetBaseVersion", target.version());
-        var mismatchedVersionPayload = objectMapper.createObjectNode()
-                .put("sourceTaskId", source.id().toString())
-                .put("sourceBaseVersion", source.version() + 1)
-                .put("targetTaskId", target.id().toString())
-                .put("targetBaseVersion", target.version());
-
-        var identityResult = syncService.push(auth.user().id(), auth.serverDeviceId(), java.util.List.of(
-                new SyncMutation("schedule-swap-wrong-task", SyncResourceType.TASK, source.id(),
-                        SyncMutationType.SCHEDULE_SWAP, source.version(), mismatchedIdentityPayload))).getFirst();
-        var versionResult = syncService.push(auth.user().id(), auth.serverDeviceId(), java.util.List.of(
-                new SyncMutation("schedule-swap-wrong-version", SyncResourceType.TASK, source.id(),
-                        SyncMutationType.SCHEDULE_SWAP, source.version(), mismatchedVersionPayload))).getFirst();
-
-        for (var result : java.util.List.of(identityResult, versionResult)) {
-            assertThat(result.decision()).isEqualTo(com.auralis.app.sync.MutationDecision.REJECTED);
-            assertThat(result.code()).isEqualTo("VALIDATION_FAILED");
-            var current = (tools.jackson.databind.JsonNode) result.current();
-            assertThat(current).extracting(item -> item.get("id").asText())
-                    .contains(source.id().toString());
-            assertThat(current).extracting(item -> item.get("id").asText())
-                    .doesNotContain(payloadTask.id().toString());
-        }
-        assertThat(taskService.get(auth.user().id(), source.id()).scheduledAt())
-                .isEqualTo(Instant.parse("2026-09-25T08:00:00Z"));
-        assertThat(taskService.get(auth.user().id(), target.id()).scheduledAt())
-                .isEqualTo(Instant.parse("2026-09-25T09:00:00Z"));
-        assertThat(taskService.get(auth.user().id(), payloadTask.id()).scheduledAt())
-                .isEqualTo(Instant.parse("2026-09-25T10:00:00Z"));
-    }
-
-    @Test
-    void scheduleSwapRejectsMissingTargetBaseVersionAndReplaysDecision() {
-        AuthResult auth = register("sched-swap-target-version");
-        UUID subjectId = subjectService.create(auth.user().id(), new SubjectCommand(
-                "Schedule swap missing target version", null, null, "001")).id();
-        TaskView source = taskService.create(auth.user().id(), new TaskCommand(
-                subjectId, "Source", null, TaskStatus.TODO,
-                Instant.parse("2026-09-25T08:00:00Z"), null, 30, "001"));
-        TaskView target = taskService.create(auth.user().id(), new TaskCommand(
-                subjectId, "Target", null, TaskStatus.TODO,
-                Instant.parse("2026-09-25T09:00:00Z"), null, 30, "002"));
-        var payload = objectMapper.createObjectNode()
-                .put("sourceTaskId", source.id().toString())
-                .put("sourceBaseVersion", source.version())
-                .put("targetTaskId", target.id().toString());
-        SyncMutation mutation = new SyncMutation("schedule-swap-missing-target-version-1", SyncResourceType.TASK,
-                source.id(), SyncMutationType.SCHEDULE_SWAP, source.version(), payload);
-
-        var first = syncService.push(auth.user().id(), auth.serverDeviceId(), java.util.List.of(mutation)).getFirst();
-        var replay = syncService.push(auth.user().id(), auth.serverDeviceId(), java.util.List.of(mutation)).getFirst();
-
-        assertThat(first.decision()).isEqualTo(com.auralis.app.sync.MutationDecision.REJECTED);
-        assertThat(first.code()).isEqualTo("VALIDATION_FAILED");
-        assertThat(first.current()).isInstanceOf(tools.jackson.databind.JsonNode.class);
-        var current = (tools.jackson.databind.JsonNode) first.current();
-        assertThat(current).hasSize(2);
-        assertThat(current).extracting(item -> item.get("id").asText())
-                .contains(source.id().toString(), target.id().toString());
-        assertThat(replay.decision()).isEqualTo(first.decision());
-        assertThat(replay.code()).isEqualTo(first.code());
-        assertThat(replay.recordedAt()).isEqualTo(first.recordedAt());
-        assertThat(taskService.get(auth.user().id(), source.id()).scheduledAt())
-                .isEqualTo(Instant.parse("2026-09-25T08:00:00Z"));
-        assertThat(taskService.get(auth.user().id(), target.id()).scheduledAt())
-                .isEqualTo(Instant.parse("2026-09-25T09:00:00Z"));
-    }
-
-    @Test
-    void scheduleSwapVersionConflictStoresBothCurrentTasksWithoutPartialMove() {
-        AuthResult auth = register("sync-schedule-swap-conflict");
-        UUID subjectId = subjectService.create(auth.user().id(), new SubjectCommand(
-                "Schedule swap", null, null, "001")).id();
-        TaskView source = taskService.create(auth.user().id(), new TaskCommand(
-                subjectId, "Source", null, TaskStatus.TODO,
-                Instant.parse("2026-09-25T08:00:00Z"), null, 30, "001"));
-        TaskView target = taskService.create(auth.user().id(), new TaskCommand(
-                subjectId, "Target", null, TaskStatus.TODO,
-                Instant.parse("2026-09-25T09:00:00Z"), null, 30, "002"));
-        var payload = objectMapper.createObjectNode()
-                .put("sourceTaskId", source.id().toString())
-                .put("sourceBaseVersion", 1)
-                .put("targetTaskId", target.id().toString())
-                .put("targetBaseVersion", target.version());
-        SyncMutation mutation = new SyncMutation("schedule-swap-conflict-1", SyncResourceType.TASK,
-                source.id(), SyncMutationType.SCHEDULE_SWAP, 1, payload);
-
-        var result = syncService.push(auth.user().id(), auth.serverDeviceId(), java.util.List.of(mutation)).getFirst();
-
-        assertThat(result.decision()).isEqualTo(com.auralis.app.sync.MutationDecision.CONFLICT);
-        assertThat(result.code()).isEqualTo("RESOURCE_VERSION_CONFLICT");
-        assertThat(result.current()).isInstanceOf(tools.jackson.databind.JsonNode.class);
-        assertThat((tools.jackson.databind.JsonNode) result.current()).hasSize(2);
-        assertThat(taskService.get(auth.user().id(), source.id()).scheduledAt())
-                .isEqualTo(Instant.parse("2026-09-25T08:00:00Z"));
-        assertThat(taskService.get(auth.user().id(), target.id()).scheduledAt())
-                .isEqualTo(Instant.parse("2026-09-25T09:00:00Z"));
+        assertThat(updatedResult.decision()).isEqualTo(MutationDecision.APPLIED);
+        var updatedTask = taskService.get(auth.user().id(), overlapTaskId);
+        assertThat(updatedTask.subjectId()).isEqualTo(subjectId);
+        assertThat(updatedTask.location()).isNull();
+        assertThat(updatedTask.scheduledAt()).isEqualTo(Instant.parse("2026-09-25T23:45:00Z"));
+        assertThat(taskService.list(auth.user().id(), null, 200).items()).hasSize(2);
     }
 
     @Test

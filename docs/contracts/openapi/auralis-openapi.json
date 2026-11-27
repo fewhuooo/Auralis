@@ -1013,68 +1013,6 @@
         } ]
       }
     },
-    "/api/tasks/schedule-swaps" : {
-      "post" : {
-        "tags" : [ "task-controller" ],
-        "operationId" : "swapSchedules",
-        "requestBody" : {
-          "content" : {
-            "application/json" : {
-              "schema" : {
-                "$ref" : "#/components/schemas/ScheduleSwapRequest"
-              }
-            }
-          },
-          "required" : true
-        },
-        "responses" : {
-          "200" : {
-            "description" : "OK",
-            "content" : {
-              "*/*" : {
-                "schema" : {
-                  "$ref" : "#/components/schemas/ScheduleSwapResponse"
-                }
-              }
-            }
-          }
-        },
-        "security" : [ {
-          "bearerAuth" : [ ]
-        } ]
-      }
-    },
-    "/api/tasks/schedule-insertions" : {
-      "post" : {
-        "tags" : [ "task-controller" ],
-        "operationId" : "insertSchedule",
-        "requestBody" : {
-          "content" : {
-            "application/json" : {
-              "schema" : {
-                "$ref" : "#/components/schemas/ScheduleInsertionRequest"
-              }
-            }
-          },
-          "required" : true
-        },
-        "responses" : {
-          "200" : {
-            "description" : "OK",
-            "content" : {
-              "*/*" : {
-                "schema" : {
-                  "$ref" : "#/components/schemas/ScheduleInsertionResponse"
-                }
-              }
-            }
-          }
-        },
-        "security" : [ {
-          "bearerAuth" : [ ]
-        } ]
-      }
-    },
     "/api/sync/push" : {
       "post" : {
         "tags" : [ "sync-controller" ],
@@ -3400,13 +3338,18 @@
             "type" : "integer",
             "format" : "int32"
           },
+          "location" : {
+            "type" : "string",
+            "maxLength" : 200,
+            "minLength" : 0
+          },
           "sortKey" : {
             "type" : "string",
             "maxLength" : 128,
             "minLength" : 0
           }
         },
-        "required" : [ "baseVersion", "subjectId", "title" ]
+        "required" : [ "baseVersion", "title" ]
       },
       "Response" : {
         "type" : "object",
@@ -3440,6 +3383,9 @@
           "durationMinutes" : {
             "type" : "integer",
             "format" : "int32"
+          },
+          "location" : {
+            "type" : "string"
           },
           "sortKey" : {
             "type" : "string"
@@ -4019,13 +3965,18 @@
             "type" : "integer",
             "format" : "int32"
           },
+          "location" : {
+            "type" : "string",
+            "maxLength" : 200,
+            "minLength" : 0
+          },
           "sortKey" : {
             "type" : "string",
             "maxLength" : 128,
             "minLength" : 0
           }
         },
-        "required" : [ "baseVersion", "subjectId", "title" ]
+        "required" : [ "baseVersion", "title" ]
       },
       "VersionRequest" : {
         "type" : "object",
@@ -4036,85 +3987,6 @@
           }
         },
         "required" : [ "baseVersion" ]
-      },
-      "ScheduleSwapRequest" : {
-        "type" : "object",
-        "properties" : {
-          "sourceTaskId" : {
-            "type" : "string",
-            "format" : "uuid"
-          },
-          "sourceBaseVersion" : {
-            "type" : "integer",
-            "format" : "int64"
-          },
-          "targetTaskId" : {
-            "type" : "string",
-            "format" : "uuid"
-          },
-          "targetBaseVersion" : {
-            "type" : "integer",
-            "format" : "int64"
-          }
-        },
-        "required" : [ "sourceBaseVersion", "sourceTaskId", "targetBaseVersion", "targetTaskId" ]
-      },
-      "ScheduleSwapResponse" : {
-        "type" : "object",
-        "properties" : {
-          "source" : {
-            "$ref" : "#/components/schemas/Response"
-          },
-          "target" : {
-            "$ref" : "#/components/schemas/Response"
-          }
-        }
-      },
-      "ScheduleInsertionRequest" : {
-        "type" : "object",
-        "properties" : {
-          "taskId" : {
-            "type" : "string",
-            "format" : "uuid"
-          },
-          "baseVersion" : {
-            "type" : "integer",
-            "format" : "int64"
-          },
-          "scheduledAt" : {
-            "type" : "string",
-            "format" : "date-time"
-          },
-          "windowStartAt" : {
-            "type" : "string",
-            "format" : "date-time"
-          },
-          "windowLastStartAt" : {
-            "type" : "string",
-            "format" : "date-time"
-          },
-          "targetTaskId" : {
-            "type" : "string",
-            "format" : "uuid"
-          },
-          "placementMode" : {
-            "type" : "string",
-            "enum" : [ "STRICT" ]
-          }
-        },
-        "required" : [ "baseVersion", "scheduledAt", "taskId", "windowLastStartAt", "windowStartAt" ]
-      },
-      "ScheduleInsertionResponse" : {
-        "type" : "object",
-        "properties" : {
-          "tasks" : {
-            "type" : "array",
-            "items" : {
-              "$ref" : "#/components/schemas/Response"
-            }
-          }
-        },
-        "required" : [ "tasks" ]
       },
       "MutationRequest" : {
         "type" : "object",
@@ -4134,7 +4006,7 @@
           },
           "mutationType" : {
             "type" : "string",
-            "enum" : [ "CREATE", "UPDATE", "DELETE", "RESTORE", "SCHEDULE_INSERTION", "SCHEDULE_SWAP" ]
+            "enum" : [ "CREATE", "UPDATE", "DELETE", "RESTORE" ]
           },
           "baseVersion" : {
             "type" : "integer",
@@ -4187,7 +4059,7 @@
           },
           "mutationType" : {
             "type" : "string",
-            "enum" : [ "CREATE", "UPDATE", "DELETE", "RESTORE", "SCHEDULE_INSERTION", "SCHEDULE_SWAP" ]
+            "enum" : [ "CREATE", "UPDATE", "DELETE", "RESTORE" ]
           },
           "changeCursor" : {
             "type" : "string"
@@ -5493,19 +5365,13 @@
           "float" : {
             "type" : "boolean"
           },
-          "object" : {
-            "type" : "boolean"
-          },
           "missingNode" : {
             "type" : "boolean"
           },
+          "object" : {
+            "type" : "boolean"
+          },
           "container" : {
-            "type" : "boolean"
-          },
-          "binary" : {
-            "type" : "boolean"
-          },
-          "int" : {
             "type" : "boolean"
           },
           "string" : {
@@ -5514,15 +5380,8 @@
           "pojo" : {
             "type" : "boolean"
           },
-          "double" : {
+          "int" : {
             "type" : "boolean"
-          },
-          "number" : {
-            "type" : "boolean"
-          },
-          "textual" : {
-            "type" : "boolean",
-            "deprecated" : true
           },
           "boolean" : {
             "type" : "boolean"
@@ -5533,11 +5392,20 @@
           "long" : {
             "type" : "boolean"
           },
-          "nodeType" : {
-            "type" : "string",
-            "enum" : [ "ARRAY", "BINARY", "BOOLEAN", "MISSING", "NULL", "NUMBER", "OBJECT", "POJO", "STRING" ]
+          "binary" : {
+            "type" : "boolean"
           },
-          "integralNumber" : {
+          "textual" : {
+            "type" : "boolean",
+            "deprecated" : true
+          },
+          "double" : {
+            "type" : "boolean"
+          },
+          "number" : {
+            "type" : "boolean"
+          },
+          "floatingPointNumber" : {
             "type" : "boolean"
           },
           "bigInteger" : {
@@ -5546,11 +5414,15 @@
           "bigDecimal" : {
             "type" : "boolean"
           },
+          "integralNumber" : {
+            "type" : "boolean"
+          },
           "valueNode" : {
             "type" : "boolean"
           },
-          "floatingPointNumber" : {
-            "type" : "boolean"
+          "nodeType" : {
+            "type" : "string",
+            "enum" : [ "ARRAY", "BINARY", "BOOLEAN", "MISSING", "NULL", "NUMBER", "OBJECT", "POJO", "STRING" ]
           },
           "embeddedValue" : {
             "type" : "boolean"

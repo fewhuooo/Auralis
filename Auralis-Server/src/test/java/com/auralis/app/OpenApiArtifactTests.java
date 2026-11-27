@@ -177,15 +177,26 @@ class OpenApiArtifactTests {
     }
 
     @Test
-    void exposesScheduleCommandsOnPushWithoutAddingThemToChangeLog() throws Exception {
+    void omitsRemovedLegacyScheduleRoutesAndExposesStandardSyncAndTaskLocation() throws Exception {
         JsonNode document = openApiDocument();
 
+        assertThat(document.at("/paths/~1api~1tasks~1schedule-swaps").isMissingNode()).isTrue();
+        assertThat(document.at("/paths/~1api~1tasks~1schedule-insertions").isMissingNode()).isTrue();
         assertThat(document.at("/components/schemas/MutationRequest/properties/mutationType/enum").toString())
-                .contains("SCHEDULE_INSERTION", "SCHEDULE_SWAP");
+                .isEqualTo("[\"CREATE\",\"UPDATE\",\"DELETE\",\"RESTORE\"]");
         assertThat(document.at("/components/schemas/MutationResponse/properties/mutationType/enum").toString())
-                .contains("SCHEDULE_INSERTION", "SCHEDULE_SWAP");
+                .isEqualTo("[\"CREATE\",\"UPDATE\",\"DELETE\",\"RESTORE\"]");
         assertThat(document.at("/components/schemas/ChangeResponse/properties/mutationType/enum").toString())
                 .isEqualTo("[\"CREATE\",\"UPDATE\",\"DELETE\",\"RESTORE\"]");
+
+        JsonNode createTask = document.at("/components/schemas/CreateRequest");
+        JsonNode updateTask = document.at("/components/schemas/UpdateRequest");
+        JsonNode responseTask = document.at("/components/schemas/Response");
+        assertThat(createTask.at("/required").toString()).doesNotContain("subjectId");
+        assertThat(updateTask.at("/required").toString()).doesNotContain("subjectId");
+        assertThat(createTask.at("/properties/location").isObject()).isTrue();
+        assertThat(updateTask.at("/properties/location").isObject()).isTrue();
+        assertThat(responseTask.at("/properties/location").isObject()).isTrue();
     }
 
     @Test

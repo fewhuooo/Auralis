@@ -17,9 +17,6 @@ public interface TaskRepository extends JpaRepository<TaskEntity, UUID> {
 
     Optional<TaskEntity> findByIdAndUserId(UUID id, UUID userId);
 
-    @Query("select task.subjectId from TaskEntity task where task.id = :id and task.userId = :userId")
-    Optional<UUID> findSubjectIdByIdAndUserId(@Param("id") UUID id, @Param("userId") UUID userId);
-
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select task from TaskEntity task where task.id = :id and task.userId = :userId and task.deletedAt is null")
     Optional<TaskEntity> findActiveForUpdate(@Param("id") UUID id, @Param("userId") UUID userId);
@@ -27,17 +24,6 @@ public interface TaskRepository extends JpaRepository<TaskEntity, UUID> {
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select task from TaskEntity task where task.id = :id and task.userId = :userId")
     Optional<TaskEntity> findForUpdate(@Param("id") UUID id, @Param("userId") UUID userId);
-
-
-    List<TaskEntity> findAllByUserIdAndDeletedAtIsNullAndScheduledAtIsNotNull(UUID userId);
-
-    List<TaskEntity> findAllByUserIdAndDeletedAtIsNullAndScheduledAtIsNotNullOrderByIdAsc(UUID userId);
-
-    @Lock(LockModeType.PESSIMISTIC_WRITE)
-    @Query("select task from TaskEntity task where task.userId = :userId and task.deletedAt is null "
-            + "and (task.scheduledAt is not null or task.id = :targetTaskId) order by task.id asc")
-    List<TaskEntity> findScheduleForUpdateByUserId(
-            @Param("userId") UUID userId, @Param("targetTaskId") UUID targetTaskId);
 
     List<TaskEntity> findAllByUserIdAndSubjectIdAndDeletedAtIsNullOrderByIdAsc(UUID userId, UUID subjectId);
 
