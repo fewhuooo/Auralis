@@ -319,7 +319,7 @@
         </section>
 
         <!-- 第三级：左下角资料卡片 + 右下角关联任务与数量总结 -->
-        <section class="subject-stats__section subject-stats__section--support" aria-label="资料与任务概况">
+        <section class="subject-stats__section" aria-label="资料与任务概况">
           <div class="subject-stats__support-grid">
             <!-- 左下：学习资料卡片 -->
             <div class="subject-stats__support-card">
@@ -1166,9 +1166,6 @@ html.dark .subject-stats {
 }
 
 .subject-stats.is-embedded {
-  flex: 1 0 auto;
-  display: flex;
-  flex-direction: column;
   height: auto;
   overflow: visible;
   padding: 0;
@@ -1177,18 +1174,15 @@ html.dark .subject-stats {
 
 .subject-stats__container {
   max-width: 1120px;
-  min-height: 100%;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 22px;
+  gap: 28px;
 }
 
 .subject-stats.is-embedded .subject-stats__container {
   max-width: none;
-  width: 100%;
-  flex: 1;
-  gap: 22px;
+  gap: 28px;
 }
 
 /* Custom Light Tooltip */
@@ -1650,7 +1644,7 @@ html.dark .subject-stats__action-card:hover {
   background: var(--surface-card);
   border: 1px solid var(--card-border-subtle);
   border-radius: 14px;
-  padding: 22px 26px 20px;
+  padding: 24px 28px 22px;
   box-shadow: var(--card-shadow-minimal);
 }
 
@@ -1717,7 +1711,7 @@ html.dark .subject-stats__action-card:hover {
   display: flex;
   align-items: stretch;
   gap: 8px;
-  height: 152px;
+  height: 160px;
 }
 
 .subject-stats__y-axis {
@@ -1831,15 +1825,10 @@ html.dark .subject-stats__hover-line {
 }
 
 /* 第三级：左下角资料卡片 + 右下角关联任务与总结 */
-.subject-stats__section--support {
-  flex: 1 0 auto;
-}
-
 .subject-stats__support-grid {
-  flex: 1;
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 22px;
+  gap: 26px;
   align-items: stretch;
 }
 
@@ -1857,7 +1846,6 @@ html.dark .subject-stats__hover-line {
   border: 1px solid var(--card-border-subtle);
   border-radius: 14px;
   padding: 22px 24px;
-  min-height: 248px;
   box-shadow: var(--card-shadow-minimal);
   min-width: 0;
 }
@@ -1918,7 +1906,7 @@ html.dark .subject-stats__hover-line {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
-  max-height: 300px;
+  max-height: 240px;
   align-content: start;
   overflow-y: auto;
   padding-right: 2px;
@@ -2116,7 +2104,7 @@ html.dark .subject-stats__file-status.is-failed {
 .subject-stats__task-list {
   display: flex;
   flex-direction: column;
-  max-height: 280px;
+  max-height: 220px;
   overflow-y: auto;
   padding-right: 2px;
 }

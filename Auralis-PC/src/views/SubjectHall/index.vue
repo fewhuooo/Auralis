@@ -1195,8 +1195,8 @@ watch(
   width: 100%;
   overflow: hidden;
   background: var(--canvas-bg);
-  padding-block: calc(clamp(22px, 2.4vh, 30px) - var(--card-padding-reduction));
-  padding-inline: calc(clamp(28px, 3vw, 48px) - var(--card-padding-reduction));
+  padding-block: calc(clamp(26px, 3vh, 36px) - var(--card-padding-reduction));
+  padding-inline: calc(clamp(30px, 3.2vw, 52px) - var(--card-padding-reduction));
   box-sizing: border-box;
 
   --canvas-bg: #F7F6F3;
@@ -1320,7 +1320,7 @@ html.dark .zen-light-tooltip {
 .hall-split {
   display: grid;
   grid-template-columns: minmax(284px, 310px) minmax(0, 1fr);
-  gap: calc(clamp(24px, 2.4vw, 40px) - var(--layout-gap-reduction));
+  gap: calc(clamp(28px, 2.8vw, 44px) - var(--layout-gap-reduction));
   height: 100%;
   min-height: 0;
 }
@@ -1817,8 +1817,8 @@ html.dark .subject-card.is-selected {
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 24px;
-  padding: 6px 8px 16px 0;
+  gap: 28px;
+  padding: 6px 8px 24px 0;
 }
 
 .detail-header {
