@@ -121,6 +121,8 @@ import { t } from '@/i18n'
 import { navigationMessages } from './navigationMessages'
 import { useAuthStore } from '@/store/useAuthStore'
 import { usePomodoroStore } from '@/store/usePomodoroStore'
+import { useSubjectStore } from '@/store/useSubjectStore'
+import { useWorkspaceNavStore } from '@/store/useWorkspaceNavStore'
 import { isTauriEnvironment, minimizeWindow, toggleMaximizeWindow, closeWindow, isWindowMaximized } from '@/api/tauri'
 
 const messages = {
@@ -150,6 +152,8 @@ const route = useRoute()
 const router = useRouter()
 const authStore = useAuthStore()
 const pomodoroStore = usePomodoroStore()
+const subjectStore = useSubjectStore()
+const workspaceNavStore = useWorkspaceNavStore()
 
 const isDesktopApp = ref(isTauriEnvironment())
 const isMaximized = ref(false)
@@ -234,6 +238,11 @@ const pageTitleMap: Record<string, keyof typeof navigationMessages> = {
 }
 
 const currentPageTitle = computed(() => {
+  if (route.name === 'SubjectWorkspace') {
+    const routeSubjectId = typeof route.params.id === 'string' ? route.params.id : ''
+    const fallbackName = subjectStore.subjects.find((subject) => subject.id === routeSubjectId)?.name
+    return workspaceNavStore.subjectName || fallbackName || 'Auralis'
+  }
   const page = pageTitleMap[route.path]
   return page ? t(navigationMessages[page]) : 'Auralis'
 })
