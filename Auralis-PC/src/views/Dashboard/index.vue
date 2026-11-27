@@ -1648,8 +1648,9 @@ onActivated(() => {
   width: 100%;
   overflow: hidden;
   background: #F7F6F3;
-  padding: calc(20px - var(--card-padding-reduction)) calc(22px - var(--card-padding-reduction));
-  gap: calc(20px - var(--layout-gap-reduction));
+  padding-block: calc(clamp(20px, 2.4vh, 32px) - var(--card-padding-reduction));
+  padding-inline: max(calc(clamp(24px, 3.2vw, 60px) - var(--card-padding-reduction)), calc((100% - 1560px) / 2));
+  gap: calc(clamp(24px, 2.8vw, 48px) - var(--layout-gap-reduction));
 
   --color-primary-accent: #6B7B5C;
   --color-primary-accent-hover: #5B6B4D;
