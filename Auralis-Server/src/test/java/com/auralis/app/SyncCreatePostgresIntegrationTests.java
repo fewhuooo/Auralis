@@ -78,6 +78,7 @@ class SyncCreatePostgresIntegrationTests {
             case TASK -> "tasks";
             case SOURCE -> "sources";
             case RELATION -> "relations";
+            case NOTE -> "notes";
         };
         var row = jdbcTemplate.queryForMap("select * from " + table + " where id = ?", resourceId);
         assertThat(row).containsEntry("user_id", owner.auth().user().id()).containsEntry("version", 0L);
@@ -177,6 +178,8 @@ class SyncCreatePostgresIntegrationTests {
                     .put("sourceId", owner.subject().toString()).put("targetType", "SUBJECT")
                     .put("targetId", owner.target().toString()).put("label", label)
                     .put("type", label.equals("original") ? "REFERENCES" : "DEPENDS_ON");
+            case NOTE -> objectMapper.createObjectNode().put("subjectId", owner.subject().toString())
+                    .put("noteKind", "STANDALONE").put("title", label).put("contentMarkdown", label);
         };
         return new SyncMutation(UUID.randomUUID().toString(), type, id, SyncMutationType.CREATE, 0, payload);
     }

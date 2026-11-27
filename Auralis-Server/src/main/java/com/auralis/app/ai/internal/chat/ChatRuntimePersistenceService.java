@@ -107,6 +107,13 @@ public class ChatRuntimePersistenceService {
             return current(run, true);
         }
         ChatConversationScope conversationScope = resolveConversationScope(conversation, command);
+        if ("turn".equals(command.action())
+                && (conversation.getTitle() == null || conversation.getTitle().isBlank())) {
+            String autoTitle = deriveAutoTitle(command.content());
+            if (autoTitle != null) {
+                conversation.rename(autoTitle);
+            }
+        }
         ChatActivityEntity activity = null;
         if ("activity_submission".equals(command.action())) {
             activity = activities.findByIdAndUserId(command.activityId(), userId)
@@ -760,6 +767,19 @@ public class ChatRuntimePersistenceService {
         }
         catch (Exception e) { throw new IllegalStateException("Unable to fingerprint Chat request", e); }
     }
+    private String deriveAutoTitle(String content) {
+        if (content == null || content.isBlank()) {
+            return null;
+        }
+        String collapsed = content.trim().replaceAll("\\s+", " ");
+        int codePointCount = collapsed.codePointCount(0, collapsed.length());
+        if (codePointCount <= 48) {
+            return collapsed;
+        }
+        int cutoffIndex = collapsed.offsetByCodePoints(0, 47);
+        return collapsed.substring(0, cutoffIndex) + "…";
+    }
+
     private ChatConversationScope resolveConversationScope(ConversationEntity conversation, AiMessageCommand command) {
         if (conversation.getChatScopeState() == ChatConversationScopeState.UNBOUND) {
             if (!"turn".equals(command.action())) throw scopeConflict();

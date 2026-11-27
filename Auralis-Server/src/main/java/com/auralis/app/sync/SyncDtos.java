@@ -102,13 +102,25 @@ public final class SyncDtos {
             List<?> sources,
             List<?> knowledgeBlocks,
             List<?> tasks,
-            List<?> relations) {
+            List<?> relations,
+            List<?> notes) {
+        public SnapshotResponse(
+                String snapshotCursor,
+                List<?> subjects,
+                List<?> sources,
+                List<?> knowledgeBlocks,
+                List<?> tasks,
+                List<?> relations) {
+            this(snapshotCursor, subjects, sources, knowledgeBlocks, tasks, relations, List.of());
+        }
+
         public SnapshotResponse {
-            subjects = List.copyOf(subjects);
-            sources = List.copyOf(sources);
-            knowledgeBlocks = List.copyOf(knowledgeBlocks);
-            tasks = List.copyOf(tasks);
-            relations = List.copyOf(relations);
+            subjects = subjects == null ? List.of() : List.copyOf(subjects);
+            sources = sources == null ? List.of() : List.copyOf(sources);
+            knowledgeBlocks = knowledgeBlocks == null ? List.of() : List.copyOf(knowledgeBlocks);
+            tasks = tasks == null ? List.of() : List.copyOf(tasks);
+            relations = relations == null ? List.of() : List.copyOf(relations);
+            notes = notes == null ? List.of() : List.copyOf(notes);
         }
     }
 }

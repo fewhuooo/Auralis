@@ -1,5 +1,6 @@
 package com.auralis.app.ai;
 
+import com.auralis.app.ai.internal.chat.ChatCitationProjector;
 import com.auralis.app.ai.internal.persistence.ConversationEntity;
 import com.auralis.app.ai.internal.persistence.ConversationRepository;
 import com.auralis.app.ai.internal.persistence.MessageEntity;
@@ -26,6 +27,7 @@ public class ConversationService {
     private final ChatAttemptRepository chatAttemptRepository;
     private final ChatRunRepository chatRunRepository;
     private final ObjectMapper objectMapper;
+    private final ChatCitationProjector citationProjector;
 
     public ConversationService(ConversationRepository conversationRepository, MessageRepository messageRepository,
             ChatAttemptRepository chatAttemptRepository, ChatRunRepository chatRunRepository, ObjectMapper objectMapper) {
@@ -34,6 +36,7 @@ public class ConversationService {
         this.chatAttemptRepository = chatAttemptRepository;
         this.chatRunRepository = chatRunRepository;
         this.objectMapper = objectMapper;
+        this.citationProjector = new ChatCitationProjector(objectMapper);
     }
 
     @Transactional
@@ -57,9 +60,36 @@ public class ConversationService {
 
     @Transactional(readOnly = true)
     public List<ConversationView> list(UUID userId) {
+        return list(userId, null);
+    }
+
+    @Transactional(readOnly = true)
+    public List<ConversationView> list(UUID userId, UUID subjectId) {
         return conversationRepository.findAllByUserIdAndDeletedAtIsNullOrderByUpdatedAtDescIdAsc(userId).stream()
+                .filter(entity -> matchesSubjectFilter(entity, subjectId))
                 .map(entity -> toView(entity, List.of()))
                 .toList();
+    }
+
+    @Transactional
+    public ConversationView rename(UUID userId, UUID conversationId, long baseVersion, String rawTitle) {
+        if (baseVersion < 0) {
+            throw new DomainException("VALIDATION_FAILED", "baseVersion must not be negative");
+        }
+        String normalized = rawTitle == null ? "" : rawTitle.trim();
+        if (normalized.isEmpty()) {
+            throw new DomainException("VALIDATION_FAILED", "title is required");
+        }
+        if (normalized.length() > 240) {
+            throw new DomainException("VALIDATION_FAILED", "title must not exceed 240 characters");
+        }
+        ConversationEntity entity = requireActive(userId, conversationId);
+        requireVersion(entity, baseVersion);
+        if (entity.getActiveChatRunId() != null) {
+            throw new DomainException("CHAT_RUN_ACTIVE", "An active Chat run must settle before renaming this conversation");
+        }
+        entity.rename(normalized);
+        return toView(conversationRepository.saveAndFlush(entity), List.of());
     }
 
     @Transactional(readOnly = true)
@@ -117,6 +147,14 @@ public class ConversationService {
                 entity.getChatScopeState(), chatScope(entity));
     }
 
+    private boolean matchesSubjectFilter(ConversationEntity entity, UUID subjectId) {
+        if (subjectId == null) {
+            return true;
+        }
+        ChatConversationScope scope = chatScope(entity);
+        return scope != null && subjectId.equals(scope.subjectId());
+    }
+
     private ChatConversationScope chatScope(ConversationEntity entity) {
         if (entity.getChatScopeState() != ChatConversationScopeState.BOUND || entity.getChatScopeJson() == null) return null;
         try { return objectMapper.readValue(entity.getChatScopeJson(), ChatConversationScope.class); }
@@ -154,6 +192,7 @@ public class ConversationService {
 
     private MessageView toView(MessageEntity entity) {
         List<java.util.Map<String, Object>> parts = List.of();
+        List<ChatCitationView> citations = List.of();
         ChatAttemptEntity attempt = chatAttemptRepository.findByReplyMessageId(entity.getId()).orElse(null);
         if (attempt != null) {
             try {
@@ -162,10 +201,13 @@ public class ConversationService {
             } catch (RuntimeException exception) {
                 throw new DomainException("CHAT_SNAPSHOT_UNAVAILABLE", "Chat snapshot is unavailable");
             }
+            if (entity.getRole() == AiMessageRole.ASSISTANT) {
+                citations = citationProjector.projectFromJson(attempt.getPrivateToolEvidenceJson());
+            }
         }
         return new MessageView(entity.getId(), entity.getMessageSequence(), entity.getRole(), entity.getStatus(),
                 entity.getContent(), entity.getModel(), entity.getErrorCode(), entity.getCreatedAt(), parts,
-                entity.getChatProtocolVersion());
+                entity.getChatProtocolVersion(), citations);
     }
 
     private void requireChatProtocol(ConversationEntity entity) {

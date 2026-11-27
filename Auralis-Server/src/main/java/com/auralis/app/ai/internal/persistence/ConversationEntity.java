@@ -156,6 +156,10 @@ public class ConversationEntity {
         return nextMessageSequence;
     }
 
+    public void rename(String title) {
+        this.title = title;
+    }
+
     public void softDelete() {
         deletedAt = Instant.now();
     }

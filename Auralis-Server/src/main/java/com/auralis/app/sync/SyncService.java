@@ -2,6 +2,7 @@ package com.auralis.app.sync;
 
 import com.auralis.app.identity.IdentityService;
 import com.auralis.app.knowledge.KnowledgeBlockService;
+import com.auralis.app.note.NoteService;
 import com.auralis.app.relation.RelationService;
 import com.auralis.app.shared.domain.CoreResourceInsert;
 import com.auralis.app.shared.error.DomainException;
@@ -24,6 +25,7 @@ public class SyncService {
     private final SubjectService subjectService;
     private final SourceService sourceService;
     private final KnowledgeBlockService knowledgeBlockService;
+    private final NoteService noteService;
     private final TaskService taskService;
     private final RelationService relationService;
 
@@ -34,6 +36,7 @@ public class SyncService {
             SubjectService subjectService,
             SourceService sourceService,
             KnowledgeBlockService knowledgeBlockService,
+            NoteService noteService,
             TaskService taskService,
             RelationService relationService) {
         this.identityService = identityService;
@@ -42,6 +45,7 @@ public class SyncService {
         this.subjectService = subjectService;
         this.sourceService = sourceService;
         this.knowledgeBlockService = knowledgeBlockService;
+        this.noteService = noteService;
         this.taskService = taskService;
         this.relationService = relationService;
     }
@@ -67,7 +71,8 @@ public class SyncService {
                 sourceService.listIncludingDeleted(userId),
                 knowledgeBlockService.listIncludingDeleted(userId),
                 taskService.listIncludingDeleted(userId),
-                relationService.listIncludingDeleted(userId));
+                relationService.listIncludingDeleted(userId),
+                noteService.listIncludingDeleted(userId));
     }
 
     @Transactional(readOnly = true)

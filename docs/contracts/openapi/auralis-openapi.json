@@ -550,9 +550,9 @@
         } ]
       }
     },
-    "/api/knowledge-blocks/{id}" : {
+    "/api/notes/{id}" : {
       "get" : {
-        "tags" : [ "knowledge-block-controller" ],
+        "tags" : [ "note-controller" ],
         "operationId" : "get_4",
         "parameters" : [ {
           "name" : "id",
@@ -580,7 +580,7 @@
         } ]
       },
       "put" : {
-        "tags" : [ "knowledge-block-controller" ],
+        "tags" : [ "note-controller" ],
         "operationId" : "update_4",
         "parameters" : [ {
           "name" : "id",
@@ -618,8 +618,107 @@
         } ]
       },
       "delete" : {
-        "tags" : [ "knowledge-block-controller" ],
+        "tags" : [ "note-controller" ],
         "operationId" : "delete_4",
+        "parameters" : [ {
+          "name" : "id",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string",
+            "format" : "uuid"
+          }
+        } ],
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/VersionRequest"
+              }
+            }
+          },
+          "required" : true
+        },
+        "responses" : {
+          "204" : {
+            "description" : "No Content"
+          }
+        },
+        "security" : [ {
+          "bearerAuth" : [ ]
+        } ]
+      }
+    },
+    "/api/knowledge-blocks/{id}" : {
+      "get" : {
+        "tags" : [ "knowledge-block-controller" ],
+        "operationId" : "get_5",
+        "parameters" : [ {
+          "name" : "id",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string",
+            "format" : "uuid"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Response"
+                }
+              }
+            }
+          }
+        },
+        "security" : [ {
+          "bearerAuth" : [ ]
+        } ]
+      },
+      "put" : {
+        "tags" : [ "knowledge-block-controller" ],
+        "operationId" : "update_5",
+        "parameters" : [ {
+          "name" : "id",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string",
+            "format" : "uuid"
+          }
+        } ],
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/UpdateRequest"
+              }
+            }
+          },
+          "required" : true
+        },
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Response"
+                }
+              }
+            }
+          }
+        },
+        "security" : [ {
+          "bearerAuth" : [ ]
+        } ]
+      },
+      "delete" : {
+        "tags" : [ "knowledge-block-controller" ],
+        "operationId" : "delete_5",
         "parameters" : [ {
           "name" : "id",
           "in" : "path",
@@ -1705,10 +1804,127 @@
         } ]
       }
     },
+    "/api/notes" : {
+      "get" : {
+        "tags" : [ "note-controller" ],
+        "operationId" : "list_4",
+        "parameters" : [ {
+          "name" : "subjectId",
+          "in" : "query",
+          "required" : false,
+          "schema" : {
+            "type" : "string",
+            "format" : "uuid"
+          }
+        }, {
+          "name" : "cursor",
+          "in" : "query",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "limit",
+          "in" : "query",
+          "required" : false,
+          "schema" : {
+            "type" : "integer",
+            "format" : "int32",
+            "default" : 100,
+            "maximum" : 200,
+            "minimum" : 1
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ListResponse"
+                }
+              }
+            }
+          }
+        },
+        "security" : [ {
+          "bearerAuth" : [ ]
+        } ]
+      },
+      "post" : {
+        "tags" : [ "note-controller" ],
+        "operationId" : "create_4",
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/CreateRequest"
+              }
+            }
+          },
+          "required" : true
+        },
+        "responses" : {
+          "201" : {
+            "description" : "Created",
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Response"
+                }
+              }
+            }
+          }
+        },
+        "security" : [ {
+          "bearerAuth" : [ ]
+        } ]
+      }
+    },
+    "/api/notes/{id}/restore" : {
+      "post" : {
+        "tags" : [ "note-controller" ],
+        "operationId" : "restore_4",
+        "parameters" : [ {
+          "name" : "id",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string",
+            "format" : "uuid"
+          }
+        } ],
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/VersionRequest"
+              }
+            }
+          },
+          "required" : true
+        },
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Response"
+                }
+              }
+            }
+          }
+        },
+        "security" : [ {
+          "bearerAuth" : [ ]
+        } ]
+      }
+    },
     "/api/knowledge-blocks" : {
       "get" : {
         "tags" : [ "knowledge-block-controller" ],
-        "operationId" : "list_4",
+        "operationId" : "list_5",
         "parameters" : [ {
           "name" : "cursor",
           "in" : "query",
@@ -1746,7 +1962,7 @@
       },
       "post" : {
         "tags" : [ "knowledge-block-controller" ],
-        "operationId" : "create_4",
+        "operationId" : "create_5",
         "requestBody" : {
           "content" : {
             "application/json" : {
@@ -1777,7 +1993,7 @@
     "/api/knowledge-blocks/{id}/restore" : {
       "post" : {
         "tags" : [ "knowledge-block-controller" ],
-        "operationId" : "restore_4",
+        "operationId" : "restore_5",
         "parameters" : [ {
           "name" : "id",
           "in" : "path",
@@ -1817,7 +2033,7 @@
     "/api/focus-sessions" : {
       "post" : {
         "tags" : [ "focus-session-controller" ],
-        "operationId" : "create_5",
+        "operationId" : "create_6",
         "requestBody" : {
           "content" : {
             "application/json" : {
@@ -2394,6 +2610,15 @@
       "get" : {
         "tags" : [ "ai-controller" ],
         "operationId" : "conversations",
+        "parameters" : [ {
+          "name" : "subjectId",
+          "in" : "query",
+          "required" : false,
+          "schema" : {
+            "type" : "string",
+            "format" : "uuid"
+          }
+        } ],
         "responses" : {
           "200" : {
             "description" : "OK",
@@ -2565,6 +2790,103 @@
               "*/*" : {
                 "schema" : {
                   "$ref" : "#/components/schemas/ChatRunStatusView"
+                }
+              }
+            }
+          }
+        },
+        "security" : [ {
+          "bearerAuth" : [ ]
+        } ]
+      }
+    },
+    "/api/ai/conversations/{conversationId}" : {
+      "get" : {
+        "tags" : [ "ai-controller" ],
+        "operationId" : "conversation",
+        "parameters" : [ {
+          "name" : "conversationId",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string",
+            "format" : "uuid"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ConversationView"
+                }
+              }
+            }
+          }
+        },
+        "security" : [ {
+          "bearerAuth" : [ ]
+        } ]
+      },
+      "delete" : {
+        "tags" : [ "ai-controller" ],
+        "operationId" : "deleteConversation",
+        "parameters" : [ {
+          "name" : "conversationId",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string",
+            "format" : "uuid"
+          }
+        }, {
+          "name" : "baseVersion",
+          "in" : "query",
+          "required" : true,
+          "schema" : {
+            "type" : "integer",
+            "format" : "int64"
+          }
+        } ],
+        "responses" : {
+          "204" : {
+            "description" : "No Content"
+          }
+        },
+        "security" : [ {
+          "bearerAuth" : [ ]
+        } ]
+      },
+      "patch" : {
+        "tags" : [ "ai-controller" ],
+        "operationId" : "renameConversation",
+        "parameters" : [ {
+          "name" : "conversationId",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string",
+            "format" : "uuid"
+          }
+        } ],
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/ConversationRenameCommand"
+              }
+            }
+          },
+          "required" : true
+        },
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ConversationView"
                 }
               }
             }
@@ -2956,65 +3278,6 @@
                 }
               }
             }
-          }
-        },
-        "security" : [ {
-          "bearerAuth" : [ ]
-        } ]
-      }
-    },
-    "/api/ai/conversations/{conversationId}" : {
-      "get" : {
-        "tags" : [ "ai-controller" ],
-        "operationId" : "conversation",
-        "parameters" : [ {
-          "name" : "conversationId",
-          "in" : "path",
-          "required" : true,
-          "schema" : {
-            "type" : "string",
-            "format" : "uuid"
-          }
-        } ],
-        "responses" : {
-          "200" : {
-            "description" : "OK",
-            "content" : {
-              "*/*" : {
-                "schema" : {
-                  "$ref" : "#/components/schemas/ConversationView"
-                }
-              }
-            }
-          }
-        },
-        "security" : [ {
-          "bearerAuth" : [ ]
-        } ]
-      },
-      "delete" : {
-        "tags" : [ "ai-controller" ],
-        "operationId" : "deleteConversation",
-        "parameters" : [ {
-          "name" : "conversationId",
-          "in" : "path",
-          "required" : true,
-          "schema" : {
-            "type" : "string",
-            "format" : "uuid"
-          }
-        }, {
-          "name" : "baseVersion",
-          "in" : "query",
-          "required" : true,
-          "schema" : {
-            "type" : "integer",
-            "format" : "int64"
-          }
-        } ],
-        "responses" : {
-          "204" : {
-            "description" : "No Content"
           }
         },
         "security" : [ {
@@ -3782,7 +4045,7 @@
           },
           "resourceType" : {
             "type" : "string",
-            "enum" : [ "SUBJECT", "SOURCE", "KNOWLEDGE_BLOCK", "TASK", "RELATION" ]
+            "enum" : [ "SUBJECT", "SOURCE", "KNOWLEDGE_BLOCK", "TASK", "RELATION", "NOTE" ]
           },
           "resourceId" : {
             "type" : "string",
@@ -3835,7 +4098,7 @@
           },
           "resourceType" : {
             "type" : "string",
-            "enum" : [ "SUBJECT", "SOURCE", "KNOWLEDGE_BLOCK", "TASK", "RELATION" ]
+            "enum" : [ "SUBJECT", "SOURCE", "KNOWLEDGE_BLOCK", "TASK", "RELATION", "NOTE" ]
           },
           "resourceId" : {
             "type" : "string",
@@ -5105,60 +5368,60 @@
           "float" : {
             "type" : "boolean"
           },
-          "missingNode" : {
-            "type" : "boolean"
-          },
-          "container" : {
-            "type" : "boolean"
-          },
-          "object" : {
-            "type" : "boolean"
-          },
-          "valueNode" : {
-            "type" : "boolean"
-          },
-          "integralNumber" : {
-            "type" : "boolean"
-          },
-          "bigInteger" : {
-            "type" : "boolean"
-          },
-          "bigDecimal" : {
-            "type" : "boolean"
-          },
-          "nodeType" : {
-            "type" : "string",
-            "enum" : [ "ARRAY", "BINARY", "BOOLEAN", "MISSING", "NULL", "NUMBER", "OBJECT", "POJO", "STRING" ]
-          },
-          "int" : {
-            "type" : "boolean"
-          },
           "string" : {
             "type" : "boolean"
           },
+          "long" : {
+            "type" : "boolean"
+          },
+          "short" : {
+            "type" : "boolean"
+          },
           "double" : {
+            "type" : "boolean"
+          },
+          "number" : {
+            "type" : "boolean"
+          },
+          "pojo" : {
+            "type" : "boolean"
+          },
+          "int" : {
             "type" : "boolean"
           },
           "textual" : {
             "type" : "boolean",
             "deprecated" : true
           },
-          "binary" : {
-            "type" : "boolean"
-          },
-          "short" : {
-            "type" : "boolean"
-          },
-          "pojo" : {
-            "type" : "boolean"
-          },
           "boolean" : {
             "type" : "boolean"
           },
-          "long" : {
+          "binary" : {
             "type" : "boolean"
           },
-          "number" : {
+          "missingNode" : {
+            "type" : "boolean"
+          },
+          "object" : {
+            "type" : "boolean"
+          },
+          "container" : {
+            "type" : "boolean"
+          },
+          "nodeType" : {
+            "type" : "string",
+            "enum" : [ "ARRAY", "BINARY", "BOOLEAN", "MISSING", "NULL", "NUMBER", "OBJECT", "POJO", "STRING" ]
+          },
+          "integralNumber" : {
+            "type" : "boolean"
+          },
+          "bigDecimal" : {
+            "type" : "boolean"
+          },
+          "valueNode" : {
+            "type" : "boolean"
+          },
+          "bigInteger" : {
             "type" : "boolean"
           },
           "floatingPointNumber" : {
@@ -5258,6 +5521,18 @@
           "updatedAt" : {
             "type" : "string",
             "format" : "date-time"
+          }
+        }
+      },
+      "ChatCitationView" : {
+        "type" : "object",
+        "properties" : {
+          "sourceId" : {
+            "type" : "string",
+            "format" : "uuid"
+          },
+          "title" : {
+            "type" : "string"
           }
         }
       },
@@ -5384,6 +5659,12 @@
           "chatProtocolVersion" : {
             "type" : "integer",
             "format" : "int32"
+          },
+          "citations" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/ChatCitationView"
+            }
           }
         }
       },
@@ -5513,6 +5794,22 @@
         },
         "required" : [ "requestId" ]
       },
+      "ConversationRenameCommand" : {
+        "type" : "object",
+        "properties" : {
+          "title" : {
+            "type" : "string",
+            "maxLength" : 240,
+            "minLength" : 0
+          },
+          "baseVersion" : {
+            "type" : "integer",
+            "format" : "int64",
+            "minimum" : 0
+          }
+        },
+        "required" : [ "title" ]
+      },
       "ListResponse" : {
         "type" : "object",
         "properties" : {
@@ -5555,6 +5852,10 @@
           "relations" : {
             "type" : "array",
             "items" : { }
+          },
+          "notes" : {
+            "type" : "array",
+            "items" : { }
           }
         }
       },
@@ -5566,7 +5867,7 @@
           },
           "resourceType" : {
             "type" : "string",
-            "enum" : [ "SUBJECT", "SOURCE", "KNOWLEDGE_BLOCK", "TASK", "RELATION" ]
+            "enum" : [ "SUBJECT", "SOURCE", "KNOWLEDGE_BLOCK", "TASK", "RELATION", "NOTE" ]
           },
           "resourceId" : {
             "type" : "string",

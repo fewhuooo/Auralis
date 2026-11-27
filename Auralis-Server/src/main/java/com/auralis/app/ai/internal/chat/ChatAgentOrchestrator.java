@@ -104,6 +104,7 @@ public class ChatAgentOrchestrator {
     private final AuralisProperties auralisProperties;
     private final ChatEvidenceHistoryProjector evidenceProjector;
     private final ChatPrivateToolEvidenceCodec evidenceCodec;
+    private final ChatCitationProjector citationProjector;
     private final ChatRawContentCapture rawContentCapture;
     private final ConcurrentHashMap<UUID, OverviewCancellation> cancellations = new ConcurrentHashMap<>();
 
@@ -129,6 +130,7 @@ public class ChatAgentOrchestrator {
         this.rawContentCapture = rawContentCapture;
         this.evidenceProjector = new ChatEvidenceHistoryProjector(this.mapper);
         this.evidenceCodec = new ChatPrivateToolEvidenceCodec(this.mapper);
+        this.citationProjector = new ChatCitationProjector(this.mapper);
     }
 
     public ChatRuntimePersistenceService.Admission admit(UUID userId, AiMessageCommand command) {
@@ -845,7 +847,10 @@ public class ChatAgentOrchestrator {
                 default -> "run.failed";
             };
             Map<String, Object> payload = switch (persistedStatus) {
-                case "COMPLETED", "CANCELLED" -> Map.of("replyMessageId", terminal.replyMessageId().toString(),
+                case "COMPLETED" -> Map.of("replyMessageId", terminal.replyMessageId().toString(),
+                        "executionActive", false,
+                        "citations", publicCitationsPayload(terminal.attempt().getPrivateToolEvidenceJson()));
+                case "CANCELLED" -> Map.of("replyMessageId", terminal.replyMessageId().toString(),
                         "executionActive", false);
                 case "UNKNOWN" -> Map.of("replyMessageId", terminal.replyMessageId().toString(),
                         "executionActive", true, "safeErrorCode", persistedSafeError == null
@@ -1253,10 +1258,20 @@ public class ChatAgentOrchestrator {
                 "safeErrorCode", safeErrorCode
         );
     }
+    private List<Map<String, Object>> publicCitationsPayload(String privateToolEvidenceJson) {
+        return citationProjector.projectFromJson(privateToolEvidenceJson).stream()
+                .map(citation -> Map.<String, Object>of(
+                        "sourceId", citation.sourceId().toString(),
+                        "title", citation.title()))
+                .toList();
+    }
+
     private void emitReplayTerminal(Consumer<ChatSseEnvelope> sink, AtomicLong sequence,
                                     ChatRunEntity run, ChatAttemptEntity attempt, boolean executionActive) {
         if (executionActive) return;
-        if ("COMPLETED".equals(run.getStatus())) emit(sink, sequence, run, attempt, null, null, "run.completed", Map.of("replayed", true, "replyMessageId", attempt.getAllocatedReplyMessageId().toString(), "executionActive", false));
+        if ("COMPLETED".equals(run.getStatus())) emit(sink, sequence, run, attempt, null, null, "run.completed",
+                Map.of("replayed", true, "replyMessageId", attempt.getAllocatedReplyMessageId().toString(),
+                        "executionActive", false, "citations", publicCitationsPayload(attempt.getPrivateToolEvidenceJson())));
         else if ("FAILED".equals(run.getStatus()))
             emit(sink, sequence, run, attempt, null, null, "run.failed", Map.of("replyMessageId", attempt.getAllocatedReplyMessageId().toString(), "safeErrorCode", attempt.getSafeErrorCode() == null ? "CHAT_RUN_FAILED" : attempt.getSafeErrorCode(), "executionActive", false));
         else if ("UNKNOWN".equals(run.getStatus()))

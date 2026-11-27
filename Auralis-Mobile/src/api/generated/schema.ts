@@ -100,7 +100,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/knowledge-blocks/{id}": {
+    "/api/notes/{id}": {
         parameters: {
             query?: never;
             header?: never;
@@ -111,6 +111,22 @@ export interface paths {
         put: operations["update_4"];
         post?: never;
         delete: operations["delete_4"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/knowledge-blocks/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_5"];
+        put: operations["update_5"];
+        post?: never;
+        delete: operations["delete_5"];
         options?: never;
         head?: never;
         patch?: never;
@@ -500,7 +516,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/knowledge-blocks": {
+    "/api/notes": {
         parameters: {
             query?: never;
             header?: never;
@@ -516,7 +532,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/knowledge-blocks/{id}/restore": {
+    "/api/notes/{id}/restore": {
         parameters: {
             query?: never;
             header?: never;
@@ -532,6 +548,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/knowledge-blocks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_5"];
+        put?: never;
+        post: operations["create_5"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/knowledge-blocks/{id}/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["restore_5"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/focus-sessions": {
         parameters: {
             query?: never;
@@ -541,7 +589,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        post: operations["create_5"];
+        post: operations["create_6"];
         delete?: never;
         options?: never;
         head?: never;
@@ -892,6 +940,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ai/conversations/{conversationId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["conversation"];
+        put?: never;
+        post?: never;
+        delete: operations["deleteConversation"];
+        options?: never;
+        head?: never;
+        patch: operations["renameConversation"];
+        trace?: never;
+    };
     "/api/sync/snapshot": {
         parameters: {
             query?: never;
@@ -1063,22 +1127,6 @@ export interface paths {
         put?: never;
         post?: never;
         delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/ai/conversations/{conversationId}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["conversation"];
-        put?: never;
-        post?: never;
-        delete: operations["deleteConversation"];
         options?: never;
         head?: never;
         patch?: never;
@@ -1403,7 +1451,7 @@ export interface components {
         MutationRequest: {
             clientMutationId: string;
             /** @enum {string} */
-            resourceType: "SUBJECT" | "SOURCE" | "KNOWLEDGE_BLOCK" | "TASK" | "RELATION";
+            resourceType: "SUBJECT" | "SOURCE" | "KNOWLEDGE_BLOCK" | "TASK" | "RELATION" | "NOTE";
             /** Format: uuid */
             resourceId: string;
             /** @enum {string} */
@@ -1425,7 +1473,7 @@ export interface components {
             /** @enum {string} */
             decision?: "PROCESSING" | "APPLIED" | "CONFLICT" | "REJECTED";
             /** @enum {string} */
-            resourceType?: "SUBJECT" | "SOURCE" | "KNOWLEDGE_BLOCK" | "TASK" | "RELATION";
+            resourceType?: "SUBJECT" | "SOURCE" | "KNOWLEDGE_BLOCK" | "TASK" | "RELATION" | "NOTE";
             /** Format: uuid */
             resourceId?: string;
             /** @enum {string} */
@@ -1936,26 +1984,26 @@ export interface components {
             empty?: boolean;
             null?: boolean;
             float?: boolean;
-            missingNode?: boolean;
-            container?: boolean;
-            object?: boolean;
-            valueNode?: boolean;
-            integralNumber?: boolean;
-            bigInteger?: boolean;
-            bigDecimal?: boolean;
-            /** @enum {string} */
-            nodeType?: "ARRAY" | "BINARY" | "BOOLEAN" | "MISSING" | "NULL" | "NUMBER" | "OBJECT" | "POJO" | "STRING";
-            int?: boolean;
             string?: boolean;
+            long?: boolean;
+            short?: boolean;
             double?: boolean;
+            number?: boolean;
+            pojo?: boolean;
+            int?: boolean;
             /** @deprecated */
             textual?: boolean;
-            binary?: boolean;
-            short?: boolean;
-            pojo?: boolean;
             boolean?: boolean;
-            long?: boolean;
-            number?: boolean;
+            binary?: boolean;
+            missingNode?: boolean;
+            object?: boolean;
+            container?: boolean;
+            /** @enum {string} */
+            nodeType?: "ARRAY" | "BINARY" | "BOOLEAN" | "MISSING" | "NULL" | "NUMBER" | "OBJECT" | "POJO" | "STRING";
+            integralNumber?: boolean;
+            bigDecimal?: boolean;
+            valueNode?: boolean;
+            bigInteger?: boolean;
             floatingPointNumber?: boolean;
             embeddedValue?: boolean;
         };
@@ -1993,6 +2041,11 @@ export interface components {
             }[];
             /** Format: date-time */
             updatedAt?: string;
+        };
+        ChatCitationView: {
+            /** Format: uuid */
+            sourceId?: string;
+            title?: string;
         };
         ChatConversationScope: {
             /** Format: uuid */
@@ -2043,6 +2096,7 @@ export interface components {
             }[];
             /** Format: int32 */
             chatProtocolVersion?: number;
+            citations?: components["schemas"]["ChatCitationView"][];
         };
         Attempt: {
             /** Format: uuid */
@@ -2097,6 +2151,11 @@ export interface components {
         ChatRetryCommand: {
             requestId: string;
         };
+        ConversationRenameCommand: {
+            title: string;
+            /** Format: int64 */
+            baseVersion?: number;
+        };
         ListResponse: {
             items?: components["schemas"]["Response"][];
             nextCursor?: string;
@@ -2109,11 +2168,12 @@ export interface components {
             knowledgeBlocks?: unknown[];
             tasks?: unknown[];
             relations?: unknown[];
+            notes?: unknown[];
         };
         ChangeResponse: {
             cursor?: string;
             /** @enum {string} */
-            resourceType?: "SUBJECT" | "SOURCE" | "KNOWLEDGE_BLOCK" | "TASK" | "RELATION";
+            resourceType?: "SUBJECT" | "SOURCE" | "KNOWLEDGE_BLOCK" | "TASK" | "RELATION" | "NOTE";
             /** Format: uuid */
             resourceId?: string;
             /** @enum {string} */
@@ -2804,6 +2864,78 @@ export interface operations {
         };
     };
     delete_4: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VersionRequest"];
+            };
+        };
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_5: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": components["schemas"]["Response"];
+                };
+            };
+        };
+    };
+    update_5: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": components["schemas"]["Response"];
+                };
+            };
+        };
+    };
+    delete_5: {
         parameters: {
             query?: never;
             header?: never;
@@ -3590,6 +3722,7 @@ export interface operations {
     list_4: {
         parameters: {
             query?: {
+                subjectId?: string;
                 cursor?: string;
                 limit?: number;
             };
@@ -3660,7 +3793,80 @@ export interface operations {
             };
         };
     };
+    list_5: {
+        parameters: {
+            query?: {
+                cursor?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": components["schemas"]["ListResponse"];
+                };
+            };
+        };
+    };
     create_5: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": components["schemas"]["Response"];
+                };
+            };
+        };
+    };
+    restore_5: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VersionRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": components["schemas"]["Response"];
+                };
+            };
+        };
+    };
+    create_6: {
         parameters: {
             query?: never;
             header?: never;
@@ -4123,7 +4329,9 @@ export interface operations {
     };
     conversations: {
         parameters: {
-            query?: never;
+            query?: {
+                subjectId?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -4235,6 +4443,76 @@ export interface operations {
                 };
                 content: {
                     "*/*": components["schemas"]["ChatRunStatusView"];
+                };
+            };
+        };
+    };
+    conversation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                conversationId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": components["schemas"]["ConversationView"];
+                };
+            };
+        };
+    };
+    deleteConversation: {
+        parameters: {
+            query: {
+                baseVersion: number;
+            };
+            header?: never;
+            path: {
+                conversationId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    renameConversation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                conversationId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConversationRenameCommand"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": components["schemas"]["ConversationView"];
                 };
             };
         };
@@ -4483,50 +4761,6 @@ export interface operations {
                 content: {
                     "*/*": components["schemas"]["AiModelListView"];
                 };
-            };
-        };
-    };
-    conversation: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                conversationId: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "*/*": components["schemas"]["ConversationView"];
-                };
-            };
-        };
-    };
-    deleteConversation: {
-        parameters: {
-            query: {
-                baseVersion: number;
-            };
-            header?: never;
-            path: {
-                conversationId: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description No Content */
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
             };
         };
     };

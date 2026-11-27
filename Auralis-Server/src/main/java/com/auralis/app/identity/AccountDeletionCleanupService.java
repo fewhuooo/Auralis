@@ -189,6 +189,7 @@ public class AccountDeletionCleanupService {
         jdbcTemplate.update("delete from conversations where user_id = ?", userId);
         jdbcTemplate.update("delete from relations where user_id = ?", userId);
         jdbcTemplate.update("delete from tasks where user_id = ?", userId);
+        jdbcTemplate.update("delete from notes where user_id = ?", userId);
         jdbcTemplate.update("delete from knowledge_blocks where user_id = ?", userId);
         jdbcTemplate.update("delete from sources where user_id = ?", userId);
         jdbcTemplate.update("delete from assets where user_id = ?", userId);

@@ -176,7 +176,7 @@ public class RelationService {
     @EventListener
     @Transactional
     public void onResourceDeleted(ResourceDeletedEvent event) {
-        if (event.resourceType() == ResourceType.RELATION) {
+        if (event.resourceType() == ResourceType.RELATION || event.resourceType() == ResourceType.NOTE) {
             return;
         }
         RelationNodeType nodeType = RelationNodeType.valueOf(event.resourceType().name());

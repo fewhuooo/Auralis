@@ -17,6 +17,7 @@ import java.util.UUID;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -90,8 +91,10 @@ public class AiController {
     }
 
     @GetMapping("/conversations")
-    public List<ConversationView> conversations(@AuthenticationPrincipal AuthenticatedUser principal) {
-        return conversationService.list(principal.userId());
+    public List<ConversationView> conversations(
+            @AuthenticationPrincipal AuthenticatedUser principal,
+            @RequestParam(required = false) UUID subjectId) {
+        return conversationService.list(principal.userId(), subjectId);
     }
 
     @PostMapping("/conversations")
@@ -108,6 +111,14 @@ public class AiController {
             @AuthenticationPrincipal AuthenticatedUser principal,
             @PathVariable UUID conversationId) {
         return conversationService.get(principal.userId(), conversationId);
+    }
+
+    @PatchMapping("/conversations/{conversationId}")
+    public ConversationView renameConversation(
+            @AuthenticationPrincipal AuthenticatedUser principal,
+            @PathVariable UUID conversationId,
+            @Valid @RequestBody ConversationRenameCommand command) {
+        return conversationService.rename(principal.userId(), conversationId, command.baseVersion(), command.title());
     }
 
     @DeleteMapping("/conversations/{conversationId}")

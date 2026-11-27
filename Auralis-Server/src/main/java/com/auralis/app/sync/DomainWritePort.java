@@ -6,6 +6,8 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.NullNode;
 import com.auralis.app.knowledge.KnowledgeBlockCommand;
 import com.auralis.app.knowledge.KnowledgeBlockService;
+import com.auralis.app.note.NoteCommand;
+import com.auralis.app.note.NoteService;
 import com.auralis.app.relation.RelationCommand;
 import com.auralis.app.relation.RelationService;
 import com.auralis.app.source.SourceCommand;
@@ -30,6 +32,7 @@ public class DomainWritePort {
     private final SubjectService subjectService;
     private final SourceService sourceService;
     private final KnowledgeBlockService knowledgeBlockService;
+    private final NoteService noteService;
     private final TaskService taskService;
     private final RelationService relationService;
 
@@ -38,12 +41,14 @@ public class DomainWritePort {
             SubjectService subjectService,
             SourceService sourceService,
             KnowledgeBlockService knowledgeBlockService,
+            NoteService noteService,
             TaskService taskService,
             RelationService relationService) {
         this.objectMapper = objectMapper;
         this.subjectService = subjectService;
         this.sourceService = sourceService;
         this.knowledgeBlockService = knowledgeBlockService;
+        this.noteService = noteService;
         this.taskService = taskService;
         this.relationService = relationService;
     }
@@ -56,6 +61,7 @@ public class DomainWritePort {
             case KNOWLEDGE_BLOCK -> applyKnowledgeBlock(userId, mutation, payload);
             case TASK -> applyTask(userId, mutation, payload);
             case RELATION -> applyRelation(userId, mutation, payload);
+            case NOTE -> applyNote(userId, mutation, payload);
         };
     }
 
@@ -105,6 +111,16 @@ public class DomainWritePort {
             case UPDATE -> relationService.update(userId, mutation.resourceId(), mutation.baseVersion(), command(payload, RelationCommand.class));
             case DELETE -> { relationService.delete(userId, mutation.resourceId(), mutation.baseVersion()); yield null; }
             case RESTORE -> relationService.restore(userId, mutation.resourceId(), mutation.baseVersion());
+            case SCHEDULE_INSERTION, SCHEDULE_SWAP -> throw unsupportedScheduleMutation();
+        };
+    }
+
+    private Object applyNote(UUID userId, SyncMutation mutation, JsonNode payload) {
+        return switch (mutation.mutationType()) {
+            case CREATE -> noteService.create(userId, mutation.resourceId(), command(payload, NoteCommand.class));
+            case UPDATE -> noteService.update(userId, mutation.resourceId(), mutation.baseVersion(), command(payload, NoteCommand.class));
+            case DELETE -> { noteService.delete(userId, mutation.resourceId(), mutation.baseVersion()); yield null; }
+            case RESTORE -> noteService.restore(userId, mutation.resourceId(), mutation.baseVersion());
             case SCHEDULE_INSERTION, SCHEDULE_SWAP -> throw unsupportedScheduleMutation();
         };
     }
