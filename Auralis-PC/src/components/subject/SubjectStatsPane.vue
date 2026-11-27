@@ -197,7 +197,7 @@
           <div class="subject-stats__section-header">
             <div class="subject-stats__section-title-wrap">
               <h3 id="subject-stats-trend">学习活力与走势</h3>
-              <p class="subject-stats__section-caption">近 {{ days }} 天每日有效复习次数与学习完成频次</p>
+              <p class="subject-stats__section-caption">近 {{ displayedDaysCount }} 天每日有效复习次数与学习完成频次</p>
             </div>
             <div class="subject-stats__range-toggle" role="group" aria-label="统计时间范围">
               <button
@@ -234,14 +234,14 @@
               <div class="subject-stats__activity-sep"></div>
               <div class="subject-stats__activity-cell">
                 <div class="subject-stats__activity-text">
-                  <span class="subject-stats__activity-label">{{ days }} 天累计复习</span>
+                  <span class="subject-stats__activity-label">{{ displayedDaysCount }} 天累计复习</span>
                   <strong class="subject-stats__activity-val">{{ totals.events }} <small>次</small></strong>
                 </div>
               </div>
               <div class="subject-stats__activity-sep"></div>
               <div class="subject-stats__activity-cell">
                 <div class="subject-stats__activity-text">
-                  <span class="subject-stats__activity-label">{{ days }} 天完成学习</span>
+                  <span class="subject-stats__activity-label">{{ displayedDaysCount }} 天完成学习</span>
                   <strong class="subject-stats__activity-val">{{ totals.learningCompletions }} <small>次</small></strong>
                 </div>
               </div>
@@ -250,10 +250,10 @@
             <!-- 每日活跃走势柱状图 -->
             <div
               class="subject-stats__chart"
-              :class="{ 'is-30-days': days === 30 }"
+              :class="{ 'is-30-days': displayedDaysCount === 30 }"
               :style="{ gridTemplateColumns: `repeat(${stats.daily.length}, minmax(0, 1fr))` }"
               role="img"
-              :aria-label="`近 ${days} 天每日学习趋势`"
+              :aria-label="`近 ${displayedDaysCount} 天每日学习趋势`"
             >
               <div
                 v-for="(day, index) in stats.daily"
@@ -266,7 +266,7 @@
                 @focus="showZenTooltip($event, `day-${day.date}`, formatDayTooltip(day))"
                 @blur="hideZenTooltip"
               >
-                <span v-if="days === 7" class="subject-stats__chart-val">{{ dayActivityCount(day) }}</span>
+                <span v-if="displayedDaysCount <= 7" class="subject-stats__chart-val">{{ dayActivityCount(day) }}</span>
                 <div class="subject-stats__chart-groove">
                   <span class="subject-stats__chart-bar" :style="{ height: `${barHeight(dayActivityCount(day))}%` }"></span>
                 </div>
@@ -374,7 +374,7 @@ import {
   IconCircleCheck,
   IconArrowRight,
 } from '@tabler/icons-vue'
-import { useStatsStore } from '@/store/useStatsStore'
+import { useStatsStore, type SubjectStatsModel } from '@/store/useStatsStore'
 import { useAuthStore } from '@/store/useAuthStore'
 import { useSubjectStore } from '@/store/useSubjectStore'
 import { useSyncStore } from '@/store/useSyncStore'
@@ -401,11 +401,33 @@ const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
 const currentSubject = computed(() => subjectStore.subjects.find((s) => s.id === props.subjectId))
 const currentSubjectName = computed(() => currentSubject.value?.name || '当前学科')
 
-const stats = computed(() => subjectStats.value?.subjectId === props.subjectId
+const lastValidStats = ref<SubjectStatsModel | null>(null)
+
+const freshStats = computed(() => subjectStats.value?.subjectId === props.subjectId
   && subjectStats.value.timeZone === timeZone
   && subjectStats.value.daily.length === days.value
   ? subjectStats.value
   : null)
+
+watch(
+  freshStats,
+  (next) => {
+    if (next) {
+      lastValidStats.value = next
+    }
+  },
+  { immediate: true, flush: 'sync' },
+)
+
+const stats = computed(() => {
+  if (freshStats.value) return freshStats.value
+  if (lastValidStats.value?.subjectId === props.subjectId && lastValidStats.value?.timeZone === timeZone) {
+    return lastValidStats.value
+  }
+  return null
+})
+
+const displayedDaysCount = computed(() => stats.value?.daily.length ?? days.value)
 
 const sourceTotal = computed(() => {
   if (!stats.value) return 0
@@ -571,6 +593,13 @@ function openReviews(state: 'pending-learning' | 'reviewing' | 'mastered'): void
   }
   void router.replace(target)
 }
+
+watch([
+  () => props.subjectId,
+  accountKey,
+], () => {
+  lastValidStats.value = null
+}, { flush: 'sync' })
 
 watch([
   () => props.subjectId,
