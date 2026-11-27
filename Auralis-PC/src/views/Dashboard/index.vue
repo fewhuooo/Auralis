@@ -51,94 +51,36 @@
             <span>{{ t({ 'zh-CN': '今日专注 {duration}', en: 'Focused {duration}', ja: '今日の集中 {duration}' }, { duration: todayFocusLabel }) }}</span>
           </span>
         </div>
-      </section>
-
-      <!-- 2. Quick Capture Bar -->
-      <section class="launchpad-card quick-capture-card" :aria-label="t({ 'zh-CN': '快速捕获', en: 'Quick capture', ja: 'クイック入力' })">
-        <div class="quick-capture-actions">
-          <button type="button" class="capture-btn is-primary" @click="openQuickImportDialog">
-            <IconUpload :size="16" :stroke-width="2" />
-            <span>{{ t({ 'zh-CN': '导入资料', en: 'Import file', ja: '資料を取り込む' }) }}</span>
-          </button>
-          <button type="button" class="capture-btn" @click="openCreateTaskDialog">
-            <IconPlus :size="16" :stroke-width="2.1" />
-            <span>{{ t({ 'zh-CN': '速记待办', en: 'Quick to-do', ja: 'タスクを追加' }) }}</span>
-          </button>
-          <button
-            type="button"
-            class="capture-btn"
-            :class="{ 'is-focus-running': isPomodoroRunning }"
-            @click="router.push('/pomodoro')"
-          >
-            <span v-if="isPomodoroRunning" class="live-focus-dot" aria-hidden="true"></span>
-            <IconPlayerPlay v-else :size="15" :stroke-width="2" />
-            <span>{{ isPomodoroRunning
-              ? t({ 'zh-CN': '专注中 · 返回', en: 'Focusing · Open', ja: '集中中 · 開く' })
-              : t({ 'zh-CN': '立即专注', en: 'Focus now', ja: '今すぐ集中' }) }}</span>
-          </button>
-        </div>
-        <p class="capture-drag-hint">
-          {{ t({ 'zh-CN': '也可将本地 PDF / Word / PPT 直接拖入首页任意位置导入', en: 'Tip: drag PDF, Word, or PPT files anywhere onto this page to import', ja: 'PDF / Word / PPT ファイルをこの画面にドラッグしても取り込めます' }) }}
-        </p>
-      </section>
-
-      <!-- 3. Today's Due Reviews -->
-      <section class="launchpad-card review-launchpad-card">
-        <div class="card-section-header">
-          <div class="card-section-title-wrap">
-            <h2 class="card-section-title">{{ t({ 'zh-CN': '今日待复习', en: 'Due for review today', ja: '今日の復習' }) }}</h2>
-            <span v-if="totalDueReviewCount > 0" class="section-count-pill">
-              {{ t({ 'zh-CN': '{count} 张', en: '{count} cards', ja: '{count}件' }, { count: totalDueReviewCount }) }}
-            </span>
+        <div class="hero-actions-row" :aria-label="t({ 'zh-CN': '快速捕获', en: 'Quick capture', ja: 'クイック入力' })">
+          <div class="hero-action-group">
+            <button type="button" class="hero-action-btn is-primary" @click="openQuickImportDialog">
+              <IconUpload :size="15" :stroke-width="2" />
+              <span>{{ t({ 'zh-CN': '导入资料', en: 'Import file', ja: '資料を取り込む' }) }}</span>
+            </button>
+            <button type="button" class="hero-action-btn" @click="openCreateTaskDialog">
+              <IconPlus :size="15" :stroke-width="2.1" />
+              <span>{{ t({ 'zh-CN': '速记待办', en: 'Quick to-do', ja: 'タスクを追加' }) }}</span>
+            </button>
+            <button
+              type="button"
+              class="hero-action-btn"
+              :class="{ 'is-focus-running': isPomodoroRunning }"
+              @click="router.push('/pomodoro')"
+            >
+              <span v-if="isPomodoroRunning" class="live-focus-dot" aria-hidden="true"></span>
+              <IconPlayerPlay v-else :size="14" :stroke-width="2" />
+              <span>{{ isPomodoroRunning
+                ? t({ 'zh-CN': '专注中 · 返回', en: 'Focusing · Open', ja: '集中中 · 開く' })
+                : t({ 'zh-CN': '立即专注', en: 'Focus now', ja: '今すぐ集中' }) }}</span>
+            </button>
           </div>
-          <button type="button" class="section-link-btn" @click="router.push('/subjects')">
-            <span>{{ t({ 'zh-CN': '学科大厅', en: 'Subjects', ja: '科目一覧' }) }}</span>
-            <IconChevronRight :size="13" :stroke-width="2.1" />
-          </button>
-        </div>
-
-        <div v-if="isLoadingDueReviews && reviewSubjects.length === 0" class="review-status-line" role="status">
-          {{ t({ 'zh-CN': '正在汇总各学科到期复习…', en: 'Checking due reviews across subjects…', ja: '科目ごとの復習予定を確認中…' }) }}
-        </div>
-        <div v-else-if="reviewSubjects.length > 0" class="review-subject-list">
-          <button
-            v-for="item in reviewSubjects"
-            :key="item.subjectId"
-            type="button"
-            class="review-subject-row"
-            @click="openSubjectReview(item)"
-          >
-            <span class="review-subject-icon">
-              <component :is="getSubjectIconComponent(item.subjectIcon)" :size="17" :stroke-width="1.8" />
-            </span>
-            <div class="review-subject-info">
-              <span class="review-subject-name">{{ item.subjectName }}</span>
-              <span class="review-subject-breakdown">
-                <template v-if="item.dueCount > 0 && item.pendingLearningCount > 0">
-                  {{ t({ 'zh-CN': '到期 {due} · 待学 {learn}', en: '{due} due · {learn} new', ja: '期限 {due} · 未学習 {learn}' }, { due: item.dueCount, learn: item.pendingLearningCount }) }}
-                </template>
-                <template v-else-if="item.dueCount > 0">
-                  {{ t({ 'zh-CN': '今日到期 {due} 张', en: '{due} cards due today', ja: '今日の期限 {due}件' }, { due: item.dueCount }) }}
-                </template>
-                <template v-else>
-                  {{ t({ 'zh-CN': '待初学 {learn} 张', en: '{learn} ready to learn', ja: '未学習 {learn}件' }, { learn: item.pendingLearningCount }) }}
-                </template>
-              </span>
-            </div>
-            <span class="review-count-badge">{{ item.totalCount }}</span>
-            <span class="review-go-cta">
-              {{ t({ 'zh-CN': '去复习', en: 'Review', ja: '復習へ' }) }}
-              <IconArrowRight :size="13" :stroke-width="2.1" />
-            </span>
-          </button>
-        </div>
-        <div v-else class="review-cleared-banner">
-          <IconCircleCheck :size="16" :stroke-width="2" class="review-cleared-icon" />
-          <span class="review-cleared-text">{{ t({ 'zh-CN': '今日复习已清零，保持节奏', en: 'All reviews cleared for today', ja: '今日の復習はすべて完了しています' }) }}</span>
+          <span class="hero-drag-hint">
+            {{ t({ 'zh-CN': '支持直接拖入 PDF / Word / PPT', en: 'Drag PDF, Word, or PPT anywhere to import', ja: 'PDF / Word / PPT をドラッグして取り込み' }) }}
+          </span>
         </div>
       </section>
 
-      <!-- 4. Continue Studying (Recent Files / Subjects or Calm Onboarding) -->
+      <!-- 2. Continue Studying (Recent Files / Subjects or Calm Onboarding) -->
       <section class="launchpad-card continue-learning-card">
         <div class="card-section-header">
           <div class="card-section-title-wrap">
@@ -162,28 +104,34 @@
           <p class="onboarding-lead">{{ t({ 'zh-CN': '三步开启你的今日学习空间：', en: 'Get started in three simple steps:', ja: '3ステップで学習スペースを始めましょう：' }) }}</p>
           <div class="onboarding-steps">
             <button type="button" class="onboarding-step" @click="router.push('/subjects')">
-              <span class="step-index">1</span>
+              <div class="onboarding-step-top">
+                <span class="step-index">1</span>
+                <IconArrowRight :size="14" :stroke-width="2" class="step-arrow" />
+              </div>
               <div class="step-copy">
                 <strong>{{ t({ 'zh-CN': '创建第一门学科', en: 'Create your first subject', ja: '最初の科目を作成' }) }}</strong>
                 <span>{{ t({ 'zh-CN': '按课程或备考目标整理资料与知识块', en: 'Organize materials and notes by course', ja: 'コース別に資料と知識を整理' }) }}</span>
               </div>
-              <IconArrowRight :size="14" :stroke-width="2" class="step-arrow" />
             </button>
             <button type="button" class="onboarding-step" @click="router.push('/subjects')">
-              <span class="step-index">2</span>
+              <div class="onboarding-step-top">
+                <span class="step-index">2</span>
+                <IconArrowRight :size="14" :stroke-width="2" class="step-arrow" />
+              </div>
               <div class="step-copy">
                 <strong>{{ t({ 'zh-CN': '导入学习资料', en: 'Import study materials', ja: '学習資料を取り込む' }) }}</strong>
                 <span>{{ t({ 'zh-CN': '拖入 PDF、PPT 或 Word 开启 AI 伴读', en: 'Drop PDF, PPT, or Word files to study with AI', ja: 'PDF・PPT・Word で AI 伴読を開始' }) }}</span>
               </div>
-              <IconArrowRight :size="14" :stroke-width="2" class="step-arrow" />
             </button>
             <button type="button" class="onboarding-step" @click="openCreateTaskDialog">
-              <span class="step-index">3</span>
+              <div class="onboarding-step-top">
+                <span class="step-index">3</span>
+                <IconPlus :size="14" :stroke-width="2" class="step-arrow" />
+              </div>
               <div class="step-copy">
                 <strong>{{ t({ 'zh-CN': '记录第一项任务', en: 'Add your first study task', ja: '最初のタスクを記録' }) }}</strong>
                 <span>{{ t({ 'zh-CN': '加入右侧待办，随时拖入时间线或开启专注', en: 'Keep your next focus block visible right here', ja: '右のリストから予定や集中タイマーへ連携' }) }}</span>
               </div>
-              <IconPlus :size="14" :stroke-width="2" class="step-arrow" />
             </button>
           </div>
         </div>
@@ -216,6 +164,64 @@
         </div>
         <div v-else class="continue-empty-line">
           <span>{{ t({ 'zh-CN': '打开任意学科资料后，这里会自动展示你的最近学习现场', en: 'Open any subject or file to resume quickly from here', ja: '科目や資料を開くと、ここに再開カードが表示されます' }) }}</span>
+        </div>
+      </section>
+
+      <!-- 3. Today's Due Reviews -->
+      <section class="launchpad-card review-launchpad-card">
+        <div class="card-section-header">
+          <div class="card-section-title-wrap">
+            <h2 class="card-section-title">{{ t({ 'zh-CN': '今日待复习', en: 'Due for review today', ja: '今日の復習' }) }}</h2>
+            <span v-if="totalDueReviewCount > 0" class="section-count-pill">
+              {{ t({ 'zh-CN': '{count} 张', en: '{count} cards', ja: '{count}件' }, { count: totalDueReviewCount }) }}
+            </span>
+          </div>
+          <button type="button" class="section-link-btn" @click="router.push('/subjects')">
+            <span>{{ t({ 'zh-CN': '学科大厅', en: 'Subjects', ja: '科目一覧' }) }}</span>
+            <IconChevronRight :size="13" :stroke-width="2.1" />
+          </button>
+        </div>
+
+        <div v-if="isLoadingDueReviews && reviewSubjects.length === 0" class="review-status-line" role="status">
+          {{ t({ 'zh-CN': '正在汇总各学科到期复习…', en: 'Checking due reviews across subjects…', ja: '科目ごとの復習予定を確認中…' }) }}
+        </div>
+        <div v-else-if="reviewSubjects.length > 0" class="review-subject-grid">
+          <button
+            v-for="item in reviewSubjects"
+            :key="item.subjectId"
+            type="button"
+            class="review-subject-card"
+            @click="openSubjectReview(item)"
+          >
+            <div class="review-card-top">
+              <span class="review-subject-icon">
+                <component :is="getSubjectIconComponent(item.subjectIcon)" :size="15" :stroke-width="1.8" />
+              </span>
+              <span class="review-subject-name" :title="item.subjectName">{{ item.subjectName }}</span>
+              <span class="review-count-badge">{{ item.totalCount }}</span>
+            </div>
+            <div class="review-card-bottom">
+              <span class="review-subject-breakdown">
+                <template v-if="item.dueCount > 0 && item.pendingLearningCount > 0">
+                  {{ t({ 'zh-CN': '到期 {due} · 待学 {learn}', en: '{due} due · {learn} new', ja: '期限 {due} · 未学習 {learn}' }, { due: item.dueCount, learn: item.pendingLearningCount }) }}
+                </template>
+                <template v-else-if="item.dueCount > 0">
+                  {{ t({ 'zh-CN': '今日到期 {due} 张', en: '{due} cards due today', ja: '今日の期限 {due}件' }, { due: item.dueCount }) }}
+                </template>
+                <template v-else>
+                  {{ t({ 'zh-CN': '待初学 {learn} 张', en: '{learn} ready to learn', ja: '未学習 {learn}件' }, { learn: item.pendingLearningCount }) }}
+                </template>
+              </span>
+              <span class="review-go-cta">
+                {{ t({ 'zh-CN': '去复习', en: 'Review', ja: '復習へ' }) }}
+                <IconArrowRight :size="12" :stroke-width="2.1" />
+              </span>
+            </div>
+          </button>
+        </div>
+        <div v-else class="review-cleared-banner">
+          <IconCircleCheck :size="16" :stroke-width="2" class="review-cleared-icon" />
+          <span class="review-cleared-text">{{ t({ 'zh-CN': '今日复习已清零，保持节奏', en: 'All reviews cleared for today', ja: '今日の復習はすべて完了しています' }) }}</span>
         </div>
       </section>
     </main>
@@ -1724,55 +1730,70 @@ html.dark .section-link-btn:hover {
   color: #e6dfd8;
 }
 
-/* Quick Capture Bar */
-.quick-capture-card {
-  gap: 9px;
-}
-
-.quick-capture-actions {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+/* Hero Quick Actions (Inline compact buttons inside Hero) */
+.hero-actions-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
   gap: 10px;
+  border-top: 1px solid var(--card-border-color);
+  padding-top: 11px;
+  margin-top: 2px;
 }
 
-.capture-btn {
+.hero-action-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.hero-action-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 7px;
-  height: 40px;
+  gap: 6px;
+  width: auto;
+  height: 32px;
   padding: 0 12px;
-  border-radius: 12px;
+  border-radius: 9px;
   border: 1px solid var(--card-border-color);
   background: var(--surface-inner);
   color: var(--text-primary);
   font-size: var(--font-size-body-sm, 13px);
   font-weight: 650;
   cursor: pointer;
+  white-space: nowrap;
   transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-.capture-btn:hover {
+.hero-action-btn:hover {
   border-color: rgba(139, 154, 110, 0.5);
   background: rgba(139, 154, 110, 0.1);
   transform: translateY(-1px);
 }
 
-.capture-btn.is-primary {
+.hero-action-btn.is-primary {
   background: var(--accent-gradient);
   border-color: transparent;
   color: #ffffff;
-  box-shadow: 0 3px 10px rgba(139, 154, 110, 0.28);
+  box-shadow: 0 2px 8px rgba(139, 154, 110, 0.28);
 }
 
-.capture-btn.is-primary:hover {
+.hero-action-btn.is-primary:hover {
   opacity: 0.94;
   background: var(--accent-gradient);
 }
 
-.capture-btn.is-focus-running {
+.hero-action-btn.is-focus-running {
   border-color: rgba(139, 154, 110, 0.55);
   background: rgba(139, 154, 110, 0.14);
+  color: var(--accent-text-emphasis);
+}
+
+.hero-action-btn.is-focus-running:hover {
+  background: rgba(139, 154, 110, 0.22);
 }
 
 .live-focus-dot {
@@ -1783,13 +1804,17 @@ html.dark .section-link-btn:hover {
   box-shadow: 0 0 0 3px rgba(139, 154, 110, 0.22);
 }
 
-.capture-drag-hint {
-  margin: 0;
+.hero-drag-hint {
   font-size: var(--font-size-caption, 12px);
   color: var(--text-muted);
+  white-space: nowrap;
 }
 
 /* Today's Due Reviews */
+.review-launchpad-card {
+  flex: 1 0 auto;
+}
+
 .review-status-line,
 .continue-loading-line,
 .continue-empty-line {
@@ -1798,36 +1823,43 @@ html.dark .section-link-btn:hover {
   padding: 4px 2px;
 }
 
-.review-subject-list {
+.review-subject-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.review-subject-card {
   display: flex;
   flex-direction: column;
   gap: 8px;
-}
-
-.review-subject-row {
-  display: flex;
-  align-items: center;
-  gap: 11px;
-  width: 100%;
-  padding: 10px 12px;
+  padding: 12px 13px;
   border-radius: 12px;
   background: var(--surface-inner);
   border: 1px solid var(--card-border-color);
   cursor: pointer;
   text-align: left;
+  min-width: 0;
   transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-.review-subject-row:hover {
+.review-subject-card:hover {
   border-color: rgba(139, 154, 110, 0.5);
   background: rgba(139, 154, 110, 0.1);
   transform: translateY(-1px);
 }
 
+.review-card-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
 .review-subject-icon {
-  width: 32px;
-  height: 32px;
-  border-radius: 9px;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
   background: var(--color-primary-light);
   color: var(--color-primary-accent);
   display: flex;
@@ -1836,26 +1868,15 @@ html.dark .section-link-btn:hover {
   flex-shrink: 0;
 }
 
-.review-subject-info {
+.review-subject-name {
   flex: 1;
   min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.review-subject-name {
   font-size: var(--font-size-body-sm, 13px);
   font-weight: 700;
   color: var(--text-primary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-.review-subject-breakdown {
-  font-size: var(--font-size-caption, 12px);
-  color: var(--text-muted);
 }
 
 .review-count-badge {
@@ -1874,6 +1895,24 @@ html.dark .section-link-btn:hover {
   flex-shrink: 0;
 }
 
+.review-card-bottom {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.review-subject-breakdown {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--font-size-caption, 12px);
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .review-go-cta {
   display: inline-flex;
   align-items: center;
@@ -1888,10 +1927,7 @@ html.dark .section-link-btn:hover {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 10px 12px;
-  border-radius: 12px;
-  background: var(--surface-inner);
-  border: 1px solid var(--card-border-color);
+  padding: 4px 2px;
   color: var(--text-secondary);
   font-size: var(--font-size-body-sm, 13px);
   font-weight: 600;
@@ -1903,11 +1939,6 @@ html.dark .section-link-btn:hover {
 }
 
 /* Continue Studying Grid */
-.continue-learning-card {
-  flex: 1 0 auto;
-  min-height: 170px;
-}
-
 .continue-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -2011,27 +2042,37 @@ html.dark .continue-item-badge {
 }
 
 .onboarding-steps {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
 }
 
 .onboarding-step {
   display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 10px 12px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  padding: 12px;
   border-radius: 12px;
   background: var(--surface-inner);
   border: 1px solid var(--card-border-color);
   cursor: pointer;
   text-align: left;
+  min-width: 0;
   transition: all 0.2s ease;
 }
 
 .onboarding-step:hover {
   border-color: rgba(139, 154, 110, 0.5);
   background: rgba(139, 154, 110, 0.08);
+  transform: translateY(-1px);
+}
+
+.onboarding-step-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 
 .step-index {
@@ -2039,7 +2080,7 @@ html.dark .continue-item-badge {
   height: 24px;
   border-radius: 50%;
   background: var(--color-primary-light);
-  color: var(--color-primary-accent);
+  color: var(--accent-text-emphasis);
   font-size: 12px;
   font-weight: 750;
   display: flex;
@@ -2053,17 +2094,19 @@ html.dark .continue-item-badge {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
 }
 
 .step-copy strong {
   font-size: var(--font-size-body-sm, 13px);
   color: var(--text-primary);
+  line-height: 1.35;
 }
 
 .step-copy span {
   font-size: var(--font-size-caption, 12px);
   color: var(--text-muted);
+  line-height: 1.4;
 }
 
 .step-arrow {
@@ -2823,13 +2866,9 @@ html.dark .todo-due-badge.is-overdue {
     gap: calc(12px - var(--layout-gap-reduction));
   }
 
-  .quick-capture-actions {
-    gap: 8px;
-  }
-
-  .capture-btn {
+  .hero-action-btn {
     font-size: 12px;
-    padding: 0 8px;
+    padding: 0 10px;
   }
 }
 
@@ -2847,7 +2886,9 @@ html.dark .todo-due-badge.is-overdue {
     min-height: 520px;
   }
 
-  .continue-grid {
+  .continue-grid,
+  .review-subject-grid,
+  .onboarding-steps {
     grid-template-columns: 1fr;
   }
 }
