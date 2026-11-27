@@ -167,13 +167,16 @@
         </div>
       </section>
 
-      <!-- 3. Today's Due Reviews (Quiet Minimal Cards directly on Canvas) -->
-      <section class="launchpad-section review-launchpad-section">
-        <div class="section-header-bar">
+      <!-- 3. Today's Due Reviews (Single Pure-White Rounded Panel List) -->
+      <section class="review-launchpad-section">
+        <div class="review-panel-header">
           <div class="section-title-wrap">
             <h2 class="section-heading">{{ t({ 'zh-CN': '今日待复习', en: 'Due for review today', ja: '今日の復習' }) }}</h2>
-            <span v-if="totalDueReviewCount > 0" class="section-count-text">
-              {{ t({ 'zh-CN': '{count} 张', en: '{count} cards', ja: '{count}件' }, { count: totalDueReviewCount }) }}
+            <span v-if="totalDueOnlyCount > 0" class="section-count-text">
+              {{ t({ 'zh-CN': '{count} 到期', en: '{count} due', ja: '期限 {count}' }, { count: totalDueOnlyCount }) }}
+            </span>
+            <span v-else-if="totalDueReviewCount > 0" class="section-count-text">
+              {{ t({ 'zh-CN': '{count} 待学', en: '{count} new', ja: '未学習 {count}' }, { count: totalDueReviewCount }) }}
             </span>
           </div>
           <button type="button" class="section-link-btn" @click="router.push('/subjects')">
@@ -182,47 +185,89 @@
           </button>
         </div>
 
-        <div v-if="isLoadingDueReviews && reviewSubjects.length === 0" class="review-status-line" role="status">
+        <div v-if="isLoadingDueReviews && reviewSubjects.length === 0" class="review-panel-empty" role="status">
           {{ t({ 'zh-CN': '正在汇总各学科到期复习…', en: 'Checking due reviews across subjects…', ja: '科目ごとの復習予定を確認中…' }) }}
         </div>
-        <div v-else-if="reviewSubjects.length > 0" class="review-subject-grid">
-          <button
-            v-for="item in reviewSubjects"
-            :key="item.subjectId"
-            type="button"
-            class="review-subject-card"
-            :aria-describedby="zenTooltip?.key === `review:${item.subjectId}` ? 'dashboard-zen-tooltip' : undefined"
-            @click="openSubjectReview(item)"
-            @mouseenter="item.subjectName.length > 12 && showZenTooltip($event, `review:${item.subjectId}`, item.subjectName)"
-            @mouseleave="hideZenTooltip"
-            @focus="item.subjectName.length > 12 && showZenTooltip($event, `review:${item.subjectId}`, item.subjectName)"
-            @blur="hideZenTooltip"
-          >
-            <div class="review-card-top">
+        <div v-else-if="reviewSubjects.length > 0" class="review-panel-list" @scroll.passive="hideZenTooltip">
+          <template v-if="dueReviewSubjects.length > 0">
+            <button
+              v-for="item in dueReviewSubjects"
+              :key="item.subjectId"
+              type="button"
+              class="review-subject-row"
+              :aria-describedby="zenTooltip?.key === `review:${item.subjectId}` ? 'dashboard-zen-tooltip' : undefined"
+              @click="openSubjectReview(item)"
+              @mouseenter="item.subjectName.length > 14 && showZenTooltip($event, `review:${item.subjectId}`, item.subjectName)"
+              @mouseleave="hideZenTooltip"
+              @focus="item.subjectName.length > 14 && showZenTooltip($event, `review:${item.subjectId}`, item.subjectName)"
+              @blur="hideZenTooltip"
+            >
               <span class="review-subject-name">{{ item.subjectName }}</span>
-              <span class="review-count-numeral">
-                <span v-if="item.dueCount > 0" class="review-due-dot" aria-hidden="true"></span>
-                <span>{{ item.totalCount }}</span>
+              <span v-if="item.pendingLearningCount > 0" class="review-row-pending">
+                {{ t({ 'zh-CN': '待学 {learn}', en: '{learn} new', ja: '未学習 {learn}' }, { learn: item.pendingLearningCount }) }}
               </span>
-            </div>
-            <div class="review-card-bottom">
-              <span class="review-subject-breakdown">
-                <template v-if="item.dueCount > 0 && item.pendingLearningCount > 0">
-                  {{ t({ 'zh-CN': '到期 {due} · 待学 {learn}', en: '{due} due · {learn} new', ja: '期限 {due} · 未学習 {learn}' }, { due: item.dueCount, learn: item.pendingLearningCount }) }}
-                </template>
-                <template v-else-if="item.dueCount > 0">
-                  {{ t({ 'zh-CN': '今日到期 {due} 张', en: '{due} cards due today', ja: '今日の期限 {due}件' }, { due: item.dueCount }) }}
-                </template>
-                <template v-else>
-                  {{ t({ 'zh-CN': '待初学 {learn} 张', en: '{learn} ready to learn', ja: '未学習 {learn}件' }, { learn: item.pendingLearningCount }) }}
-                </template>
+              <div class="review-ratio-track" aria-hidden="true">
+                <span class="review-ratio-fill" :style="{ width: `${getReviewDueBarPercent(item)}%` }"></span>
+              </div>
+              <span class="review-row-due-count">{{ item.dueCount }}</span>
+            </button>
+          </template>
+          <div v-else class="review-due-cleared-inline">
+            <IconCircleCheck :size="15" :stroke-width="1.8" class="review-cleared-icon" />
+            <span>{{ t({ 'zh-CN': '今日到期复习已清零', en: 'All due reviews cleared today', ja: '今日の期限切れ復習は完了しています' }) }}</span>
+          </div>
+
+          <div
+            v-if="zeroDueReviewSubjects.length > 0"
+            class="review-zero-due-group"
+            :class="{ 'is-collapsed': !showZeroDueSubjects }"
+          >
+            <button
+              type="button"
+              class="review-zero-toggle-btn"
+              :aria-expanded="showZeroDueSubjects"
+              @click="showZeroDueSubjects = !showZeroDueSubjects"
+            >
+              <span class="review-zero-toggle-label">
+                {{ t({ 'zh-CN': '暂无到期 · {count} 门待学', en: 'No due reviews · {count} to learn', ja: '期限なし · {count}科目未学習' }, { count: zeroDueReviewSubjects.length }) }}
               </span>
+              <span class="review-zero-toggle-action">
+                <span>{{ showZeroDueSubjects
+                  ? t({ 'zh-CN': '收起', en: 'Collapse', ja: '閉じる' })
+                  : t({ 'zh-CN': '展开', en: 'Expand', ja: '開く' }) }}</span>
+                <IconChevronDown :size="13" :stroke-width="2" class="review-zero-toggle-chevron" :class="{ 'is-expanded': showZeroDueSubjects }" />
+              </span>
+            </button>
+            <div v-if="showZeroDueSubjects" class="review-zero-due-list">
+              <button
+                v-for="item in zeroDueReviewSubjects"
+                :key="item.subjectId"
+                type="button"
+                class="review-subject-row is-zero-due"
+                :aria-describedby="zenTooltip?.key === `review:${item.subjectId}` ? 'dashboard-zen-tooltip' : undefined"
+                @click="openSubjectReview(item)"
+                @mouseenter="item.subjectName.length > 14 && showZenTooltip($event, `review:${item.subjectId}`, item.subjectName)"
+                @mouseleave="hideZenTooltip"
+                @focus="item.subjectName.length > 14 && showZenTooltip($event, `review:${item.subjectId}`, item.subjectName)"
+                @blur="hideZenTooltip"
+              >
+                <span class="review-subject-name">{{ item.subjectName }}</span>
+                <span v-if="item.pendingLearningCount > 0" class="review-row-pending">
+                  {{ t({ 'zh-CN': '待学 {learn}', en: '{learn} new', ja: '未学習 {learn}' }, { learn: item.pendingLearningCount }) }}
+                </span>
+                <div class="review-ratio-track" aria-hidden="true">
+                  <span class="review-ratio-fill" :style="{ width: `${getReviewDueBarPercent(item)}%` }"></span>
+                </div>
+                <span class="review-row-due-count is-zero">0</span>
+              </button>
             </div>
-          </button>
+          </div>
         </div>
-        <div v-else class="review-cleared-banner">
-          <IconCircleCheck :size="15" :stroke-width="2" class="review-cleared-icon" />
-          <span class="review-cleared-text">{{ t({ 'zh-CN': '今日复习已清零，保持节奏', en: 'All reviews cleared for today', ja: '今日の復習はすべて完了しています' }) }}</span>
+        <div v-else class="review-panel-empty">
+          <span class="review-cleared-content">
+            <IconCircleCheck :size="15" :stroke-width="1.8" class="review-cleared-icon" />
+            <span>{{ t({ 'zh-CN': '今日复习已清零，保持节奏', en: 'All reviews cleared for today', ja: '今日の復習はすべて完了しています' }) }}</span>
+          </span>
         </div>
       </section>
     </main>
@@ -537,6 +582,7 @@ import { ElNotification, ElMessageBox } from 'element-plus'
 import 'element-plus/theme-chalk/el-notification.css'
 import 'element-plus/theme-chalk/el-message-box.css'
 import {
+  IconChevronDown,
   IconChevronRight,
   IconCircleCheck,
   IconDatabase,
@@ -927,6 +973,20 @@ const loadDueReviewsSummary = async (): Promise<void> => {
 const totalDueReviewCount = computed(() => {
   return reviewSubjects.value.reduce((sum, item) => sum + item.totalCount, 0)
 })
+
+const showZeroDueSubjects = ref(false)
+const dueReviewSubjects = computed(() => reviewSubjects.value.filter((item) => item.dueCount > 0))
+const zeroDueReviewSubjects = computed(() => reviewSubjects.value.filter((item) => item.dueCount === 0))
+const totalDueOnlyCount = computed(() => dueReviewSubjects.value.reduce((sum, item) => sum + item.dueCount, 0))
+
+const getReviewDueBarPercent = (
+  item: Pick<SubjectReviewSummaryItem, 'dueCount' | 'pendingLearningCount'>,
+): number => {
+  const total = item.dueCount + item.pendingLearningCount
+  if (total <= 0 || item.dueCount <= 0) return 0
+  if (item.pendingLearningCount <= 0) return 100
+  return Math.min(94, Math.max(6, Math.round((item.dueCount / total) * 100)))
+}
 
 const openSubjectReview = (item: SubjectReviewSummaryItem) => {
   const reviewState = item.dueCount > 0 ? 'reviewing' : 'pending-learning'
@@ -1544,6 +1604,7 @@ watch(
     reviewSummaryGeneration += 1
     importAttemptGeneration += 1
     reviewSubjects.value = []
+    showZeroDueSubjects.value = false
     isLoadingDueReviews.value = false
     pageDragDepth.value = 0
     showTaskModal.value = false
@@ -1610,6 +1671,7 @@ onActivated(() => {
   --surface-card: #FFFFFF;
   --surface-subtle: #F4F3EF;
   --hairline-divider: #F2F1EC;
+  --review-bar-new-bg: #E5E3DB;
   --card-border-subtle: #ECEAE4;
   --card-shadow-minimal: 0 1px 3px rgba(0, 0, 0, 0.025);
   --card-shadow-hover: 0 4px 12px rgba(0, 0, 0, 0.05);
@@ -1630,6 +1692,7 @@ html.dark .dashboard-container {
   --surface-card: #22211F;
   --surface-subtle: rgba(255, 255, 255, 0.06);
   --hairline-divider: rgba(255, 255, 255, 0.06);
+  --review-bar-new-bg: rgba(255, 255, 255, 0.14);
   --card-border-subtle: rgba(255, 255, 255, 0.07);
   --card-shadow-minimal: 0 1px 3px rgba(0, 0, 0, 0.22);
   --card-shadow-hover: 0 6px 16px rgba(0, 0, 0, 0.34);
@@ -1725,11 +1788,11 @@ html.dark .dashboard-drop-overlay {
 .launchpad-column {
   display: flex;
   flex-direction: column;
-  gap: 22px;
+  gap: 20px;
   min-width: 0;
   min-height: 0;
-  overflow-y: auto;
-  padding: 18px 6px 8px 2px;
+  overflow: hidden;
+  padding: 18px 2px 0 2px;
 }
 
 /* 1. Frameless Hero */
@@ -1823,7 +1886,7 @@ html.dark .hero-metric-value.is-urgent {
   display: grid;
   grid-template-columns: 152px minmax(0, 1fr);
   gap: 20px;
-  align-items: start;
+  align-items: stretch;
   flex-shrink: 0;
 }
 
@@ -1835,14 +1898,12 @@ html.dark .hero-metric-value.is-urgent {
   min-width: 0;
 }
 
-.quick-actions-col {
-  padding-top: 30px;
-}
-
 .quick-action-list {
+  flex: 1;
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  justify-content: space-between;
+  gap: 8px;
 }
 
 .quick-action-item {
@@ -1850,7 +1911,7 @@ html.dark .hero-metric-value.is-urgent {
   align-items: center;
   gap: 9px;
   width: 100%;
-  height: 40px;
+  height: 46px;
   padding: 0 12px;
   border: none;
   border-radius: 9px;
@@ -1904,18 +1965,6 @@ html.dark .quick-action-item.is-primary:hover {
   box-shadow: 0 0 0 3px rgba(107, 123, 92, 0.2);
 }
 
-/* Frameless Left Sections */
-.launchpad-section {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  flex-shrink: 0;
-}
-
-.review-launchpad-section {
-  flex: 1 0 auto;
-}
-
 .section-header-bar {
   display: flex;
   align-items: baseline;
@@ -1967,8 +2016,7 @@ html.dark .quick-action-item.is-primary:hover {
 
 /* Continue Studying Vertical Wide Cards */
 .continue-loading-line,
-.continue-empty-line,
-.review-status-line {
+.continue-empty-line {
   font-size: var(--font-size-caption, 12px);
   color: var(--ink-muted);
   padding: 4px 2px;
@@ -2109,46 +2157,77 @@ html.dark .quick-action-item.is-primary:hover {
   line-height: 1.4;
 }
 
-/* Today's Due Reviews Grid */
-.review-subject-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 14px;
-}
-
-.review-subject-card {
+/* Today's Due Reviews Panel (Single Pure-White Card + 48px Flat Rows) */
+.review-launchpad-section {
+  flex: 1;
+  min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 16px 20px;
-  border-radius: 12px;
+  overflow: hidden;
   background: var(--surface-card);
   border: 1px solid var(--card-border-subtle);
+  border-radius: 14px;
   box-shadow: var(--card-shadow-minimal);
-  cursor: pointer;
-  text-align: left;
-  min-width: 0;
-  transition: border-color 0.16s ease, box-shadow 0.16s ease, transform 0.16s ease;
+  padding: 15px 18px;
 }
 
-.review-subject-card:hover {
-  border-color: rgba(107, 123, 92, 0.38);
-  box-shadow: var(--card-shadow-hover);
-  transform: translateY(-1px);
+.review-panel-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--hairline-divider);
+  flex-shrink: 0;
 }
 
-.review-card-top {
+.review-panel-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+}
+
+.review-subject-row {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  min-width: 0;
+  gap: 14px;
+  width: 100%;
+  height: 48px;
+  min-height: 48px;
+  padding: 0 6px;
+  background: transparent;
+  border: none;
+  border-bottom: 1px solid var(--hairline-divider);
+  cursor: pointer;
+  text-align: left;
+  font-family: inherit;
+  flex-shrink: 0;
+  transition: background-color 0.15s ease;
+}
+
+.review-subject-row:last-of-type {
+  border-bottom: none;
+}
+
+.review-subject-row:hover {
+  background: rgba(0, 0, 0, 0.02);
+}
+
+html.dark .review-subject-row:hover {
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.review-subject-row.is-zero-due .review-subject-name {
+  color: var(--ink-secondary);
+  font-weight: 500;
 }
 
 .review-subject-name {
   flex: 1;
   min-width: 0;
-  font-size: var(--font-size-body-sm, 13.5px);
+  font-size: calc(13.5px + var(--ui-font-size-adjustment));
   font-weight: 600;
   color: var(--ink-primary);
   white-space: nowrap;
@@ -2156,47 +2235,134 @@ html.dark .quick-action-item.is-primary:hover {
   text-overflow: ellipsis;
 }
 
-.review-count-numeral {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
+.review-row-pending {
+  flex-shrink: 0;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  text-align: right;
+}
+
+.review-ratio-track {
+  width: 72px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--review-bar-new-bg);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.review-ratio-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--olive-accent);
+  transition: width 0.2s ease;
+}
+
+.review-row-due-count {
+  min-width: 36px;
+  text-align: right;
+  flex-shrink: 0;
   font-size: 18px;
   font-weight: 600;
   color: var(--ink-primary);
   font-variant-numeric: tabular-nums;
   line-height: 1;
-  flex-shrink: 0;
 }
 
-.review-due-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--olive-accent);
-  flex-shrink: 0;
-}
-
-.review-card-bottom {
-  display: flex;
-  align-items: center;
-  min-width: 0;
-}
-
-.review-subject-breakdown {
-  font-size: var(--font-size-caption, 12px);
+.review-row-due-count.is-zero {
   color: var(--ink-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  font-weight: 500;
 }
 
-.review-cleared-banner {
+.review-zero-due-group {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  border-top: 1px solid var(--hairline-divider);
+}
+
+.review-zero-due-group.is-collapsed {
+  margin-top: auto;
+}
+
+.review-zero-toggle-btn {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 6px 2px;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  height: 38px;
+  padding: 0 6px;
+  background: transparent;
+  border: none;
+  color: var(--ink-muted);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  font-family: inherit;
+  transition: color 0.15s ease, background-color 0.15s ease;
+}
+
+.review-zero-toggle-btn:hover {
   color: var(--ink-secondary);
-  font-size: var(--font-size-body-sm, 13px);
+  background: rgba(0, 0, 0, 0.02);
+}
+
+html.dark .review-zero-toggle-btn:hover {
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.review-zero-toggle-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.review-zero-toggle-chevron {
+  transition: transform 0.16s ease;
+}
+
+.review-zero-toggle-chevron.is-expanded {
+  transform: rotate(180deg);
+}
+
+.review-zero-due-list {
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--hairline-divider);
+}
+
+.review-panel-empty {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12.5px;
+  color: var(--ink-muted);
+  padding: 28px 0;
+}
+
+.review-due-cleared-inline {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 24px 0;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink-muted);
+}
+
+.review-cleared-content {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
   font-weight: 500;
 }
 
@@ -2969,22 +3135,34 @@ html.dark .todo-due-badge.is-overdue {
   }
 
   .launchpad-mid-row,
-  .review-subject-grid,
   .onboarding-steps {
     grid-template-columns: 1fr;
   }
 
-  .quick-actions-col {
-    padding-top: 0;
+  .review-launchpad-section {
+    flex: 0 0 auto;
+    overflow: visible;
   }
 
   .quick-action-list {
     flex-direction: row;
     flex-wrap: wrap;
+    justify-content: flex-start;
   }
 
   .quick-action-item {
     width: auto;
+    height: 38px;
+  }
+}
+
+@media (max-height: 620px) {
+  .launchpad-column {
+    overflow-y: auto;
+  }
+
+  .review-launchpad-section {
+    flex: 1 0 220px;
   }
 }
 

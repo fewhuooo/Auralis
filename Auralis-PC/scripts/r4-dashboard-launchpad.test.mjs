@@ -413,6 +413,53 @@ test('Dashboard due reviews summarize due + learning counts and discard stale lo
   assert.equal(staleHarness.page.reviewSubjects.value.length, 0)
 })
 
+test('Dashboard due-review panel splits due vs 0-due subjects, resets collapse on loginGeneration change, and bounds ratio bar', async (testContext) => {
+  const nowIsoPast = new Date(Date.now() - 60_000).toISOString()
+  const nowIsoFuture = new Date(Date.now() + 86_400_000).toISOString()
+  const genBefore = Symbol('gen-before')
+  const genAfter = Symbol('gen-after')
+
+  const harness = setupDashboardHarness(testContext, {
+    authOverrides: { loginGeneration: genBefore },
+    subjects: [
+      { id: 'subj-due', name: '编译原理', icon: 'book', iconKey: 'book', description: '', version: 1, deletedAt: null, blockCount: 6 },
+      { id: 'subj-new', name: '软件工程', icon: 'book', iconKey: 'book', description: '', version: 1, deletedAt: null, blockCount: 3 },
+    ],
+    loadSubjectStates: async (subjectId) => {
+      if (subjectId === 'subj-due') {
+        return [
+          { knowledgeBlockId: 'd1', needsLearning: false, mastered: false, dueAt: nowIsoPast },
+          { knowledgeBlockId: 'd2', needsLearning: true, mastered: false, dueAt: nowIsoFuture },
+        ]
+      }
+      return [
+        { knowledgeBlockId: 'n1', needsLearning: true, mastered: false, dueAt: nowIsoFuture },
+        { knowledgeBlockId: 'n2', needsLearning: true, mastered: false, dueAt: nowIsoFuture },
+      ]
+    },
+  })
+
+  await harness.page.loadDueReviewsSummary()
+
+  assert.deepEqual(plain(harness.page.dueReviewSubjects.value.map((item) => item.subjectId)), ['subj-due'])
+  assert.deepEqual(plain(harness.page.zeroDueReviewSubjects.value.map((item) => item.subjectId)), ['subj-new'])
+  assert.equal(harness.page.totalDueOnlyCount.value, 1)
+  assert.equal(harness.page.totalDueReviewCount.value, 4)
+
+  assert.equal(harness.page.showZeroDueSubjects.value, false)
+  harness.page.showZeroDueSubjects.value = true
+  assert.equal(harness.page.showZeroDueSubjects.value, true)
+  harness.authStore.loginGeneration = genAfter
+  await nextTick()
+  assert.equal(harness.page.showZeroDueSubjects.value, false)
+
+  assert.equal(harness.page.getReviewDueBarPercent({ dueCount: 0, pendingLearningCount: 10 }), 0)
+  assert.equal(harness.page.getReviewDueBarPercent({ dueCount: 10, pendingLearningCount: 0 }), 100)
+  assert.equal(harness.page.getReviewDueBarPercent({ dueCount: 5, pendingLearningCount: 5 }), 50)
+  assert.equal(harness.page.getReviewDueBarPercent({ dueCount: 1, pendingLearningCount: 100 }), 6)
+  assert.equal(harness.page.getReviewDueBarPercent({ dueCount: 100, pendingLearningCount: 1 }), 94)
+})
+
 test('Dashboard sequential drag-and-drop prompts subject confirmation one file at a time', async (testContext) => {
   const { page, notifications, uploads, createdSources } = setupDashboardHarness(testContext, {
     subjects: [{ id: 'subj-1', name: '计算机网络', icon: 'book', iconKey: 'book', description: '', version: 1, deletedAt: null }],
