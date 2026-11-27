@@ -49,9 +49,16 @@
             <div class="banner-info">
               <div class="banner-title">{{ displayedTask.name }}</div>
               <div class="banner-meta-row">
-                <span class="banner-status-tag">{{ displayedTask.isFreeStudy ? t({ 'zh-CN': '自由模式', en: 'Free focus', ja: 'フリー集中' }) : displayedTask.timeStr ? t({ 'zh-CN': '已排期', en: 'Scheduled', ja: '予定あり' }) : t({ 'zh-CN': '关联任务', en: 'Linked task', ja: '関連タスク' }) }}</span>
+                <span class="banner-status-tag">
+                  {{ displayedTask.isFreeStudy
+                    ? t({ 'zh-CN': '自由模式', en: 'Free focus', ja: 'フリー集中' })
+                    : displayedTask.isScheduled
+                      ? t({ 'zh-CN': '已排期', en: 'Scheduled', ja: '予定あり' })
+                      : t({ 'zh-CN': '待办任务', en: 'To-do task', ja: '未予定タスク' }) }}
+                </span>
                 <span v-if="displayedTask.isFreeStudy" class="banner-desc">{{ t({ 'zh-CN': '自主掌握心流节奏 · 自由专注', en: 'Focus at your own pace', ja: '自分のペースで集中' }) }}</span>
-                <span v-else-if="displayedTask.timeStr" class="banner-desc">{{ t({ 'zh-CN': '排期时间：{time}', en: 'Scheduled for {time}', ja: '予定 {time}' }, { time: displayedTask.timeStr }) }}</span>
+                <span v-else-if="displayedTask.isScheduled && displayedTask.timeStr" class="banner-desc">{{ t({ 'zh-CN': '排期时间：{time}', en: 'Scheduled for {time}', ja: '予定 {time}' }, { time: displayedTask.timeStr }) }}</span>
+                <span v-else-if="displayedTask.durationMinutes" class="banner-desc">{{ t({ 'zh-CN': '预计时长：{minutes} 分钟', en: 'Estimated: {minutes} min', ja: '予定時間：{minutes}分' }, { minutes: displayedTask.durationMinutes }) }}</span>
               </div>
             </div>
           </div>
@@ -96,11 +103,15 @@
 <script setup lang="ts">
 import { locale, t } from '@/i18n'
 import { ref, computed, watch, onMounted } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { IconCheck, IconFlame } from '@tabler/icons-vue'
 import TimerCore from '@/components/pomodoro/TimerCore.vue'
 import { useTaskStore } from '@/store/useTaskStore'
 import { usePomodoroStore } from '@/store/usePomodoroStore'
+import { comparePendingTasks, isCompletedTask } from '@/services/taskViewRules'
 
+const route = useRoute()
+const router = useRouter()
 const taskStore = useTaskStore()
 const pomodoroStore = usePomodoroStore()
 
@@ -108,7 +119,9 @@ const freeStudyTask = computed(() => ({
   id: 'free-study',
   name: t({ 'zh-CN': '自由学习', en: 'Free study', ja: '自由学習' }),
   timeStr: t({ 'zh-CN': '随时开启专注', en: 'Start whenever you\'re ready', ja: 'いつでも集中を開始' }),
+  durationMinutes: undefined as number | undefined,
   isFreeStudy: true,
+  isScheduled: false,
 }))
 
 const currentTaskId = ref<string>('free-study')
@@ -128,10 +141,10 @@ function formatScheduledTime(scheduledAt?: string): string {
   }).format(date)
 }
 
-// 仅获取在时间轴上的任务（有 scheduledAt，未完成且未取消）
+// 在时间轴上的未完成且未取消任务
 const timelineTasks = computed(() => {
   return taskStore.allTasks
-    .filter((t) => Boolean(t.scheduledAt) && t.status !== 'completed' && t.status !== 'cancelled')
+    .filter((task) => Boolean(task.scheduledAt) && !isCompletedTask(task) && task.status !== 'cancelled')
     .sort((a, b) => {
       const timeA = Date.parse(a.scheduledAt || '') || 0
       const timeB = Date.parse(b.scheduledAt || '') || 0
@@ -144,12 +157,29 @@ const timelineTasks = computed(() => {
       durationMinutes: task.durationMinutes,
       timeStr: formatScheduledTime(task.scheduledAt),
       isFreeStudy: false,
+      isScheduled: true,
+    }))
+})
+
+// 未排期的未完成待办任务
+const pendingFocusTasks = computed(() => {
+  return [...taskStore.allTasks]
+    .filter((task) => !task.scheduledAt && !isCompletedTask(task) && task.status !== 'cancelled')
+    .sort(comparePendingTasks)
+    .map((task) => ({
+      id: task.id,
+      name: task.title || t({ 'zh-CN': '未命名任务', en: 'Untitled task', ja: '無題のタスク' }),
+      scheduledAt: undefined as string | undefined,
+      durationMinutes: task.durationMinutes,
+      timeStr: t({ 'zh-CN': '待办任务', en: 'To-do task', ja: '未予定タスク' }),
+      isFreeStudy: false,
+      isScheduled: false,
     }))
 })
 
 // 补充自由学习任务作为首选
 const availableTasks = computed(() => {
-  return [freeStudyTask.value, ...timelineTasks.value]
+  return [freeStudyTask.value, ...timelineTasks.value, ...pendingFocusTasks.value]
 })
 
 const selectedTask = computed(() => {
@@ -168,7 +198,9 @@ const displayedTask = computed(() => {
     id: session.taskId,
     name: task ? task.title || t({ 'zh-CN': '未命名任务', en: 'Untitled task', ja: '無題のタスク' }) : t({ 'zh-CN': '关联任务暂不可见', en: 'Linked task unavailable', ja: '関連タスクを表示できません' }),
     timeStr: formatScheduledTime(task?.scheduledAt),
+    durationMinutes: task?.durationMinutes,
     isFreeStudy: false,
+    isScheduled: Boolean(task?.scheduledAt),
   }
 })
 
@@ -177,6 +209,25 @@ const completedToday = computed(() => {
 })
 
 const focusSecondsToday = computed(() => pomodoroStore.focusSecondsToday)
+
+function clearTaskIdQuery(): void {
+  if (!route.query.taskId) return
+  const query = { ...route.query }
+  delete query.taskId
+  void router.replace({ path: route.path, query, hash: route.hash })
+}
+
+function applyRequestedTaskFromRoute(): boolean {
+  const requestedTaskId = typeof route.query.taskId === 'string' ? route.query.taskId.trim() : ''
+  if (!requestedTaskId) return false
+  if (activeSession.value) return false
+  const matched = availableTasks.value.find((item) => !item.isFreeStudy && item.id === requestedTaskId)
+  if (!matched) return false
+  userManuallySelected = true
+  currentTaskId.value = matched.id
+  clearTaskIdQuery()
+  return true
+}
 
 /**
  * 寻找当前时间正在进行或即将开始的时间轴任务
@@ -224,11 +275,16 @@ function onTaskChange(val: string) {
   currentTaskId.value = val
 }
 
-watch(timelineTasks, () => {
-  if (!userManuallySelected) {
-    resolveDefaultTask()
-  }
-}, { immediate: true })
+watch(
+  [() => route.query.taskId, availableTasks],
+  () => {
+    if (applyRequestedTaskFromRoute()) return
+    if (!userManuallySelected) {
+      resolveDefaultTask()
+    }
+  },
+  { immediate: true },
+)
 
 onMounted(async () => {
   if (taskStore.loadLocalTasks) {
@@ -237,7 +293,10 @@ onMounted(async () => {
   if (taskStore.fetchTasks) {
     await taskStore.fetchTasks()
   }
-  resolveDefaultTask()
+  if (!applyRequestedTaskFromRoute()) {
+    resolveDefaultTask()
+    if (route.query.taskId) clearTaskIdQuery()
+  }
 })
 </script>
 

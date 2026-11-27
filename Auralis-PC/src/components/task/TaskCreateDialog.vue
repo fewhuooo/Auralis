@@ -116,7 +116,7 @@
             type="button"
             class="due-clear-btn"
             :title="t({ 'zh-CN': '清除截止时间', en: 'Clear due date', ja: '期限をクリア' })"
-            @click="form.due = ''"
+            @click="form.due = ''; dueDateTouched = true"
           >
             {{ t({ 'zh-CN': '清除', en: 'Clear', ja: 'クリア' }) }}
           </button>
@@ -131,6 +131,7 @@
             class="zen-date-picker"
             popper-class="zen-date-popper"
             :teleported="true"
+            @change="dueDateTouched = true"
           />
         </div>
       </div>
@@ -178,6 +179,8 @@ const props = withDefaults(
     defaultDuration?: number
     defaultSubjectId?: string
     defaultDue?: string
+    originalDueAt?: string
+    initialName?: string
     relatedBlockId?: string
     initialDesc?: string
   }>(),
@@ -189,6 +192,8 @@ const props = withDefaults(
     defaultDuration: 60,
     defaultSubjectId: '',
     defaultDue: '',
+    originalDueAt: '',
+    initialName: '',
     relatedBlockId: '',
     initialDesc: '',
   }
@@ -237,6 +242,7 @@ const nameInputRef = ref<HTMLInputElement | null>(null)
 const sliderTrackRef = ref<HTMLElement | null>(null)
 const isDraggingDuration = ref(false)
 const dragPositionX = ref<number | null>(null)
+const dueDateTouched = ref(false)
 
 const form = reactive({
   name: '',
@@ -296,10 +302,11 @@ const normalizeDuration = (minutes: number) => {
 }
 
 const resetForm = () => {
-  form.name = ''
+  form.name = props.initialName || ''
   form.duration = normalizeDuration(props.defaultDuration)
   form.due = props.defaultDue || ''
   form.desc = props.initialDesc || ''
+  dueDateTouched.value = false
   if (props.fixedSubjectId) {
     form.subjectId = props.fixedSubjectId
   } else if (props.defaultSubjectId) {
@@ -389,6 +396,9 @@ const handleSubmit = () => {
 
   const due = form.due?.trim() || undefined
   const dueAt = dueAtFromInput(due)
+  const resolvedDueAt = (!dueDateTouched.value && props.originalDueAt && due && due === props.defaultDue)
+    ? props.originalDueAt
+    : dueAt
 
   emit('submit', {
     name: form.name.trim(),
@@ -396,7 +406,7 @@ const handleSubmit = () => {
     subjectName,
     duration: form.duration,
     due,
-    dueAt,
+    dueAt: resolvedDueAt,
     desc: form.desc.trim(),
     relatedBlockId: props.relatedBlockId || undefined,
   })
@@ -751,7 +761,7 @@ html.dark .track-segment-item:hover .segment-label {
 
 :deep(.zen-date-picker .el-input__inner) {
   font-size: 13px !important;
-  color: var(--color-zen-graphite, #1C1C1A) !important;
+  color: var(--text-primary, #1C1C1A) !important;
   font-family: inherit !important;
 }
 
@@ -776,15 +786,15 @@ html.dark .track-segment-item:hover .segment-label {
   border: none !important;
   border-radius: 12px !important;
   background: var(--color-bg-tertiary, #FAF7F2) !important;
-  color: #1C1C1A !important;
+  color: var(--text-primary, #1C1C1A) !important;
 }
 
 :global(.zen-date-popper .el-date-picker__header) {
-  color: #1C1C1A !important;
+  color: var(--text-primary, #1C1C1A) !important;
 }
 
 :global(.zen-date-popper .el-date-picker__header-label) {
-  color: #1C1C1A !important;
+  color: var(--text-primary, #1C1C1A) !important;
   font-weight: 600 !important;
 }
 
@@ -793,12 +803,31 @@ html.dark .track-segment-item:hover .segment-label {
 }
 
 :global(.zen-date-popper .el-date-table th) {
-  color: #7A7A75 !important;
+  color: var(--text-muted, #7A7A75) !important;
   border-bottom: 1px solid rgba(139, 154, 110, 0.15) !important;
 }
 
-:global(.zen-date-popper .el-date-table td.available .el-date-table-cell) {
-  color: #1C1C1A !important;
+:global(.zen-date-popper .el-date-table td.available .el-date-table-cell),
+:global(.zen-date-popper .el-date-table td.available .el-date-table-cell__text) {
+  color: var(--text-primary, #1C1C1A) !important;
+}
+
+:global(.zen-date-popper .el-date-picker__header-label:hover),
+:global(.zen-date-popper .el-picker-panel__icon-btn:hover) {
+  color: #76855B !important;
+}
+
+:global(.zen-date-popper .el-month-table td .cell),
+:global(.zen-date-popper .el-year-table td .cell) {
+  color: var(--text-primary, #1C1C1A) !important;
+}
+
+:global(.zen-date-popper .el-month-table td.current:not(.disabled) .cell),
+:global(.zen-date-popper .el-month-table td.today .cell),
+:global(.zen-date-popper .el-year-table td.current:not(.disabled) .cell),
+:global(.zen-date-popper .el-year-table td.today .cell) {
+  color: #76855B !important;
+  font-weight: 700 !important;
 }
 
 :global(.zen-date-popper .el-date-table td.current:not(.disabled) .el-date-table-cell__text) {
@@ -819,5 +848,80 @@ html.dark .track-segment-item:hover .segment-label {
 :global(.zen-date-popper .el-popper__arrow::before) {
   border-color: #8B9A6E !important;
   background: var(--color-bg-tertiary, #FAF7F2) !important;
+}
+
+:global(html.dark .zen-date-popper),
+:global(html.dark .zen-date-popper.el-popper),
+:global(html.dark .zen-date-popper .el-picker-panel) {
+  background-color: #242622 !important;
+  background: #242622 !important;
+  border-color: rgba(154, 176, 143, 0.3) !important;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5) !important;
+  color: #e6dfd8 !important;
+}
+
+:global(html.dark .zen-date-popper .el-popper__arrow::before) {
+  background-color: #242622 !important;
+  background: #242622 !important;
+  border-color: rgba(154, 176, 143, 0.3) !important;
+}
+
+:global(html.dark .zen-date-popper .el-date-picker__header-label) {
+  color: #e6dfd8 !important;
+}
+
+:global(html.dark .zen-date-popper .el-date-picker__header-label:hover) {
+  color: #9AB08F !important;
+}
+
+:global(html.dark .zen-date-popper .el-picker-panel__icon-btn) {
+  color: #8a867e !important;
+}
+
+:global(html.dark .zen-date-popper .el-picker-panel__icon-btn:hover) {
+  color: #9AB08F !important;
+}
+
+:global(html.dark .zen-date-popper .el-date-table th) {
+  color: #8a867e !important;
+  border-color: rgba(255, 255, 255, 0.08) !important;
+}
+
+:global(html.dark .zen-date-popper .el-date-table td.available .el-date-table-cell),
+:global(html.dark .zen-date-popper .el-date-table td .el-date-table-cell__text),
+:global(html.dark .zen-date-popper .el-month-table td .cell),
+:global(html.dark .zen-date-popper .el-year-table td .cell) {
+  color: #e6dfd8 !important;
+}
+
+:global(html.dark .zen-date-popper .el-date-table td.prev-month .el-date-table-cell__text),
+:global(html.dark .zen-date-popper .el-date-table td.next-month .el-date-table-cell__text),
+:global(html.dark .zen-date-popper .el-date-table td.disabled .el-date-table-cell__text) {
+  color: #6e6a63 !important;
+}
+
+:global(html.dark .zen-date-popper .el-date-table td.today .el-date-table-cell__text),
+:global(html.dark .zen-date-popper .el-month-table td.today .cell),
+:global(html.dark .zen-date-popper .el-year-table td.today .cell) {
+  color: #9AB08F !important;
+}
+
+:global(html.dark .zen-date-popper .el-date-table td.current:not(.disabled) .el-date-table-cell__text) {
+  background: #9AB08F !important;
+  color: #111411 !important;
+  font-weight: 700 !important;
+}
+
+:global(html.dark .zen-date-popper .el-month-table td.current:not(.disabled) .cell),
+:global(html.dark .zen-date-popper .el-year-table td.current:not(.disabled) .cell) {
+  color: #9AB08F !important;
+  font-weight: 700 !important;
+}
+
+:global(html.dark .zen-date-popper .el-date-table td:not(.current):not(.disabled) .el-date-table-cell__text:hover),
+:global(html.dark .zen-date-popper .el-month-table td:hover .cell),
+:global(html.dark .zen-date-popper .el-year-table td:hover .cell) {
+  background: rgba(154, 176, 143, 0.2) !important;
+  color: #9AB08F !important;
 }
 </style>

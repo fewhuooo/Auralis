@@ -1,0 +1,774 @@
+import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
+import test from 'node:test'
+import { runInNewContext } from 'node:vm'
+import { computed, defineComponent, effectScope, nextTick, reactive, ref, watch } from 'vue'
+import { compileScript, parse } from 'vue/compiler-sfc'
+import { storeToRefs } from 'pinia'
+import ts from 'typescript'
+import { locale, t } from '../src/i18n.ts'
+import * as recentTracker from '../src/services/recentLearningTracker.ts'
+import * as taskViewRules from '../src/services/taskViewRules.ts'
+import * as filePreview from '../src/utils/filePreview.ts'
+
+const dashboardSource = await readFile(new URL('../src/views/Dashboard/index.vue', import.meta.url), 'utf8')
+const pomodoroSource = await readFile(new URL('../src/views/Pomodoro/index.vue', import.meta.url), 'utf8')
+const taskDialogSource = await readFile(new URL('../src/components/task/TaskCreateDialog.vue', import.meta.url), 'utf8')
+
+function plain(value) {
+  return JSON.parse(JSON.stringify(value))
+}
+
+function createMemoryStorage() {
+  const map = new Map()
+  return {
+    getItem(key) { return map.get(key) ?? null },
+    setItem(key, value) { map.set(key, String(value)) },
+    removeItem(key) { map.delete(key) },
+  }
+}
+
+function setupDashboardHarness(testContext, options = {}) {
+  const scope = effectScope()
+  testContext.after(() => scope.stop())
+
+  const notifications = []
+  const confirmCalls = []
+  const navigations = []
+  const uploads = []
+  const createdSources = []
+  const windowListeners = new Map()
+
+  const authStore = reactive({
+    username: 'Learner',
+    isAuthenticated: true,
+    loginGeneration: Symbol('gen-initial'),
+    user: { id: 'user-1' },
+    serverDeviceId: 'device-1',
+    sessionId: 'session-1',
+    ...(options.authOverrides ?? {}),
+  })
+
+  const taskStore = reactive({
+    allTasks: ref(options.tasks ?? []),
+    pendingTasks: computed(() =>
+      taskStore.allTasks.filter((task) => !task.scheduledAt && !taskViewRules.isCompletedTask(task) && task.status !== 'cancelled'),
+    ),
+    selectedDay: ref('Fri'),
+    currentNow: new Date('2026-11-27T10:00:00Z'),
+    setSelectedDay(day) { taskStore.selectedDay = day },
+    fetchTasks: async () => taskStore.allTasks,
+    addTask: options.addTask ?? (async () => 'new-task'),
+    updateTaskStatus: options.updateTaskStatus ?? (async (id, status) => {
+      taskStore.allTasks = taskStore.allTasks.map((item) => (item.id === id ? { ...item, status } : item))
+    }),
+    updateTaskDetails: options.updateTaskDetails ?? (async () => {}),
+    deleteTask: options.deleteTask ?? (async (id) => {
+      taskStore.allTasks = taskStore.allTasks.filter((item) => item.id !== id)
+    }),
+    unscheduleTask: options.unscheduleTask ?? (async () => {}),
+  })
+
+  const subjectStore = reactive({
+    subjects: ref(options.subjects ?? []),
+    loadSubjects: async () => {},
+  })
+
+  const sourceStore = reactive({
+    sources: ref(options.sources ?? []),
+    loadSources: async () => sourceStore.sources,
+    createFileSource: async (subjectId, name, assetId, outline, sizeBytes) => {
+      const record = { subjectId, name, assetId, outline, sizeBytes }
+      createdSources.push(record)
+      return `source-${createdSources.length}`
+    },
+  })
+
+  const reviewStore = reactive({
+    loadSubjectStates: options.loadSubjectStates ?? (async () => []),
+  })
+
+  const pomodoroStore = reactive({
+    isRunning: ref(false),
+    focusSecondsToday: ref(1800),
+    getCurrentElapsedFocusSeconds: () => 0,
+    initialize: async () => {},
+  })
+
+  const assetStore = reactive({
+    upload: options.upload ?? (async (file) => {
+      uploads.push(file.name)
+      return { id: `asset-${uploads.length}`, sizeBytes: file.size ?? 128 }
+    }),
+  })
+
+  const confirmMock = options.confirm ?? (async (message, title) => {
+    confirmCalls.push({ message, title })
+    return 'confirm'
+  })
+
+  const modules = {
+    vue: {
+      computed,
+      defineComponent,
+      nextTick,
+      reactive,
+      ref,
+      watch,
+      onMounted(fn) {
+        if (options.runMounted) void fn()
+      },
+      onActivated() {},
+      onUnmounted() {},
+    },
+    'vue-router': {
+      useRouter: () => ({
+        push: async (location) => { navigations.push(location) },
+        replace: async () => {},
+      }),
+      useRoute: () => ({ path: '/', query: {}, hash: '' }),
+    },
+    pinia: { storeToRefs },
+    '@/i18n': { locale, t },
+    'element-plus': {
+      ElNotification: (payload) => notifications.push(payload),
+      ElMessageBox: { confirm: confirmMock },
+    },
+    '@tabler/icons-vue': {},
+    '@/store/useKnowledgeStore': {
+      useKnowledgeStore: () => reactive({
+        recentBlocks: ref(options.blocks ?? []),
+        fetchBlocks: async () => [],
+        loadLocalBlocks: async () => [],
+      }),
+    },
+    '@/store/useAuthStore': { useAuthStore: () => authStore },
+    '@/store/useSubjectStore': { useSubjectStore: () => subjectStore },
+    '@/store/useTaskStore': {
+      useTaskStore: () => taskStore,
+      DAY_CODES: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'],
+      getTodayDayCode: () => 'Fri',
+    },
+    '@/store/useSourceStore': { useSourceStore: () => sourceStore },
+    '@/store/useReviewStore': { useReviewStore: () => reviewStore },
+    '@/store/usePomodoroStore': { usePomodoroStore: () => pomodoroStore },
+    '@/store/useAssetStore': { useAssetStore: () => assetStore },
+    '@/services/taskViewRules': taskViewRules,
+    '@/services/taskSchedulePlanner': {
+      timelineDateKey: (value) => (typeof value === 'string' && value.length >= 10 ? value.slice(0, 10) : undefined),
+    },
+    '@/services/recentLearningTracker': recentTracker,
+    '@/utils/filePreview': filePreview,
+    '@/utils/subjectIcon': { getSubjectIconComponent: () => ({}) },
+    '@/components/task/TaskCreateDialog.vue': {},
+    '@/components/knowledge/KnowledgeBlockViewDialog.vue': {},
+    '@/components/asset/FileRegisterDialog.vue': {},
+  }
+
+  const fakeWindow = {
+    addEventListener(type, fn) { windowListeners.set(type, fn) },
+    removeEventListener(type) { windowListeners.delete(type) },
+    dispatchEvent(event) {
+      const fn = windowListeners.get(event.type)
+      if (fn) fn(event)
+    },
+  }
+
+  const page = scope.run(() => {
+    const { content } = compileScript(parse(dashboardSource).descriptor, { id: 'dashboard-launchpad-test' })
+    const { outputText } = ts.transpileModule(content, {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+    })
+    const exports = {}
+    runInNewContext(outputText, {
+      exports,
+      Error,
+      window: fakeWindow,
+      CustomEvent: class {
+        constructor(type, init = {}) {
+          this.type = type
+          this.detail = init.detail
+        }
+      },
+      console: { error() {}, warn() {} },
+      require: (name) => modules[name] ?? {},
+    })
+    return exports.default.setup({}, { expose() {}, emit: assert.fail })
+  })
+
+  return {
+    page,
+    authStore,
+    taskStore,
+    subjectStore,
+    sourceStore,
+    pomodoroStore,
+    notifications,
+    confirmCalls,
+    navigations,
+    uploads,
+    createdSources,
+    fakeWindow,
+  }
+}
+
+test('recentLearningTracker isolates scopes safely and resolves deleted/deduped continue items', (testContext) => {
+  const originalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  const memoryStorage = createMemoryStorage()
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: memoryStorage })
+  testContext.after(() => {
+    if (originalStorage) Object.defineProperty(globalThis, 'localStorage', originalStorage)
+    else delete globalThis.localStorage
+  })
+
+  const scopeSlash = { userId: 'user/a', serverDeviceId: 'dev:1' }
+  const scopeEncoded = { userId: 'user%2Fa', serverDeviceId: 'dev:1' }
+
+  recentTracker.recordRecentSubjectVisit(scopeSlash, 'subj-empty')
+  recentTracker.recordRecentSubjectVisit(scopeSlash, 'subj-math')
+  recentTracker.recordRecentFileVisit(scopeSlash, 'subj-math', 'src-1')
+  recentTracker.recordRecentFileVisit(scopeSlash, 'subj-math', 'src-deleted')
+  recentTracker.recordRecentSubjectVisit(scopeSlash, 'subj-deleted')
+  recentTracker.recordRecentFileVisit(scopeEncoded, 'subj-other', 'src-other')
+
+  const entriesSlash = recentTracker.readRecentLearningEntries(scopeSlash)
+  const entriesEncoded = recentTracker.readRecentLearningEntries(scopeEncoded)
+  assert.equal(entriesEncoded.length, 1)
+  assert.equal(entriesEncoded[0].subjectId, 'subj-other')
+  assert.equal(entriesSlash.some((item) => item.subjectId === 'subj-other'), false)
+
+  const cards = recentTracker.resolveContinueLearningItems({
+    entries: entriesSlash,
+    subjects: [
+      { id: 'subj-math', name: '高等数学', description: '', icon: 'book', iconKey: 'book', version: 1, deletedAt: null, fileCount: 2, blockCount: 5 },
+      { id: 'subj-empty', name: '线性代数', description: '', icon: 'book', iconKey: 'book', version: 1, deletedAt: null, fileCount: 0, blockCount: 0 },
+      { id: 'subj-extra', name: '操作系统', description: '', icon: 'book', iconKey: 'book', version: 1, deletedAt: null, updatedAt: '2026-11-26T00:00:00Z', fileCount: 1, blockCount: 0 },
+    ],
+    sources: [
+      { id: 'src-1', subjectId: 'subj-math', type: 'FILE', name: '微积分精讲.pdf', filePath: 'a1', fileType: 'application/octet-stream', fileSize: 100, version: 1, deletedAt: null, updatedAt: '2026-11-25T00:00:00Z' },
+      { id: 'src-2', subjectId: 'subj-extra', type: 'FILE', name: '进程调度.pptx', filePath: 'a2', fileType: 'application/octet-stream', fileSize: 100, version: 1, deletedAt: null, updatedAt: '2026-11-27T00:00:00Z' },
+    ],
+    limit: 4,
+  })
+
+  assert.deepEqual(cards.map((card) => card.key), [
+    'file:src-1',
+    'subject:subj-empty',
+    'file:src-2',
+  ])
+  assert.equal(cards.some((card) => card.subjectId === 'subj-deleted' || card.sourceId === 'src-deleted'), false)
+  assert.equal(cards.some((card) => card.key === 'subject:subj-math'), false)
+})
+
+test('Dashboard pending todos support complete/revert, edit retry, delete confirmation, and Pomodoro launch', async (testContext) => {
+  const writes = []
+  const updates = []
+  const deletes = []
+  let confirmShouldResolve = false
+
+  const todoTask = {
+    id: 'todo-1',
+    subjectId: 'subj-1',
+    subject: '高等数学',
+    title: '整理泰勒展开错题',
+    description: '保留原始备注',
+    status: 'pending',
+    dueAt: '2026-11-28T23:59:59.999Z',
+    durationMinutes: 60,
+    version: 1,
+    deletedAt: null,
+  }
+
+  const { page, notifications, navigations } = setupDashboardHarness(testContext, {
+    tasks: [todoTask],
+    subjects: [{ id: 'subj-1', name: '高等数学', description: '', icon: 'book', iconKey: 'book', version: 1, deletedAt: null }],
+    updateTaskStatus: (id, status) => new Promise((resolve, reject) => writes.push({ id, status, resolve, reject })),
+    updateTaskDetails: (id, changes) => new Promise((resolve, reject) => updates.push({ id, changes, resolve, reject })),
+    deleteTask: (id) => new Promise((resolve, reject) => deletes.push({ id, resolve, reject })),
+    confirm: async () => {
+      if (!confirmShouldResolve) throw 'cancel'
+      return 'confirm'
+    },
+  })
+
+  // 1. Direct completion checkbox with optimistic calibration on error
+  const checkbox = { checked: true }
+  const togglePromise = page.toggleTaskCompletion(todoTask, { currentTarget: checkbox })
+  await page.toggleTaskCompletion(todoTask, { currentTarget: checkbox })
+  assert.equal(writes.length, 1)
+  writes[0].reject(new Error('offline write failed'))
+  await togglePromise
+  assert.equal(checkbox.checked, false)
+  assert.equal(notifications.at(-1).type, 'error')
+
+  // 2. Edit pending task retains open modal on failure and succeeds on retry
+  page.openEditTaskDialog(todoTask)
+  assert.equal(page.showEditTaskModal.value, true)
+  const failedEdit = page.handleUpdateTask({
+    name: '整理高数二阶导数',
+    subjectId: 'subj-1',
+    subjectName: '高等数学',
+    duration: 90,
+    dueAt: todoTask.dueAt,
+    desc: todoTask.description,
+  })
+  assert.equal(updates.length, 1)
+  updates[0].reject(new Error('edit failed'))
+  await failedEdit
+  assert.equal(page.showEditTaskModal.value, true)
+  assert.equal(page.editingTask.value?.id, 'todo-1')
+
+  const retryEdit = page.handleUpdateTask({
+    name: '整理高数二阶导数',
+    subjectId: 'subj-1',
+    subjectName: '高等数学',
+    duration: 90,
+    dueAt: todoTask.dueAt,
+    desc: todoTask.description,
+  })
+  assert.equal(updates.length, 2)
+  updates[1].resolve()
+  await retryEdit
+  assert.equal(page.showEditTaskModal.value, false)
+  assert.equal(notifications.at(-1).type, 'success')
+
+  // 3. Delete confirmation abort vs execution with double-click guard
+  const countBeforeCancel = notifications.length
+  await page.handleDeleteTask(todoTask)
+  assert.equal(deletes.length, 0)
+  assert.equal(notifications.length, countBeforeCancel)
+
+  confirmShouldResolve = true
+  const deletePromise = page.handleDeleteTask(todoTask)
+  await page.handleDeleteTask(todoTask)
+  await nextTick()
+  assert.equal(deletes.length, 1)
+  assert.equal(deletes[0].id, 'todo-1')
+  deletes[0].resolve()
+  await deletePromise
+  assert.equal(notifications.at(-1).type, 'success')
+
+  // 4. Launch Pomodoro with taskId
+  page.startFocusForTask(todoTask)
+  assert.deepEqual(plain(navigations.at(-1)), { path: '/pomodoro', query: { taskId: 'todo-1' } })
+})
+
+test('Dashboard due reviews summarize due + learning counts and discard stale loginGeneration reads', async (testContext) => {
+  const deferredMath = Promise.withResolvers()
+  const nowIsoPast = new Date(Date.now() - 60_000).toISOString()
+  const nowIsoFuture = new Date(Date.now() + 86_400_000).toISOString()
+
+  const { page, navigations } = setupDashboardHarness(testContext, {
+    subjects: [
+      { id: 'subj-math', name: '高等数学', icon: 'book', iconKey: 'book', description: '', version: 1, deletedAt: null, blockCount: 4 },
+      { id: 'subj-eng', name: '英语', icon: 'book', iconKey: 'book', description: '', version: 1, deletedAt: null, blockCount: 1 },
+      { id: 'subj-empty', name: '物理', icon: 'book', iconKey: 'book', description: '', version: 1, deletedAt: null, blockCount: 0 },
+    ],
+    loadSubjectStates: async (subjectId) => {
+      if (subjectId === 'subj-math') return deferredMath.promise
+      return [{ knowledgeBlockId: 'e1', needsLearning: false, mastered: true, dueAt: nowIsoPast }]
+    },
+  })
+
+  const firstLoad = page.loadDueReviewsSummary()
+  deferredMath.resolve([
+    { knowledgeBlockId: 'm1', needsLearning: false, mastered: false, dueAt: nowIsoPast },
+    { knowledgeBlockId: 'm2', needsLearning: false, mastered: false, dueAt: nowIsoFuture, pendingReviewId: 'pr1', pendingReviewRating: 'GOOD', pendingReviewBaseline: {} },
+    { knowledgeBlockId: 'm3', needsLearning: true, mastered: false, dueAt: nowIsoFuture },
+    { knowledgeBlockId: 'm4', needsLearning: false, mastered: false, dueAt: nowIsoFuture },
+  ])
+  await firstLoad
+
+  assert.equal(page.reviewSubjects.value.length, 1)
+  assert.equal(page.reviewSubjects.value[0].subjectId, 'subj-math')
+  assert.equal(page.reviewSubjects.value[0].dueCount, 2)
+  assert.equal(page.reviewSubjects.value[0].pendingLearningCount, 1)
+  assert.equal(page.totalDueReviewCount.value, 3)
+
+  page.openSubjectReview(page.reviewSubjects.value[0])
+  assert.deepEqual(plain(navigations.at(-1)), {
+    path: '/subject/subj-math',
+    query: { view: 'review', reviewState: 'reviewing' },
+  })
+
+  // Stale loginGeneration check: first read stalls on old generation while new generation returns empty
+  const staleDeferred = Promise.withResolvers()
+  const genBefore = Symbol('gen-before')
+  const genAfter = Symbol('gen-after')
+  let loadCalls = 0
+
+  const staleHarness = setupDashboardHarness(testContext, {
+    authOverrides: { loginGeneration: genBefore },
+    subjects: [{ id: 'subj-math', name: '高等数学', icon: 'book', iconKey: 'book', description: '', version: 1, deletedAt: null, blockCount: 1 }],
+    loadSubjectStates: async () => {
+      loadCalls += 1
+      return loadCalls === 1 ? staleDeferred.promise : []
+    },
+  })
+  const staleLoad = staleHarness.page.loadDueReviewsSummary()
+  staleHarness.authStore.loginGeneration = genAfter
+  await nextTick()
+  staleDeferred.resolve([{ knowledgeBlockId: 'm1', needsLearning: true, mastered: false, dueAt: nowIsoPast }])
+  await staleLoad
+  assert.equal(staleHarness.page.reviewSubjects.value.length, 0)
+})
+
+test('Dashboard sequential drag-and-drop prompts subject confirmation one file at a time', async (testContext) => {
+  const { page, notifications, uploads, createdSources } = setupDashboardHarness(testContext, {
+    subjects: [{ id: 'subj-1', name: '计算机网络', icon: 'book', iconKey: 'book', description: '', version: 1, deletedAt: null }],
+  })
+
+  const fileA = { name: 'chapter1.pdf', size: 1024 }
+  const fileB = { name: 'chapter2.pptx', size: 2048 }
+  const badFile = { name: 'budget.xlsx', size: 512 }
+
+  page.handlePageDrop({
+    preventDefault() {},
+    dataTransfer: { types: ['Files'], files: [badFile, fileA, fileB] },
+  })
+
+  assert.equal(notifications.at(-1).type, 'warning')
+  assert.equal(page.showFileImportModal.value, true)
+  assert.equal(page.activeImportFile.value?.name, 'chapter1.pdf')
+  assert.match(page.fileImportModalTitle.value, /\(1\/2\)/)
+
+  await page.handleImportFileSubmit({ file: fileA, name: 'chapter1.pdf', subjectId: 'subj-1' })
+  assert.deepEqual(uploads, ['chapter1.pdf'])
+  assert.equal(createdSources.length, 1)
+  assert.equal(page.showFileImportModal.value, true)
+  assert.equal(page.activeImportFile.value?.name, 'chapter2.pptx')
+  assert.match(page.fileImportModalTitle.value, /\(2\/2\)/)
+
+  await page.handleImportFileSubmit({ file: fileB, name: 'chapter2.pptx', subjectId: 'subj-1' })
+  assert.deepEqual(uploads, ['chapter1.pdf', 'chapter2.pptx'])
+  assert.equal(createdSources.length, 2)
+  assert.equal(page.showFileImportModal.value, false)
+  assert.equal(page.importFileQueue.value.length, 0)
+})
+
+test('Pomodoro accepts ?taskId for pending tasks and does not override an active running session', (testContext) => {
+  const scope = effectScope()
+  testContext.after(() => scope.stop())
+
+  const route = reactive({ path: '/pomodoro', query: { taskId: 'pending-1' }, hash: '' })
+  const replaced = []
+  const taskStore = reactive({
+    allTasks: ref([
+      { id: 'pending-1', subjectId: 's1', title: '精读论文导论', status: 'pending', durationMinutes: 45, version: 1, deletedAt: null },
+      { id: 'sched-1', subjectId: 's1', title: '晚间复习', status: 'scheduled', scheduledAt: '2099-11-27T12:00:00Z', durationMinutes: 30, version: 1, deletedAt: null },
+    ]),
+    loadLocalTasks: async () => {},
+    fetchTasks: async () => {},
+  })
+  const pomodoroStore = reactive({
+    runtime: ref({ activeSession: null }),
+    completedToday: ref(0),
+    focusSecondsToday: ref(0),
+  })
+
+  const setupPomodoro = () => scope.run(() => {
+    const { content } = compileScript(parse(pomodoroSource).descriptor, { id: 'pomodoro-handoff-test' })
+    const { outputText } = ts.transpileModule(content, {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+    })
+    const modules = {
+      vue: { computed, defineComponent, nextTick, reactive, ref, watch, onMounted() {} },
+      'vue-router': {
+        useRoute: () => route,
+        useRouter: () => ({
+          replace: async (loc) => {
+            replaced.push(loc)
+            route.query = loc.query
+          },
+        }),
+      },
+      '@/i18n': { locale, t },
+      '@tabler/icons-vue': {},
+      '@/components/pomodoro/TimerCore.vue': {},
+      '@/store/useTaskStore': { useTaskStore: () => taskStore },
+      '@/store/usePomodoroStore': { usePomodoroStore: () => pomodoroStore },
+      '@/services/taskViewRules': taskViewRules,
+    }
+    const exports = {}
+    runInNewContext(outputText, { exports, require: (name) => modules[name] ?? {} })
+    return exports.default.setup({}, { expose() {}, emit: assert.fail })
+  })
+
+  const page = setupPomodoro()
+  assert.equal(page.displayedTask.value.id, 'pending-1')
+  assert.equal(page.displayedTask.value.isFreeStudy, false)
+  assert.equal(page.displayedTask.value.isScheduled, false)
+  assert.equal(replaced.length, 1)
+  assert.equal(route.query.taskId, undefined)
+
+  pomodoroStore.runtime = { activeSession: { taskId: 'sched-1', clientSessionId: 'cs-1' } }
+  route.query = { taskId: 'pending-1' }
+  assert.equal(page.applyRequestedTaskFromRoute(), false)
+  assert.equal(page.displayedTask.value.id, 'sched-1')
+})
+
+test('TaskCreateDialog edit mode preserves untouched exact dueAt and clears on edit', async (testContext) => {
+  const scope = effectScope()
+  testContext.after(() => scope.stop())
+
+  const emitted = []
+  const originalDueAt = '2026-12-01T14:30:00.000Z'
+  const props = reactive({
+    modelValue: false,
+    saving: false,
+    subjects: [{ id: 's1', name: '高等数学', icon: 'book' }],
+    initialName: '完成第三章习题',
+    defaultSubjectId: 's1',
+    defaultDuration: 90,
+    defaultDue: '2026-12-01',
+    originalDueAt,
+    initialDesc: '原有备注',
+  })
+
+  const { content } = compileScript(parse(taskDialogSource).descriptor, { id: 'task-edit-dialog-test' })
+  const { outputText } = ts.transpileModule(content, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  })
+  const modules = {
+    vue: { computed, defineComponent, nextTick, reactive, ref, watch, onUnmounted() {} },
+    '@/i18n': { t },
+    'element-plus/theme-chalk/el-date-picker.css': {},
+    'element-plus/theme-chalk/el-date-picker-panel.css': {},
+    '@/components/modal/ModalShell.vue': {},
+    '@/store/useSubjectStore': { useSubjectStore: () => ({ subjects: [] }) },
+    '@/services/taskViewRules': taskViewRules,
+    '@/utils/subjectIcon': { getSubjectIconComponent: () => ({}) },
+  }
+  const exports = {}
+  runInNewContext(outputText, { exports, window: { addEventListener() {}, removeEventListener() {} }, require: (name) => modules[name] ?? {} })
+  const dialog = scope.run(() => exports.default.setup(props, {
+    expose() {},
+    emit: (event, payload) => { if (event === 'submit') emitted.push(payload) },
+  }))
+
+  props.modelValue = true
+  await nextTick()
+  assert.equal(dialog.form.name, '完成第三章习题')
+  assert.equal(dialog.form.duration, 90)
+  assert.equal(dialog.form.due, '2026-12-01')
+
+  dialog.form.name = '完成第三章错题'
+  dialog.handleSubmit()
+  assert.equal(emitted.at(-1).name, '完成第三章错题')
+  assert.equal(emitted.at(-1).dueAt, originalDueAt)
+  assert.equal(emitted.at(-1).desc, '原有备注')
+
+  dialog.dueDateTouched.value = true
+  dialog.form.due = '2026-12-02'
+  dialog.handleSubmit()
+  assert.equal(emitted.at(-1).dueAt, taskViewRules.localDateEndOfDay('2026-12-02').toISOString())
+
+  dialog.form.due = ''
+  dialog.handleSubmit()
+  assert.equal(emitted.at(-1).dueAt, undefined)
+})
+
+test('Dashboard file import closes queue and suppresses notification if loginGeneration changes mid-upload', async (testContext) => {
+  const uploadDeferred = Promise.withResolvers()
+  const genBefore = Symbol('gen-before')
+  const genAfter = Symbol('gen-after')
+
+  const harness = setupDashboardHarness(testContext, {
+    authOverrides: { loginGeneration: genBefore },
+    subjects: [{ id: 'subj-1', name: '高等数学', icon: 'book', iconKey: 'book', description: '', version: 1, deletedAt: null }],
+    upload: async () => uploadDeferred.promise,
+  })
+
+  const fileA = { name: 'a.pdf', size: 1024 }
+  const fileB = { name: 'b.pdf', size: 1024 }
+  harness.page.handlePageDrop({
+    preventDefault() {},
+    dataTransfer: { types: ['Files'], files: [fileA, fileB] },
+  })
+  assert.equal(harness.page.showFileImportModal.value, true)
+
+  const submitPromise = harness.page.handleImportFileSubmit({ file: fileA, name: 'a.pdf', subjectId: 'subj-1' })
+  harness.authStore.loginGeneration = genAfter
+  uploadDeferred.reject(new Error('ASSET_IDENTITY_CHANGED'))
+  await submitPromise
+
+  assert.equal(harness.page.showFileImportModal.value, false)
+  assert.equal(harness.page.importFileQueue.value.length, 0)
+  assert.equal(harness.notifications.filter((n) => n.type === 'error').length, 0)
+})
+
+test('SubjectWorkspace honors ?sourceId on mount even when activeSourceFiles starts populated, and supports in-place switch', async () => {
+  const workspaceSource = await readFile(new URL('../src/views/SubjectWorkspace/index.vue', import.meta.url), 'utf8')
+  const { descriptor } = parse(workspaceSource, { filename: 'SubjectWorkspace/index.vue' })
+  const script = ts.createSourceFile('workspace.ts', descriptor.scriptSetup.content, ts.ScriptTarget.Latest, true)
+  const wantedNames = new Set(['subjectId', 'activeSubject', 'activeSourceFiles', 'selectedFileId', 'selectedAiSourceIds', 'aiReferenceScope', 'centerView', 'tier2Open', 'selectFile'])
+  const snippet = script.statements
+    .filter((statement) => {
+      if (ts.isVariableStatement(statement)) {
+        return statement.declarationList.declarations.some((decl) => {
+          const name = decl.name.getText(script)
+          return wantedNames.has(name) || name === 'currentLearningScope'
+        })
+      }
+      if (!ts.isExpressionStatement(statement) || !ts.isCallExpression(statement.expression)) return false
+      const expr = statement.expression
+      const callee = expr.expression.getText(script)
+      if (callee === 'onMounted') return true
+      if (callee === 'watch') {
+        const arg0 = expr.arguments[0]?.getText(script) ?? ''
+        return arg0 === 'subjectId' || arg0.includes('route.query.sourceId') || arg0.includes('selectedFileId.value')
+      }
+      return false
+    })
+    .map((statement) => statement.getText(script))
+    .join('\n')
+
+  assert.ok(snippet.includes('requestedSourceId'), 'SubjectWorkspace lifecycle must resolve ?sourceId')
+
+  const originalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  const memoryStorage = createMemoryStorage()
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: memoryStorage })
+
+  try {
+    const scope = effectScope()
+    const filesForSubj1 = [
+      { id: 'src-1', subjectId: 'subj-1', name: 'first.pdf', ingestionStatus: 'READY' },
+      { id: 'src-2', subjectId: 'subj-1', name: 'target.pdf', ingestionStatus: 'READY' },
+    ]
+    const route = reactive({ params: { id: 'subj-1' }, query: { sourceId: 'src-2' } })
+    const replaced = []
+    const router = { replace: async (loc) => { replaced.push(loc); route.query = loc.query } }
+    const activeSourceFiles = ref([
+      { id: 'other-subj-file', subjectId: 'subj-other', name: 'stale-dashboard-list.pdf', ingestionStatus: 'READY' },
+      ...filesForSubj1,
+    ])
+    const selectedFileId = ref(null)
+    const selectedAiSourceIds = ref([])
+    const aiReferenceScope = ref('SUBJECT')
+    const centerView = ref('overview')
+    const tier2Open = ref(false)
+    const activeSubject = ref({ id: 'subj-1', fileCount: 2 })
+    let mountFn = null
+
+    const runtimeScope = {
+      ref,
+      computed,
+      watch: (...args) => scope.run(() => watch(...args)),
+      onMounted: (cb) => { mountFn = cb },
+      route,
+      router,
+      authStore: { user: { id: 'u1' }, serverDeviceId: 'd1', isAuthenticated: true, loginGeneration: Symbol('g') },
+      subjectStore: {
+        setActiveSubject() {},
+        async loadSourceFiles() { activeSourceFiles.value = filesForSubj1 },
+      },
+      sourceStore: { clearActiveSourceFiles() { activeSourceFiles.value = [] } },
+      blockStore: { async fetchBlocks() {} },
+      chatStore: { activeSession: { id: 'chat-1' } },
+      ensureOverviewRuntime: async () => {},
+      startFreshChatSession: async () => 'chat-1',
+      startProcessingRefresh: () => {},
+      stopAllManualOverviews: () => {},
+      initSubjectOutlineDraft: () => {},
+      initAllFileOutlineDrafts: () => {},
+      recordRecentFileVisit: recentTracker.recordRecentFileVisit,
+      recordRecentSubjectVisit: recentTracker.recordRecentSubjectVisit,
+      selectedText: ref(''),
+      selectionPosition: ref(null),
+      quotedSelection: ref(''),
+      subjectOutlineDraft: ref(''),
+      subjectOutlineBaseline: ref(''),
+      fileOutlineDrafts: ref({}),
+      fileDraftBaselines: ref({}),
+      fileDraftRevisions: ref({}),
+      fileDraftOutlineGeneratedAt: ref({}),
+      selectedSummaryScope: ref(null),
+      subjectOverviewRecord: ref(null),
+      fileOverviewRecords: ref({}),
+      isSubjectOverviewStale: ref(false),
+      subjectOverviewManualError: ref(null),
+      fileOverviewManualErrors: ref({}),
+      subjectOverviewGenerating: ref(false),
+      generatingFileIds: ref(new Set()),
+      subjectOutlineSave: ref(null),
+      fileOutlineSaves: ref(new Map()),
+      isScopeLocked: ref(false),
+      isOutlineComposer: ref(false),
+      chatSessionInitialization: null,
+      overviewRepository: null,
+      selectedFileId,
+      selectedAiSourceIds,
+      aiReferenceScope,
+      centerView,
+      tier2Open,
+      activeSourceFiles,
+      activeSubject,
+      subjectId: computed(() => route.params.id),
+    }
+
+    const filteredSnippet = script.statements
+      .filter((statement) => {
+        if (!ts.isExpressionStatement(statement) || !ts.isCallExpression(statement.expression)) return false
+        const expr = statement.expression
+        const callee = expr.expression.getText(script)
+        if (callee === 'onMounted') return true
+        if (callee === 'watch') {
+          const arg0 = expr.arguments[0]?.getText(script) ?? ''
+          return arg0.includes('route.query.sourceId') || arg0.includes('selectedFileId.value')
+        }
+        return false
+      })
+      .map((statement) => statement.getText(script))
+      .join('\n')
+
+    const fnDeclarations = script.statements
+      .filter((statement) => ts.isVariableStatement(statement)
+        && statement.declarationList.declarations.some((d) => ['selectFile', 'currentLearningScope'].includes(d.name.getText(script))))
+      .map((statement) => statement.getText(script))
+      .join('\n')
+
+    const { outputText } = ts.transpileModule(`
+      let isComponentMounted = false;
+      let currentSubjectSwitchGen = 0;
+      const onMountedHeadEnd = 0;
+      ${fnDeclarations}
+      ${filteredSnippet}
+    `, { compilerOptions: { target: ts.ScriptTarget.ES2022 } })
+
+    try {
+      new Function(...Object.keys(runtimeScope), `
+        var initSubjectOutlineDraft = arguments[0].initSubjectOutlineDraft;
+        ${outputText}
+      `)
+    } catch {
+      // ignore dry parse
+    }
+    const strippedBody = ts.transpileModule(`
+      let isComponentMounted = false;
+      let currentSubjectSwitchGen = 0;
+      ${fnDeclarations}
+      ${filteredSnippet.replace(/if\s*\(\s*!isOutlineComposer\.value[\s\S]*?\n\s*\}\s*\)/, '')}
+    `, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText
+
+    new Function(...Object.keys(runtimeScope), strippedBody)(...Object.values(runtimeScope))
+
+    await mountFn()
+    await nextTick()
+    assert.equal(selectedFileId.value, 'src-2')
+    assert.deepEqual(plain(selectedAiSourceIds.value), ['src-2'])
+    assert.equal(route.query.sourceId, undefined)
+
+    const recordedAfterMount = recentTracker.readRecentLearningEntries({ userId: 'u1', serverDeviceId: 'd1' })
+    assert.deepEqual(recordedAfterMount.map((item) => `${item.kind}:${item.sourceId ?? item.subjectId}`), ['file:src-2'])
+
+    route.query = { sourceId: 'src-1' }
+    await nextTick()
+    await nextTick()
+    assert.equal(selectedFileId.value, 'src-1')
+    assert.equal(route.query.sourceId, undefined)
+    scope.stop()
+  } finally {
+    if (originalStorage) Object.defineProperty(globalThis, 'localStorage', originalStorage)
+    else delete globalThis.localStorage
+  }
+})

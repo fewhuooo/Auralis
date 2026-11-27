@@ -130,7 +130,7 @@ test('dashboard restores the scheduled checkbox from the task projection after a
   assert.match(dashboard, /@change="toggleTaskCompletion\(task, \$event\)"/)
   assert.match(dashboard, /任务时段已结束，完成状态不可取消/)
   assert.match(dashboard, /\.scheduled-task-content\.is-completion-locked\s*\{\s*cursor:\s*not-allowed/)
-  assert.doesNotMatch(dashboard, /class="todo-item"[\s\S]*?<input[^>]*type="checkbox"/)
+  assert.match(dashboard, /class="todo-item"[\s\S]*?<input[\s\S]*?:checked="isCompletedTask\(task\)"/)
 
   const task = { id: 'scheduled', status: 'scheduled', scheduledAt: '2026-11-13T11:00:00Z', durationMinutes: 30 }
   const writes = []
@@ -420,6 +420,7 @@ async function setupTimeline(testContext, storeOverrides, confirm = assert.fail)
 
 async function setupDashboard(testContext, storeOverrides) {
   const taskViewRules = await import('../src/services/taskViewRules.ts')
+  const filePreview = await import('../src/utils/filePreview.ts')
   const scope = effectScope()
   testContext.after(() => scope.stop())
   const notifications = []
@@ -432,15 +433,32 @@ async function setupDashboard(testContext, storeOverrides) {
   })
   const modules = {
     vue: { computed, defineComponent, nextTick, reactive, ref, watch, onActivated() {}, onMounted() {}, onUnmounted() {} },
-    'vue-router': { useRouter: () => ({}), useRoute: () => ({ path: '/', query: {} }) },
+    'vue-router': { useRouter: () => ({ push: async () => {}, replace: async () => {} }), useRoute: () => ({ path: '/', query: {}, hash: '' }) },
     pinia: { storeToRefs },
     '@/i18n': { locale, t },
-    'element-plus': { ElNotification: (notification) => notifications.push(notification) },
-    '@/store/useKnowledgeStore': { useKnowledgeStore: () => reactive({ recentBlocks: ref([]) }) },
-    '@/store/useAuthStore': { useAuthStore: () => ({ username: 'Student' }) },
-    '@/store/useSubjectStore': { useSubjectStore: () => ({ subjects: [] }) },
-    '@/store/useTaskStore': { useTaskStore: () => store },
+    'element-plus': { ElNotification: (notification) => notifications.push(notification), ElMessageBox: { confirm: async () => 'confirm' } },
+    '@tabler/icons-vue': {},
+    '@/store/useKnowledgeStore': { useKnowledgeStore: () => reactive({ recentBlocks: ref([]), fetchBlocks: async () => [], loadLocalBlocks: async () => [] }) },
+    '@/store/useAuthStore': { useAuthStore: () => ({ username: 'Student', isAuthenticated: true, loginGeneration: Symbol('auth'), user: { id: 'u1' }, serverDeviceId: 'd1', sessionId: 's1' }) },
+    '@/store/useSubjectStore': { useSubjectStore: () => reactive({ subjects: ref([]), loadSubjects: async () => {} }) },
+    '@/store/useTaskStore': { useTaskStore: () => store, DAY_CODES: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'], getTodayDayCode: () => 'Fri' },
+    '@/store/useSourceStore': { useSourceStore: () => reactive({ sources: ref([]), loadSources: async () => [], createFileSource: async () => 'src-1' }) },
+    '@/store/useReviewStore': { useReviewStore: () => reactive({ loadSubjectStates: async () => [] }) },
+    '@/store/usePomodoroStore': { usePomodoroStore: () => reactive({ isRunning: ref(false), focusSecondsToday: ref(0), getCurrentElapsedFocusSeconds: () => 0, initialize: async () => {} }) },
+    '@/store/useAssetStore': { useAssetStore: () => reactive({ upload: async () => ({ id: 'asset-1', sizeBytes: 100 }) }) },
     '@/services/taskViewRules': taskViewRules,
+    '@/services/taskSchedulePlanner': { timelineDateKey: (v) => (typeof v === 'string' ? v.slice(0, 10) : undefined) },
+    '@/services/recentLearningTracker': {
+      RECENT_LEARNING_EVENT: 'auralis-recent-learning-updated',
+      readRecentLearningEntries: () => [],
+      recordRecentFileVisit: () => {},
+      resolveContinueLearningItems: () => [],
+    },
+    '@/utils/filePreview': filePreview,
+    '@/utils/subjectIcon': { getSubjectIconComponent: () => ({}) },
+    '@/components/task/TaskCreateDialog.vue': {},
+    '@/components/knowledge/KnowledgeBlockViewDialog.vue': {},
+    '@/components/asset/FileRegisterDialog.vue': {},
   }
   const setup = (source, props = {}, emit = assert.fail) => scope.run(() => {
     const { content } = compileScript(parse(source).descriptor, { id: 'dashboard-task-test' })

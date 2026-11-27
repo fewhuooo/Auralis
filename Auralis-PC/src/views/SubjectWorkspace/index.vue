@@ -1054,6 +1054,7 @@ import { shouldAdoptGeneratedOutline } from '@/services/outlineIdentity'
 import type { KnowledgeBlockModel, SourceFileModel } from '@/services/domainMappers'
 import { getSubjectIconComponent } from '@/utils/subjectIcon'
 import { SUPPORTED_UPLOAD_EXTENSIONS, validateUploadFile } from '@/utils/filePreview'
+import { recordRecentFileVisit, recordRecentSubjectVisit } from '@/services/recentLearningTracker'
 
 const route = useRoute()
 const router = useRouter()
@@ -1087,6 +1088,11 @@ const boundScope = computed(() => {
 })
 
 const subjectId = computed(() => route.params.id as string)
+const currentLearningScope = () => (
+  authStore.user?.id && authStore.serverDeviceId
+    ? { userId: authStore.user.id, serverDeviceId: authStore.serverDeviceId }
+    : null
+)
 const timeAgo = (iso: string) => {
   if (!iso) return ''
   const m = Math.floor((Date.now() - new Date(iso).getTime()) / 60000)
@@ -3579,10 +3585,14 @@ onMounted(async () => {
       selectedAiSourceIds.value = [firstFile.id]
       selectedFileId.value = firstFile.id
       centerView.value = 'preview'
+      const requestedSourceId = typeof route.query.sourceId === 'string' ? route.query.sourceId.trim() : ''
+      const initialFile = (requestedSourceId ? activeSourceFiles.value.find((item) => item.id === requestedSourceId) : undefined) ?? firstFile
+      selectedAiSourceIds.value = [initialFile.id]
+      selectedFileId.value = initialFile.id
       const sessionId = await chatInitialization
       if (!isComponentMounted || currentSubjectSwitchGen !== mountGen || subjectId.value !== id) return
       if (!sessionId && !chatStore.activeSession && !chatSessionInitialization) {
-        await startFreshChatSession(firstFile.name)
+        await startFreshChatSession(initialFile.name)
       }
     } else {
       centerView.value = 'overview'
@@ -3646,10 +3656,14 @@ watch(subjectId, async (newId) => {
       selectedAiSourceIds.value = [firstFile.id]
       selectedFileId.value = firstFile.id
       centerView.value = 'preview'
+      const requestedSourceId = typeof route.query.sourceId === 'string' ? route.query.sourceId.trim() : ''
+      const initialFile = (requestedSourceId ? activeSourceFiles.value.find((item) => item.id === requestedSourceId) : undefined) ?? firstFile
+      selectedAiSourceIds.value = [initialFile.id]
+      selectedFileId.value = initialFile.id
       const sessionId = await chatInitialization
       if (!isComponentMounted || currentSubjectSwitchGen !== switchGen || subjectId.value !== newId) return
       if (!sessionId && !chatStore.activeSession && !chatSessionInitialization) {
-        await startFreshChatSession(firstFile.name)
+        await startFreshChatSession(initialFile.name)
       }
     } else {
       selectedFileId.value = null
@@ -3659,6 +3673,50 @@ watch(subjectId, async (newId) => {
     }
   }
 })
+
+watch(
+  [() => route.query.sourceId, () => activeSourceFiles.value, () => subjectId.value, () => selectedFileId.value, () => activeSubject.value],
+  ([rawSourceId, files, currentSubjId, currentFileId, subject]) => {
+    const targetId = typeof rawSourceId === 'string' ? rawSourceId.trim() : ''
+    if (!targetId || !currentSubjId) return
+    const isEmptySubjectReady = subject?.id === currentSubjId && (subject.fileCount ?? 0) === 0 && files.length === 0
+    const isPreviewReady = currentFileId !== null
+    if (!isPreviewReady && !isEmptySubjectReady) return
+
+    if (currentFileId !== targetId) {
+      const matched = files.find((item) => item.id === targetId && item.subjectId === currentSubjId)
+      if (matched) {
+        void selectFile(matched.id)
+      }
+    }
+
+    const query = { ...route.query }
+    delete query.sourceId
+    void router.replace({ query })
+  },
+  { immediate: true },
+)
+
+watch(
+  [() => subjectId.value, () => selectedFileId.value, () => activeSourceFiles.value, () => centerView.value, () => activeSubject.value],
+  ([currentSubjId, currentFileId, files, view, subject]) => {
+    if (!currentSubjId) return
+    const scope = currentLearningScope()
+    if (!scope) return
+    const activeFile = currentFileId
+      ? files.find((item) => item.id === currentFileId && item.subjectId === currentSubjId)
+      : undefined
+    if (activeFile) {
+      recordRecentFileVisit(scope, currentSubjId, activeFile.id)
+      return
+    }
+    const emptySubjectLoaded = subject?.id === currentSubjId && (subject.fileCount ?? 0) === 0 && files.length === 0
+    if (emptySubjectLoaded || view === 'review' || view === 'stats' || view === 'blocks') {
+      recordRecentSubjectVisit(scope, currentSubjId)
+    }
+  },
+  { immediate: true },
+)
 
 watch(centerView, (newView, oldView) => {
   if (oldView && oldView !== 'review' && oldView !== 'stats' && (newView === 'review' || newView === 'stats')) {

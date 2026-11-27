@@ -1,136 +1,257 @@
 <template>
-  <div class="dashboard-container" ref="containerRef" :style="dashboardGridStyle">
-    <!-- LEFT: Subject Index Tree (20%) -->
-    <nav class="subject-index">
-      <div class="index-header">
-        <h1 class="welcome-title">{{ t({ 'zh-CN': '{greeting}，{name}', en: '{greeting}, {name}', ja: '{name}さん、{greeting}' }, { greeting, name: username }) }}</h1>
-        <p class="welcome-sub">{{ t({ 'zh-CN': '已完成 {count} 项 · {duration}', en: 'Completed: {count} · {duration}', ja: '完了 {count}件 · {duration}' }, { count: completedCount, duration: totalFocusHours }) }}</p>
-      </div>
-      <div 
-        class="global-view-card"
-        :class="{ 'is-active': selectedSubjectId === null }"
-        @click="selectSubject(null)"
-      >
-        <div class="global-icon-wrap">
-          <IconLayoutGrid :size="18" :stroke-width="1.6" />
+  <div
+    class="dashboard-container"
+    :class="{ 'is-drag-over': pageDragDepth > 0 }"
+    @dragenter="handlePageDragEnter"
+    @dragover="handlePageDragOver"
+    @dragleave="handlePageDragLeave"
+    @drop="handlePageDrop"
+  >
+    <!-- Whole-Page File Drop Overlay -->
+    <div v-if="pageDragDepth > 0" class="dashboard-drop-overlay" aria-live="polite">
+      <div class="drop-overlay-card">
+        <div class="drop-overlay-icon">
+          <IconUpload :size="28" :stroke-width="1.8" />
         </div>
-        <div class="global-text-wrap">
-          <span class="global-title">{{ t({ 'zh-CN': '全部知识', en: 'All knowledge', ja: 'すべての知識' }) }}</span>
-        </div>
-        <span class="global-count">{{ allSubjectsOption[0].blockCount }}</span>
+        <div class="drop-overlay-title">{{ t({ 'zh-CN': '松开即可导入学习资料', en: 'Drop files to import', ja: 'ドロップして学習資料を取り込む' }) }}</div>
+        <div class="drop-overlay-sub">{{ t({ 'zh-CN': '支持 PDF / Word / PPT，多份文件将逐个确认归属学科', en: 'Supports PDF, Word, and PPT. Multiple files confirm subjects one by one.', ja: 'PDF / Word / PPT に対応。複数ファイルは1件ずつ科目を確認します。' }) }}</div>
       </div>
+    </div>
 
-      <div class="section-label">{{ t({ 'zh-CN': '学科空间', en: 'Subjects', ja: '科目スペース' }) }}</div>
-
-      <ul class="subject-list">
-        <li
-          v-for="subj in allSubjectsOption.slice(1)"
-          :key="subj.id!"
-          class="subject-item"
-          :class="{ 'is-active': selectedSubjectId === subj.id }"
-          @click="selectSubject(subj.id)"
-        >
-          <span v-if="selectedSubjectId === subj.id" class="active-dot" :style="{ background: SUBJECT_THEME_COLOR }"></span>
-          <span class="subject-icon">
-            <component
-              :is="getSubjectIconComponent(subj.icon)"
-              style="width: 1em; height: 1em;"
-            />
+    <!-- LEFT COLUMN (~55%): Today's Study Launchpad -->
+    <main class="launchpad-column">
+      <!-- 1. Greeting & Today's One-Line Brief -->
+      <section class="launchpad-hero">
+        <div class="hero-top-row">
+          <h1 class="welcome-title">
+            {{ t({ 'zh-CN': '{greeting}，{name}', en: '{greeting}, {name}', ja: '{name}さん、{greeting}' }, { greeting, name: username }) }}
+          </h1>
+          <span class="hero-date-chip">{{ todayDateChip }}</span>
+        </div>
+        <div class="daily-brief-bar">
+          <span class="brief-item">
+            <span class="brief-dot is-sage"></span>
+            <span>{{ t({ 'zh-CN': '今日排期 {done}/{total}', en: 'Scheduled {done}/{total}', ja: '今日の予定 {done}/{total}' }, { done: todayScheduledSummary.completed, total: todayScheduledSummary.total }) }}</span>
           </span>
-          <span class="subject-name">{{ subj.name }}</span>
-          <span class="subject-count">{{ subj.blockCount || 0 }}</span>
-        </li>
-      </ul>
-      <button class="manage-subjects-btn" @click="router.push('/subjects')">
-        <span class="btn-text">{{ t({ 'zh-CN': '管理学科', en: 'Manage subjects', ja: '科目を管理' }) }}</span>
-        <IconArrowRight :size="13" :stroke-width="2.2" class="btn-arrow-icon" />
-      </button>
-    </nav>
-
-    <!-- Splitter 1: between left nav and content stream -->
-    <div class="splitter splitter-v" @mousedown="startNavResize"></div>
-
-    <!-- CENTER: Content Stream -->
-    <main class="content-stream">
-      <div class="stream-header">
-        <div class="stream-title-wrap">
-          <h3 class="stream-title">{{ t({ 'zh-CN': '知识流', en: 'Knowledge feed', ja: '知識フィード' }) }}</h3>
-          <span class="stream-subtitle">{{ t({ 'zh-CN': '{name} · 知识块 {count} 个', en: '{name} · Knowledge blocks: {count}', ja: '{name} · 知識ブロック {count}件' }, { name: currentSubjectTitle, count: filteredBlocks.length }) }}</span>
+          <span class="brief-sep" aria-hidden="true">·</span>
+          <span class="brief-item">
+            <span class="brief-dot" :class="{ 'is-amber': totalDueReviewCount > 0 }"></span>
+            <span>{{ totalDueReviewCount > 0
+              ? t({ 'zh-CN': '待复习 {count} 张', en: 'Due reviews: {count}', ja: '要復習 {count}件' }, { count: totalDueReviewCount })
+              : t({ 'zh-CN': '复习已清零', en: 'Reviews cleared', ja: '復習クリア' }) }}</span>
+          </span>
+          <template v-if="urgentDeadlineCount > 0">
+            <span class="brief-sep" aria-hidden="true">·</span>
+            <span class="brief-item is-urgent">
+              <span>{{ t({ 'zh-CN': '临近截止 {count} 项', en: 'Upcoming DDL: {count}', ja: '期限間近 {count}件' }, { count: urgentDeadlineCount }) }}</span>
+            </span>
+          </template>
+          <span class="brief-sep" aria-hidden="true">·</span>
+          <span class="brief-item">
+            <span>{{ t({ 'zh-CN': '今日专注 {duration}', en: 'Focused {duration}', ja: '今日の集中 {duration}' }, { duration: todayFocusLabel }) }}</span>
+          </span>
         </div>
-        <button
-          v-if="selectedSubjectId"
-          class="stream-enter-workspace-btn"
-          @click="router.push(`/subject/${selectedSubjectId}`)"
-          :title="t({ 'zh-CN': '进入该学科工作区', en: 'Open this subject workspace', ja: 'この科目のワークスペースを開く' })"
-        >
-          <span>{{ t({ 'zh-CN': '进入工作区', en: 'Open workspace', ja: 'ワークスペースを開く' }) }}</span>
-          <IconArrowUpRight :size="13" :stroke-width="2.2" class="stream-enter-icon" />
-        </button>
-      </div>
+      </section>
 
-      <div class="stream-container">
-        <Transition name="stream-switch" mode="out-in">
-          <div :key="selectedSubjectId || '__all__'" class="stream-view-pane">
-            <div class="stream-body" v-if="filteredBlocks.length > 0">
-              <div
-                v-for="(block, index) in visibleBlocks"
-                :key="block.id"
-                class="stream-row"
-                :style="{ '--row-delay': `${Math.min(index * 20, 160)}ms` }"
-                @click="openBlockDetail(block)"
-              >
-                <div class="row-title">{{ block.title }}</div>
-                <div class="row-meta">
-                  <!-- 采用统一的浅鼠尾草绿背景+深色文字微标签 (Badge) -->
-                  <span class="row-subj-badge">{{ block.subject }}</span>
-                  <span class="row-source-badge">{{ t({ 'zh-CN': '来源：{name}', en: 'Source: {name}', ja: '資料：{name}' }, { name: block.source }) }}</span>
-                  <span class="row-time-badge" style="display: inline-flex; align-items: center; gap: 4px;">
-                    <IconHistory :size="12" :stroke-width="1.6" />
-                    {{ timeAgo(block.time) }}
-                  </span>
-                </div>
-                <div class="row-preview" v-if="block.content" v-html="renderedBlockPreviewMap[block.id]"></div>
-              </div>
-            </div>
-            <div class="empty-stream" v-else>
-              <span>{{ t({ 'zh-CN': '暂无知识块，可在学科空间中添加', en: 'No knowledge blocks yet. Add them in a subject workspace.', ja: '知識ブロックはまだありません。科目スペースで追加できます。' }) }}</span>
-              <button class="create-first-btn" @click="router.push('/subjects')">
-                <span>{{ t({ 'zh-CN': '创建学科空间', en: 'Create subject', ja: '科目を作成' }) }}</span>
-                <IconPlus :size="13" :stroke-width="2.2" class="create-first-icon" />
-              </button>
-            </div>
+      <!-- 2. Quick Capture Bar -->
+      <section class="launchpad-card quick-capture-card" :aria-label="t({ 'zh-CN': '快速捕获', en: 'Quick capture', ja: 'クイック入力' })">
+        <div class="quick-capture-actions">
+          <button type="button" class="capture-btn is-primary" @click="openQuickImportDialog">
+            <IconUpload :size="16" :stroke-width="2" />
+            <span>{{ t({ 'zh-CN': '导入资料', en: 'Import file', ja: '資料を取り込む' }) }}</span>
+          </button>
+          <button type="button" class="capture-btn" @click="openCreateTaskDialog">
+            <IconPlus :size="16" :stroke-width="2.1" />
+            <span>{{ t({ 'zh-CN': '速记待办', en: 'Quick to-do', ja: 'タスクを追加' }) }}</span>
+          </button>
+          <button
+            type="button"
+            class="capture-btn"
+            :class="{ 'is-focus-running': isPomodoroRunning }"
+            @click="router.push('/pomodoro')"
+          >
+            <span v-if="isPomodoroRunning" class="live-focus-dot" aria-hidden="true"></span>
+            <IconPlayerPlay v-else :size="15" :stroke-width="2" />
+            <span>{{ isPomodoroRunning
+              ? t({ 'zh-CN': '专注中 · 返回', en: 'Focusing · Open', ja: '集中中 · 開く' })
+              : t({ 'zh-CN': '立即专注', en: 'Focus now', ja: '今すぐ集中' }) }}</span>
+          </button>
+        </div>
+        <p class="capture-drag-hint">
+          {{ t({ 'zh-CN': '也可将本地 PDF / Word / PPT 直接拖入首页任意位置导入', en: 'Tip: drag PDF, Word, or PPT files anywhere onto this page to import', ja: 'PDF / Word / PPT ファイルをこの画面にドラッグしても取り込めます' }) }}
+        </p>
+      </section>
+
+      <!-- 3. Today's Due Reviews -->
+      <section class="launchpad-card review-launchpad-card">
+        <div class="card-section-header">
+          <div class="card-section-title-wrap">
+            <h2 class="card-section-title">{{ t({ 'zh-CN': '今日待复习', en: 'Due for review today', ja: '今日の復習' }) }}</h2>
+            <span v-if="totalDueReviewCount > 0" class="section-count-pill">
+              {{ t({ 'zh-CN': '{count} 张', en: '{count} cards', ja: '{count}件' }, { count: totalDueReviewCount }) }}
+            </span>
           </div>
-        </Transition>
-      </div>
+          <button type="button" class="section-link-btn" @click="router.push('/subjects')">
+            <span>{{ t({ 'zh-CN': '学科大厅', en: 'Subjects', ja: '科目一覧' }) }}</span>
+            <IconChevronRight :size="13" :stroke-width="2.1" />
+          </button>
+        </div>
+
+        <div v-if="isLoadingDueReviews && reviewSubjects.length === 0" class="review-status-line" role="status">
+          {{ t({ 'zh-CN': '正在汇总各学科到期复习…', en: 'Checking due reviews across subjects…', ja: '科目ごとの復習予定を確認中…' }) }}
+        </div>
+        <div v-else-if="reviewSubjects.length > 0" class="review-subject-list">
+          <button
+            v-for="item in reviewSubjects"
+            :key="item.subjectId"
+            type="button"
+            class="review-subject-row"
+            @click="openSubjectReview(item)"
+          >
+            <span class="review-subject-icon">
+              <component :is="getSubjectIconComponent(item.subjectIcon)" :size="17" :stroke-width="1.8" />
+            </span>
+            <div class="review-subject-info">
+              <span class="review-subject-name">{{ item.subjectName }}</span>
+              <span class="review-subject-breakdown">
+                <template v-if="item.dueCount > 0 && item.pendingLearningCount > 0">
+                  {{ t({ 'zh-CN': '到期 {due} · 待学 {learn}', en: '{due} due · {learn} new', ja: '期限 {due} · 未学習 {learn}' }, { due: item.dueCount, learn: item.pendingLearningCount }) }}
+                </template>
+                <template v-else-if="item.dueCount > 0">
+                  {{ t({ 'zh-CN': '今日到期 {due} 张', en: '{due} cards due today', ja: '今日の期限 {due}件' }, { due: item.dueCount }) }}
+                </template>
+                <template v-else>
+                  {{ t({ 'zh-CN': '待初学 {learn} 张', en: '{learn} ready to learn', ja: '未学習 {learn}件' }, { learn: item.pendingLearningCount }) }}
+                </template>
+              </span>
+            </div>
+            <span class="review-count-badge">{{ item.totalCount }}</span>
+            <span class="review-go-cta">
+              {{ t({ 'zh-CN': '去复习', en: 'Review', ja: '復習へ' }) }}
+              <IconArrowRight :size="13" :stroke-width="2.1" />
+            </span>
+          </button>
+        </div>
+        <div v-else class="review-cleared-banner">
+          <IconCircleCheck :size="16" :stroke-width="2" class="review-cleared-icon" />
+          <span class="review-cleared-text">{{ t({ 'zh-CN': '今日复习已清零，保持节奏', en: 'All reviews cleared for today', ja: '今日の復習はすべて完了しています' }) }}</span>
+        </div>
+      </section>
+
+      <!-- 4. Continue Studying (Recent Files / Subjects or Calm Onboarding) -->
+      <section class="launchpad-card continue-learning-card">
+        <div class="card-section-header">
+          <div class="card-section-title-wrap">
+            <h2 class="card-section-title">{{ t({ 'zh-CN': '继续学习', en: 'Continue studying', ja: '学習を続ける' }) }}</h2>
+          </div>
+          <div class="section-links-group">
+            <button type="button" class="section-link-btn" @click="router.push('/asset')">
+              <span>{{ t({ 'zh-CN': '资料库', en: 'Library', ja: '資料ライブラリ' }) }}</span>
+            </button>
+            <button type="button" class="section-link-btn" @click="router.push('/subjects')">
+              <span>{{ t({ 'zh-CN': '全部学科', en: 'All subjects', ja: 'すべての科目' }) }}</span>
+              <IconChevronRight :size="13" :stroke-width="2.1" />
+            </button>
+          </div>
+        </div>
+
+        <div v-if="isInitialLoading && subjectStore.subjects.length === 0" class="continue-loading-line" role="status">
+          {{ t({ 'zh-CN': '正在加载学习动态…', en: 'Loading recent study activity…', ja: '学習履歴を読み込み中…' }) }}
+        </div>
+        <div v-else-if="subjectStore.subjects.length === 0" class="onboarding-guide">
+          <p class="onboarding-lead">{{ t({ 'zh-CN': '三步开启你的今日学习空间：', en: 'Get started in three simple steps:', ja: '3ステップで学習スペースを始めましょう：' }) }}</p>
+          <div class="onboarding-steps">
+            <button type="button" class="onboarding-step" @click="router.push('/subjects')">
+              <span class="step-index">1</span>
+              <div class="step-copy">
+                <strong>{{ t({ 'zh-CN': '创建第一门学科', en: 'Create your first subject', ja: '最初の科目を作成' }) }}</strong>
+                <span>{{ t({ 'zh-CN': '按课程或备考目标整理资料与知识块', en: 'Organize materials and notes by course', ja: 'コース別に資料と知識を整理' }) }}</span>
+              </div>
+              <IconArrowRight :size="14" :stroke-width="2" class="step-arrow" />
+            </button>
+            <button type="button" class="onboarding-step" @click="router.push('/subjects')">
+              <span class="step-index">2</span>
+              <div class="step-copy">
+                <strong>{{ t({ 'zh-CN': '导入学习资料', en: 'Import study materials', ja: '学習資料を取り込む' }) }}</strong>
+                <span>{{ t({ 'zh-CN': '拖入 PDF、PPT 或 Word 开启 AI 伴读', en: 'Drop PDF, PPT, or Word files to study with AI', ja: 'PDF・PPT・Word で AI 伴読を開始' }) }}</span>
+              </div>
+              <IconArrowRight :size="14" :stroke-width="2" class="step-arrow" />
+            </button>
+            <button type="button" class="onboarding-step" @click="openCreateTaskDialog">
+              <span class="step-index">3</span>
+              <div class="step-copy">
+                <strong>{{ t({ 'zh-CN': '记录第一项任务', en: 'Add your first study task', ja: '最初のタスクを記録' }) }}</strong>
+                <span>{{ t({ 'zh-CN': '加入右侧待办，随时拖入时间线或开启专注', en: 'Keep your next focus block visible right here', ja: '右のリストから予定や集中タイマーへ連携' }) }}</span>
+              </div>
+              <IconPlus :size="14" :stroke-width="2" class="step-arrow" />
+            </button>
+          </div>
+        </div>
+        <div v-else-if="continueItems.length > 0" class="continue-grid">
+          <button
+            v-for="item in continueItems"
+            :key="item.key"
+            type="button"
+            class="continue-item-card"
+            @click="openContinueItem(item)"
+          >
+            <div class="continue-item-top">
+              <span class="continue-item-badge" :class="{ 'is-file': item.kind === 'file' }">
+                <IconFileText v-if="item.kind === 'file'" :size="16" :stroke-width="1.8" />
+                <component v-else :is="getSubjectIconComponent(item.subjectIcon)" :size="16" :stroke-width="1.8" />
+              </span>
+              <span v-if="item.timestampMs > 0" class="continue-item-time">{{ formatRelativeMs(item.timestampMs) }}</span>
+              <IconArrowUpRight :size="14" :stroke-width="2" class="continue-item-arrow" />
+            </div>
+            <div class="continue-item-title" :title="item.title">{{ item.title }}</div>
+            <div class="continue-item-meta">
+              <template v-if="item.kind === 'file'">
+                {{ item.subjectName }}
+              </template>
+              <template v-else>
+                {{ t({ 'zh-CN': '{files} 份资料 · {blocks} 知识块', en: '{files} files · {blocks} blocks', ja: '資料 {files}件 · 知識 {blocks}件' }, { files: item.fileCount ?? 0, blocks: item.blockCount ?? 0 }) }}
+              </template>
+            </div>
+          </button>
+        </div>
+        <div v-else class="continue-empty-line">
+          <span>{{ t({ 'zh-CN': '打开任意学科资料后，这里会自动展示你的最近学习现场', en: 'Open any subject or file to resume quickly from here', ja: '科目や資料を開くと、ここに再開カードが表示されます' }) }}</span>
+        </div>
+      </section>
     </main>
 
-    <!-- Splitter 2: between content and right panel -->
-    <div class="splitter splitter-v" @mousedown="startMainResize"></div>
-
-    <!-- RIGHT: Compact Timeline + Todo List (30%) -->
+    <!-- RIGHT COLUMN (~45%): Schedule + Actionable To-Do List -->
     <div class="dashboard-right">
-      <!-- Compact Timeline (top 70%) -->
+      <!-- Compact Timeline -->
       <section class="compact-timeline">
         <div class="timeline-header">
-          <h3 class="timeline-title">{{ t({ 'zh-CN': '时间轴 · {month}', en: 'Timeline · {month}', ja: 'タイムライン · {month}' }, { month: formatTimelineDate(selectedTimelineDay, { month: 'long' }) }) }}</h3>
+          <h3 class="timeline-title">{{ t({ 'zh-CN': '本周日程 · {month}', en: 'Schedule · {month}', ja: '今週の予定 · {month}' }, { month: formatTimelineDate(selectedTimelineDay, { month: 'long' }) }) }}</h3>
           <div class="dashboard-time-actions">
             <div class="db-view-toggle">
-              <button 
-                class="db-view-toggle-btn" 
+              <button
+                type="button"
+                class="db-view-toggle-btn"
                 :class="{ 'is-active': dashboardViewMode === 'day' }"
                 @click="setDashboardViewMode('day')"
               >
                 {{ t({ 'zh-CN': '日视图', en: 'Day', ja: '日' }) }}
               </button>
-              <button 
-                class="db-view-toggle-btn" 
+              <button
+                type="button"
+                class="db-view-toggle-btn"
                 :class="{ 'is-active': dashboardViewMode === 'week' }"
                 @click="setDashboardViewMode('week')"
               >
                 {{ t({ 'zh-CN': '周视图', en: 'Week', ja: '週' }) }}
               </button>
             </div>
-            <button class="todo-fab-add-btn" @click="openCreateTaskDialog" :title="t({ 'zh-CN': '新建任务', en: 'New task', ja: 'タスクを作成' })">
+            <button
+              type="button"
+              class="todo-fab-add-btn"
+              @click="openCreateTaskDialog"
+              :title="t({ 'zh-CN': '新建任务', en: 'New task', ja: 'タスクを作成' })"
+              :aria-label="t({ 'zh-CN': '新建任务', en: 'New task', ja: 'タスクを作成' })"
+            >
               <IconPlus :size="15" :stroke-width="2.4" class="fab-plus-icon" />
             </button>
           </div>
@@ -140,9 +261,10 @@
           <Transition :name="`timeline-mode-slide-${viewModeSlideDirection}`" mode="out-in">
             <div v-if="dashboardViewMode === 'day'" key="day" class="timeline-day-mode-container">
               <div class="db-day-selector">
-                <button 
+                <button
                   v-for="day in timelineDays"
                   :key="day.dateKey"
+                  type="button"
                   class="db-day-btn"
                   :class="{ 'is-active': selectedDay === day.dayCode, 'is-today': day.isToday }"
                   @click="selectDay(day.dayCode)"
@@ -154,7 +276,7 @@
                 </button>
               </div>
 
-              <!-- Day Tasks List: Simple Linear Task List with Directional Slide Transition -->
+              <!-- Day Tasks List -->
               <div class="scheduled-task-viewport">
                 <Transition :name="`timeline-slide-${timelineSlideDirection}`" mode="out-in">
                   <div :key="selectedDay" class="scheduled-task-list">
@@ -176,7 +298,8 @@
                       <div
                         class="scheduled-task-content"
                         :class="{ 'is-completion-locked': isScheduledCompletionLocked(task, taskStore.currentNow) }"
-                        @click="toggleTaskCompletion(task)"
+                        :title="isScheduledCompletionLocked(task, taskStore.currentNow) ? t({ 'zh-CN': '任务时段已结束，完成状态不可取消', en: 'This task\'s scheduled time has ended and completion is locked', ja: '予定時間が終了しているため完了を取り消せません' }) : t({ 'zh-CN': '点击编辑任务详情', en: 'Click to edit task details', ja: 'クリックしてタスクを編集' })"
+                        @click="!isScheduledCompletionLocked(task, taskStore.currentNow) && openEditTaskDialog(task)"
                       >
                         <div class="scheduled-task-header">
                           <span class="scheduled-task-time">
@@ -186,14 +309,27 @@
                         </div>
                         <div class="scheduled-task-title">{{ task.title }}</div>
                       </div>
-                      <button
-                        v-if="!isCompletedScheduledTask(task)"
-                        class="scheduled-task-remove-btn"
-                        @click.stop="handleRemoveSchedule(task)"
-                        :title="t({ 'zh-CN': '移出日程', en: 'Remove from schedule', ja: '予定から外す' })"
-                      >
-                        <IconX :size="12" :stroke-width="2.2" />
-                      </button>
+                      <div v-if="!isCompletedScheduledTask(task)" class="scheduled-task-actions">
+                        <button
+                          type="button"
+                          class="task-icon-btn is-focus"
+                          :title="t({ 'zh-CN': '带入番茄专注', en: 'Focus on this task', ja: 'このタスクで集中を開始' })"
+                          :aria-label="t({ 'zh-CN': '带入番茄专注', en: 'Focus on this task', ja: 'このタスクで集中を開始' })"
+                          @click.stop="startFocusForTask(task)"
+                        >
+                          <IconPlayerPlay :size="12" :stroke-width="2.2" />
+                        </button>
+                        <button
+                          type="button"
+                          class="scheduled-task-remove-btn"
+                          :disabled="unschedulingTaskIds.has(task.id)"
+                          :title="t({ 'zh-CN': '移出日程', en: 'Remove from schedule', ja: '予定から外す' })"
+                          :aria-label="t({ 'zh-CN': '移出日程', en: 'Remove from schedule', ja: '予定から外す' })"
+                          @click.stop="handleRemoveSchedule(task)"
+                        >
+                          <IconX :size="12" :stroke-width="2.2" />
+                        </button>
+                      </div>
                     </div>
                     <div v-if="dayScheduledTasks.length === 0" class="empty-scheduled-state">
                       <span class="empty-scheduled-text">{{ t({ 'zh-CN': '当日暂无排期任务', en: 'No tasks scheduled for this day', ja: 'この日の予定はありません' }) }}</span>
@@ -203,10 +339,10 @@
               </div>
             </div>
 
-            <!-- Weekly Summary List (Gantt-like Rows) -->
+            <!-- Weekly Summary List -->
             <div v-else key="week" class="timeline-week-mode-container">
               <div class="db-weekly-list-gantt">
-                <div 
+                <div
                   v-for="day in timelineDays"
                   :key="day.dateKey"
                   class="db-weekly-day-row"
@@ -218,9 +354,9 @@
                     <span class="db-weekly-row-count">{{ t({ 'zh-CN': '{count} 项', en: 'Tasks: {count}', ja: '{count}件' }, { count: getScheduledTasksForDay(day.dayCode).length }) }}</span>
                   </div>
                   <div class="db-weekly-row-timeline">
-                    <div 
+                    <div
                       v-for="task in getScheduledTasksForDay(day.dayCode)"
-                      :key="task.id" 
+                      :key="task.id"
                       class="db-weekly-task-block"
                       :class="{ 'is-completed': isCompletedScheduledTask(task) }"
                       :style="{ borderLeftColor: 'var(--color-primary-accent)' }"
@@ -243,39 +379,93 @@
       <!-- Horizontal divider -->
       <div class="right-divider"></div>
 
-      <!-- Todo List (bottom, simple task list, no drag) -->
+      <!-- Actionable Todo List -->
       <section class="todo-section">
         <div class="todo-header">
-          <h3 class="todo-title">{{ t({ 'zh-CN': '待办清单', en: 'To-do list', ja: 'やることリスト' }) }}</h3>
-          <button class="todo-jump-btn" @click="router.push('/timeline')" :title="t({ 'zh-CN': '前往任务排期', en: 'Go to task scheduling', ja: 'タスクの予定を開く' })">
+          <div class="todo-title-group">
+            <h3 class="todo-title">{{ t({ 'zh-CN': '待办清单', en: 'To-do list', ja: 'やることリスト' }) }}</h3>
+            <span v-if="filteredPendingTasks.length > 0" class="todo-count-badge">{{ filteredPendingTasks.length }}</span>
+          </div>
+          <button
+            type="button"
+            class="todo-jump-btn"
+            @click="router.push('/timeline')"
+            :title="t({ 'zh-CN': '前往任务排期', en: 'Go to task scheduling', ja: 'タスクの予定を開く' })"
+          >
             <span>{{ t({ 'zh-CN': '前往排期', en: 'Open schedule', ja: '予定を開く' }) }}</span>
             <IconChevronRight :size="12" :stroke-width="2.2" class="todo-jump-icon" />
           </button>
         </div>
+
         <div class="todo-list">
           <div
             v-for="task in filteredPendingTasks"
             :key="task.id"
             class="todo-item"
+            :class="{ 'is-completed': isCompletedTask(task) }"
           >
-            <div class="todo-color" :style="{ background: 'var(--color-primary-accent)' }"></div>
-            <span class="todo-name">{{ task.title }}</span>
-            <span v-if="task.dueAt" class="todo-due-badge" :class="{ 'is-overdue': isTaskOverdue(task) }">
-              {{ formatTaskDue(task.dueAt) }}
-            </span>
-            <span class="todo-subject" v-if="task.subject">{{ task.subject }}</span>
+            <input
+              type="checkbox"
+              :checked="isCompletedTask(task)"
+              :disabled="savingTaskCompletions.has(task.id)"
+              :title="t({ 'zh-CN': '标记完成', en: 'Mark complete', ja: '完了にする' })"
+              class="task-checkbox"
+              @change="toggleTaskCompletion(task, $event)"
+              @click.stop
+            />
+            <div
+              class="todo-main"
+              :title="t({ 'zh-CN': '点击编辑任务', en: 'Click to edit task', ja: 'クリックして編集' })"
+              @click="openEditTaskDialog(task)"
+            >
+              <span class="todo-name">{{ task.title }}</span>
+              <span v-if="task.dueAt" class="todo-due-badge" :class="{ 'is-overdue': isTaskOverdue(task) }">
+                {{ formatTaskDue(task.dueAt) }}
+              </span>
+              <span class="todo-subject" v-if="task.subject">{{ task.subject }}</span>
+            </div>
+            <div class="todo-item-actions">
+              <button
+                type="button"
+                class="task-icon-btn is-focus"
+                :title="t({ 'zh-CN': '立即专注该任务', en: 'Focus on this task', ja: 'このタスクで集中' })"
+                :aria-label="t({ 'zh-CN': '立即专注该任务', en: 'Focus on this task', ja: 'このタスクで集中' })"
+                @click.stop="startFocusForTask(task)"
+              >
+                <IconPlayerPlay :size="12" :stroke-width="2.2" />
+              </button>
+              <button
+                type="button"
+                class="task-icon-btn"
+                :title="t({ 'zh-CN': '编辑任务', en: 'Edit task', ja: 'タスクを編集' })"
+                :aria-label="t({ 'zh-CN': '编辑任务', en: 'Edit task', ja: 'タスクを編集' })"
+                @click.stop="openEditTaskDialog(task)"
+              >
+                <IconPencil :size="12" :stroke-width="2" />
+              </button>
+              <button
+                type="button"
+                class="task-icon-btn is-danger"
+                :disabled="deletingTaskIds.has(task.id)"
+                :title="t({ 'zh-CN': '删除任务', en: 'Delete task', ja: 'タスクを削除' })"
+                :aria-label="t({ 'zh-CN': '删除任务', en: 'Delete task', ja: 'タスクを削除' })"
+                @click.stop="handleDeleteTask(task)"
+              >
+                <IconTrash :size="12" :stroke-width="2" />
+              </button>
+            </div>
           </div>
           <div v-if="filteredPendingTasks.length === 0" class="empty-pending">
             <span class="empty-pending-content">
               <IconCircleCheck :size="15" :stroke-width="1.8" class="empty-pending-icon" />
-              {{ t({ 'zh-CN': '所有任务已完成', en: 'All tasks are complete', ja: 'すべてのタスクが完了しました' }) }}
+              {{ t({ 'zh-CN': '待办清单已清空', en: 'All tasks are complete', ja: 'すべてのタスクが完了しました' }) }}
             </span>
           </div>
         </div>
       </section>
     </div>
 
-    <!-- Block Detail Modal -->
+    <!-- Block Detail Modal (Preserved for SearchPalette ?openBlock & open-block-detail event) -->
     <KnowledgeBlockViewDialog
       v-model="blockDialogVisible"
       :block="selectedBlock"
@@ -288,29 +478,110 @@
       :saving="isCreatingTask"
       @submit="handleAddTask"
     />
+
+    <!-- Edit Task Modal -->
+    <TaskCreateDialog
+      v-model="showEditTaskModal"
+      :title="editTaskModalTitle"
+      :submit-text="editTaskSubmitText"
+      :subjects="availableSubjectsForTask"
+      :saving="isEditingTask"
+      :initial-name="editingTask?.title || ''"
+      :default-subject-id="editingTask?.subjectId || ''"
+      :default-duration="editingTask?.durationMinutes || 60"
+      :default-due="editingTaskDueInput"
+      :original-due-at="editingTask?.dueAt || ''"
+      :initial-desc="editingTask?.description || ''"
+      @submit="handleUpdateTask"
+    />
+
+    <!-- File Import Modal (Supports Sequential Drop Confirmation) -->
+    <FileRegisterDialog
+      v-model="showFileImportModal"
+      :title="fileImportModalTitle"
+      :initial-file="activeImportFile"
+      :is-uploading="isImportingFile"
+      :upload-progress="importProgress"
+      :upload-stage="importStage"
+      @submit="handleImportFileSubmit"
+      @cancel="handleImportFileCancel"
+    />
   </div>
 </template>
 
 <script setup lang="ts">
 import { locale, t } from '@/i18n'
-import { ref, computed, onMounted, onUnmounted, onActivated, watch } from 'vue'
+import { ref, computed, nextTick, onMounted, onUnmounted, onActivated, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { storeToRefs } from 'pinia'
-import { renderMarkdown } from '@/utils/markdown'
-import { ElNotification } from 'element-plus'
+import { ElNotification, ElMessageBox } from 'element-plus'
 import 'element-plus/theme-chalk/el-notification.css'
+import 'element-plus/theme-chalk/el-message-box.css'
+import {
+  IconArrowRight,
+  IconArrowUpRight,
+  IconChevronRight,
+  IconCircleCheck,
+  IconFileText,
+  IconPencil,
+  IconPlayerPlay,
+  IconPlus,
+  IconTrash,
+  IconUpload,
+  IconX,
+} from '@tabler/icons-vue'
 
 import { useKnowledgeStore } from '@/store/useKnowledgeStore'
 import { useAuthStore } from '@/store/useAuthStore'
 import { useSubjectStore } from '@/store/useSubjectStore'
 import { useTaskStore, type Task, type TaskPresentationStatus, DAY_CODES, getTodayDayCode } from '@/store/useTaskStore'
-import { getTasksForTimeline, getTimelineDays, isCompletedScheduledTask, isCompletedTask, isScheduledCompletionLocked, comparePendingTasks, parseDueTimestamp } from '@/services/taskViewRules'
-import { IconLayoutGrid, IconHistory, IconCircleCheck, IconChevronRight, IconX, IconPlus, IconArrowRight, IconArrowUpRight } from '@tabler/icons-vue'
+import { useSourceStore } from '@/store/useSourceStore'
+import { useReviewStore, type LifecycleReviewStateModel } from '@/store/useReviewStore'
+import { usePomodoroStore } from '@/store/usePomodoroStore'
+import { useAssetStore } from '@/store/useAssetStore'
+import type { KnowledgeBlockModel } from '@/services/domainMappers'
+import {
+  getTasksForTimeline,
+  getTimelineDays,
+  isCompletedScheduledTask,
+  isCompletedTask,
+  isScheduledCompletionLocked,
+  comparePendingTasks,
+  parseDueTimestamp,
+} from '@/services/taskViewRules'
+import { timelineDateKey } from '@/services/taskSchedulePlanner'
+import {
+  RECENT_LEARNING_EVENT,
+  readRecentLearningEntries,
+  recordRecentFileVisit,
+  resolveContinueLearningItems,
+  type ContinueLearningCard,
+  type RecentLearningEntry,
+} from '@/services/recentLearningTracker'
+import { validateUploadFile } from '@/utils/filePreview'
 import { getSubjectIconComponent } from '@/utils/subjectIcon'
 import TaskCreateDialog from '@/components/task/TaskCreateDialog.vue'
 import KnowledgeBlockViewDialog from '@/components/knowledge/KnowledgeBlockViewDialog.vue'
+import FileRegisterDialog from '@/components/asset/FileRegisterDialog.vue'
 
-const SUBJECT_THEME_COLOR = 'var(--color-primary-accent)'
+interface SubjectReviewSummaryItem {
+  subjectId: string
+  subjectName: string
+  subjectIcon: string
+  dueCount: number
+  pendingLearningCount: number
+  totalCount: number
+}
+
+interface TaskFormSubmission {
+  name: string
+  subjectId: string
+  subjectName: string
+  duration: number
+  due?: string
+  dueAt?: string
+  desc?: string
+}
 
 const router = useRouter()
 const route = useRoute()
@@ -320,6 +591,12 @@ const subjectStore = useSubjectStore()
 const taskStore = useTaskStore()
 const { pendingTasks, allTasks, selectedDay } = storeToRefs(taskStore)
 const authStore = useAuthStore()
+const sourceStore = useSourceStore()
+const reviewStore = useReviewStore()
+const pomodoroStore = usePomodoroStore()
+const assetStore = useAssetStore()
+
+const isInitialLoading = ref(false)
 
 const dashboardViewMode = ref<'day' | 'week'>('day')
 const timelineDays = computed(() => getTimelineDays(taskStore.currentNow))
@@ -328,7 +605,6 @@ function formatTimelineDate(day: ReturnType<typeof getTimelineDays>[number], opt
 }
 
 const selectedTimelineDay = computed(() => timelineDays.value.find((day) => day.dayCode === selectedDay.value) ?? timelineDays.value[0])
-
 const viewModeSlideDirection = ref<'forward' | 'backward'>('forward')
 
 const resetToToday = () => {
@@ -380,8 +656,6 @@ const getTaskTimeStr = (startTime?: string) => {
 }
 
 const username = computed(() => authStore.username || t({ 'zh-CN': '同学', en: 'there', ja: '学習者' }))
-const completedCount = computed(() => taskStore.completedCount)
-const totalFocusHours = computed(() => taskStore.totalFocusHours)
 
 const greeting = computed(() => {
   const h = new Date().getHours()
@@ -392,148 +666,451 @@ const greeting = computed(() => {
   return t({ 'zh-CN': '晚上好', en: 'Good evening', ja: 'こんばんは' })
 })
 
-// ===== Resize Logic =====
-const containerRef = ref<HTMLElement | null>(null)
-const navWidthPercent = ref(25)      // left nav width as % of container
-const mainLeftPercent = ref(50)      // content stream width as % of container
-// right panel width = 100 - navWidthPercent - mainLeftPercent
-const dashboardGridStyle = computed(() => ({
-  gridTemplateColumns: `minmax(190px, ${navWidthPercent.value}fr) 8px minmax(320px, ${mainLeftPercent.value}fr) 8px minmax(260px, ${Math.max(20, 100 - navWidthPercent.value - mainLeftPercent.value)}fr)`,
-}))
+const todayDateChip = computed(() => {
+  return new Intl.DateTimeFormat(locale.value, {
+    month: 'short',
+    day: 'numeric',
+    weekday: 'short',
+  }).format(taskStore.currentNow)
+})
 
-let activeResize: 'nav' | 'main' | null = null
-let resizeStartX = 0
-let resizeStartNav = 0
-let resizeStartMain = 0
+// ===== Today's One-Line Brief Metrics =====
+const todayScheduledSummary = computed(() => {
+  const todayKey = timelineDays.value.find((day) => day.isToday)?.dateKey ?? timelineDateKey(taskStore.currentNow.toISOString())
+  const todayTasks = allTasks.value.filter((task) => {
+    if (!task.scheduledAt || task.status === 'cancelled') return false
+    return timelineDateKey(task.scheduledAt) === todayKey
+  })
+  return {
+    total: todayTasks.length,
+    completed: todayTasks.filter((task) => isCompletedScheduledTask(task)).length,
+  }
+})
 
-const onMouseMove = (e: MouseEvent) => {
-  if (!activeResize || !containerRef.value) return
-  const containerWidth = containerRef.value.getBoundingClientRect().width
-  const deltaPercent = ((e.clientX - resizeStartX) / containerWidth) * 100
+const urgentDeadlineCount = computed(() => {
+  const nowMs = taskStore.currentNow.getTime()
+  const horizonMs = nowMs + 48 * 3600_000
+  return allTasks.value.filter((task) => {
+    if (!task.dueAt || isCompletedTask(task) || task.status === 'cancelled') return false
+    const dueMs = parseDueTimestamp(task.dueAt)
+    return Number.isFinite(dueMs) && dueMs <= horizonMs
+  }).length
+})
 
-  if (activeResize === 'nav') {
-    navWidthPercent.value = Math.max(15, Math.min(45, resizeStartNav + deltaPercent))
-  } else if (activeResize === 'main') {
-    const newMain = resizeStartMain + deltaPercent
-    const rightWidth = 100 - navWidthPercent.value - newMain
-    if (newMain >= 25 && rightWidth >= 20) {
-      mainLeftPercent.value = newMain
+const isPomodoroRunning = computed(() => Boolean(pomodoroStore.isRunning))
+
+const todayFocusLabel = computed(() => {
+  const persisted = Number(pomodoroStore.focusSecondsToday) || 0
+  const activeElapsed = typeof pomodoroStore.getCurrentElapsedFocusSeconds === 'function'
+    ? pomodoroStore.getCurrentElapsedFocusSeconds()
+    : 0
+  const totalMinutes = Math.floor((persisted + activeElapsed) / 60)
+  if (totalMinutes <= 0) return '0m'
+  if (totalMinutes < 60) return `${totalMinutes}m`
+  return `${(totalMinutes / 60).toFixed(1)}h`
+})
+
+// ===== Today's Due Reviews (Generation-Fenced Local Projection) =====
+const isLoadingDueReviews = ref(false)
+const reviewSubjects = ref<SubjectReviewSummaryItem[]>([])
+let reviewSummaryGeneration = 0
+
+function summarizeSubjectStates(
+  states: readonly LifecycleReviewStateModel[],
+  nowMs: number,
+): { dueCount: number; pendingLearningCount: number } {
+  let dueCount = 0
+  let pendingLearningCount = 0
+  for (const state of states) {
+    if (state.needsLearning) {
+      pendingLearningCount += 1
+      continue
+    }
+    if (state.mastered) continue
+    const hasPendingSelection = Boolean(state.pendingReviewId && state.pendingReviewRating && state.pendingReviewBaseline)
+    const dueAtMs = Date.parse(state.dueAt ?? '')
+    if (hasPendingSelection || (Number.isFinite(dueAtMs) && dueAtMs <= nowMs)) {
+      dueCount += 1
+    }
+  }
+  return { dueCount, pendingLearningCount }
+}
+
+const loadDueReviewsSummary = async (): Promise<void> => {
+  const requestGen = ++reviewSummaryGeneration
+  const loginGeneration = authStore.loginGeneration
+  if (!authStore.isAuthenticated || !authStore.user?.id || !authStore.serverDeviceId) {
+    reviewSubjects.value = []
+    isLoadingDueReviews.value = false
+    return
+  }
+  if (typeof reviewStore.loadSubjectStates !== 'function') {
+    reviewSubjects.value = []
+    return
+  }
+
+  const blockCountsFromRecent = new Map<string, number>()
+  for (const block of recentBlocks.value) {
+    if (!block.subjectId) continue
+    blockCountsFromRecent.set(block.subjectId, (blockCountsFromRecent.get(block.subjectId) ?? 0) + 1)
+  }
+
+  const candidateSubjects = subjectStore.subjects.filter((subject) => {
+    const count = subject.blockCount ?? blockCountsFromRecent.get(subject.id) ?? 0
+    return !subject.deletedAt && count > 0
+  })
+
+  if (candidateSubjects.length === 0) {
+    reviewSubjects.value = []
+    isLoadingDueReviews.value = false
+    return
+  }
+
+  isLoadingDueReviews.value = true
+  try {
+    const results = await Promise.allSettled(
+      candidateSubjects.map(async (subject) => ({
+        subject,
+        states: await reviewStore.loadSubjectStates(subject.id),
+      })),
+    )
+    if (loginGeneration !== authStore.loginGeneration || requestGen !== reviewSummaryGeneration) return
+
+    const nowMs = Date.now()
+    const summaries: SubjectReviewSummaryItem[] = []
+    for (const result of results) {
+      if (result.status !== 'fulfilled') continue
+      const { subject, states } = result.value
+      const { dueCount, pendingLearningCount } = summarizeSubjectStates(states, nowMs)
+      const totalCount = dueCount + pendingLearningCount
+      if (totalCount <= 0) continue
+      summaries.push({
+        subjectId: subject.id,
+        subjectName: subject.name,
+        subjectIcon: subject.icon,
+        dueCount,
+        pendingLearningCount,
+        totalCount,
+      })
+    }
+
+    summaries.sort((left, right) => {
+      if (right.dueCount !== left.dueCount) return right.dueCount - left.dueCount
+      if (right.pendingLearningCount !== left.pendingLearningCount) return right.pendingLearningCount - left.pendingLearningCount
+      return left.subjectName.localeCompare(right.subjectName)
+    })
+    reviewSubjects.value = summaries
+  } finally {
+    if (loginGeneration === authStore.loginGeneration && requestGen === reviewSummaryGeneration) {
+      isLoadingDueReviews.value = false
     }
   }
 }
 
-const cleanupResize = () => {
-  activeResize = null
-  document.removeEventListener('mousemove', onMouseMove)
-  document.removeEventListener('mouseup', onMouseUp)
-  window.removeEventListener('keydown', onResizeKeyDown)
-  document.body.style.cursor = ''
-  document.body.style.userSelect = ''
+const totalDueReviewCount = computed(() => {
+  return reviewSubjects.value.reduce((sum, item) => sum + item.totalCount, 0)
+})
+
+const openSubjectReview = (item: SubjectReviewSummaryItem) => {
+  const reviewState = item.dueCount > 0 ? 'reviewing' : 'pending-learning'
+  void router.push({
+    path: `/subject/${encodeURIComponent(item.subjectId)}`,
+    query: { view: 'review', reviewState },
+  })
 }
 
-const onResizeKeyDown = (e: KeyboardEvent) => {
-  if (e.key === 'Escape' && activeResize) {
-    if (activeResize === 'nav') {
-      navWidthPercent.value = resizeStartNav
-    } else if (activeResize === 'main') {
-      mainLeftPercent.value = resizeStartMain
+const handleLocalReviewUpdated = (event: Event) => {
+  const detail = (event as CustomEvent<Record<string, unknown> | undefined>).detail
+  if (detail && (detail.userId !== authStore.user?.id || detail.deviceId !== authStore.serverDeviceId || detail.sessionId !== authStore.sessionId)) {
+    return
+  }
+  void loadDueReviewsSummary()
+}
+
+// ===== Continue Studying (Account-Scoped Recent Activity + Local Fallback) =====
+const recentEntries = ref<RecentLearningEntry[]>([])
+
+const refreshRecentEntries = () => {
+  const scope = authStore.user?.id && authStore.serverDeviceId
+    ? { userId: authStore.user.id, serverDeviceId: authStore.serverDeviceId }
+    : null
+  recentEntries.value = readRecentLearningEntries(scope)
+}
+
+const handleRecentLearningUpdated = (event: Event) => {
+  const detail = (event as CustomEvent<{ userId?: string; serverDeviceId?: string } | undefined>).detail
+  if (detail && (detail.userId !== authStore.user?.id || detail.serverDeviceId !== authStore.serverDeviceId)) {
+    return
+  }
+  refreshRecentEntries()
+}
+
+const continueItems = computed(() => {
+  return resolveContinueLearningItems({
+    entries: recentEntries.value,
+    subjects: subjectStore.subjects,
+    sources: sourceStore.sources ?? [],
+    limit: 4,
+  })
+})
+
+const openContinueItem = (item: ContinueLearningCard) => {
+  const path = `/subject/${encodeURIComponent(item.subjectId)}`
+  if (item.kind === 'file' && item.sourceId) {
+    void router.push({ path, query: { sourceId: item.sourceId } })
+    return
+  }
+  void router.push(path)
+}
+
+const formatRelativeMs = (timestampMs: number): string => {
+  if (!timestampMs) return ''
+  const diffMins = Math.max(0, Math.floor((Date.now() - timestampMs) / 60_000))
+  if (diffMins < 1) return t({ 'zh-CN': '刚刚', en: 'Just now', ja: 'たった今' })
+  if (diffMins < 60) return t({ 'zh-CN': '{count} 分钟前', en: '{count}m ago', ja: '{count}分前' }, { count: diffMins })
+  const hours = Math.floor(diffMins / 60)
+  if (hours < 24) return t({ 'zh-CN': '{count} 小时前', en: '{count}h ago', ja: '{count}時間前' }, { count: hours })
+  return t({ 'zh-CN': '{count} 天前', en: '{count}d ago', ja: '{count}日前' }, { count: Math.floor(hours / 24) })
+}
+
+// ===== Quick File Import & Whole-Page Drag-and-Drop =====
+const pageDragDepth = ref(0)
+const showFileImportModal = ref(false)
+const importFileQueue = ref<File[]>([])
+const activeImportFile = ref<File | null>(null)
+const importTotalCount = ref(0)
+const importCurrentIndex = ref(0)
+const isImportingFile = ref(false)
+const importProgress = ref(0)
+const importStage = ref('')
+
+const fileImportModalTitle = computed(() => {
+  if (importTotalCount.value > 1) {
+    return t(
+      { 'zh-CN': '导入学习资料 ({current}/{total})', en: 'Import study file ({current}/{total})', ja: '資料を取り込む ({current}/{total})' },
+      { current: importCurrentIndex.value, total: importTotalCount.value },
+    )
+  }
+  return t({ 'zh-CN': '导入学习资料', en: 'Import study file', ja: '資料を取り込む' })
+})
+
+const hasDraggedFiles = (event: DragEvent): boolean => {
+  const types = event.dataTransfer?.types
+  return Boolean(types && Array.from(types).includes('Files'))
+}
+
+const handlePageDragEnter = (event: DragEvent) => {
+  if (!hasDraggedFiles(event)) return
+  event.preventDefault()
+  pageDragDepth.value += 1
+}
+
+const handlePageDragOver = (event: DragEvent) => {
+  if (!hasDraggedFiles(event)) return
+  event.preventDefault()
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy'
+}
+
+const handlePageDragLeave = (event: DragEvent) => {
+  if (!hasDraggedFiles(event) && pageDragDepth.value <= 0) return
+  pageDragDepth.value = Math.max(0, pageDragDepth.value - 1)
+}
+
+const ensureSubjectBeforeImport = (): boolean => {
+  if (subjectStore.subjects.length > 0) return true
+  ElNotification({
+    title: t({ 'zh-CN': '请先创建学科', en: 'Create a subject first', ja: '先に科目を作成してください' }),
+    message: t({ 'zh-CN': '导入资料需要归属到对应学科空间，请先在学科大厅创建学科。', en: 'Files must be linked to a subject. Create one in Subjects first.', ja: '資料を取り込むには科目の選択が必要です。先に科目を作成してください。' }),
+    type: 'warning',
+    position: 'top-right',
+  })
+  return false
+}
+
+const startSequentialFileImport = (files: File[]) => {
+  if (!files.length || !ensureSubjectBeforeImport()) return
+  importFileQueue.value = [...files]
+  importTotalCount.value = files.length
+  importCurrentIndex.value = 1
+  activeImportFile.value = files[0]
+  importProgress.value = 0
+  importStage.value = ''
+  showFileImportModal.value = true
+}
+
+const openQuickImportDialog = () => {
+  if (!ensureSubjectBeforeImport()) return
+  importFileQueue.value = []
+  importTotalCount.value = 1
+  importCurrentIndex.value = 1
+  activeImportFile.value = null
+  importProgress.value = 0
+  importStage.value = ''
+  showFileImportModal.value = true
+}
+
+const handlePageDrop = (event: DragEvent) => {
+  const hadFiles = hasDraggedFiles(event)
+  pageDragDepth.value = 0
+  if (!hadFiles) return
+  event.preventDefault()
+  if (isImportingFile.value || showFileImportModal.value) return
+
+  const droppedFiles = Array.from(event.dataTransfer?.files ?? [])
+  if (droppedFiles.length === 0 || !ensureSubjectBeforeImport()) return
+
+  const validFiles: File[] = []
+  const rejectedMessages: string[] = []
+  for (const file of droppedFiles) {
+    try {
+      validateUploadFile(file)
+      validFiles.push(file)
+    } catch (error: unknown) {
+      const reason = error instanceof Error ? error.message : t({ 'zh-CN': '文件格式或大小不支持', en: 'Unsupported file type or size', ja: 'ファイル形式またはサイズに対応していません' })
+      rejectedMessages.push(`${file.name}: ${reason}`)
     }
-    cleanupResize()
+  }
+
+  if (rejectedMessages.length > 0) {
+    ElNotification({
+      title: t({ 'zh-CN': '部分文件无法导入', en: 'Some files could not be imported', ja: '一部のファイルを取り込めませんでした' }),
+      message: rejectedMessages.slice(0, 2).join('；'),
+      type: 'warning',
+      position: 'top-right',
+    })
+  }
+  if (validFiles.length > 0) {
+    startSequentialFileImport(validFiles)
   }
 }
 
-const onMouseUp = () => {
-  cleanupResize()
+const resetImportQueueState = () => {
+  importFileQueue.value = []
+  activeImportFile.value = null
+  importTotalCount.value = 0
+  importCurrentIndex.value = 0
+  importProgress.value = 0
+  importStage.value = ''
 }
 
-const startNavResize = (e: MouseEvent) => {
-  e.preventDefault()
-  activeResize = 'nav'
-  resizeStartX = e.clientX
-  resizeStartNav = navWidthPercent.value
-  document.body.style.cursor = 'col-resize'
-  document.body.style.userSelect = 'none'
-  document.addEventListener('mousemove', onMouseMove)
-  document.addEventListener('mouseup', onMouseUp)
-  window.addEventListener('keydown', onResizeKeyDown)
+const handleImportFileCancel = () => {
+  if (isImportingFile.value) return
+  resetImportQueueState()
 }
 
-const startMainResize = (e: MouseEvent) => {
-  e.preventDefault()
-  activeResize = 'main'
-  resizeStartX = e.clientX
-  resizeStartMain = mainLeftPercent.value
-  document.body.style.cursor = 'col-resize'
-  document.body.style.userSelect = 'none'
-  document.addEventListener('mousemove', onMouseMove)
-  document.addEventListener('mouseup', onMouseUp)
-  window.addEventListener('keydown', onResizeKeyDown)
-}
+let importAttemptGeneration = 0
 
-onUnmounted(() => {
-  document.removeEventListener('mousemove', onMouseMove)
-  document.removeEventListener('mouseup', onMouseUp)
-})
+const handleImportFileSubmit = async (payload: { file: File; name: string; subjectId: string }) => {
+  if (isImportingFile.value) return
+  const loginGeneration = authStore.loginGeneration
+  const attemptGen = ++importAttemptGeneration
+  try {
+    validateUploadFile(payload.file)
+  } catch (error: unknown) {
+    ElNotification({
+      title: t({ 'zh-CN': '文件校验失败', en: 'File validation failed', ja: 'ファイル検証に失敗しました' }),
+      message: error instanceof Error ? error.message : t({ 'zh-CN': '请检查文件格式与大小', en: 'Check file format and size', ja: 'ファイル形式とサイズを確認してください' }),
+      type: 'error',
+      position: 'top-right',
+    })
+    return
+  }
 
-// ===== Subject Tree =====
-const selectedSubjectId = ref<string | null>(null)
+  isImportingFile.value = true
+  importProgress.value = 5
+  importStage.value = t({ 'zh-CN': '正在保存本地文件…', en: 'Saving local file…', ja: 'ローカルファイルを保存中…' })
+  try {
+    const asset = await assetStore.upload(payload.file, (percent, stage) => {
+      if (loginGeneration !== authStore.loginGeneration) return
+      importProgress.value = percent < 100 ? Math.round(percent * 0.7) : 70
+      importStage.value = stage
+    })
+    if (loginGeneration !== authStore.loginGeneration) {
+      showFileImportModal.value = false
+      resetImportQueueState()
+      return
+    }
 
-const selectSubject = (id: string | null) => {
-  selectedSubjectId.value = id
-}
+    importProgress.value = 80
+    importStage.value = t({ 'zh-CN': '正在关联学科资料…', en: 'Linking file to subject…', ja: '科目に関連付け中…' })
+    const sourceId = await sourceStore.createFileSource(
+      payload.subjectId,
+      payload.name,
+      asset.id,
+      '[]',
+      asset.sizeBytes,
+    )
+    if (loginGeneration !== authStore.loginGeneration) {
+      showFileImportModal.value = false
+      resetImportQueueState()
+      return
+    }
 
-const allSubjectsOption = computed(() => {
-  const subjectsList = subjectStore.subjects
-  const count = recentBlocks.value.length
-  return [
-    { id: null as string | null, name: t({ 'zh-CN': '全部', en: 'All', ja: 'すべて' }), icon: '📋', color: 'var(--text-muted)', blockCount: count },
-    ...subjectsList
-  ]
-})
+    const scope = authStore.user?.id && authStore.serverDeviceId
+      ? { userId: authStore.user.id, serverDeviceId: authStore.serverDeviceId }
+      : null
+    recordRecentFileVisit(scope, payload.subjectId, sourceId)
+    refreshRecentEntries()
 
-const filteredBlocks = computed(() => {
-  const blocksList = recentBlocks.value
-  if (!selectedSubjectId.value) return blocksList
-  return blocksList.filter(b => b.subjectId === selectedSubjectId.value || b.subject === selectedSubjectId.value)
-})
+    importProgress.value = 95
+    importStage.value = t({ 'zh-CN': '正在刷新资料列表…', en: 'Refreshing library…', ja: '資料一覧を更新中…' })
+    await sourceStore.loadSources().catch(() => undefined)
+    if (loginGeneration !== authStore.loginGeneration) {
+      showFileImportModal.value = false
+      resetImportQueueState()
+      return
+    }
 
-const visibleBlocks = computed(() => filteredBlocks.value.slice(0, 20))
-const markdownPreviewCache = new Map<string, string>()
+    importProgress.value = 100
+    importStage.value = t({ 'zh-CN': '导入完成', en: 'Import complete', ja: '取り込み完了' })
+    ElNotification({
+      title: t({ 'zh-CN': '已导入资料', en: 'File imported', ja: '資料を取り込みました' }),
+      message: t({ 'zh-CN': '「{name}」已归档至所选学科。', en: '“{name}” has been added to the subject.', ja: '「{name}」を科目に追加しました。' }, { name: payload.name }),
+      type: 'success',
+      position: 'top-right',
+    })
 
-const renderedBlockPreviewMap = computed<Record<string, string>>(() => {
-  const rendered: Record<string, string> = {}
-  for (const block of visibleBlocks.value) {
-    if (!block.content) continue
-    let html = markdownPreviewCache.get(block.content)
-    if (html === undefined) {
-      html = renderMarkdown(block.content)
-      if (markdownPreviewCache.size >= 100) {
-        markdownPreviewCache.clear()
+    const remainingQueue = importFileQueue.value.slice(1)
+    showFileImportModal.value = false
+    if (remainingQueue.length > 0) {
+      await nextTick()
+      if (loginGeneration !== authStore.loginGeneration) {
+        showFileImportModal.value = false
+        resetImportQueueState()
+        return
       }
-      markdownPreviewCache.set(block.content, html)
+      importFileQueue.value = remainingQueue
+      importCurrentIndex.value += 1
+      activeImportFile.value = remainingQueue[0]
+      importProgress.value = 0
+      importStage.value = ''
+      showFileImportModal.value = true
+    } else {
+      resetImportQueueState()
     }
-    rendered[block.id] = html
+  } catch (error: unknown) {
+    if (loginGeneration !== authStore.loginGeneration) {
+      showFileImportModal.value = false
+      resetImportQueueState()
+      return
+    }
+    console.error('导入资料失败', error)
+    importProgress.value = 0
+    importStage.value = ''
+    ElNotification({
+      title: t({ 'zh-CN': '导入资料失败', en: 'Could not import file', ja: '資料を取り込めませんでした' }),
+      message: error instanceof Error ? error.message : t({ 'zh-CN': '导入失败，请重试', en: 'Import failed. Try again.', ja: '取り込みに失敗しました。もう一度お試しください。' }),
+      type: 'error',
+      position: 'top-right',
+    })
+  } finally {
+    if (attemptGen === importAttemptGeneration) {
+      isImportingFile.value = false
+    }
   }
-  return rendered
-})
-
-const currentSubjectTitle = computed(() => {
-  if (!selectedSubjectId.value) return t({ 'zh-CN': '全部知识', en: 'All knowledge', ja: 'すべての知識' })
-  const target = subjectStore.subjects.find(s => s.id === selectedSubjectId.value)
-  return target?.name || t({ 'zh-CN': '当前学科', en: 'Current subject', ja: '現在の科目' })
-})
-
-const timeAgo = (isoString: string): string => {
-  if (!isoString) return ''
-  const diff = Date.now() - new Date(isoString).getTime()
-  const mins = Math.floor(diff / 60000)
-  if (mins < 1) return t({ 'zh-CN': '刚刚', en: 'Just now', ja: 'たった今' })
-  if (mins < 60) return t({ 'zh-CN': '{count} 分钟前', en: '{count} min ago', ja: '{count}分前' }, { count: mins })
-  const hours = Math.floor(mins / 60)
-  if (hours < 24) return t({ 'zh-CN': '{count} 小时前', en: '{count} hr ago', ja: '{count}時間前' }, { count: hours })
-  return t({ 'zh-CN': '{count} 天前', en: '{count} d ago', ja: '{count}日前' }, { count: Math.floor(hours / 24) })
 }
 
+// ===== Task Helpers, Create, Edit, Delete & Pomodoro Launch =====
 const isTaskOverdue = (task: Task): boolean => {
   if (!task.dueAt) return false
   const due = parseDueTimestamp(task.dueAt)
@@ -547,16 +1124,36 @@ const formatTaskDue = (dueAt?: string): string => {
   return t({ 'zh-CN': '{date} 截止', en: 'Due {date}', ja: '期限 {date}' }, { date: new Intl.DateTimeFormat(locale.value, { month: 'numeric', day: 'numeric' }).format(d) })
 }
 
-// ===== Task Creation =====
+function formatDueDateInput(dueAt?: string): string {
+  if (!dueAt) return ''
+  if (/^\d{4}-\d{2}-\d{2}$/.test(dueAt)) return dueAt
+  const parsed = new Date(dueAt)
+  if (Number.isNaN(parsed.getTime())) return ''
+  const month = String(parsed.getMonth() + 1).padStart(2, '0')
+  const day = String(parsed.getDate()).padStart(2, '0')
+  return `${parsed.getFullYear()}-${month}-${day}`
+}
+
 const showTaskModal = ref(false)
 const isCreatingTask = ref(false)
 
-const availableSubjectsForTask = computed(() => {
-  return subjectStore.subjects
-})
+const showEditTaskModal = ref(false)
+const isEditingTask = ref(false)
+const editingTask = ref<Task | null>(null)
+
+const editingTaskDueInput = computed(() => formatDueDateInput(editingTask.value?.dueAt))
+const editTaskModalTitle = computed(() => t({ 'zh-CN': '编辑学习任务', en: 'Edit study task', ja: '学習タスクを編集' }))
+const editTaskSubmitText = computed(() => t({ 'zh-CN': '保存修改', en: 'Save changes', ja: '変更を保存' }))
+
+const availableSubjectsForTask = computed(() => subjectStore.subjects)
 
 const openCreateTaskDialog = () => {
   showTaskModal.value = true
+}
+
+const openEditTaskDialog = (task: Task) => {
+  editingTask.value = task
+  showEditTaskModal.value = true
 }
 
 const handleAddTask = async (taskData: {
@@ -566,19 +1163,22 @@ const handleAddTask = async (taskData: {
   duration: number
   due?: string
   dueAt?: string
+  desc?: string
 }) => {
   if (isCreatingTask.value || !showTaskModal.value) return
+  const loginGeneration = authStore.loginGeneration
   isCreatingTask.value = true
   try {
     await taskStore.addTask({
       title: taskData.name,
       subject: taskData.subjectName,
-      description: '从看板创建',
+      description: taskData.desc || '',
       durationMinutes: taskData.duration,
       status: 'pending',
       subjectId: taskData.subjectId,
       dueAt: taskData.dueAt,
     })
+    if (loginGeneration !== authStore.loginGeneration) return
     showTaskModal.value = false
     ElNotification({
       title: t({ 'zh-CN': '🎯 任务已生成', en: '🎯 Task created', ja: '🎯 タスクを作成しました' }),
@@ -586,7 +1186,8 @@ const handleAddTask = async (taskData: {
       type: 'success',
       position: 'top-right'
     })
-  } catch (error) {
+  } catch (error: unknown) {
+    if (loginGeneration !== authStore.loginGeneration) return
     console.error('创建任务失败', error)
     ElNotification({
       title: t({ 'zh-CN': '创建任务失败', en: 'Could not create task', ja: 'タスクを作成できませんでした' }),
@@ -596,6 +1197,43 @@ const handleAddTask = async (taskData: {
     })
   } finally {
     isCreatingTask.value = false
+  }
+}
+
+const handleUpdateTask = async (taskData: TaskFormSubmission) => {
+  const target = editingTask.value
+  if (!target?.id || isEditingTask.value || !showEditTaskModal.value) return
+  const loginGeneration = authStore.loginGeneration
+  isEditingTask.value = true
+  try {
+    await taskStore.updateTaskDetails(target.id, {
+      title: taskData.name,
+      subjectId: taskData.subjectId,
+      durationMinutes: taskData.duration,
+      dueAt: taskData.dueAt,
+      description: taskData.desc ?? target.description,
+    })
+    if (loginGeneration !== authStore.loginGeneration) return
+    showEditTaskModal.value = false
+    editingTask.value = null
+    ElNotification({
+      title: t({ 'zh-CN': '任务已更新', en: 'Task updated', ja: 'タスクを更新しました' }),
+      message: t({ 'zh-CN': '已保存「{name}」的修改。', en: 'Saved changes to “{name}”.', ja: '「{name}」の変更を保存しました。' }, { name: taskData.name }),
+      type: 'success',
+      position: 'top-right',
+      duration: 2200,
+    })
+  } catch (error: unknown) {
+    if (loginGeneration !== authStore.loginGeneration) return
+    console.error('更新任务失败', error)
+    ElNotification({
+      title: t({ 'zh-CN': '更新任务失败', en: 'Could not update task', ja: 'タスクを更新できませんでした' }),
+      message: error instanceof Error ? error.message : t({ 'zh-CN': '修改保存失败，请重试', en: 'Could not save changes. Try again.', ja: '変更を保存できませんでした。もう一度お試しください。' }),
+      type: 'error',
+      position: 'top-right',
+    })
+  } finally {
+    isEditingTask.value = false
   }
 }
 
@@ -612,35 +1250,85 @@ const dayScheduledTasks = computed(() => {
   })
 })
 
+const unschedulingTaskIds = ref(new Set<string>())
+
 const handleRemoveSchedule = async (task: Task) => {
-  if (!task.id) return
+  if (!task.id || unschedulingTaskIds.value.has(task.id)) return
+  const loginGeneration = authStore.loginGeneration
+  unschedulingTaskIds.value.add(task.id)
   try {
     await taskStore.unscheduleTask(task.id)
+    if (loginGeneration !== authStore.loginGeneration) return
     ElNotification({ title: t({ 'zh-CN': '已移出日程', en: 'Removed from schedule', ja: '予定から外しました' }), type: 'success', position: 'top-right', duration: 2000 })
-  } catch (error: any) {
-    if (error?.message === '已完成的排期任务已固定') {
-      ElNotification({ title: t({ 'zh-CN': '已完成的排期任务已固定', en: 'Completed scheduled tasks are locked', ja: '完了した予定は変更できません' }), type: 'warning', position: 'top-right', duration: 2000 })
-    } else {
-      console.error('移出日程失败', error)
-      const detail = error instanceof Error ? error.message : t({ 'zh-CN': '移出日程失败，请重试', en: 'Could not remove from schedule. Try again.', ja: '予定から外せませんでした。もう一度お試しください。' })
-      ElNotification({ title: t({ 'zh-CN': '移出日程失败', en: 'Could not remove from schedule', ja: '予定から外せませんでした' }), message: detail, type: 'error', position: 'top-right', duration: 2500 })
-    }
+  } catch (error: unknown) {
+    if (loginGeneration !== authStore.loginGeneration) return
+    console.error('移出日程失败', error)
+    const detail = error instanceof Error ? error.message : t({ 'zh-CN': '移出日程失败，请重试', en: 'Could not remove from schedule. Try again.', ja: '予定から外せませんでした。もう一度お試しください。' })
+    ElNotification({ title: t({ 'zh-CN': '移出日程失败', en: 'Could not remove from schedule', ja: '予定から外せませんでした' }), message: detail, type: 'error', position: 'top-right', duration: 2500 })
+  } finally {
+    unschedulingTaskIds.value.delete(task.id)
   }
 }
 
-// ===== Block Detail =====
-const blockDialogVisible = ref(false)
-const selectedBlock = ref<any>(null)
+const deletingTaskIds = ref(new Set<string>())
 
-const openBlockDetail = (block: any) => {
+const handleDeleteTask = async (task: Task) => {
+  if (!task.id || deletingTaskIds.value.has(task.id)) return
+  const loginGeneration = authStore.loginGeneration
+  deletingTaskIds.value.add(task.id)
+  try {
+    await ElMessageBox.confirm(
+      t({ 'zh-CN': '确认删除待办任务“{name}”吗？此操作无法撤销。', en: 'Delete task “{name}”? This cannot be undone.', ja: 'タスク「{name}」を削除しますか？この操作は取り消せません。' }, { name: task.title }),
+      t({ 'zh-CN': '删除任务', en: 'Delete task', ja: 'タスクを削除' }),
+      {
+        confirmButtonText: t({ 'zh-CN': '删除', en: 'Delete', ja: '削除' }),
+        cancelButtonText: t({ 'zh-CN': '取消', en: 'Cancel', ja: 'キャンセル' }),
+        type: 'warning',
+      },
+    )
+    if (loginGeneration !== authStore.loginGeneration) return
+    await taskStore.deleteTask(task.id)
+    if (loginGeneration !== authStore.loginGeneration) return
+    ElNotification({
+      title: t({ 'zh-CN': '任务已删除', en: 'Task deleted', ja: 'タスクを削除しました' }),
+      type: 'success',
+      position: 'top-right',
+      duration: 2000,
+    })
+  } catch (error: unknown) {
+    if (loginGeneration !== authStore.loginGeneration || error === 'cancel' || error === 'close') return
+    console.error('删除任务失败', error)
+    ElNotification({
+      title: t({ 'zh-CN': '删除任务失败', en: 'Could not delete task', ja: 'タスクを削除できませんでした' }),
+      message: error instanceof Error ? error.message : t({ 'zh-CN': '任务删除失败，请重试', en: 'Could not delete task. Try again.', ja: 'タスクを削除できませんでした。もう一度お試しください。' }),
+      type: 'error',
+      position: 'top-right',
+    })
+  } finally {
+    deletingTaskIds.value.delete(task.id)
+  }
+}
+
+const startFocusForTask = (task: Task) => {
+  if (!task.id) return
+  void router.push({ path: '/pomodoro', query: { taskId: task.id } })
+}
+
+// ===== Block Detail (SearchPalette Integration) =====
+const blockDialogVisible = ref(false)
+const selectedBlock = ref<KnowledgeBlockModel | null>(null)
+
+const openBlockDetail = (block: KnowledgeBlockModel) => {
   selectedBlock.value = block
   blockDialogVisible.value = true
 }
 
 const handleOpenBlockDetailEvent = (event: Event) => {
-  const block = (event as CustomEvent).detail
-  if (!block || typeof block.id !== 'string') return
-  openBlockDetail(block)
+  const detail: unknown = (event as CustomEvent<unknown>).detail
+  if (!detail || typeof detail !== 'object') return
+  const candidate = detail as KnowledgeBlockModel
+  if (typeof candidate.id !== 'string') return
+  openBlockDetail(candidate)
 }
 
 let routeBlockIntentGeneration = 0
@@ -669,15 +1357,22 @@ watch(
 
 onUnmounted(() => {
   window.removeEventListener('open-block-detail', handleOpenBlockDetailEvent)
+  window.removeEventListener('auralis-review-local-updated', handleLocalReviewUpdated)
+  window.removeEventListener(RECENT_LEARNING_EVENT, handleRecentLearningUpdated)
 })
 
 const savingTaskCompletions = ref(new Set<string>())
 
+const isTaskChecked = (target: Task): boolean => (
+  target.scheduledAt ? isCompletedScheduledTask(target) : isCompletedTask(target)
+)
+
 const toggleTaskCompletion = async (task: Task, event?: Event) => {
   const checkbox = event?.currentTarget as HTMLInputElement | null | undefined
+  const loginGeneration = authStore.loginGeneration
   const currentTask = allTasks.value.find((candidate) => candidate.id === task.id) ?? task
   if (!task.id || savingTaskCompletions.value.has(task.id) || isScheduledCompletionLocked(currentTask, taskStore.currentNow)) {
-    if (checkbox) checkbox.checked = isCompletedScheduledTask(currentTask)
+    if (checkbox) checkbox.checked = isTaskChecked(currentTask)
     return
   }
   const newStatus: TaskPresentationStatus = isCompletedTask(currentTask)
@@ -686,7 +1381,8 @@ const toggleTaskCompletion = async (task: Task, event?: Event) => {
   savingTaskCompletions.value.add(task.id)
   try {
     await taskStore.updateTaskStatus(task.id, newStatus)
-  } catch (error) {
+  } catch (error: unknown) {
+    if (loginGeneration !== authStore.loginGeneration) return
     console.error('更新任务状态失败', error)
     ElNotification({
       title: t({ 'zh-CN': '更新任务状态失败', en: 'Could not update task status', ja: 'タスクの状態を更新できませんでした' }),
@@ -695,797 +1391,724 @@ const toggleTaskCompletion = async (task: Task, event?: Event) => {
       position: 'top-right'
     })
   } finally {
-    if (checkbox) {
+    if (checkbox && loginGeneration === authStore.loginGeneration) {
       const latestTask = allTasks.value.find((candidate) => candidate.id === task.id) ?? currentTask
-      checkbox.checked = isCompletedScheduledTask(latestTask)
+      checkbox.checked = isTaskChecked(latestTask)
     }
     savingTaskCompletions.value.delete(task.id)
   }
 }
 
+const hydrateDashboardData = async () => {
+  const loginGeneration = authStore.loginGeneration
+  isInitialLoading.value = true
+  try {
+    await Promise.allSettled([
+      knowledgeStore.fetchBlocks(),
+      taskStore.fetchTasks(),
+      subjectStore.loadSubjects(),
+      sourceStore.loadSources?.() ?? Promise.resolve([]),
+      pomodoroStore.initialize?.() ?? Promise.resolve(),
+    ])
+    if (loginGeneration !== authStore.loginGeneration) return
+    refreshRecentEntries()
+    await loadDueReviewsSummary()
+  } finally {
+    if (loginGeneration === authStore.loginGeneration) {
+      isInitialLoading.value = false
+    }
+  }
+}
+
+watch(
+  () => authStore.loginGeneration,
+  () => {
+    reviewSummaryGeneration += 1
+    importAttemptGeneration += 1
+    reviewSubjects.value = []
+    isLoadingDueReviews.value = false
+    pageDragDepth.value = 0
+    showTaskModal.value = false
+    showEditTaskModal.value = false
+    editingTask.value = null
+    blockDialogVisible.value = false
+    selectedBlock.value = null
+    showFileImportModal.value = false
+    isImportingFile.value = false
+    resetImportQueueState()
+    savingTaskCompletions.value.clear()
+    unschedulingTaskIds.value.clear()
+    deletingTaskIds.value.clear()
+    refreshRecentEntries()
+  },
+  { flush: 'sync' },
+)
+
+watch(
+  [() => authStore.loginGeneration, () => subjectStore.subjects, () => recentBlocks.value.length],
+  () => {
+    refreshRecentEntries()
+    void loadDueReviewsSummary()
+  },
+)
+
 onMounted(async () => {
   window.addEventListener('open-block-detail', handleOpenBlockDetailEvent)
+  window.addEventListener('auralis-review-local-updated', handleLocalReviewUpdated)
+  window.addEventListener(RECENT_LEARNING_EVENT, handleRecentLearningUpdated)
   resetToToday()
-  await Promise.all([
-    knowledgeStore.fetchBlocks(),
-    taskStore.fetchTasks(),
-    subjectStore.loadSubjects(),
-  ])
+  refreshRecentEntries()
+  await hydrateDashboardData()
 })
 
 onActivated(() => {
   resetToToday()
-})
-
-onUnmounted(() => {
-  window.removeEventListener('open-block-detail', handleOpenBlockDetailEvent)
-  cleanupResize()
+  refreshRecentEntries()
+  void loadDueReviewsSummary()
 })
 </script>
 
 <style scoped>
-/* ===== Root Layout ===== */
+/* ===== Root Layout (Two-Column Launchpad) ===== */
 .dashboard-container {
+  position: relative;
   display: grid;
+  grid-template-columns: minmax(0, 1.22fr) minmax(350px, 1fr);
   height: 100%;
   width: 100%;
   overflow: hidden;
-  background: var(--color-bg-secondary, #EEEEEE);
-  padding: calc(16px - var(--card-padding-reduction));
-  gap: calc(14px - var(--layout-gap-reduction));
+  background: var(--color-bg-page, #EEEEEE);
+  padding: calc(18px - var(--card-padding-reduction));
+  gap: calc(16px - var(--layout-gap-reduction));
 
-  /* Zen Minimalist System Tokens */
   --color-primary-accent: var(--color-zen-sage, #8B9A6E);
   --color-primary-accent-hover: var(--color-sage-dark, #76855B);
-  --color-primary-light: rgba(139, 154, 110, 0.16);
-  --color-primary-glow: rgba(139, 154, 110, 0.26);
+  --accent-text-emphasis: #4f6338;
+  --color-primary-light: rgba(139, 154, 110, 0.14);
   --accent-gradient: linear-gradient(135deg, #9EAD80 0%, #8B9A6E 100%);
   --surface-panel: var(--color-bg-primary, #F7F2EB);
-  --bg-card: var(--surface-panel);
+  --surface-inner: var(--color-bg-tertiary, #FAF7F2);
   --card-border-color: var(--border-subtle, rgba(0, 0, 0, 0.08));
-  --dashboard-card-shadow: 0 2px 8px -2px rgba(60, 72, 50, 0.04), 0 12px 32px -4px rgba(60, 72, 50, 0.07);
+  --dashboard-card-shadow: 0 2px 8px -2px rgba(60, 72, 50, 0.04), 0 12px 28px -6px rgba(60, 72, 50, 0.07);
 }
 
 html.dark .dashboard-container {
-  background: var(--color-bg-secondary, #1B201B);
-  --surface-panel: #1F241F;
-  --bg-card: var(--surface-panel);
-  --card-border-color: var(--border-subtle, rgba(230, 223, 216, 0.08));
-  --dashboard-card-shadow: 0 4px 16px -2px rgba(0, 0, 0, 0.4), 0 16px 40px -6px rgba(0, 0, 0, 0.6);
+  background: var(--color-bg-page, #191816);
+  --accent-text-emphasis: #c5d4b7;
+  --surface-panel: var(--color-bg-primary, #1f1e1c);
+  --surface-inner: #292724;
+  --card-border-color: rgba(230, 223, 216, 0.08);
+  --dashboard-card-shadow: 0 4px 16px -2px rgba(0, 0, 0, 0.42), 0 16px 36px -8px rgba(0, 0, 0, 0.52);
 }
 
-/* ===== Splitters ===== */
-.splitter {
-  width: 8px;
-  margin: 0 -4px;
-  min-width: 0;
-  background: transparent;
-  position: relative;
-  cursor: col-resize;
-  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
-  z-index: 5;
-}
-
-.splitter::before {
-  content: '';
+/* ===== Page Drag Overlay ===== */
+.dashboard-drop-overlay {
   position: absolute;
-  top: 0;
-  bottom: 0;
-  left: -2px;
-  right: -2px;
+  inset: calc(14px - var(--card-padding-reduction));
+  z-index: 40;
+  border-radius: 18px;
+  border: 2px dashed var(--color-primary-accent);
+  background: rgba(247, 242, 235, 0.9);
+  backdrop-filter: blur(8px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
 }
 
-.splitter:hover {
-  width: 8px;
-  background: var(--color-primary-light);
-  border-radius: 4px;
+html.dark .dashboard-drop-overlay {
+  background: rgba(31, 30, 28, 0.9);
 }
 
-/* ===== Left: Subject Index Tree ===== */
-.subject-index {
+.drop-overlay-card {
   display: flex;
   flex-direction: column;
-  padding: calc(22px - var(--card-padding-reduction)) calc(18px - var(--card-padding-reduction));
-  overflow-y: auto;
+  align-items: center;
+  gap: 10px;
+  text-align: center;
+  padding: 28px 36px;
+}
+
+.drop-overlay-icon {
+  width: 56px;
+  height: 56px;
+  border-radius: 16px;
+  background: var(--color-primary-light);
+  color: var(--color-primary-accent);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.drop-overlay-title {
+  font-size: var(--font-size-body-lg, 18px);
+  font-weight: 750;
+  color: var(--text-primary);
+}
+
+.drop-overlay-sub {
+  font-size: var(--font-size-body-sm, 13px);
+  color: var(--text-muted);
+}
+
+/* ===== Left Column: Today's Study Launchpad ===== */
+.launchpad-column {
+  display: flex;
+  flex-direction: column;
+  gap: calc(14px - var(--layout-gap-reduction));
   min-width: 0;
   min-height: 0;
-  background: var(--bg-card);
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.launchpad-hero {
+  background: var(--surface-panel);
+  border: 1px solid var(--card-border-color);
   border-radius: 16px;
-  border: 0.5px solid var(--card-border-color);
+  padding: calc(18px - var(--card-padding-reduction)) calc(20px - var(--card-padding-reduction));
   box-shadow: var(--dashboard-card-shadow);
-  scrollbar-width: none;
-  -ms-overflow-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  flex-shrink: 0;
 }
 
-.subject-index::-webkit-scrollbar {
-  display: none;
-  width: 0;
-  height: 0;
-}
-
-.index-header {
-  margin-bottom: 22px;
+.hero-top-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
 }
 
 .welcome-title {
-  font-size: calc(17px + var(--ui-font-size-adjustment));
-  font-weight: 850;
-  color: var(--text-primary);
-  margin: 0;
-  white-space: nowrap;
-  letter-spacing: -0.015em;
-  line-height: 1.35;
-}
-
-.welcome-sub {
-  display: inline-block;
-  font-size: calc(12px + var(--ui-font-size-adjustment));
-  font-weight: 600;
-  color: var(--text-secondary);
-  margin-top: 6px;
-  white-space: nowrap;
-  padding: 3px 10px;
-  background: rgba(139, 154, 110, 0.1);
-  border-radius: 9999px;
-  border: 0.5px solid rgba(139, 154, 110, 0.22);
-  letter-spacing: 0.01em;
-}
-
-html.dark .welcome-sub {
-  background: rgba(163, 177, 155, 0.12);
-  border-color: rgba(163, 177, 155, 0.24);
-  color: #B5C4B0;
-}
-
-/* ===== Global View Card ===== */
-.global-view-card {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 12px 14px;
-  background: var(--color-bg-tertiary, #FAF7F2);
-  border: 0.5px solid var(--card-border-color);
-  border-radius: 12px;
-  cursor: pointer;
-  margin-bottom: 18px;
-  transition: all 0.24s cubic-bezier(0.16, 1, 0.3, 1);
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.02);
-}
-
-.global-view-card:active {
-  transform: scale(0.985);
-}
-
-html.dark .global-view-card {
-  background: rgba(255, 255, 255, 0.03);
-  border-color: rgba(255, 255, 255, 0.08);
-}
-
-.global-view-card:hover {
-  border-color: var(--color-primary-accent);
-  box-shadow: 0 6px 16px rgba(139, 154, 110, 0.14);
-  transform: translateY(-1.5px);
-}
-
-.global-view-card.is-active {
-  background: var(--accent-gradient);
-  border-color: transparent;
-  color: #ffffff;
-  box-shadow: 0 8px 20px rgba(125, 147, 114, 0.28);
-}
-
-.global-icon-wrap {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 30px;
-  height: 30px;
-  border-radius: 9px;
-  background: rgba(163, 177, 155, 0.18);
-  color: var(--color-primary-accent);
-  transition: all 0.2s ease;
-}
-
-.global-view-card.is-active .global-icon-wrap {
-  background: rgba(255, 255, 255, 0.22);
-  color: #ffffff;
-}
-
-.global-text-wrap {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-}
-
-.global-title {
-  font-size: calc(13.5px + var(--ui-font-size-adjustment));
-  font-weight: 750;
-  color: var(--text-primary);
-  letter-spacing: -0.01em;
-}
-
-.global-view-card.is-active .global-title {
-  color: #ffffff;
-}
-
-.global-count {
-  font-size: 12px;
-  font-weight: 700;
-  padding: 2px 9px;
-  border-radius: 9999px;
-  background: rgba(163, 177, 155, 0.16);
-  color: var(--text-secondary);
-}
-
-html.dark .global-count {
-  background: rgba(255, 255, 255, 0.08);
-}
-
-.global-view-card.is-active .global-count {
-  background: rgba(255, 255, 255, 0.24);
-  color: #ffffff;
-}
-
-.section-label {
-  font-size: calc(12px + var(--ui-font-size-adjustment));
-  font-weight: 750;
-  color: var(--text-muted);
-  margin-bottom: 10px;
-  padding-left: 6px;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-}
-
-.subject-list {
-  list-style: none;
-  padding: 0;
-  margin: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  flex: 1;
-}
-
-.subject-item {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 9px 12px;
-  border-radius: 11px;
-  cursor: pointer;
-  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
-  position: relative;
-  font-size: 13px;
-  color: var(--text-secondary);
-  border: 0.5px solid transparent;
-}
-
-.subject-item:active {
-  transform: scale(0.985);
-}
-
-.subject-item:hover {
-  background: rgba(163, 177, 155, 0.14);
-  color: var(--text-primary);
-  transform: translateX(2px);
-}
-
-.subject-item.is-active {
+  font-size: calc(20px + var(--ui-font-size-adjustment));
   font-weight: 800;
   color: var(--text-primary);
-  background: rgba(139, 154, 110, 0.18);
-  border-color: rgba(139, 154, 110, 0.45);
-  box-shadow: 0 2px 8px rgba(139, 154, 110, 0.14);
-}
-
-html.dark .subject-item.is-active {
-  color: var(--text-primary);
-  background: rgba(139, 154, 110, 0.24);
-  border-color: rgba(139, 154, 110, 0.4);
-}
-
-.active-dot {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  flex-shrink: 0;
-  animation: dot-pop 0.24s cubic-bezier(0.16, 1, 0.3, 1);
-  box-shadow: 0 0 6px rgba(139, 154, 110, 0.5);
-}
-
-@keyframes dot-pop {
-  0% {
-    opacity: 0;
-    transform: scale(0.2);
-  }
-  100% {
-    opacity: 1;
-    transform: scale(1);
-  }
-}
-
-.subject-icon {
-  font-size: 14px;
-  flex-shrink: 0;
-  width: 20px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.subject-name {
-  flex: 1;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  letter-spacing: -0.01em;
-}
-
-.subject-count {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text-muted);
-  flex-shrink: 0;
-  padding: 1px 6px;
-  border-radius: 6px;
-  background: rgba(0, 0, 0, 0.03);
-}
-
-html.dark .subject-count {
-  background: rgba(255, 255, 255, 0.04);
-}
-
-.manage-subjects-btn {
-  background: rgba(139, 154, 110, 0.12);
-  border: 0.5px solid rgba(139, 154, 110, 0.28);
-  color: var(--text-primary);
-  padding: 8px 16px;
-  border-radius: 10px;
-  font-size: 12px;
-  font-weight: 750;
-  cursor: pointer;
-  margin-top: auto;
-  transition: all 0.24s cubic-bezier(0.16, 1, 0.3, 1);
-  font-family: inherit;
-  box-shadow: 0 2px 6px rgba(139, 154, 110, 0.1);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  letter-spacing: -0.01em;
-  position: relative;
-  overflow: hidden;
-}
-
-.manage-subjects-btn .btn-arrow-icon {
-  transition: transform 0.24s cubic-bezier(0.16, 1, 0.3, 1);
-  flex-shrink: 0;
-}
-
-.manage-subjects-btn:hover {
-  background: rgba(139, 154, 110, 0.22);
-  border-color: rgba(139, 154, 110, 0.45);
-  color: var(--text-primary);
-  transform: translateY(-1.5px);
-  box-shadow: 0 6px 16px rgba(139, 154, 110, 0.22);
-}
-
-.manage-subjects-btn:hover .btn-arrow-icon {
-  transform: translateX(3px);
-}
-
-.manage-subjects-btn:active {
-  transform: scale(0.97);
-}
-
-html.dark .manage-subjects-btn {
-  color: var(--text-primary);
-  background: rgba(139, 154, 110, 0.16);
-  border-color: rgba(139, 154, 110, 0.32);
-}
-
-html.dark .manage-subjects-btn:hover {
-  background: rgba(139, 154, 110, 0.26);
-  color: #FFFFFF;
-}
-
-.stream-enter-workspace-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 4px 12px;
-  font-size: 12px;
-  font-weight: 700;
-  color: var(--text-primary);
-  background: rgba(139, 154, 110, 0.14);
-  border: 0.5px solid rgba(139, 154, 110, 0.3);
-  border-radius: 9999px;
-  cursor: pointer;
-  transition: all 0.22s cubic-bezier(0.16, 1, 0.3, 1);
-  font-family: inherit;
-  line-height: 1.4;
-}
-
-.stream-enter-workspace-btn .stream-enter-icon {
-  transition: transform 0.22s cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-.stream-enter-workspace-btn:hover {
-  background: var(--accent-gradient);
-  border-color: transparent;
-  color: #ffffff;
-  transform: translateY(-1px);
-  box-shadow: 0 4px 12px rgba(139, 154, 110, 0.28);
-}
-
-.stream-enter-workspace-btn:hover .stream-enter-icon {
-  transform: translate(2px, -2px);
-}
-
-.stream-enter-workspace-btn:active {
-  transform: scale(0.96);
-}
-
-html.dark .stream-enter-workspace-btn {
-  color: var(--text-primary);
-  background: rgba(139, 154, 110, 0.18);
-  border-color: rgba(139, 154, 110, 0.35);
-}
-
-html.dark .stream-enter-workspace-btn:hover {
-  color: #ffffff;
-}
-
-/* ===== Center: Content Stream ===== */
-.content-stream {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
+  letter-spacing: -0.02em;
+  margin: 0;
   min-width: 0;
-  min-height: 0;
-  overflow: hidden;
-  padding: calc(24px - var(--panel-padding-reduction)) calc(28px - var(--panel-padding-reduction));
-  background: var(--bg-card);
-  border-radius: 16px;
-  border: 0.5px solid var(--card-border-color);
-  box-shadow: var(--dashboard-card-shadow);
 }
 
-.stream-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: calc(18px - var(--layout-gap-reduction));
+.hero-date-chip {
+  font-size: var(--font-size-caption, 12px);
+  font-weight: 650;
+  color: var(--text-muted);
+  background: var(--surface-inner);
+  border: 1px solid var(--card-border-color);
+  border-radius: 9999px;
+  padding: 4px 11px;
+  white-space: nowrap;
   flex-shrink: 0;
 }
 
-.stream-title-wrap {
+.daily-brief-bar {
   display: flex;
-  align-items: baseline;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: var(--font-size-body-sm, 13px);
+  color: var(--text-secondary);
+}
+
+.brief-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+}
+
+.brief-item.is-urgent {
+  color: #b45309;
+  font-weight: 700;
+}
+
+html.dark .brief-item.is-urgent {
+  color: #fbbf24;
+}
+
+.brief-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.brief-dot.is-sage {
+  background: var(--color-primary-accent);
+}
+
+.brief-dot.is-amber {
+  background: #d97706;
+}
+
+.brief-sep {
+  color: var(--text-muted);
+  opacity: 0.6;
+}
+
+/* Shared Launchpad Cards */
+.launchpad-card {
+  background: var(--surface-panel);
+  border: 1px solid var(--card-border-color);
+  border-radius: 16px;
+  padding: calc(16px - var(--card-padding-reduction)) calc(18px - var(--card-padding-reduction));
+  box-shadow: var(--dashboard-card-shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  flex-shrink: 0;
+}
+
+.card-section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   gap: 12px;
 }
 
-.stream-title {
-  font-size: calc(18px + var(--ui-font-size-adjustment));
-  font-weight: 850;
-  color: var(--text-primary);
-  margin: 0;
-  letter-spacing: -0.015em;
-}
-
-.stream-subtitle {
-  font-size: calc(12px + var(--ui-font-size-adjustment));
-  color: var(--text-secondary);
-  font-weight: 600;
-  background: rgba(139, 154, 110, 0.1);
-  padding: 2px 10px;
-  border-radius: 9999px;
-  border: 0.5px solid rgba(139, 154, 110, 0.2);
-  transition: color var(--transition-fast);
-}
-
-html.dark .stream-subtitle {
-  background: rgba(163, 177, 155, 0.12);
-  border-color: rgba(163, 177, 155, 0.22);
-  color: #B5C4B0;
-}
-
-.stream-container {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  position: relative;
-  overflow: hidden;
-}
-
-.stream-view-pane {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  height: 100%;
-}
-
-.stream-switch-enter-active {
-  transition: opacity 0.24s cubic-bezier(0.16, 1, 0.3, 1), transform 0.24s cubic-bezier(0.16, 1, 0.3, 1);
-  will-change: opacity, transform;
-}
-
-.stream-switch-leave-active {
-  transition: opacity 0.14s ease, transform 0.14s ease;
-  will-change: opacity, transform;
-}
-
-.stream-switch-enter-from {
-  opacity: 0;
-  transform: translateY(6px);
-}
-
-.stream-switch-leave-to {
-  opacity: 0;
-  transform: translateY(-4px);
-}
-
-.stream-body {
-  flex: 1;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  padding: 4px 4px 16px 2px;
-  scrollbar-width: none;
-  -ms-overflow-style: none;
-}
-
-.stream-body::-webkit-scrollbar {
-  display: none;
-  width: 0;
-  height: 0;
-}
-
-.stream-row {
-  padding: calc(18px - var(--card-padding-reduction)) calc(22px - var(--card-padding-reduction));
-  border-radius: 14px;
-  border: 0.5px solid var(--card-border-color);
-  background: var(--color-bg-tertiary, #FAF7F2);
-  cursor: pointer;
-  transition: all 0.24s cubic-bezier(0.16, 1, 0.3, 1);
-  box-shadow: 0 2px 8px -1px rgba(60, 72, 50, 0.03), 0 6px 16px -2px rgba(60, 72, 50, 0.04);
-  animation: stream-row-in 0.24s cubic-bezier(0.16, 1, 0.3, 1) backwards;
-  animation-delay: var(--row-delay, 0ms);
-}
-
-@keyframes stream-row-in {
-  from {
-    opacity: 0;
-    transform: translateY(8px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-.stream-row:hover {
-  transform: translateY(-2px);
-  box-shadow: 0 4px 12px -2px rgba(60, 72, 50, 0.05), 0 12px 24px -3px rgba(125, 147, 114, 0.12);
-  border-color: rgba(139, 154, 110, 0.45);
-}
-
-.stream-row:active {
-  transform: scale(0.995);
-}
-
-html.dark .stream-row {
-  background: rgba(255, 255, 255, 0.025);
-  border-color: rgba(255, 255, 255, 0.08);
-  box-shadow: 0 4px 14px -2px rgba(0, 0, 0, 0.35);
-}
-
-html.dark .stream-row:hover {
-  background: rgba(255, 255, 255, 0.04);
-  border-color: rgba(163, 177, 155, 0.35);
-  box-shadow: 0 10px 24px -3px rgba(0, 0, 0, 0.5), 0 2px 6px rgba(125, 147, 114, 0.15);
-}
-
-.row-title {
-  font-size: calc(15.5px + var(--ui-font-size-adjustment));
-  font-weight: 800;
-  color: var(--text-primary);
-  margin-bottom: 10px;
-  line-height: 1.45;
-  letter-spacing: -0.015em;
-}
-
-.row-meta {
+.card-section-title-wrap {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: calc(12px + var(--ui-font-size-adjustment));
-  margin-bottom: 12px;
-  flex-wrap: wrap;
+  min-width: 0;
 }
 
-.row-subj-badge {
-  background: rgba(163, 177, 155, 0.22);
-  color: #283721;
-  border: 0.5px solid rgba(163, 177, 155, 0.38);
-  font-weight: 700;
-  padding: 2.5px 9px;
-  border-radius: 8px;
-  font-size: 12px;
-  letter-spacing: -0.01em;
-}
-
-html.dark .row-subj-badge {
-  background: rgba(163, 177, 155, 0.22);
-  color: #E2E8DE;
-  border-color: rgba(163, 177, 155, 0.4);
-}
-
-.row-source-badge {
+.card-section-title {
+  font-size: calc(13px + var(--ui-font-size-adjustment));
+  font-weight: 750;
   color: var(--text-secondary);
-  font-weight: 600;
-  background: rgba(0, 0, 0, 0.04);
-  padding: 2px 8px;
-  border-radius: 6px;
-  font-size: 12px;
-}
-
-html.dark .row-source-badge {
-  background: rgba(255, 255, 255, 0.05);
-  color: #A3AFA0;
-}
-
-.row-time-badge {
-  color: var(--text-muted);
-  font-weight: 600;
-  font-size: 12px;
-}
-
-.row-preview {
-  font-size: calc(12.5px + var(--ui-font-size-adjustment));
-  color: var(--text-secondary);
-  line-height: 1.65;
   margin: 0;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
-  -webkit-box-orient: vertical;
+  letter-spacing: 0.01em;
+}
+
+.section-count-pill {
+  font-size: var(--font-size-caption, 12px);
+  font-weight: 700;
+  color: var(--accent-text-emphasis);
+  background: var(--color-primary-light);
+  border-radius: 9999px;
+  padding: 2px 9px;
+  font-variant-numeric: tabular-nums;
+}
+
+.section-links-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  flex-shrink: 0;
+}
+
+.section-link-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  background: none;
+  border: none;
+  padding: 2px 4px;
+  font-size: var(--font-size-caption, 12px);
+  font-weight: 650;
+  color: var(--text-muted);
+  cursor: pointer;
+  border-radius: 6px;
+  transition: color var(--transition-fast), background-color var(--transition-fast);
+}
+
+.section-link-btn:hover {
+  color: var(--color-primary-accent-hover);
+  background: var(--color-primary-light);
+}
+
+html.dark .section-link-btn:hover {
+  color: #e6dfd8;
+}
+
+/* Quick Capture Bar */
+.quick-capture-card {
+  gap: 9px;
+}
+
+.quick-capture-actions {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.capture-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  height: 40px;
+  padding: 0 12px;
+  border-radius: 12px;
+  border: 1px solid var(--card-border-color);
+  background: var(--surface-inner);
+  color: var(--text-primary);
+  font-size: var(--font-size-body-sm, 13px);
+  font-weight: 650;
+  cursor: pointer;
+  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.capture-btn:hover {
+  border-color: rgba(139, 154, 110, 0.5);
+  background: rgba(139, 154, 110, 0.1);
+  transform: translateY(-1px);
+}
+
+.capture-btn.is-primary {
+  background: var(--accent-gradient);
+  border-color: transparent;
+  color: #ffffff;
+  box-shadow: 0 3px 10px rgba(139, 154, 110, 0.28);
+}
+
+.capture-btn.is-primary:hover {
+  opacity: 0.94;
+  background: var(--accent-gradient);
+}
+
+.capture-btn.is-focus-running {
+  border-color: rgba(139, 154, 110, 0.55);
+  background: rgba(139, 154, 110, 0.14);
+}
+
+.live-focus-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--color-primary-accent);
+  box-shadow: 0 0 0 3px rgba(139, 154, 110, 0.22);
+}
+
+.capture-drag-hint {
+  margin: 0;
+  font-size: var(--font-size-caption, 12px);
+  color: var(--text-muted);
+}
+
+/* Today's Due Reviews */
+.review-status-line,
+.continue-loading-line,
+.continue-empty-line {
+  font-size: var(--font-size-caption, 12px);
+  color: var(--text-muted);
+  padding: 4px 2px;
+}
+
+.review-subject-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.review-subject-row {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--surface-inner);
+  border: 1px solid var(--card-border-color);
+  cursor: pointer;
+  text-align: left;
+  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.review-subject-row:hover {
+  border-color: rgba(139, 154, 110, 0.5);
+  background: rgba(139, 154, 110, 0.1);
+  transform: translateY(-1px);
+}
+
+.review-subject-icon {
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  background: var(--color-primary-light);
+  color: var(--color-primary-accent);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.review-subject-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.review-subject-name {
+  font-size: var(--font-size-body-sm, 13px);
+  font-weight: 700;
+  color: var(--text-primary);
+  white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  opacity: 0.92;
 }
 
-.row-preview :deep(*) {
-  font-size: 12.5px !important;
+.review-subject-breakdown {
+  font-size: var(--font-size-caption, 12px);
+  color: var(--text-muted);
 }
 
-.row-preview :deep(code) {
-  background: rgba(139, 154, 110, 0.12);
-  color: #2D3E25;
-  font-family: var(--font-family-mono);
-  padding: 1px 4px;
-  border-radius: 4px;
-  font-size: 12px !important;
-  font-weight: 700;
-}
-
-html.dark .row-preview :deep(code) {
-  color: #B2C7AB;
-  background: rgba(139, 154, 110, 0.2);
-}
-
-.row-preview :deep(strong),
-.row-preview :deep(b) {
+.review-count-badge {
+  font-size: var(--font-size-caption, 12px);
   font-weight: 750;
+  color: #ffffff;
+  background: var(--color-primary-accent);
+  border-radius: 9999px;
+  min-width: 24px;
+  height: 22px;
+  padding: 0 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.review-go-cta {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: var(--font-size-caption, 12px);
+  font-weight: 650;
+  color: var(--accent-text-emphasis);
+  flex-shrink: 0;
+}
+
+.review-cleared-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--surface-inner);
+  border: 1px solid var(--card-border-color);
+  color: var(--text-secondary);
+  font-size: var(--font-size-body-sm, 13px);
+  font-weight: 600;
+}
+
+.review-cleared-icon {
+  color: var(--color-primary-accent);
+  flex-shrink: 0;
+}
+
+/* Continue Studying Grid */
+.continue-learning-card {
+  flex: 1 0 auto;
+  min-height: 170px;
+}
+
+.continue-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.continue-item-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 13px;
+  border-radius: 12px;
+  background: var(--surface-inner);
+  border: 1px solid var(--card-border-color);
+  text-align: left;
+  cursor: pointer;
+  min-width: 0;
+  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.continue-item-card:hover {
+  border-color: rgba(139, 154, 110, 0.5);
+  background: rgba(139, 154, 110, 0.1);
+  transform: translateY(-1px);
+}
+
+.continue-item-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.continue-item-badge {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: rgba(110, 136, 152, 0.14);
+  color: #546e7a;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+html.dark .continue-item-badge {
+  color: #a9c1cf;
+}
+
+.continue-item-badge.is-file {
+  background: var(--color-primary-light);
+  color: var(--color-primary-accent);
+}
+
+.continue-item-time {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  margin-left: auto;
+  white-space: nowrap;
+}
+
+.continue-item-arrow {
+  color: var(--text-muted);
+  flex-shrink: 0;
+  transition: transform 0.18s ease, color 0.18s ease;
+}
+
+.continue-item-card:hover .continue-item-arrow {
+  color: var(--color-primary-accent);
+  transform: translate(1px, -1px);
+}
+
+.continue-item-title {
+  font-size: var(--font-size-body-sm, 13px);
+  font-weight: 700;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.continue-item-meta {
+  font-size: var(--font-size-caption, 12px);
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Onboarding Steps */
+.onboarding-guide {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.onboarding-lead {
+  margin: 0;
+  font-size: var(--font-size-body-sm, 13px);
+  color: var(--text-secondary);
+  font-weight: 600;
+}
+
+.onboarding-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.onboarding-step {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--surface-inner);
+  border: 1px solid var(--card-border-color);
+  cursor: pointer;
+  text-align: left;
+  transition: all 0.2s ease;
+}
+
+.onboarding-step:hover {
+  border-color: rgba(139, 154, 110, 0.5);
+  background: rgba(139, 154, 110, 0.08);
+}
+
+.step-index {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--color-primary-light);
+  color: var(--color-primary-accent);
+  font-size: 12px;
+  font-weight: 750;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.step-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.step-copy strong {
+  font-size: var(--font-size-body-sm, 13px);
   color: var(--text-primary);
 }
 
-.empty-stream {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 16px;
-  padding: 48px 24px;
+.step-copy span {
+  font-size: var(--font-size-caption, 12px);
   color: var(--text-muted);
-  font-size: 13px;
-  text-align: center;
 }
 
-.create-first-btn {
-  background: var(--accent-gradient);
-  border: none;
-  color: white;
-  padding: 10px 22px;
-  border-radius: 10px;
-  font-size: 13px;
-  font-weight: 700;
-  cursor: pointer;
-  transition: all 0.24s cubic-bezier(0.16, 1, 0.3, 1);
-  font-family: inherit;
-  box-shadow: 0 4px 12px rgba(139, 154, 110, 0.3);
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
+.step-arrow {
+  color: var(--text-muted);
+  flex-shrink: 0;
 }
 
-.create-first-btn .create-first-icon {
-  transition: transform 0.24s cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-.create-first-btn:hover {
-  opacity: 0.94;
-  transform: translateY(-2px);
-  box-shadow: 0 8px 18px rgba(139, 154, 110, 0.42);
-}
-
-.create-first-btn:hover .create-first-icon {
-  transform: rotate(90deg) scale(1.1);
-}
-
-.create-first-btn:active {
-  transform: scale(0.97);
-}
-
-/* ===== Right Panel ===== */
+/* ===== Right Column: Schedule & Actionable To-Do List ===== */
 .dashboard-right {
   display: flex;
   flex-direction: column;
   min-width: 0;
-  overflow: hidden;
-  background: var(--bg-card);
   min-height: 0;
+  overflow: hidden;
+  background: var(--surface-panel);
   border-radius: 16px;
-  border: 0.5px solid var(--card-border-color);
+  border: 1px solid var(--card-border-color);
   box-shadow: var(--dashboard-card-shadow);
 }
 
-/* ===== Compact Timeline (top 70%) ===== */
+/* Compact Timeline */
 .compact-timeline {
-  flex: 7;
+  flex: 1.18;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  padding: calc(22px - var(--card-padding-reduction)) calc(20px - var(--card-padding-reduction)) calc(16px - var(--card-padding-reduction));
+  padding: calc(18px - var(--card-padding-reduction)) calc(18px - var(--card-padding-reduction)) calc(12px - var(--card-padding-reduction));
 }
 
 .timeline-header {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  margin-bottom: 16px;
+  margin-bottom: 14px;
   flex-shrink: 0;
 }
 
 .timeline-title {
-  font-size: calc(12px + var(--ui-font-size-adjustment));
+  font-size: calc(12.5px + var(--ui-font-size-adjustment));
   font-weight: 800;
   color: var(--text-secondary);
   text-transform: uppercase;
-  letter-spacing: 0.05em;
+  letter-spacing: 0.04em;
   margin: 0;
-}
-
-.new-task-btn {
-  background: var(--accent-gradient);
-  color: white;
-  border: none;
-  padding: 6px 15px;
-  font-size: 12px;
-  font-weight: 750;
-  border-radius: 10px;
-  cursor: pointer;
-  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
-  box-shadow: 0 3px 10px rgba(139, 154, 110, 0.25);
-}
-
-.new-task-btn:hover {
-  opacity: 0.92;
-  transform: translateY(-1px);
-  box-shadow: 0 5px 14px rgba(139, 154, 110, 0.35);
 }
 
 .dashboard-time-actions {
@@ -1497,16 +2120,11 @@ html.dark .row-preview :deep(code) {
 
 .db-view-toggle {
   display: flex;
-  background: var(--color-bg-tertiary);
-  border: 0.5px solid var(--border-default);
+  background: var(--surface-inner);
+  border: 1px solid var(--card-border-color);
   border-radius: 9999px;
   padding: 3px;
   gap: 2px;
-}
-
-html.dark .db-view-toggle {
-  background: rgba(255, 255, 255, 0.04);
-  border-color: rgba(255, 255, 255, 0.08);
 }
 
 .db-view-toggle-btn {
@@ -1526,25 +2144,22 @@ html.dark .db-view-toggle {
 
 .db-view-toggle-btn:hover {
   color: var(--text-primary);
-  background: rgba(163, 177, 155, 0.16);
-}
-
-.db-view-toggle-btn:active {
-  transform: scale(0.95);
+  background: rgba(139, 154, 110, 0.14);
 }
 
 .db-view-toggle-btn.is-active {
   background: var(--accent-gradient);
-  color: white;
+  color: #ffffff;
   font-weight: 750;
-  box-shadow: 0 2px 8px rgba(139, 154, 110, 0.32);
+  box-shadow: 0 2px 8px rgba(139, 154, 110, 0.3);
 }
 
 .db-day-selector {
   display: flex;
   justify-content: space-between;
-  margin-bottom: 16px;
+  margin-bottom: 12px;
   padding: 0 2px;
+  flex-shrink: 0;
 }
 
 .db-day-btn {
@@ -1557,7 +2172,7 @@ html.dark .db-view-toggle {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
 }
 
 .db-day-btn:active {
@@ -1571,55 +2186,58 @@ html.dark .db-view-toggle {
   transition: color 0.15s ease;
 }
 
+.db-day-btn.is-today .db-day-week,
 .db-day-btn.is-active .db-day-week {
-  color: var(--color-primary-accent);
+  color: var(--accent-text-emphasis);
 }
 
 .db-day-date-circle {
-  width: 36px;
-  height: 36px;
+  width: 34px;
+  height: 34px;
   display: flex;
   align-items: center;
   justify-content: center;
   border-radius: 50%;
+  border: 1.5px solid transparent;
   transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .db-day-date {
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 650;
 }
 
+.db-day-btn.is-today .db-day-date-circle {
+  border-color: var(--color-primary-accent);
+  color: var(--accent-text-emphasis);
+  background: rgba(139, 154, 110, 0.12);
+}
+
 .db-day-btn:hover .db-day-date-circle {
-  background: rgba(163, 177, 155, 0.15);
+  background: rgba(139, 154, 110, 0.16);
   color: var(--text-primary);
   transform: translateY(-1px);
 }
 
 .db-day-btn.is-active .db-day-date-circle {
+  border-color: transparent;
   background: var(--accent-gradient);
-  color: white;
+  color: #ffffff;
   box-shadow: 0 4px 12px rgba(125, 147, 114, 0.35);
-  animation: day-circle-pop 0.24s cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-@keyframes day-circle-pop {
-  0% { transform: scale(0.82); }
-  60% { transform: scale(1.06); }
-  100% { transform: scale(1); }
 }
 
 .db-day-btn.is-active .db-day-date {
-  font-weight: 850;
+  font-weight: 800;
 }
 
+/* Week View */
 .db-weekly-list-gantt {
   display: flex;
   flex-direction: column;
   gap: 8px;
   flex: 1;
   overflow-y: auto;
-  padding: 4px;
+  padding: 2px;
 }
 
 .db-weekly-day-row {
@@ -1627,22 +2245,16 @@ html.dark .db-view-toggle {
   flex-direction: column;
   gap: 6px;
   padding: 8px 12px;
-  background: var(--color-bg-tertiary);
-  border: 0.5px solid var(--border-subtle);
+  background: var(--surface-inner);
+  border: 1px solid var(--card-border-color);
   border-radius: var(--radius-md);
   cursor: pointer;
-  transition: all 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .db-weekly-day-row:hover {
   border-color: var(--color-primary-accent);
-  background: rgba(139, 154, 110, 0.12);
-  transform: translateX(2px);
-  box-shadow: 0 2px 8px rgba(139, 154, 110, 0.14);
-}
-
-.db-weekly-day-row:active {
-  transform: scale(0.985);
+  background: rgba(139, 154, 110, 0.1);
 }
 
 .db-weekly-day-row.is-today {
@@ -1674,36 +2286,35 @@ html.dark .db-view-toggle {
   padding-bottom: 2px;
 }
 
-.db-weekly-row-timeline::-webkit-scrollbar {
-  height: 2px;
-}
-
 .db-weekly-task-block {
   display: flex;
   flex-direction: column;
   padding: 4px 8px;
   border-left: 2.5px solid;
-  background: rgba(255, 255, 255, 0.02);
-  border-radius: 4px;
+  background: rgba(139, 154, 110, 0.1);
+  border-radius: 6px;
   flex-shrink: 0;
-  min-width: 80px;
-  max-width: 120px;
+  min-width: 84px;
+  max-width: 132px;
   box-sizing: border-box;
 }
 
+html.dark .db-weekly-task-block {
+  background: rgba(255, 255, 255, 0.06);
+}
+
 .db-weekly-block-time {
-  font-size: 12px;
+  font-size: 11.5px;
   color: var(--text-muted);
   font-weight: 600;
 }
 
-.db-weekly-task-block.is-completed,
-.tl-task.is-completed {
+.db-weekly-task-block.is-completed {
   opacity: 0.55;
   filter: grayscale(100%);
 }
-.db-weekly-task-block.is-completed .db-weekly-block-name,
-.tl-task.is-completed .tl-task-name {
+
+.db-weekly-task-block.is-completed .db-weekly-block-name {
   text-decoration: line-through;
   color: var(--text-muted);
 }
@@ -1720,11 +2331,11 @@ html.dark .db-view-toggle {
 .db-weekly-row-empty {
   font-size: 12px;
   color: var(--text-muted);
-  opacity: 0.6;
+  opacity: 0.7;
   padding: 2px 0;
 }
 
-/* ===== Timeline Mode Viewport ===== */
+/* Mode & Day Slide Transitions */
 .timeline-mode-viewport {
   flex: 1;
   min-height: 0;
@@ -1744,41 +2355,45 @@ html.dark .db-view-toggle {
   width: 100%;
 }
 
-.timeline-mode-slide-forward-enter-active {
-  transition: opacity 0.22s cubic-bezier(0.16, 1, 0.3, 1), transform 0.22s cubic-bezier(0.16, 1, 0.3, 1);
-  will-change: opacity, transform;
+.timeline-mode-slide-forward-enter-active,
+.timeline-mode-slide-backward-enter-active,
+.timeline-slide-forward-enter-active,
+.timeline-slide-backward-enter-active {
+  transition: opacity 0.2s cubic-bezier(0.16, 1, 0.3, 1), transform 0.2s cubic-bezier(0.16, 1, 0.3, 1);
 }
-.timeline-mode-slide-forward-leave-active {
+
+.timeline-mode-slide-forward-leave-active,
+.timeline-mode-slide-backward-leave-active,
+.timeline-slide-forward-leave-active,
+.timeline-slide-backward-leave-active {
   transition: opacity 0.12s ease, transform 0.12s ease;
-  will-change: opacity, transform;
 }
-.timeline-mode-slide-forward-enter-from {
+
+.timeline-mode-slide-forward-enter-from,
+.timeline-slide-forward-enter-from {
   opacity: 0;
-  transform: translateX(18px);
+  transform: translateX(16px);
 }
-.timeline-mode-slide-forward-leave-to {
+
+.timeline-mode-slide-forward-leave-to,
+.timeline-slide-forward-leave-to {
   opacity: 0;
   transform: translateX(-14px);
 }
 
-.timeline-mode-slide-backward-enter-active {
-  transition: opacity 0.22s cubic-bezier(0.16, 1, 0.3, 1), transform 0.22s cubic-bezier(0.16, 1, 0.3, 1);
-  will-change: opacity, transform;
-}
-.timeline-mode-slide-backward-leave-active {
-  transition: opacity 0.12s ease, transform 0.12s ease;
-  will-change: opacity, transform;
-}
-.timeline-mode-slide-backward-enter-from {
+.timeline-mode-slide-backward-enter-from,
+.timeline-slide-backward-enter-from {
   opacity: 0;
-  transform: translateX(-18px);
+  transform: translateX(-16px);
 }
-.timeline-mode-slide-backward-leave-to {
+
+.timeline-mode-slide-backward-leave-to,
+.timeline-slide-backward-leave-to {
   opacity: 0;
   transform: translateX(14px);
 }
 
-/* ===== Scheduled Task Viewport ===== */
+/* Scheduled Task List */
 .scheduled-task-viewport {
   flex: 1;
   min-height: 0;
@@ -1788,60 +2403,25 @@ html.dark .db-view-toggle {
   overflow: hidden;
 }
 
-.timeline-slide-forward-enter-active {
-  transition: opacity 0.22s cubic-bezier(0.16, 1, 0.3, 1), transform 0.22s cubic-bezier(0.16, 1, 0.3, 1);
-  will-change: opacity, transform;
-}
-.timeline-slide-forward-leave-active {
-  transition: opacity 0.12s ease, transform 0.12s ease;
-  will-change: opacity, transform;
-}
-.timeline-slide-forward-enter-from {
-  opacity: 0;
-  transform: translateX(20px);
-}
-.timeline-slide-forward-leave-to {
-  opacity: 0;
-  transform: translateX(-16px);
-}
-
-.timeline-slide-backward-enter-active {
-  transition: opacity 0.22s cubic-bezier(0.16, 1, 0.3, 1), transform 0.22s cubic-bezier(0.16, 1, 0.3, 1);
-  will-change: opacity, transform;
-}
-.timeline-slide-backward-leave-active {
-  transition: opacity 0.12s ease, transform 0.12s ease;
-  will-change: opacity, transform;
-}
-.timeline-slide-backward-enter-from {
-  opacity: 0;
-  transform: translateX(-20px);
-}
-.timeline-slide-backward-leave-to {
-  opacity: 0;
-  transform: translateX(16px);
-}
-
 .scheduled-task-list {
   flex: 1;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 2px 2px 8px;
+  padding: 2px 2px 6px;
   height: 100%;
 }
 
 .scheduled-task-card {
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 11px 14px;
-  background: var(--color-bg-tertiary, #FAF7F2);
-  border: 0.5px solid rgba(139, 154, 110, 0.32);
+  gap: 10px;
+  padding: 10px 12px;
+  background: var(--surface-inner);
+  border: 1px solid rgba(139, 154, 110, 0.28);
   border-left: 3px solid var(--color-primary-accent);
   border-radius: 12px;
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.02);
   transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
@@ -1849,21 +2429,19 @@ html.dark .db-view-toggle {
   background: rgba(139, 154, 110, 0.12);
   border-color: rgba(139, 154, 110, 0.5);
   transform: translateY(-1px);
-  box-shadow: 0 4px 12px rgba(139, 154, 110, 0.12);
 }
 
 html.dark .scheduled-task-card {
-  background: #1F241F;
   border-color: rgba(139, 154, 110, 0.22);
 }
 
 html.dark .scheduled-task-card:hover {
-  background: #272D27;
+  background: #312f2b;
   border-color: rgba(139, 154, 110, 0.45);
 }
 
 .scheduled-task-card.is-completed {
-  opacity: 0.55;
+  opacity: 0.56;
   filter: grayscale(100%);
 }
 
@@ -1888,18 +2466,17 @@ html.dark .scheduled-task-card:hover {
 .scheduled-task-header {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   flex-wrap: wrap;
 }
 
 .scheduled-task-time {
   font-size: 12px;
-  font-weight: 750;
-  color: var(--color-primary-accent);
+  font-weight: 700;
+  color: var(--accent-text-emphasis);
   background: rgba(139, 154, 110, 0.14);
   padding: 1.5px 7px;
   border-radius: 6px;
-  letter-spacing: -0.2px;
 }
 
 .scheduled-task-subject {
@@ -1912,79 +2489,136 @@ html.dark .scheduled-task-card:hover {
 }
 
 html.dark .scheduled-task-subject {
-  background: rgba(255, 255, 255, 0.06);
+  background: rgba(255, 255, 255, 0.07);
 }
 
 .scheduled-task-title {
-  font-size: 12.5px;
-  font-weight: 750;
+  font-size: 13px;
+  font-weight: 700;
   color: var(--text-primary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
   min-width: 0;
-  letter-spacing: -0.01em;
 }
 
+.scheduled-task-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.task-icon-btn,
 .scheduled-task-remove-btn {
   background: none;
   border: none;
   color: var(--text-muted);
-  font-size: 12px;
   cursor: pointer;
-  opacity: 0;
-  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+  opacity: 0.55;
+  transition: all 0.18s ease;
   padding: 5px;
-  border-radius: 6px;
+  border-radius: 7px;
   flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: center;
 }
 
-.scheduled-task-card:hover .scheduled-task-remove-btn {
-  opacity: 0.75;
+.scheduled-task-card:hover .task-icon-btn,
+.scheduled-task-card:hover .scheduled-task-remove-btn,
+.todo-item:hover .task-icon-btn,
+.task-icon-btn:focus-visible,
+.scheduled-task-remove-btn:focus-visible {
+  opacity: 1;
 }
 
+.task-icon-btn:hover {
+  color: var(--text-primary);
+  background: rgba(0, 0, 0, 0.06);
+}
+
+html.dark .task-icon-btn:hover {
+  background: rgba(255, 255, 255, 0.09);
+}
+
+.task-icon-btn.is-focus:hover {
+  color: var(--color-primary-accent);
+  background: rgba(139, 154, 110, 0.16);
+}
+
+.task-icon-btn.is-danger:hover,
 .scheduled-task-remove-btn:hover {
-  opacity: 1;
   color: #ef4444;
   background: rgba(239, 68, 68, 0.12);
+}
+
+.task-icon-btn:disabled,
+.scheduled-task-remove-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.35;
 }
 
 .empty-scheduled-state {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 36px 16px;
+  padding: 28px 16px;
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: 12.5px;
   text-align: center;
 }
 
-/* ===== Right Divider ===== */
+/* Horizontal Divider */
 .right-divider {
-  height: 0.5px;
+  height: 1px;
   background: var(--card-border-color);
   flex-shrink: 0;
-  margin: 0 16px;
+  margin: 0 18px;
 }
 
-/* ===== Todo Section (bottom 30%) ===== */
+/* Actionable Todo Section */
 .todo-section {
-  flex: 3;
+  flex: 1;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  padding: calc(14px - var(--card-padding-reduction)) calc(18px - var(--card-padding-reduction)) calc(18px - var(--card-padding-reduction));
+  padding: calc(14px - var(--card-padding-reduction)) calc(18px - var(--card-padding-reduction)) calc(16px - var(--card-padding-reduction));
 }
 
 .todo-header {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  margin-bottom: 12px;
+  margin-bottom: 10px;
   flex-shrink: 0;
+}
+
+.todo-title-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.todo-title {
+  font-size: calc(12.5px + var(--ui-font-size-adjustment));
+  font-weight: 800;
+  color: var(--text-secondary);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  margin: 0;
+}
+
+.todo-count-badge {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--text-muted);
+  background: var(--surface-inner);
+  border: 1px solid var(--card-border-color);
+  border-radius: 9999px;
+  padding: 1px 7px;
+  font-variant-numeric: tabular-nums;
 }
 
 .todo-fab-add-btn {
@@ -1999,34 +2633,21 @@ html.dark .scheduled-task-subject {
   justify-content: center;
   cursor: pointer;
   box-shadow: 0 2px 8px rgba(139, 154, 110, 0.35);
-  transition: all 0.24s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: all 0.22s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .todo-fab-add-btn .fab-plus-icon {
-  transition: transform 0.24s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: transform 0.22s cubic-bezier(0.16, 1, 0.3, 1);
   flex-shrink: 0;
 }
 
 .todo-fab-add-btn:hover {
-  transform: translateY(-2px) scale(1.08);
-  box-shadow: 0 6px 16px rgba(139, 154, 110, 0.48);
+  transform: translateY(-1.5px) scale(1.06);
+  box-shadow: 0 6px 14px rgba(139, 154, 110, 0.44);
 }
 
 .todo-fab-add-btn:hover .fab-plus-icon {
   transform: rotate(90deg);
-}
-
-.todo-fab-add-btn:active {
-  transform: scale(0.92);
-}
-
-.todo-title {
-  font-size: calc(12px + var(--ui-font-size-adjustment));
-  font-weight: 800;
-  color: var(--text-secondary);
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  margin: 0;
 }
 
 .todo-jump-btn {
@@ -2036,47 +2657,19 @@ html.dark .scheduled-task-subject {
   padding: 3px 10px;
   font-size: 12px;
   font-weight: 650;
-  color: var(--color-primary-accent);
+  color: var(--accent-text-emphasis);
   background: rgba(139, 154, 110, 0.14);
-  border: 0.5px solid rgba(139, 154, 110, 0.32);
+  border: 1px solid rgba(139, 154, 110, 0.3);
   border-radius: 9999px;
   cursor: pointer;
-  transition: all 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
   font-family: inherit;
   line-height: 1.4;
 }
 
-.todo-jump-btn .todo-jump-icon {
-  transition: transform 0.22s cubic-bezier(0.16, 1, 0.3, 1);
-  flex-shrink: 0;
-}
-
 .todo-jump-btn:hover {
-  background: rgba(139, 154, 110, 0.26);
-  border-color: rgba(139, 154, 110, 0.55);
+  background: rgba(139, 154, 110, 0.24);
   color: var(--text-primary);
-  transform: translateX(1px) translateY(-0.5px);
-  box-shadow: 0 2px 8px rgba(139, 154, 110, 0.18);
-}
-
-.todo-jump-btn:hover .todo-jump-icon {
-  transform: translateX(3px);
-}
-
-.todo-jump-btn:active {
-  transform: scale(0.95);
-}
-
-html.dark .todo-jump-btn {
-  color: var(--text-primary);
-  background: rgba(139, 154, 110, 0.16);
-  border-color: rgba(139, 154, 110, 0.32);
-}
-
-html.dark .todo-jump-btn:hover {
-  color: #FFFFFF;
-  background: rgba(139, 154, 110, 0.3);
-  border-color: rgba(139, 154, 110, 0.52);
 }
 
 .todo-list {
@@ -2085,46 +2678,29 @@ html.dark .todo-jump-btn:hover {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 2px 2px 8px;
-  scrollbar-width: none;
-  -ms-overflow-style: none;
+  padding: 2px 2px 6px;
 }
 
-.todo-list::-webkit-scrollbar {
-  display: none;
-  width: 0;
-  height: 0;
-}
-
-/* 待办事件胶囊化包裹 (Capsule/Pill shape) */
 .todo-item {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 8px 14px;
-  cursor: default;
-  transition: all 0.24s cubic-bezier(0.16, 1, 0.3, 1);
-  border-radius: 9999px;
-  background: var(--color-bg-tertiary, #FAF7F2);
-  border: 0.5px solid rgba(163, 177, 155, 0.32);
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.018);
+  padding: 9px 12px;
+  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+  border-radius: 12px;
+  background: var(--surface-inner);
+  border: 1px solid var(--card-border-color);
 }
 
 .todo-item:hover {
-  background: rgba(163, 177, 155, 0.16);
-  border-color: rgba(163, 177, 155, 0.55);
+  background: rgba(139, 154, 110, 0.11);
+  border-color: rgba(139, 154, 110, 0.46);
   transform: translateY(-1px);
-  box-shadow: 0 4px 12px rgba(125, 147, 114, 0.14);
-}
-
-html.dark .todo-item {
-  background: #1F241F;
-  border-color: rgba(163, 177, 155, 0.22);
 }
 
 html.dark .todo-item:hover {
-  background: #272D27;
-  border-color: rgba(163, 177, 155, 0.45);
+  background: #312f2b;
+  border-color: rgba(139, 154, 110, 0.42);
 }
 
 .todo-item.is-completed {
@@ -2150,15 +2726,17 @@ html.dark .todo-item:hover {
   cursor: not-allowed;
 }
 
-.todo-color {
-  width: 3px;
-  height: 20px;
-  border-radius: var(--radius-full);
-  flex-shrink: 0;
+.todo-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
 }
 
 .todo-name {
-  font-size: calc(12px + var(--ui-font-size-adjustment));
+  font-size: calc(13px + var(--ui-font-size-adjustment));
   font-weight: 650;
   color: var(--text-primary);
   flex: 1;
@@ -2166,35 +2744,29 @@ html.dark .todo-item:hover {
   overflow: hidden;
   text-overflow: ellipsis;
   min-width: 0;
-  letter-spacing: -0.01em;
 }
 
 .todo-subject {
-  background: rgba(139, 154, 110, 0.18);
+  background: rgba(139, 154, 110, 0.16);
   color: var(--text-primary);
-  border: 0.5px solid rgba(139, 154, 110, 0.35);
+  border: 1px solid rgba(139, 154, 110, 0.28);
   padding: 2px 8px;
   border-radius: 8px;
-  font-size: 12px;
-  font-weight: 700;
+  font-size: 11.5px;
+  font-weight: 650;
   flex: 0 1 auto;
   min-width: 0;
-  max-width: 42%;
+  max-width: 108px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-html.dark .todo-subject {
-  background: rgba(139, 154, 110, 0.24);
-  color: var(--text-primary);
-}
-
 .todo-due-badge {
-  font-size: 12px;
+  font-size: 11.5px;
   color: var(--text-muted);
   background: rgba(0, 0, 0, 0.04);
-  padding: 1.5px 7px;
+  padding: 2px 7px;
   border-radius: 6px;
   white-space: nowrap;
   flex-shrink: 0;
@@ -2208,7 +2780,7 @@ html.dark .todo-subject {
 }
 
 html.dark .todo-due-badge {
-  background: rgba(255, 255, 255, 0.06);
+  background: rgba(255, 255, 255, 0.07);
 }
 
 html.dark .todo-due-badge.is-overdue {
@@ -2216,8 +2788,15 @@ html.dark .todo-due-badge.is-overdue {
   background: rgba(239, 68, 68, 0.22);
 }
 
+.todo-item-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
 .empty-pending {
-  font-size: 12px;
+  font-size: 12.5px;
   color: var(--text-muted);
   text-align: center;
   padding: 24px 0;
@@ -2237,44 +2816,39 @@ html.dark .todo-due-badge.is-overdue {
 }
 
 /* ===== Responsive Adaptation ===== */
-@media (max-width: 1280px) {
+@media (max-width: 1080px) {
   .dashboard-container {
+    grid-template-columns: minmax(0, 1.05fr) minmax(330px, 1fr);
     padding: calc(12px - var(--card-padding-reduction));
-    gap: calc(10px - var(--layout-gap-reduction));
+    gap: calc(12px - var(--layout-gap-reduction));
   }
-  .subject-index {
-    padding: calc(18px - var(--card-padding-reduction)) calc(14px - var(--card-padding-reduction));
+
+  .quick-capture-actions {
+    gap: 8px;
   }
-  .content-stream {
-    padding: calc(20px - var(--panel-padding-reduction)) calc(22px - var(--panel-padding-reduction));
-  }
-  .compact-timeline {
-    padding: calc(18px - var(--card-padding-reduction)) calc(16px - var(--card-padding-reduction)) calc(14px - var(--card-padding-reduction));
+
+  .capture-btn {
+    font-size: 12px;
+    padding: 0 8px;
   }
 }
 
-@media (max-width: 1080px) {
+@media (max-width: 820px) {
   .dashboard-container {
-    padding: calc(10px - var(--card-padding-reduction));
-    gap: calc(8px - var(--layout-gap-reduction));
+    grid-template-columns: 1fr;
+    overflow-y: auto;
   }
-  .subject-index {
-    padding: calc(14px - var(--card-padding-reduction)) calc(10px - var(--card-padding-reduction));
+
+  .launchpad-column {
+    overflow-y: visible;
   }
-  .welcome-title {
-    font-size: calc(15px + var(--ui-font-size-adjustment));
+
+  .dashboard-right {
+    min-height: 520px;
   }
-  .content-stream {
-    padding: calc(16px - var(--panel-padding-reduction));
-  }
-  .compact-timeline {
-    padding: calc(14px - var(--card-padding-reduction)) calc(12px - var(--card-padding-reduction)) calc(10px - var(--card-padding-reduction));
-  }
-  .timeline-header {
-    margin-bottom: 12px;
-  }
-  .db-day-btn {
-    padding: 6px 4px;
+
+  .continue-grid {
+    grid-template-columns: 1fr;
   }
 }
 </style>
