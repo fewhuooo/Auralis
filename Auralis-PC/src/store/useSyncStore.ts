@@ -77,16 +77,8 @@ export const useSyncStore = defineStore('sync', () => {
   const isPushing = ref(false)
   const lastSyncError = ref<string | null>(null)
   const lastSyncErrorCode = ref<string | null>(null)
-  const scheduleSyncErrors = ref<Array<{ clientMutationId: string; code: string }>>([])
   const reviewSyncError = ref<string | null>(null)
   const isSyncing = computed(() => isPulling.value || isPushing.value)
-
-  function acknowledgeScheduleSyncError(clientMutationId: string): boolean {
-    const remaining = scheduleSyncErrors.value.filter(error => error.clientMutationId !== clientMutationId)
-    if (remaining.length === scheduleSyncErrors.value.length) return false
-    scheduleSyncErrors.value = remaining
-    return true
-  }
 
   let repository: LocalRepository | null = null
   let repositoryKey: string | null = null
@@ -159,7 +151,6 @@ export const useSyncStore = defineStore('sync', () => {
         resetRequired.value = false
         lastSyncError.value = null
         lastSyncErrorCode.value = null
-        scheduleSyncErrors.value = []
         reviewSyncError.value = null
         isPushing.value = false
         isPulling.value = false
@@ -378,14 +369,6 @@ export const useSyncStore = defineStore('sync', () => {
         serverDeviceId: scope.serverDeviceId,
         scope,
         isCurrent: scope.isCurrent,
-        onScheduleSettled(error) {
-          requireCurrentSyncScope(scope)
-          if (error && !scheduleSyncErrors.value.some(item => item.clientMutationId === error.clientMutationId)) {
-            scheduleSyncErrors.value = [...scheduleSyncErrors.value, error]
-          }
-          publishProjectionChange({ resourceTypes: new Set(['TASK']) })
-          publishUpdated()
-        },
       }), () => canContinue() && isOnline(), isManual)
       requireCurrentSyncScope(scope)
       cursor.value = result.cursor
@@ -445,15 +428,10 @@ export const useSyncStore = defineStore('sync', () => {
       lastSyncError.value = null
       lastSyncErrorCode.value = null
       // A terminal receipt can unlock another persisted intention. Drain through the existing single flight.
-      if (result.scheduleApplied > 0 || result.ordinarySettled > 0) {
+      if (result.ordinarySettled > 0) {
         const pending = await repositoryForSync.listPending()
         requireCurrentSyncScope(scope)
-        if (pending.some((mutation) => {
-          const isSchedule = mutation.mutationType === 'SCHEDULE_INSERTION'
-            || mutation.mutationType === 'SCHEDULE_SWAP'
-            || mutation.mutationType === 'SCHEDULE_UNSCHEDULE'
-          return isSchedule ? result.scheduleApplied > 0 : result.ordinarySettled > 0
-        })) {
+        if (pending.length > 0) {
           syncRequestedKey = scope.key
           syncRequested = true
         }
@@ -584,8 +562,6 @@ export const useSyncStore = defineStore('sync', () => {
     isSyncing,
     lastSyncError,
     lastSyncErrorCode,
-    scheduleSyncErrors,
-    acknowledgeScheduleSyncError,
     reviewSyncError,
     requestBackgroundSync,
     getUnfinishedAssetUploadStatus,

@@ -7,21 +7,19 @@ import {
 } from '@/api/useTaskApi'
 import { useAuthStore } from '@/store/useAuthStore'
 import { getLocalRepository } from '@/services/localDb'
-import { LocalConflictError, taskScheduleState, type LocalCommitInput, type LocalRepository, type LocalScheduleBatchCommitInput } from '@/services/localRepository'
+import { LocalConflictError, type LocalCommitInput, type LocalRepository } from '@/services/localRepository'
 import { isCanonicalTaskStatus, mapTaskView, type TaskModel, type TaskStatus } from '@/services/domainMappers'
 import { uuidv7 } from '@/utils/uuid'
-import { isOnline, useSyncStore } from '@/store/useSyncStore'
+import { useSyncStore } from '@/store/useSyncStore'
 import { useSubjectStore } from '@/store/useSubjectStore'
 import { createStableMutation } from '@/services/offlineWritePolicy'
-import { findScheduleConflict, getTasksForTimeline, isCompletedTask, isSchedulableTask, isScheduledAtInPast, isScheduledCompletionLocked, isOverdueTask, taskStatusToPresentation, isScheduleWithinDeadline, parseDueTimestamp, localDateEndOfDay } from '@/services/taskViewRules'
+import { getTasksForTimeline, isCompletedTask, isSchedulableTask, isScheduledAtInPast, isScheduledCompletionLocked, isOverdueTask, taskStatusToPresentation, parseDueTimestamp, localDateEndOfDay } from '@/services/taskViewRules'
 import {
-  planTimelineDrop,
   timelineDateKey,
   TIMELINE_START_MINUTES,
   TIMELINE_END_MINUTES,
   TIMELINE_SLOT_MINUTES,
-  type TimelineDropIntent,
-  type TimelineDropPlan,
+  WEEK_SNAP_MINUTES,
 } from '@/services/taskSchedulePlanner'
 import { subscribeProjectionChange } from '@/services/localProjectionEvents'
 
@@ -31,10 +29,9 @@ export type DayCode = typeof DAY_CODES[number]
 export const getTodayDayCode = (): DayCode => DAY_CODES[new Date().getDay()] || 'Mon'
 
 export type TaskPresentationStatus = 'pending' | 'scheduled' | 'completed' | 'learning' | 'to_review' | 'cancelled'
-export type ScheduleInsertionResult = 'saved' | 'queued'
 
 type TaskWritePreconditions = Pick<LocalCommitInput,
-  'expectedLocalVersion' | 'rejectIfNonPendingMutation' | 'requireActiveResource' | 'ordinaryScheduleBaseline'>
+  'expectedLocalVersion' | 'rejectIfNonPendingMutation' | 'requireActiveResource'>
 
 export interface Task {
   id: string
@@ -45,6 +42,7 @@ export interface Task {
   scheduledAt?: string
   dueAt?: string
   durationMinutes: number
+  location?: string
   sortKey?: string
   version: number
   createdAt?: string
@@ -58,13 +56,14 @@ export interface Task {
 
 export interface TaskInput {
   id?: string
-  subjectId: string
+  subjectId?: string
   title?: string
   description?: string
   status?: TaskPresentationStatus | TaskStatus
   scheduledAt?: string
   dueAt?: string
   durationMinutes?: number
+  location?: string
   sortKey?: string
   version?: number
   subject?: string
@@ -129,7 +128,7 @@ function toTaskModel(input: TaskInput): TaskModel {
   const rawDueAt = input.dueAt
   return {
     id: input.id || uuidv7(),
-    subjectId: input.subjectId,
+    subjectId: input.subjectId?.trim() || '',
     title: input.title || '未命名任务',
     description: input.description ?? '',
     status,
@@ -137,7 +136,9 @@ function toTaskModel(input: TaskInput): TaskModel {
     // Preserve persisted values exactly. Date-only conversion belongs to
     // explicit user-input paths, never to reading or rescheduling old tasks.
     dueAt: rawDueAt || undefined,
-    durationMinutes: input.durationMinutes ?? 30,    sortKey: input.sortKey ?? input.position,
+    durationMinutes: input.durationMinutes ?? 30,
+    location: input.location?.trim() || undefined,
+    sortKey: input.sortKey ?? input.position,
     version: input.version ?? 0,
     deletedAt: null,
   }
@@ -154,6 +155,7 @@ function toPresentationTask(model: TaskModel, syncStatus: Task['sync_status'] = 
   Object.defineProperty(task, 'subject', {
     get() {
       if (subjectName) return subjectName
+      if (!model.subjectId) return ''
       const subjStore = useSubjectStore()
       const subj = subjStore.subjects.find((s) => s.id === model.subjectId)
       return subj ? subj.name : model.subjectId
@@ -166,13 +168,14 @@ function toPresentationTask(model: TaskModel, syncStatus: Task['sync_status'] = 
 function taskDto(model: TaskModel): TaskView {
   return {
     id: model.id,
-    subjectId: model.subjectId,
+    subjectId: model.subjectId || undefined,
     title: model.title,
     description: model.description,
     status: model.status,
     scheduledAt: model.scheduledAt,
     dueAt: model.dueAt,
     durationMinutes: model.durationMinutes,
+    location: model.location?.trim() || undefined,
     sortKey: model.sortKey,
     version: model.version,
     createdAt: model.createdAt,
@@ -184,13 +187,14 @@ function taskDto(model: TaskModel): TaskView {
 function createPayload(model: TaskModel): TaskCreateRequest {
   return {
     baseVersion: 0,
-    subjectId: model.subjectId,
+    subjectId: model.subjectId || undefined,
     title: model.title,
     description: model.description || undefined,
     status: model.status,
     scheduledAt: model.scheduledAt,
     dueAt: model.dueAt,
     durationMinutes: model.durationMinutes,
+    location: model.location?.trim() || undefined,
     sortKey: model.sortKey,
   }
 }
@@ -199,8 +203,10 @@ function updatePayload(model: TaskModel): TaskUpdateRequest {
   return {
     ...createPayload(model),
     baseVersion: model.version,
+    subjectId: model.subjectId || null,
     scheduledAt: model.scheduledAt ?? null,
     dueAt: model.dueAt ?? null,
+    location: model.location?.trim() || null,
   }
 }
 
@@ -262,12 +268,6 @@ export const useTaskStore = defineStore('task', () => {
     if (isScheduledAtInPast(scheduledAt)) {
       throw new Error('不能排期到过去的时间')
     }
-  }
-
-  function assertScheduleDoesNotOverlap(model: TaskModel, excludedTaskIds: ReadonlySet<string> = new Set()): void {
-    const candidate = toPresentationTask(model)
-    const conflict = findScheduleConflict(allTasks.value, candidate, excludedTaskIds)
-    if (conflict) throw new Error(`与任务“${conflict.title}”的排期时间重叠`)
   }
 
   const suppressedOverdueFingerprints = new Map<string, string>()
@@ -520,22 +520,17 @@ export const useTaskStore = defineStore('task', () => {
     const assertScheduleMutationAllowed = () => {
       if (mutationType === 'DELETE') return
       const current = findTask(model.id)
-
-      const getEffectiveTime = (t?: string | null) => t ? (Number.isFinite(parseDueTimestamp(t)) ? parseDueTimestamp(t) : null) : null
-      const getDur = (d?: number | null) => { const v = d == null ? 30 : Number(d); return Number.isFinite(v) ? Math.max(0, v) : 30 }
-
-      const isIntervalUnchanged = current && getEffectiveTime(current.scheduledAt) === getEffectiveTime(model.scheduledAt)
-        && getEffectiveTime(current.dueAt) === getEffectiveTime(model.dueAt)
-        && getDur(current.durationMinutes) === getDur(model.durationMinutes)
-
-      const scheduleChanged = !current || !isIntervalUnchanged || (current.status === 'cancelled' && model.status !== 'CANCELLED')
-      if (scheduleChanged && model.scheduledAt) {
-        if (!isScheduleWithinDeadline(model.scheduledAt, model.durationMinutes, model.dueAt)) {
-          throw new Error('任务排期结束时间不能晚于截止期限')
-        }
-        if (model.status !== 'CANCELLED' && model.status !== 'DONE') {
-          if (!current || getEffectiveTime(current.scheduledAt) !== getEffectiveTime(model.scheduledAt)) assertScheduledAtIsNotPast(model.scheduledAt)
-          assertScheduleDoesNotOverlap(model)
+      const getEffectiveTime = (value?: string | null) => {
+        if (!value) return null
+        const parsed = Date.parse(value)
+        return Number.isFinite(parsed) ? parsed : null
+      }
+      const scheduleChanged = !current
+        || getEffectiveTime(current.scheduledAt) !== getEffectiveTime(model.scheduledAt)
+        || (current.status === 'cancelled' && model.status !== 'CANCELLED')
+      if (scheduleChanged && model.scheduledAt && model.status !== 'CANCELLED' && model.status !== 'DONE') {
+        if (!current || getEffectiveTime(current.scheduledAt) !== getEffectiveTime(model.scheduledAt)) {
+          assertScheduledAtIsNotPast(model.scheduledAt)
         }
       }
     }
@@ -566,7 +561,6 @@ export const useTaskStore = defineStore('task', () => {
         ...input,
         dueAt: normalizeDueAtForUserInput(rawDueAt),
       })
-      if (!model.subjectId) throw new Error('Task requires a subjectId')
       const payload = createPayload(model)
       await persistOffline(model, 'CREATE', payload as unknown as Record<string, unknown>)
       return model.id
@@ -590,127 +584,6 @@ export const useTaskStore = defineStore('task', () => {
     return allTasks.value.find((task) => task.id === id)
   }
 
-  async function assertScheduleDaySynced(dateKey: string, sourceTaskId: string): Promise<void> {
-    const repo = await repository()
-    const [rows, pendingMutations] = await Promise.all([
-      repo.list<TaskView>('TASK', { includeDeleted: false }),
-      repo.listUnresolved('TASK'),
-    ])
-    const scheduleIds = new Set(pendingMutations.flatMap((mutation) => {
-      const ids = mutation.payload._localAffectedTaskIds
-      return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string') : []
-    }))
-    const pendingIds = new Set(pendingMutations.filter((mutation) =>
-      mutation.mutationType !== 'SCHEDULE_INSERTION' && mutation.mutationType !== 'SCHEDULE_SWAP'
-      && mutation.mutationType !== 'SCHEDULE_UNSCHEDULE').map((mutation) => mutation.resourceId))
-    if (pendingIds.has(sourceTaskId) || rows.some((row) => {
-      if (row.id !== sourceTaskId && timelineDateKey(row.value.scheduledAt ?? undefined) !== dateKey) return false
-      return pendingIds.has(row.id) || row.syncStatus !== 'synced' && !scheduleIds.has(row.id)
-    })) {
-      throw new Error('当天排期包含尚未同步的任务，请同步后再调整')
-    }
-  }
-
-  function currentScheduleTasks(): TaskModel[] {
-    return allTasks.value.map((task) => ({
-      id: task.id,
-      subjectId: task.subjectId,
-      title: task.title,
-      description: task.description,
-      status: toTaskStatus(task.status),
-      scheduledAt: task.scheduledAt ?? undefined,
-      dueAt: task.dueAt,
-      durationMinutes: task.durationMinutes,
-      sortKey: task.sortKey,
-      version: task.version,
-      createdAt: task.createdAt,
-      updatedAt: task.updatedAt,
-      deletedAt: task.deletedAt,
-    }))
-  }
-
-  function previewTimelineDrop(intent: TimelineDropIntent): { scheduledAt?: string; error?: string } {
-    try {
-      const plan = planTimelineDrop(currentScheduleTasks(), intent, new Date())
-      return { scheduledAt: plan?.models.find((model) => model.id === intent.taskId)?.scheduledAt }
-    } catch (error) {
-      return { error: error instanceof Error ? error.message : '排期未保存' }
-    }
-  }
-
-  async function applyTimelineDrop(intent: TimelineDropIntent): Promise<ScheduleInsertionResult | undefined> {
-    return withScheduleMutation(async () => {
-      const tasks = currentScheduleTasks()
-      const plan = planTimelineDrop(tasks, intent, new Date())
-      if (!plan) return
-
-      const source = plan.models.find((model) => model.id === intent.taskId)
-      if (!source) throw new Error('排期事务缺少源任务')
-      const baselineRows = tasks.map((task) => ({
-        id: task.id, version: task.version, deletedAt: task.deletedAt, value: taskDto(task),
-      }))
-      const expectedScheduleState = taskScheduleState(baselineRows)
-
-      if (intent.type === 'week') {
-        const pending = await (await repository()).listUnresolved('TASK')
-        if (pending.some((mutation) => mutation.resourceId === source.id
-          && (mutation.mutationType === 'CREATE' || mutation.mutationType === 'UPDATE')
-          && (mutation.status === 'pending' || mutation.status === 'inflight'))) {
-          // An ordinary write may be sent before an unresolved schedule that made this slot free.
-          await updateTaskModel(source, {
-            expectedLocalVersion: source.version,
-            requireActiveResource: true,
-            ordinaryScheduleBaseline: expectedScheduleState,
-          })
-          return isOnline() ? 'saved' : 'queued'
-        }
-      } else if (intent.type !== 'unschedule') {
-        await assertScheduleDaySynced(intent.dateKey, source.id)
-      }
-
-      return commitOfflineSchedule(plan, source, {
-        expectedScheduleState,
-        expectedSwapScheduleState: plan.mutationType === 'SCHEDULE_SWAP' ? taskScheduleState(baselineRows, false) : undefined,
-      })
-    })
-  }
-
-  async function commitOfflineSchedule(
-    plan: TimelineDropPlan,
-    source: TaskModel,
-    baseline: Pick<LocalScheduleBatchCommitInput, 'expectedScheduleState' | 'expectedSwapScheduleState'>,
-  ): Promise<ScheduleInsertionResult> {
-    const payload = plan.mutationType === 'SCHEDULE_UNSCHEDULE' ? updatePayload(source) : plan.payload
-    const repo = await repository()
-    try {
-      await repo.commitScheduleMutation({
-        ...baseline,
-        items: plan.models.map((model) => ({
-          resourceType: 'TASK',
-          resourceId: model.id,
-          value: taskDto(model),
-          version: model.version,
-          deletedAt: model.deletedAt,
-          expectedLocalVersion: model.version,
-        })),
-        mutation: createStableMutation({
-          clientMutationId: uuidv7(),
-          resourceType: 'TASK',
-          resourceId: source.id,
-          mutationType: plan.mutationType,
-          baseVersion: source.version,
-          payload: { ...payload, _localAffectedTaskIds: plan.models.map((model) => model.id) },
-        }),
-      })
-    } catch (error) {
-      if (error instanceof LocalConflictError) await loadLocalTasks()
-      throw error
-    }
-    await loadLocalTasks()
-    useSyncStore().requestBackgroundSync('write')
-    return isOnline() ? 'saved' : 'queued'
-  }
-
   async function updateTaskStatus(taskId: string, newStatus: TaskPresentationStatus): Promise<void> {
     return withScheduleMutation(async () => {
       const current = findTask(taskId)
@@ -724,20 +597,68 @@ export const useTaskStore = defineStore('task', () => {
     })
   }
 
-  async function updateTaskDetails(taskId: string, changes: Pick<TaskInput, 'title' | 'description' | 'dueAt' | 'durationMinutes' | 'subjectId'>): Promise<void> {
+  async function scheduleTask(taskId: string, scheduledAt: string, durationMinutes?: number): Promise<void> {
+    return withScheduleMutation(async () => {
+      const current = findTask(taskId)
+      if (!current) return
+      if (isCompletedTask(current) || current.status === 'cancelled' || isScheduledCompletionLocked(current)) {
+        throw new Error('已完成或已锁定的任务不能调整排期')
+      }
+      assertScheduledAtIsNotPast(scheduledAt)
+      const nextDuration = durationMinutes === undefined
+        ? current.durationMinutes
+        : Math.max(WEEK_SNAP_MINUTES, Math.round(durationMinutes))
+      const model = toTaskModel({
+        ...current,
+        scheduledAt,
+        durationMinutes: nextDuration,
+        status: current.status,
+      })
+      model.version = current.version
+      await updateTaskModel(model)
+    })
+  }
+
+  async function updateTaskDetails(
+    taskId: string,
+    changes: {
+      title?: string
+      description?: string
+      dueAt?: string | null
+      durationMinutes?: number
+      subjectId?: string | null
+      location?: string | null
+      scheduledAt?: string | null
+    },
+  ): Promise<void> {
     return withScheduleMutation(async () => {
       const current = findTask(taskId)
       if (!current) return
       const hasDueAtChange = Object.prototype.hasOwnProperty.call(changes, 'dueAt')
         && !Object.is(changes.dueAt, current.dueAt)
+      const hasSubjectChange = Object.prototype.hasOwnProperty.call(changes, 'subjectId')
+      const hasLocationChange = Object.prototype.hasOwnProperty.call(changes, 'location')
+      const hasScheduledAtChange = Object.prototype.hasOwnProperty.call(changes, 'scheduledAt')
+        && !Object.is(changes.scheduledAt, current.scheduledAt)
+      const nextDuration = changes.durationMinutes ?? current.durationMinutes
+      const hasDurationChange = Object.prototype.hasOwnProperty.call(changes, 'durationMinutes')
+        && nextDuration !== current.durationMinutes
+      if ((hasScheduledAtChange || (current.scheduledAt && hasDurationChange))
+        && (isCompletedTask(current) || current.status === 'cancelled' || isScheduledCompletionLocked(current))) {
+        throw new Error('已完成或已锁定的任务不能调整排期')
+      }
+      if (hasScheduledAtChange && changes.scheduledAt && !isCompletedTask(current) && current.status !== 'cancelled') {
+        assertScheduledAtIsNotPast(changes.scheduledAt)
+      }
       const model = toTaskModel({
         ...current,
-        subjectId: changes.subjectId ?? current.subjectId,
+        subjectId: hasSubjectChange ? (changes.subjectId ?? '') : current.subjectId,
         title: changes.title ?? current.title,
         description: changes.description ?? current.description,
         dueAt: hasDueAtChange ? normalizeDueAtForUserInput(changes.dueAt) : current.dueAt,
-        durationMinutes: changes.durationMinutes ?? current.durationMinutes,
-        scheduledAt: current.scheduledAt,
+        durationMinutes: nextDuration,
+        location: hasLocationChange ? (changes.location ?? '') : current.location,
+        scheduledAt: hasScheduledAtChange ? (changes.scheduledAt || undefined) : current.scheduledAt,
         status: current.status,
       })
       model.version = current.version
@@ -746,11 +667,20 @@ export const useTaskStore = defineStore('task', () => {
   }
 
   async function unscheduleTask(taskId: string): Promise<void> {
-    const task = findTask(taskId)
-    if (!task?.scheduledAt) return
-    const dateKey = timelineDateKey(task.scheduledAt)
-    if (!dateKey) throw new Error('源排期已变化，请刷新时间轴后重试')
-    await applyTimelineDrop({ type: 'unschedule', taskId, dateKey, sourceScheduledAt: task.scheduledAt })
+    return withScheduleMutation(async () => {
+      const current = findTask(taskId)
+      if (!current?.scheduledAt) return
+      if (isCompletedTask(current) || current.status === 'cancelled' || isScheduledCompletionLocked(current)) {
+        throw new Error('已完成的排期任务已固定，不能移回待办')
+      }
+      const model = toTaskModel({
+        ...current,
+        scheduledAt: undefined,
+        status: current.status,
+      })
+      model.version = current.version
+      await updateTaskModel(model)
+    })
   }
 
   async function deleteTask(id: string): Promise<void> {
@@ -792,8 +722,7 @@ export const useTaskStore = defineStore('task', () => {
     fetchTasks,
     setSelectedDay,
     addTask,
-    previewTimelineDrop,
-    applyTimelineDrop,
+    scheduleTask,
     unscheduleTask,
     deleteTask,
     updateTaskStatus,

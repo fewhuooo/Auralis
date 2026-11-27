@@ -82,6 +82,7 @@ export interface TaskModel {
   scheduledAt?: string
   dueAt?: string
   durationMinutes: number
+  location?: string
   sortKey?: string
   version: number
   createdAt?: string
@@ -189,13 +190,14 @@ export interface AssetDtoLike {
 
 export interface TaskDtoLike {
   id?: string
-  subjectId?: string
+  subjectId?: string | null
   title?: string
   description?: string
   status?: TaskStatus
   scheduledAt?: string
   dueAt?: string
   durationMinutes?: number | null
+  location?: string | null
   sortKey?: string
   version?: number
   createdAt?: string
@@ -339,6 +341,7 @@ export function mapTaskView(view: TaskDtoLike): TaskModel {
     scheduledAt: view.scheduledAt,
     dueAt: view.dueAt,
     durationMinutes: normalizeTaskDurationMinutes(view.durationMinutes),
+    location: view.location?.trim() || undefined,
     sortKey: view.sortKey,
     version: view.version ?? 0,
     createdAt: view.createdAt,

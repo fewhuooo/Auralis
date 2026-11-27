@@ -10,7 +10,6 @@ import { locale, t } from '../src/i18n.ts'
 
 const dashboard = await readFile(new URL('../src/views/Dashboard/index.vue', import.meta.url), 'utf8')
 const timeline = await readFile(new URL('../src/views/Timeline/index.vue', import.meta.url), 'utf8')
-const taskDialog = await readFile(new URL('../src/components/task/TaskCreateDialog.vue', import.meta.url), 'utf8')
 const taskSchedulePlanner = await readFile(new URL('../src/services/taskSchedulePlanner.ts', import.meta.url), 'utf8')
 const taskStore = await readFile(new URL('../src/store/useTaskStore.ts', import.meta.url), 'utf8')
 const globalStyles = await readFile(new URL('../src/styles/index.css', import.meta.url), 'utf8')
@@ -27,37 +26,28 @@ test('dashboard uses a bounded grid and shared timeline window', () => {
   assert.doesNotMatch(dashboard, /timeline-import-btn|focus=unassigned-tasks/)
 })
 
-test('timeline keeps the pending task queue and imports unassigned tasks', () => {
+test('timeline uses weekly editorial two-column layout, continuous grid, and side-by-side layout', () => {
+  assert.match(timeline, /grid-template-columns:\s*268px\s+1fr/)
+  assert.match(timeline, /<TimelineMiniCalendar/)
+  assert.match(timeline, /<TimelineEventPopover/)
+  assert.match(timeline, /<TimelineDragConfirmModal/)
   assert.match(timeline, /\[\.\.\.pendingTasks\.value\]\.sort\(comparePendingTasks\)/)
-  assert.match(timeline, /getTimelineDays/)
-  assert.match(timeline, /day\.dateKey/)
-  assert.match(timeline, /router\.push\(['"`]\/asset\?focus=unassigned-tasks['"`]\)/)
+  assert.match(timeline, /getWeekDays\(selectedAnchorDate\.value,\s*currentNow\.value\)/)
+  assert.match(timeline, /layoutDayEvents\(dayEvents\)/)
+  assert.match(timeline, /24 \* WEEK_HOUR_HEIGHT/)
+  assert.doesNotMatch(timeline, /router\.push\(['"`]\/asset\?focus=unassigned-tasks['"`]\)/)
 })
 
-test('timeline renders half-hour scheduled tasks and marks past tasks without removing them', () => {
-  assert.match(taskSchedulePlanner, /TIMELINE_SLOT_MINUTES\s*=\s*30/, 'Task time slots must include half-hour boundaries')
-  assert.match(taskStore, /timelineSlotTimeForScheduledAt/, 'Day timeline must normalize scheduledAt to a visible time slot')
-  assert.match(taskStore, /timeForScheduledAt\(value\)/, 'Day timeline must derive the task start time from scheduledAt')
-  assert.match(timeline, /isPastTask/, 'Timeline must identify tasks whose scheduledAt is in the past')
-  assert.match(timeline, /is-past/, 'Timeline must keep past tasks rendered with a dedicated style')
-  assert.match(timeline, /text-decoration:\s*line-through/, 'Past task text must be crossed out')
-})
-
-test('timeline uses half-hour geometry', () => {
-  assert.match(timeline, /const\s+TIMELINE_SLOT_HEIGHT\s*=\s*80/)
-  assert.match(timeline, /slots\s*\*\s*TIMELINE_SLOT_HEIGHT\s*\+\s*\(slots\s*-\s*1\)\s*\*\s*TIMELINE_SLOT_GAP/)
-  assert.match(timeline, /min-height:\s*80px/)
-  // Dashboard is simplified to linear task list without slot heights or drag-to-reschedule
+test('timeline renders scheduled tasks with past strike-through and hides resize handles on immutable cards', () => {
+  assert.match(timeline, /isScheduledTaskPast\(task,\s*currentNow\.value\)/)
+  assert.match(timeline, /'is-past':\s*ev\.isPast\s*&&\s*!isCompletedTask\(ev\.task\)/)
+  assert.match(timeline, /text-decoration:\s*line-through/)
+  assert.match(timeline, /v-if="!ev\.isImmutable"\s+class="resize-handle is-top"/)
+  assert.match(timeline, /v-if="!ev\.isImmutable"\s+class="resize-handle is-bottom"/)
+  // Dashboard remains linear without drag/resize controls
   assert.doesNotMatch(dashboard, /const\s+TIMELINE_SLOT_HEIGHT/)
-  assert.doesNotMatch(dashboard, /handleDragStart/)
-  assert.match(dashboard, /dayScheduledTasks/)
-})
-
-test('completed scheduled cards are never draggable in either Timeline view', () => {
-  assert.match(timeline, /:draggable="!isCompletedScheduledTask\(slot\.task\)"/)
-  assert.match(timeline, /:draggable="!isCompletedScheduledTask\(task\)"/)
-  // Dashboard uses non-draggable linear list
   assert.doesNotMatch(dashboard, /:draggable/)
+  assert.match(dashboard, /dayScheduledTasks/)
 })
 
 test('the desktop shell does not surface an overdue-task notice', async () => {
@@ -96,8 +86,7 @@ test('pc typography uses the shared font stack and semantic size tokens', () => 
 
 test('production default durations are multiples of 30 minutes', () => {
   assert.match(taskStore, /durationMinutes:\s*input\.durationMinutes\s*\?\?\s*30/, 'useTaskStore default must be 30')
-  assert.match(timeline, /durationMinutes:\s*taskData\.duration\s*\|\|\s*60/, 'Timeline creation fallback must be 60')
-  // assert.match(timeline, /duration:\\s*30,/)
+  assert.match(timeline, /durationMinutes:\s*taskData\.durationMinutes\s*\|\|\s*60/, 'Timeline creation fallback must be 60')
 })
 
 test('schedule pages do not expose visible load badges or indicators', () => {
@@ -239,103 +228,142 @@ test('task store metrics and offline persistence protect completed tasks from pa
   assert.match(dashboard, /\.todo-item\.is-completed/)
 })
 
-test('Timeline clears a cancelled or completed native drag and ignores external drops', async (t) => {
-  const calls = []
-  const { page } = await setupTimeline(t, {
-    applyTimelineDrop: async (intent) => { calls.push(intent) },
-  })
-  const { content: template } = parse(timeline).descriptor.template
-  assert.equal((template.match(/@dragstart\.stop=/g) ?? []).length, 4)
-  assert.equal((template.match(/@dragend\.stop="clearDragState"/g) ?? []).length, 4)
-  assert.match(template, /@drop="handleDrop\(\$event, \{ type: 'week', dateKey: day\.dateKey \}\)"/)
-
-  const task = { id: 'task', status: 'pending' }
-  const target = { type: 'week', dateKey: '2026-11-14' }
-  const nativeDrag = dragEvent()
-  page.handleDragStart(nativeDrag, task)
-  page.handleDragOver(nativeDrag, target)
-  assert.deepEqual(page.dragOverTarget.value, target)
-  page.clearDragState()
-  assert.equal(page.dragSession.value, null)
-  assert.equal(page.dragOverTarget.value, null)
-  await page.handleDrop(dragEvent(), target)
-  assert.equal(calls.length, 0)
-
-  page.handleDragStart(nativeDrag, task)
-  await page.handleDrop(dragEvent(), target)
-  assert.equal(calls.length, 0)
-  assert.equal(page.dragSession.value, null)
-
-  const sourceStart = new Date(2026, 10, 13, 10, 15).toISOString()
-  page.handleDragStart(nativeDrag, { ...task, scheduledAt: sourceStart })
-  await page.handleDrop(nativeDrag, { ...target, dateKey: '2026-11-13' })
-  assert.equal(calls.length, 0)
-  page.handleDragStart(nativeDrag, { ...task, scheduledAt: sourceStart })
-  await page.handleDrop(nativeDrag, target)
-  assert.deepEqual({ ...calls[0] }, { ...target, taskId: task.id, sourceScheduledAt: sourceStart })
-  assert.equal(page.dragSession.value, null)
-
-  page.handleDragStart(nativeDrag, { ...task, scheduledAt: sourceStart })
-  await page.handleDrop(nativeDrag, { type: 'unschedule', dateKey: '2026-11-14' })
-  assert.deepEqual({ ...calls[1] }, {
-    type: 'unschedule',
-    dateKey: '2026-11-13',
-    taskId: task.id,
-    sourceScheduledAt: sourceStart,
-  })
-})
-
-test('Timeline explains why dropping onto the preceding card body keeps the current slot', async (t) => {
-  const { page } = await setupTimeline(t, {
-    previewTimelineDrop: () => ({}),
-  })
-  const task = { id: 'task', status: 'scheduled', scheduledAt: new Date(2026, 10, 14, 10, 30).toISOString() }
-  const nativeDrag = dragEvent()
-  page.handleDragStart(nativeDrag, task, '10:30')
-  page.handleDragOver(nativeDrag, { type: 'body', targetTaskId: 'preceding', dateKey: '2026-11-14' })
-  assert.equal(page.bodyDropHint.value, '已在目标时段')
-})
-
-test('Timeline new task accepts one write and retains a failed draft for retry', async (t) => {
+test('Timeline quick-add creates optional-subject pending tasks once per submit and keeps failed draft', async (t) => {
   const writes = []
-  const { page, notifications, setup } = await setupTimeline(t, {
+  const { page, notifications } = await setupTimeline(t, {
     addTask: (payload) => new Promise((resolve, reject) => writes.push({ payload, resolve, reject })),
   })
-  assert.match(timeline, /:saving="isCreatingTask"\s+@submit="handleCreateTask"/)
-  const submissions = []
-  const dialog = setup(taskDialog, {
-    get modelValue() { return page.taskDialogVisible.value },
-    get saving() { return page.isCreatingTask.value },
-    defaultDuration: 60,
-    fixedSubjectId: 'subject',
-    fixedSubjectName: 'Study',
-  }, (event, payload) => {
-    assert.equal(event, 'submit')
-    submissions.push(page.handleCreateTask(payload))
-  })
-  page.triggerCreate()
-  await nextTick()
-  dialog.form.name = 'Review notes'
-  dialog.handleSubmit()
-  dialog.handleSubmit()
-  void page.handleCreateTask({ name: 'Duplicate' })
+
+  page.quickAddTitle.value = 'Read chapter 4'
+  const firstAttempt = page.handleQuickAdd()
+  await page.handleQuickAdd()
   assert.equal(writes.length, 1)
-  assert.equal(dialog.isSubmitEnabled.value, false)
-  dialog.handleClose()
-  assert.equal(page.taskDialogVisible.value, true)
+  assert.equal(writes[0].payload.title, 'Read chapter 4')
+  assert.equal(writes[0].payload.subjectId, undefined)
+  assert.equal(writes[0].payload.durationMinutes, 30)
+
+  writes[0].reject(new Error('quick add failed'))
+  await firstAttempt
+  assert.equal(page.quickAddTitle.value, 'Read chapter 4')
+  assert.equal(page.isQuickAdding.value, false)
+  assert.equal(notifications.at(-1).message, 'quick add failed')
+
+  const retryAttempt = page.handleQuickAdd()
+  writes[1].resolve('created-1')
+  await retryAttempt
+  assert.equal(page.quickAddTitle.value, '')
+})
+
+test('Timeline blocks past drops, allows overlapping future drops with confirm modal, and protects completed cards', async (t) => {
+  const scheduledCalls = []
+  const existingTask = {
+    id: 'busy-1',
+    title: 'Existing Block',
+    status: 'scheduled',
+    scheduledAt: new Date(2026, 10, 14, 10, 0).toISOString(),
+    durationMinutes: 60,
+  }
+  const pendingTask = {
+    id: 'pending-1',
+    title: 'New Block',
+    status: 'pending',
+    durationMinutes: 60,
+  }
+  const doneTask = {
+    id: 'done-1',
+    title: 'Completed Block',
+    status: 'completed',
+    scheduledAt: new Date(2026, 10, 14, 14, 0).toISOString(),
+    durationMinutes: 30,
+  }
+
+  const { page, notifications } = await setupTimeline(t, {
+    currentNow: ref(new Date(2026, 10, 13, 12, 0)),
+    allTasks: ref([existingTask, pendingTask, doneTask]),
+    pendingTasks: ref([pendingTask]),
+    scheduleTask: async (taskId, scheduledAt, durationMinutes) => {
+      scheduledCalls.push({ taskId, scheduledAt, durationMinutes })
+    },
+  })
+
+  const mockCol = { getBoundingClientRect: () => ({ top: 0, left: 0, width: 140, height: 1440 }) }
+
+  // 1. Completed / locked drag is prevented immediately
+  let defaultPrevented = false
+  page.handlePendingDragStart({ preventDefault() { defaultPrevented = true } }, doneTask)
+  assert.equal(defaultPrevented, true)
+  assert.equal(page.pendingDrag.value, null)
+
+  // Clicking/pressing completed scheduled card opens edit popover instead of pointer move
+  page.beginCardPointerAction({ button: 0, clientX: 20, clientY: 100, currentTarget: mockCol }, 'move', {
+    id: doneTask.id,
+    task: doneTask,
+    startMin: 840,
+    endMin: 870,
+    isPast: false,
+    isImmutable: true,
+  }, '2026-11-14')
+  assert.equal(page.pointerAction.value, null)
+  assert.equal(page.popoverVisible.value, true)
+  page.popoverVisible.value = false
+
+  // 2. Dropping onto a past date/time (< currentNow) blocks without confirm modal
+  page.handlePendingDragStart(dragEvent(), pendingTask)
+  page.handleColumnDrop({ preventDefault() {}, clientY: 9 * 60, currentTarget: mockCol }, '2026-11-13')
+  assert.equal(page.dragConfirm.value.visible, false)
+  assert.equal(notifications.at(-1).type, 'warning')
+  assert.equal(scheduledCalls.length, 0)
+
+  // 3. Dropping onto future overlapping slot opens confirm modal listing overlap, then confirms cleanly
+  page.handlePendingDragStart(dragEvent(), pendingTask)
+  page.handleColumnDrop({ preventDefault() {}, clientY: 10 * 60, currentTarget: mockCol }, '2026-11-14')
+  assert.equal(page.dragConfirm.value.visible, true)
+  assert.deepEqual(page.dragConfirm.value.overlappingTitles, ['Existing Block'])
+
+  await page.handleConfirmScheduleChange()
+  assert.equal(page.dragConfirm.value.visible, false)
+  assert.equal(scheduledCalls.length, 1)
+  assert.equal(scheduledCalls[0].taskId, 'pending-1')
+  assert.equal(scheduledCalls[0].durationMinutes, 60)
+})
+
+test('Timeline popover creation saves once per attempt and retains open state on failure for retry', async (t) => {
+  const writes = []
+  const { page, notifications } = await setupTimeline(t, {
+    addTask: (payload) => new Promise((resolve, reject) => writes.push({ payload, resolve, reject })),
+  })
+
+  page.openCreatePopover({ dateKey: '2026-11-14', startMin: 600, durationMin: 60 })
+  assert.equal(page.popoverVisible.value, true)
+
+  const payload = {
+    mode: 'create',
+    title: 'Review notes',
+    description: '',
+    subjectId: null,
+    location: 'Room 201',
+    dueAt: '2026-11-15',
+    scheduledAt: new Date(2026, 10, 14, 10, 0).toISOString(),
+    durationMinutes: 60,
+    scheduleChanged: true,
+  }
+  const firstSave = page.handleSavePopover(payload)
+  await page.handleSavePopover(payload)
+  assert.equal(writes.length, 1)
 
   writes[0].reject(new Error('local write failed'))
-  await submissions[0]
+  await firstSave
   assert.equal(notifications.at(-1).message, 'local write failed')
-  assert.equal(dialog.form.name, 'Review notes')
-  assert.equal(page.taskDialogVisible.value, true)
-  assert.equal(dialog.isSubmitEnabled.value, true)
+  assert.equal(page.popoverVisible.value, true)
+  assert.equal(page.isSavingPopover.value, false)
 
-  dialog.handleSubmit()
+  const retrySave = page.handleSavePopover(payload)
   assert.equal(writes[1].payload.title, 'Review notes')
-  writes[1].resolve()
-  await submissions[1]
-  assert.equal(page.taskDialogVisible.value, false)
+  assert.equal(writes[1].payload.location, 'Room 201')
+  assert.equal(writes[1].payload.dueAt, '2026-11-15')
+  writes[1].resolve('created-id')
+  await retrySave
+  assert.equal(page.popoverVisible.value, false)
 })
 
 test('Timeline move-to-pending uses unscheduling, blocks duplicate clicks and keeps failures visible', async (t) => {
@@ -344,8 +372,6 @@ test('Timeline move-to-pending uses unscheduling, blocks duplicate clicks and ke
     unscheduleTask: (id) => new Promise((resolve, reject) => writes.push({ id, resolve, reject })),
     deleteTask: () => assert.fail('Moving to pending must preserve the task'),
   })
-  const { content: template } = parse(timeline).descriptor.template
-  assert.equal((template.match(/@click\.stop="handleUnscheduleTask\(/g) ?? []).length, 2)
   const task = { id: 'original', status: 'scheduled', scheduledAt: '2026-11-14T09:00:00Z' }
   await page.handleUnscheduleTask({ ...task, status: 'completed' })
   assert.equal(writes.length, 0)
@@ -375,32 +401,38 @@ function dragEvent() {
   }
 }
 
-async function setupTimeline(testContext, storeOverrides, confirm = assert.fail) {
+async function setupTimeline(testContext, storeOverrides) {
   const scope = effectScope()
   testContext.after(() => scope.stop())
   const notifications = []
+  const resolvedOverrides = {
+    ...storeOverrides,
+    ...(storeOverrides?.currentNow instanceof Date ? { currentNow: ref(storeOverrides.currentNow) } : {}),
+  }
   const store = reactive({
     allTasks: ref([]),
     completedCount: ref(0),
-    currentNow: new Date(2026, 10, 13),
+    currentNow: ref(new Date(2026, 10, 13, 8, 0)),
+    isLoading: ref(false),
     pendingCount: ref(0),
     pendingTasks: ref([]),
-    selectedDay: ref('Fri'),
-    timeSlots: ref([]),
-    totalFocusHours: ref('0.0h'),
-    ...storeOverrides,
+    fetchTasks: async () => [],
+    ...resolvedOverrides,
   })
   const modules = {
-    vue: { computed, defineComponent, nextTick, reactive, ref, watch, onMounted() {}, onUnmounted() {} },
-    'vue-router': { useRouter: () => ({}) },
+    vue: { computed, defineComponent, nextTick, reactive, ref, watch, onMounted() {}, onBeforeUnmount() {}, onUnmounted() {} },
+    'vue-router': { useRouter: () => ({ push: async () => {} }) },
     pinia: { storeToRefs },
     '@/i18n': { locale, t },
-    'element-plus': { ElNotification: (notification) => notifications.push(notification), ElMessageBox: { confirm } },
-    '@/store/useKnowledgeStore': { useKnowledgeStore: () => reactive({ recentBlocks: ref([]) }) },
-    '@/store/useSubjectStore': { useSubjectStore: () => ({ subjects: [] }) },
-    '@/store/useSyncStore': { useSyncStore: () => ({ scheduleSyncErrors: [] }) },
+    'element-plus': { ElNotification: (notification) => notifications.push(notification) },
+    '@tabler/icons-vue': {},
+    '@/components/timeline/TimelineMiniCalendar.vue': {},
+    '@/components/timeline/TimelineEventPopover.vue': {},
+    '@/components/timeline/TimelineDragConfirmModal.vue': {},
+    '@/store/useSubjectStore': { useSubjectStore: () => reactive({ subjects: ref([]) }) },
     '@/store/useTaskStore': { useTaskStore: () => store },
     '@/services/taskViewRules': await import('../src/services/taskViewRules.ts'),
+    '@/services/taskSchedulePlanner': await import('../src/services/taskSchedulePlanner.ts'),
   }
   const load = (content) => {
     const { outputText } = ts.transpileModule(content, {
@@ -410,7 +442,6 @@ async function setupTimeline(testContext, storeOverrides, confirm = assert.fail)
     runInNewContext(outputText, { exports, Error, require: (name) => modules[name] ?? {} })
     return exports
   }
-  modules['@/services/taskSchedulePlanner'] = load(taskSchedulePlanner)
   const setup = (source, props = {}, emit = assert.fail) => scope.run(() => {
     const { content } = compileScript(parse(source).descriptor, { id: 'timeline-task-test' })
     return load(content).default.setup(props, { expose() {}, emit })

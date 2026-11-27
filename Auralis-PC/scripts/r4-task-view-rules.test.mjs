@@ -18,7 +18,6 @@ register(`data:text/javascript;base64,${Buffer.from(loaderCode).toString('base64
 
 const {
   getTasksForAssetGroups,
-  isScheduleWithinDeadline,
   parseDueTimestamp,
   localDateEndOfDay,
   getTimelineDays,
@@ -289,22 +288,6 @@ test('comparePendingTasks prioritizes tasks with deadline, earlier deadline, and
   ])
 })
 
-test('deadline guard: isScheduleWithinDeadline identifies valid and invalid schedules', () => {
-  assert.equal(isScheduleWithinDeadline('2026-10-06T09:00:00.000Z', 30, '2026-10-06T10:00:00.000Z'), true)
-  assert.equal(isScheduleWithinDeadline('2026-10-06T09:30:00.000Z', 30, '2026-10-06T10:00:00.000Z'), true)
-  assert.equal(isScheduleWithinDeadline('2026-10-06T09:31:00.000Z', 30, '2026-10-06T10:00:00.000Z'), false)
-  assert.equal(isScheduleWithinDeadline('2026-10-06T11:30:00+02:00', 30, '2026-10-06T10:00:00.000Z'), true, 'offset timestamps are compared as instants')
-
-  assert.equal(isScheduleWithinDeadline('2026-10-06T09:00:00.000Z', 60, '2026-10-06T10:00:00.000Z'), true)
-
-  assert.equal(isScheduleWithinDeadline('2026-10-06T09:00:00.000Z', 60, null), true)
-  assert.equal(isScheduleWithinDeadline('2026-10-06T09:00:00.000Z', 60, undefined), true)
-
-  assert.equal(isScheduleWithinDeadline('2026-10-06T09:30:00.000Z', null, '2026-10-06T10:00:00.000Z'), true)
-  assert.equal(isScheduleWithinDeadline('2026-10-06T09:31:00.000Z', null, '2026-10-06T10:00:00.000Z'), false, 'null duration defaults to 30 minutes at the deadline boundary')
-  assert.equal(isScheduleWithinDeadline('2026-10-06T09:31:00.000Z', undefined, '2026-10-06T10:00:00.000Z'), false)
-})
-
 test('stored deadlines require a timezone-qualified instant while date input conversion remains local end of day', () => {
   const dateOnly = '2099-10-06'
   const expectedLocalEnd = new Date(2099, 9, 6, 23, 59, 59, 999).getTime()
@@ -322,20 +305,8 @@ test('stored deadlines require a timezone-qualified instant while date input con
   }
 })
 
-test('timestamp deadlines allow an interval ending exactly at the instant and reject any overrun', () => {
-  const dueAt = '2099-10-06T00:30:00.000Z'
-  assert.equal(isScheduleWithinDeadline('2099-10-06T00:00:00.000Z', 30, dueAt), true)
-  assert.equal(isScheduleWithinDeadline('2099-10-06T00:00:00.001Z', 30, dueAt), false)
-  assert.equal(isScheduleWithinDeadline('2099-10-05T16:00:00.000-08:00', 30, dueAt), true)
-  assert.equal(isScheduleWithinDeadline('2099-10-06T00:00:00.001Z', 30, '2099-10-06T00:00:00.000Z'), false)
-})
-
 test('stored date-only deadlines are not treated as an unlimited deadline or as a due date', () => {
   const dateOnly = '2099-10-06'
-  assert.equal(isScheduleWithinDeadline('2099-10-06T12:00:00.000Z', 30, dateOnly), false)
-  assert.equal(isScheduleWithinDeadline('2099-10-06T12:00:00.000Z', 30, '2099-10-06T12:00:00'), false)
-  assert.equal(isScheduleWithinDeadline('2099-10-06T12:00:00.000Z', 30, null), true)
-
   const noonToday = new Date(2099, 9, 6, 12, 0, 0, 0)
   const noonTomorrow = new Date(2099, 9, 7, 12, 0, 0, 0)
   assert.equal(isUnscheduledTaskPastDue({ dueAt: dateOnly, scheduledAt: undefined }, noonToday), false)

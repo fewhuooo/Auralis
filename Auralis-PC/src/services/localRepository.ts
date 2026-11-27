@@ -22,7 +22,6 @@ import {
 import type { LocalStorageLike } from '@/types/localStorage'
 import { DOCUMENT_JOB_PHASES, type CreateDocumentProcessingJobInput, type DocumentJobPhase, type DocumentJobTransitionOptions, type DocumentProcessingJob } from '@/types/documentProcessing'
 import { withLocalAssetLifecycleLock } from '@/services/localAssetLifecycleLock'
-import { parseDueTimestamp } from '@/services/taskViewRules'
 
 export type LocalResourceKey = { resourceType: string; resourceId: string }
 
@@ -50,25 +49,7 @@ export interface LocalCommitInput<T = unknown> extends LocalResourceKey {
   expectedLocalVersion?: number
   rejectIfNonPendingMutation?: boolean
   requireActiveResource?: boolean
-  ordinaryScheduleBaseline?: string
   mutation: LocalMutationInput
-}
-
-export interface LocalScheduleBatchCommitInput<T = unknown> {
-  items: Array<Omit<LocalCommitInput<T>, 'mutation'>>
-  mutation: LocalMutationInput
-  expectedScheduleState?: string
-  expectedSwapScheduleState?: string
-}
-
-export interface LocalScheduleMutationResolution {
-  clientMutationId: string
-  status: 'applied' | 'rejected'
-  error?: string
-  items: readonly LocalSnapshotItem[]
-  /** A complete authoritative snapshot is supplied before cancelling queued intentions. */
-  cancelQueued?: boolean
-  recoverySnapshot?: boolean
 }
 
 export interface LocalSubjectCascadeResource extends LocalEntity<unknown> {
@@ -167,12 +148,6 @@ function resourceKey(resourceType: string, resourceId: string): string {
   return `${resourceType}\u0000${resourceId}`
 }
 
-function isScheduleCommand(mutation: Pick<LocalMutation, 'mutationType'>): boolean {
-  return mutation.mutationType === 'SCHEDULE_INSERTION'
-    || mutation.mutationType === 'SCHEDULE_SWAP'
-    || mutation.mutationType === 'SCHEDULE_UNSCHEDULE'
-}
-
 function isUnresolved(mutation: Pick<LocalMutation, 'status'>): boolean {
   return ['pending', 'inflight', 'conflict', 'error'].includes(mutation.status)
 }
@@ -251,7 +226,7 @@ function projectCrudSettlement(
       }
     }
   }
-  if (mutation.resourceType === 'TASK' && !isScheduleCommand(mutation)
+  if (mutation.resourceType === 'TASK'
     && (input.status === 'conflict' || input.status === 'error')) {
     if ((input.status === 'conflict' && input.error === 'RESOURCE_VERSION_CONFLICT')
       || (input.status === 'error' && input.error === 'MUTATION_REJECTED')) {
@@ -437,22 +412,6 @@ function projectKnowledgeBlockConflictResolution(
     syncStatus: input.retryId ? 'pending' : 'synced' }
 }
 
-/** Detect optimistic schedule edits too: they intentionally retain server versions. */
-export function taskScheduleState(
-  rows: ReadonlyArray<Pick<LocalEntity<unknown>, 'id' | 'version' | 'deletedAt' | 'value'>>,
-  includeVersions = true,
-): string {
-  const instant = (value: unknown, parse = Date.parse) => {
-    const timestamp = typeof value === 'string' ? parse(value) : Number.NaN
-    return Number.isFinite(timestamp) ? timestamp : value ?? null
-  }
-  return JSON.stringify(rows.filter((row) => row.deletedAt === null).map((row) => {
-    const value = row.value as Record<string, unknown>
-    return [row.id, includeVersions ? row.version : null, value.status, instant(value.scheduledAt),
-      instant(value.dueAt, parseDueTimestamp), value.durationMinutes ?? 30]
-  }).sort((left, right) => String(left[0]).localeCompare(String(right[0]))))
-}
-
 interface StoredBrowserState {
   resources: Array<LocalEntity<unknown>>
   mutations: LocalMutation[]
@@ -577,42 +536,6 @@ export class LocalRepository {
       createdAt: input.createdAt ?? this.now(),
       status: 'pending',
     }
-  }
-
-  private localScheduleAffectedIds(mutation: Pick<LocalMutation, 'mutationType' | 'payload'>): string[] {
-    if (mutation.mutationType !== 'SCHEDULE_INSERTION' && mutation.mutationType !== 'SCHEDULE_SWAP' && mutation.mutationType !== 'SCHEDULE_UNSCHEDULE') return []
-    const ids = mutation.payload?._localAffectedTaskIds
-    return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string') : []
-  }
-
-  private async assertNoScheduleFence(database: LocalSqlDatabase, taskIds: readonly string[]): Promise<void> {
-    if (taskIds.length === 0) return
-    const rows = await database.select<LocalMutationRow>(
-      `SELECT client_mutation_id, user_id, resource_type, resource_id, mutation_type, base_version,
-              payload, status, created_at, error, in_flight_at, remote_payload, remote_version
-       FROM local_mutations
-       WHERE user_id = $1 AND resource_type = 'TASK'
-         AND mutation_type IN ('SCHEDULE_INSERTION', 'SCHEDULE_SWAP', 'SCHEDULE_UNSCHEDULE')
-         AND status IN ('pending', 'inflight', 'conflict', 'error')`,
-      [this.userId],
-    )
-    const taskSet = new Set(taskIds)
-    for (const row of rows) {
-      const mutation = mutationFromRow(row)
-      if (this.localScheduleAffectedIds(mutation).some((id) => taskSet.has(id))) {
-        throw new LocalConflictError(null, `Task schedule is waiting to sync for ${mutation.clientMutationId}`)
-      }
-    }
-  }
-
-  private assertNoScheduleFenceInBrowser(state: StoredBrowserState, taskIds: readonly string[]): void {
-    if (taskIds.length === 0) return
-    const taskSet = new Set(taskIds)
-    const mutation = state.mutations.find((item) => item.userId === this.userId
-      && item.resourceType === 'TASK'
-      && ['pending', 'inflight', 'conflict', 'error'].includes(item.status)
-      && this.localScheduleAffectedIds(item).some((id) => taskSet.has(id)))
-    if (mutation) throw new LocalConflictError(null, `Task schedule is waiting to sync for ${mutation.clientMutationId}`)
   }
 
   async read<T>(resourceType: string, resourceId: string): Promise<LocalEntity<T> | null> {
@@ -789,14 +712,6 @@ export class LocalRepository {
   ): Promise<boolean> {
     if (this.sql) {
       return this.runSqlTransaction(async (database) => {
-        if (resourceType === 'TASK') {
-          try {
-            await this.assertNoScheduleFence(database, [resourceId])
-          } catch (error) {
-            if (error instanceof LocalConflictError) return false
-            throw error
-          }
-        }
         const unresolved = await database.select<LocalMutationRow>(
           `SELECT client_mutation_id, user_id, resource_type, resource_id, mutation_type, base_version,
                   payload, status, created_at, error, in_flight_at, remote_payload, remote_version
@@ -842,14 +757,6 @@ export class LocalRepository {
 
     return this.withBrowserStateLock(() => {
       const state = this.readBrowserState()
-      if (resourceType === 'TASK') {
-        try {
-          this.assertNoScheduleFenceInBrowser(state, [resourceId])
-        } catch (error) {
-          if (error instanceof LocalConflictError) return false
-          throw error
-        }
-        }
       const unresolved = state.mutations.filter((item) => item.userId === this.userId && item.resourceType === resourceType
         && item.resourceId === resourceId && isUnresolved(item))
       if (unresolved.length > 0) {
@@ -1035,344 +942,14 @@ export class LocalRepository {
     return this.commitMutationInternal(input)
   }
 
-  async commitScheduleMutation<T>(input: LocalScheduleBatchCommitInput<T>): Promise<LocalEntity<T>[]> {
-    const mutation = this.mutationFromInput(input.mutation)
-    const taskIds = input.items.map((item) => item.resourceId)
-    if (mutation.resourceType !== 'TASK'
-      || (mutation.mutationType !== 'SCHEDULE_INSERTION'
-        && mutation.mutationType !== 'SCHEDULE_SWAP'
-        && mutation.mutationType !== 'SCHEDULE_UNSCHEDULE')
-      || !taskIds.includes(mutation.resourceId)
-      || input.items.length === 0
-      || new Set(taskIds).size !== taskIds.length
-      || input.items.some((item) => item.resourceType !== 'TASK'
-        || item.deletedAt !== null
-        || item.expectedLocalVersion === undefined
-        || item.expectedLocalVersion < 0
-        || item.version !== item.expectedLocalVersion)) {
-      throw new Error('A schedule mutation must commit unique active Task rows with matching base versions')
-    }
-
-    const affectedTaskIds = this.localScheduleAffectedIds(mutation)
-    if (affectedTaskIds.length === 0 || new Set(affectedTaskIds).size !== affectedTaskIds.length
-      || !taskIds.every((taskId) => affectedTaskIds.includes(taskId))) {
-      throw new Error('A schedule mutation must fence every optimistic Task row')
-    }
-    const prepareEntities = (rows: LocalEntity<T>[]): LocalEntity<T>[] => {
-      const baselineChanged = input.expectedScheduleState !== undefined
-        && taskScheduleState(rows) !== input.expectedScheduleState
-      const targetTaskId = mutation.payload.targetTaskId
-      if (baselineChanged && (mutation.mutationType !== 'SCHEDULE_SWAP'
-        || mutation.payload.sourceTaskId !== mutation.resourceId
-        || targetTaskId === mutation.resourceId || typeof targetTaskId !== 'string'
-        || taskIds.length !== 2 || !taskIds.includes(targetTaskId)
-        || input.expectedSwapScheduleState !== taskScheduleState(rows, false))) {
-        throw new LocalConflictError(null, '排期已在其他窗口更新，请重试')
-      }
-      const existingById = new Map(rows.map((row) => [row.id, row]))
-      const entities = input.items.map((item): LocalEntity<T> => {
-        const existing = existingById.get(item.resourceId) ?? null
-        if (!existing || existing.deletedAt !== null) {
-          throw new LocalConflictError(existing, `TASK/${item.resourceId} is not active locally`)
-        }
-        if (!baselineChanged || existing.version < item.version) {
-          this.assertBaseVersion(existing, item.expectedLocalVersion, item.resourceType, item.resourceId)
-        }
-        if (!baselineChanged) return { ...existing, syncStatus: 'pending', value: clone(item.value) }
-
-        // A receipt can advance versions without changing the calculated swap. Keep the latest Task fields.
-        if (!existing.value || typeof existing.value !== 'object'
-          || !item.value || typeof item.value !== 'object' || !('scheduledAt' in item.value)) {
-          throw new LocalConflictError(null, '排期已在其他窗口更新，请重试')
-        }
-        if (item.resourceId === mutation.resourceId) {
-          mutation.baseVersion = existing.version
-          mutation.payload.sourceBaseVersion = existing.version
-        } else {
-          mutation.payload.targetBaseVersion = existing.version
-        }
-        return { ...existing, syncStatus: 'pending', value: {
-          ...existing.value, scheduledAt: item.value.scheduledAt, version: existing.version,
-        } }
-      })
-      mutation.payload._localExpectedTasks = entities.map((entity) => ({ id: entity.id, value: clone(entity.value) }))
-      return entities
-    }
-    const prepareAppend = (unresolved: LocalMutation[]) => {
-      const schedules = unresolved.filter(isScheduleCommand).sort(mutationOrder)
-      if (unresolved.some((pending) => isScheduleCommand(pending)
-        ? pending.status !== 'pending' && pending.status !== 'inflight'
-        : affectedTaskIds.includes(pending.resourceId))) {
-        throw new LocalConflictError(null, 'A Task in the schedule batch has an unresolved local mutation')
-      }
-      // Preserve the append order across same-millisecond commits and restarts.
-      const last = schedules.at(-1)
-      if (last && mutationOrder(mutation, last) <= 0) {
-        mutation.createdAt = new Date(Date.parse(last.createdAt) + 1).toISOString()
-      }
-    }
-
-    if (this.sql) {
-      return this.runSqlTransaction(async (database) => {
-        const resourceFilter = input.expectedScheduleState !== undefined ? '' : ` AND resource_id IN (${taskIds.map((_, index) => `$${index + 2}`).join(', ')})`
-        const existingRows = await database.select<LocalResourceRow>(
-          `SELECT resource_id, resource_type, user_id, version, deleted_at, sync_status, payload
-           FROM local_resource_records WHERE user_id = $1 AND resource_type = 'TASK'${resourceFilter}`,
-          input.expectedScheduleState !== undefined ? [this.userId] : [this.userId, ...taskIds],
-        )
-        const entities = prepareEntities(existingRows.map(resourceFromRow<T>))
-        const unresolvedRows = await database.select<LocalMutationRow>(
-          `SELECT client_mutation_id, user_id, resource_type, resource_id, mutation_type, base_version,
-                  payload, status, created_at, error, in_flight_at, remote_payload, remote_version
-           FROM local_mutations
-           WHERE user_id = $1 AND resource_type = 'TASK'
-             AND status IN ('pending', 'inflight', 'conflict', 'error')`,
-          [this.userId],
-        )
-        prepareAppend(unresolvedRows.map(mutationFromRow))
-        const duplicateId = await database.select<Pick<LocalMutationRow, 'client_mutation_id'>>(
-          'SELECT client_mutation_id FROM local_mutations WHERE user_id = $1 AND client_mutation_id = $2',
-          [this.userId, mutation.clientMutationId],
-        )
-        if (duplicateId.length > 0) throw new LocalConflictError(null, `Mutation ${mutation.clientMutationId} already exists`)
-
-        for (const entity of entities) {
-          await database.execute(
-            `INSERT INTO local_resource_records
-              (user_id, resource_type, resource_id, version, deleted_at, sync_status, payload)
-             VALUES ($1, 'TASK', $2, $3, NULL, 'pending', $4)
-             ON CONFLICT (user_id, resource_type, resource_id) DO UPDATE SET
-               version = excluded.version, deleted_at = NULL,
-               sync_status = excluded.sync_status, payload = excluded.payload`,
-            [this.userId, entity.id, entity.version, JSON.stringify(entity.value)],
-          )
-        }
-        await database.execute(
-          `INSERT INTO local_mutations
-            (client_mutation_id, user_id, resource_type, resource_id, mutation_type, base_version,
-             payload, status, created_at, error, in_flight_at, remote_payload, remote_version)
-           VALUES ($1, $2, 'TASK', $3, $4, $5, $6, 'pending', $7, NULL, NULL, NULL, NULL)`,
-          [mutation.clientMutationId, this.userId, mutation.resourceId, mutation.mutationType,
-            mutation.baseVersion, JSON.stringify(mutation.payload), mutation.createdAt],
-        )
-        return entities.map(clone)
-      })
-    }
-
-    return this.withBrowserStateLock(() => {
-      const state = this.readBrowserState()
-      const entities = prepareEntities(state.resources.filter((row) => row.userId === this.userId
-        && row.resourceType === 'TASK') as LocalEntity<T>[])
-      prepareAppend(state.mutations.filter((pending) => pending.userId === this.userId
-        && pending.resourceType === 'TASK' && isUnresolved(pending)))
-      if (state.mutations.some((item) => item.userId === this.userId && item.clientMutationId === mutation.clientMutationId)) {
-        throw new LocalConflictError(null, `Mutation ${mutation.clientMutationId} already exists`)
-      }
-      for (const entity of entities) {
-        const index = state.resources.findIndex((resource) => resource.userId === this.userId
-          && resource.resourceType === 'TASK' && resource.id === entity.id)
-        state.resources[index] = clone(entity) as LocalEntity<unknown>
-      }
-      state.mutations.push(mutation)
-      this.writeBrowserState(state)
-      return entities.map(clone)
-    })
-  }
-
-  private reconcileScheduleResult(
-    mutation: LocalMutation,
-    mutations: LocalMutation[],
-    resources: LocalEntity<unknown>[],
-    input: LocalScheduleMutationResolution,
-  ): boolean {
-    if (!isScheduleCommand(mutation)) throw new Error('Only a schedule mutation can be resolved with a Task batch')
-    if (mutation.status === 'applied' || mutation.status === 'rejected') return true
-    const queued = mutations.filter((item) => item.clientMutationId !== mutation.clientMutationId
-      && isScheduleCommand(item) && isUnresolved(item))
-    // Only the oldest schedule is sent. A younger command must never be settled or
-    // rebased while an older delivery is still unknown.
-    if (queued.some((item) => mutationOrder(item, mutation) < 0)
-      || queued.some((item) => item.payload._localScheduleSent === true)) {
-      throw new Error('SCHEDULE_COMMAND_ORDER_INVALID')
-    }
-    const affectedIds = new Set(this.localScheduleAffectedIds(mutation))
-    const cancelling = input.cancelQueued === true || input.status === 'rejected'
-    if (cancelling) {
-      for (const next of queued) for (const id of this.localScheduleAffectedIds(next)) affectedIds.add(id)
-      const returnedIds = new Set(input.items.map((item) => item.resourceId))
-      if ([...affectedIds].some((id) => !returnedIds.has(id))) throw new Error('SYNC_SCHEDULE_SNAPSHOT_INCOMPLETE')
-    }
-    const otherWrites = mutations.filter((item) => item.clientMutationId !== mutation.clientMutationId
-      && !isScheduleCommand(item) && isUnresolved(item))
-    const protectedIds = new Set(input.items.filter((item) => {
-      const current = resources.find((row) => row.resourceType === 'TASK' && row.id === item.resourceId)
-      return otherWrites.some((pending) => pending.resourceType === 'TASK' && pending.resourceId === item.resourceId)
-        || current !== undefined && (item.version < current.version || current.deletedAt !== null && item.deletedAt === null)
-    }).map((item) => item.resourceId))
-    const unsafeBatch = protectedIds.size > 0
-    if (unsafeBatch && queued.length > 0 && !input.recoverySnapshot) throw new Error('SCHEDULE_REFRESH_REQUIRED')
-    mutation.status = input.status
-    mutation.error = unsafeBatch ? input.error ?? 'SCHEDULE_REFRESH_REQUIRED' : input.error
-    mutation.remoteValue = clone(input.items)
-    if (cancelling) {
-      for (const next of queued) {
-        next.status = 'rejected'
-        next.error = 'SCHEDULE_PREDECESSOR_REJECTED'
-      }
-    }
-    if (!unsafeBatch || input.recoverySnapshot) {
-      const stillQueued = cancelling ? [] : queued
-      const fenced = new Set(stillQueued.flatMap((next) => this.localScheduleAffectedIds(next)))
-      for (const item of input.items) {
-        if (protectedIds.has(item.resourceId)) continue
-        const current = resources.find((row) => row.resourceType === 'TASK' && row.id === item.resourceId)
-        const keepProjection = fenced.has(item.resourceId) && current !== undefined
-        const value = clone(item.value)
-        if (value && typeof value === 'object') {
-          const task = value as Record<string, unknown>
-          task.version = item.version
-          if (keepProjection && current.value && typeof current.value === 'object') {
-            task.scheduledAt = (current.value as Record<string, unknown>).scheduledAt
-          }
-        }
-        const entity: LocalEntity<unknown> = {
-          id: item.resourceId, resourceType: 'TASK', userId: this.userId,
-          version: item.version, deletedAt: item.deletedAt,
-          syncStatus: keepProjection ? 'pending' : 'synced', value,
-        }
-        const index = resources.findIndex((row) => row.resourceType === 'TASK' && row.id === item.resourceId)
-        if (index >= 0) resources[index] = entity
-        else resources.push(entity)
-        for (const next of stillQueued) {
-          // These commands have never left the device. Their first delivery must
-          // use the authoritative predecessor versions, with the same stable ID.
-          if (next.resourceId === item.resourceId) {
-            next.baseVersion = item.version
-            const field = next.mutationType === 'SCHEDULE_INSERTION' ? 'baseVersion'
-              : next.mutationType === 'SCHEDULE_SWAP' ? 'sourceBaseVersion'
-              : 'baseVersion'
-            if (Object.prototype.hasOwnProperty.call(next.payload, field)) next.payload[field] = item.version
-            if (next.mutationType === 'SCHEDULE_UNSCHEDULE' && item.value && typeof item.value === 'object') {
-              // Unschedule sends a full Task UPDATE. Keep fields from the authoritative receipt
-              // while carrying forward the pending clear of scheduledAt.
-              const task = item.value as Record<string, unknown>
-              for (const key of ['subjectId', 'title', 'description', 'status', 'dueAt', 'durationMinutes', 'sortKey']) {
-                if (Object.prototype.hasOwnProperty.call(task, key)) next.payload[key] = task[key]
-              }
-            }
-          }
-          if (next.mutationType === 'SCHEDULE_SWAP' && next.payload.targetTaskId === item.resourceId
-            && Object.prototype.hasOwnProperty.call(next.payload, 'targetBaseVersion')) {
-            next.payload.targetBaseVersion = item.version
-          }
-        }
-      }
-    }
-    for (const id of affectedIds) {
-      const current = resources.find((row) => row.resourceType === 'TASK' && row.id === id)
-      if (input.recoverySnapshot && protectedIds.has(id)) continue
-      if (current) current.syncStatus = unsafeBatch && !input.recoverySnapshot ? 'error'
-        : mutations.some((next) => next.resourceType === 'TASK' && isUnresolved(next)
-          && (next.resourceId === id || this.localScheduleAffectedIds(next).includes(id)))
-          ? 'pending' : 'synced'
-    }
-    return !unsafeBatch || input.recoverySnapshot === true
-  }
-
-  async resolveScheduleMutation(input: LocalScheduleMutationResolution): Promise<boolean> {
-    const keys = input.items.map((item) => resourceKey(item.resourceType, item.resourceId))
-    if (input.items.some((item) => item.resourceType !== 'TASK') || new Set(keys).size !== keys.length) {
-      throw new Error('A schedule result must contain unique Task rows')
-    }
-    if (this.sql) {
-      return this.runSqlTransaction(async (database) => {
-        const mutationRows = await database.select<LocalMutationRow>(
-          `SELECT client_mutation_id, user_id, resource_type, resource_id, mutation_type, base_version,
-                  payload, status, created_at, error, in_flight_at, remote_payload, remote_version
-           FROM local_mutations WHERE user_id = $1
-             AND (client_mutation_id = $2 OR status IN ('pending', 'inflight', 'conflict', 'error'))`,
-          [this.userId, input.clientMutationId],
-        )
-        const mutations = mutationRows.map(mutationFromRow)
-        const mutation = mutations.find((item) => item.clientMutationId === input.clientMutationId)
-        if (!mutation) return false
-        if (!isScheduleCommand(mutation)) throw new Error('Only a schedule mutation can be resolved with a Task batch')
-        if (mutation.status === 'applied' || mutation.status === 'rejected') return true
-        const affected = new Set([...input.items.map((item) => item.resourceId),
-          ...mutations.filter(isScheduleCommand).flatMap((next) => this.localScheduleAffectedIds(next))])
-        const taskIds = [...affected]
-        const rows = taskIds.length === 0 ? [] : await database.select<LocalResourceRow>(
-          `SELECT resource_id, resource_type, user_id, version, deleted_at, sync_status, payload
-           FROM local_resource_records WHERE user_id = $1 AND resource_type = 'TASK'
-             AND resource_id IN (${taskIds.map((_, index) => `$${index + 2}`).join(', ')})`,
-          [this.userId, ...taskIds],
-        )
-        const resources = rows.map(resourceFromRow)
-        const accepted = this.reconcileScheduleResult(mutation, mutations, resources, input)
-        for (const next of mutations.filter(isScheduleCommand)) {
-          await database.execute(
-            `UPDATE local_mutations SET status = $1, error = $2, in_flight_at = NULL,
-               base_version = $3, payload = $4, remote_payload = $5, remote_version = NULL
-             WHERE user_id = $6 AND client_mutation_id = $7`,
-            [next.status, next.error ?? null, next.baseVersion, JSON.stringify(next.payload),
-              next.remoteValue === undefined ? null : JSON.stringify(next.remoteValue), this.userId, next.clientMutationId],
-          )
-        }
-        for (const entity of resources.filter((item) => affected.has(item.id))) {
-          await database.execute(
-            `INSERT INTO local_resource_records
-              (user_id, resource_type, resource_id, version, deleted_at, sync_status, payload)
-             VALUES ($1, 'TASK', $2, $3, $4, $5, $6)
-             ON CONFLICT (user_id, resource_type, resource_id) DO UPDATE SET
-               version = excluded.version, deleted_at = excluded.deleted_at,
-               sync_status = excluded.sync_status, payload = excluded.payload`,
-            [this.userId, entity.id, entity.version, entity.deletedAt, entity.syncStatus, JSON.stringify(entity.value)],
-          )
-        }
-        return accepted
-      })
-    }
-    return this.withBrowserStateLock(() => {
-      const state = this.readBrowserState()
-      const mutation = state.mutations.find((item) => item.userId === this.userId && item.clientMutationId === input.clientMutationId)
-      if (!mutation) return false
-      const accepted = this.reconcileScheduleResult(mutation,
-        state.mutations.filter((item) => item.userId === this.userId), state.resources, input)
-      this.writeBrowserState(state)
-      return accepted
-    })
-  }
-
   private async commitMutationInternal<T>(input: LocalCommitInput<T>): Promise<LocalEntity<T>> {
     const mutation = this.mutationFromInput(input.mutation)
     if (mutation.resourceType !== input.resourceType || mutation.resourceId !== input.resourceId) {
       throw new Error('Local mutation must target the committed resource')
     }
-    if (mutation.mutationType === 'SCHEDULE_INSERTION'
-      || mutation.mutationType === 'SCHEDULE_SWAP'
-      || mutation.mutationType === 'SCHEDULE_UNSCHEDULE') {
-      throw new Error('Schedule mutations must use commitScheduleMutation')
-    }
 
     if (this.sql) {
       return this.runSqlTransaction(async (database) => {
-        if (input.resourceType === 'TASK') await this.assertNoScheduleFence(database, [input.resourceId])
-        if (input.ordinaryScheduleBaseline !== undefined) {
-          const pending = await database.select<Record<string, unknown>>(
-            `SELECT client_mutation_id FROM local_mutations
-             WHERE user_id = $1 AND resource_type = 'TASK'
-               AND mutation_type IN ('SCHEDULE_INSERTION', 'SCHEDULE_SWAP', 'SCHEDULE_UNSCHEDULE')
-               AND status IN ('pending', 'inflight', 'conflict', 'error') LIMIT 1`, [this.userId],
-          )
-          if (pending.length > 0) throw new LocalConflictError(null, '请等待已有排期同步后再安排此任务')
-          const rows = await database.select<LocalResourceRow>(
-            `SELECT resource_id, resource_type, user_id, version, deleted_at, sync_status, payload
-             FROM local_resource_records WHERE user_id = $1 AND resource_type = 'TASK'`, [this.userId],
-          )
-          if (taskScheduleState(rows.map(resourceFromRow)) !== input.ordinaryScheduleBaseline) {
-            throw new LocalConflictError(null, '排期已在其他窗口更新，请重试')
-          }
-        }
         if (input.rejectIfNonPendingMutation) {
           const blocked = await database.select<LocalMutationRow>(
             `SELECT client_mutation_id, user_id, resource_type, resource_id, mutation_type, base_version,
@@ -1444,16 +1021,6 @@ export class LocalRepository {
 
     return this.withBrowserStateLock(() => {
     const state = this.readBrowserState()
-    if (input.resourceType === 'TASK') this.assertNoScheduleFenceInBrowser(state, [input.resourceId])
-    if (input.ordinaryScheduleBaseline !== undefined) {
-      if (state.mutations.some((item) => item.userId === this.userId && isScheduleCommand(item) && isUnresolved(item))) {
-        throw new LocalConflictError(null, '请等待已有排期同步后再安排此任务')
-      }
-      if (taskScheduleState(state.resources.filter((row) => row.userId === this.userId && row.resourceType === 'TASK'))
-        !== input.ordinaryScheduleBaseline) {
-        throw new LocalConflictError(null, '排期已在其他窗口更新，请重试')
-      }
-    }
     const resourceIndex = state.resources.findIndex(
       (item) => item.userId === this.userId && item.resourceType === input.resourceType && item.id === input.resourceId,
     )
@@ -1486,7 +1053,7 @@ export class LocalRepository {
       value: clone(input.value),
     }
     if (isOwnReceiptBaseline(existing, input, mutation) && state.mutations.some((item) => item.userId === this.userId
-      && item.resourceType === input.resourceType && item.resourceId === input.resourceId && !isScheduleCommand(item)
+      && item.resourceType === input.resourceType && item.resourceId === input.resourceId
       && item.status === 'applied' && !item.error && item.baseVersion === mutation.baseVersion
       && item.remoteVersion === existing.version && JSON.stringify(item.remoteValue) === JSON.stringify(existing.value))) {
       advanceCrudVersion(mutation, entity, existing.version)
@@ -1522,8 +1089,7 @@ export class LocalRepository {
     )
     const existing = rows.find((row) => row.client_mutation_id === mutation.clientMutationId)
     if (existing) return mutationFromRow(existing)
-    const queued = isScheduleCommand(mutation) ? mutation
-      : prepareCrudMutation(mutation, rows.map(mutationFromRow).filter((item) => !isScheduleCommand(item)), checkedLocalVersion)
+    const queued = prepareCrudMutation(mutation, rows.map(mutationFromRow), checkedLocalVersion)
     await database.execute(
       `INSERT INTO local_mutations
         (client_mutation_id, user_id, resource_type, resource_id, mutation_type, base_version, payload, status, created_at)
@@ -1540,9 +1106,9 @@ export class LocalRepository {
     const existing = state.mutations.find((item) => item.userId === this.userId
       && item.clientMutationId === mutation.clientMutationId)
     if (existing) return existing
-    const queued = isScheduleCommand(mutation) ? mutation : prepareCrudMutation(mutation, state.mutations.filter(
+    const queued = prepareCrudMutation(mutation, state.mutations.filter(
       (item) => item.userId === this.userId && item.resourceType === mutation.resourceType && item.resourceId === mutation.resourceId
-        && (item.status === 'pending' || item.status === 'inflight') && !isScheduleCommand(item),
+        && (item.status === 'pending' || item.status === 'inflight'),
     ), checkedLocalVersion)
     const index = state.mutations.findIndex((item) => item.userId === this.userId && item.clientMutationId === queued.clientMutationId)
     if (index < 0) {
@@ -1642,22 +1208,19 @@ export class LocalRepository {
   async claimPending(limit: number): Promise<LocalMutation[]> {
     const boundedLimit = Math.max(1, Math.min(200, Math.floor(limit)))
     const selectClaimable = (mutations: LocalMutation[]) => {
-      const firstSchedule = mutations.filter((item) => isScheduleCommand(item) && isUnresolved(item)).sort(mutationOrder)[0]
       const ready = mutations.filter((item) => item.status === 'pending' || item.status === 'inflight')
       const activeIds = new Set(ready.map((item) => item.clientMutationId))
       const heads = new Map<string, LocalMutation>()
       for (const mutation of ready.sort(mutationOrder)) {
         const predecessor = mutation.payload._localCrudPredecessor
-        if (isScheduleCommand(mutation) || typeof predecessor === 'string' && activeIds.has(predecessor)) continue
+        if (typeof predecessor === 'string' && activeIds.has(predecessor)) continue
         const key = `${mutation.resourceType}\u0000${mutation.resourceId}`
         const head = heads.get(key)
         if (!head || head.status === 'pending' && mutation.status === 'inflight') heads.set(key, mutation)
       }
-      const claimed = [...heads.values(), ...ready.filter((item) => item === firstSchedule)]
-        .sort(mutationOrder).slice(0, boundedLimit)
+      const claimed = [...heads.values()].sort(mutationOrder).slice(0, boundedLimit)
       for (const mutation of claimed) {
-        if (isScheduleCommand(mutation)) mutation.payload._localScheduleSent = true
-        else delete mutation.payload._localCrudPredecessor
+        delete mutation.payload._localCrudPredecessor
       }
       return claimed
     }
@@ -2027,7 +1590,7 @@ export class LocalRepository {
           [this.userId, input.clientMutationId],
         )
         const mutation = rows[0] ? mutationFromRow(rows[0]) : null
-        if (!mutation || mutation.resourceType !== 'TASK' || isScheduleCommand(mutation)
+        if (!mutation || mutation.resourceType !== 'TASK'
           || mutation.mutationType === 'CREATE'
           || (mutation.status !== 'inflight' && mutation.status !== 'conflict' && mutation.status !== 'error')) return false
         const otherUnresolvedRows = await database.select<{ status: string }>(
@@ -2096,7 +1659,7 @@ export class LocalRepository {
     return this.withBrowserStateLock(() => {
       const state = this.readBrowserState()
       const mutation = state.mutations.find((item) => item.userId === this.userId && item.clientMutationId === input.clientMutationId)
-      if (!mutation || mutation.resourceType !== 'TASK' || isScheduleCommand(mutation)
+      if (!mutation || mutation.resourceType !== 'TASK'
         || mutation.mutationType === 'CREATE'
         || (mutation.status !== 'inflight' && mutation.status !== 'conflict' && mutation.status !== 'error')) return false
       const otherUnresolved = state.mutations.filter((item) => item.userId === this.userId && item.resourceType === 'TASK'
@@ -2208,11 +1771,6 @@ export class LocalRepository {
         )
         const pending = mutationRows.map(mutationFromRow)
         const pendingKeys = new Set(pending.map((item) => resourceKey(item.resourceType, item.resourceId)))
-        for (const mutation of pending) {
-          for (const taskId of this.localScheduleAffectedIds(mutation)) {
-            pendingKeys.add(resourceKey('TASK', taskId))
-          }
-        }
 
         const currentRows = await database.select<LocalResourceRow>(
           `SELECT resource_id, resource_type, user_id, version, deleted_at, sync_status, payload
@@ -2261,11 +1819,6 @@ export class LocalRepository {
       const pending = state.mutations
         .filter((item) => item.userId === this.userId && ['pending', 'inflight', 'conflict', 'error'].includes(item.status))
       const pendingKeys = new Set(pending.map((item) => resourceKey(item.resourceType, item.resourceId)))
-      for (const mutation of pending) {
-        for (const taskId of this.localScheduleAffectedIds(mutation)) {
-          pendingKeys.add(resourceKey('TASK', taskId))
-        }
-      }
       const preserved = state.resources.filter((item) => item.userId === this.userId
         && pendingKeys.has(resourceKey(item.resourceType, item.id)))
       state.resources = [

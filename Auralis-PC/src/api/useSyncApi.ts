@@ -11,9 +11,7 @@ import type {
 } from '@/types/sync'
 
 const RESOURCE_TYPES = new Set(['SUBJECT', 'SOURCE', 'KNOWLEDGE_BLOCK', 'TASK', 'RELATION', 'NOTE'])
-const PUSH_MUTATION_TYPES = new Set([
-  'CREATE', 'UPDATE', 'DELETE', 'RESTORE', 'SCHEDULE_INSERTION', 'SCHEDULE_SWAP',
-])
+const PUSH_MUTATION_TYPES = new Set(['CREATE', 'UPDATE', 'DELETE', 'RESTORE'])
 const PULL_MUTATION_TYPES = new Set(['CREATE', 'UPDATE', 'DELETE', 'RESTORE'])
 
 function assertMutationValue<T extends string>(value: string, values: Set<string>, label: string): T {
@@ -22,36 +20,13 @@ function assertMutationValue<T extends string>(value: string, values: Set<string
 }
 
 function toMutationRequest(mutation: LocalMutation): SyncMutationRequest {
-  let payload = { ...mutation.payload }
-  let wireMutationType = mutation.mutationType
-  if (mutation.mutationType === 'SCHEDULE_INSERTION' || mutation.mutationType === 'SCHEDULE_SWAP') {
-    const fields = mutation.mutationType === 'SCHEDULE_INSERTION'
-      ? ['taskId', 'baseVersion', 'scheduledAt', 'windowStartAt', 'windowLastStartAt', 'targetTaskId', 'placementMode']
-      : ['sourceTaskId', 'sourceBaseVersion', 'targetTaskId', 'targetBaseVersion']
-    payload = Object.fromEntries(fields.filter((field) => Object.prototype.hasOwnProperty.call(payload, field))
-      .map((field) => [field, payload[field]]))
-  } else if (mutation.mutationType === 'SCHEDULE_UNSCHEDULE') {
-    wireMutationType = 'UPDATE'
-    const allowedFields = [
-      'title', 'description', 'status', 'scheduledAt', 'dueAt',
-      'durationMinutes', 'sortKey', 'subjectId', 'baseVersion',
-    ]
-    const filtered: Record<string, unknown> = {}
-    for (const key of allowedFields) {
-      if (Object.prototype.hasOwnProperty.call(payload, key)) {
-        filtered[key] = payload[key]
-      }
-    }
-    filtered.scheduledAt = null
-    payload = filtered
-  }
   return {
     clientMutationId: mutation.clientMutationId,
     resourceType: assertMutationValue(mutation.resourceType, RESOURCE_TYPES, 'resourceType'),
     resourceId: mutation.resourceId,
-    mutationType: assertMutationValue(wireMutationType, PUSH_MUTATION_TYPES, 'mutationType') as SyncMutationRequest['mutationType'],
+    mutationType: assertMutationValue(mutation.mutationType, PUSH_MUTATION_TYPES, 'mutationType') as SyncMutationRequest['mutationType'],
     baseVersion: mutation.baseVersion,
-    payload,
+    payload: { ...mutation.payload },
   }
 }
 

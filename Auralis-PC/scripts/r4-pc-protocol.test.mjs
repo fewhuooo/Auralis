@@ -79,7 +79,7 @@ const {
 const { default: request } = await import('../src/api/request.ts');
 const { useSyncApi } = await import('../src/api/useSyncApi.ts');
 
-test('sync push serializes schedule commands without local-only fence metadata', async () => {
+test('sync push serializes standard TASK updates and rejects legacy schedule commands', async () => {
   const originalPost = request.post;
   let posted;
   request.post = async (_url, body) => {
@@ -90,20 +90,37 @@ test('sync push serializes schedule commands without local-only fence metadata',
     await useSyncApi.pushChanges({
       serverDeviceId: 'device-1',
       mutations: [{
-        clientMutationId: 'schedule-1', userId: 'user-1', resourceType: 'TASK', resourceId: 'task-1',
-        mutationType: 'SCHEDULE_INSERTION', baseVersion: 3, status: 'pending', createdAt: '2026-10-12T00:00:00Z',
-        payload: { taskId: 'task-1', scheduledAt: '2026-10-12T09:00:00Z', _localAffectedTaskIds: ['task-1', 'task-2'] },
+        clientMutationId: 'task-update-1', userId: 'user-1', resourceType: 'TASK', resourceId: 'task-1',
+        mutationType: 'UPDATE', baseVersion: 3, status: 'pending', createdAt: '2026-10-12T00:00:00Z',
+        payload: { title: 'Focus', scheduledAt: '2026-10-12T09:00:00Z', subjectId: null, location: 'Room 201' },
       }],
     });
 
-    assert.equal(posted.mutations[0].mutationType, 'SCHEDULE_INSERTION');
-    assert.deepEqual(posted.mutations[0].payload, { taskId: 'task-1', scheduledAt: '2026-10-12T09:00:00Z' });
+    assert.equal(posted.mutations[0].mutationType, 'UPDATE');
+    assert.deepEqual(posted.mutations[0].payload, {
+      title: 'Focus',
+      scheduledAt: '2026-10-12T09:00:00Z',
+      subjectId: null,
+      location: 'Room 201',
+    });
+
+    await assert.rejects(
+      useSyncApi.pushChanges({
+        serverDeviceId: 'device-1',
+        mutations: [{
+          clientMutationId: 'legacy-schedule', userId: 'user-1', resourceType: 'TASK', resourceId: 'task-1',
+          mutationType: 'SCHEDULE_INSERTION', baseVersion: 3, status: 'pending', createdAt: '2026-10-12T00:00:00Z',
+          payload: {},
+        }],
+      }),
+      /Unsupported sync mutationType: SCHEDULE_INSERTION/,
+    );
   } finally {
     request.post = originalPost;
   }
 });
 
-test('sync pull rejects schedule command types because they are inbound-only', async () => {
+test('sync pull rejects legacy schedule command types', async () => {
   const originalGet = request.get;
   request.get = async () => ({
     changes: [{ cursor: '1', resourceType: 'TASK', resourceId: 'task-1', mutationType: 'SCHEDULE_SWAP' }],

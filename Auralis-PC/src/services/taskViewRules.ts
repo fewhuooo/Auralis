@@ -1,5 +1,4 @@
 import type { Task } from '@/store/useTaskStore'
-import type { TaskStatus } from '@/services/domainMappers'
 
 export type AssetTaskGroup = 'unassigned' | 'pending' | 'completed'
 
@@ -98,33 +97,6 @@ export function isSchedulableTask(task: TaskStatusFields): boolean {
   return !isCompletedTask(task)
     && task.status !== 'cancelled'
     && !task.scheduledAt
-}
-
-type ScheduleIntervalTask = Pick<Task, 'id' | 'scheduledAt' | 'durationMinutes' | 'title'> & {
-  status: Task['status'] | TaskStatus
-}
-
-export function findScheduleConflict(
-  tasks: readonly ScheduleIntervalTask[],
-  candidate: ScheduleIntervalTask,
-  excludedTaskIds: ReadonlySet<string> = new Set(),
-): ScheduleIntervalTask | undefined {
-  if (candidate.status === 'cancelled' || candidate.status === 'CANCELLED' || !candidate.scheduledAt) return undefined
-
-  const start = Date.parse(candidate.scheduledAt)
-  const duration = Number(candidate.durationMinutes)
-  if (!Number.isFinite(start) || !Number.isFinite(duration) || duration <= 0) return undefined
-  const end = start + duration * 60_000
-
-  return tasks.find((task) => {
-    if (task.id === candidate.id || excludedTaskIds.has(task.id)
-      || task.status === 'cancelled' || task.status === 'CANCELLED' || !task.scheduledAt) return false
-    const otherStart = Date.parse(task.scheduledAt)
-    const otherDuration = Number(task.durationMinutes)
-    if (!Number.isFinite(otherStart) || !Number.isFinite(otherDuration) || otherDuration <= 0) return false
-    const otherEnd = otherStart + otherDuration * 60_000
-    return start < otherEnd && otherStart < end
-  })
 }
 
 function timestamp(value?: string): number {
@@ -277,18 +249,4 @@ export function comparePendingTasks(
   const nameA = a.title
   const nameB = b.title
   return nameA.localeCompare(nameB)
-}
-
-export function isScheduleWithinDeadline(scheduledAt?: string | null, durationMinutes?: number | null, dueAt?: string | null): boolean {
-  if (!scheduledAt || !dueAt) return true
-  const start = Date.parse(scheduledAt)
-  const due = parseDueTimestamp(dueAt)
-  if (!Number.isFinite(due)) return false
-  if (!Number.isFinite(start)) return true
-
-  const duration = durationMinutes == null ? 30 : Number(durationMinutes)
-  const effectiveDuration = Number.isFinite(duration) ? Math.max(0, duration) : 30
-
-  const end = start + effectiveDuration * 60_000
-  return end <= due
 }

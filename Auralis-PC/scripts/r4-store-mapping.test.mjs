@@ -228,7 +228,7 @@ test('recognizes only API task statuses as canonical DTO statuses', () => {
   assert.equal(isCanonicalTaskStatus('pending'), false)
 })
 
-test('maps task DTO fields without reusing legacy UI field names', () => {
+test('maps task DTO fields including location and optional subject without legacy UI field names', () => {
   const task = mapTaskView({
     id: 'task-1',
     subjectId: 'subject-1',
@@ -238,7 +238,7 @@ test('maps task DTO fields without reusing legacy UI field names', () => {
     scheduledAt: '2026-08-20T09:30:00Z',
     dueAt: '2026-08-21T00:00:00Z',
     durationMinutes: 45,
-
+    location: '  Library 2F  ',
     sortKey: 'a',
     version: 7,
     deletedAt: null,
@@ -253,7 +253,7 @@ test('maps task DTO fields without reusing legacy UI field names', () => {
     scheduledAt: '2026-08-20T09:30:00Z',
     dueAt: '2026-08-21T00:00:00Z',
     durationMinutes: 45,
-
+    location: 'Library 2F',
     sortKey: 'a',
     version: 7,
     createdAt: undefined,
@@ -262,6 +262,15 @@ test('maps task DTO fields without reusing legacy UI field names', () => {
   })
   assert.equal('startTime' in task, false)
   assert.equal('loadText' in task, false)
+
+  const detached = mapTaskView({
+    id: 'task-2',
+    subjectId: null,
+    title: 'Walk',
+    location: '   ',
+  })
+  assert.equal(detached.subjectId, '')
+  assert.equal(detached.location, undefined)
 })
 
 test('maps review and stats DTOs with stable defaults and query-safe fields', () => {
