@@ -83,7 +83,7 @@ public class ConversationService {
         if (normalized.length() > 240) {
             throw new DomainException("VALIDATION_FAILED", "title must not exceed 240 characters");
         }
-        ConversationEntity entity = requireActive(userId, conversationId);
+        ConversationEntity entity = requireActiveForUpdate(userId, conversationId);
         requireVersion(entity, baseVersion);
         if (entity.getActiveChatRunId() != null) {
             throw new DomainException("CHAT_RUN_ACTIVE", "An active Chat run must settle before renaming this conversation");
@@ -113,7 +113,7 @@ public class ConversationService {
         if (baseVersion < 0) {
             throw new DomainException("VALIDATION_FAILED", "baseVersion must not be negative");
         }
-        ConversationEntity entity = requireActive(userId, conversationId);
+        ConversationEntity entity = requireActiveForUpdate(userId, conversationId);
         requireVersion(entity, baseVersion);
         if (entity.getActiveChatRunId() != null) {
             throw new DomainException("CHAT_RUN_ACTIVE", "An active Chat run must settle before deleting this conversation");
@@ -125,6 +125,11 @@ public class ConversationService {
 
     private ConversationEntity requireActive(UUID userId, UUID conversationId) {
         return conversationRepository.findByIdAndUserIdAndDeletedAtIsNull(conversationId, userId)
+                .orElseThrow(() -> new DomainException("RESOURCE_NOT_FOUND", "Conversation was not found"));
+    }
+
+    private ConversationEntity requireActiveForUpdate(UUID userId, UUID conversationId) {
+        return conversationRepository.findForUpdateByIdAndUserIdAndDeletedAtIsNull(conversationId, userId)
                 .orElseThrow(() -> new DomainException("RESOURCE_NOT_FOUND", "Conversation was not found"));
     }
 

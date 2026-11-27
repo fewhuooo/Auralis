@@ -5,12 +5,15 @@ import com.auralis.app.identity.DeviceCommand;
 import com.auralis.app.identity.DevicePlatform;
 import com.auralis.app.identity.IdentityService;
 import com.auralis.app.note.NoteKind;
+import com.auralis.app.note.internal.persistence.NoteRepository;
 import com.auralis.app.source.SourceCommand;
 import com.auralis.app.source.SourceService;
 import com.auralis.app.source.SourceType;
 import com.auralis.app.subject.SubjectCommand;
 import com.auralis.app.subject.SubjectService;
 import com.auralis.app.support.AuthTestAccounts;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -42,8 +45,15 @@ class NoteDomainAndSyncTests {
     @Autowired private IdentityService identityService;
     @Autowired private SubjectService subjectService;
     @Autowired private SourceService sourceService;
+    @Autowired private NoteRepository noteRepository;
 
     private final ObjectMapper objectMapper = new ObjectMapper();
+
+    @BeforeEach
+    @AfterEach
+    void cleanNotes() {
+        noteRepository.deleteAll();
+    }
 
     @Test
     void enforcesKindConstraintsCasUserIsolationAndPreservesEditsWhenLinkedSourceDeletes() throws Exception {
