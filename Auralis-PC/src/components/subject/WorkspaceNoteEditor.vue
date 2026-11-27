@@ -20,7 +20,7 @@
             class="note-primary-btn"
             @click="emit('trigger-ai')"
           >
-            <IconSparkles :size="15" :stroke-width="1.8" />
+            <IconRefresh :size="15" :stroke-width="1.8" />
             <span>{{ aiError ? '重试生成 AI 笔记' : '生成 AI 初始笔记' }}</span>
           </button>
           <button
@@ -95,7 +95,7 @@
             title="执行全部重新生成"
             @click="emit('trigger-ai')"
           >
-            <IconSparkles :size="14" :stroke-width="1.8" />
+            <IconRefresh :size="14" :stroke-width="1.8" />
             <span>{{ draftContent.trim() ? '重新生成' : 'AI 生成' }}</span>
           </button>
           <button
@@ -133,7 +133,7 @@
 
       <div v-if="pendingAiUpdate" class="note-ai-banner" role="status">
         <div class="note-ai-banner-text">
-          <IconSparkles :size="15" :stroke-width="1.8" class="banner-icon" />
+          <IconInfoCircle :size="15" :stroke-width="1.8" class="banner-icon" />
           <span>AI 已生成新的初始笔记版本；为保护你的手动修改，系统未直接覆盖当前正文。</span>
         </div>
         <div class="note-ai-banner-actions">
@@ -188,7 +188,7 @@
         role="alert"
       >
         <div class="note-ai-banner-text">
-          <IconSparkles :size="15" :stroke-width="1.8" class="banner-icon" />
+          <IconAlertCircle :size="15" :stroke-width="1.8" class="banner-icon" />
           <span>总览生成结果存在冲突更新，请选择保留当前版本或采用最新 AI 生成。</span>
         </div>
         <div class="note-ai-banner-actions">
@@ -250,7 +250,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { IconCheck, IconPlus, IconRefresh, IconSparkles, IconTrash } from '@tabler/icons-vue'
+import { IconAlertCircle, IconCheck, IconInfoCircle, IconPlus, IconRefresh, IconTrash } from '@tabler/icons-vue'
 import type { NoteModel } from '@/services/domainMappers'
 import type { PendingAiNoteUpdate } from '@/store/useNoteStore'
 import { renderMarkdown } from '@/utils/markdown'

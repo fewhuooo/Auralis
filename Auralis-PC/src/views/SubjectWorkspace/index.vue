@@ -537,7 +537,7 @@
           @click="handleScopeSwitchClick"
         >
           <span class="model-icon-top">
-            <IconSparkles v-if="isAllAiSourcesSelected" :size="15" :stroke-width="1.8" />
+            <IconBooks v-if="isAllAiSourcesSelected" :size="15" :stroke-width="1.8" />
             <IconFiles v-else-if="aiSourceSelectedCount > 1" :size="15" :stroke-width="1.8" />
             <IconFileText v-else :size="15" :stroke-width="1.8" />
           </span>
@@ -550,7 +550,7 @@
             <span>{{ t(messages.referenceScope) }}</span>
           </div>
           <div class="mini-menu-item" :class="{ 'is-active': isAllAiSourcesSelected }" @click="selectAllAiSources">
-            <span class="mini-menu-icon"><IconSparkles :size="16" :stroke-width="1.8" /></span>
+            <span class="mini-menu-icon"><IconBooks :size="16" :stroke-width="1.8" /></span>
             <div class="mini-menu-text">
               <span class="mini-menu-label" :class="{ 'is-active': isAllAiSourcesSelected }">{{ t(messages.allMaterials) }}</span>
               <span class="mini-menu-desc">{{ t(messages.allMaterialsHint) }}</span>
@@ -1127,7 +1127,7 @@ import {
   IconArrowUp,
   IconPlus,
   IconNotes,
-  IconSparkles,
+  IconBooks,
   IconFiles,
   IconMessageCircle,
   IconCheck,
