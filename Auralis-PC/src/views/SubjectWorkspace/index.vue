@@ -308,6 +308,15 @@
             </div>
           </div>
           <span class="status-page" v-if="centerView === 'preview'">{{ t(messages.filePreview) }}</span>
+          <button
+            type="button"
+            class="status-task-btn"
+            :title="t(messages.saveAsTask)"
+            @click="openWorkspaceTaskModal"
+          >
+            <IconCalendarPlus :size="13" :stroke-width="2" />
+            <span>{{ t(messages.saveAsTask) }}</span>
+          </button>
         </div>
       </header>
 
@@ -324,6 +333,7 @@
             v-if="centerView === 'review'"
             :key="'review-' + subjectId"
             :subject-id="subjectId"
+            :initial-review-state="initialReviewState"
             @back="handleReviewOrStatsBack"
           />
 
@@ -429,6 +439,74 @@
                 </button>
               </div>
             </div>
+
+            <div class="blocks-filter-bar" role="region" aria-label="知识块筛选与排序">
+              <div class="blocks-filter-group">
+                <select
+                  v-model="blockSourceFilter"
+                  class="blocks-filter-select"
+                  aria-label="按来源筛选"
+                >
+                  <option value="ALL">全部来源</option>
+                  <option v-for="source in blockSourceOptions" :key="source" :value="source">
+                    {{ source }}
+                  </option>
+                </select>
+
+                <select
+                  v-model="blockReviewStateFilter"
+                  class="blocks-filter-select"
+                  aria-label="按掌握状态筛选"
+                  :disabled="!blockReviewStatesLoaded"
+                >
+                  <option value="ALL">全部状态</option>
+                  <option value="learning">待学习</option>
+                  <option value="due">待复习</option>
+                  <option value="reviewing">复习中</option>
+                  <option value="mastered">已掌握</option>
+                </select>
+
+                <select
+                  v-model="blockSortBy"
+                  class="blocks-filter-select"
+                  aria-label="排序方式"
+                >
+                  <option value="newest">最近更新</option>
+                  <option value="title">按标题排序</option>
+                  <option value="source">按来源排序</option>
+                </select>
+              </div>
+
+              <div class="blocks-filter-colors">
+                <button
+                  type="button"
+                  class="blocks-color-all-btn"
+                  :class="{ 'is-active': blockColorFilter === 'ALL' }"
+                  @click="blockColorFilter = 'ALL'"
+                >
+                  全色
+                </button>
+                <button
+                  v-for="color in themeColors"
+                  :key="color.value"
+                  type="button"
+                  class="blocks-color-dot-btn"
+                  :class="{ 'is-active': blockColorFilter === color.value }"
+                  :style="{ backgroundColor: color.value }"
+                  :title="`颜色：${color.name}`"
+                  :aria-label="`筛选颜色：${color.name}`"
+                  @click="blockColorFilter = blockColorFilter === color.value ? 'ALL' : color.value"
+                ></button>
+                <button
+                  v-if="hasActiveBlockFilters"
+                  type="button"
+                  class="blocks-filter-reset-btn"
+                  @click="resetBlockFilters"
+                >
+                  重置筛选
+                </button>
+              </div>
+            </div>
             
             <div class="blocks-grid" v-if="filteredBlocks.length > 0">
               <div
@@ -487,6 +565,13 @@
                     <IconFileText :size="11.5" :stroke-width="1.6" />
                     <span class="block-source-text">{{ block.source }}</span>
                   </div>
+                  <span
+                    v-if="blockReviewStateById[block.id]"
+                    class="block-review-badge"
+                    :class="`is-${blockReviewStateById[block.id]}`"
+                  >
+                    {{ blockReviewStateLabel(blockReviewStateById[block.id]) }}
+                  </span>
                   <div class="block-time-wrapper" :title="block.time">
                     <IconHistory :size="11.5" :stroke-width="1.6" />
                     <span>{{ timeAgo(block.time) }}</span>
@@ -1076,6 +1161,10 @@
             <IconNotes :size="13" :stroke-width="2" />
             <span>{{ t(messages.saveAsBlock) }}</span>
           </button>
+          <button type="button" class="selection-btn action-task" @click="createTaskFromSelection">
+            <IconCalendarPlus :size="13" :stroke-width="2" />
+            <span>{{ t(messages.createTaskAction) }}</span>
+          </button>
           <button type="button" class="selection-dismiss" :aria-label="t(messages.clearSelection)" :title="t(messages.clearSelection)" @click="clearSelection">
             <IconX :size="13" />
           </button>
@@ -1195,6 +1284,7 @@ import { useAssetStore } from '@/store/useAssetStore'
 import { useSourceStore } from '@/store/useSourceStore'
 import { useChatStore, type ChatSession } from '@/store/useChatStore'
 import { useNoteStore } from '@/store/useNoteStore'
+import { useReviewStore } from '@/store/useReviewStore'
 import { useWorkspaceNavStore } from '@/store/useWorkspaceNavStore'
 import { useDocumentProcessingStore } from '@/store/useDocumentProcessingStore'
 import type { ChatCitationView } from '@/types/chatProtocol'
@@ -1241,6 +1331,7 @@ const {
 } = storeToRefs(chatStore)
 const taskStore = useTaskStore()
 const noteStore = useNoteStore()
+const reviewStore = useReviewStore()
 const workspaceNavStore = useWorkspaceNavStore()
 const isScopeLocked = computed(() => Boolean(chatStore.isBoundSession))
 const boundScope = computed(() => {
@@ -2226,12 +2317,122 @@ const handleSubjectOutlineRegenerate = async () => {
 }
 
 // ===== Knowledge Blocks =====
+type BlockReviewStateTag = 'learning' | 'due' | 'reviewing' | 'mastered'
+type BlockReviewFilter = 'ALL' | BlockReviewStateTag
+type BlockSortOption = 'newest' | 'title' | 'source'
+
 const blockSearchQuery = ref('')
+const blockSourceFilter = ref<string>('ALL')
+const blockColorFilter = ref<string>('ALL')
+const blockReviewStateFilter = ref<BlockReviewFilter>('ALL')
+const blockSortBy = ref<BlockSortOption>('newest')
+
 const subjectBlocks = computed(() => recentBlocks.value.filter(b => b.subjectId === subjectId.value))
+const blockReviewStatesLoaded = computed(() => reviewStore.subjectStatesLoadedBySubjectId[subjectId.value] === true)
+const blockReviewStateById = computed<Record<string, BlockReviewStateTag>>(() => {
+  const result: Record<string, BlockReviewStateTag> = {}
+  if (!blockReviewStatesLoaded.value) return result
+  const stateMap = new Map(
+    (reviewStore.subjectStatesBySubjectId[subjectId.value] ?? []).map((state) => [state.knowledgeBlockId, state]),
+  )
+  const nowMs = Date.now()
+  for (const block of subjectBlocks.value) {
+    const state = stateMap.get(block.id)
+    if (!state || state.needsLearning) {
+      result[block.id] = 'learning'
+      continue
+    }
+    if (state.mastered) {
+      result[block.id] = 'mastered'
+      continue
+    }
+    const dueAt = Date.parse(state.dueAt ?? '')
+    result[block.id] = Number.isFinite(dueAt) && dueAt <= nowMs ? 'due' : 'reviewing'
+  }
+  return result
+})
+
+const blockReviewStateLabel = (tag: BlockReviewStateTag): string => {
+  switch (tag) {
+    case 'learning':
+      return '待学习'
+    case 'due':
+      return '待复习'
+    case 'reviewing':
+      return '复习中'
+    case 'mastered':
+      return '已掌握'
+  }
+}
+
+const blockSourceOptions = computed(() => {
+  const seen = new Set<string>()
+  const list: string[] = []
+  for (const block of subjectBlocks.value) {
+    const src = block.source?.trim()
+    if (src && !seen.has(src)) {
+      seen.add(src)
+      list.push(src)
+    }
+  }
+  return list.sort((a, b) => a.localeCompare(b, 'zh-CN'))
+})
+
+const hasActiveBlockFilters = computed(() =>
+  Boolean(blockSearchQuery.value.trim())
+  || blockSourceFilter.value !== 'ALL'
+  || blockColorFilter.value !== 'ALL'
+  || blockReviewStateFilter.value !== 'ALL'
+  || blockSortBy.value !== 'newest',
+)
+
+const resetBlockFilters = () => {
+  blockSearchQuery.value = ''
+  blockSourceFilter.value = 'ALL'
+  blockColorFilter.value = 'ALL'
+  blockReviewStateFilter.value = 'ALL'
+  blockSortBy.value = 'newest'
+}
+
 const filteredBlocks = computed(() => {
   const q = blockSearchQuery.value.trim().toLowerCase()
-  if (!q) return subjectBlocks.value
-  return subjectBlocks.value.filter(b => (b.title?.toLowerCase().includes(q)) || (b.content?.toLowerCase().includes(q)))
+  const filtered = subjectBlocks.value.filter((block) => {
+    if (q && !(block.title?.toLowerCase().includes(q)) && !(block.content?.toLowerCase().includes(q))) {
+      return false
+    }
+    if (blockSourceFilter.value !== 'ALL' && (block.source?.trim() || '') !== blockSourceFilter.value) {
+      return false
+    }
+    if (blockColorFilter.value !== 'ALL' && (block.color || '') !== blockColorFilter.value) {
+      return false
+    }
+    if (blockReviewStateFilter.value !== 'ALL' && blockReviewStatesLoaded.value) {
+      if (blockReviewStateById.value[block.id] !== blockReviewStateFilter.value) {
+        return false
+      }
+    }
+    return true
+  })
+
+  if (blockSortBy.value === 'title') {
+    return [...filtered].sort((a, b) => (a.title || '').localeCompare(b.title || '', 'zh-CN'))
+  }
+  if (blockSortBy.value === 'source') {
+    return [...filtered].sort((a, b) => (a.source || '').localeCompare(b.source || '', 'zh-CN'))
+  }
+  return [...filtered].sort((a, b) => {
+    const ta = Date.parse(a.updatedAt || a.createdAt || a.time || '')
+    const tb = Date.parse(b.updatedAt || b.createdAt || b.time || '')
+    return (Number.isFinite(tb) ? tb : 0) - (Number.isFinite(ta) ? ta : 0)
+  })
+})
+
+const initialReviewState = computed<'learning' | 'reviewing' | 'due' | 'mastered' | null>(() => {
+  const raw = typeof route.query.reviewState === 'string' ? route.query.reviewState : ''
+  if (raw === 'learning' || raw === 'reviewing' || raw === 'due' || raw === 'mastered') {
+    return raw
+  }
+  return null
 })
 
 // ===== Register Files =====
@@ -2338,6 +2539,35 @@ const openTaskModalWithDraft = (title: string, desc = '') => {
   taskDraftTitle.value = title.trim().slice(0, 80)
   taskDraftDesc.value = desc.trim().slice(0, 500)
   showTaskModal.value = true
+}
+
+const openWorkspaceTaskModal = () => {
+  if (centerView.value === 'note' && activeEditorNote.value) {
+    openTaskModalWithDraft(
+      `整理笔记：${activeEditorNote.value.title || '未命名笔记'}`,
+      activeEditorNote.value.contentMarkdown.slice(0, 300),
+    )
+    return
+  }
+  if (selectedFile.value) {
+    openTaskModalWithDraft(
+      `学习《${selectedFile.value.name}》`,
+      `在「${activeSubject.value?.name || '本学科'}」工作区跟进资料学习`,
+    )
+    return
+  }
+  openTaskModalWithDraft(
+    `${activeSubject.value?.name || '学科'}学习任务`,
+    `在「${activeSubject.value?.name || '本学科'}」工作区跟进学习`,
+  )
+}
+
+const createTaskFromSelection = () => {
+  const clean = selectedText.value.trim()
+  if (!clean) return
+  selectedText.value = ''
+  selectionPosition.value = null
+  openTaskModalWithDraft(summarizeTaskTitle(clean, '选中内容学习任务'), clean.slice(0, 400))
 }
 
 const createTaskFromAssistantReply = (content: string) => {
@@ -4210,8 +4440,20 @@ watch(() => subjectId.value, () => {
   renamingSessionId.value = null
   renamingSessionTitle.value = ''
   dismissedLockedBannerKey.value = null
+  resetBlockFilters()
   void noteStore.loadLocalNotes()
 })
+
+watch(
+  [() => centerView.value, () => subjectId.value],
+  ([view, id]) => {
+    if (view === 'blocks' && id && authStore.isAuthenticated
+      && !reviewStore.subjectStatesLoadedBySubjectId[id] && !reviewStore.subjectStatesLoadingBySubjectId[id]) {
+      void reviewStore.loadSubjectStates(id).catch(() => undefined)
+    }
+  },
+  { immediate: true },
+)
 
 watch(
   () => workspaceNavStore.command,
@@ -7551,6 +7793,157 @@ html.dark .chat-footer-btn {
 .chat-retry-reply-btn:hover {
   background: var(--color-zen-sage, #8b9a6e);
   color: #ffffff;
+}
+
+.status-task-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--color-bg-tertiary, #FAF7F2);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.16s ease;
+  white-space: nowrap;
+}
+
+.status-task-btn:hover {
+  border-color: rgba(139, 154, 110, 0.45);
+  background: rgba(139, 154, 110, 0.12);
+  color: var(--color-sage-dark, #5c6b44);
+}
+
+.blocks-filter-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 18px;
+  flex-shrink: 0;
+}
+
+.blocks-filter-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.blocks-filter-select {
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-default, rgba(0, 0, 0, 0.1));
+  background: var(--color-bg-tertiary, #FAF7F2);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 500;
+  outline: none;
+  cursor: pointer;
+}
+
+.blocks-filter-select:focus {
+  border-color: var(--color-primary-accent, #8B9A6E);
+}
+
+.blocks-filter-select:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.blocks-filter-colors {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.blocks-color-all-btn {
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.blocks-color-all-btn.is-active {
+  border-color: var(--color-primary-accent, #8B9A6E);
+  background: rgba(139, 154, 110, 0.14);
+  color: var(--color-sage-dark, #5c6b44);
+}
+
+.blocks-color-dot-btn {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 1.5px solid var(--border-default, rgba(0, 0, 0, 0.14));
+  cursor: pointer;
+  transition: transform 0.14s ease, box-shadow 0.14s ease;
+}
+
+.blocks-color-dot-btn.is-active {
+  transform: scale(1.16);
+  border-color: var(--color-primary-accent, #8B9A6E);
+  box-shadow: 0 0 0 2px rgba(139, 154, 110, 0.25);
+}
+
+.blocks-filter-reset-btn {
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: none;
+  background: rgba(139, 154, 110, 0.12);
+  color: var(--color-sage-dark, #5c6b44);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.block-review-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: rgba(139, 154, 110, 0.12);
+  color: var(--color-sage-dark, #5c6b44);
+}
+
+.block-review-badge.is-learning {
+  background: rgba(179, 192, 207, 0.24);
+  color: var(--text-secondary);
+}
+
+.block-review-badge.is-due {
+  background: color-mix(in srgb, var(--color-warning, #d9822b) 15%, transparent);
+  color: #b45d14;
+}
+
+.block-review-badge.is-mastered {
+  background: rgba(139, 154, 110, 0.18);
+  color: var(--color-sage-dark, #4f6038);
+}
+
+html.dark .status-task-btn,
+html.dark .blocks-filter-select {
+  background: var(--color-bg-secondary, #252422);
+  border-color: rgba(255, 255, 255, 0.1);
+}
+
+html.dark .blocks-color-all-btn.is-active,
+html.dark .blocks-filter-reset-btn,
+html.dark .block-review-badge {
+  color: #b8cca9;
 }
 
 /* ===== Responsive Flex Optimization for Smaller Screens & 125%/150% DPI ===== */

@@ -217,8 +217,9 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch } from 'vue'
+import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import { renderMarkdown } from '@/utils/markdown'
+import { copyTextSafely } from '@/utils/clipboard'
 import {
   IconFileText,
   IconHistory,
@@ -311,6 +312,27 @@ const formData = ref({
   source: '手动添加'
 })
 
+const initialSnapshot = ref({
+  title: '',
+  content: '',
+  color: 'rgba(181,196,177,0.4)',
+})
+
+const captureInitialSnapshot = () => {
+  initialSnapshot.value = {
+    title: formData.value.title,
+    content: formData.value.content,
+    color: formData.value.color,
+  }
+}
+
+const isEditDirty = computed(() => {
+  if (currentMode.value === 'view') return false
+  return formData.value.title !== initialSnapshot.value.title
+    || formData.value.content !== initialSnapshot.value.content
+    || formData.value.color !== initialSnapshot.value.color
+})
+
 watch(
   [() => props.modelValue, () => props.mode],
   ([visible]) => {
@@ -326,6 +348,7 @@ watch(
           content: '',
           source: '手动创建'
         }
+        captureInitialSnapshot()
       } else if (props.mode === 'edit' && props.editBaseline) {
         const baseline = props.editBaseline
         formData.value = {
@@ -337,6 +360,7 @@ watch(
           content: baseline.content || '',
           source: baseline.source || '手动添加'
         }
+        captureInitialSnapshot()
       }
     } else {
       currentMode.value = 'view'
@@ -348,10 +372,19 @@ watch(
 watch(() => props.editBaseline, (current, previous) => {
   if (currentMode.value !== 'edit' || !current || !previous || current.id !== previous.id) return
   const draft = formData.value
-  if (draft.title === (previous.title || '')) draft.title = current.title || ''
-  if (draft.content === (previous.content || '')) draft.content = current.content || ''
+  if (draft.title === (previous.title || '')) {
+    draft.title = current.title || ''
+    initialSnapshot.value.title = draft.title
+  }
+  if (draft.content === (previous.content || '')) {
+    draft.content = current.content || ''
+    initialSnapshot.value.content = draft.content
+  }
   const defaultColor = 'rgba(181,196,177,0.4)'
-  if (draft.color === (previous.color || defaultColor)) draft.color = current.color || defaultColor
+  if (draft.color === (previous.color || defaultColor)) {
+    draft.color = current.color || defaultColor
+    initialSnapshot.value.color = draft.color
+  }
 })
 
 const isRenderView = ref(false)
@@ -393,13 +426,28 @@ const renderedContentHtml = computed(() => {
   return renderMarkdown(text)
 })
 
-const handleOverlayClose = (val: boolean) => {
-  if (!val) {
-    handleClose()
+const confirmDiscardIfDirty = async (): Promise<boolean> => {
+  if (!isEditDirty.value || props.isSaving) return true
+  try {
+    await ElMessageBox.confirm('当前有未保存的知识块修改，确定放弃修改并关闭吗？', '放弃修改', {
+      confirmButtonText: '放弃修改',
+      cancelButtonText: '继续编辑',
+      type: 'warning',
+    })
+    return true
+  } catch {
+    return false
   }
 }
 
-const handleClose = () => {
+const handleOverlayClose = async (val: boolean) => {
+  if (!val) {
+    await handleClose()
+  }
+}
+
+const handleClose = async () => {
+  if (!(await confirmDiscardIfDirty())) return
   currentMode.value = 'view'
   emit('update:mode', 'view')
   emit('update:modelValue', false)
@@ -410,9 +458,13 @@ const handleStartEdit = () => {
   emit('update:mode', 'edit')
 }
 
-const handleCancelEdit = () => {
+const handleCancelEdit = async () => {
+  if (!(await confirmDiscardIfDirty())) return
   if (currentMode.value === 'create') {
-    handleClose()
+    currentMode.value = 'view'
+    emit('update:mode', 'view')
+    emit('update:modelValue', false)
+    emit('close')
   } else {
     currentMode.value = 'view'
     emit('update:mode', 'view')
@@ -482,23 +534,39 @@ const handleDelete = () => {
   }).catch(() => {})
 }
 
-const handleCopy = () => {
+const handleCopy = async () => {
   const text = rawContent.value
   if (!text) return
-  if (navigator?.clipboard?.writeText) {
-    navigator.clipboard.writeText(text).then(() => {
-      copied.value = true
-      ElMessage.success('已复制到剪贴板')
-      setTimeout(() => {
-        copied.value = false
-      }, 2000)
-    }).catch(() => {
-      emit('copy', text)
-    })
-  } else {
-    emit('copy', text)
+  if (await copyTextSafely(text)) {
+    copied.value = true
+    ElMessage.success('已复制到剪贴板')
+    setTimeout(() => {
+      copied.value = false
+    }, 2000)
+    return
+  }
+  emit('copy', text)
+}
+
+const handleDialogKeydown = (event: KeyboardEvent) => {
+  if (!props.modelValue || currentMode.value === 'view') return
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+    event.preventDefault()
+    handleSave()
   }
 }
+
+onMounted(() => {
+  if (typeof window !== 'undefined') {
+    window.addEventListener('keydown', handleDialogKeydown)
+  }
+})
+
+onBeforeUnmount(() => {
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('keydown', handleDialogKeydown)
+  }
+})
 </script>
 
 <style scoped>

@@ -47,6 +47,10 @@
     <template v-else-if="statesLoaded || round">
       <!-- 1. 未进入轮次时的仪表盘视图：既饱满、又舒展的居中整合计划卡片 -->
       <div v-if="!round" class="subject-review__dashboard">
+        <div v-if="activeFocusState" class="subject-review__focus-banner" role="status">
+          <span>{{ focusHintText }}</span>
+          <button type="button" class="subject-review__focus-dismiss" @click="focusBannerDismissed = true">知道了</button>
+        </div>
         <div class="subject-review__plan-card">
           <!-- 头部学科信息与大尺寸仪表 -->
           <div class="subject-review__plan-top">
@@ -158,7 +162,10 @@
               <button
                 type="button"
                 class="subject-review__voluntary-btn"
-                :class="{ 'is-disabled': voluntaryCount === 0 }"
+                :class="{
+                  'is-disabled': voluntaryCount === 0,
+                  'subject-review__voluntary-btn--highlighted': activeFocusState === 'reviewing' || activeFocusState === 'mastered',
+                }"
                 :disabled="isLoading || !statesLoaded || voluntaryCount === 0"
                 :title="voluntaryCount > 0 ? `自测复习（从已学的 ${voluntaryCount} 个知识块中随机抽查 ${targetVoluntaryCount} 个）` : '暂无已学知识块可自测'"
                 aria-label="自测复习入口"
@@ -172,7 +179,10 @@
               <!-- 待学习面板 -->
               <div
                 class="subject-review__panel subject-review__panel--learn"
-                :class="{ 'subject-review__panel--disabled': !canStartLearning }"
+                :class="{
+                  'subject-review__panel--disabled': !canStartLearning,
+                  'subject-review__panel--highlighted': activeFocusState === 'learning',
+                }"
                 role="button"
                 tabindex="0"
                 @click="onPanelLearnClick"
@@ -207,7 +217,10 @@
               <!-- 待复习面板 -->
               <div
                 class="subject-review__panel subject-review__panel--review"
-                :class="{ 'subject-review__panel--disabled': !canStartReview }"
+                :class="{
+                  'subject-review__panel--disabled': !canStartReview,
+                  'subject-review__panel--highlighted': activeFocusState === 'due',
+                }"
                 role="button"
                 tabindex="0"
                 @click="onPanelReviewClick"
@@ -271,7 +284,8 @@
 
           <div class="subject-review__round-nav-right">
             <button type="button" class="subject-review__btn-ghost" @click="endRound">
-              结束本轮
+              <span>结束本轮</span>
+              <kbd class="subject-review__kbd" aria-hidden="true">Esc</kbd>
             </button>
           </div>
         </div>
@@ -321,7 +335,7 @@
 
             <div v-if="round.phase === 'REVIEW_RECALL' && !round.pendingCommand" class="subject-review__ratings subject-review__ratings--tiled">
               <button
-                v-for="rating in initialRatings"
+                v-for="(rating, idx) in initialRatings"
                 :key="rating.value"
                 type="button"
                 :class="`subject-review__rating-btn subject-review__rating-btn--${rating.value}`"
@@ -330,16 +344,19 @@
               >
                 <span class="subject-review__rating-dot"></span>
                 <span>{{ rating.label }}</span>
+                <kbd class="subject-review__kbd" aria-hidden="true">{{ idx + 1 }}</kbd>
               </button>
             </div>
             <div v-else-if="round.phase === 'FUZZY_RECALL' && !round.pendingCommand" class="subject-review__ratings">
               <button type="button" class="subject-review__reveal-text-btn subject-review__reveal-text-btn--primary" @click="revealAnswer">
                 <IconEye :size="15" :stroke-width="2.2" />
                 <span>展开核对</span>
+                <kbd class="subject-review__kbd subject-review__kbd--on-primary" aria-hidden="true">Space</kbd>
               </button>
               <button type="button" class="subject-review__rating-btn subject-review__rating-btn--AGAIN" :disabled="!canSubmitCurrentBlock" @click="correctCurrentReview">
                 <span class="subject-review__rating-dot"></span>
                 <span>忘记了</span>
+                <kbd class="subject-review__kbd" aria-hidden="true">3</kbd>
               </button>
             </div>
             <div v-else-if="!round.pendingCommand" class="subject-review__ratings">
@@ -349,6 +366,7 @@
                 @click="round.phase === 'LEARNING_READ' ? beginLearningRecall() : revealAnswer()"
               >
                 <span>{{ round.phase === 'LEARNING_READ' ? '开始回忆' : '展开核对' }}</span>
+                <kbd class="subject-review__kbd subject-review__kbd--on-primary" aria-hidden="true">Space</kbd>
                 <IconChevronRight :size="14" :stroke-width="2.2" />
               </button>
             </div>
@@ -363,6 +381,7 @@
                 @click="beginLearningRecall"
               >
                 <span>开始回忆</span>
+                <kbd class="subject-review__kbd subject-review__kbd--on-primary" aria-hidden="true">Space</kbd>
                 <IconChevronRight :size="14" :stroke-width="2.2" />
               </button>
             </div>
@@ -378,10 +397,12 @@
             <button type="button" class="subject-review__rating-btn subject-review__rating-btn--GOOD" :disabled="!canSubmitCurrentBlock" @click="confirmCurrentReview">
               <span class="subject-review__rating-dot"></span>
               <span>下一个</span>
+              <kbd class="subject-review__kbd" aria-hidden="true">Space</kbd>
             </button>
             <button type="button" class="subject-review__rating-btn subject-review__rating-btn--AGAIN" :disabled="!canSubmitCurrentBlock" @click="correctCurrentReview">
               <span class="subject-review__rating-dot"></span>
               <span>记错了</span>
+              <kbd class="subject-review__kbd" aria-hidden="true">2 / 3</kbd>
             </button>
           </div>
 
@@ -389,10 +410,12 @@
             <button type="button" class="subject-review__rating-btn subject-review__rating-btn--GOOD" @click="confirmCurrentReview">
               <span class="subject-review__rating-dot"></span>
               <span>下一个</span>
+              <kbd class="subject-review__kbd" aria-hidden="true">Space</kbd>
             </button>
             <button type="button" class="subject-review__rating-btn subject-review__rating-btn--AGAIN" :disabled="!canSubmitCurrentBlock" @click="correctCurrentReview">
               <span class="subject-review__rating-dot"></span>
               <span>记错了</span>
+              <kbd class="subject-review__kbd" aria-hidden="true">2 / 3</kbd>
             </button>
           </div>
 
@@ -400,10 +423,12 @@
             <button type="button" class="subject-review__rating-btn subject-review__rating-btn--GOOD" :disabled="!canSubmitCurrentBlock" @click="completeLearning">
               <span class="subject-review__rating-dot"></span>
               <span>完成学习</span>
+              <kbd class="subject-review__kbd" aria-hidden="true">Space</kbd>
             </button>
             <button type="button" class="subject-review__rating-btn subject-review__rating-btn--AGAIN" @click="failLearning">
               <span class="subject-review__rating-dot"></span>
               <span>继续学习</span>
+              <kbd class="subject-review__kbd" aria-hidden="true">2 / 3</kbd>
             </button>
           </div>
 
@@ -472,7 +497,12 @@
           </div>
         </div>
 
-        <section v-if="firstFeedbackRows.length" class="subject-review__round-summary subject-review__round-summary--hidden" aria-label="本轮首次反馈结果">
+        <section
+          v-if="firstFeedbackRows.length"
+          class="subject-review__round-summary"
+          :class="{ 'subject-review__round-summary--hidden': Boolean(currentBlock) }"
+          aria-label="本轮首次反馈结果"
+        >
           <p class="subject-review__summary-lead">
             首次选择：忘记 {{ firstFeedbackCounts.AGAIN }} · 模糊 {{ firstFeedbackCounts.HARD }} · 认识 {{ firstFeedbackCounts.GOOD }}
           </p>
@@ -511,7 +541,32 @@ import { mapKnowledgeBlockView, type KnowledgeBlockModel } from '@/services/doma
 import { renderMarkdown } from '@/utils/markdown'
 import { IconBook, IconRotate, IconChevronRight, IconArrowLeft, IconEye, IconCircleCheck } from '@tabler/icons-vue'
 
-const props = defineProps<{ subjectId: string }>()
+const props = defineProps<{
+  subjectId: string
+  initialReviewState?: 'learning' | 'reviewing' | 'due' | 'mastered' | null
+}>()
+const focusBannerDismissed = ref(false)
+watch(
+  () => [props.subjectId, props.initialReviewState],
+  () => {
+    focusBannerDismissed.value = false
+  },
+)
+const activeFocusState = computed(() => (focusBannerDismissed.value ? null : props.initialReviewState ?? null))
+const focusHintText = computed(() => {
+  switch (activeFocusState.value) {
+    case 'learning':
+      return '已为你定位「待学习」队列，可直接进入新知学习或错题重学'
+    case 'due':
+      return '已为你定位今日到期「待复习」队列，可直接点击「进入复习」开始'
+    case 'reviewing':
+      return '当前重点查看「复习中」知识块，可通过右上角「自测复习」随时抽查'
+    case 'mastered':
+      return '当前重点查看「已掌握」知识块，可通过「自测复习」进行随机巩固'
+    default:
+      return ''
+  }
+})
 const authStore = useAuthStore()
 const reviewStore = useReviewStore()
 const statsStore = useStatsStore()
@@ -1206,6 +1261,93 @@ watch(accountKey, () => {
 
 let stopProjectionListener: (() => void) | null = null
 
+function handleReviewKeydown(event: KeyboardEvent): void {
+  if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || event.isComposing) {
+    return
+  }
+  const target = event.target as { isContentEditable?: boolean; tagName?: string } | null
+  if (target && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT', 'OPTION'].includes(target.tagName ?? ''))) {
+    return
+  }
+  const activeRound = round.value
+  if (!activeRound) return
+  if (event.key === 'Escape') {
+    if (!isRecoveringRound.value) {
+      event.preventDefault()
+      endRound()
+    }
+    return
+  }
+  if (activeRound.pendingCommand || roundNeedsRestart.value || !currentBlock.value) return
+
+  const isSpace = event.key === ' ' || event.code === 'Space'
+  if (activeRound.phase === 'LEARNING_READ') {
+    if (isSpace) {
+      event.preventDefault()
+      beginLearningRecall()
+    }
+    return
+  }
+  if (activeRound.phase === 'LEARNING_RECALL') {
+    if (isSpace) {
+      event.preventDefault()
+      revealAnswer()
+    }
+    return
+  }
+  if (activeRound.phase === 'FUZZY_RECALL') {
+    if (isSpace) {
+      event.preventDefault()
+      revealAnswer()
+      return
+    }
+    if (event.key === '3' && canSubmitCurrentBlock.value) {
+      event.preventDefault()
+      void correctCurrentReview()
+    }
+    return
+  }
+  if (activeRound.phase === 'REVIEW_RECALL') {
+    if (!canSubmitCurrentBlock.value) return
+    if (event.key === '1') {
+      event.preventDefault()
+      void selectRating('GOOD')
+    } else if (event.key === '2') {
+      event.preventDefault()
+      void selectRating('HARD')
+    } else if (event.key === '3') {
+      event.preventDefault()
+      void selectRating('AGAIN')
+    }
+    return
+  }
+  if (activeRound.phase === 'REVIEW_CHECK' || activeRound.phase === 'FUZZY_CHECK') {
+    if (isSpace || event.key === '1') {
+      if (activeRound.phase === 'FUZZY_CHECK' || canSubmitCurrentBlock.value) {
+        event.preventDefault()
+        void confirmCurrentReview()
+      }
+      return
+    }
+    if ((event.key === '2' || event.key === '3') && canSubmitCurrentBlock.value) {
+      event.preventDefault()
+      void correctCurrentReview()
+    }
+    return
+  }
+  if (activeRound.phase === 'LEARNING_CHECK') {
+    if ((isSpace || event.key === '1') && canSubmitCurrentBlock.value) {
+      event.preventDefault()
+      void completeLearning()
+      return
+    }
+    if (event.key === '2' || event.key === '3') {
+      event.preventDefault()
+      failLearning()
+    }
+  }
+}
+
 onMounted(() => {
   clockTimer = setInterval(() => { now.value = Date.now() }, 30_000)
   stopProjectionListener = subscribeProjectionChange((change) => {
@@ -1215,6 +1357,7 @@ onMounted(() => {
     }
   })
   window.addEventListener('auralis-review-local-updated', onLocalReviewUpdated)
+  window.addEventListener('keydown', handleReviewKeydown)
   void refresh()
 })
 
@@ -1222,6 +1365,7 @@ onUnmounted(() => {
   if (clockTimer) clearInterval(clockTimer)
   stopProjectionListener?.()
   window.removeEventListener('auralis-review-local-updated', onLocalReviewUpdated)
+  window.removeEventListener('keydown', handleReviewKeydown)
 })
 
 function onLocalReviewUpdated(event: Event): void {
@@ -2774,6 +2918,65 @@ html.dark .subject-review__round-summary {
 
 .subject-review__round-summary--hidden {
   display: none !important;
+}
+
+.subject-review__focus-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 16px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--color-zen-sage) 12%, var(--color-bg-card));
+  border: 1px solid color-mix(in srgb, var(--color-zen-sage) 32%, transparent);
+  color: var(--text-primary);
+  font-size: 13px;
+}
+
+.subject-review__focus-dismiss {
+  border: none;
+  border-radius: 6px;
+  padding: 4px 10px;
+  background: color-mix(in srgb, var(--color-zen-sage) 18%, transparent);
+  color: var(--color-sage-dark, var(--text-primary));
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.subject-review__panel--highlighted {
+  border-color: var(--color-zen-sage);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-zen-sage) 22%, transparent), 0 8px 24px -4px rgba(0, 0, 0, 0.08);
+}
+
+.subject-review__voluntary-btn--highlighted {
+  border-color: var(--color-zen-sage);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-zen-sage) 22%, transparent);
+}
+
+.subject-review__kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid color-mix(in srgb, currentColor 24%, transparent);
+  background: color-mix(in srgb, currentColor 7%, transparent);
+  font-family: inherit;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  opacity: 0.78;
+}
+
+.subject-review__kbd--on-primary {
+  border-color: rgba(255, 255, 255, 0.35);
+  background: rgba(255, 255, 255, 0.14);
+}
+
+html.dark .subject-review__focus-banner {
+  background: rgba(139, 154, 110, 0.16);
+  border-color: rgba(139, 154, 110, 0.36);
 }
 
 @keyframes spin {
