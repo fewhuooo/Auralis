@@ -141,4 +141,13 @@ export const messages = {
   currentReference: { 'zh-CN': "当前参考：{name}", en: "Current reference: {name}", ja: "現在の参照資料：{name}" },
   currentReferenceList: { 'zh-CN': "当前参考 ({count} 份)：{names}", en: "Current references ({count}): {names}", ja: "現在の参照資料（{count} 件）：{names}" },
   justNow: { 'zh-CN': "刚刚", en: "Just now", ja: "たった今" },
+  chatHistory: { 'zh-CN': "历史对话", en: "Chat history", ja: "会話履歴" },
+  noChatHistory: { 'zh-CN': "暂无历史对话", en: "No chat history yet", ja: "会話履歴がありません" },
+  renameConversation: { 'zh-CN': "重命名对话", en: "Rename conversation", ja: "会話名を変更" },
+  deleteConversation: { 'zh-CN': "删除对话", en: "Delete conversation", ja: "会話を削除" },
+  lockedScopeSwitchHint: { 'zh-CN': "当前对话已锁定资料范围，可基于当前查看材料开启新对话。", en: "This chat is locked to earlier materials. Start a new chat for the current file.", ja: "この会話の参照範囲は固定されています。現在の資料で新しい会話を開始できます。" },
+  startNewChatForCurrentFile: { 'zh-CN': "基于当前材料开启新对话", en: "New chat for current file", ja: "現在の資料で新しい会話を開始" },
+  appendToNote: { 'zh-CN': "追加到笔记", en: "Append to note", ja: "ノートに追記" },
+  createTaskAction: { 'zh-CN': "记为任务", en: "Create task", ja: "タスクにする" },
+  saveAsTask: { 'zh-CN': "记为本学科任务", en: "Save as subject task", ja: "科目のタスクに追加" },
 } satisfies Record<string, Message>

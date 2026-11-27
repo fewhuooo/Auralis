@@ -617,8 +617,125 @@
             </div>
           </template>
         </div>
-        <button class="ai-clear" @click="clearChat" :title="t(messages.newConversationHint)" :aria-label="t(messages.refreshConversation)">
-          <IconRotate :size="16" :stroke-width="2" />
+        <div class="ai-header-actions">
+          <button
+            type="button"
+            class="ai-clear ai-history-toggle"
+            :class="{ 'is-active': showChatHistoryDrawer }"
+            :title="t(messages.chatHistory)"
+            :aria-label="t(messages.chatHistory)"
+            :aria-expanded="showChatHistoryDrawer"
+            @click="toggleChatHistoryDrawer"
+          >
+            <IconHistory :size="15" :stroke-width="2" />
+          </button>
+          <button class="ai-clear" @click="handleNewChatClick" :title="t(messages.newConversationHint)" :aria-label="t(messages.refreshConversation)">
+            <IconRotate :size="16" :stroke-width="2" />
+          </button>
+        </div>
+      </div>
+
+      <!-- AI Chat History Drawer -->
+      <div v-if="showChatHistoryDrawer" class="dropdown-mask" @click="showChatHistoryDrawer = false" style="position: fixed; inset: 0; z-index: 9;"></div>
+      <div v-if="showChatHistoryDrawer" class="ai-history-drawer" role="region" :aria-label="t(messages.chatHistory)" @click.stop>
+        <div class="ai-history-header">
+          <span class="ai-history-title">{{ t(messages.chatHistory) }}</span>
+          <button type="button" class="ai-history-close" @click="showChatHistoryDrawer = false" :aria-label="t(messages.clearSearch)">
+            <IconX :size="14" :stroke-width="2" />
+          </button>
+        </div>
+        <div v-if="isLoadingChatHistory" class="ai-history-empty">正在加载历史对话...</div>
+        <div v-else-if="subjectChatSessions.length === 0" class="ai-history-empty">{{ t(messages.noChatHistory) }}</div>
+        <div v-else class="ai-history-list">
+          <div
+            v-for="session in subjectChatSessions"
+            :key="session.id"
+            class="ai-history-item"
+            :class="{ 'is-active': session.id === chatStore.activeSessionId, 'is-disabled': isAiDisplayStreaming }"
+          >
+            <template v-if="renamingSessionId === session.id">
+              <input
+                v-model="renamingSessionTitle"
+                type="text"
+                class="ai-history-rename-input"
+                maxlength="240"
+                @keydown.enter.prevent="commitRenameSession(session)"
+                @keydown.esc.prevent="cancelRenameSession"
+                @click.stop
+              />
+              <button
+                type="button"
+                class="ai-history-action-btn"
+                title="保存"
+                @click.stop="commitRenameSession(session)"
+              >
+                <IconCheck :size="13" :stroke-width="2" />
+              </button>
+              <button
+                type="button"
+                class="ai-history-action-btn"
+                title="取消"
+                @click.stop="cancelRenameSession"
+              >
+                <IconX :size="13" :stroke-width="2" />
+              </button>
+            </template>
+            <template v-else>
+              <button
+                type="button"
+                class="ai-history-select-btn"
+                :disabled="isAiDisplayStreaming"
+                @click="selectHistorySession(session)"
+              >
+                <span class="ai-history-item-title">{{ session.title || '未命名对话' }}</span>
+                <span class="ai-history-item-meta">{{ timeAgo(session.updatedAt || session.createdAt || '') }}</span>
+              </button>
+              <div class="ai-history-item-actions">
+                <button
+                  type="button"
+                  class="ai-history-action-btn"
+                  :disabled="isAiDisplayStreaming"
+                  :title="t(messages.renameConversation)"
+                  :aria-label="t(messages.renameConversation)"
+                  @click.stop="startRenameSession(session)"
+                >
+                  <IconPencil :size="13" :stroke-width="1.9" />
+                </button>
+                <button
+                  type="button"
+                  class="ai-history-action-btn danger"
+                  :disabled="isAiDisplayStreaming"
+                  :title="t(messages.deleteConversation)"
+                  :aria-label="t(messages.deleteConversation)"
+                  @click.stop="deleteHistorySession(session)"
+                >
+                  <IconTrash :size="13" :stroke-width="1.9" />
+                </button>
+              </div>
+            </template>
+          </div>
+        </div>
+      </div>
+
+      <!-- Locked-Scope File Switch Prompt -->
+      <div v-if="showLockedScopeSwitchBanner && selectedFile" class="ai-scope-switch-banner" role="status">
+        <div class="ai-scope-switch-text">
+          <span class="ai-scope-switch-hint">{{ t(messages.lockedScopeSwitchHint) }}</span>
+          <button
+            type="button"
+            class="ai-scope-switch-cta"
+            @click="startNewChatForCurrentFile"
+          >
+            {{ t(messages.startNewChatForCurrentFile) }}
+          </button>
+        </div>
+        <button
+          type="button"
+          class="ai-scope-switch-close"
+          aria-label="忽略提示"
+          @click="dismissLockedScopeBanner"
+        >
+          <IconX :size="13" :stroke-width="2" />
         </button>
       </div>
 
@@ -686,7 +803,7 @@
                     :busy="!canSendWorkspaceChat"
                     @submit="submitChatActivity"
                   />
-                  <div class="chat-msg-citations" v-if="msg.citationFileNames && msg.citationFileNames.length > 0">
+                  <div class="chat-msg-citations" v-if="msg.citations && msg.citations.length > 0">
                     <button
                       type="button"
                       class="citation-collapse-pill"
@@ -694,20 +811,20 @@
                       @click="toggleCitations(msg.id)"
                     >
                       <IconFileText :size="12" :stroke-width="2" class="citation-title-icon" />
-                      <span>{{ t(messages.referencedSources, { count: msg.citationFileNames.length }) }}</span>
+                      <span>{{ t(messages.referencedSources, { count: msg.citations.length }) }}</span>
                       <IconChevronDown class="citation-chevron" :class="{ 'is-expanded': isCitationsExpanded(msg.id) }" :size="12" :stroke-width="2" />
                     </button>
                     <div v-if="isCitationsExpanded(msg.id)" class="citation-chips">
                       <button
-                        v-for="(fileName, idx) in msg.citationFileNames"
-                        :key="fileName"
+                        v-for="(cite, idx) in msg.citations"
+                        :key="`${cite.sourceId}-${cite.chunkId ?? idx}`"
                         type="button"
                         class="citation-chip"
-                        :title="t(messages.openSource, { name: fileName })"
-                        @click="handleCitationClick(fileName)"
+                        :title="cite.quote ? `${cite.sourceTitle}：${cite.quote}` : t(messages.openSource, { name: cite.sourceTitle })"
+                        @click="handleCitationClick(cite)"
                       >
                         <span class="citation-idx">[{{ idx + 1 }}]</span>
-                        <span class="citation-name">{{ fileName }}</span>
+                        <span class="citation-name">{{ cite.sourceTitle }}</span>
                       </button>
                     </div>
                   </div>
@@ -756,6 +873,22 @@
                   >
                     <IconPlus :size="12" :stroke-width="1.8" />
                     <span>{{ t(messages.saveReplyAsBlock) }}</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="chat-footer-btn"
+                    @click="appendAssistantReplyToNote(msg.content)"
+                  >
+                    <IconNotes :size="12" :stroke-width="1.8" />
+                    <span>{{ t(messages.appendToNote) }}</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="chat-footer-btn"
+                    @click="createTaskFromAssistantReply(msg.content)"
+                  >
+                    <IconCalendarPlus :size="12" :stroke-width="1.8" />
+                    <span>{{ t(messages.createTaskAction) }}</span>
                   </button>
                 </div>
               </div>
@@ -969,6 +1102,8 @@
       v-model="showTaskModal"
       :title="t(messages.createTask)"
       :submit-text="t(messages.addToSchedule)"
+      :initial-name="taskDraftTitle"
+      :initial-desc="taskDraftDesc"
       :fixed-subject-id="activeSubject?.id"
       :fixed-subject-name="activeSubject?.name"
       @submit="handleAddTask"
@@ -1026,7 +1161,9 @@ import {
   IconCheck,
   IconTrash,
   IconHistory,
-  IconCopy
+  IconCopy,
+  IconPencil,
+  IconCalendarPlus
 } from '@tabler/icons-vue'
 import 'element-plus/theme-chalk/el-notification.css'
 import 'element-plus/theme-chalk/el-message.css'
@@ -1056,10 +1193,12 @@ import { useSubjectStore } from '@/store/useSubjectStore'
 import { useTaskStore } from '@/store/useTaskStore'
 import { useAssetStore } from '@/store/useAssetStore'
 import { useSourceStore } from '@/store/useSourceStore'
-import { useChatStore } from '@/store/useChatStore'
+import { useChatStore, type ChatSession } from '@/store/useChatStore'
 import { useNoteStore } from '@/store/useNoteStore'
 import { useWorkspaceNavStore } from '@/store/useWorkspaceNavStore'
 import { useDocumentProcessingStore } from '@/store/useDocumentProcessingStore'
+import type { ChatCitationView } from '@/types/chatProtocol'
+import { copyTextSafely } from '@/utils/clipboard'
 import { getLocalRepository, getOverviewRepository } from '@/services/localDb'
 import { LocalConflictError } from '@/services/localRepository'
 import { OverviewGenerationService, hasUsableOverview } from '@/services/overviewGenerationService'
@@ -2183,20 +2322,46 @@ const handleRegisterFile = async (data: { file: File; name: string; subjectId: s
 
 // ===== Task Creation =====
 const showTaskModal = ref(false)
+const taskDraftTitle = ref('')
+const taskDraftDesc = ref('')
 
-const handleAddTask = async (taskData: { name: string; duration: number; due?: string; dueAt?: string }) => {
+const summarizeTaskTitle = (raw: string, fallback = '跟进学习任务') => {
+  const firstLine = raw
+    .split(/\r?\n/)
+    .map((line) => line.replace(/^[#>*\-\d.\s`]+/, '').trim())
+    .find(Boolean)
+  if (!firstLine) return fallback
+  return firstLine.length > 48 ? `${firstLine.slice(0, 48).trimEnd()}…` : firstLine
+}
+
+const openTaskModalWithDraft = (title: string, desc = '') => {
+  taskDraftTitle.value = title.trim().slice(0, 80)
+  taskDraftDesc.value = desc.trim().slice(0, 500)
+  showTaskModal.value = true
+}
+
+const createTaskFromAssistantReply = (content: string) => {
+  const clean = content.trim()
+  if (!clean) return
+  openTaskModalWithDraft(summarizeTaskTitle(clean, 'AI 对话学习任务'), clean.slice(0, 400))
+}
+
+const handleAddTask = async (taskData: { name: string; duration: number; due?: string; dueAt?: string; desc?: string }) => {
   if (!taskData.name.trim() || !activeSubject.value) return
   const s = activeSubject.value
+  const description = taskData.desc?.trim() || taskDraftDesc.value.trim() || '从学科工作区'
   await taskStore.addTask({
     title: taskData.name.trim(),
     subject: s.name,
-    description: '从学科工作区',
+    description,
     durationMinutes: taskData.duration,
     status: 'pending',
     subjectId: s.id,
     dueAt: taskData.dueAt,
   })
   showTaskModal.value = false
+  taskDraftTitle.value = ''
+  taskDraftDesc.value = ''
   ElNotification({ title: '已生成', type: 'success', position: 'top-right' })
 }
 
@@ -2399,23 +2564,27 @@ const handleDeleteBlock = async (id: string, version: number) => {
   closeBlockDialog()
   ElNotification({ title: '已在本机删除，等待同步', type: 'success', position: 'top-right' })
 }
-const handleCopyBlockContent = (c: string) => { if (c) { navigator.clipboard.writeText(c); ElNotification({ title: '已复制', type: 'success', position: 'top-right', duration: 2000 }) } }
+const handleCopyBlockContent = (c: string) => {
+  if (!c) return
+  void copyTextSafely(c).then((copied) => {
+    if (copied) ElNotification({ title: '已复制', type: 'success', position: 'top-right', duration: 2000 })
+  })
+}
 const copiedBlockId = ref<string | null>(null)
 let copyTimeout: ReturnType<typeof setTimeout> | null = null
 
-const handleCopyCardContent = (block: any) => {
+const handleCopyCardContent = (block: KnowledgeBlockModel) => {
   const text = block.content || ''
   if (!text) return
-  if (navigator?.clipboard?.writeText) {
-    navigator.clipboard.writeText(text).then(() => {
-      copiedBlockId.value = block.id
-      if (copyTimeout) clearTimeout(copyTimeout)
-      copyTimeout = setTimeout(() => {
-        copiedBlockId.value = null
-      }, 1500)
-      ElMessage.success('已复制知识内容')
-    }).catch(() => {})
-  }
+  void copyTextSafely(text).then((copied) => {
+    if (!copied) return
+    copiedBlockId.value = block.id
+    if (copyTimeout) clearTimeout(copyTimeout)
+    copyTimeout = setTimeout(() => {
+      copiedBlockId.value = null
+    }, 1500)
+    ElMessage.success('已复制知识内容')
+  })
 }
 const handleDeleteBlockCard = (id: string, version: number) => {
   void handleDeleteBlock(id, version)
@@ -2451,7 +2620,7 @@ interface ChatMsg {
   tools?: readonly ChatToolActivity[]
   processTimeline?: readonly ChatProcessTimelineItem[]
   quoteText?: string
-  citationFileNames?: string[]
+  citations?: ChatCitationView[]
   runId?: string
   attemptId?: string
 }
@@ -2534,7 +2703,7 @@ const chatMessages = computed<ChatMsg[]>(() => {
     tools: message.tools,
     processTimeline: message.processTimeline,
     quoteText: message.requestOptions?.selectionText,
-    citationFileNames: [],
+    citations: message.citations ?? [],
     runId: message.runId,
     attemptId: message.attemptId,
   }))
@@ -3197,51 +3366,6 @@ const isLastAssistantMessage = (msgId: string) => {
   return false
 }
 
-const copyTextSafely = async (text: string): Promise<boolean> => {
-  if (!text) return false
-  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-    try {
-      await navigator.clipboard.writeText(text)
-      return true
-    } catch {
-      // Fallback for non-HTTPS LAN origins
-    }
-  }
-  if (typeof document === 'undefined') return false
-  const prevFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null
-  const selection = typeof window !== 'undefined' ? window.getSelection() : null
-  const savedRanges: Range[] = []
-  if (selection && selection.rangeCount > 0) {
-    for (let i = 0; i < selection.rangeCount; i += 1) {
-      savedRanges.push(selection.getRangeAt(i).cloneRange())
-    }
-  }
-  const textarea = document.createElement('textarea')
-  textarea.value = text
-  textarea.setAttribute('readonly', 'true')
-  textarea.style.position = 'fixed'
-  textarea.style.top = '-9999px'
-  textarea.style.left = '-9999px'
-  document.body.appendChild(textarea)
-  textarea.select()
-  let copied = false
-  try {
-    copied = document.execCommand('copy')
-  } catch {
-    copied = false
-  } finally {
-    document.body.removeChild(textarea)
-    if (selection) {
-      selection.removeAllRanges()
-      for (const range of savedRanges) {
-        selection.addRange(range)
-      }
-    }
-    prevFocused?.focus?.()
-  }
-  return copied
-}
-
 const copyAssistantReply = async (content: string) => {
   const ok = await copyTextSafely(content)
   if (ok) {
@@ -3249,6 +3373,59 @@ const copyAssistantReply = async (content: string) => {
     return
   }
   ElNotification({ title: '复制失败', message: '当前环境不支持自动复制，请手动选择文本。', type: 'warning', position: 'top-right' })
+}
+
+const appendAssistantReplyToNote = async (content: string) => {
+  const trimmed = content.trim()
+  if (!trimmed || !subjectId.value) return
+  const targetSubjectId = subjectId.value
+  const loginGeneration = authStore.loginGeneration
+  try {
+    let savedNote = null
+    if (centerView.value === 'note' && activeNoteId.value) {
+      const currentNote = noteStore.getNoteById(activeNoteId.value)
+      if (currentNote && currentNote.subjectId === targetSubjectId) {
+        savedNote = await noteStore.appendToNote(currentNote.id, trimmed)
+      }
+    }
+    if (!savedNote && selectedFile.value) {
+      const file = selectedFile.value
+      const existingFileNote = noteStore.getFileAiNote(targetSubjectId, file.id)
+      savedNote = existingFileNote
+        ? await noteStore.appendToNote(existingFileNote.id, trimmed)
+        : await noteStore.createNote({
+          subjectId: targetSubjectId,
+          sourceId: file.id,
+          noteKind: 'FILE_AI',
+          title: `${file.name} · 笔记`,
+          contentMarkdown: trimmed,
+          sourceIngestionRevision: file.ingestionRevision ?? null,
+        })
+    }
+    if (!savedNote) {
+      const existingSubjectNote = noteStore.getSubjectAiNote(targetSubjectId)
+      savedNote = existingSubjectNote
+        ? await noteStore.appendToNote(existingSubjectNote.id, trimmed)
+        : await noteStore.createNote({
+          subjectId: targetSubjectId,
+          noteKind: 'SUBJECT_AI',
+          title: `${activeSubject.value?.name || '本学科'} · AI 笔记`,
+          contentMarkdown: trimmed,
+        })
+    }
+    if (!isComponentMounted || subjectId.value !== targetSubjectId || authStore.loginGeneration !== loginGeneration) {
+      return
+    }
+    if (savedNote && centerView.value === 'note') {
+      activeNoteId.value = savedNote.id
+    }
+    ElMessage.success('已追加到笔记')
+  } catch (error) {
+    if (!isComponentMounted || subjectId.value !== targetSubjectId || authStore.loginGeneration !== loginGeneration) {
+      return
+    }
+    ElMessage.error(error instanceof Error ? error.message : '追加到笔记失败')
+  }
 }
 
 const saveAssistantReplyAsBlock = (content: string) => {
@@ -3373,9 +3550,175 @@ const handleRecoverUnknown = async () => {
   }
 }
 
+const showChatHistoryDrawer = ref(false)
+const isLoadingChatHistory = ref(false)
+const renamingSessionId = ref<string | null>(null)
+const renamingSessionTitle = ref('')
+const dismissedLockedBannerKey = ref<string | null>(null)
+
+const subjectChatSessions = computed(() =>
+  chatStore.sessions.filter((session) => !session.subjectId || session.subjectId === subjectId.value),
+)
+
+const lockedScopeBannerKey = computed(() => {
+  if (!isScopeLocked.value || !selectedFile.value || !boundScope.value) return null
+  return `${chatStore.activeSessionId || ''}:${selectedFile.value.id}`
+})
+
+const showLockedScopeSwitchBanner = computed(() => {
+  const file = selectedFile.value
+  const scope = boundScope.value
+  if (!file || !scope || !isScopeLocked.value || isAiDisplayStreaming.value) return false
+  if (dismissedLockedBannerKey.value && dismissedLockedBannerKey.value === lockedScopeBannerKey.value) {
+    return false
+  }
+  if (scope.retrievalMode === 'SUBJECT') return false
+  if (scope.retrievalMode === 'AUTO') return scope.currentSourceId !== file.id
+  return !(scope.sourceIds || []).includes(file.id)
+})
+
+const dismissLockedScopeBanner = () => {
+  if (lockedScopeBannerKey.value) {
+    dismissedLockedBannerKey.value = lockedScopeBannerKey.value
+  }
+}
+
+const startNewChatForCurrentFile = () => {
+  const file = selectedFile.value
+  if (!file || isAiDisplayStreaming.value) return
+  dismissedLockedBannerKey.value = null
+  aiReferenceScope.value = 'AUTO'
+  selectedAiSourceIds.value = [file.id]
+  isAutoScrollLocked.value = false
+  if (!chatSessionInitialization) void startFreshChatSession(file.name, true)
+}
+
+const loadSubjectChatHistory = async () => {
+  const targetSubjectId = subjectId.value
+  const loginGeneration = authStore.loginGeneration
+  if (!targetSubjectId) return
+  isLoadingChatHistory.value = true
+  try {
+    await chatStore.loadSessions(targetSubjectId)
+  } catch (error) {
+    if (isComponentMounted && subjectId.value === targetSubjectId && authStore.loginGeneration === loginGeneration) {
+      ElMessage.error(error instanceof Error ? error.message : '加载历史对话失败')
+    }
+  } finally {
+    if (isComponentMounted && subjectId.value === targetSubjectId && authStore.loginGeneration === loginGeneration) {
+      isLoadingChatHistory.value = false
+    }
+  }
+}
+
+const toggleChatHistoryDrawer = () => {
+  showChatHistoryDrawer.value = !showChatHistoryDrawer.value
+  if (showChatHistoryDrawer.value) {
+    showModelMenu.value = false
+    void loadSubjectChatHistory()
+  } else {
+    renamingSessionId.value = null
+    renamingSessionTitle.value = ''
+  }
+}
+
+const selectHistorySession = async (session: ChatSession) => {
+  if (isAiDisplayStreaming.value || !subjectId.value) return
+  const targetSubjectId = subjectId.value
+  const loginGeneration = authStore.loginGeneration
+  try {
+    await chatStore.loadMessages(session.id)
+    if (!isComponentMounted || subjectId.value !== targetSubjectId || authStore.loginGeneration !== loginGeneration) {
+      return
+    }
+    workspaceChatSession.value = { subjectId: targetSubjectId, sessionId: session.id }
+    isAutoScrollLocked.value = false
+    showChatHistoryDrawer.value = false
+    scrollChatToBottom()
+  } catch (error) {
+    if (isComponentMounted && subjectId.value === targetSubjectId && authStore.loginGeneration === loginGeneration) {
+      ElMessage.error(error instanceof Error ? error.message : '加载历史对话失败')
+    }
+  }
+}
+
+const startRenameSession = (session: ChatSession) => {
+  renamingSessionId.value = session.id
+  renamingSessionTitle.value = session.title || ''
+}
+
+const cancelRenameSession = () => {
+  renamingSessionId.value = null
+  renamingSessionTitle.value = ''
+}
+
+const commitRenameSession = async (session: ChatSession) => {
+  const nextTitle = renamingSessionTitle.value.trim()
+  if (!nextTitle) {
+    cancelRenameSession()
+    return
+  }
+  const targetSubjectId = subjectId.value
+  const loginGeneration = authStore.loginGeneration
+  try {
+    await chatStore.renameSession(session.id, nextTitle)
+    if (!isComponentMounted || subjectId.value !== targetSubjectId || authStore.loginGeneration !== loginGeneration) {
+      return
+    }
+    cancelRenameSession()
+    ElMessage.success('对话已重命名')
+  } catch (error) {
+    if (isComponentMounted && subjectId.value === targetSubjectId && authStore.loginGeneration === loginGeneration) {
+      ElMessage.error(error instanceof Error ? error.message : '重命名对话失败')
+    }
+  }
+}
+
+const deleteHistorySession = async (session: ChatSession) => {
+  if (isAiDisplayStreaming.value) return
+  try {
+    await ElMessageBox.confirm(
+      `确定删除对话“${session.title || '未命名对话'}”吗？删除后无法恢复。`,
+      '删除对话',
+      {
+        type: 'warning',
+        confirmButtonText: '删除',
+        cancelButtonText: '取消',
+      },
+    )
+  } catch {
+    return
+  }
+  const targetSubjectId = subjectId.value
+  const loginGeneration = authStore.loginGeneration
+  const wasActive = session.id === chatStore.activeSessionId
+  try {
+    await chatStore.deleteSession(session.id)
+    if (!isComponentMounted || subjectId.value !== targetSubjectId || authStore.loginGeneration !== loginGeneration) {
+      return
+    }
+    if (renamingSessionId.value === session.id) cancelRenameSession()
+    if (wasActive) {
+      workspaceChatSession.value = null
+      void startFreshChatSession('学科对话', false)
+    }
+    ElMessage.success('对话已删除')
+  } catch (error) {
+    if (isComponentMounted && subjectId.value === targetSubjectId && authStore.loginGeneration === loginGeneration) {
+      ElMessage.error(error instanceof Error ? error.message : '删除对话失败')
+    }
+  }
+}
+
 const clearChat = () => {
   isAutoScrollLocked.value = false
   if (!chatSessionInitialization) void startFreshChatSession('学科对话', true)
+}
+
+const handleNewChatClick = () => {
+  showChatHistoryDrawer.value = false
+  dismissedLockedBannerKey.value = null
+  clearChat()
 }
 
 const submitChatActivity = async (questionId: string, answer: import('@/types/chatContent').ChatActivityAnswer) => {
@@ -3392,13 +3735,20 @@ const submitChatActivity = async (questionId: string, answer: import('@/types/ch
   }
 }
 
-const handleCitationClick = (fileName: string) => {
-  const match = activeSourceFiles.value.find(
-    (f) => f.name === fileName || f.name.toLowerCase() === fileName.toLowerCase() || f.name.includes(fileName) || fileName.includes(f.name)
+const handleCitationClick = (cite: ChatCitationView) => {
+  const byId = cite.sourceId
+    ? activeSourceFiles.value.find((f) => f.id === cite.sourceId)
+    : undefined
+  const titleLower = cite.sourceTitle.toLowerCase()
+  const match = byId || activeSourceFiles.value.find(
+    (f) => f.name === cite.sourceTitle || f.name.toLowerCase() === titleLower || f.name.includes(cite.sourceTitle) || cite.sourceTitle.includes(f.name),
   )
-  if (match) {
-    void selectFile(match.id)
+  if (!match) {
+    ElMessage.info('未在当前学科资料中找到该来源文件')
+    return
   }
+  centerView.value = 'preview'
+  void selectFile(match.id)
 }
 
 const updateSelectionPosition = (scope: 'preview' | 'chat') => {
@@ -3856,6 +4206,10 @@ watch(() => subjectId.value, () => {
   if (centerView.value === 'note') {
     centerView.value = 'overview'
   }
+  showChatHistoryDrawer.value = false
+  renamingSessionId.value = null
+  renamingSessionTitle.value = ''
+  dismissedLockedBannerKey.value = null
   void noteStore.loadLocalNotes()
 })
 
@@ -6893,6 +7247,264 @@ html.dark .btn-primary:hover { background: #b0c2a7; box-shadow: 0 4px 12px rgba(
 .ai-model-switch.is-locked {
   opacity: 0.62;
   cursor: not-allowed;
+}
+
+.ai-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.ai-history-toggle.is-active {
+  background: rgba(139, 154, 110, 0.16);
+  border-color: rgba(139, 154, 110, 0.45);
+  color: var(--color-primary-accent, #8B9A6E);
+}
+
+.ai-history-drawer {
+  position: absolute;
+  top: 64px;
+  left: 16px;
+  right: 16px;
+  z-index: 12;
+  max-height: 360px;
+  display: flex;
+  flex-direction: column;
+  padding: 10px;
+  border-radius: 14px;
+  background: var(--color-bg-tertiary, #FAF7F2);
+  border: 0.5px solid var(--border-default);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.1), 0 3px 10px rgba(0, 0, 0, 0.05);
+}
+
+.ai-history-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px 6px 8px;
+  border-bottom: 0.5px solid var(--border-subtle);
+}
+
+.ai-history-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-secondary);
+}
+
+.ai-history-close {
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.ai-history-close:hover {
+  background: rgba(0, 0, 0, 0.05);
+  color: var(--text-primary);
+}
+
+.ai-history-empty {
+  padding: 24px 12px;
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+
+.ai-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 8px;
+  overflow-y: auto;
+}
+
+.ai-history-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.ai-history-item:hover {
+  background: rgba(0, 0, 0, 0.035);
+}
+
+.ai-history-item.is-active {
+  background: var(--color-primary-light, rgba(139, 154, 110, 0.12));
+  border-color: rgba(139, 154, 110, 0.3);
+}
+
+.ai-history-item.is-disabled {
+  opacity: 0.65;
+}
+
+.ai-history-select-btn {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  border: none;
+  background: transparent;
+  padding: 0;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ai-history-select-btn:disabled {
+  cursor: not-allowed;
+}
+
+.ai-history-item-title {
+  width: 100%;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ai-history-item-meta {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.ai-history-item-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.ai-history-action-btn {
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.ai-history-action-btn:hover:not(:disabled) {
+  background: rgba(0, 0, 0, 0.06);
+  color: var(--text-primary);
+}
+
+.ai-history-action-btn.danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--color-danger, #c0392b) 12%, transparent);
+  color: var(--color-danger, #c0392b);
+}
+
+.ai-history-action-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.ai-history-rename-input {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--color-primary-accent, #8B9A6E);
+  background: var(--color-bg-card, #ffffff);
+  color: var(--text-primary);
+  font-size: 12.5px;
+  outline: none;
+}
+
+.ai-scope-switch-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0 18px 8px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--color-zen-sage, #8B9A6E) 9%, var(--color-bg-card, #ffffff));
+  border: 1px solid color-mix(in srgb, var(--color-zen-sage, #8B9A6E) 25%, transparent);
+}
+
+.ai-scope-switch-text {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ai-scope-switch-hint {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.ai-scope-switch-cta {
+  padding: 3px 9px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--color-zen-sage, #8B9A6E) 35%, transparent);
+  background: var(--color-bg-card, #ffffff);
+  color: var(--color-sage-dark, #5c6b44);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.ai-scope-switch-cta:hover {
+  background: var(--color-zen-sage, #8B9A6E);
+  color: #ffffff;
+}
+
+.ai-scope-switch-close {
+  width: 22px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+html.dark .ai-history-drawer {
+  background: var(--color-bg-secondary, #252422);
+  border-color: rgba(255, 255, 255, 0.1);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.42);
+}
+
+html.dark .ai-history-item:hover {
+  background: rgba(255, 255, 255, 0.05);
+}
+
+html.dark .ai-history-rename-input,
+html.dark .ai-scope-switch-cta {
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text-primary);
+}
+
+html.dark .ai-scope-switch-banner {
+  background: rgba(139, 154, 110, 0.14);
+  border-color: rgba(139, 154, 110, 0.28);
 }
 
 html.dark .citation-collapse-pill {

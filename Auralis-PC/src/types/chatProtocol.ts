@@ -60,6 +60,14 @@ export interface ActiveChatRun {
   updatedAt?: string
 }
 
+export interface ChatCitationView {
+  sourceId: string
+  sourceTitle: string
+  chunkId?: string | null
+  chunkIndex?: number | null
+  quote?: string | null
+}
+
 export interface ChatMessageDetail {
   id: string
   messageSequence?: number
@@ -70,6 +78,7 @@ export interface ChatMessageDetail {
   errorCode?: string
   createdAt?: string
   parts: ChatContentPart[]
+  citations?: ChatCitationView[]
   chatProtocolVersion?: number | null
   reasoningText?: string
   tools?: import('../services/aiStreamReducer').ChatToolActivity[]

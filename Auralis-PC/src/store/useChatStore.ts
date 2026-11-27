@@ -8,6 +8,7 @@ import {
   getConversation,
   listConversations,
   recoverChatRunAttempt,
+  renameConversation,
   retryChatRun,
   type ChatConversationDetail,
   type ChatRunStatus,
@@ -21,6 +22,7 @@ import { AiStreamController } from '@/services/aiStreamController'
 import {
   buildFallbackProcessTimeline,
   createChatStreamState,
+  normalizeChatCitations,
   projectToolTrace,
   reconcileProcessMetadata,
   reduceChatStreamEvent,
@@ -30,7 +32,7 @@ import {
 } from '@/services/aiStreamReducer'
 import { projectChatContentParts } from '@/services/chatContentProjection'
 import type { ChatActivityAnswer, ChatActivityDraft, ChatBlockPart, ChatContentPart } from '@/types/chatContent'
-import type { ChatScopeState, ChatConversationScope } from '@/types/chatProtocol'
+import type { ChatCitationView, ChatScopeState, ChatConversationScope } from '@/types/chatProtocol'
 
 export interface ChatRequestOptions {
   subjectId?: string
@@ -123,6 +125,7 @@ export interface ChatMessage {
   status: 'COMPLETED' | 'INTERRUPTED' | 'FAILED' | 'PENDING'
   content: string
   parts: ChatContentPart[]
+  citations?: ChatCitationView[]
   reasoningText?: string
   runId?: string
   attemptId?: string
@@ -254,6 +257,7 @@ export const useChatStore = defineStore('chat', () => {
       })
     }
     const mappedTools = projectToolTrace(view.tools)
+    const citations = normalizeChatCitations((view as { citations?: unknown }).citations)
     return {
       id: view.id,
       serverMessageId: view.id,
@@ -262,6 +266,7 @@ export const useChatStore = defineStore('chat', () => {
       status: view.status,
       content: view.content || '',
       parts,
+      citations,
       reasoningText: view.reasoningText || '',
       tools: mappedTools,
       processTimeline: buildFallbackProcessTimeline(view.reasoningText || '', mappedTools),
@@ -270,11 +275,15 @@ export const useChatStore = defineStore('chat', () => {
     }
   }
 
-  async function loadSessions(): Promise<ChatSession[]> {
-    const isCurrent = conversationGuard()
-    const views = await listConversations()
-    if (!isCurrent()) throw new SyncScopeChangedError()
-    sessions.value = (views || []).map((view) => mapSession(view))
+  async function loadSessions(subjectId?: string): Promise<ChatSession[]> {
+    const auth = useAuthStore()
+    const loginGeneration = auth.loginGeneration
+    const ownerId = auth.user?.id
+    const views = await listConversations(subjectId)
+    if (auth.loginGeneration !== loginGeneration || auth.user?.id !== ownerId) {
+      throw new SyncScopeChangedError()
+    }
+    sessions.value = (views || []).map((view) => mapSession(view, subjectId))
     return sessions.value
   }
 
@@ -669,6 +678,11 @@ export const useChatStore = defineStore('chat', () => {
       status,
       content: eventState.publicText || existing?.content || '',
       parts: eventState.parts && eventState.parts.length > 0 ? [...eventState.parts] : existing?.parts ? [...existing.parts] : [],
+      citations: eventState.citations && eventState.citations.length > 0
+        ? [...eventState.citations]
+        : existing?.citations
+          ? [...existing.citations]
+          : [],
       reasoningText: eventState.reasoningText || existing?.reasoningText || '',
       runId: eventState.runId || existing?.runId,
       attemptId: eventState.attemptId || existing?.attemptId,
@@ -844,6 +858,31 @@ export const useChatStore = defineStore('chat', () => {
     }
   }
 
+  async function syncSessionTitleAfterTurn(targetSessionId: string): Promise<void> {
+    const session = sessions.value.find((item) => item.id === targetSessionId)
+    if (!session) return
+    const auth = useAuthStore()
+    const loginGeneration = auth.loginGeneration
+    const ownerId = auth.user?.id
+    try {
+      const detail = await getConversation(session.remoteId)
+      if (auth.loginGeneration !== loginGeneration || auth.user?.id !== ownerId) return
+      const target = sessions.value.find((item) => item.id === targetSessionId)
+      if (!target) return
+      if (detail.title && detail.title.trim()) {
+        target.title = detail.title.trim()
+      }
+      if (typeof detail.version === 'number') {
+        target.version = detail.version
+      }
+      if (detail.updatedAt) {
+        target.updatedAt = detail.updatedAt
+      }
+    } catch {
+      // Non-critical background title sync.
+    }
+  }
+
   function finishStream(messageId: string, state: ChatStreamState, targetSessionId: string): void {
     activeRun.value = null
     const user = messages.value.find((message) => message.id === messageId)
@@ -852,6 +891,10 @@ export const useChatStore = defineStore('chat', () => {
     if (state.replyMessageId) {
       upsertAssistant(state, state.replyMessageId, state.terminal === 'FAILED' ? 'FAILED'
         : state.terminal === 'COMPLETED' ? 'COMPLETED' : 'INTERRUPTED', targetSessionId)
+    }
+
+    if (state.terminal === 'COMPLETED') {
+      void syncSessionTitleAfterTurn(targetSessionId)
     }
 
     if (!state.terminal || state.terminal === 'FAILED') {
@@ -1176,6 +1219,29 @@ export const useChatStore = defineStore('chat', () => {
     }
   }
 
+  async function renameSession(sessionId: string, title: string): Promise<ChatSession | null> {
+    const trimmed = title.trim().slice(0, 240)
+    if (!trimmed) return null
+    const session = sessions.value.find((item) => item.id === sessionId)
+    if (!session) return null
+    const auth = useAuthStore()
+    const loginGeneration = auth.loginGeneration
+    const ownerId = auth.user?.id
+    const updated = await renameConversation(session.remoteId, {
+      baseVersion: session.version,
+      title: trimmed,
+    })
+    if (auth.loginGeneration !== loginGeneration || auth.user?.id !== ownerId) {
+      throw new SyncScopeChangedError()
+    }
+    const target = sessions.value.find((item) => item.id === sessionId)
+    if (!target) return null
+    target.title = updated.title?.trim() || trimmed
+    target.version = typeof updated.version === 'number' ? updated.version : target.version + 1
+    if (updated.updatedAt) target.updatedAt = updated.updatedAt
+    return target
+  }
+
   async function deleteSession(sessionId: string): Promise<void> {
     const session = sessions.value.find((item) => item.id === sessionId)
     if (!session) return
@@ -1255,6 +1321,7 @@ export const useChatStore = defineStore('chat', () => {
     requestCancel,
     abortStream,
     clearActiveConversation,
+    renameSession,
     deleteSession,
   }
 })

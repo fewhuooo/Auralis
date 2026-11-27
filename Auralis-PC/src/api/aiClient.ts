@@ -103,8 +103,20 @@ export function testAiConnection(provider: CanonicalAiProvider): Promise<AiConne
   return request.post(`/api/ai/settings/${encodeURIComponent(provider)}/test-connection`) as unknown as Promise<AiConnectionTestView>
 }
 
-export function listConversations(): Promise<ChatConversationListItem[]> {
-  return request.get('/api/ai/conversations') as unknown as Promise<ChatConversationListItem[]>
+export function listConversations(subjectId?: string): Promise<ChatConversationListItem[]> {
+  return request.get('/api/ai/conversations', {
+    params: subjectId ? { subjectId } : undefined,
+  }) as unknown as Promise<ChatConversationListItem[]>
+}
+
+export function renameConversation(
+  conversationId: string,
+  data: { baseVersion: number; title: string },
+): Promise<ConversationView> {
+  return request.patch(
+    `/api/ai/conversations/${encodeURIComponent(conversationId)}`,
+    data,
+  ) as unknown as Promise<ConversationView>
 }
 
 export function createConversation(data: ConversationCommand): Promise<ConversationView> {
@@ -206,6 +218,7 @@ export const useAiApi = {
   listConversations,
   createConversation,
   getConversation,
+  renameConversation,
   deleteConversation,
   streamAiMessage,
   getChatRunStatus,

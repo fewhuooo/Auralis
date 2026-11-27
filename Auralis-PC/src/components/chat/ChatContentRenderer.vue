@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import ChatActivityCard from '@/components/chat/ChatActivityCard.vue'
 import ChatContentBlock from '@/components/chat/ChatContentBlock.vue'
 import { createChatContentProjectionState, getChatActivityDraft, projectChatContentParts, updateChatActivityDraft } from '@/services/chatContentProjection'
 import { createSmoothStreamBuffer, type SmoothStreamController } from '@/services/smoothStreamBuffer'
 import { useChatStore } from '@/store/useChatStore'
 import { resolveStreamTextDrainAction } from '@/utils/chatProcessFormat'
+import { copyTextSafely } from '@/utils/clipboard'
+import { openSafeExternalUrl } from '@/utils/externalLink'
 import { renderMarkdown } from '@/utils/markdown'
 import type { ChatActivityAnswer, ChatActivityDraft, ChatContentPart, ChatContentProjectionState } from '@/types/chatContent'
 
@@ -62,7 +64,70 @@ smoothBuffer = createSmoothStreamBuffer(
   },
 )
 
+const containerRef = ref<HTMLElement | null>(null)
+const copyResetTimers = new Set<ReturnType<typeof setTimeout>>()
+
+function enhanceCodeBlocks(): void {
+  const root = containerRef.value
+  if (!root || typeof document === 'undefined') return
+  const blocks = root.querySelectorAll('pre')
+  blocks.forEach((pre) => {
+    if (pre.dataset.copyEnhanced === 'true') return
+    pre.dataset.copyEnhanced = 'true'
+    const btn = document.createElement('button')
+    btn.type = 'button'
+    btn.className = 'chat-code-copy-btn'
+    btn.setAttribute('aria-label', '复制代码')
+    btn.textContent = '复制'
+    pre.appendChild(btn)
+  })
+}
+
+async function handleContentClick(event: MouseEvent): Promise<void> {
+  const target = event.target as HTMLElement | null
+  if (!target) return
+
+  const copyBtn = target.closest('.chat-code-copy-btn') as HTMLButtonElement | null
+  if (copyBtn) {
+    event.preventDefault()
+    event.stopPropagation()
+    const pre = copyBtn.closest('pre')
+    const codeText = pre?.querySelector('code')?.textContent ?? ''
+    const fallbackText = Array.from(pre?.childNodes ?? [])
+      .filter((node) => node !== copyBtn)
+      .map((node) => node.textContent ?? '')
+      .join('')
+    const text = codeText || fallbackText
+    if (await copyTextSafely(text)) {
+      copyBtn.textContent = '已复制'
+      copyBtn.classList.add('is-copied')
+      const timer = setTimeout(() => {
+        copyResetTimers.delete(timer)
+        copyBtn.textContent = '复制'
+        copyBtn.classList.remove('is-copied')
+      }, 1500)
+      copyResetTimers.add(timer)
+    }
+    return
+  }
+
+  const anchor = target.closest('a') as HTMLAnchorElement | null
+  if (!anchor) return
+  const rawHref = anchor.getAttribute('href')
+  if (!rawHref || rawHref.startsWith('#')) return
+  event.preventDefault()
+  openSafeExternalUrl(rawHref)
+}
+
+onMounted(() => {
+  void nextTick(enhanceCodeBlocks)
+})
+
 onBeforeUnmount(() => {
+  for (const timer of copyResetTimers) {
+    clearTimeout(timer)
+  }
+  copyResetTimers.clear()
   smoothBuffer?.destroy()
   smoothBuffer = null
   updateDrainingState(false)
@@ -130,6 +195,14 @@ watch(
   { immediate: true, deep: true },
 )
 
+watch(
+  [() => projection.parts, () => props.streaming, () => props.settling],
+  () => {
+    void nextTick(enhanceCodeBlocks)
+  },
+  { flush: 'post', deep: true },
+)
+
 function isPartActivelyStreaming(index: number): boolean {
   return index === projection.parts.length - 1 && (props.streaming || isTextStreamingActive.value)
 }
@@ -163,7 +236,7 @@ function onSubmit(questionId: string, answer: ChatActivityAnswer): void {
 </script>
 
 <template>
-  <div class="chat-content-renderer">
+  <div ref="containerRef" class="chat-content-renderer" @click="handleContentClick">
     <!-- 块级 AST 冻结：通过 v-memo 隔离历史已完成块，仅活跃的末尾块进行响应式重绘 -->
     <template v-for="(part, index) in projection.parts" :key="part.kind === 'block' ? part.componentId : part.id">
       <div
@@ -277,9 +350,10 @@ function onSubmit(questionId: string, answer: ChatActivityAnswer): void {
 }
 
 .chat-content-renderer__text :deep(pre) {
+  position: relative;
   overflow: auto;
   max-width: 100%;
-  padding: 12px 14px;
+  padding: 28px 14px 12px;
   border: 1px solid var(--border-subtle, #e0deda);
   border-radius: 10px;
   background: var(--color-bg-card, #ffffff);
@@ -288,6 +362,28 @@ function onSubmit(questionId: string, answer: ChatActivityAnswer): void {
   font-size: 12.5px;
   line-height: 1.55;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.02);
+}
+
+.chat-content-renderer__text :deep(.chat-code-copy-btn) {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  border: 1px solid var(--border-subtle, rgba(0, 0, 0, 0.1));
+  border-radius: 6px;
+  padding: 2px 8px;
+  background: var(--color-bg-primary, #F7F2EB);
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.chat-content-renderer__text :deep(.chat-code-copy-btn:hover),
+.chat-content-renderer__text :deep(.chat-code-copy-btn.is-copied) {
+  color: var(--color-primary-accent, #6B7B5C);
+  border-color: rgba(139, 154, 110, 0.45);
 }
 
 .chat-content-renderer__text :deep(pre code) {

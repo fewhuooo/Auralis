@@ -1,6 +1,33 @@
-import type { ChatStreamEnvelope } from '../types/chatProtocol.ts'
+import type { ChatCitationView, ChatStreamEnvelope } from '../types/chatProtocol.ts'
 import type { ChatBlockPart, ChatContentPart } from '../types/chatContent.ts'
 import { projectChatContentPart } from './chatContentProjection.ts'
+
+export function normalizeChatCitations(raw: unknown): ChatCitationView[] {
+  if (!Array.isArray(raw)) return []
+  const result: ChatCitationView[] = []
+  const seen = new Set<string>()
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue
+    const item = entry as Record<string, unknown>
+    const sourceId = typeof item.sourceId === 'string' ? item.sourceId.trim() : ''
+    const sourceTitle = typeof item.sourceTitle === 'string' ? item.sourceTitle.trim() : ''
+    if (!sourceId || !sourceTitle) continue
+    const chunkId = typeof item.chunkId === 'string' && item.chunkId.trim() ? item.chunkId.trim() : null
+    const chunkIndex = typeof item.chunkIndex === 'number' && Number.isInteger(item.chunkIndex) ? item.chunkIndex : null
+    const quote = typeof item.quote === 'string' && item.quote.trim() ? item.quote.trim() : null
+    const key = chunkId ? `${sourceId}::${chunkId}` : `${sourceId}::${chunkIndex ?? ''}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    result.push({
+      sourceId,
+      sourceTitle,
+      chunkId,
+      chunkIndex,
+      quote,
+    })
+  }
+  return result
+}
 
 export interface ChatToolActivity {
   id: string
@@ -210,6 +237,7 @@ export interface ChatStreamState {
   publicText: string
   reasoningText?: string
   parts: readonly ChatContentPart[]
+  citations?: readonly ChatCitationView[]
   tools: readonly ChatToolActivity[]
   processTimeline: readonly ChatProcessTimelineItem[]
   executionActive: boolean
@@ -224,6 +252,7 @@ export function createChatStreamState(initial?: Partial<ChatStreamState>): ChatS
     publicText: '',
     reasoningText: '',
     parts: [],
+    citations: [],
     tools: [],
     processTimeline: [],
     executionActive: true,
@@ -541,6 +570,9 @@ export function reduceChatStreamEvent(state: ChatStreamState, event: ChatStreamE
       next = {
         ...next,
         parts: markPendingBlocksInvalid(next.parts),
+        citations: event.payload.citations !== undefined
+          ? normalizeChatCitations(event.payload.citations)
+          : next.citations,
         executionActive: event.payload.executionActive === true,
         terminal: 'COMPLETED',
       }
