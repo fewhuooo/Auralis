@@ -41,6 +41,8 @@ test('timeline uses weekly editorial two-column layout, continuous grid, and sid
 test('timeline renders scheduled tasks with past strike-through and hides resize handles on immutable cards', () => {
   assert.match(timeline, /isScheduledTaskPast\(task,\s*currentNow\.value\)/)
   assert.match(timeline, /'is-past':\s*ev\.isPast\s*&&\s*!isCompletedTask\(ev\.task\)/)
+  assert.match(timeline, /'is-compact':\s*ev\.endMin - ev\.startMin < 45/)
+  assert.match(timeline, /class="event-card-compact-row"/)
   assert.match(timeline, /text-decoration:\s*line-through/)
   assert.match(timeline, /v-if="!ev\.isImmutable"\s+class="resize-handle is-top"/)
   assert.match(timeline, /v-if="!ev\.isImmutable"\s+class="resize-handle is-bottom"/)

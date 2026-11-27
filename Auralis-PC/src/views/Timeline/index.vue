@@ -856,22 +856,22 @@ function detachGlobalPointerListeners(): void {
 
 function eventCardStyle(ev: PositionedDayEvent<WeekCardEvent>): Record<string, string> {
   const pxPerMin = WEEK_HOUR_HEIGHT / 60
-  const top = ev.startMin * pxPerMin
-  const height = Math.max(22, (ev.endMin - ev.startMin) * pxPerMin - 2)
+  const top = ev.startMin * pxPerMin + 1
+  const height = Math.max(24, (ev.endMin - ev.startMin) * pxPerMin - 3)
   const widthPct = 100 / Math.max(1, ev.colCount)
   const leftPct = ev.colIndex * widthPct
   return {
     top: `${top}px`,
     height: `${height}px`,
-    left: `calc(${leftPct}% + 2px)`,
-    width: `calc(${widthPct}% - 4px)`,
+    left: `calc(${leftPct}% + 3px)`,
+    width: `calc(${widthPct}% - 6px)`,
   }
 }
 
 function ghostBlockStyle(ghost: GridGhost): Record<string, string> {
   const pxPerMin = WEEK_HOUR_HEIGHT / 60
-  const top = ghost.startMin * pxPerMin
-  const height = Math.max(20, (ghost.endMin - ghost.startMin) * pxPerMin - 2)
+  const top = ghost.startMin * pxPerMin + 1
+  const height = Math.max(24, (ghost.endMin - ghost.startMin) * pxPerMin - 3)
   return {
     top: `${top}px`,
     height: `${height}px`,
@@ -1078,8 +1078,11 @@ onBeforeUnmount(() => {
                   'is-cancelled': isCancelledTask(ev.task),
                   'is-past': ev.isPast && !isCompletedTask(ev.task),
                   'is-locked': ev.isImmutable,
+                  'is-compact': ev.endMin - ev.startMin < 45,
+                  'is-medium': ev.endMin - ev.startMin >= 45 && ev.endMin - ev.startMin < 60,
                 }"
                 :style="eventCardStyle(ev)"
+                :title="`${ev.task.title} (${formatMinutesAsClock(ev.startMin)}–${formatMinutesAsClock(ev.endMin)})`"
                 @mousedown.stop="beginCardPointerAction($event, 'move', ev, day.dateKey)"
               >
                 <div
@@ -1088,11 +1091,32 @@ onBeforeUnmount(() => {
                   @mousedown.stop="beginCardPointerAction($event, 'resize-top', ev, day.dateKey)"
                 />
 
-                <div class="event-card-content">
+                <div v-if="ev.endMin - ev.startMin < 45" class="event-card-compact-row">
+                  <span class="event-card-title">{{ ev.task.title }}</span>
+                  <span v-if="ev.colCount === 1" class="event-time-range">
+                    {{ formatMinutesAsClock(ev.startMin) }}–{{ formatMinutesAsClock(ev.endMin) }}
+                  </span>
+                  <span v-else-if="ev.colCount === 2" class="event-time-range">
+                    {{ formatMinutesAsClock(ev.startMin) }}
+                  </span>
+                  <button
+                    v-if="isCompletedTask(ev.task)"
+                    type="button"
+                    class="event-done-check"
+                    :disabled="isScheduledCompletionLocked(ev.task, currentNow)"
+                    :title="isScheduledCompletionLocked(ev.task, currentNow)
+                      ? t({ 'zh-CN': '任务时段已结束，完成状态已锁定', en: 'Slot ended; status locked', ja: '期間終了のためロック済み' })
+                      : t({ 'zh-CN': '已完成（点击取消完成）', en: 'Completed (click to reopen)', ja: '完了（クリックで戻す）' })"
+                    @mousedown.stop
+                    @click.stop="handleToggleComplete(ev.task)"
+                  >
+                    <IconCheck :size="10" />
+                  </button>
+                </div>
+
+                <div v-else class="event-card-content">
                   <div class="event-card-head">
-                    <span class="event-time-range">
-                      {{ formatMinutesAsClock(ev.startMin) }}–{{ formatMinutesAsClock(ev.endMin) }}
-                    </span>
+                    <div class="event-card-title">{{ ev.task.title }}</div>
                     <button
                       v-if="isCompletedTask(ev.task)"
                       type="button"
@@ -1108,10 +1132,12 @@ onBeforeUnmount(() => {
                     </button>
                   </div>
 
-                  <div class="event-card-title">{{ ev.task.title }}</div>
+                  <div class="event-time-range">
+                    {{ formatMinutesAsClock(ev.startMin) }}–{{ formatMinutesAsClock(ev.endMin) }}
+                  </div>
 
                   <div
-                    v-if="ev.endMin - ev.startMin >= 45 && (ev.task.location || (ev.task.subjectId && subjectNameMap.get(ev.task.subjectId)))"
+                    v-if="ev.endMin - ev.startMin >= 75 && (ev.task.location || (ev.task.subjectId && subjectNameMap.get(ev.task.subjectId)))"
                     class="event-card-meta"
                   >
                     <span v-if="ev.task.subjectId && subjectNameMap.get(ev.task.subjectId)" class="event-subject-tag">
@@ -1124,7 +1150,7 @@ onBeforeUnmount(() => {
                     </span>
                   </div>
 
-                  <p v-if="ev.endMin - ev.startMin >= 90 && stripKnowledgeBlockTag(ev.task.description)" class="event-card-note">
+                  <p v-if="ev.endMin - ev.startMin >= 105 && stripKnowledgeBlockTag(ev.task.description)" class="event-card-note">
                     {{ stripKnowledgeBlockTag(ev.task.description) }}
                   </p>
                 </div>
@@ -1140,16 +1166,19 @@ onBeforeUnmount(() => {
               <div
                 v-if="gridGhost && gridGhost.dateKey === day.dateKey"
                 class="grid-ghost"
-                :class="{ 'is-blocked': gridGhost.isBlocked }"
+                :class="{
+                  'is-blocked': gridGhost.isBlocked,
+                  'is-compact': gridGhost.endMin - gridGhost.startMin < 45,
+                }"
                 :style="ghostBlockStyle(gridGhost)"
               >
-                <span class="ghost-time">
-                  {{ formatMinutesAsClock(gridGhost.startMin) }}–{{ formatMinutesAsClock(gridGhost.endMin) }}
-                </span>
                 <span class="ghost-title">
                   {{ gridGhost.isBlocked
                     ? t({ 'zh-CN': '不可排到过去时间', en: 'Past time blocked', ja: '過去不可' })
                     : gridGhost.title }}
+                </span>
+                <span class="ghost-time">
+                  {{ formatMinutesAsClock(gridGhost.startMin) }}–{{ formatMinutesAsClock(gridGhost.endMin) }}
                 </span>
               </div>
             </div>
@@ -1669,7 +1698,8 @@ html.dark .week-day-head-cell.is-today .day-head-weekday {
   background: rgba(139, 154, 110, 0.16);
   border: 1px solid rgba(139, 154, 110, 0.34);
   border-left: 3px solid var(--color-zen-sage);
-  padding: 3px 6px;
+  padding: 5px 8px;
+  box-shadow: none;
   overflow: hidden;
   display: flex;
   flex-direction: column;
@@ -1687,17 +1717,27 @@ html.dark .week-day-head-cell.is-today .day-head-weekday {
   cursor: pointer;
 }
 
+.event-card.is-past {
+  opacity: 0.78;
+}
+
 .event-card.is-completed {
   background: rgba(139, 154, 110, 0.08);
   border-color: var(--border-subtle);
   border-left-color: rgba(139, 154, 110, 0.5);
+  box-shadow: none;
   opacity: 0.72;
+}
+
+.event-card.is-completed:hover {
+  background: rgba(139, 154, 110, 0.12);
 }
 
 .event-card.is-cancelled {
   background: var(--border-subtle);
   border-color: var(--border-default);
   border-left-color: var(--text-muted);
+  box-shadow: none;
   opacity: 0.6;
 }
 
@@ -1705,10 +1745,6 @@ html.dark .week-day-head-cell.is-today .day-head-weekday {
 .event-card.is-cancelled .event-card-title,
 .event-card.is-past .event-card-title {
   text-decoration: line-through;
-}
-
-.event-card.is-past {
-  opacity: 0.78;
 }
 
 .event-card-content {
@@ -1722,16 +1758,38 @@ html.dark .week-day-head-cell.is-today .day-head-weekday {
 
 .event-card-head {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
-  gap: 4px;
+  gap: 6px;
+  min-width: 0;
+}
+
+.event-card-head .event-card-title {
+  flex: 1;
+  min-width: 0;
+}
+
+.event-card.is-compact {
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
+  justify-content: center;
+}
+
+.event-card-compact-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  height: 100%;
 }
 
 .event-time-range {
-  font-size: 10.5px;
-  font-weight: 600;
+  font-size: 11.5px;
+  font-weight: 500;
   color: var(--color-sage-dark);
   font-variant-numeric: tabular-nums;
+  line-height: 1.25;
   white-space: nowrap;
 }
 
@@ -1755,14 +1813,15 @@ html.dark .event-time-range {
 
 .event-done-check:disabled {
   cursor: not-allowed;
-  opacity: 0.7;
+  opacity: 0.72;
 }
 
 .event-card-title {
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
   color: var(--text-primary);
   line-height: 1.3;
+  letter-spacing: -0.01em;
   overflow: hidden;
   text-overflow: ellipsis;
   display: -webkit-box;
@@ -1774,10 +1833,10 @@ html.dark .event-time-range {
 .event-card-meta {
   display: flex;
   flex-wrap: wrap;
-  gap: 5px;
+  gap: 6px;
   font-size: 10.5px;
   color: var(--text-muted);
-  margin-top: 1px;
+  margin-top: 2px;
 }
 
 .event-subject-tag,
@@ -1799,6 +1858,37 @@ html.dark .event-time-range {
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
+}
+
+.event-card.is-compact .event-card-title {
+  display: block;
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  -webkit-line-clamp: unset;
+}
+
+.event-card.is-compact .event-time-range {
+  font-size: 11px;
+  line-height: 1.2;
+  flex-shrink: 0;
+}
+
+.event-card.is-compact .event-done-check {
+  width: 14px;
+  height: 14px;
+}
+
+.event-card.is-compact .resize-handle {
+  height: 4px;
+}
+
+.event-card.is-medium .event-card-title {
+  -webkit-line-clamp: 1;
 }
 
 .resize-handle {
@@ -1827,7 +1917,7 @@ html.dark .event-time-range {
   border-radius: var(--radius-sm);
   border: 1.5px dashed var(--color-zen-sage);
   background: rgba(139, 154, 110, 0.22);
-  padding: 4px 7px;
+  padding: 5px 8px;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -1839,15 +1929,38 @@ html.dark .event-time-range {
   background: rgba(217, 83, 79, 0.18);
 }
 
-.ghost-time {
+.grid-ghost.is-compact {
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+}
+
+.grid-ghost.is-compact .ghost-time {
+  flex-shrink: 0;
   font-size: 10.5px;
-  font-weight: 700;
+}
+
+.grid-ghost.is-compact .ghost-title {
+  flex: 1;
+  min-width: 0;
+}
+
+.ghost-time {
+  font-size: 11px;
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
-  color: var(--text-primary);
+  color: var(--color-sage-dark);
+  white-space: nowrap;
+}
+
+html.dark .ghost-time {
+  color: var(--color-zen-sage);
 }
 
 .ghost-title {
-  font-size: 11.5px;
+  font-size: 12.5px;
   font-weight: 600;
   color: var(--text-primary);
   overflow: hidden;

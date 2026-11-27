@@ -27,7 +27,6 @@ declare module 'vue' {
     ElFormItem: typeof import('element-plus/es')['ElFormItem']
     ElInput: typeof import('element-plus/es')['ElInput']
     ElOption: typeof import('element-plus/es')['ElOption']
-    ElPopover: typeof import('element-plus/es')['ElPopover']
     ElSelect: typeof import('element-plus/es')['ElSelect']
     FileOutlineList: typeof import('./src/components/subject/FileOutlineList.vue')['default']
     FilePreview: typeof import('./src/components/FilePreview.vue')['default']

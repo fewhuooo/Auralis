@@ -106,7 +106,7 @@ class CoreDomainRepositoryTests {
     private TaskEntity task(UUID userId, UUID subjectId, boolean deleted) {
         TaskEntity entity = new TaskEntity(
                 UUID.randomUUID(), userId, subjectId, "Read chapter", "Description", TaskStatus.TODO,
-                null, null, 30, "001");
+                null, null, 30, null, "001");
         if (deleted) {
             entity.softDelete();
         }
