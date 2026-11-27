@@ -1355,6 +1355,42 @@ export interface components {
             /** Format: uuid */
             ingestionRevision?: string;
         };
+        NoteUpdateRequest: {
+            /** Format: int64 */
+            baseVersion: number;
+            /** Format: uuid */
+            subjectId: string;
+            /** Format: uuid */
+            sourceId?: string;
+            /** @enum {string} */
+            noteKind: "FILE_AI" | "SUBJECT_AI" | "STANDALONE";
+            title: string;
+            contentMarkdown: string;
+            /** Format: uuid */
+            sourceIngestionRevision?: string;
+        };
+        NoteResponse: {
+            /** Format: uuid */
+            id?: string;
+            /** Format: uuid */
+            subjectId?: string;
+            /** Format: uuid */
+            sourceId?: string;
+            /** @enum {string} */
+            noteKind?: "FILE_AI" | "SUBJECT_AI" | "STANDALONE";
+            title?: string;
+            contentMarkdown?: string;
+            /** Format: uuid */
+            sourceIngestionRevision?: string;
+            /** Format: int64 */
+            version?: number;
+            /** Format: date-time */
+            createdAt?: string;
+            /** Format: date-time */
+            updatedAt?: string;
+            /** Format: date-time */
+            deletedAt?: string;
+        };
         PasswordChangeRequest: {
             /** Format: int64 */
             baseVersion: number;
@@ -1741,6 +1777,24 @@ export interface components {
         OverviewSubjectStatusesResponse: {
             items: components["schemas"]["Item"][];
         };
+        NoteCreateRequest: {
+            /** Format: int64 */
+            baseVersion: number;
+            /** Format: uuid */
+            subjectId: string;
+            /** Format: uuid */
+            sourceId?: string;
+            /** @enum {string} */
+            noteKind: "FILE_AI" | "SUBJECT_AI" | "STANDALONE";
+            title: string;
+            contentMarkdown: string;
+            /** Format: uuid */
+            sourceIngestionRevision?: string;
+        };
+        NoteVersionRequest: {
+            /** Format: int64 */
+            baseVersion: number;
+        };
         FocusSessionCommand: {
             /** Format: uuid */
             clientSessionId: string;
@@ -1984,26 +2038,26 @@ export interface components {
             empty?: boolean;
             null?: boolean;
             float?: boolean;
+            object?: boolean;
+            missingNode?: boolean;
+            container?: boolean;
+            binary?: boolean;
+            int?: boolean;
             string?: boolean;
-            long?: boolean;
-            short?: boolean;
+            pojo?: boolean;
             double?: boolean;
             number?: boolean;
-            pojo?: boolean;
-            int?: boolean;
             /** @deprecated */
             textual?: boolean;
             boolean?: boolean;
-            binary?: boolean;
-            missingNode?: boolean;
-            object?: boolean;
-            container?: boolean;
+            short?: boolean;
+            long?: boolean;
             /** @enum {string} */
             nodeType?: "ARRAY" | "BINARY" | "BOOLEAN" | "MISSING" | "NULL" | "NUMBER" | "OBJECT" | "POJO" | "STRING";
             integralNumber?: boolean;
+            bigInteger?: boolean;
             bigDecimal?: boolean;
             valueNode?: boolean;
-            bigInteger?: boolean;
             floatingPointNumber?: boolean;
             embeddedValue?: boolean;
         };
@@ -2346,6 +2400,11 @@ export interface components {
             state?: components["schemas"]["ReviewStateView"];
             commands?: components["schemas"]["CommandHistory"][];
             effectiveReviews?: components["schemas"]["EffectiveReview"][];
+        };
+        NoteListResponse: {
+            items?: components["schemas"]["NoteResponse"][];
+            nextCursor?: string;
+            hasMore?: boolean;
         };
         SessionListResponse: {
             items?: components["schemas"]["SessionResponse"][];
@@ -2832,7 +2891,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "*/*": components["schemas"]["Response"];
+                    "*/*": components["schemas"]["NoteResponse"];
                 };
             };
         };
@@ -2848,7 +2907,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["UpdateRequest"];
+                "application/json": components["schemas"]["NoteUpdateRequest"];
             };
         };
         responses: {
@@ -2858,7 +2917,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "*/*": components["schemas"]["Response"];
+                    "*/*": components["schemas"]["NoteResponse"];
                 };
             };
         };
@@ -2874,7 +2933,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["VersionRequest"];
+                "application/json": components["schemas"]["NoteVersionRequest"];
             };
         };
         responses: {
@@ -3738,7 +3797,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "*/*": components["schemas"]["ListResponse"];
+                    "*/*": components["schemas"]["NoteListResponse"];
                 };
             };
         };
@@ -3752,7 +3811,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["CreateRequest"];
+                "application/json": components["schemas"]["NoteCreateRequest"];
             };
         };
         responses: {
@@ -3762,7 +3821,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "*/*": components["schemas"]["Response"];
+                    "*/*": components["schemas"]["NoteResponse"];
                 };
             };
         };
@@ -3778,7 +3837,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["VersionRequest"];
+                "application/json": components["schemas"]["NoteVersionRequest"];
             };
         };
         responses: {
@@ -3788,7 +3847,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "*/*": components["schemas"]["Response"];
+                    "*/*": components["schemas"]["NoteResponse"];
                 };
             };
         };

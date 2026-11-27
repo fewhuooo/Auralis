@@ -36,11 +36,11 @@ public class NoteController {
 
     @PostMapping
     @ResponseStatus(CREATED)
-    public ResponseEntity<NoteDtos.Response> create(
+    public ResponseEntity<NoteDtos.NoteResponse> create(
             @AuthenticationPrincipal AuthenticatedUser principal,
-            @Valid @RequestBody NoteDtos.CreateRequest request) {
+            @Valid @RequestBody NoteDtos.NoteCreateRequest request) {
         requireCreateVersion(request.baseVersion());
-        NoteDtos.Response response = NoteDtos.Response.from(
+        NoteDtos.NoteResponse response = NoteDtos.NoteResponse.from(
                 noteService.create(principal.userId(), request.command()));
         return ResponseEntity.status(CREATED)
                 .location(URI.create("/api/notes/" + response.id()))
@@ -48,30 +48,30 @@ public class NoteController {
     }
 
     @GetMapping
-    public NoteDtos.ListResponse list(
+    public NoteDtos.NoteListResponse list(
             @AuthenticationPrincipal AuthenticatedUser principal,
             @RequestParam(required = false) UUID subjectId,
             @RequestParam(required = false) String cursor,
             @RequestParam(defaultValue = "100") @Min(1) @Max(200) int limit) {
         var page = noteService.list(principal.userId(), subjectId, cursor, limit);
-        return new NoteDtos.ListResponse(
-                page.items().stream().map(NoteDtos.Response::from).toList(),
+        return new NoteDtos.NoteListResponse(
+                page.items().stream().map(NoteDtos.NoteResponse::from).toList(),
                 page.nextCursor(), page.hasMore());
     }
 
     @GetMapping("/{id}")
-    public NoteDtos.Response get(
+    public NoteDtos.NoteResponse get(
             @AuthenticationPrincipal AuthenticatedUser principal,
             @PathVariable UUID id) {
-        return NoteDtos.Response.from(noteService.get(principal.userId(), id));
+        return NoteDtos.NoteResponse.from(noteService.get(principal.userId(), id));
     }
 
     @PutMapping("/{id}")
-    public NoteDtos.Response update(
+    public NoteDtos.NoteResponse update(
             @AuthenticationPrincipal AuthenticatedUser principal,
             @PathVariable UUID id,
-            @Valid @RequestBody NoteDtos.UpdateRequest request) {
-        return NoteDtos.Response.from(noteService.update(
+            @Valid @RequestBody NoteDtos.NoteUpdateRequest request) {
+        return NoteDtos.NoteResponse.from(noteService.update(
                 principal.userId(), id, request.baseVersion(), request.command()));
     }
 
@@ -80,17 +80,17 @@ public class NoteController {
     public ResponseEntity<Void> delete(
             @AuthenticationPrincipal AuthenticatedUser principal,
             @PathVariable UUID id,
-            @Valid @RequestBody NoteDtos.VersionRequest request) {
+            @Valid @RequestBody NoteDtos.NoteVersionRequest request) {
         noteService.delete(principal.userId(), id, request.baseVersion());
         return ResponseEntity.status(NO_CONTENT).build();
     }
 
     @PostMapping("/{id}/restore")
-    public NoteDtos.Response restore(
+    public NoteDtos.NoteResponse restore(
             @AuthenticationPrincipal AuthenticatedUser principal,
             @PathVariable UUID id,
-            @Valid @RequestBody NoteDtos.VersionRequest request) {
-        return NoteDtos.Response.from(noteService.restore(
+            @Valid @RequestBody NoteDtos.NoteVersionRequest request) {
+        return NoteDtos.NoteResponse.from(noteService.restore(
                 principal.userId(), id, request.baseVersion()));
     }
 

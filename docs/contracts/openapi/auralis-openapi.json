@@ -569,7 +569,7 @@
             "content" : {
               "*/*" : {
                 "schema" : {
-                  "$ref" : "#/components/schemas/Response"
+                  "$ref" : "#/components/schemas/NoteResponse"
                 }
               }
             }
@@ -595,7 +595,7 @@
           "content" : {
             "application/json" : {
               "schema" : {
-                "$ref" : "#/components/schemas/UpdateRequest"
+                "$ref" : "#/components/schemas/NoteUpdateRequest"
               }
             }
           },
@@ -607,7 +607,7 @@
             "content" : {
               "*/*" : {
                 "schema" : {
-                  "$ref" : "#/components/schemas/Response"
+                  "$ref" : "#/components/schemas/NoteResponse"
                 }
               }
             }
@@ -633,7 +633,7 @@
           "content" : {
             "application/json" : {
               "schema" : {
-                "$ref" : "#/components/schemas/VersionRequest"
+                "$ref" : "#/components/schemas/NoteVersionRequest"
               }
             }
           },
@@ -1841,7 +1841,7 @@
             "content" : {
               "*/*" : {
                 "schema" : {
-                  "$ref" : "#/components/schemas/ListResponse"
+                  "$ref" : "#/components/schemas/NoteListResponse"
                 }
               }
             }
@@ -1858,7 +1858,7 @@
           "content" : {
             "application/json" : {
               "schema" : {
-                "$ref" : "#/components/schemas/CreateRequest"
+                "$ref" : "#/components/schemas/NoteCreateRequest"
               }
             }
           },
@@ -1870,7 +1870,7 @@
             "content" : {
               "*/*" : {
                 "schema" : {
-                  "$ref" : "#/components/schemas/Response"
+                  "$ref" : "#/components/schemas/NoteResponse"
                 }
               }
             }
@@ -1898,7 +1898,7 @@
           "content" : {
             "application/json" : {
               "schema" : {
-                "$ref" : "#/components/schemas/VersionRequest"
+                "$ref" : "#/components/schemas/NoteVersionRequest"
               }
             }
           },
@@ -1910,7 +1910,7 @@
             "content" : {
               "*/*" : {
                 "schema" : {
-                  "$ref" : "#/components/schemas/Response"
+                  "$ref" : "#/components/schemas/NoteResponse"
                 }
               }
             }
@@ -3791,6 +3791,87 @@
           }
         }
       },
+      "NoteUpdateRequest" : {
+        "type" : "object",
+        "properties" : {
+          "baseVersion" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "subjectId" : {
+            "type" : "string",
+            "format" : "uuid"
+          },
+          "sourceId" : {
+            "type" : "string",
+            "format" : "uuid"
+          },
+          "noteKind" : {
+            "type" : "string",
+            "enum" : [ "FILE_AI", "SUBJECT_AI", "STANDALONE" ]
+          },
+          "title" : {
+            "type" : "string",
+            "maxLength" : 240,
+            "minLength" : 0
+          },
+          "contentMarkdown" : {
+            "type" : "string"
+          },
+          "sourceIngestionRevision" : {
+            "type" : "string",
+            "format" : "uuid"
+          }
+        },
+        "required" : [ "baseVersion", "contentMarkdown", "noteKind", "subjectId", "title" ]
+      },
+      "NoteResponse" : {
+        "type" : "object",
+        "properties" : {
+          "id" : {
+            "type" : "string",
+            "format" : "uuid"
+          },
+          "subjectId" : {
+            "type" : "string",
+            "format" : "uuid"
+          },
+          "sourceId" : {
+            "type" : "string",
+            "format" : "uuid"
+          },
+          "noteKind" : {
+            "type" : "string",
+            "enum" : [ "FILE_AI", "SUBJECT_AI", "STANDALONE" ]
+          },
+          "title" : {
+            "type" : "string"
+          },
+          "contentMarkdown" : {
+            "type" : "string"
+          },
+          "sourceIngestionRevision" : {
+            "type" : "string",
+            "format" : "uuid"
+          },
+          "version" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "createdAt" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "updatedAt" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "deletedAt" : {
+            "type" : "string",
+            "format" : "date-time"
+          }
+        }
+      },
       "PasswordChangeRequest" : {
         "type" : "object",
         "properties" : {
@@ -4749,6 +4830,50 @@
         },
         "required" : [ "items" ]
       },
+      "NoteCreateRequest" : {
+        "type" : "object",
+        "properties" : {
+          "baseVersion" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "subjectId" : {
+            "type" : "string",
+            "format" : "uuid"
+          },
+          "sourceId" : {
+            "type" : "string",
+            "format" : "uuid"
+          },
+          "noteKind" : {
+            "type" : "string",
+            "enum" : [ "FILE_AI", "SUBJECT_AI", "STANDALONE" ]
+          },
+          "title" : {
+            "type" : "string",
+            "maxLength" : 240,
+            "minLength" : 0
+          },
+          "contentMarkdown" : {
+            "type" : "string"
+          },
+          "sourceIngestionRevision" : {
+            "type" : "string",
+            "format" : "uuid"
+          }
+        },
+        "required" : [ "baseVersion", "contentMarkdown", "noteKind", "subjectId", "title" ]
+      },
+      "NoteVersionRequest" : {
+        "type" : "object",
+        "properties" : {
+          "baseVersion" : {
+            "type" : "integer",
+            "format" : "int64"
+          }
+        },
+        "required" : [ "baseVersion" ]
+      },
       "FocusSessionCommand" : {
         "type" : "object",
         "properties" : {
@@ -5368,25 +5493,31 @@
           "float" : {
             "type" : "boolean"
           },
+          "object" : {
+            "type" : "boolean"
+          },
+          "missingNode" : {
+            "type" : "boolean"
+          },
+          "container" : {
+            "type" : "boolean"
+          },
+          "binary" : {
+            "type" : "boolean"
+          },
+          "int" : {
+            "type" : "boolean"
+          },
           "string" : {
             "type" : "boolean"
           },
-          "long" : {
-            "type" : "boolean"
-          },
-          "short" : {
+          "pojo" : {
             "type" : "boolean"
           },
           "double" : {
             "type" : "boolean"
           },
           "number" : {
-            "type" : "boolean"
-          },
-          "pojo" : {
-            "type" : "boolean"
-          },
-          "int" : {
             "type" : "boolean"
           },
           "textual" : {
@@ -5396,16 +5527,10 @@
           "boolean" : {
             "type" : "boolean"
           },
-          "binary" : {
+          "short" : {
             "type" : "boolean"
           },
-          "missingNode" : {
-            "type" : "boolean"
-          },
-          "object" : {
-            "type" : "boolean"
-          },
-          "container" : {
+          "long" : {
             "type" : "boolean"
           },
           "nodeType" : {
@@ -5415,13 +5540,13 @@
           "integralNumber" : {
             "type" : "boolean"
           },
+          "bigInteger" : {
+            "type" : "boolean"
+          },
           "bigDecimal" : {
             "type" : "boolean"
           },
           "valueNode" : {
-            "type" : "boolean"
-          },
-          "bigInteger" : {
             "type" : "boolean"
           },
           "floatingPointNumber" : {
@@ -6261,6 +6386,23 @@
             "items" : {
               "$ref" : "#/components/schemas/EffectiveReview"
             }
+          }
+        }
+      },
+      "NoteListResponse" : {
+        "type" : "object",
+        "properties" : {
+          "items" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/NoteResponse"
+            }
+          },
+          "nextCursor" : {
+            "type" : "string"
+          },
+          "hasMore" : {
+            "type" : "boolean"
           }
         }
       },

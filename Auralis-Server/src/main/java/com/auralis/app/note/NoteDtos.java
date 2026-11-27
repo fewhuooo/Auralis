@@ -13,7 +13,7 @@ public final class NoteDtos {
     private NoteDtos() {
     }
 
-    public record CreateRequest(
+    public record NoteCreateRequest(
             @NotNull Long baseVersion,
             @NotNull UUID subjectId,
             UUID sourceId,
@@ -26,7 +26,7 @@ public final class NoteDtos {
         }
     }
 
-    public record UpdateRequest(
+    public record NoteUpdateRequest(
             @NotNull Long baseVersion,
             @NotNull UUID subjectId,
             UUID sourceId,
@@ -39,16 +39,16 @@ public final class NoteDtos {
         }
     }
 
-    public record VersionRequest(@NotNull Long baseVersion) {
+    public record NoteVersionRequest(@NotNull Long baseVersion) {
     }
 
-    public record ListResponse(List<Response> items, String nextCursor, boolean hasMore) {
-        public ListResponse {
+    public record NoteListResponse(List<NoteResponse> items, String nextCursor, boolean hasMore) {
+        public NoteListResponse {
             items = List.copyOf(items);
         }
     }
 
-    public record Response(
+    public record NoteResponse(
             UUID id,
             UUID subjectId,
             UUID sourceId,
@@ -60,8 +60,8 @@ public final class NoteDtos {
             Instant createdAt,
             Instant updatedAt,
             Instant deletedAt) {
-        static Response from(NoteView view) {
-            return new Response(
+        static NoteResponse from(NoteView view) {
+            return new NoteResponse(
                     view.id(), view.subjectId(), view.sourceId(), view.noteKind(),
                     view.title(), view.contentMarkdown(), view.sourceIngestionRevision(),
                     view.version(), view.createdAt(), view.updatedAt(), view.deletedAt());
