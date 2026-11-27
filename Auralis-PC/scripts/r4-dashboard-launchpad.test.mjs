@@ -69,9 +69,15 @@ function setupDashboardHarness(testContext, options = {}) {
     unscheduleTask: options.unscheduleTask ?? (async () => {}),
   })
 
+  const knowledgeStore = reactive({
+    recentBlocks: ref(options.blocks ?? []),
+    fetchBlocks: options.fetchBlocks ?? (async () => []),
+    loadLocalBlocks: async () => [],
+  })
+
   const subjectStore = reactive({
     subjects: ref(options.subjects ?? []),
-    loadSubjects: async () => {},
+    loadSubjects: options.loadSubjects ?? (async () => {}),
   })
 
   const sourceStore = reactive({
@@ -86,6 +92,7 @@ function setupDashboardHarness(testContext, options = {}) {
 
   const reviewStore = reactive({
     loadSubjectStates: options.loadSubjectStates ?? (async () => []),
+    loadAllSubjectsDueSummary: options.loadAllSubjectsDueSummary ?? (async () => ({})),
   })
 
   const pomodoroStore = reactive({
@@ -136,11 +143,7 @@ function setupDashboardHarness(testContext, options = {}) {
     },
     '@tabler/icons-vue': {},
     '@/store/useKnowledgeStore': {
-      useKnowledgeStore: () => reactive({
-        recentBlocks: ref(options.blocks ?? []),
-        fetchBlocks: async () => [],
-        loadLocalBlocks: async () => [],
-      }),
+      useKnowledgeStore: () => knowledgeStore,
     },
     '@/store/useAuthStore': { useAuthStore: () => authStore },
     '@/store/useSubjectStore': { useSubjectStore: () => subjectStore },
@@ -199,6 +202,7 @@ function setupDashboardHarness(testContext, options = {}) {
   return {
     page,
     authStore,
+    knowledgeStore,
     taskStore,
     subjectStore,
     sourceStore,
@@ -354,9 +358,7 @@ test('Dashboard pending todos support complete/revert, edit retry, delete confir
 })
 
 test('Dashboard due reviews summarize due + learning counts and discard stale loginGeneration reads', async (testContext) => {
-  const deferredMath = Promise.withResolvers()
-  const nowIsoPast = new Date(Date.now() - 60_000).toISOString()
-  const nowIsoFuture = new Date(Date.now() + 86_400_000).toISOString()
+  const deferredSummary = Promise.withResolvers()
 
   const { page, navigations } = setupDashboardHarness(testContext, {
     subjects: [
@@ -364,19 +366,14 @@ test('Dashboard due reviews summarize due + learning counts and discard stale lo
       { id: 'subj-eng', name: '英语', icon: 'book', iconKey: 'book', description: '', version: 1, deletedAt: null, blockCount: 1 },
       { id: 'subj-empty', name: '物理', icon: 'book', iconKey: 'book', description: '', version: 1, deletedAt: null, blockCount: 0 },
     ],
-    loadSubjectStates: async (subjectId) => {
-      if (subjectId === 'subj-math') return deferredMath.promise
-      return [{ knowledgeBlockId: 'e1', needsLearning: false, mastered: true, dueAt: nowIsoPast }]
-    },
+    loadAllSubjectsDueSummary: async () => deferredSummary.promise,
   })
 
   const firstLoad = page.loadDueReviewsSummary()
-  deferredMath.resolve([
-    { knowledgeBlockId: 'm1', needsLearning: false, mastered: false, dueAt: nowIsoPast },
-    { knowledgeBlockId: 'm2', needsLearning: false, mastered: false, dueAt: nowIsoFuture, pendingReviewId: 'pr1', pendingReviewRating: 'GOOD', pendingReviewBaseline: {} },
-    { knowledgeBlockId: 'm3', needsLearning: true, mastered: false, dueAt: nowIsoFuture },
-    { knowledgeBlockId: 'm4', needsLearning: false, mastered: false, dueAt: nowIsoFuture },
-  ])
+  deferredSummary.resolve({
+    'subj-math': { dueCount: 2, pendingLearningCount: 1 },
+    'subj-eng': { dueCount: 0, pendingLearningCount: 0 },
+  })
   await firstLoad
 
   assert.equal(page.reviewSubjects.value.length, 1)
@@ -400,22 +397,20 @@ test('Dashboard due reviews summarize due + learning counts and discard stale lo
   const staleHarness = setupDashboardHarness(testContext, {
     authOverrides: { loginGeneration: genBefore },
     subjects: [{ id: 'subj-math', name: '高等数学', icon: 'book', iconKey: 'book', description: '', version: 1, deletedAt: null, blockCount: 1 }],
-    loadSubjectStates: async () => {
+    loadAllSubjectsDueSummary: async () => {
       loadCalls += 1
-      return loadCalls === 1 ? staleDeferred.promise : []
+      return loadCalls === 1 ? staleDeferred.promise : {}
     },
   })
   const staleLoad = staleHarness.page.loadDueReviewsSummary()
   staleHarness.authStore.loginGeneration = genAfter
   await nextTick()
-  staleDeferred.resolve([{ knowledgeBlockId: 'm1', needsLearning: true, mastered: false, dueAt: nowIsoPast }])
+  staleDeferred.resolve({ 'subj-math': { dueCount: 1, pendingLearningCount: 0 } })
   await staleLoad
   assert.equal(staleHarness.page.reviewSubjects.value.length, 0)
 })
 
 test('Dashboard due-review panel splits due vs 0-due subjects, resets collapse on loginGeneration change, and bounds ratio bar', async (testContext) => {
-  const nowIsoPast = new Date(Date.now() - 60_000).toISOString()
-  const nowIsoFuture = new Date(Date.now() + 86_400_000).toISOString()
   const genBefore = Symbol('gen-before')
   const genAfter = Symbol('gen-after')
 
@@ -425,18 +420,10 @@ test('Dashboard due-review panel splits due vs 0-due subjects, resets collapse o
       { id: 'subj-due', name: '编译原理', icon: 'book', iconKey: 'book', description: '', version: 1, deletedAt: null, blockCount: 6 },
       { id: 'subj-new', name: '软件工程', icon: 'book', iconKey: 'book', description: '', version: 1, deletedAt: null, blockCount: 3 },
     ],
-    loadSubjectStates: async (subjectId) => {
-      if (subjectId === 'subj-due') {
-        return [
-          { knowledgeBlockId: 'd1', needsLearning: false, mastered: false, dueAt: nowIsoPast },
-          { knowledgeBlockId: 'd2', needsLearning: true, mastered: false, dueAt: nowIsoFuture },
-        ]
-      }
-      return [
-        { knowledgeBlockId: 'n1', needsLearning: true, mastered: false, dueAt: nowIsoFuture },
-        { knowledgeBlockId: 'n2', needsLearning: true, mastered: false, dueAt: nowIsoFuture },
-      ]
-    },
+    loadAllSubjectsDueSummary: async () => ({
+      'subj-due': { dueCount: 1, pendingLearningCount: 1 },
+      'subj-new': { dueCount: 0, pendingLearningCount: 2 },
+    }),
   })
 
   await harness.page.loadDueReviewsSummary()
@@ -458,6 +445,57 @@ test('Dashboard due-review panel splits due vs 0-due subjects, resets collapse o
   assert.equal(harness.page.getReviewDueBarPercent({ dueCount: 5, pendingLearningCount: 5 }), 50)
   assert.equal(harness.page.getReviewDueBarPercent({ dueCount: 1, pendingLearningCount: 100 }), 6)
   assert.equal(harness.page.getReviewDueBarPercent({ dueCount: 100, pendingLearningCount: 1 }), 94)
+})
+
+test('Dashboard hydrateDashboardData queries due summary once without duplicate watcher passes', async (testContext) => {
+  let summaryCalls = 0
+  let harnessRef = null
+
+  const harness = setupDashboardHarness(testContext, {
+    loadSubjects: async () => {
+      harnessRef.subjectStore.subjects = [
+        { id: 'subj-a', name: '高等数学', icon: 'book', iconKey: 'book', description: '', version: 1, deletedAt: null, blockCount: 2 },
+      ]
+    },
+    fetchBlocks: async () => {
+      harnessRef.knowledgeStore.recentBlocks = [
+        { id: 'kb-1', subjectId: 'subj-a', title: '极限定义', createdAt: '2026-11-27T00:00:00.000Z' },
+      ]
+      return harnessRef.knowledgeStore.recentBlocks
+    },
+    loadAllSubjectsDueSummary: async () => {
+      summaryCalls += 1
+      return {
+        'subj-a': { dueCount: summaryCalls, pendingLearningCount: 1 },
+      }
+    },
+  })
+  harnessRef = harness
+
+  await harness.page.hydrateDashboardData()
+  assert.equal(summaryCalls, 1)
+  assert.equal(harness.page.reviewSubjects.value.length, 1)
+  assert.equal(harness.page.reviewSubjects.value[0].dueCount, 1)
+
+  // Post-hydration knowledge block additions still trigger a fresh due summary read
+  harness.knowledgeStore.recentBlocks = [
+    ...harness.knowledgeStore.recentBlocks,
+    { id: 'kb-2', subjectId: 'subj-a', title: '泰勒公式', createdAt: '2026-11-27T01:00:00.000Z' },
+  ]
+  await nextTick()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.equal(summaryCalls, 2)
+  assert.equal(harness.page.reviewSubjects.value[0].dueCount, 2)
+
+  // Replacing recentBlocks with the same length (e.g. in-place edit or balanced sync) also refreshes summary
+  harness.knowledgeStore.recentBlocks = [
+    { id: 'kb-1', subjectId: 'subj-a', title: '极限定义（修订）', createdAt: '2026-11-27T00:00:00.000Z' },
+    harness.knowledgeStore.recentBlocks[1],
+  ]
+  await nextTick()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.equal(summaryCalls, 3)
+  assert.equal(harness.page.reviewSubjects.value[0].dueCount, 3)
 })
 
 test('Dashboard sequential drag-and-drop prompts subject confirmation one file at a time', async (testContext) => {

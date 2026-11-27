@@ -272,6 +272,14 @@ export interface LocalReviewIntent {
   preparation: LocalReviewPreparation
 }
 
+export interface LocalReviewStateSummary {
+  knowledgeBlockId: string
+  subjectId: string
+  contentHash: string
+  state: LifecycleStateView | null
+  hasValidPendingSelection: boolean
+}
+
 export interface LocalReviewRecord {
   knowledgeBlockId: string
   subjectId: string
@@ -295,17 +303,7 @@ export class ReviewRepository {
     this.localRepository = localRepository
   }
 
-  async getReviewRecord(userId: string, deviceId: string, knowledgeBlockId: string): Promise<LocalReviewRecord | null> {
-    if (this.db === 'localstorage') {
-      const records = readBrowserStore(userId, deviceId).records
-      return records.find(r => r.knowledgeBlockId === knowledgeBlockId) || null;
-    }
-    const rows = await this.db.select<LocalReviewRecordRow>(
-      `SELECT * FROM local_review_records WHERE user_id = ? AND device_id = ? AND knowledge_block_id = ?`,
-      [userId, deviceId, knowledgeBlockId]
-    )
-    if (rows.length === 0) return null
-    const row = rows[0]
+  private mapReviewRecordRow(row: LocalReviewRecordRow): LocalReviewRecord {
     const parsedHistory = parseHistory(row.history_json, row.knowledge_block_id)
     return {
       knowledgeBlockId: row.knowledge_block_id,
@@ -323,6 +321,119 @@ export class ReviewRepository {
     }
   }
 
+  async getReviewRecord(userId: string, deviceId: string, knowledgeBlockId: string): Promise<LocalReviewRecord | null> {
+    if (this.db === 'localstorage') {
+      const records = readBrowserStore(userId, deviceId).records
+      return records.find(r => r.knowledgeBlockId === knowledgeBlockId) || null;
+    }
+    const rows = await this.db.select<LocalReviewRecordRow>(
+      `SELECT * FROM local_review_records WHERE user_id = ? AND device_id = ? AND knowledge_block_id = ?`,
+      [userId, deviceId, knowledgeBlockId]
+    )
+    return rows.length > 0 ? this.mapReviewRecordRow(rows[0]) : null
+  }
+
+  async getReviewRecordsByBlockIds(
+    userId: string,
+    deviceId: string,
+    knowledgeBlockIds: string[],
+  ): Promise<Map<string, LocalReviewRecord>> {
+    const uniqueIds = [...new Set(knowledgeBlockIds.filter(Boolean))]
+    const result = new Map<string, LocalReviewRecord>()
+    if (uniqueIds.length === 0) return result
+
+    if (this.db === 'localstorage') {
+      const targetIds = new Set(uniqueIds)
+      for (const record of readBrowserStore(userId, deviceId).records) {
+        if (targetIds.has(record.knowledgeBlockId)) {
+          result.set(record.knowledgeBlockId, record)
+        }
+      }
+      return result
+    }
+
+    const chunkSize = 400
+    for (let index = 0; index < uniqueIds.length; index += chunkSize) {
+      const chunk = uniqueIds.slice(index, index + chunkSize)
+      const placeholders = chunk.map(() => '?').join(', ')
+      const rows = await this.db.select<LocalReviewRecordRow>(
+        `SELECT * FROM local_review_records WHERE user_id = ? AND device_id = ? AND knowledge_block_id IN (${placeholders})`,
+        [userId, deviceId, ...chunk],
+      )
+      for (const row of rows) {
+        result.set(row.knowledge_block_id, this.mapReviewRecordRow(row))
+      }
+    }
+    return result
+  }
+
+  async getAllReviewStateSummaries(
+    userId: string,
+    deviceId: string,
+  ): Promise<Map<string, LocalReviewStateSummary>> {
+    const summaries = new Map<string, LocalReviewStateSummary>()
+    if (this.db === 'localstorage') {
+      for (const record of readBrowserStore(userId, deviceId).records) {
+        const pendingReviewId = record.state?.pendingReviewId ?? null
+        const pending = pendingReviewId
+          ? record.effectiveReviews.find((item) => item.reviewId === pendingReviewId) ?? null
+          : null
+        summaries.set(record.knowledgeBlockId, {
+          knowledgeBlockId: record.knowledgeBlockId,
+          subjectId: record.subjectId,
+          contentHash: record.contentHash,
+          state: record.state,
+          hasValidPendingSelection: Boolean(pending?.selectedRating && pending?.schedulingBaseline),
+        })
+      }
+      return summaries
+    }
+
+    type SummaryRow = Pick<LocalReviewRecordRow, 'knowledge_block_id' | 'subject_id' | 'content_hash' | 'state_json'>
+    const rows = await this.db.select<SummaryRow>(
+      `SELECT knowledge_block_id, subject_id, content_hash, state_json
+       FROM local_review_records
+       WHERE user_id = ? AND device_id = ?`,
+      [userId, deviceId],
+    )
+    const pendingIds: string[] = []
+    for (const row of rows) {
+      const state = parseState(row.state_json, row.knowledge_block_id)
+      summaries.set(row.knowledge_block_id, {
+        knowledgeBlockId: row.knowledge_block_id,
+        subjectId: row.subject_id,
+        contentHash: row.content_hash,
+        state,
+        hasValidPendingSelection: false,
+      })
+      if (state && !state.needsLearning && !state.mastered && state.pendingReviewId) {
+        pendingIds.push(row.knowledge_block_id)
+      }
+    }
+
+    if (pendingIds.length > 0) {
+      const chunkSize = 400
+      for (let index = 0; index < pendingIds.length; index += chunkSize) {
+        const chunk = pendingIds.slice(index, index + chunkSize)
+        const placeholders = chunk.map(() => '?').join(', ')
+        const historyRows = await this.db.select<Pick<LocalReviewRecordRow, 'knowledge_block_id' | 'history_json'>>(
+          `SELECT knowledge_block_id, history_json
+           FROM local_review_records
+           WHERE user_id = ? AND device_id = ? AND knowledge_block_id IN (${placeholders})`,
+          [userId, deviceId, ...chunk],
+        )
+        for (const row of historyRows) {
+          const entry = summaries.get(row.knowledge_block_id)
+          if (!entry?.state?.pendingReviewId) continue
+          const parsedHistory = parseHistory(row.history_json, row.knowledge_block_id)
+          const pending = parsedHistory.effectiveReviews.find((item) => item.reviewId === entry.state?.pendingReviewId) ?? null
+          entry.hasValidPendingSelection = Boolean(pending?.selectedRating && pending?.schedulingBaseline)
+        }
+      }
+    }
+    return summaries
+  }
+
   async getSubjectRecords(userId: string, deviceId: string, subjectId: string): Promise<LocalReviewRecord[]> {
     if (this.db === 'localstorage') {
       const records = readBrowserStore(userId, deviceId).records
@@ -332,23 +443,7 @@ export class ReviewRepository {
       `SELECT * FROM local_review_records WHERE user_id = ? AND device_id = ? AND subject_id = ?`,
       [userId, deviceId, subjectId]
     )
-    return rows.map((row: any) => {
-      const parsedHistory = parseHistory(row.history_json, row.knowledge_block_id)
-      return ({
-      knowledgeBlockId: row.knowledge_block_id,
-      subjectId: row.subject_id,
-      localRevision: row.local_revision,
-      serverKnowledgeBlockVersion: row.server_knowledge_block_version,
-      contentHash: row.content_hash,
-      state: parseState(row.state_json, row.knowledge_block_id),
-      history: parsedHistory.commands,
-      effectiveReviews: parsedHistory.effectiveReviews,
-      historyImported: parsedHistory.historyImported,
-      canonicalAnchor: parsedHistory.canonicalAnchor,
-      isPresenceMarker: row.is_presence_marker === 1,
-      updatedAt: row.updated_at,
-      })
-    })
+    return rows.map((row) => this.mapReviewRecordRow(row))
   }
 
   async getPendingIntents(userId: string, deviceId: string, knowledgeBlockId: string): Promise<LocalReviewIntent[]> {
@@ -523,25 +618,7 @@ export class ReviewRepository {
         `SELECT * FROM local_review_records WHERE user_id = ? AND device_id = ? AND knowledge_block_id = ?`,
         [userId, deviceId, kbId]
       )
-      let currentRecord: LocalReviewRecord | null = null
-      if (rows.length > 0) {
-        const row = rows[0]
-        const parsedHistory = parseHistory(row.history_json, row.knowledge_block_id)
-        currentRecord = {
-          knowledgeBlockId: row.knowledge_block_id,
-          subjectId: row.subject_id,
-          localRevision: row.local_revision,
-          serverKnowledgeBlockVersion: row.server_knowledge_block_version,
-          contentHash: row.content_hash,
-          state: parseState(row.state_json, row.knowledge_block_id),
-          history: parsedHistory.commands,
-          effectiveReviews: parsedHistory.effectiveReviews,
-          historyImported: parsedHistory.historyImported,
-          canonicalAnchor: parsedHistory.canonicalAnchor,
-          isPresenceMarker: row.is_presence_marker === 1,
-          updatedAt: row.updated_at,
-        }
-      }
+      const currentRecord = rows.length > 0 ? this.mapReviewRecordRow(rows[0]) : null
 
       const kbResource = await this.getKbResource(tx, userId, kbId)
       let subjectResource = null

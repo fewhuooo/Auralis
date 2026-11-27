@@ -14,6 +14,7 @@ import {
   type ReviewAttemptRequest,
 } from '@/api/useReviewApi'
 import type { ReviewSchedulingBaseline } from '@/services/reviewLifecycleEngine'
+import type { SubjectDueSummaryCounts } from '@/services/localReviewService'
 import { ApiProblemError } from '@/api/httpError'
 import { SyncScopeChangedError, type SyncRequestScopeTicket } from '@/api/request'
 import { useAuthStore } from '@/store/useAuthStore'
@@ -364,6 +365,20 @@ export const useReviewStore = defineStore('review', () => {
     } finally {
       if (ticket.isCurrent() && isLatest()) subjectStatesLoadingBySubjectId.value[subjectId] = false
     }
+  }
+
+  async function loadAllSubjectsDueSummary(): Promise<Record<string, SubjectDueSummaryCounts>> {
+    const ticket = createScopeTicket()
+    const { localDb, getLocalSqlDatabase, getLocalRepository } = await import('@/services/localDb')
+    const { LocalReviewService } = await import('@/services/localReviewService')
+    await localDb.init()
+    const localRepository = await getLocalRepository(ticket.userId, ticket.deviceId)
+    const localService = new LocalReviewService(getLocalSqlDatabase(), localRepository)
+
+    assertCurrent(ticket)
+    const summary = await localService.getAllSubjectsDueSummary(ticket.userId, ticket.deviceId)
+    assertCurrent(ticket)
+    return summary
   }
 
   function subjectBlockKey(subjectId: string, knowledgeBlockId: string): string {
@@ -1341,6 +1356,7 @@ export const useReviewStore = defineStore('review', () => {
     captureScopeTicket,
     clearDeletedSubject,
     loadSubjectStates,
+    loadAllSubjectsDueSummary,
     isSubjectStatesLoaded,
     reconcileSubjectBlocks,
     startLifecycleRound,

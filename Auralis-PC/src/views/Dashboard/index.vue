@@ -599,10 +599,11 @@ import { useAuthStore } from '@/store/useAuthStore'
 import { useSubjectStore } from '@/store/useSubjectStore'
 import { useTaskStore, type Task, type TaskPresentationStatus, DAY_CODES, getTodayDayCode } from '@/store/useTaskStore'
 import { useSourceStore } from '@/store/useSourceStore'
-import { useReviewStore, type LifecycleReviewStateModel } from '@/store/useReviewStore'
+import { useReviewStore } from '@/store/useReviewStore'
 import { usePomodoroStore } from '@/store/usePomodoroStore'
 import { useAssetStore } from '@/store/useAssetStore'
 import type { KnowledgeBlockModel } from '@/services/domainMappers'
+import type { SubjectDueSummaryCounts } from '@/services/localReviewService'
 import {
   getTasksForTimeline,
   getTimelineDays,
@@ -875,94 +876,59 @@ const todayFocusLabel = computed(() => {
 
 // ===== Today's Due Reviews (Generation-Fenced Local Projection) =====
 const isLoadingDueReviews = ref(false)
-const reviewSubjects = ref<SubjectReviewSummaryItem[]>([])
+const dueSummaryBySubjectId = ref<Record<string, SubjectDueSummaryCounts>>({})
 let reviewSummaryGeneration = 0
 
-function summarizeSubjectStates(
-  states: readonly LifecycleReviewStateModel[],
-  nowMs: number,
-): { dueCount: number; pendingLearningCount: number } {
-  let dueCount = 0
-  let pendingLearningCount = 0
-  for (const state of states) {
-    if (state.needsLearning) {
-      pendingLearningCount += 1
-      continue
-    }
-    if (state.mastered) continue
-    const hasPendingSelection = Boolean(state.pendingReviewId && state.pendingReviewRating && state.pendingReviewBaseline)
-    const dueAtMs = Date.parse(state.dueAt ?? '')
-    if (hasPendingSelection || (Number.isFinite(dueAtMs) && dueAtMs <= nowMs)) {
-      dueCount += 1
-    }
+const reviewSubjects = computed<SubjectReviewSummaryItem[]>(() => {
+  const summaries: SubjectReviewSummaryItem[] = []
+  for (const subject of subjectStore.subjects) {
+    if (subject.deletedAt) continue
+    const counts = dueSummaryBySubjectId.value[subject.id]
+    if (!counts) continue
+    const dueCount = counts.dueCount
+    const pendingLearningCount = counts.pendingLearningCount
+    const totalCount = dueCount + pendingLearningCount
+    if (totalCount <= 0) continue
+    summaries.push({
+      subjectId: subject.id,
+      subjectName: subject.name,
+      subjectIcon: subject.icon,
+      dueCount,
+      pendingLearningCount,
+      totalCount,
+    })
   }
-  return { dueCount, pendingLearningCount }
-}
+  summaries.sort((left, right) => {
+    if (right.dueCount !== left.dueCount) return right.dueCount - left.dueCount
+    if (right.pendingLearningCount !== left.pendingLearningCount) return right.pendingLearningCount - left.pendingLearningCount
+    return left.subjectName.localeCompare(right.subjectName)
+  })
+  return summaries
+})
 
 const loadDueReviewsSummary = async (): Promise<void> => {
   const requestGen = ++reviewSummaryGeneration
   const loginGeneration = authStore.loginGeneration
   if (!authStore.isAuthenticated || !authStore.user?.id || !authStore.serverDeviceId) {
-    reviewSubjects.value = []
+    dueSummaryBySubjectId.value = {}
     isLoadingDueReviews.value = false
     return
   }
-  if (typeof reviewStore.loadSubjectStates !== 'function') {
-    reviewSubjects.value = []
-    return
-  }
-
-  const blockCountsFromRecent = new Map<string, number>()
-  for (const block of recentBlocks.value) {
-    if (!block.subjectId) continue
-    blockCountsFromRecent.set(block.subjectId, (blockCountsFromRecent.get(block.subjectId) ?? 0) + 1)
-  }
-
-  const candidateSubjects = subjectStore.subjects.filter((subject) => {
-    const count = subject.blockCount ?? blockCountsFromRecent.get(subject.id) ?? 0
-    return !subject.deletedAt && count > 0
-  })
-
-  if (candidateSubjects.length === 0) {
-    reviewSubjects.value = []
+  if (typeof reviewStore.loadAllSubjectsDueSummary !== 'function') {
+    dueSummaryBySubjectId.value = {}
     isLoadingDueReviews.value = false
     return
   }
 
   isLoadingDueReviews.value = true
   try {
-    const results = await Promise.allSettled(
-      candidateSubjects.map(async (subject) => ({
-        subject,
-        states: await reviewStore.loadSubjectStates(subject.id),
-      })),
-    )
+    const summary = await reviewStore.loadAllSubjectsDueSummary()
     if (loginGeneration !== authStore.loginGeneration || requestGen !== reviewSummaryGeneration) return
-
-    const nowMs = Date.now()
-    const summaries: SubjectReviewSummaryItem[] = []
-    for (const result of results) {
-      if (result.status !== 'fulfilled') continue
-      const { subject, states } = result.value
-      const { dueCount, pendingLearningCount } = summarizeSubjectStates(states, nowMs)
-      const totalCount = dueCount + pendingLearningCount
-      if (totalCount <= 0) continue
-      summaries.push({
-        subjectId: subject.id,
-        subjectName: subject.name,
-        subjectIcon: subject.icon,
-        dueCount,
-        pendingLearningCount,
-        totalCount,
-      })
+    dueSummaryBySubjectId.value = summary
+  } catch (error) {
+    if (loginGeneration === authStore.loginGeneration && requestGen === reviewSummaryGeneration) {
+      console.warn('[Dashboard] Failed to load due reviews summary', error)
     }
-
-    summaries.sort((left, right) => {
-      if (right.dueCount !== left.dueCount) return right.dueCount - left.dueCount
-      if (right.pendingLearningCount !== left.pendingLearningCount) return right.pendingLearningCount - left.pendingLearningCount
-      return left.subjectName.localeCompare(right.subjectName)
-    })
-    reviewSubjects.value = summaries
   } finally {
     if (loginGeneration === authStore.loginGeneration && requestGen === reviewSummaryGeneration) {
       isLoadingDueReviews.value = false
@@ -1577,8 +1543,13 @@ const toggleTaskCompletion = async (task: Task, event?: Event) => {
   }
 }
 
+let isHydratingDashboard = false
+let dashboardHydrationGeneration = 0
+
 const hydrateDashboardData = async () => {
   const loginGeneration = authStore.loginGeneration
+  const hydrationGeneration = ++dashboardHydrationGeneration
+  isHydratingDashboard = true
   isInitialLoading.value = true
   try {
     await Promise.allSettled([
@@ -1587,13 +1558,19 @@ const hydrateDashboardData = async () => {
       subjectStore.loadSubjects(),
       sourceStore.loadSources?.() ?? Promise.resolve([]),
       pomodoroStore.initialize?.() ?? Promise.resolve(),
+      loadDueReviewsSummary(),
     ])
     if (loginGeneration !== authStore.loginGeneration) return
     refreshRecentEntries()
-    await loadDueReviewsSummary()
   } finally {
     if (loginGeneration === authStore.loginGeneration) {
       isInitialLoading.value = false
+    }
+    // Wait for Vue watchers queued during hydration (e.g. initial recentBlocks
+    // population) to flush before releasing the duplicate-load guard.
+    await nextTick()
+    if (hydrationGeneration === dashboardHydrationGeneration) {
+      isHydratingDashboard = false
     }
   }
 }
@@ -1601,9 +1578,11 @@ const hydrateDashboardData = async () => {
 watch(
   () => authStore.loginGeneration,
   () => {
+    dashboardHydrationGeneration += 1
+    isHydratingDashboard = false
     reviewSummaryGeneration += 1
     importAttemptGeneration += 1
-    reviewSubjects.value = []
+    dueSummaryBySubjectId.value = {}
     showZeroDueSubjects.value = false
     isLoadingDueReviews.value = false
     pageDragDepth.value = 0
@@ -1625,10 +1604,19 @@ watch(
 )
 
 watch(
-  [() => authStore.loginGeneration, () => subjectStore.subjects, () => recentBlocks.value.length],
+  () => subjectStore.subjects,
   () => {
     refreshRecentEntries()
-    void loadDueReviewsSummary()
+  },
+)
+
+watch(
+  [() => authStore.loginGeneration, () => recentBlocks.value],
+  () => {
+    refreshRecentEntries()
+    if (!isHydratingDashboard) {
+      void loadDueReviewsSummary()
+    }
   },
 )
 
@@ -1644,7 +1632,9 @@ onMounted(async () => {
 onActivated(() => {
   resetToToday()
   refreshRecentEntries()
-  void loadDueReviewsSummary()
+  if (!isHydratingDashboard) {
+    void loadDueReviewsSummary()
+  }
 })
 </script>
 

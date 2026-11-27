@@ -2221,7 +2221,7 @@ test('ReviewSync rechecks the current body hash inside the inflight claim before
   })
   useReviewApi.selectReview = async () => { postCount += 1; throw new Error('must not POST changed content') }
   ReviewRepository.prototype.executeAtomicReviewCommit = async function (...args) {
-    if (args[2] === block.id && ++atomicReads === 4) {
+    if (args[2] === block.id && ++atomicReads === 2) {
       await repository.upsert('KNOWLEDGE_BLOCK', block.id, { ...block, content: 'edited after preflight' }, {
         version: 2, syncStatus: 'synced',
       })
@@ -2230,7 +2230,7 @@ test('ReviewSync rechecks the current body hash inside the inflight claim before
   }
   try {
     await new ReviewSyncService('localstorage', repository).syncAllPending(userId, deviceId)
-    assert.equal(atomicReads, 4, 'the body edit is introduced after preparation and immediately before the atomic claim')
+    assert.equal(atomicReads, 2, 'the body edit is introduced after preparation and immediately before the atomic claim')
     assert.equal(postCount, 0, 'a body revision between hash read and inflight claim must block the POST')
     const intents = await new ReviewRepository('localstorage', repository).getPendingIntents(userId, deviceId, block.id)
     assert.equal(intents[0].status, 'pending', 'the immutable intent remains available for local invalidation/recovery')
@@ -2283,7 +2283,7 @@ test('ReviewSync rechecks the active parent subject inside the inflight claim be
   })
   useReviewApi.selectReview = async () => { postCount += 1; throw new Error('must not POST deleted parent') }
   ReviewRepository.prototype.executeAtomicReviewCommit = async function (...args) {
-    if (args[2] === block.id && ++atomicReads === 4) {
+    if (args[2] === block.id && ++atomicReads === 2) {
       await repository.upsert('SUBJECT', subjectId, subject, {
         version: 2, deletedAt: '2026-10-09T06:25:01.000Z', syncStatus: 'synced',
       })
@@ -2292,7 +2292,7 @@ test('ReviewSync rechecks the active parent subject inside the inflight claim be
   }
   try {
     await new ReviewSyncService('localstorage', repository).syncAllPending(userId, deviceId)
-    assert.equal(atomicReads, 4, 'the parent tombstone is introduced after preparation and immediately before the atomic claim')
+    assert.equal(atomicReads, 2, 'the parent tombstone is introduced after preparation and immediately before the atomic claim')
     assert.equal(postCount, 0, 'a parent tombstone at the claim boundary must block the POST')
     const intents = await new ReviewRepository('localstorage', repository).getPendingIntents(userId, deviceId, block.id)
     assert.equal(intents[0].status, 'pending', 'the intent remains durable when the parent disappears')
@@ -3319,10 +3319,16 @@ test('subject state projection reads each review record once for missing and unc
     value: { ...(globalThis.navigator ?? {}), locks: { request: (_name, _options, operation) => operation() } },
   })
   const originalGetReviewRecord = ReviewRepository.prototype.getReviewRecord
+  const originalGetReviewRecordsByBlockIds = ReviewRepository.prototype.getReviewRecordsByBlockIds
   let reviewRecordReads = 0
+  let batchRecordReads = 0
   ReviewRepository.prototype.getReviewRecord = async function (...args) {
     reviewRecordReads += 1
     return originalGetReviewRecord.apply(this, args)
+  }
+  ReviewRepository.prototype.getReviewRecordsByBlockIds = async function (...args) {
+    batchRecordReads += 1
+    return originalGetReviewRecordsByBlockIds.apply(this, args)
   }
   try {
     await localDb.init()
@@ -3372,10 +3378,13 @@ test('subject state projection reads each review record once for missing and unc
         .getSubjectStates(userId, deviceId, subjectId)
       assert.equal(states.items.length, blocks.length)
       assert.deepEqual(new Set(states.items.map(state => state.knowledgeBlockId)), new Set(blocks.map(block => block.id)))
-      assert.equal(reviewRecordReads, blocks.length,
-        'N blocks with missing or unchanged records should perform N lock-scoped record reads, not a second read per block')
+      assert.equal(batchRecordReads, 1,
+        'N blocks with missing or unchanged records should perform one batched record read')
+      assert.equal(reviewRecordReads, 0,
+        'missing or unchanged blocks should not perform per-block getReviewRecord reads')
   } finally {
     ReviewRepository.prototype.getReviewRecord = originalGetReviewRecord
+    ReviewRepository.prototype.getReviewRecordsByBlockIds = originalGetReviewRecordsByBlockIds
     if (originalNavigator) Object.defineProperty(globalThis, 'navigator', originalNavigator)
     else delete globalThis.navigator
   }
@@ -4004,4 +4013,475 @@ test('review sync audit timestamp equivalence and false conflict CAS recovery', 
     useReviewApi.selectReview = originals.selectReview
     useReviewApi.confirmReview = originals.confirmReview
   }
+})
+
+test('SQLite getAllSubjectsDueSummary and getSubjectStates avoid redundant transactions and N+1 queries', async () => {
+  const { createVersionedLocalSchema } = await import('../src/services/localSchema.ts')
+  const { LocalReviewService } = await import('../src/services/localReviewService.ts')
+  const { ReviewRepository } = await import('../src/services/reviewRepository.ts')
+
+  const raw = new DatabaseSync(':memory:')
+  const counts = { select: 0, execute: 0, transaction: 0 }
+  const db = {
+    async execute(sql, bindValues = []) {
+      counts.execute += 1
+      const bound = sqliteBindings(sql, bindValues)
+      raw.prepare(bound.sql).run(...bound.values)
+    },
+    async select(sql, bindValues = []) {
+      counts.select += 1
+      const bound = sqliteBindings(sql, bindValues)
+      return raw.prepare(bound.sql).all(...bound.values)
+    },
+    async transaction(operation) {
+      counts.transaction += 1
+      raw.exec('BEGIN IMMEDIATE')
+      try {
+        const result = await operation(db)
+        raw.exec('COMMIT')
+        return result
+      } catch (error) {
+        raw.exec('ROLLBACK')
+        throw error
+      }
+    },
+  }
+
+  await createVersionedLocalSchema(db)
+  const userId = 'sql-perf-user'
+  const deviceId = 'sql-perf-device'
+  const sha = async (text) => Array.from(new Uint8Array(await globalThis.crypto.subtle.digest(
+    'SHA-256', new TextEncoder().encode(text),
+  )), (value) => value.toString(16).padStart(2, '0')).join('')
+
+  const subjects = [
+    { id: 'subj-mixed', name: '混合科目', deletedAt: null },
+    { id: 'subj-unchanged', name: '无变更科目', deletedAt: null },
+    { id: 'subj-moved-dest', name: '迁移目标科目', deletedAt: null },
+    { id: 'subj-deleted', name: '已删科目', deletedAt: '2026-10-09T00:00:00.000Z' },
+  ]
+  for (const subject of subjects) {
+    await db.execute(
+      `INSERT INTO local_resource_records (user_id, resource_type, resource_id, version, deleted_at, sync_status, payload)
+       VALUES (?, 'SUBJECT', ?, 1, ?, 'synced', ?)`,
+      [userId, subject.id, subject.deletedAt, JSON.stringify({ id: subject.id, name: subject.name })],
+    )
+  }
+
+  const blocks = [
+    { id: 'kb-unlearned', subjectId: 'subj-mixed', content: 'unlearned body', deletedAt: null },
+    { id: 'kb-due', subjectId: 'subj-mixed', content: 'due body', deletedAt: null },
+    { id: 'kb-pending-sel', subjectId: 'subj-mixed', content: 'pending sel body', deletedAt: null },
+    { id: 'kb-scheduled', subjectId: 'subj-mixed', content: 'future scheduled body', deletedAt: null },
+    { id: 'kb-mastered', subjectId: 'subj-mixed', content: 'mastered body', deletedAt: null },
+    { id: 'kb-edited', subjectId: 'subj-mixed', content: 'edited body v2', deletedAt: null },
+    { id: 'kb-deleted', subjectId: 'subj-mixed', content: 'deleted body', deletedAt: '2026-10-09T00:00:00.000Z' },
+    { id: 'kb-u1', subjectId: 'subj-unchanged', content: 'unchanged unlearned', deletedAt: null },
+    { id: 'kb-u2', subjectId: 'subj-unchanged', content: 'unchanged due', deletedAt: null },
+    { id: 'kb-moved-future-sel', subjectId: 'subj-moved-dest', content: 'moved future sel', deletedAt: null },
+    { id: 'kb-moved-due', subjectId: 'subj-moved-dest', content: 'moved due', deletedAt: null },
+    { id: 'kb-in-deleted-subj', subjectId: 'subj-deleted', content: 'deleted parent block', deletedAt: null },
+  ]
+  for (const block of blocks) {
+    await db.execute(
+      `INSERT INTO local_resource_records (user_id, resource_type, resource_id, version, deleted_at, sync_status, payload)
+       VALUES (?, 'KNOWLEDGE_BLOCK', ?, 2, ?, 'synced', ?)`,
+      [userId, block.id, block.deletedAt, JSON.stringify({ id: block.id, subjectId: block.subjectId, content: block.content, title: block.id })],
+    )
+  }
+
+  const pastDue = '2026-10-01T00:00:00.000Z'
+  const futureDue = '2026-12-01T00:00:00.000Z'
+  const nowMs = Date.parse('2026-11-01T00:00:00.000Z')
+  const repo = new ReviewRepository(db)
+
+  const insertRecord = async (kbId, recordSubjectId, hash, overrides = {}, effectiveReviews = []) => {
+    const state = {
+      knowledgeBlockId: kbId,
+      dueAt: pastDue,
+      version: 1,
+      knowledgeBlockVersion: 2,
+      needsLearning: false,
+      mastered: false,
+      stableSuccessCount: 1,
+      nextReviewStage: 'CROSS_DAY',
+      lastPracticeAt: pastDue,
+      lastReviewId: null,
+      pendingReviewId: null,
+      contentHash: hash,
+      ...overrides,
+    }
+    await repo.saveReviewRecord(db, userId, deviceId, {
+      knowledgeBlockId: kbId,
+      subjectId: recordSubjectId,
+      localRevision: 1,
+      serverKnowledgeBlockVersion: 2,
+      contentHash: hash,
+      state,
+      history: [],
+      effectiveReviews,
+      historyImported: true,
+      canonicalAnchor: null,
+      isPresenceMarker: false,
+      updatedAt: pastDue,
+    })
+  }
+
+  await insertRecord('kb-due', 'subj-mixed', await sha('due body'))
+  await insertRecord('kb-pending-sel', 'subj-mixed', await sha('pending sel body'), { dueAt: futureDue, pendingReviewId: 'rev-pending' }, [{
+    reviewId: 'rev-pending',
+    selectedRating: 'GOOD',
+    effectiveRating: null,
+    selectedAt: pastDue,
+    resolvedAt: null,
+    resolution: null,
+    schedulingBaseline: { dueAt: pastDue, mastered: false, stableSuccessCount: 1, nextReviewStage: 'CROSS_DAY', lastPracticeAt: pastDue, stability: 2 },
+  }])
+  await insertRecord('kb-scheduled', 'subj-mixed', await sha('future scheduled body'), { dueAt: futureDue })
+  await insertRecord('kb-mastered', 'subj-mixed', await sha('mastered body'), { mastered: true, stableSuccessCount: 3, nextReviewStage: null })
+  await insertRecord('kb-edited', 'subj-mixed', await sha('original body v1'))
+  await insertRecord('kb-u2', 'subj-unchanged', await sha('unchanged due'))
+  await insertRecord('kb-moved-future-sel', 'subj-mixed', await sha('moved future sel'), { dueAt: futureDue, pendingReviewId: 'rev-moved' }, [{
+    reviewId: 'rev-moved',
+    selectedRating: 'GOOD',
+    effectiveRating: null,
+    selectedAt: pastDue,
+    resolvedAt: null,
+    resolution: null,
+    schedulingBaseline: { dueAt: pastDue, mastered: false, stableSuccessCount: 1, nextReviewStage: 'CROSS_DAY', lastPracticeAt: pastDue, stability: 2 },
+  }])
+  await insertRecord('kb-moved-due', 'subj-mixed', await sha('moved due'))
+
+  const service = new LocalReviewService(db)
+
+  // Seed foreign user and foreign device records to verify strict owner/device isolation
+  await db.execute(
+    `INSERT INTO local_resource_records (user_id, resource_type, resource_id, version, deleted_at, sync_status, payload)
+     VALUES ('other-user', 'SUBJECT', 'other-subj', 1, NULL, 'synced', ?)`,
+    [JSON.stringify({ id: 'other-subj', name: 'Other user subject' })],
+  )
+  await db.execute(
+    `INSERT INTO local_resource_records (user_id, resource_type, resource_id, version, deleted_at, sync_status, payload)
+     VALUES ('other-user', 'KNOWLEDGE_BLOCK', 'kb-other-user', 1, NULL, 'synced', ?)`,
+    [JSON.stringify({ id: 'kb-other-user', subjectId: 'other-subj', content: 'other user body', title: 'Other' })],
+  )
+  await repo.saveReviewRecord(db, 'other-user', deviceId, {
+    knowledgeBlockId: 'kb-other-user',
+    subjectId: 'other-subj',
+    localRevision: 1,
+    serverKnowledgeBlockVersion: 1,
+    contentHash: await sha('other user body'),
+    state: {
+      knowledgeBlockId: 'kb-other-user',
+      dueAt: pastDue,
+      version: 1,
+      knowledgeBlockVersion: 1,
+      needsLearning: false,
+      mastered: false,
+      stableSuccessCount: 1,
+      nextReviewStage: 'CROSS_DAY',
+      lastPracticeAt: pastDue,
+      lastReviewId: null,
+      pendingReviewId: null,
+      contentHash: await sha('other user body'),
+    },
+    history: [],
+    effectiveReviews: [],
+    historyImported: true,
+    canonicalAnchor: null,
+    isPresenceMarker: false,
+    updatedAt: pastDue,
+  })
+  await repo.saveReviewRecord(db, userId, 'other-device', {
+    knowledgeBlockId: 'kb-u1',
+    subjectId: 'subj-unchanged',
+    localRevision: 1,
+    serverKnowledgeBlockVersion: 2,
+    contentHash: await sha('unchanged unlearned'),
+    state: {
+      knowledgeBlockId: 'kb-u1',
+      dueAt: pastDue,
+      version: 1,
+      knowledgeBlockVersion: 2,
+      needsLearning: false,
+      mastered: false,
+      stableSuccessCount: 1,
+      nextReviewStage: 'CROSS_DAY',
+      lastPracticeAt: pastDue,
+      lastReviewId: null,
+      pendingReviewId: null,
+      contentHash: await sha('unchanged unlearned'),
+    },
+    history: [],
+    effectiveReviews: [],
+    historyImported: true,
+    canonicalAnchor: null,
+    isPresenceMarker: false,
+    updatedAt: pastDue,
+  })
+
+  // 1. All-subject summary uses batch selects only, with zero write transactions and strict isolation
+  counts.select = 0
+  counts.execute = 0
+  counts.transaction = 0
+  const allSummary = await service.getAllSubjectsDueSummary(userId, deviceId, nowMs)
+  assert.deepEqual(allSummary, {
+    'subj-mixed': { dueCount: 2, pendingLearningCount: 2 },
+    'subj-unchanged': { dueCount: 1, pendingLearningCount: 1 },
+    'subj-moved-dest': { dueCount: 1, pendingLearningCount: 0 },
+  })
+  assert.equal(allSummary['other-subj'], undefined)
+  assert.ok(counts.select <= 3, `expected <= 3 selects, got ${counts.select}`)
+  assert.equal(counts.execute, 0)
+  assert.equal(counts.transaction, 0)
+
+  const stateSummaries = await repo.getAllReviewStateSummaries(userId, deviceId)
+  assert.equal(stateSummaries.has('kb-other-user'), false)
+  assert.equal(stateSummaries.has('kb-u1'), false)
+  const isolatedRecords = await repo.getReviewRecordsByBlockIds(userId, deviceId, ['kb-other-user', 'kb-u1'])
+  assert.equal(isolatedRecords.size, 0)
+
+  // 2. getSubjectStates on unchanged/unlearned blocks executes zero transactions
+  counts.select = 0
+  counts.execute = 0
+  counts.transaction = 0
+  const unchangedStates = await service.getSubjectStates(userId, deviceId, 'subj-unchanged')
+  assert.equal(unchangedStates.items.length, 2)
+  assert.equal(counts.execute, 0)
+  assert.equal(counts.transaction, 0)
+
+  // 3. getSubjectStates on a subject with 1 edited block executes exactly 1 transaction for that block
+  counts.select = 0
+  counts.execute = 0
+  counts.transaction = 0
+  const mixedStates = await service.getSubjectStates(userId, deviceId, 'subj-mixed')
+  assert.equal(counts.transaction, 1)
+  const editedState = mixedStates.items.find((item) => item.knowledgeBlockId === 'kb-edited')
+  assert.equal(editedState?.needsLearning, true)
+  assert.equal(editedState?.contentHash, await sha('edited body v2'))
+
+  // 4. getSubjectStates on subject-only moved blocks persists moved scope and clears pending selection
+  counts.select = 0
+  counts.execute = 0
+  counts.transaction = 0
+  const movedDestStates = await service.getSubjectStates(userId, deviceId, 'subj-moved-dest')
+  assert.equal(counts.transaction, 2)
+  const movedFutureState = movedDestStates.items.find((item) => item.knowledgeBlockId === 'kb-moved-future-sel')
+  assert.equal(movedFutureState?.pendingReviewId, null)
+  assert.equal(movedFutureState?.dueAt, futureDue)
+  const movedDueRecord = await repo.getReviewRecord(userId, deviceId, 'kb-moved-due')
+  assert.equal(movedDueRecord?.subjectId, 'subj-moved-dest')
+})
+
+test('localstorage getAllSubjectsDueSummary preserves review counts and owner/device isolation', async () => {
+  const { createLocalRepository } = await import('../src/services/localRepository.ts')
+  const { LocalReviewService } = await import('../src/services/localReviewService.ts')
+  const { ReviewRepository } = await import('../src/services/reviewRepository.ts')
+
+  const userId = 'ls-due-user'
+  const deviceId = 'ls-due-device'
+  const pastDue = '2026-10-01T00:00:00.000Z'
+  const futureDue = '2026-12-01T00:00:00.000Z'
+  const nowMs = Date.parse('2026-11-01T00:00:00.000Z')
+  const sha = async (text) => Array.from(new Uint8Array(await globalThis.crypto.subtle.digest(
+    'SHA-256', new TextEncoder().encode(text),
+  )), (value) => value.toString(16).padStart(2, '0')).join('')
+
+  const repo = createLocalRepository(userId, deviceId, { storage: testStorage })
+  const otherUserRepo = createLocalRepository('ls-other-user', deviceId, { storage: testStorage })
+  const reviewRepo = new ReviewRepository('localstorage', repo)
+
+  await repo.upsert('SUBJECT', 'ls-subj-1', { id: 'ls-subj-1', name: 'LS 1' }, { version: 1, syncStatus: 'synced' })
+  await repo.upsert('SUBJECT', 'ls-subj-2', { id: 'ls-subj-2', name: 'LS 2' }, { version: 1, syncStatus: 'synced' })
+  await repo.upsert('SUBJECT', 'ls-subj-deleted', { id: 'ls-subj-deleted', name: 'Deleted' }, { version: 1, deletedAt: pastDue, syncStatus: 'synced' })
+  await otherUserRepo.upsert('SUBJECT', 'ls-foreign-subj', { id: 'ls-foreign-subj', name: 'Foreign' }, { version: 1, syncStatus: 'synced' })
+
+  await repo.upsert('KNOWLEDGE_BLOCK', 'ls-unlearned', { id: 'ls-unlearned', subjectId: 'ls-subj-1', content: 'u' }, { version: 1, syncStatus: 'synced' })
+  await repo.upsert('KNOWLEDGE_BLOCK', 'ls-due', { id: 'ls-due', subjectId: 'ls-subj-1', content: 'd' }, { version: 1, syncStatus: 'synced' })
+  await repo.upsert('KNOWLEDGE_BLOCK', 'ls-pending', { id: 'ls-pending', subjectId: 'ls-subj-1', content: 'p' }, { version: 1, syncStatus: 'synced' })
+  await repo.upsert('KNOWLEDGE_BLOCK', 'ls-mastered', { id: 'ls-mastered', subjectId: 'ls-subj-1', content: 'm' }, { version: 1, syncStatus: 'synced' })
+  await repo.upsert('KNOWLEDGE_BLOCK', 'ls-edited', { id: 'ls-edited', subjectId: 'ls-subj-1', content: 'e-v2' }, { version: 2, syncStatus: 'synced' })
+  await repo.upsert('KNOWLEDGE_BLOCK', 'ls-moved', { id: 'ls-moved', subjectId: 'ls-subj-2', content: 'mv' }, { version: 2, syncStatus: 'synced' })
+  await repo.upsert('KNOWLEDGE_BLOCK', 'ls-delparent', { id: 'ls-delparent', subjectId: 'ls-subj-deleted', content: 'x' }, { version: 1, syncStatus: 'synced' })
+  await otherUserRepo.upsert('KNOWLEDGE_BLOCK', 'ls-foreign-kb', { id: 'ls-foreign-kb', subjectId: 'ls-foreign-subj', content: 'f' }, { version: 1, syncStatus: 'synced' })
+
+  const seedRecord = async (targetRepo, targetUser, targetDevice, kbId, subjectId, hash, overrides = {}, effectiveReviews = []) => {
+    await targetRepo.saveReviewRecord('localstorage', targetUser, targetDevice, {
+      knowledgeBlockId: kbId,
+      subjectId,
+      localRevision: 1,
+      serverKnowledgeBlockVersion: 1,
+      contentHash: hash,
+      state: {
+        knowledgeBlockId: kbId,
+        dueAt: pastDue,
+        version: 1,
+        knowledgeBlockVersion: 1,
+        needsLearning: false,
+        mastered: false,
+        stableSuccessCount: 1,
+        nextReviewStage: 'CROSS_DAY',
+        lastPracticeAt: pastDue,
+        lastReviewId: null,
+        pendingReviewId: null,
+        contentHash: hash,
+        ...overrides,
+      },
+      history: [],
+      effectiveReviews,
+      historyImported: true,
+      canonicalAnchor: null,
+      isPresenceMarker: false,
+      updatedAt: pastDue,
+    })
+  }
+
+  await seedRecord(reviewRepo, userId, deviceId, 'ls-due', 'ls-subj-1', await sha('d'))
+  await seedRecord(reviewRepo, userId, deviceId, 'ls-pending', 'ls-subj-1', await sha('p'), { dueAt: futureDue, pendingReviewId: 'rev-ls-1' }, [{
+    reviewId: 'rev-ls-1',
+    selectedRating: 'GOOD',
+    effectiveRating: null,
+    selectedAt: pastDue,
+    resolvedAt: null,
+    resolution: null,
+    schedulingBaseline: { dueAt: pastDue, mastered: false, stableSuccessCount: 1, nextReviewStage: 'CROSS_DAY', lastPracticeAt: pastDue, stability: 2 },
+  }])
+  await seedRecord(reviewRepo, userId, deviceId, 'ls-mastered', 'ls-subj-1', await sha('m'), { mastered: true, stableSuccessCount: 3, nextReviewStage: null })
+  await seedRecord(reviewRepo, userId, deviceId, 'ls-edited', 'ls-subj-1', await sha('e-v1'))
+  await seedRecord(reviewRepo, userId, deviceId, 'ls-moved', 'ls-subj-1', await sha('mv'), { dueAt: futureDue, pendingReviewId: 'rev-ls-mv' }, [{
+    reviewId: 'rev-ls-mv',
+    selectedRating: 'GOOD',
+    effectiveRating: null,
+    selectedAt: pastDue,
+    resolvedAt: null,
+    resolution: null,
+    schedulingBaseline: { dueAt: pastDue, mastered: false, stableSuccessCount: 1, nextReviewStage: 'CROSS_DAY', lastPracticeAt: pastDue, stability: 2 },
+  }])
+  await seedRecord(new ReviewRepository('localstorage', otherUserRepo), 'ls-other-user', deviceId, 'ls-foreign-kb', 'ls-foreign-subj', await sha('f'))
+  await seedRecord(new ReviewRepository('localstorage', repo), userId, 'ls-other-device', 'ls-unlearned', 'ls-subj-1', await sha('u'))
+
+  const service = new LocalReviewService('localstorage', repo)
+  const summary = await service.getAllSubjectsDueSummary(userId, deviceId, nowMs)
+  assert.deepEqual(summary, {
+    'ls-subj-1': { dueCount: 2, pendingLearningCount: 2 },
+  })
+  assert.equal(summary['ls-subj-2'], undefined)
+  assert.equal(summary['ls-foreign-subj'], undefined)
+})
+
+test('SQLite getReviewRecordsByBlockIds and getAllReviewStateSummaries chunk IN clauses beyond 400 rows', async () => {
+  const { createVersionedLocalSchema } = await import('../src/services/localSchema.ts')
+  const { LocalReviewService } = await import('../src/services/localReviewService.ts')
+  const { ReviewRepository } = await import('../src/services/reviewRepository.ts')
+
+  const raw = new DatabaseSync(':memory:')
+  const counts = { select: 0, transaction: 0 }
+  const db = {
+    async execute(sql, bindValues = []) {
+      const bound = sqliteBindings(sql, bindValues)
+      raw.prepare(bound.sql).run(...bound.values)
+    },
+    async select(sql, bindValues = []) {
+      counts.select += 1
+      const bound = sqliteBindings(sql, bindValues)
+      return raw.prepare(bound.sql).all(...bound.values)
+    },
+    async transaction(operation) {
+      counts.transaction += 1
+      raw.exec('BEGIN IMMEDIATE')
+      try {
+        const result = await operation(db)
+        raw.exec('COMMIT')
+        return result
+      } catch (error) {
+        raw.exec('ROLLBACK')
+        throw error
+      }
+    },
+  }
+
+  await createVersionedLocalSchema(db)
+  const userId = 'chunk-user'
+  const deviceId = 'chunk-device'
+  const pastDue = '2026-10-01T00:00:00.000Z'
+  const futureDue = '2026-12-01T00:00:00.000Z'
+  const nowMs = Date.parse('2026-11-01T00:00:00.000Z')
+  const body = 'shared chunk body'
+  const bodyHash = Array.from(new Uint8Array(await globalThis.crypto.subtle.digest(
+    'SHA-256', new TextEncoder().encode(body),
+  )), (value) => value.toString(16).padStart(2, '0')).join('')
+
+  await db.execute(
+    `INSERT INTO local_resource_records (user_id, resource_type, resource_id, version, deleted_at, sync_status, payload)
+     VALUES (?, 'SUBJECT', 'subj-bulk', 1, NULL, 'synced', ?)`,
+    [userId, JSON.stringify({ id: 'subj-bulk', name: 'Bulk' })],
+  )
+
+  const repo = new ReviewRepository(db)
+  const totalBlocks = 410
+  const allIds = []
+  raw.exec('BEGIN IMMEDIATE')
+  for (let index = 0; index < totalBlocks; index += 1) {
+    const kbId = `kb-bulk-${index}`
+    const reviewId = `rev-bulk-${index}`
+    allIds.push(kbId)
+    await db.execute(
+      `INSERT INTO local_resource_records (user_id, resource_type, resource_id, version, deleted_at, sync_status, payload)
+       VALUES (?, 'KNOWLEDGE_BLOCK', ?, 1, NULL, 'synced', ?)`,
+      [userId, kbId, JSON.stringify({ id: kbId, subjectId: 'subj-bulk', content: body, title: kbId })],
+    )
+    await repo.saveReviewRecord(db, userId, deviceId, {
+      knowledgeBlockId: kbId,
+      subjectId: 'subj-bulk',
+      localRevision: 1,
+      serverKnowledgeBlockVersion: 1,
+      contentHash: bodyHash,
+      state: {
+        knowledgeBlockId: kbId,
+        dueAt: futureDue,
+        version: 1,
+        knowledgeBlockVersion: 1,
+        needsLearning: false,
+        mastered: false,
+        stableSuccessCount: 1,
+        nextReviewStage: 'CROSS_DAY',
+        lastPracticeAt: pastDue,
+        lastReviewId: null,
+        pendingReviewId: reviewId,
+        contentHash: bodyHash,
+      },
+      history: [],
+      effectiveReviews: [{
+        reviewId,
+        selectedRating: 'GOOD',
+        effectiveRating: null,
+        selectedAt: pastDue,
+        resolvedAt: null,
+        resolution: null,
+        schedulingBaseline: { dueAt: pastDue, mastered: false, stableSuccessCount: 1, nextReviewStage: 'CROSS_DAY', lastPracticeAt: pastDue, stability: 2 },
+      }],
+      historyImported: true,
+      canonicalAnchor: null,
+      isPresenceMarker: false,
+      updatedAt: pastDue,
+    })
+  }
+  raw.exec('COMMIT')
+
+  counts.select = 0
+  counts.transaction = 0
+  const loadedRecords = await repo.getReviewRecordsByBlockIds(userId, deviceId, allIds)
+  assert.equal(loadedRecords.size, totalBlocks)
+  assert.equal(counts.select, 2)
+  assert.equal(counts.transaction, 0)
+
+  counts.select = 0
+  counts.transaction = 0
+  const service = new LocalReviewService(db)
+  const bulkSummary = await service.getAllSubjectsDueSummary(userId, deviceId, nowMs)
+  assert.deepEqual(bulkSummary, {
+    'subj-bulk': { dueCount: totalBlocks, pendingLearningCount: 0 },
+  })
+  assert.equal(counts.select, 4)
+  assert.equal(counts.transaction, 0)
 })

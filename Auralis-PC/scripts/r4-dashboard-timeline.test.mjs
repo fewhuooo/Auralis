@@ -443,7 +443,7 @@ async function setupDashboard(testContext, storeOverrides) {
     '@/store/useSubjectStore': { useSubjectStore: () => reactive({ subjects: ref([]), loadSubjects: async () => {} }) },
     '@/store/useTaskStore': { useTaskStore: () => store, DAY_CODES: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'], getTodayDayCode: () => 'Fri' },
     '@/store/useSourceStore': { useSourceStore: () => reactive({ sources: ref([]), loadSources: async () => [], createFileSource: async () => 'src-1' }) },
-    '@/store/useReviewStore': { useReviewStore: () => reactive({ loadSubjectStates: async () => [] }) },
+    '@/store/useReviewStore': { useReviewStore: () => reactive({ loadSubjectStates: async () => [], loadAllSubjectsDueSummary: async () => ({}) }) },
     '@/store/usePomodoroStore': { usePomodoroStore: () => reactive({ isRunning: ref(false), focusSecondsToday: ref(0), getCurrentElapsedFocusSeconds: () => 0, initialize: async () => {} }) },
     '@/store/useAssetStore': { useAssetStore: () => reactive({ upload: async () => ({ id: 'asset-1', sizeBytes: 100 }) }) },
     '@/services/taskViewRules': taskViewRules,

@@ -1,4 +1,11 @@
-import { ReviewRepository, parseLocalReviewIntentRow, type LocalReviewCanonicalAnchor, type LocalReviewRecord, type LocalReviewIntent } from './reviewRepository'
+import {
+  ReviewRepository,
+  parseLocalReviewIntentRow,
+  type LocalReviewCanonicalAnchor,
+  type LocalReviewRecord,
+  type LocalReviewIntent,
+  type LocalReviewStateSummary,
+} from './reviewRepository'
 import { ReviewLifecycleEngine, type ReviewSchedulingBaseline } from './reviewLifecycleEngine'
 import { ApiProblemError } from '../api/httpError'
 import type { LocalReviewIntentRow, LocalSqlDatabase } from './localSchema'
@@ -124,6 +131,11 @@ function stateForChangedContent(state: LifecycleStateView, kbVersion: number, ha
   }
 }
 
+export interface SubjectDueSummaryCounts {
+  dueCount: number
+  pendingLearningCount: number
+}
+
 export class LocalReviewService {
   private readonly db: LocalSqlDatabase | 'localstorage'
   private readonly repo: ReviewRepository
@@ -171,7 +183,7 @@ export class LocalReviewService {
     if (!subjectRows.length || subjectRows[0].deleted_at) return []
     const rows = await this.db.select<any>(
       `SELECT resource_id AS id, version, deleted_at, payload, sync_status AS syncStatus FROM local_resource_records
-       WHERE user_id = ? AND resource_type = 'KNOWLEDGE_BLOCK'`,
+       WHERE user_id = ? AND resource_type = 'KNOWLEDGE_BLOCK' AND deleted_at IS NULL`,
       [userId],
     )
     return rows.filter(row => subjectIdOf(safeJson<Record<string, unknown>>(row.payload, {})) === subjectId)
@@ -266,16 +278,23 @@ export class LocalReviewService {
     deviceId: string,
     row: { id: string; version: number; deleted_at: string | null; payload: string; syncStatus?: string },
     knownLocalCreate = false,
+    preloadedRecord?: { record: LocalReviewRecord | null },
   ): Promise<LifecycleStateView | null> {
     if (row.deleted_at) return null
     const payload = safeJson<Record<string, unknown>>(row.payload, {})
     const hash = await currentContentHash(payload)
-    // Reuse the record read under the existing transaction/lock. A second
-    // post-transaction read adds one repository round trip per block and can
-    // observe a different revision from the one used for invalidation.
-    const record = hash
-      ? await this.invalidateChangedContent(userId, deviceId, row.id, hash)
+    const blockSubjectId = subjectIdOf(payload)
+    const existing = preloadedRecord !== undefined
+      ? preloadedRecord.record
       : await this.repo.getReviewRecord(userId, deviceId, row.id)
+    // Skip opening an atomic write transaction when the stored record already
+    // matches the current body hash and subject scope.
+    const needsInvalidation = Boolean(
+      existing && hash && blockSubjectId && (existing.contentHash !== hash || existing.subjectId !== blockSubjectId),
+    )
+    const record = needsInvalidation && hash
+      ? await this.invalidateChangedContent(userId, deviceId, row.id, hash)
+      : existing
     const state = record?.state
       ? { ...record.state }
       : makeUnlearnedState(row.id, row.version, hash ?? '', new Date().toISOString())
@@ -330,16 +349,113 @@ export class LocalReviewService {
 
   async getSubjectStates(userId: string, deviceId: string, subjectId: string): Promise<CursorPageReviewStateView> {
     const activeBlocks = await this.listSubjectBlocks(userId, subjectId)
-    const unresolvedCore = this.localRepository
-      ? await this.localRepository.listUnresolved('KNOWLEDGE_BLOCK')
-      : []
+    const nonDeletedBlocks = activeBlocks.filter((row) => !row.deleted_at)
+    const [unresolvedCore, existingRecords] = await Promise.all([
+      this.localRepository
+        ? this.localRepository.listUnresolved('KNOWLEDGE_BLOCK')
+        : Promise.resolve([]),
+      this.repo.getReviewRecordsByBlockIds(userId, deviceId, nonDeletedBlocks.map((row) => row.id)),
+    ])
     const localCreates = new Set(unresolvedCore.filter(mutation => mutation.mutationType === 'CREATE').map(mutation => mutation.resourceId))
     const items: LifecycleStateView[] = []
-    for (const row of activeBlocks) {
-      const state = await this.projectStateForBlock(userId, deviceId, row, localCreates.has(row.id))
+    for (const row of nonDeletedBlocks) {
+      const state = await this.projectStateForBlock(
+        userId,
+        deviceId,
+        row,
+        localCreates.has(row.id),
+        { record: existingRecords.get(row.id) ?? null },
+      )
       if (state) items.push(state)
     }
     return { items, nextCursor: undefined, hasMore: false }
+  }
+
+  async getAllSubjectsDueSummary(
+    userId: string,
+    deviceId: string,
+    nowMs = Date.now(),
+  ): Promise<Record<string, SubjectDueSummaryCounts>> {
+    const activeSubjectIds = new Set<string>()
+    const activeBlocks: Array<{ id: string; payload: Record<string, unknown> }> = []
+    let summaries: Map<string, LocalReviewStateSummary>
+
+    if (this.db === 'localstorage') {
+      if (!this.localRepository) return {}
+      const [subjects, blocks, loadedSummaries] = await Promise.all([
+        this.localRepository.list<Record<string, unknown>>('SUBJECT', { includeDeleted: false }),
+        this.localRepository.list<Record<string, unknown>>('KNOWLEDGE_BLOCK', { includeDeleted: false }),
+        this.repo.getAllReviewStateSummaries(userId, deviceId),
+      ])
+      summaries = loadedSummaries
+      for (const row of subjects) {
+        if (row.userId === userId && !row.deletedAt) activeSubjectIds.add(row.id)
+      }
+      for (const row of blocks) {
+        if (row.userId === userId && !row.deletedAt && row.value) {
+          activeBlocks.push({ id: row.id, payload: row.value })
+        }
+      }
+    } else {
+      type ResourceSummaryRow = { resource_type: string; resource_id: string; payload: string | null }
+      const [resourceRows, loadedSummaries] = await Promise.all([
+        this.db.select<ResourceSummaryRow>(
+          `SELECT resource_type, resource_id,
+             CASE WHEN resource_type = 'KNOWLEDGE_BLOCK' THEN payload ELSE NULL END AS payload
+           FROM local_resource_records
+           WHERE user_id = ? AND resource_type IN ('SUBJECT', 'KNOWLEDGE_BLOCK') AND deleted_at IS NULL`,
+          [userId],
+        ),
+        this.repo.getAllReviewStateSummaries(userId, deviceId),
+      ])
+      summaries = loadedSummaries
+      for (const row of resourceRows) {
+        if (row.resource_type === 'SUBJECT') {
+          activeSubjectIds.add(row.resource_id)
+        } else if (row.resource_type === 'KNOWLEDGE_BLOCK') {
+          activeBlocks.push({
+            id: row.resource_id,
+            payload: safeJson<Record<string, unknown>>(row.payload, {}),
+          })
+        }
+      }
+    }
+
+    const countsBySubject: Record<string, SubjectDueSummaryCounts> = {}
+    const ensureSubject = (subjectId: string): SubjectDueSummaryCounts => {
+      let counts = countsBySubject[subjectId]
+      if (!counts) {
+        counts = { dueCount: 0, pendingLearningCount: 0 }
+        countsBySubject[subjectId] = counts
+      }
+      return counts
+    }
+
+    for (const block of activeBlocks) {
+      const subjectId = subjectIdOf(block.payload)
+      if (!subjectId || !activeSubjectIds.has(subjectId)) continue
+
+      const summary = summaries.get(block.id)
+      // Unlearned blocks never need a SHA-256 content-hash calculation.
+      if (!summary || !summary.state || summary.state.needsLearning) {
+        ensureSubject(subjectId).pendingLearningCount += 1
+        continue
+      }
+
+      const hash = await currentContentHash(block.payload)
+      if (!hash || summary.state.contentHash !== hash) {
+        ensureSubject(subjectId).pendingLearningCount += 1
+        continue
+      }
+      if (summary.state.mastered) continue
+
+      const hasPendingSelection = summary.subjectId === subjectId && summary.hasValidPendingSelection
+      const dueAtMs = Date.parse(summary.state.dueAt ?? '')
+      if (hasPendingSelection || (Number.isFinite(dueAtMs) && dueAtMs <= nowMs)) {
+        ensureSubject(subjectId).dueCount += 1
+      }
+    }
+    return countsBySubject
   }
 
   async getLifecycleHistory(userId: string, deviceId: string, kbId: string): Promise<LifecycleHistoryResponse> {
