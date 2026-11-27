@@ -10,6 +10,8 @@ import { locale, t } from '../src/i18n.ts'
 
 const dashboard = await readFile(new URL('../src/views/Dashboard/index.vue', import.meta.url), 'utf8')
 const timeline = await readFile(new URL('../src/views/Timeline/index.vue', import.meta.url), 'utf8')
+const timelineMonthView = await readFile(new URL('../src/components/timeline/TimelineMonthView.vue', import.meta.url), 'utf8')
+const timelineEventPopover = await readFile(new URL('../src/components/timeline/TimelineEventPopover.vue', import.meta.url), 'utf8')
 const taskSchedulePlanner = await readFile(new URL('../src/services/taskSchedulePlanner.ts', import.meta.url), 'utf8')
 const taskStore = await readFile(new URL('../src/store/useTaskStore.ts', import.meta.url), 'utf8')
 const globalStyles = await readFile(new URL('../src/styles/index.css', import.meta.url), 'utf8')
@@ -17,18 +19,20 @@ const pomodoroRing = await readFile(new URL('../src/components/pomodoro/Pomodoro
 const timerCore = await readFile(new URL('../src/components/pomodoro/TimerCore.vue', import.meta.url), 'utf8')
 const knowledgeGraph = await readFile(new URL('../src/components/subject/KnowledgeGraph.vue', import.meta.url), 'utf8')
 
-test('dashboard uses a bounded grid and shared timeline window', () => {
+test('dashboard uses a bounded grid and read-only month-to-day schedule showcase', () => {
   assert.match(dashboard, /display:\s*grid/)
   assert.match(dashboard, /getTasksForTimeline\(allTasks\.value\)/)
-  assert.match(dashboard, /getTimelineDays/)
-  assert.match(dashboard, /day\.dateKey/)
+  assert.match(dashboard, /<TimelineMonthView/)
+  assert.match(dashboard, /:readonly="true"/)
+  assert.match(dashboard, /getWeekDays\(/)
   assert.doesNotMatch(dashboard, /getTasksForTimeline\(allTasks\.value,\s*selectedDay\.value\)/)
-  assert.doesNotMatch(dashboard, /timeline-import-btn|focus=unassigned-tasks/)
+  assert.doesNotMatch(dashboard, /timeline-import-btn|focus=unassigned-tasks|TimelineDragConfirmModal|handleRemoveSchedule/)
 })
 
-test('timeline uses weekly editorial two-column layout, continuous grid, and side-by-side layout', () => {
+test('timeline uses editorial two-column layout with day/week/month views while dashboard schedule stays read-only', () => {
   assert.match(timeline, /grid-template-columns:\s*268px\s+1fr/)
   assert.match(timeline, /<TimelineMiniCalendar/)
+  assert.match(timeline, /<TimelineMonthView/)
   assert.match(timeline, /<TimelineEventPopover/)
   assert.match(timeline, /<TimelineDragConfirmModal/)
   assert.match(timeline, /\[\.\.\.pendingTasks\.value\]\.sort\(comparePendingTasks\)/)
@@ -46,9 +50,14 @@ test('timeline renders scheduled tasks with past strike-through and hides resize
   assert.match(timeline, /text-decoration:\s*line-through/)
   assert.match(timeline, /v-if="!ev\.isImmutable"\s+class="resize-handle is-top"/)
   assert.match(timeline, /v-if="!ev\.isImmutable"\s+class="resize-handle is-bottom"/)
-  // Dashboard remains linear without drag/resize controls
+  // Dashboard remains linear and read-only on schedule cards
+  const dashboardScheduleSlice = dashboard.slice(
+    dashboard.indexOf('<!-- Schedule Showcase'),
+    dashboard.indexOf('<!-- Actionable Todo List'),
+  )
   assert.doesNotMatch(dashboard, /const\s+TIMELINE_SLOT_HEIGHT/)
   assert.doesNotMatch(dashboard, /:draggable/)
+  assert.doesNotMatch(dashboardScheduleSlice, /type="checkbox"|@change="toggleTaskCompletion|openEditTaskDialog/)
   assert.match(dashboard, /dayScheduledTasks/)
 })
 
@@ -59,11 +68,11 @@ test('the desktop shell does not surface an overdue-task notice', async () => {
   assert.doesNotMatch(app, /已逾期/)
 })
 
-test('dashboard keeps grid cells date-only and moves full day information to the header', () => {
+test('dashboard keeps day selector cells compact and moves full day information to the header', () => {
   assert.match(dashboard, /db-day-date/)
-  assert.match(dashboard, /formatTimelineDate\(selectedTimelineDay, \{ month: 'long' \}\)/)
+  assert.match(dashboard, /selectedDayHeading/)
   assert.match(dashboard, /db-day-week/)
-  assert.match(dashboard, /formatTimelineDate\(day, \{ weekday: 'short' \}\)/)
+  assert.match(dashboard, /formatTimelineDate\(day\.dateKey,\s*\{\s*weekday:\s*'short'\s*\}\)/)
   assert.doesNotMatch(dashboard, /day\.isToday \? '今天'/)
 })
 
@@ -99,29 +108,21 @@ test('schedule pages do not expose visible load badges or indicators', () => {
 test('timeline keeps the local task projection when changing days and refreshing remotely', () => {
   const fetchTasksSource = taskStore.slice(taskStore.indexOf('async function fetchTasks()'), taskStore.indexOf('function replaceInMemory('))
   const loadLocalTasksSource = taskStore.slice(taskStore.indexOf('async function loadLocalTasks()'), taskStore.indexOf('async function cache('))
-  const dashboardSelectDaySource = dashboard.slice(dashboard.indexOf('const selectDay'), dashboard.indexOf('const getScheduledTasksForDay'))
+  const dashboardSelectDaySource = dashboard.slice(dashboard.indexOf('const openDashboardDayView'), dashboard.indexOf('const getScheduledTasksForDateKey'))
 
   assert.match(taskStore, /authStore\.serverDeviceId/, 'Task repository scope must use the canonical authenticated device id')
   assert.match(fetchTasksSource, /await loadLocalTasks\(\)/, 'Task loading must hydrate the local projection first')
   assert.match(fetchTasksSource, /requestBackgroundSync\('read'\)/, 'Cloud refresh must continue in the background')
   assert.doesNotMatch(fetchTasksSource, /return await loadFromApi\(\)/, 'Cloud refresh must not block the local task projection')
   assert.doesNotMatch(loadLocalTasksSource, /allTasks\.value\s*=\s*\[\]/, 'A local-read failure must preserve an already visible task projection')
-  assert.match(dashboardSelectDaySource, /taskStore\.setSelectedDay\(day\)/, 'Dashboard must use the same day-selection path')
+  assert.match(dashboardSelectDaySource, /taskStore\.setSelectedDay\(/, 'Dashboard must use the same day-selection path')
   assert.doesNotMatch(dashboardSelectDaySource, /loadLocalTasks/, 'Dashboard day selection must not clear in-memory tasks after a local read failure')
 })
 
-test('dashboard removes tasks from schedule by exact task ID and notifies on failure', () => {
-  assert.match(dashboard, /await taskStore\.unscheduleTask\(task\.id\)/)
-  assert.doesNotMatch(dashboard, /await taskStore\.unscheduleTask\(slotTime\)/)
-  assert.match(dashboard, /title:\s*t\(\{\s*'zh-CN': '移出日程失败'/)
-})
-
-test('dashboard restores the scheduled checkbox from the task projection after a failed write', async (t) => {
-  assert.match(dashboard, /:checked="isCompletedScheduledTask\(task\)"/)
-  assert.match(dashboard, /@change="toggleTaskCompletion\(task, \$event\)"/)
-  assert.match(dashboard, /任务时段已结束，完成状态不可取消/)
-  assert.match(dashboard, /\.scheduled-task-content\.is-completion-locked\s*\{\s*cursor:\s*not-allowed/)
+test('dashboard restores task completion checkbox from the task projection after a failed write', async (t) => {
   assert.match(dashboard, /class="todo-item"[\s\S]*?<input[\s\S]*?:checked="isCompletedTask\(task\)"/)
+  assert.match(dashboard, /@change="toggleTaskCompletion\(task, \$event\)"/)
+  assert.match(dashboard, /isScheduledCompletionLocked\(currentTask, taskStore\.currentNow\)/)
 
   const task = { id: 'scheduled', status: 'scheduled', scheduledAt: '2026-11-13T11:00:00Z', durationMinutes: 30 }
   const writes = []
@@ -157,48 +158,45 @@ test('dashboard restores the scheduled checkbox from the task projection after a
 
 test('dashboard quick creation saves once per attempt and keeps a failed draft open for retry', async (t) => {
   const writes = []
-  const { page, notifications, setup } = await setupDashboard(t, {
+  const { page, notifications } = await setupDashboard(t, {
     addTask: (payload) => new Promise((resolve, reject) => writes.push({ payload, resolve, reject })),
   })
-  const dialogSource = await readFile(new URL('../src/components/task/TaskCreateDialog.vue', import.meta.url), 'utf8')
-  assert.match(dashboard, /:saving="isCreatingTask"\s+@submit="handleAddTask"/)
-  assert.match(dialogSource, /@keyup\.enter="handleSubmit"/)
-  assert.match(dialogSource, /:disabled="!isSubmitEnabled"\s+@click="handleSubmit"/)
+  assert.match(dashboard, /<TimelineEventPopover/)
+  assert.match(dashboard, /@save="handleSavePopover"/)
 
   page.openCreateTaskDialog()
-  const submissions = []
-  const dialog = setup(dialogSource, {
-    get modelValue() { return page.showTaskModal.value },
-    get saving() { return page.isCreatingTask.value },
-    defaultDuration: 60,
-    fixedSubjectId: 'study',
-    fixedSubjectName: 'Study',
-  }, (event, data) => {
-    assert.equal(event, 'submit')
-    submissions.push(page.handleAddTask(data))
-  })
-  dialog.form.name = 'Review the notes'
-  dialog.handleSubmit()
-  void page.handleAddTask({ name: 'Duplicate' })
-  dialog.handleSubmit()
-  assert.equal(submissions.length, 1)
+  assert.equal(page.taskPopoverVisible.value, true)
+  const payload = {
+    mode: 'create',
+    title: 'Review the notes',
+    description: '',
+    subjectId: null,
+    location: 'Room 101',
+    dueAt: '2026-11-28',
+    scheduledAt: null,
+    durationMinutes: 60,
+    scheduleChanged: false,
+  }
+  const firstAttempt = page.handleSavePopover(payload)
+  await page.handleSavePopover({ ...payload, title: 'Duplicate' })
   assert.equal(writes.length, 1)
-  assert.equal(dialog.isSubmitEnabled.value, false)
+  assert.equal(page.isSavingTaskPopover.value, true)
 
   writes[0].reject(new Error('local create failed'))
-  await submissions[0]
-  assert.equal(page.showTaskModal.value, true)
-  assert.equal(dialog.form.name, 'Review the notes')
-  assert.equal(dialog.isSubmitEnabled.value, true)
+  await firstAttempt
+  assert.equal(page.taskPopoverVisible.value, true)
+  assert.equal(page.isSavingTaskPopover.value, false)
   assert.equal(notifications.at(-1).type, 'error')
   assert.equal(notifications.at(-1).message, 'local create failed')
 
-  dialog.handleSubmit()
+  const retryAttempt = page.handleSavePopover(payload)
   assert.equal(writes.length, 2)
   assert.equal(writes[1].payload.title, 'Review the notes')
+  assert.equal(writes[1].payload.location, 'Room 101')
+  assert.equal(writes[1].payload.dueAt, '2026-11-28')
   writes[1].resolve('created')
-  await submissions[1]
-  assert.equal(page.showTaskModal.value, false)
+  await retryAttempt
+  assert.equal(page.taskPopoverVisible.value, false)
   assert.equal(notifications.at(-1).type, 'success')
 })
 
@@ -407,6 +405,23 @@ async function setupTimeline(testContext, storeOverrides) {
   const scope = effectScope()
   testContext.after(() => scope.stop())
   const notifications = []
+  const windowListeners = new Map()
+  const mockWindow = {
+    innerWidth: 1280,
+    innerHeight: 800,
+    addEventListener(type, fn) {
+      if (!windowListeners.has(type)) windowListeners.set(type, new Set())
+      windowListeners.get(type).add(fn)
+    },
+    removeEventListener(type, fn) {
+      windowListeners.get(type)?.delete(fn)
+    },
+    dispatchMouse(type, event) {
+      for (const fn of [...(windowListeners.get(type) ?? [])]) {
+        fn(event)
+      }
+    },
+  }
   const resolvedOverrides = {
     ...storeOverrides,
     ...(storeOverrides?.currentNow instanceof Date ? { currentNow: ref(storeOverrides.currentNow) } : {}),
@@ -421,14 +436,16 @@ async function setupTimeline(testContext, storeOverrides) {
     fetchTasks: async () => [],
     ...resolvedOverrides,
   })
+  const route = reactive({ path: '/timeline', query: { ...(storeOverrides?.routeQuery ?? {}) } })
   const modules = {
     vue: { computed, defineComponent, nextTick, reactive, ref, watch, onMounted() {}, onBeforeUnmount() {}, onUnmounted() {} },
-    'vue-router': { useRouter: () => ({ push: async () => {} }) },
+    'vue-router': { useRouter: () => ({ push: async () => {} }), useRoute: () => route },
     pinia: { storeToRefs },
     '@/i18n': { locale, t },
     'element-plus': { ElNotification: (notification) => notifications.push(notification) },
     '@tabler/icons-vue': {},
     '@/components/timeline/TimelineMiniCalendar.vue': {},
+    '@/components/timeline/TimelineMonthView.vue': {},
     '@/components/timeline/TimelineEventPopover.vue': {},
     '@/components/timeline/TimelineDragConfirmModal.vue': {},
     '@/store/useSubjectStore': { useSubjectStore: () => reactive({ subjects: ref([]) }) },
@@ -441,15 +458,463 @@ async function setupTimeline(testContext, storeOverrides) {
       compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
     })
     const exports = {}
-    runInNewContext(outputText, { exports, Error, require: (name) => modules[name] ?? {} })
+    runInNewContext(outputText, { exports, Error, window: mockWindow, require: (name) => modules[name] ?? {} })
     return exports
   }
   const setup = (source, props = {}, emit = assert.fail) => scope.run(() => {
     const { content } = compileScript(parse(source).descriptor, { id: 'timeline-task-test' })
     return load(content).default.setup(props, { expose() {}, emit })
   })
-  return { page: setup(timeline), notifications, setup }
+  return { page: setup(timeline), notifications, route, setup, mockWindow, windowListeners }
 }
+
+async function setupPopover(testContext, initialProps = {}) {
+  const scope = effectScope()
+  testContext.after(() => scope.stop())
+  const emitted = []
+  const taskViewRules = await import('../src/services/taskViewRules.ts')
+  const taskSchedulePlanner = await import('../src/services/taskSchedulePlanner.ts')
+  const modules = {
+    vue: { computed, defineComponent, nextTick, onBeforeUnmount() {}, reactive, ref, watch },
+    '@tabler/icons-vue': {},
+    '@/i18n': { locale, t },
+    '@/services/taskViewRules': taskViewRules,
+    '@/services/taskSchedulePlanner': taskSchedulePlanner,
+  }
+  const { content } = compileScript(parse(timelineEventPopover).descriptor, { id: 'timeline-popover-test' })
+  const { outputText } = ts.transpileModule(content, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  })
+  const exports = {}
+  runInNewContext(outputText, { exports, Error, require: (name) => modules[name] ?? {} })
+  const component = exports.default
+  const mergedProps = {
+    modelValue: true,
+    mode: 'create',
+    task: null,
+    anchor: null,
+    subjects: [],
+    allTasks: [],
+    currentNow: new Date(2026, 10, 13, 10, 0),
+    saving: false,
+    ...initialProps,
+  }
+  for (const [key, def] of Object.entries(component.props ?? {})) {
+    if (mergedProps[key] === undefined && def && typeof def === 'object' && 'default' in def) {
+      mergedProps[key] = typeof def.default === 'function' ? def.default() : def.default
+    }
+  }
+  const props = reactive(mergedProps)
+  const vm = scope.run(() => component.setup(props, {
+    expose() {},
+    emit: (event, payload) => emitted.push({ event, payload }),
+  }))
+  return { vm, props, emitted }
+}
+
+test('TimelineEventPopover validates past/invalid times, preserves untouched dueAt, locks immutable tasks, and clears optional fields', async (t) => {
+  // 1. defaultScheduled: false creates unscheduled todo cleanly with normalized optional fields
+  const unscheduledCase = await setupPopover(t, {
+    mode: 'create',
+    defaultScheduled: false,
+    allTasks: [],
+    currentNow: new Date(2026, 10, 13, 10, 0),
+  })
+  assert.equal(unscheduledCase.vm.form.isScheduled, false)
+  unscheduledCase.vm.form.title = '  Buy lab notebook  '
+  unscheduledCase.vm.form.dueDate = '2026-11-18'
+  unscheduledCase.vm.handleSubmit()
+  assert.equal(unscheduledCase.emitted.length, 1)
+  assert.equal(unscheduledCase.emitted[0].event, 'save')
+  assert.deepEqual(JSON.parse(JSON.stringify(unscheduledCase.emitted[0].payload)), {
+    mode: 'create',
+    title: 'Buy lab notebook',
+    description: '',
+    subjectId: null,
+    location: null,
+    dueAt: '2026-11-18',
+    scheduledAt: null,
+    durationMinutes: 30,
+    scheduleChanged: true,
+  })
+  assert.equal(unscheduledCase.emitted[0].payload.taskId, undefined)
+
+  // 2. Scheduled creation rejects past times and end <= start before emitting
+  const scheduledCase = await setupPopover(t, {
+    mode: 'create',
+    prefillDateKey: '2026-11-13',
+    prefillStartMinutes: 11 * 60,
+    prefillDurationMinutes: 60,
+    subjects: [{ id: 'subj-1', name: 'Math' }],
+    currentNow: new Date(2026, 10, 13, 10, 0),
+  })
+  scheduledCase.vm.form.title = 'Linear Algebra'
+  scheduledCase.vm.form.startTime = '09:00'
+  scheduledCase.vm.form.endTime = '09:30'
+  scheduledCase.vm.handleSubmit()
+  assert.equal(scheduledCase.emitted.length, 0)
+  assert.ok(scheduledCase.vm.validationError.value.length > 0)
+
+  scheduledCase.vm.form.startTime = '12:00'
+  scheduledCase.vm.form.endTime = '11:30'
+  scheduledCase.vm.handleSubmit()
+  assert.equal(scheduledCase.emitted.length, 0)
+  assert.ok(scheduledCase.vm.validationError.value.length > 0)
+
+  scheduledCase.vm.form.startTime = '11:00'
+  scheduledCase.vm.form.endTime = '12:30'
+  scheduledCase.vm.form.subjectId = 'subj-1'
+  scheduledCase.vm.form.location = '  Room 305  '
+  scheduledCase.vm.handleSubmit()
+  assert.equal(scheduledCase.emitted.length, 1)
+  assert.equal(scheduledCase.emitted[0].payload.durationMinutes, 90)
+  assert.equal(scheduledCase.emitted[0].payload.subjectId, 'subj-1')
+  assert.equal(scheduledCase.emitted[0].payload.location, 'Room 305')
+  assert.equal(scheduledCase.emitted[0].payload.scheduledAt, new Date(2026, 10, 13, 11, 0).toISOString())
+
+  // 3. Edit mode preserves untouched exact dueAt ISO timestamp and clears null fields when emptied
+  const originalDueAt = '2026-11-16T09:15:00.000Z'
+  const editableTask = {
+    id: 'task-edit-1',
+    title: 'Draft essay',
+    status: 'scheduled',
+    subjectId: 'subj-1',
+    location: 'Library',
+    dueAt: originalDueAt,
+    scheduledAt: new Date(2026, 10, 14, 14, 0).toISOString(),
+    durationMinutes: 60,
+  }
+  const editCase = await setupPopover(t, {
+    mode: 'edit',
+    task: editableTask,
+    subjects: [{ id: 'subj-1', name: 'Math' }],
+    currentNow: new Date(2026, 10, 13, 10, 0),
+  })
+  assert.equal(editCase.vm.isScheduleLocked.value, false)
+  editCase.vm.form.title = 'Draft essay v2'
+  editCase.vm.handleSubmit()
+  assert.equal(editCase.emitted[0].payload.dueAt, originalDueAt)
+  assert.equal(editCase.emitted[0].payload.scheduleChanged, false)
+
+  editCase.vm.form.subjectId = ''
+  editCase.vm.form.location = '   '
+  editCase.vm.form.dueDate = ''
+  editCase.vm.handleSubmit()
+  assert.equal(editCase.emitted[1].payload.subjectId, null)
+  assert.equal(editCase.emitted[1].payload.location, null)
+  assert.equal(editCase.emitted[1].payload.dueAt, null)
+
+  // 4. Completed tasks lock schedule fields while still allowing title updates
+  const completedTask = {
+    id: 'task-done-1',
+    title: 'Submitted homework',
+    status: 'completed',
+    scheduledAt: new Date(2026, 10, 13, 8, 0).toISOString(),
+    durationMinutes: 45,
+  }
+  const lockedCase = await setupPopover(t, {
+    mode: 'edit',
+    task: completedTask,
+    currentNow: new Date(2026, 10, 13, 10, 0),
+  })
+  assert.equal(lockedCase.vm.isScheduleLocked.value, true)
+  lockedCase.vm.form.title = 'Submitted homework (reviewed)'
+  lockedCase.vm.handleSubmit()
+  assert.equal(lockedCase.emitted[0].payload.scheduleChanged, false)
+  assert.equal(lockedCase.emitted[0].payload.scheduledAt, completedTask.scheduledAt)
+  assert.equal(lockedCase.emitted[0].payload.durationMinutes, 45)
+})
+
+test('Timeline pointer move, resize-bottom, resize-top, create, and pool unschedule dismiss open popovers and route confirms', async (t) => {
+  const scheduleCalls = []
+  const updateCalls = []
+  const unscheduleCalls = []
+  const deleteCalls = []
+
+  const scheduledAtFri = new Date(2026, 10, 13, 14, 0).toISOString()
+  const activeTask = {
+    id: 'active-1',
+    title: 'Pointer Task',
+    status: 'scheduled',
+    scheduledAt: scheduledAtFri,
+    durationMinutes: 60,
+  }
+
+  const { page, notifications, mockWindow } = await setupTimeline(t, {
+    currentNow: new Date(2026, 10, 13, 12, 0),
+    allTasks: ref([activeTask]),
+    scheduleTask: async (taskId, scheduledAt, durationMinutes) => {
+      scheduleCalls.push({ taskId, scheduledAt, durationMinutes })
+    },
+    updateTaskDetails: async (taskId, details) => {
+      updateCalls.push({ taskId, details })
+    },
+    unscheduleTask: async (taskId) => {
+      unscheduleCalls.push(taskId)
+    },
+    deleteTask: async (taskId) => {
+      deleteCalls.push(taskId)
+    },
+  })
+
+  page.columnsContainerRef.value = {
+    getBoundingClientRect: () => ({ top: 0, left: 0, width: 700, height: 1440 }),
+  }
+  page.pendingPoolRef.value = {
+    getBoundingClientRect: () => ({ top: 0, left: -280, right: -10, bottom: 500 }),
+  }
+
+  assert.ok(page.weekDays.value.length === 7)
+  const fridayKey = '2026-11-13'
+  const fridayIdx = page.weekDays.value.findIndex((day) => day.dateKey === fridayKey)
+  assert.ok(fridayIdx >= 0 && fridayIdx < 6, 'Test anchor 2026-11-13 must leave a following column in weekDays')
+  const saturdayKey = page.weekDays.value[fridayIdx + 1].dateKey
+  const colCenterX = (idx) => idx * 100 + 50
+  const eventItem = {
+    id: activeTask.id,
+    task: activeTask,
+    startMin: 14 * 60,
+    endMin: 15 * 60,
+    isPast: false,
+    isImmutable: false,
+  }
+  const fakeCardEl = { getBoundingClientRect: () => ({ top: 840, left: 100, right: 200, bottom: 900 }) }
+
+  // 1. Moving card closes open popover once pointer crosses drag threshold and confirms cross-day move
+  page.popoverVisible.value = true
+  page.beginCardPointerAction(
+    { button: 0, clientX: colCenterX(fridayIdx), clientY: 14 * 60 + 10, currentTarget: fakeCardEl },
+    'move',
+    eventItem,
+    fridayKey,
+  )
+  assert.equal(page.popoverVisible.value, true)
+  mockWindow.dispatchMouse('mousemove', { clientX: colCenterX(fridayIdx), clientY: 14 * 60 + 12 })
+  assert.equal(page.popoverVisible.value, true)
+
+  mockWindow.dispatchMouse('mousemove', { clientX: colCenterX(fridayIdx + 1), clientY: 15 * 60 + 10 })
+  assert.equal(page.popoverVisible.value, false)
+  mockWindow.dispatchMouse('mouseup', {})
+  assert.equal(page.dragConfirm.value.visible, true)
+  assert.equal(page.dragConfirm.value.operation, 'schedule')
+  assert.equal(page.dragConfirm.value.targetScheduledAt, new Date(Number(saturdayKey.slice(0, 4)), Number(saturdayKey.slice(5, 7)) - 1, Number(saturdayKey.slice(8, 10)), 15, 0).toISOString())
+  assert.equal(page.dragConfirm.value.targetDurationMinutes, 60)
+
+  await page.handleConfirmScheduleChange()
+  assert.equal(page.dragConfirm.value.visible, false)
+  assert.equal(scheduleCalls.length, 1)
+
+  // 2. Moving card into past (< currentNow) blocks without confirm modal
+  page.beginCardPointerAction(
+    { button: 0, clientX: colCenterX(fridayIdx), clientY: 14 * 60, currentTarget: fakeCardEl },
+    'move',
+    eventItem,
+    fridayKey,
+  )
+  mockWindow.dispatchMouse('mousemove', { clientX: colCenterX(fridayIdx), clientY: 9 * 60 })
+  assert.equal(page.gridGhost.value?.isBlocked, true)
+  mockWindow.dispatchMouse('mouseup', {})
+  assert.equal(page.dragConfirm.value.visible, false)
+  assert.equal(notifications.at(-1).type, 'warning')
+
+  // 3. resize-bottom closes open popover immediately, preserves exact scheduledAt, and commits via updateTaskDetails
+  page.popoverVisible.value = true
+  page.beginCardPointerAction(
+    { button: 0, clientX: colCenterX(fridayIdx), clientY: 15 * 60, currentTarget: { closest: () => fakeCardEl } },
+    'resize-bottom',
+    eventItem,
+    fridayKey,
+  )
+  assert.equal(page.popoverVisible.value, false)
+  mockWindow.dispatchMouse('mousemove', { clientX: colCenterX(fridayIdx), clientY: 15 * 60 + 30 })
+  mockWindow.dispatchMouse('mouseup', {})
+  assert.equal(page.dragConfirm.value.visible, true)
+  assert.equal(page.dragConfirm.value.operation, 'resize')
+  assert.equal(page.dragConfirm.value.targetScheduledAt, scheduledAtFri)
+  assert.equal(page.dragConfirm.value.targetDurationMinutes, 90)
+
+  await page.handleConfirmScheduleChange()
+  assert.equal(updateCalls.length, 1)
+  assert.deepEqual(JSON.parse(JSON.stringify(updateCalls[0])), { taskId: activeTask.id, details: { durationMinutes: 90 } })
+
+  // 4. resize-top shifts start earlier and increases duration via schedule operation
+  page.beginCardPointerAction(
+    { button: 0, clientX: colCenterX(fridayIdx), clientY: 14 * 60, currentTarget: { closest: () => fakeCardEl } },
+    'resize-top',
+    eventItem,
+    fridayKey,
+  )
+  mockWindow.dispatchMouse('mousemove', { clientX: colCenterX(fridayIdx), clientY: 13 * 60 })
+  mockWindow.dispatchMouse('mouseup', {})
+  assert.equal(page.dragConfirm.value.operation, 'schedule')
+  assert.equal(page.dragConfirm.value.targetScheduledAt, new Date(2026, 10, 13, 13, 0).toISOString())
+  assert.equal(page.dragConfirm.value.targetDurationMinutes, 120)
+  page.handleCancelScheduleChange()
+
+  // 5. Dragging card onto pending pool triggers unschedule confirm without calling deleteTask
+  page.beginCardPointerAction(
+    { button: 0, clientX: colCenterX(fridayIdx), clientY: 14 * 60, currentTarget: fakeCardEl },
+    'move',
+    eventItem,
+    fridayKey,
+  )
+  mockWindow.dispatchMouse('mousemove', { clientX: -120, clientY: 200 })
+  mockWindow.dispatchMouse('mouseup', {})
+  assert.equal(page.dragConfirm.value.operation, 'unschedule')
+  assert.equal(page.dragConfirm.value.targetScheduledAt, null)
+  await page.handleConfirmScheduleChange()
+  assert.deepEqual(unscheduleCalls, [activeTask.id])
+  assert.equal(deleteCalls.length, 0)
+
+  // 6. Blank grid drag create closes any open popover and opens create popover for dragged slot
+  page.popoverVisible.value = true
+  page.beginBlankDragCreate({ button: 0, clientX: colCenterX(fridayIdx), clientY: 16 * 60, target: { closest: () => null } }, fridayKey)
+  assert.equal(page.popoverVisible.value, false)
+  mockWindow.dispatchMouse('mousemove', { clientX: colCenterX(fridayIdx), clientY: 17 * 60 + 30 })
+  mockWindow.dispatchMouse('mouseup', {})
+  assert.equal(page.popoverVisible.value, true)
+  assert.equal(page.popoverMode.value, 'create')
+  assert.equal(page.popoverPrefillDateKey.value, fridayKey)
+  assert.equal(page.popoverPrefillStartMin.value, 16 * 60)
+  assert.equal(page.popoverPrefillDurationMin.value, 90)
+})
+
+test('taskSchedulePlanner provides month grid, single day, date parsing, and date-specific free-slot helpers', async () => {
+  const planner = await import('../src/services/taskSchedulePlanner.ts')
+
+  assert.equal(planner.parseDateKeyToLocalDate('2026-02-31'), null)
+  assert.equal(planner.parseDateKeyToLocalDate('bad-date'), null)
+  const validNov = planner.parseDateKeyToLocalDate('2026-11-28')
+  assert.ok(validNov)
+  assert.equal(planner.dateKeyFromLocalDate(validNov), '2026-11-28')
+
+  const singleDay = planner.getSingleDayInfo(validNov, new Date(2026, 10, 28, 9, 0))
+  assert.equal(singleDay.dateKey, '2026-11-28')
+  assert.equal(singleDay.weekdayLabel, '周六')
+  assert.equal(singleDay.isToday, true)
+
+  const novCells = planner.getMonthGridCells(validNov, new Date(2026, 10, 28, 9, 0))
+  assert.equal(novCells.length, 42)
+  assert.equal(novCells[0].dateKey, '2026-10-26')
+  assert.equal(novCells[0].isOutsideMonth, true)
+  assert.equal(novCells.find((c) => c.dateKey === '2026-11-28')?.isToday, true)
+
+  const now = new Date(2026, 10, 13, 10, 5)
+  assert.equal(planner.findFirstFreeSlotOnDate([], '2026-11-12', 30, now), null)
+  const futureBusyTask = {
+    id: 't1',
+    title: 'Morning class',
+    scheduledAt: new Date(2026, 10, 14, 9, 0).toISOString(),
+    durationMinutes: 60,
+    status: 'scheduled',
+  }
+  const slot = planner.findFirstFreeSlotOnDate([futureBusyTask], '2026-11-14', 30, now)
+  assert.ok(slot)
+  assert.equal(slot.scheduledAt, new Date(2026, 10, 14, 10, 0).toISOString())
+})
+
+test('TimelineMonthView separates readonly showcase clicks from interactive Timeline clicks/drops and sorts chronologically', async (t) => {
+  const scope = effectScope()
+  t.after(() => scope.stop())
+  const { content } = compileScript(parse(timelineMonthView).descriptor, { id: 'timeline-month-view-test' })
+  const { outputText } = ts.transpileModule(content, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  })
+  const modules = {
+    vue: { computed, defineComponent, ref },
+    '@/i18n': { locale, t },
+    '@/services/taskSchedulePlanner': await import('../src/services/taskSchedulePlanner.ts'),
+    '@/services/taskViewRules': await import('../src/services/taskViewRules.ts'),
+  }
+  const exports = {}
+  runInNewContext(outputText, { exports, Error, require: (name) => modules[name] ?? {} })
+  const component = exports.default
+
+  const tasks = [
+    { id: 't-late', title: 'Later', status: 'scheduled', scheduledAt: new Date(2026, 10, 14, 16, 0).toISOString(), durationMinutes: 30 },
+    { id: 't-early', title: 'Early', status: 'scheduled', scheduledAt: new Date(2026, 10, 14, 9, 0).toISOString(), durationMinutes: 30 },
+  ]
+
+  const readonlyEmits = []
+  const readonlyVm = scope.run(() => component.setup({
+    anchorDate: new Date(2026, 10, 13, 12, 0),
+    selectedDateKey: '2026-11-13',
+    currentNow: new Date(2026, 10, 13, 12, 0),
+    tasks,
+    readonly: true,
+    compact: true,
+    dragPendingTask: null,
+  }, { expose() {}, emit: (event, ...args) => readonlyEmits.push({ event, args }) }))
+
+  assert.deepEqual([...readonlyVm.visibleTasksForDay('2026-11-14')].map((x) => x.id), ['t-early', 't-late'])
+  readonlyVm.handleTaskPillClick(tasks[0], { stopPropagation() {} }, '2026-11-14')
+  assert.deepEqual(readonlyEmits[0], { event: 'select-day', args: ['2026-11-14'] })
+
+  const interactiveEmits = []
+  const interactiveVm = scope.run(() => component.setup({
+    anchorDate: new Date(2026, 10, 13, 12, 0),
+    selectedDateKey: '2026-11-13',
+    currentNow: new Date(2026, 10, 13, 12, 0),
+    tasks,
+    readonly: false,
+    compact: false,
+    dragPendingTask: { id: 'p1', title: 'Pending', status: 'pending' },
+  }, { expose() {}, emit: (event, ...args) => interactiveEmits.push({ event, args }) }))
+
+  const el = { tag: 'pill' }
+  interactiveVm.handleTaskPillClick(tasks[0], { stopPropagation() {}, currentTarget: el }, '2026-11-14')
+  interactiveVm.handleCellDblClick('2026-11-15')
+  interactiveVm.handleCellDrop({ preventDefault() {} }, '2026-11-15')
+  assert.equal(interactiveEmits[0].event, 'select-task')
+  assert.equal(interactiveEmits[0].args[0].id, 't-late')
+  assert.deepEqual(interactiveEmits[1], { event: 'create-day', args: ['2026-11-15'] })
+  assert.deepEqual(interactiveEmits[2], { event: 'drop-pending-day', args: ['2026-11-15'] })
+})
+
+test('Timeline supports route query deep linking, day/week/month view switching, and month-view drop/create guards', async (t) => {
+  const { page, notifications } = await setupTimeline(t, {
+    currentNow: new Date(2026, 10, 13, 12, 0),
+    routeQuery: { date: '2026-11-28', view: 'day' },
+    allTasks: ref([
+      { id: 'pending-m', title: 'Month Pending', status: 'pending', durationMinutes: 45 },
+      { id: 'busy-m', title: 'Busy Morning', status: 'scheduled', scheduledAt: new Date(2026, 10, 14, 9, 0).toISOString(), durationMinutes: 60 },
+    ]),
+  })
+
+  assert.equal(page.viewMode.value, 'day')
+  assert.equal(page.visibleGridDays.value.length, 1)
+  assert.equal(page.visibleGridDays.value[0].dateKey, '2026-11-28')
+
+  page.shiftAnchor(1)
+  assert.equal(page.visibleGridDays.value[0].dateKey, '2026-11-29')
+
+  page.setViewMode('month')
+  assert.equal(page.viewMode.value, 'month')
+
+  // Double-clicking a past month cell warns and refuses to open create popover
+  page.handleMonthCreateDay('2026-11-12')
+  assert.equal(page.popoverVisible.value, false)
+  assert.equal(notifications.at(-1).type, 'warning')
+
+  // Double-clicking future month cell opens create popover at 09:00
+  page.handleMonthCreateDay('2026-11-15')
+  assert.equal(page.popoverVisible.value, true)
+  assert.equal(page.popoverPrefillDateKey.value, '2026-11-15')
+  assert.equal(page.popoverPrefillStartMin.value, 9 * 60)
+
+  // Dropping pending task onto future month cell picks first free slot after busy 09:00-10:00
+  page.pendingDrag.value = { task: page.allTasks.value[0] }
+  page.handleMonthDropPending('2026-11-14')
+  assert.equal(page.dragConfirm.value.visible, true)
+  assert.equal(page.dragConfirm.value.targetScheduledAt, new Date(2026, 10, 14, 10, 0).toISOString())
+  assert.equal(page.dragConfirm.value.targetDurationMinutes, 45)
+  page.handleCancelScheduleChange()
+
+  // Clicking month cell day drills into Timeline Day view
+  page.openTimelineDayView('2026-11-20')
+  assert.equal(page.viewMode.value, 'day')
+  assert.equal(page.visibleGridDays.value[0].dateKey, '2026-11-20')
+})
 
 async function setupDashboard(testContext, storeOverrides) {
   const taskViewRules = await import('../src/services/taskViewRules.ts')
@@ -462,6 +927,7 @@ async function setupDashboard(testContext, storeOverrides) {
     currentNow: new Date('2026-11-13T10:00:00Z'),
     pendingTasks: ref([]),
     selectedDay: ref('Fri'),
+    setSelectedDay(day) { store.selectedDay = day },
     ...storeOverrides,
   })
   const modules = {
@@ -480,7 +946,7 @@ async function setupDashboard(testContext, storeOverrides) {
     '@/store/usePomodoroStore': { usePomodoroStore: () => reactive({ isRunning: ref(false), focusSecondsToday: ref(0), getCurrentElapsedFocusSeconds: () => 0, initialize: async () => {} }) },
     '@/store/useAssetStore': { useAssetStore: () => reactive({ upload: async () => ({ id: 'asset-1', sizeBytes: 100 }) }) },
     '@/services/taskViewRules': taskViewRules,
-    '@/services/taskSchedulePlanner': { timelineDateKey: (v) => (typeof v === 'string' ? v.slice(0, 10) : undefined) },
+    '@/services/taskSchedulePlanner': await import('../src/services/taskSchedulePlanner.ts'),
     '@/services/recentLearningTracker': {
       RECENT_LEARNING_EVENT: 'auralis-recent-learning-updated',
       readRecentLearningEntries: () => [],
@@ -489,7 +955,8 @@ async function setupDashboard(testContext, storeOverrides) {
     },
     '@/utils/filePreview': filePreview,
     '@/utils/subjectIcon': { getSubjectIconComponent: () => ({}) },
-    '@/components/task/TaskCreateDialog.vue': {},
+    '@/components/timeline/TimelineMonthView.vue': {},
+    '@/components/timeline/TimelineEventPopover.vue': {},
     '@/components/knowledge/KnowledgeBlockViewDialog.vue': {},
     '@/components/asset/FileRegisterDialog.vue': {},
   }

@@ -50,6 +50,7 @@ declare module 'vue' {
     TimelineDragConfirmModal: typeof import('./src/components/timeline/TimelineDragConfirmModal.vue')['default']
     TimelineEventPopover: typeof import('./src/components/timeline/TimelineEventPopover.vue')['default']
     TimelineMiniCalendar: typeof import('./src/components/timeline/TimelineMiniCalendar.vue')['default']
+    TimelineMonthView: typeof import('./src/components/timeline/TimelineMonthView.vue')['default']
     TimerCore: typeof import('./src/components/pomodoro/TimerCore.vue')['default']
     UnsupportedPreview: typeof import('./src/components/preview/UnsupportedPreview.vue')['default']
     WorkspaceKnowledgeBlockDialog: typeof import('./src/components/knowledge/WorkspaceKnowledgeBlockDialog.vue')['default']

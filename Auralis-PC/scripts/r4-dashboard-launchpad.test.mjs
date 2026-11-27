@@ -8,6 +8,7 @@ import { storeToRefs } from 'pinia'
 import ts from 'typescript'
 import { locale, t } from '../src/i18n.ts'
 import * as recentTracker from '../src/services/recentLearningTracker.ts'
+import * as taskSchedulePlanner from '../src/services/taskSchedulePlanner.ts'
 import * as taskViewRules from '../src/services/taskViewRules.ts'
 import * as filePreview from '../src/utils/filePreview.ts'
 
@@ -63,6 +64,7 @@ function setupDashboardHarness(testContext, options = {}) {
       taskStore.allTasks = taskStore.allTasks.map((item) => (item.id === id ? { ...item, status } : item))
     }),
     updateTaskDetails: options.updateTaskDetails ?? (async () => {}),
+    scheduleTask: options.scheduleTask ?? (async () => {}),
     deleteTask: options.deleteTask ?? (async (id) => {
       taskStore.allTasks = taskStore.allTasks.filter((item) => item.id !== id)
     }),
@@ -157,13 +159,12 @@ function setupDashboardHarness(testContext, options = {}) {
     '@/store/usePomodoroStore': { usePomodoroStore: () => pomodoroStore },
     '@/store/useAssetStore': { useAssetStore: () => assetStore },
     '@/services/taskViewRules': taskViewRules,
-    '@/services/taskSchedulePlanner': {
-      timelineDateKey: (value) => (typeof value === 'string' && value.length >= 10 ? value.slice(0, 10) : undefined),
-    },
+    '@/services/taskSchedulePlanner': taskSchedulePlanner,
     '@/services/recentLearningTracker': recentTracker,
     '@/utils/filePreview': filePreview,
     '@/utils/subjectIcon': { getSubjectIconComponent: () => ({}) },
-    '@/components/task/TaskCreateDialog.vue': {},
+    '@/components/timeline/TimelineMonthView.vue': {},
+    '@/components/timeline/TimelineEventPopover.vue': {},
     '@/components/knowledge/KnowledgeBlockViewDialog.vue': {},
     '@/components/asset/FileRegisterDialog.vue': {},
   }
@@ -305,35 +306,35 @@ test('Dashboard pending todos support complete/revert, edit retry, delete confir
   assert.equal(checkbox.checked, false)
   assert.equal(notifications.at(-1).type, 'error')
 
-  // 2. Edit pending task retains open modal on failure and succeeds on retry
+  // 2. Edit pending task via popover retains open popover on failure and succeeds on retry
   page.openEditTaskDialog(todoTask)
-  assert.equal(page.showEditTaskModal.value, true)
-  const failedEdit = page.handleUpdateTask({
-    name: '整理高数二阶导数',
-    subjectId: 'subj-1',
-    subjectName: '高等数学',
-    duration: 90,
+  assert.equal(page.taskPopoverVisible.value, true)
+  const editPayload = {
+    mode: 'edit',
+    taskId: 'todo-1',
+    title: '整理高数二阶导数',
+    description: todoTask.description,
+    subjectId: null,
+    location: '图书馆 3F',
     dueAt: todoTask.dueAt,
-    desc: todoTask.description,
-  })
+    scheduledAt: null,
+    durationMinutes: 90,
+    scheduleChanged: false,
+  }
+  const failedEdit = page.handleSavePopover(editPayload)
   assert.equal(updates.length, 1)
   updates[0].reject(new Error('edit failed'))
   await failedEdit
-  assert.equal(page.showEditTaskModal.value, true)
+  assert.equal(page.taskPopoverVisible.value, true)
   assert.equal(page.editingTask.value?.id, 'todo-1')
 
-  const retryEdit = page.handleUpdateTask({
-    name: '整理高数二阶导数',
-    subjectId: 'subj-1',
-    subjectName: '高等数学',
-    duration: 90,
-    dueAt: todoTask.dueAt,
-    desc: todoTask.description,
-  })
+  const retryEdit = page.handleSavePopover(editPayload)
   assert.equal(updates.length, 2)
+  assert.equal(updates[1].changes.location, '图书馆 3F')
+  assert.equal(updates[1].changes.subjectId, null)
   updates[1].resolve()
   await retryEdit
-  assert.equal(page.showEditTaskModal.value, false)
+  assert.equal(page.taskPopoverVisible.value, false)
   assert.equal(notifications.at(-1).type, 'success')
 
   // 3. Delete confirmation abort vs execution with double-click guard
@@ -355,6 +356,49 @@ test('Dashboard pending todos support complete/revert, edit retry, delete confir
   // 4. Launch Pomodoro with taskId
   page.startFocusForTask(todoTask)
   assert.deepEqual(plain(navigations.at(-1)), { path: '/pomodoro', query: { taskId: 'todo-1' } })
+})
+
+test('Dashboard defaults to readonly month showcase, drills into selected day chronologically, and links to Timeline', async (testContext) => {
+  const laterTask = {
+    id: 'sched-later',
+    title: '下午概率论习题',
+    status: 'scheduled',
+    scheduledAt: new Date(2026, 10, 28, 15, 0).toISOString(),
+    durationMinutes: 60,
+    version: 1,
+    deletedAt: null,
+  }
+  const overlappingEarlier = {
+    id: 'sched-overlap',
+    title: '午后重叠梳理',
+    status: 'scheduled',
+    scheduledAt: new Date(2026, 10, 28, 14, 30).toISOString(),
+    durationMinutes: 45,
+    location: 'Library 2F',
+    version: 1,
+    deletedAt: null,
+  }
+  const { page, navigations } = setupDashboardHarness(testContext, {
+    tasks: [laterTask, overlappingEarlier],
+  })
+
+  assert.equal(page.dashboardViewMode.value, 'month')
+  assert.equal(page.selectedDateKey.value, '2026-11-27')
+
+  page.openDashboardDayView('2026-11-28')
+  assert.equal(page.dashboardViewMode.value, 'day')
+  assert.equal(page.selectedDateKey.value, '2026-11-28')
+  assert.deepEqual(page.dayScheduledTasks.value.map((task) => task.id), ['sched-overlap', 'sched-later'])
+  assert.equal(page.overlappingDayTaskIds.value.has('sched-overlap'), true)
+  assert.equal(page.overlappingDayTaskIds.value.has('sched-later'), true)
+
+  page.openTimelineForSelectedDate()
+  assert.deepEqual(plain(navigations.at(-1)), { path: '/timeline', query: { date: '2026-11-28', view: 'day' } })
+
+  page.returnToDashboardMonthView()
+  assert.equal(page.dashboardViewMode.value, 'month')
+  page.openTimelineForSelectedDate()
+  assert.deepEqual(plain(navigations.at(-1)), { path: '/timeline', query: { date: '2026-11-28', view: 'month' } })
 })
 
 test('Dashboard due reviews summarize due + learning counts and discard stale loginGeneration reads', async (testContext) => {

@@ -51,6 +51,7 @@ const props = withDefaults(defineProps<{
   prefillDateKey?: string
   prefillStartMinutes?: number
   prefillDurationMinutes?: number
+  defaultScheduled?: boolean
   subjects: Array<{ id: string; name: string }>
   allTasks: Task[]
   currentNow?: Date
@@ -61,6 +62,7 @@ const props = withDefaults(defineProps<{
   prefillDateKey: undefined,
   prefillStartMinutes: undefined,
   prefillDurationMinutes: undefined,
+  defaultScheduled: true,
   currentNow: undefined,
   saving: false,
 })
@@ -78,6 +80,7 @@ const popoverRef = ref<HTMLElement | null>(null)
 const titleInputRef = ref<HTMLInputElement | null>(null)
 const validationError = ref('')
 const confirmingDelete = ref(false)
+const initialDueDate = ref('')
 const viewportSize = ref({
   width: typeof window !== 'undefined' ? window.innerWidth : 1280,
   height: typeof window !== 'undefined' ? window.innerHeight : 800,
@@ -172,6 +175,7 @@ function hydrateForm(): void {
     } else {
       form.dueDate = ''
     }
+    initialDueDate.value = form.dueDate
     initialScheduleSnapshot.value = {
       isScheduled: validScheduled,
       scheduledDate,
@@ -194,7 +198,7 @@ function hydrateForm(): void {
 
   const endMins = Math.min(23 * 60 + 59, startMins + duration)
   form.title = ''
-  form.isScheduled = true
+  form.isScheduled = props.defaultScheduled
   form.scheduledDate = dateKey
   form.startTime = formatMinutesAsClock(startMins)
   form.endTime = formatMinutesAsClock(endMins)
@@ -202,8 +206,9 @@ function hydrateForm(): void {
   form.subjectId = ''
   form.description = ''
   form.dueDate = ''
+  initialDueDate.value = ''
   initialScheduleSnapshot.value = {
-    isScheduled: true,
+    isScheduled: props.defaultScheduled,
     scheduledDate: form.scheduledDate,
     startTime: form.startTime,
     endTime: form.endTime,
@@ -211,7 +216,7 @@ function hydrateForm(): void {
 }
 
 watch(
-  () => [props.modelValue, props.mode, props.task?.id, props.prefillDateKey, props.prefillStartMinutes] as const,
+  () => [props.modelValue, props.mode, props.task?.id, props.prefillDateKey, props.prefillStartMinutes, props.defaultScheduled] as const,
   ([open]) => {
     if (!open) {
       confirmingDelete.value = false
@@ -384,7 +389,9 @@ function handleSubmit(): void {
     description: form.description.trim(),
     subjectId: form.subjectId ? form.subjectId : null,
     location: trimmedLocation ? trimmedLocation : null,
-    dueAt: form.dueDate ? form.dueDate : null,
+    dueAt: props.mode === 'edit' && form.dueDate === initialDueDate.value
+      ? (props.task?.dueAt ?? null)
+      : (form.dueDate ? form.dueDate : null),
     scheduledAt,
     durationMinutes,
     scheduleChanged,

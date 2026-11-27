@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import { ElNotification } from 'element-plus'
 import {
   IconCalendarPlus,
   IconCheck,
+  IconChevronLeft,
+  IconChevronRight,
   IconClock,
   IconMapPin,
   IconPlayerPlay,
@@ -13,6 +15,7 @@ import {
   IconSparkles,
 } from '@tabler/icons-vue'
 import TimelineMiniCalendar from '@/components/timeline/TimelineMiniCalendar.vue'
+import TimelineMonthView from '@/components/timeline/TimelineMonthView.vue'
 import TimelineEventPopover, {
   type PopoverAnchor,
   type PopoverSavePayload,
@@ -24,13 +27,16 @@ import {
   WEEK_HOUR_HEIGHT,
   WEEK_SNAP_MINUTES,
   dateKeyFromLocalDate,
+  findFirstFreeSlotOnDate,
   findNextFreeSlot,
   findOverlappingActiveTasks,
   formatDateTimeRangeSummary,
   formatMinutesAsClock,
+  getSingleDayInfo,
   getWeekDays,
   layoutDayEvents,
   localIsoFromDateAndMinutes,
+  parseDateKeyToLocalDate,
   snapMinutes,
   timelineDateKey,
   type PositionedDayEvent,
@@ -95,12 +101,30 @@ interface DragConfirmState {
   errorMessage: string
 }
 
+const route = useRoute()
 const router = useRouter()
 const taskStore = useTaskStore()
 const subjectStore = useSubjectStore()
 const { allTasks, pendingTasks, currentNow, isLoading } = storeToRefs(taskStore)
 
-const selectedAnchorDate = ref<Date>(new Date())
+const viewMode = ref<'day' | 'week' | 'month'>('week')
+const selectedAnchorDate = ref<Date>(new Date(currentNow.value.getTime()))
+
+watch(
+  () => [route.query.date, route.query.view] as const,
+  ([dateParam, viewParam]) => {
+    if (typeof dateParam === 'string') {
+      const parsed = parseDateKeyToLocalDate(dateParam)
+      if (parsed) {
+        selectedAnchorDate.value = parsed
+      }
+    }
+    if (viewParam === 'day' || viewParam === 'week' || viewParam === 'month') {
+      viewMode.value = viewParam
+    }
+  },
+  { immediate: true },
+)
 const quickAddTitle = ref('')
 const isQuickAdding = ref(false)
 const unschedulingTaskId = ref<string | null>(null)
@@ -142,6 +166,11 @@ const hours = Array.from({ length: 24 }, (_, hour) => ({
 }))
 
 const weekDays = computed(() => getWeekDays(selectedAnchorDate.value, currentNow.value))
+const visibleGridDays = computed(() =>
+  viewMode.value === 'day'
+    ? [getSingleDayInfo(selectedAnchorDate.value, currentNow.value)]
+    : weekDays.value,
+)
 
 const weekMonthHeading = computed(() => {
   const days = weekDays.value
@@ -157,6 +186,34 @@ const weekMonthHeading = computed(() => {
   if (first.getFullYear() === last.getFullYear()) return `${firstLabel} – ${last.getMonth() + 1}月`
   return `${firstLabel} – ${last.getFullYear()}年${last.getMonth() + 1}月`
 })
+
+const calendarHeading = computed(() => {
+  if (viewMode.value === 'day') {
+    const day = getSingleDayInfo(selectedAnchorDate.value, currentNow.value)
+    if (locale.value === 'en') {
+      return new Intl.DateTimeFormat('en-US', {
+        weekday: 'short',
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric',
+      }).format(day.date)
+    }
+    return `${day.date.getFullYear()}年${day.monthNum}月${day.dayNum}日 ${day.weekdayLabel}`
+  }
+  if (viewMode.value === 'month') {
+    if (locale.value === 'en') {
+      return new Intl.DateTimeFormat('en-US', { month: 'long', year: 'numeric' }).format(selectedAnchorDate.value)
+    }
+    return `${selectedAnchorDate.value.getFullYear()}年${selectedAnchorDate.value.getMonth() + 1}月`
+  }
+  return weekMonthHeading.value
+})
+
+const viewModeOptions = [
+  { key: 'day' as const, label: { 'zh-CN': '日', en: 'Day', ja: '日' } },
+  { key: 'week' as const, label: { 'zh-CN': '周', en: 'Week', ja: '週' } },
+  { key: 'month' as const, label: { 'zh-CN': '月', en: 'Month', ja: '月' } },
+]
 
 const sortedPendingTasks = computed(() => [...pendingTasks.value].sort(comparePendingTasks))
 
@@ -178,12 +235,12 @@ const currentMinutesOfDay = computed(
 )
 const currentTimeLabel = computed(() => formatMinutesAsClock(currentMinutesOfDay.value))
 const isCurrentWeekVisible = computed(() =>
-  weekDays.value.some((day) => day.dateKey === todayDateKey.value),
+  visibleGridDays.value.some((day) => day.dateKey === todayDateKey.value),
 )
 
 const positionedEventsByDay = computed(() => {
   const buckets = new Map<string, WeekCardEvent[]>()
-  for (const day of weekDays.value) {
+  for (const day of visibleGridDays.value) {
     buckets.set(day.dateKey, [])
   }
 
@@ -253,7 +310,72 @@ function handleSelectMiniCalendarDate(date: Date): void {
 
 function handleGoToday(): void {
   selectedAnchorDate.value = new Date(currentNow.value.getTime())
-  void nextTick(() => scrollGridNearCurrentTime())
+  if (viewMode.value !== 'month') {
+    void nextTick(() => scrollGridNearCurrentTime())
+  }
+}
+
+function shiftAnchor(delta: number): void {
+  popoverVisible.value = false
+  const base = selectedAnchorDate.value
+  if (viewMode.value === 'day') {
+    selectedAnchorDate.value = new Date(base.getFullYear(), base.getMonth(), base.getDate() + delta, 12, 0, 0, 0)
+    return
+  }
+  if (viewMode.value === 'week') {
+    selectedAnchorDate.value = new Date(base.getFullYear(), base.getMonth(), base.getDate() + delta * 7, 12, 0, 0, 0)
+    return
+  }
+  selectedAnchorDate.value = new Date(base.getFullYear(), base.getMonth() + delta, 1, 12, 0, 0, 0)
+}
+
+function setViewMode(mode: 'day' | 'week' | 'month'): void {
+  popoverVisible.value = false
+  viewMode.value = mode
+  if (mode !== 'month') {
+    void nextTick(() => scrollGridNearCurrentTime())
+  }
+}
+
+function openTimelineDayView(dateKey: string): void {
+  const parsed = parseDateKeyToLocalDate(dateKey)
+  if (!parsed) return
+  selectedAnchorDate.value = parsed
+  setViewMode('day')
+}
+
+function handleMonthCreateDay(dateKey: string): void {
+  if (dateKey < todayDateKey.value) {
+    notifyPastTimeBlocked()
+    return
+  }
+  const startMin = dateKey === todayDateKey.value
+    ? Math.min(23 * 60, Math.ceil((currentMinutesOfDay.value + 1) / WEEK_SNAP_MINUTES) * WEEK_SNAP_MINUTES)
+    : 9 * 60
+  openCreatePopover({
+    dateKey,
+    startMin,
+    durationMin: 60,
+  })
+}
+
+function handleMonthDropPending(dateKey: string): void {
+  const dragged = pendingDrag.value?.task
+  clearDragState()
+  if (!dragged || isImmutableTask(dragged)) return
+  const duration = Math.max(WEEK_SNAP_MINUTES, dragged.durationMinutes || 30)
+  const slot = findFirstFreeSlotOnDate(allTasks.value, dateKey, duration, currentNow.value)
+  if (!slot) {
+    notifyPastTimeBlocked()
+    return
+  }
+  openScheduleConfirmModal({
+    task: dragged,
+    actionLabel: t({ 'zh-CN': '确认排入日程', en: 'Schedule task', ja: '予定に配置' }),
+    operation: 'schedule',
+    targetScheduledAt: slot.scheduledAt,
+    targetDurationMinutes: slot.durationMinutes,
+  })
 }
 
 function openCreatePopover(prefill?: { dateKey?: string; startMin?: number; durationMin?: number; anchorEl?: HTMLElement | null }): void {
@@ -441,6 +563,7 @@ function openScheduleConfirmModal(input: {
   targetScheduledAt: string | null
   targetDurationMinutes: number
 }): void {
+  popoverVisible.value = false
   const beforeSummary = input.task.scheduledAt
     ? formatDateTimeRangeSummary(input.task.scheduledAt, input.task.durationMinutes || 30)
     : t({ 'zh-CN': '未排期', en: 'Unscheduled', ja: '未配置' })
@@ -614,12 +737,13 @@ function handleColumnDblClick(event: MouseEvent, dateKey: string): void {
 
 function resolveDayKeyFromPointerX(clientX: number, fallbackDateKey: string): string {
   const container = columnsContainerRef.value
-  if (!container || weekDays.value.length === 0) return fallbackDateKey
+  const days = visibleGridDays.value
+  if (!container || days.length === 0) return fallbackDateKey
   const rect = container.getBoundingClientRect()
   if (rect.width <= 0) return fallbackDateKey
   const ratio = Math.max(0, Math.min(0.9999, (clientX - rect.left) / rect.width))
-  const dayIndex = Math.floor(ratio * weekDays.value.length)
-  return weekDays.value[dayIndex]?.dateKey ?? fallbackDateKey
+  const dayIndex = Math.floor(ratio * days.length)
+  return days[dayIndex]?.dateKey ?? fallbackDateKey
 }
 
 function resolveMinutesFromPointerY(clientY: number): number {
@@ -640,6 +764,9 @@ function beginCardPointerAction(
   if (ev.isImmutable) {
     if (mode === 'move') openEditPopover(ev.task, sourceEl)
     return
+  }
+  if (mode !== 'move') {
+    popoverVisible.value = false
   }
 
   const pointerMinutes = resolveMinutesFromPointerY(event.clientY)
@@ -665,6 +792,7 @@ function beginBlankDragCreate(event: MouseEvent, dateKey: string): void {
   if (event.button !== 0) return
   const target = event.target as HTMLElement | null
   if (target?.closest('.event-card')) return
+  popoverVisible.value = false
   const rawMin = resolveMinutesFromPointerY(event.clientY)
   const startMin = snapMinutes(rawMin, WEEK_SNAP_MINUTES, WEEK_DAY_END_MINUTES - WEEK_SNAP_MINUTES)
   pointerAction.value = {
@@ -689,7 +817,10 @@ function handleGlobalMouseMove(event: MouseEvent): void {
 
   const distance = Math.hypot(event.clientX - action.pointerStartX, event.clientY - action.pointerStartY)
   if (!action.hasMoved && distance < 5) return
-  action.hasMoved = true
+  if (!action.hasMoved) {
+    popoverVisible.value = false
+    action.hasMoved = true
+  }
 
   const rawMin = resolveMinutesFromPointerY(event.clientY)
 
@@ -981,66 +1112,120 @@ onBeforeUnmount(() => {
     <main class="timeline-week-main">
       <header class="week-topbar">
         <div class="week-topbar-left">
-          <h1 class="week-month-title">{{ weekMonthHeading }}</h1>
-          <button type="button" class="today-pill-btn" @click="handleGoToday">
-            {{ t({ 'zh-CN': '回到今天', en: 'Today', ja: '今日' }) }}
-          </button>
+          <h1 class="week-month-title">{{ calendarHeading }}</h1>
+          <div class="cal-nav-group">
+            <button
+              type="button"
+              class="cal-nav-btn"
+              :aria-label="t({ 'zh-CN': '上一页', en: 'Previous period', ja: '前へ' })"
+              @click="shiftAnchor(-1)"
+            >
+              <IconChevronLeft :size="14" />
+            </button>
+            <button type="button" class="today-pill-btn" @click="handleGoToday">
+              {{ t({ 'zh-CN': '今天', en: 'Today', ja: '今日' }) }}
+            </button>
+            <button
+              type="button"
+              class="cal-nav-btn"
+              :aria-label="t({ 'zh-CN': '下一页', en: 'Next period', ja: '次へ' })"
+              @click="shiftAnchor(1)"
+            >
+              <IconChevronRight :size="14" />
+            </button>
+          </div>
         </div>
 
-        <button type="button" class="new-event-btn" @click="openCreatePopover()">
-          <IconPlus :size="15" />
-          <span>{{ t({ 'zh-CN': '新建', en: 'New Event', ja: '新規予定' }) }}</span>
-        </button>
-      </header>
-
-      <!-- Sticky 7-Day Header -->
-      <div class="week-days-header">
-        <div class="time-gutter-corner" />
-        <div class="week-days-columns-head">
-          <button
-            v-for="day in weekDays"
-            :key="day.dateKey"
-            type="button"
-            class="week-day-head-cell"
-            :class="{
-              'is-today': day.isToday,
-              'is-selected': day.dateKey === dateKeyFromLocalDate(selectedAnchorDate),
-            }"
-            @click="handleSelectMiniCalendarDate(day.date)"
-          >
-            <span class="day-head-weekday">{{ day.weekdayLabel }}</span>
-            <span class="day-head-number">{{ day.dayNum }}</span>
-          </button>
-        </div>
-      </div>
-
-      <!-- Continuous 00:00 - 24:00 Scrollable Week Grid -->
-      <div ref="gridScrollRef" class="week-grid-scroll">
-        <div class="week-grid-canvas" :style="{ height: `${24 * WEEK_HOUR_HEIGHT}px` }">
-          <!-- Left Time Gutter -->
-          <div class="week-time-gutter">
-            <div
-              v-for="item in hours"
-              :key="item.hour"
-              class="hour-label"
-              :style="{ top: `${item.hour * WEEK_HOUR_HEIGHT}px` }"
+        <div class="week-topbar-right">
+          <div class="view-mode-switcher" role="tablist">
+            <button
+              v-for="opt in viewModeOptions"
+              :key="opt.key"
+              type="button"
+              class="view-mode-btn"
+              :class="{ 'is-active': viewMode === opt.key }"
+              @click="setViewMode(opt.key)"
             >
-              <span v-if="item.hour > 0">{{ item.label }}</span>
-            </div>
-
-            <div
-              v-if="isCurrentWeekVisible"
-              class="now-time-pill"
-              :style="{ top: `${currentMinutesOfDay * (WEEK_HOUR_HEIGHT / 60)}px` }"
-            >
-              {{ currentTimeLabel }}
-            </div>
+              {{ t(opt.label) }}
+            </button>
           </div>
 
-          <!-- 7 Day Columns -->
-          <div ref="columnsContainerRef" class="week-columns-body">
+          <button type="button" class="new-event-btn" @click="openCreatePopover()">
+            <IconPlus :size="15" />
+            <span>{{ t({ 'zh-CN': '新建', en: 'New Event', ja: '新規予定' }) }}</span>
+          </button>
+        </div>
+      </header>
+
+      <TimelineMonthView
+        v-if="viewMode === 'month'"
+        :anchor-date="selectedAnchorDate"
+        :selected-date-key="dateKeyFromLocalDate(selectedAnchorDate)"
+        :current-now="currentNow"
+        :tasks="allTasks"
+        :drag-pending-task="pendingDrag?.task ?? null"
+        @select-day="openTimelineDayView"
+        @select-task="openEditPopover"
+        @create-day="handleMonthCreateDay"
+        @drop-pending-day="handleMonthDropPending"
+      />
+
+      <template v-else>
+        <!-- Sticky Day / Week Header -->
+        <div class="week-days-header">
+          <div class="time-gutter-corner" />
+          <div
+            class="week-days-columns-head"
+            :style="{ gridTemplateColumns: `repeat(${visibleGridDays.length}, minmax(0, 1fr))` }"
+          >
+            <button
+              v-for="day in visibleGridDays"
+              :key="day.dateKey"
+              type="button"
+              class="week-day-head-cell"
+              :class="{
+                'is-today': day.isToday,
+                'is-selected': day.dateKey === dateKeyFromLocalDate(selectedAnchorDate),
+              }"
+              @click="handleSelectMiniCalendarDate(day.date)"
+            >
+              <span class="day-head-weekday">{{ day.weekdayLabel }}</span>
+              <span class="day-head-number">{{ day.dayNum }}</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Continuous 00:00 - 24:00 Scrollable Day / Week Grid -->
+        <div ref="gridScrollRef" class="week-grid-scroll">
+          <div class="week-grid-canvas" :style="{ height: `${24 * WEEK_HOUR_HEIGHT}px` }">
+            <!-- Left Time Gutter -->
+            <div class="week-time-gutter">
+              <div
+                v-for="item in hours"
+                :key="item.hour"
+                class="hour-label"
+                :style="{ top: `${item.hour * WEEK_HOUR_HEIGHT}px` }"
+              >
+                <span v-if="item.hour > 0">{{ item.label }}</span>
+              </div>
+
+              <div
+                v-if="isCurrentWeekVisible"
+                class="now-time-pill"
+                :style="{ top: `${currentMinutesOfDay * (WEEK_HOUR_HEIGHT / 60)}px` }"
+              >
+                {{ currentTimeLabel }}
+              </div>
+            </div>
+
+            <!-- Day Columns -->
             <div
-              v-for="day in weekDays"
+              ref="columnsContainerRef"
+              class="week-columns-body"
+              :style="{ gridTemplateColumns: `repeat(${visibleGridDays.length}, minmax(0, 1fr))` }"
+            >
+              <div
+                v-for="day in visibleGridDays"
               :key="day.dateKey"
               class="week-day-column"
               :class="{ 'is-today-col': day.isToday }"
@@ -1184,7 +1369,8 @@ onBeforeUnmount(() => {
             </div>
           </div>
         </div>
-      </div>
+        </div>
+      </template>
     </main>
 
     <!-- Floating Event Details / Creation Popover -->
@@ -1462,6 +1648,71 @@ html.dark .meta-subject {
   display: flex;
   align-items: center;
   gap: 12px;
+}
+
+.week-topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.cal-nav-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.cal-nav-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--border-default);
+  background: transparent;
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: all var(--transition-fast);
+}
+
+.cal-nav-btn:hover {
+  border-color: var(--border-accent);
+  color: var(--text-primary);
+}
+
+.view-mode-switcher {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-default);
+  background: var(--color-bg-primary);
+  gap: 2px;
+}
+
+.view-mode-btn {
+  height: 26px;
+  padding: 0 11px;
+  border: none;
+  border-radius: calc(var(--radius-md) - 2px);
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background var(--transition-fast), color var(--transition-fast);
+}
+
+.view-mode-btn:hover {
+  color: var(--text-primary);
+}
+
+.view-mode-btn.is-active {
+  background: rgba(139, 154, 110, 0.2);
+  color: var(--text-primary);
+  font-weight: 600;
 }
 
 .week-month-title {

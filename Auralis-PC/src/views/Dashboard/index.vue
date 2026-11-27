@@ -272,174 +272,185 @@
       </section>
     </main>
 
-    <!-- RIGHT COLUMN (~45%): Compact Schedule + Single Flat To-Do Panel -->
+    <!-- RIGHT COLUMN (~45%): Read-Only Month/Day Schedule Showcase + To-Do Panel -->
     <div class="dashboard-right">
-      <!-- Compact Timeline (Auto-collapses on empty day) -->
+      <!-- Schedule Showcase (Month Default -> Click Day -> Day Detail, Read-Only) -->
       <section
         class="compact-timeline"
-        :class="{ 'is-empty-day': dashboardViewMode === 'day' && dayScheduledTasks.length === 0 }"
+        :class="{
+          'is-month-view': dashboardViewMode === 'month',
+          'is-empty-day': dashboardViewMode === 'day' && dayScheduledTasks.length === 0,
+        }"
       >
         <div class="timeline-header">
-          <h3 class="timeline-title">{{ t({ 'zh-CN': '本周日程 · {month}', en: 'Schedule · {month}', ja: '今週の予定 · {month}' }, { month: formatTimelineDate(selectedTimelineDay, { month: 'long' }) }) }}</h3>
+          <div class="timeline-header-left">
+            <template v-if="dashboardViewMode === 'month'">
+              <h3 class="timeline-title">{{ scheduleMonthHeading }}</h3>
+              <div class="db-cal-nav">
+                <button
+                  type="button"
+                  class="db-cal-nav-btn"
+                  :aria-label="t({ 'zh-CN': '上一月', en: 'Previous month', ja: '前月' })"
+                  @click="shiftScheduleMonth(-1)"
+                >
+                  <IconChevronLeft :size="13" />
+                </button>
+                <button type="button" class="db-today-btn" @click="resetToToday">
+                  {{ t({ 'zh-CN': '今天', en: 'Today', ja: '今日' }) }}
+                </button>
+                <button
+                  type="button"
+                  class="db-cal-nav-btn"
+                  :aria-label="t({ 'zh-CN': '下一月', en: 'Next month', ja: '翌月' })"
+                  @click="shiftScheduleMonth(1)"
+                >
+                  <IconChevronRight :size="13" />
+                </button>
+              </div>
+            </template>
+
+            <template v-else>
+              <button type="button" class="db-back-month-btn" @click="returnToDashboardMonthView">
+                <IconChevronLeft :size="13" />
+                <span>{{ t({ 'zh-CN': '月视图', en: 'Month', ja: '月' }) }}</span>
+              </button>
+              <h3 class="timeline-title">{{ selectedDayHeading }}</h3>
+              <span v-if="isSelectedDayToday" class="db-day-today-tag">
+                {{ t({ 'zh-CN': '今天', en: 'Today', ja: '今日' }) }}
+              </span>
+              <div class="db-cal-nav">
+                <button
+                  type="button"
+                  class="db-cal-nav-btn"
+                  :aria-label="t({ 'zh-CN': '前一天', en: 'Previous day', ja: '前日' })"
+                  @click="shiftSelectedDay(-1)"
+                >
+                  <IconChevronLeft :size="13" />
+                </button>
+                <button
+                  type="button"
+                  class="db-cal-nav-btn"
+                  :aria-label="t({ 'zh-CN': '后一天', en: 'Next day', ja: '翌日' })"
+                  @click="shiftSelectedDay(1)"
+                >
+                  <IconChevronRight :size="13" />
+                </button>
+              </div>
+            </template>
+          </div>
+
           <div class="dashboard-time-actions">
             <div class="db-view-toggle">
+              <button
+                type="button"
+                class="db-view-toggle-btn"
+                :class="{ 'is-active': dashboardViewMode === 'month' }"
+                @click="setDashboardViewMode('month')"
+              >
+                {{ t({ 'zh-CN': '月', en: 'Month', ja: '月' }) }}
+              </button>
               <button
                 type="button"
                 class="db-view-toggle-btn"
                 :class="{ 'is-active': dashboardViewMode === 'day' }"
                 @click="setDashboardViewMode('day')"
               >
-                {{ t({ 'zh-CN': '日视图', en: 'Day', ja: '日' }) }}
-              </button>
-              <button
-                type="button"
-                class="db-view-toggle-btn"
-                :class="{ 'is-active': dashboardViewMode === 'week' }"
-                @click="setDashboardViewMode('week')"
-              >
-                {{ t({ 'zh-CN': '周视图', en: 'Week', ja: '週' }) }}
+                {{ t({ 'zh-CN': '日', en: 'Day', ja: '日' }) }}
               </button>
             </div>
             <button
               type="button"
-              class="todo-fab-add-btn"
-              @click="openCreateTaskDialog"
-              :aria-label="t({ 'zh-CN': '新建任务', en: 'New task', ja: 'タスクを作成' })"
+              class="todo-jump-btn"
+              @click="openTimelineForSelectedDate"
+              :aria-label="t({ 'zh-CN': '前往任务排期', en: 'Go to task scheduling', ja: 'タスクの予定を開く' })"
             >
-              <IconPlus :size="14" :stroke-width="2.2" class="fab-plus-icon" />
+              <span>{{ t({ 'zh-CN': '前往排期', en: 'Schedule', ja: '予定へ' }) }}</span>
+              <IconChevronRight :size="12" :stroke-width="2" class="todo-jump-icon" />
             </button>
           </div>
         </div>
 
         <div class="timeline-mode-viewport">
           <Transition :name="`timeline-mode-slide-${viewModeSlideDirection}`" mode="out-in">
-            <div v-if="dashboardViewMode === 'day'" key="day" class="timeline-day-mode-container">
+            <div v-if="dashboardViewMode === 'month'" key="month" class="timeline-month-mode-container">
+              <TimelineMonthView
+                :anchor-date="scheduleMonthAnchor"
+                :selected-date-key="selectedDateKey"
+                :current-now="taskStore.currentNow"
+                :tasks="allTasks"
+                :readonly="true"
+                :compact="true"
+                @select-day="openDashboardDayView"
+              />
+            </div>
+
+            <div v-else key="day" class="timeline-day-mode-container">
               <div class="db-day-selector">
                 <button
-                  v-for="day in timelineDays"
+                  v-for="day in selectedWeekDays"
                   :key="day.dateKey"
                   type="button"
                   class="db-day-btn"
-                  :class="{ 'is-active': selectedDay === day.dayCode, 'is-today': day.isToday }"
-                  @click="selectDay(day.dayCode)"
+                  :class="{ 'is-active': selectedDateKey === day.dateKey, 'is-today': day.isToday }"
+                  @click="openDashboardDayView(day.dateKey)"
                 >
-                  <span class="db-day-week">{{ formatTimelineDate(day, { weekday: 'short' }) }}</span>
+                  <span class="db-day-week">{{ formatTimelineDate(day.dateKey, { weekday: 'short' }) }}</span>
                   <span class="db-day-date-circle">
-                    <span class="db-day-date">{{ day.dayLabel }}</span>
+                    <span class="db-day-date">{{ day.dayNum }}</span>
                   </span>
                 </button>
               </div>
 
               <div v-if="dayScheduledTasks.length === 0" class="empty-scheduled-inline">
-                <span class="empty-scheduled-text">{{ t({ 'zh-CN': '今日暂无排期', en: 'No schedule today', ja: '今日の予定はありません' }) }}</span>
+                <span class="empty-scheduled-text">{{ t({ 'zh-CN': '当日暂无排期', en: 'No schedule for this day', ja: 'この日の予定はありません' }) }}</span>
                 <span class="empty-scheduled-sep" aria-hidden="true">·</span>
-                <button type="button" class="empty-scheduled-action" @click="openCreateTaskDialog">
-                  {{ t({ 'zh-CN': '点击 + 添加', en: 'Click + to add', ja: '+ で追加' }) }}
+                <button type="button" class="empty-scheduled-action" @click="openTimelineForSelectedDate">
+                  {{ t({ 'zh-CN': '前往排期', en: 'Open schedule', ja: '予定を開く' }) }} ›
                 </button>
               </div>
 
-              <!-- Day Tasks List -->
+              <!-- Read-Only Day Tasks List -->
               <div v-else class="scheduled-task-viewport">
                 <Transition :name="`timeline-slide-${timelineSlideDirection}`" mode="out-in">
-                  <div :key="selectedDay" class="scheduled-task-list">
+                  <div :key="selectedDateKey" class="scheduled-task-list">
                     <div
                       v-for="task in dayScheduledTasks"
                       :key="task.id"
-                      class="scheduled-task-card"
-                      :class="{ 'is-completed': isCompletedScheduledTask(task) }"
+                      class="scheduled-task-card is-readonly"
+                      :class="{
+                        'is-completed': isCompletedScheduledTask(task),
+                        'is-past': isScheduledTaskPast(task, taskStore.currentNow) && !isCompletedScheduledTask(task),
+                      }"
                     >
-                      <input
-                        type="checkbox"
-                        :checked="isCompletedScheduledTask(task)"
-                        :disabled="savingTaskCompletions.has(task.id) || isScheduledCompletionLocked(task, taskStore.currentNow)"
-                        :aria-label="isScheduledCompletionLocked(task, taskStore.currentNow) ? t({ 'zh-CN': '任务时段已结束，完成状态不可取消', en: 'This task\'s scheduled time has ended and completion is locked', ja: '予定時間が終了しているため完了を取り消せません' }) : t({ 'zh-CN': '切换任务完成状态', en: 'Toggle task completion', ja: 'タスクの完了状態を切り替える' })"
-                        @change="toggleTaskCompletion(task, $event)"
-                        class="task-checkbox"
-                        @click.stop
-                      />
-                      <div
-                        class="scheduled-task-content"
-                        :class="{ 'is-completion-locked': isScheduledCompletionLocked(task, taskStore.currentNow) }"
-                        @click="!isScheduledCompletionLocked(task, taskStore.currentNow) && openEditTaskDialog(task)"
-                      >
-                        <div class="scheduled-task-header">
-                          <span class="scheduled-task-time">
-                            {{ getTaskTimeStr(task.startTime) }} · {{ task.durationMinutes || 30 }}m
-                          </span>
-                          <span class="scheduled-task-subject" v-if="task.subject">{{ task.subject }}</span>
-                        </div>
+                      <div class="scheduled-task-content">
                         <div class="scheduled-task-title">{{ formatTodoDisplayTitle(task.title, task.subject) }}</div>
-                      </div>
-                      <div v-if="!isCompletedScheduledTask(task)" class="scheduled-task-actions">
-                        <button
-                          type="button"
-                          class="task-icon-btn is-focus"
-                          :aria-label="t({ 'zh-CN': '带入番茄专注', en: 'Focus on this task', ja: 'このタスクで集中を開始' })"
-                          @click.stop="startFocusForTask(task)"
-                        >
-                          <IconPlayerPlay :size="12" :stroke-width="2.1" />
-                        </button>
-                        <button
-                          v-if="!isScheduledCompletionLocked(task, taskStore.currentNow)"
-                          type="button"
-                          class="task-icon-btn"
-                          :aria-label="t({ 'zh-CN': '编辑任务详情', en: 'Edit task details', ja: 'タスクを編集' })"
-                          @click.stop="openEditTaskDialog(task)"
-                        >
-                          <IconPencil :size="12" :stroke-width="2" />
-                        </button>
-                        <button
-                          type="button"
-                          class="scheduled-task-remove-btn"
-                          :disabled="unschedulingTaskIds.has(task.id)"
-                          :aria-label="t({ 'zh-CN': '移出日程', en: 'Remove from schedule', ja: '予定から外す' })"
-                          @click.stop="handleRemoveSchedule(task)"
-                        >
-                          <IconX :size="12" :stroke-width="2.1" />
-                        </button>
+                        <div class="scheduled-task-meta">
+                          <span class="scheduled-task-time">
+                            {{ formatTaskTimeRange(task) }}
+                          </span>
+                          <span v-if="overlappingDayTaskIds.has(task.id)" class="scheduled-overlap-tag">
+                            {{ t({ 'zh-CN': '重叠', en: 'Overlap', ja: '重複' }) }}
+                          </span>
+                          <span v-if="isCompletedScheduledTask(task)" class="scheduled-done-tag">
+                            {{ t({ 'zh-CN': '已完成', en: 'Done', ja: '完了' }) }}
+                          </span>
+                          <span v-if="task.location" class="scheduled-task-location">
+                            <IconMapPin :size="11" />
+                            <span>{{ task.location }}</span>
+                          </span>
+                          <span v-if="task.subject" class="scheduled-task-subject">{{ task.subject }}</span>
+                        </div>
                       </div>
                     </div>
                   </div>
                 </Transition>
               </div>
             </div>
-
-            <!-- Weekly Summary List -->
-            <div v-else key="week" class="timeline-week-mode-container">
-              <div class="db-weekly-list-gantt">
-                <div
-                  v-for="day in timelineDays"
-                  :key="day.dateKey"
-                  class="db-weekly-day-row"
-                  :class="{ 'is-today': day.isToday }"
-                  @click="selectDay(day.dayCode); setDashboardViewMode('day', false);"
-                >
-                  <div class="db-weekly-row-label">
-                    <span class="db-weekly-row-name">{{ formatTimelineDate(day, { weekday: 'short', month: 'numeric', day: 'numeric' }) }}</span>
-                    <span class="db-weekly-row-count">{{ t({ 'zh-CN': '{count} 项', en: 'Tasks: {count}', ja: '{count}件' }, { count: getScheduledTasksForDay(day.dayCode).length }) }}</span>
-                  </div>
-                  <div class="db-weekly-row-timeline">
-                    <div
-                      v-for="task in getScheduledTasksForDay(day.dayCode)"
-                      :key="task.id"
-                      class="db-weekly-task-block"
-                      :class="{ 'is-completed': isCompletedScheduledTask(task) }"
-                    >
-                      <span class="db-weekly-block-time">{{ getTaskTimeStr(task.startTime) }}</span>
-                      <span class="db-weekly-block-name">{{ task.title }}</span>
-                    </div>
-                    <div v-if="getScheduledTasksForDay(day.dayCode).length === 0" class="db-weekly-row-empty">
-                      {{ t({ 'zh-CN': '空闲', en: 'Free', ja: '予定なし' }) }}
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
           </Transition>
         </div>
       </section>
 
-      <!-- Actionable Todo List (Single White Panel with Flat Hairline Rows) -->
+      <!-- Actionable Todo List (Single White Panel + Flat Hairline Rows) -->
       <section class="todo-section">
         <div class="todo-header">
           <div class="todo-title-group">
@@ -473,9 +484,13 @@
               @change="toggleTaskCompletion(task, $event)"
               @click.stop
             />
-            <div class="todo-main" @click="openEditTaskDialog(task)">
+            <div class="todo-main" @click="openEditTaskDialog(task, $event.currentTarget as HTMLElement)">
               <span class="todo-subject" v-if="task.subject">{{ task.subject }}</span>
               <span class="todo-name">{{ formatTodoDisplayTitle(task.title, task.subject) }}</span>
+              <span v-if="task.location" class="todo-location">
+                <IconMapPin :size="11" />
+                <span>{{ task.location }}</span>
+              </span>
               <span v-if="task.dueAt" class="todo-due-badge" :class="{ 'is-overdue': isTaskOverdue(task) }">
                 {{ formatTaskDue(task.dueAt) }}
               </span>
@@ -493,7 +508,7 @@
                 type="button"
                 class="task-icon-btn"
                 :aria-label="t({ 'zh-CN': '编辑任务', en: 'Edit task', ja: 'タスクを編集' })"
-                @click.stop="openEditTaskDialog(task)"
+                @click.stop="openEditTaskDialog(task, $event.currentTarget as HTMLElement)"
               >
                 <IconPencil :size="12" :stroke-width="2" />
               </button>
@@ -524,28 +539,22 @@
       :block="selectedBlock"
     />
 
-    <!-- Create Task Modal -->
-    <TaskCreateDialog
-      v-model="showTaskModal"
-      :subjects="availableSubjectsForTask"
-      :saving="isCreatingTask"
-      @submit="handleAddTask"
-    />
-
-    <!-- Edit Task Modal -->
-    <TaskCreateDialog
-      v-model="showEditTaskModal"
-      :title="editTaskModalTitle"
-      :submit-text="editTaskSubmitText"
-      :subjects="availableSubjectsForTask"
-      :saving="isEditingTask"
-      :initial-name="editingTask?.title || ''"
-      :default-subject-id="editingTask?.subjectId || ''"
-      :default-duration="editingTask?.durationMinutes || 60"
-      :default-due="editingTaskDueInput"
-      :original-due-at="editingTask?.dueAt || ''"
-      :initial-desc="editingTask?.description || ''"
-      @submit="handleUpdateTask"
+    <!-- Task Creation / Edit Popover (Left Launchpad Quick Task + Bottom Todo List) -->
+    <TimelineEventPopover
+      v-model="taskPopoverVisible"
+      :mode="taskPopoverMode"
+      :task="activePopoverTask"
+      :anchor="taskPopoverAnchor"
+      :default-scheduled="taskPopoverDefaultScheduled"
+      :prefill-date-key="taskPopoverPrefillDateKey"
+      :subjects="subjectOptions"
+      :all-tasks="allTasks"
+      :current-now="taskStore.currentNow"
+      :saving="isSavingTaskPopover"
+      @save="handleSavePopover"
+      @toggle-complete="toggleTaskCompletion"
+      @start-pomodoro="startFocusForTask"
+      @delete="handlePopoverDeleteTask"
     />
 
     <!-- File Import Modal (Supports Sequential Drop Confirmation) -->
@@ -583,15 +592,16 @@ import 'element-plus/theme-chalk/el-notification.css'
 import 'element-plus/theme-chalk/el-message-box.css'
 import {
   IconChevronDown,
+  IconChevronLeft,
   IconChevronRight,
   IconCircleCheck,
   IconDatabase,
+  IconMapPin,
   IconPencil,
   IconPlayerPlay,
   IconPlus,
   IconTrash,
   IconUpload,
-  IconX,
 } from '@tabler/icons-vue'
 
 import { useKnowledgeStore } from '@/store/useKnowledgeStore'
@@ -606,14 +616,21 @@ import type { KnowledgeBlockModel } from '@/services/domainMappers'
 import type { SubjectDueSummaryCounts } from '@/services/localReviewService'
 import {
   getTasksForTimeline,
-  getTimelineDays,
   isCompletedScheduledTask,
   isCompletedTask,
   isScheduledCompletionLocked,
+  isScheduledTaskPast,
   comparePendingTasks,
   parseDueTimestamp,
 } from '@/services/taskViewRules'
-import { timelineDateKey } from '@/services/taskSchedulePlanner'
+import {
+  dateKeyFromLocalDate,
+  findOverlappingActiveTasks,
+  formatMinutesAsClock,
+  getWeekDays,
+  parseDateKeyToLocalDate,
+  timelineDateKey,
+} from '@/services/taskSchedulePlanner'
 import {
   RECENT_LEARNING_EVENT,
   readRecentLearningEntries,
@@ -623,7 +640,11 @@ import {
   type RecentLearningEntry,
 } from '@/services/recentLearningTracker'
 import { validateUploadFile } from '@/utils/filePreview'
-import TaskCreateDialog from '@/components/task/TaskCreateDialog.vue'
+import TimelineMonthView from '@/components/timeline/TimelineMonthView.vue'
+import TimelineEventPopover, {
+  type PopoverAnchor,
+  type PopoverSavePayload,
+} from '@/components/timeline/TimelineEventPopover.vue'
 import KnowledgeBlockViewDialog from '@/components/knowledge/KnowledgeBlockViewDialog.vue'
 import FileRegisterDialog from '@/components/asset/FileRegisterDialog.vue'
 
@@ -636,23 +657,13 @@ interface SubjectReviewSummaryItem {
   totalCount: number
 }
 
-interface TaskFormSubmission {
-  name: string
-  subjectId: string
-  subjectName: string
-  duration: number
-  due?: string
-  dueAt?: string
-  desc?: string
-}
-
 const router = useRouter()
 const route = useRoute()
 const knowledgeStore = useKnowledgeStore()
 const { recentBlocks } = storeToRefs(knowledgeStore)
 const subjectStore = useSubjectStore()
 const taskStore = useTaskStore()
-const { pendingTasks, allTasks, selectedDay } = storeToRefs(taskStore)
+const { pendingTasks, allTasks } = storeToRefs(taskStore)
 const authStore = useAuthStore()
 const sourceStore = useSourceStore()
 const reviewStore = useReviewStore()
@@ -661,27 +672,97 @@ const assetStore = useAssetStore()
 
 const isInitialLoading = ref(false)
 
-const dashboardViewMode = ref<'day' | 'week'>('day')
-const timelineDays = computed(() => getTimelineDays(taskStore.currentNow))
-function formatTimelineDate(day: ReturnType<typeof getTimelineDays>[number], options: Intl.DateTimeFormatOptions): string {
-  return new Intl.DateTimeFormat(locale.value, options).format(new Date(day.dateKey + 'T00:00:00'))
+const dashboardViewMode = ref<'month' | 'day'>('month')
+const scheduleMonthAnchor = ref<Date>(new Date(taskStore.currentNow.getTime()))
+const selectedDateKey = ref<string>(dateKeyFromLocalDate(taskStore.currentNow))
+const viewModeSlideDirection = ref<'forward' | 'backward'>('forward')
+const timelineSlideDirection = ref<'forward' | 'backward'>('forward')
+
+const isSelectedDayToday = computed(
+  () => selectedDateKey.value === dateKeyFromLocalDate(taskStore.currentNow),
+)
+
+const selectedWeekDays = computed(() =>
+  getWeekDays(
+    parseDateKeyToLocalDate(selectedDateKey.value) ?? taskStore.currentNow,
+    taskStore.currentNow,
+  ),
+)
+
+const scheduleMonthHeading = computed(() => {
+  if (locale.value === 'en') {
+    return new Intl.DateTimeFormat('en-US', { month: 'long', year: 'numeric' }).format(scheduleMonthAnchor.value)
+  }
+  return `${scheduleMonthAnchor.value.getFullYear()}年${scheduleMonthAnchor.value.getMonth() + 1}月`
+})
+
+const selectedDayHeading = computed(() => {
+  const date = parseDateKeyToLocalDate(selectedDateKey.value) ?? taskStore.currentNow
+  return new Intl.DateTimeFormat(locale.value, {
+    month: 'short',
+    day: 'numeric',
+    weekday: 'short',
+  }).format(date)
+})
+
+function formatTimelineDate(dateKey: string, options: Intl.DateTimeFormatOptions): string {
+  return new Intl.DateTimeFormat(locale.value, options).format(new Date(`${dateKey}T12:00:00`))
 }
 
-const selectedTimelineDay = computed(() => timelineDays.value.find((day) => day.dayCode === selectedDay.value) ?? timelineDays.value[0])
-const viewModeSlideDirection = ref<'forward' | 'backward'>('forward')
-
 const resetToToday = () => {
+  const now = taskStore.currentNow
+  scheduleMonthAnchor.value = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 12, 0, 0, 0)
+  selectedDateKey.value = dateKeyFromLocalDate(now)
   taskStore.setSelectedDay(getTodayDayCode())
 }
 
-const setDashboardViewMode = (mode: 'day' | 'week', shouldResetToToday = true) => {
+const setDashboardViewMode = (mode: 'month' | 'day', shouldResetToToday = false) => {
   if (dashboardViewMode.value !== mode) {
-    viewModeSlideDirection.value = mode === 'week' ? 'forward' : 'backward'
+    viewModeSlideDirection.value = mode === 'day' ? 'forward' : 'backward'
     dashboardViewMode.value = mode
   }
-  if (mode === 'day' && shouldResetToToday) {
+  if (shouldResetToToday) {
     resetToToday()
   }
+}
+
+const shiftScheduleMonth = (delta: number) => {
+  const base = scheduleMonthAnchor.value
+  scheduleMonthAnchor.value = new Date(base.getFullYear(), base.getMonth() + delta, 1, 12, 0, 0, 0)
+}
+
+const shiftSelectedDay = (delta: number) => {
+  const base = parseDateKeyToLocalDate(selectedDateKey.value) ?? taskStore.currentNow
+  const shifted = new Date(base.getFullYear(), base.getMonth(), base.getDate() + delta, 12, 0, 0, 0)
+  timelineSlideDirection.value = delta >= 0 ? 'forward' : 'backward'
+  selectedDateKey.value = dateKeyFromLocalDate(shifted)
+  scheduleMonthAnchor.value = shifted
+  taskStore.setSelectedDay(DAY_CODES[shifted.getDay()])
+}
+
+const openDashboardDayView = (dateKey: string) => {
+  const parsed = parseDateKeyToLocalDate(dateKey)
+  if (!parsed) return
+  if (dateKey !== selectedDateKey.value) {
+    timelineSlideDirection.value = dateKey >= selectedDateKey.value ? 'forward' : 'backward'
+  }
+  selectedDateKey.value = dateKey
+  scheduleMonthAnchor.value = parsed
+  taskStore.setSelectedDay(DAY_CODES[parsed.getDay()])
+  setDashboardViewMode('day', false)
+}
+
+const returnToDashboardMonthView = () => {
+  setDashboardViewMode('month', false)
+}
+
+const openTimelineForSelectedDate = () => {
+  void router.push({
+    path: '/timeline',
+    query: dashboardViewMode.value === 'day'
+      ? { date: selectedDateKey.value, view: 'day' }
+      : { date: dateKeyFromLocalDate(scheduleMonthAnchor.value), view: 'month' },
+  })
 }
 
 watch(
@@ -689,33 +770,37 @@ watch(
   (newPath) => {
     if (newPath === '/') {
       resetToToday()
+      dashboardViewMode.value = 'month'
     }
-  }
+  },
 )
 
-const timelineSlideDirection = ref<'forward' | 'backward'>('forward')
-
-const selectDay = (day: string) => {
-  if (day !== selectedDay.value) {
-    const currentIdx = timelineDays.value.findIndex((d) => d.dayCode === selectedDay.value)
-    const nextIdx = timelineDays.value.findIndex((d) => d.dayCode === day)
-    if (currentIdx !== -1 && nextIdx !== -1) {
-      timelineSlideDirection.value = nextIdx >= currentIdx ? 'forward' : 'backward'
-    }
-  }
-  taskStore.setSelectedDay(day)
-}
-
-const getScheduledTasksForDay = (day: string) => {
-  return getTasksForTimeline(allTasks.value).filter((task) => {
-    if (!task.scheduledAt) return false
-    return DAY_CODES[new Date(task.scheduledAt).getDay()] === day
-  })
+const getScheduledTasksForDateKey = (dateKey: string) => {
+  return getTasksForTimeline(allTasks.value)
+    .filter((task) => Boolean(task.scheduledAt) && timelineDateKey(task.scheduledAt) === dateKey)
+    .sort((left, right) => {
+      const leftMs = left.scheduledAt ? Date.parse(left.scheduledAt) : 0
+      const rightMs = right.scheduledAt ? Date.parse(right.scheduledAt) : 0
+      return leftMs - rightMs || left.id.localeCompare(right.id)
+    })
 }
 
 const getTaskTimeStr = (startTime?: string) => {
   if (!startTime) return ''
   return startTime.split(' ').pop() || startTime
+}
+
+const formatTaskTimeRange = (task: Task): string => {
+  if (task.scheduledAt) {
+    const start = new Date(task.scheduledAt)
+    if (!Number.isNaN(start.getTime())) {
+      const duration = Math.max(15, task.durationMinutes || 30)
+      const startMins = start.getHours() * 60 + start.getMinutes()
+      const endMins = Math.min(24 * 60, startMins + duration)
+      return `${formatMinutesAsClock(startMins)}–${formatMinutesAsClock(endMins)}`
+    }
+  }
+  return getTaskTimeStr(task.startTime)
 }
 
 const resolveGreetingName = (displayName?: string | null, rawUsername?: string | null): string => {
@@ -840,7 +925,7 @@ const todayDateChip = computed(() => {
 
 // ===== Today's One-Line Brief Metrics =====
 const todayScheduledSummary = computed(() => {
-  const todayKey = timelineDays.value.find((day) => day.isToday)?.dateKey ?? timelineDateKey(taskStore.currentNow.toISOString())
+  const todayKey = dateKeyFromLocalDate(taskStore.currentNow)
   const todayTasks = allTasks.value.filter((task) => {
     if (!task.scheduledAt || task.status === 'cancelled') return false
     return timelineDateKey(task.scheduledAt) === todayKey
@@ -1267,116 +1352,151 @@ const formatTaskDue = (dueAt?: string): string => {
   return t({ 'zh-CN': '{date} 截止', en: 'Due {date}', ja: '期限 {date}' }, { date: new Intl.DateTimeFormat(locale.value, { month: 'numeric', day: 'numeric' }).format(d) })
 }
 
-function formatDueDateInput(dueAt?: string): string {
-  if (!dueAt) return ''
-  if (/^\d{4}-\d{2}-\d{2}$/.test(dueAt)) return dueAt
-  const parsed = new Date(dueAt)
-  if (Number.isNaN(parsed.getTime())) return ''
-  const month = String(parsed.getMonth() + 1).padStart(2, '0')
-  const day = String(parsed.getDate()).padStart(2, '0')
-  return `${parsed.getFullYear()}-${month}-${day}`
-}
-
-const showTaskModal = ref(false)
-const isCreatingTask = ref(false)
-
-const showEditTaskModal = ref(false)
-const isEditingTask = ref(false)
+const taskPopoverVisible = ref(false)
+const taskPopoverMode = ref<'create' | 'edit'>('create')
+const taskPopoverAnchor = ref<PopoverAnchor | null>(null)
+const taskPopoverDefaultScheduled = ref(false)
+const taskPopoverPrefillDateKey = ref<string | undefined>(undefined)
 const editingTask = ref<Task | null>(null)
+const isSavingTaskPopover = ref(false)
 
-const editingTaskDueInput = computed(() => formatDueDateInput(editingTask.value?.dueAt))
-const editTaskModalTitle = computed(() => t({ 'zh-CN': '编辑学习任务', en: 'Edit study task', ja: '学習タスクを編集' }))
-const editTaskSubmitText = computed(() => t({ 'zh-CN': '保存修改', en: 'Save changes', ja: '変更を保存' }))
+const subjectOptions = computed(() =>
+  subjectStore.subjects
+    .filter((subj) => !subj.deletedAt)
+    .map((subj) => ({ id: subj.id, name: subj.name })),
+)
 
-const availableSubjectsForTask = computed(() => subjectStore.subjects)
+const activePopoverTask = computed(() => {
+  const id = editingTask.value?.id
+  if (!id) return editingTask.value
+  return allTasks.value.find((candidate) => candidate.id === id) ?? editingTask.value
+})
 
-const openCreateTaskDialog = () => {
-  showTaskModal.value = true
-}
-
-const openEditTaskDialog = (task: Task) => {
-  editingTask.value = task
-  showEditTaskModal.value = true
-}
-
-const handleAddTask = async (taskData: {
-  name: string
-  subjectId: string
-  subjectName: string
-  duration: number
-  due?: string
-  dueAt?: string
-  desc?: string
-}) => {
-  if (isCreatingTask.value || !showTaskModal.value) return
-  const loginGeneration = authStore.loginGeneration
-  isCreatingTask.value = true
-  try {
-    await taskStore.addTask({
-      title: taskData.name,
-      subject: taskData.subjectName,
-      description: taskData.desc || '',
-      durationMinutes: taskData.duration,
-      status: 'pending',
-      subjectId: taskData.subjectId,
-      dueAt: taskData.dueAt,
-    })
-    if (loginGeneration !== authStore.loginGeneration) return
-    showTaskModal.value = false
-    ElNotification({
-      title: t({ 'zh-CN': '🎯 任务已生成', en: '🎯 Task created', ja: '🎯 タスクを作成しました' }),
-      message: t({ 'zh-CN': '「{name}」已加入待安排列表。', en: '“{name}” was added to the unscheduled list.', ja: '「{name}」を未予定リストに追加しました。' }, { name: taskData.name }),
-      type: 'success',
-      position: 'top-right'
-    })
-  } catch (error: unknown) {
-    if (loginGeneration !== authStore.loginGeneration) return
-    console.error('创建任务失败', error)
-    ElNotification({
-      title: t({ 'zh-CN': '创建任务失败', en: 'Could not create task', ja: 'タスクを作成できませんでした' }),
-      message: error instanceof Error ? error.message : t({ 'zh-CN': '任务保存失败，请重试', en: 'Could not save the task. Try again.', ja: 'タスクを保存できませんでした。もう一度お試しください。' }),
-      type: 'error',
-      position: 'top-right',
-    })
-  } finally {
-    isCreatingTask.value = false
+const resolvePopoverAnchor = (event?: Event): PopoverAnchor | null => {
+  const el = event?.currentTarget
+  if (!el || typeof (el as HTMLElement).getBoundingClientRect !== 'function') return null
+  const rect = (el as HTMLElement).getBoundingClientRect()
+  return {
+    top: rect.top,
+    left: rect.left,
+    right: rect.right,
+    bottom: rect.bottom,
+    placement: 'left',
   }
 }
 
-const handleUpdateTask = async (taskData: TaskFormSubmission) => {
-  const target = editingTask.value
-  if (!target?.id || isEditingTask.value || !showEditTaskModal.value) return
+const openCreateTaskDialog = (event?: Event) => {
+  editingTask.value = null
+  taskPopoverMode.value = 'create'
+  taskPopoverDefaultScheduled.value = false
+  taskPopoverPrefillDateKey.value = undefined
+  taskPopoverAnchor.value = resolvePopoverAnchor(event)
+  taskPopoverVisible.value = true
+}
+
+const openEditTaskDialog = (task: Task, anchorTarget?: HTMLElement | null) => {
+  editingTask.value = task
+  taskPopoverMode.value = 'edit'
+  taskPopoverDefaultScheduled.value = Boolean(task.scheduledAt)
+  taskPopoverPrefillDateKey.value = undefined
+  if (anchorTarget && typeof anchorTarget.getBoundingClientRect === 'function') {
+    const rect = anchorTarget.getBoundingClientRect()
+    taskPopoverAnchor.value = {
+      top: rect.top,
+      left: rect.left,
+      right: rect.right,
+      bottom: rect.bottom,
+      placement: 'left',
+    }
+  } else {
+    taskPopoverAnchor.value = null
+  }
+  taskPopoverVisible.value = true
+}
+
+const handleAddTask = async (taskData: {
+  title: string
+  description?: string
+  subjectId?: string | null
+  location?: string | null
+  scheduledAt?: string | null
+  durationMinutes?: number
+  dueAt?: string
+}) => {
+  await taskStore.addTask({
+    title: taskData.title,
+    description: taskData.description || '',
+    subjectId: taskData.subjectId ?? undefined,
+    location: taskData.location ?? undefined,
+    scheduledAt: taskData.scheduledAt ?? undefined,
+    durationMinutes: taskData.durationMinutes || 60,
+    dueAt: taskData.dueAt,
+  })
+}
+
+const handleSavePopover = async (payload: PopoverSavePayload) => {
+  if (isSavingTaskPopover.value || !taskPopoverVisible.value) return
   const loginGeneration = authStore.loginGeneration
-  isEditingTask.value = true
+  isSavingTaskPopover.value = true
   try {
-    await taskStore.updateTaskDetails(target.id, {
-      title: taskData.name,
-      subjectId: taskData.subjectId,
-      durationMinutes: taskData.duration,
-      dueAt: taskData.dueAt,
-      description: taskData.desc ?? target.description,
+    if (payload.mode === 'create') {
+      await handleAddTask({
+        title: payload.title,
+        description: payload.description,
+        subjectId: payload.subjectId,
+        location: payload.location,
+        scheduledAt: payload.scheduledAt,
+        durationMinutes: payload.durationMinutes,
+        dueAt: payload.dueAt ?? undefined,
+      })
+      if (loginGeneration !== authStore.loginGeneration) return
+      taskPopoverVisible.value = false
+      ElNotification({
+        title: t({ 'zh-CN': '🎯 任务已创建', en: '🎯 Task created', ja: '🎯 タスクを作成しました' }),
+        message: payload.title,
+        type: 'success',
+        position: 'top-right',
+        duration: 2200,
+      })
+      return
+    }
+
+    const targetId = payload.taskId ?? editingTask.value?.id
+    if (!targetId) return
+    await taskStore.updateTaskDetails(targetId, {
+      title: payload.title,
+      description: payload.description,
+      subjectId: payload.subjectId,
+      location: payload.location,
+      dueAt: payload.dueAt,
+      ...(payload.scheduleChanged
+        ? {
+            scheduledAt: payload.scheduledAt,
+            durationMinutes: payload.durationMinutes,
+          }
+        : {}),
     })
     if (loginGeneration !== authStore.loginGeneration) return
-    showEditTaskModal.value = false
+    taskPopoverVisible.value = false
     editingTask.value = null
     ElNotification({
       title: t({ 'zh-CN': '任务已更新', en: 'Task updated', ja: 'タスクを更新しました' }),
-      message: t({ 'zh-CN': '已保存「{name}」的修改。', en: 'Saved changes to “{name}”.', ja: '「{name}」の変更を保存しました。' }, { name: taskData.name }),
+      message: payload.title,
       type: 'success',
       position: 'top-right',
       duration: 2200,
     })
   } catch (error: unknown) {
     if (loginGeneration !== authStore.loginGeneration) return
-    console.error('更新任务失败', error)
+    console.error('保存任务失败', error)
     ElNotification({
-      title: t({ 'zh-CN': '更新任务失败', en: 'Could not update task', ja: 'タスクを更新できませんでした' }),
-      message: error instanceof Error ? error.message : t({ 'zh-CN': '修改保存失败，请重试', en: 'Could not save changes. Try again.', ja: '変更を保存できませんでした。もう一度お試しください。' }),
+      title: t({ 'zh-CN': '保存失败', en: 'Save failed', ja: '保存に失敗しました' }),
+      message: error instanceof Error ? error.message : t({ 'zh-CN': '任务保存失败，请重试', en: 'Could not save the task. Try again.', ja: 'タスクを保存できませんでした。もう一度お試しください。' }),
       type: 'error',
       position: 'top-right',
     })
   } finally {
-    isEditingTask.value = false
+    isSavingTaskPopover.value = false
   }
 }
 
@@ -1384,36 +1504,54 @@ const filteredPendingTasks = computed(() => {
   return [...pendingTasks.value].sort(comparePendingTasks)
 })
 
-const dayScheduledTasks = computed(() => {
-  const tasks = getScheduledTasksForDay(selectedDay.value)
-  return [...tasks].sort((a, b) => {
-    const timeA = a.startTime ? getTaskTimeStr(a.startTime) : '99:99'
-    const timeB = b.startTime ? getTaskTimeStr(b.startTime) : '99:99'
-    return timeA.localeCompare(timeB)
-  })
+const dayScheduledTasks = computed(() => getScheduledTasksForDateKey(selectedDateKey.value))
+
+const overlappingDayTaskIds = computed(() => {
+  const active = dayScheduledTasks.value.filter((task) => task.status !== 'cancelled' && task.scheduledAt)
+  const ids = new Set<string>()
+  for (const task of active) {
+    const overlaps = findOverlappingActiveTasks(
+      active,
+      task.scheduledAt!,
+      Math.max(15, task.durationMinutes || 30),
+      task.id,
+    )
+    if (overlaps.length > 0) ids.add(task.id)
+  }
+  return ids
 })
 
-const unschedulingTaskIds = ref(new Set<string>())
+const deletingTaskIds = ref(new Set<string>())
 
-const handleRemoveSchedule = async (task: Task) => {
-  if (!task.id || unschedulingTaskIds.value.has(task.id)) return
+const handlePopoverDeleteTask = async (task: Task) => {
+  if (!task.id || deletingTaskIds.value.has(task.id)) return
   const loginGeneration = authStore.loginGeneration
-  unschedulingTaskIds.value.add(task.id)
+  deletingTaskIds.value.add(task.id)
   try {
-    await taskStore.unscheduleTask(task.id)
+    await taskStore.deleteTask(task.id)
     if (loginGeneration !== authStore.loginGeneration) return
-    ElNotification({ title: t({ 'zh-CN': '已移出日程', en: 'Removed from schedule', ja: '予定から外しました' }), type: 'success', position: 'top-right', duration: 2000 })
+    if (editingTask.value?.id === task.id) {
+      taskPopoverVisible.value = false
+      editingTask.value = null
+    }
+    ElNotification({
+      title: t({ 'zh-CN': '任务已删除', en: 'Task deleted', ja: 'タスクを削除しました' }),
+      type: 'success',
+      position: 'top-right',
+      duration: 2000,
+    })
   } catch (error: unknown) {
     if (loginGeneration !== authStore.loginGeneration) return
-    console.error('移出日程失败', error)
-    const detail = error instanceof Error ? error.message : t({ 'zh-CN': '移出日程失败，请重试', en: 'Could not remove from schedule. Try again.', ja: '予定から外せませんでした。もう一度お試しください。' })
-    ElNotification({ title: t({ 'zh-CN': '移出日程失败', en: 'Could not remove from schedule', ja: '予定から外せませんでした' }), message: detail, type: 'error', position: 'top-right', duration: 2500 })
+    ElNotification({
+      title: t({ 'zh-CN': '删除任务失败', en: 'Could not delete task', ja: 'タスクを削除できませんでした' }),
+      message: error instanceof Error ? error.message : t({ 'zh-CN': '任务删除失败，请重试', en: 'Could not delete task. Try again.', ja: 'タスクを削除できませんでした。もう一度お試しください。' }),
+      type: 'error',
+      position: 'top-right',
+    })
   } finally {
-    unschedulingTaskIds.value.delete(task.id)
+    deletingTaskIds.value.delete(task.id)
   }
 }
-
-const deletingTaskIds = ref(new Set<string>())
 
 const handleDeleteTask = async (task: Task) => {
   if (!task.id || deletingTaskIds.value.has(task.id)) return
@@ -1454,6 +1592,7 @@ const handleDeleteTask = async (task: Task) => {
 
 const startFocusForTask = (task: Task) => {
   if (!task.id) return
+  taskPopoverVisible.value = false
   void router.push({ path: '/pomodoro', query: { taskId: task.id } })
 }
 
@@ -1586,8 +1725,7 @@ watch(
     showZeroDueSubjects.value = false
     isLoadingDueReviews.value = false
     pageDragDepth.value = 0
-    showTaskModal.value = false
-    showEditTaskModal.value = false
+    taskPopoverVisible.value = false
     editingTask.value = null
     blockDialogVisible.value = false
     selectedBlock.value = null
@@ -1595,7 +1733,6 @@ watch(
     isImportingFile.value = false
     resetImportQueueState()
     savingTaskCompletions.value.clear()
-    unschedulingTaskIds.value.clear()
     deletingTaskIds.value.clear()
     hideZenTooltip()
     refreshRecentEntries()
@@ -2375,7 +2512,7 @@ html.dark .review-zero-toggle-btn:hover {
 /* Compact Timeline Panel */
 .compact-timeline {
   flex: 0 1 auto;
-  max-height: 46%;
+  max-height: 58%;
   min-height: 0;
   display: flex;
   flex-direction: column;
@@ -2385,6 +2522,10 @@ html.dark .review-zero-toggle-btn:hover {
   border-radius: 14px;
   box-shadow: var(--card-shadow-minimal);
   padding: 15px 18px;
+}
+
+.compact-timeline.is-month-view {
+  min-height: 292px;
 }
 
 .compact-timeline.is-empty-day {
@@ -2397,7 +2538,76 @@ html.dark .review-zero-toggle-btn:hover {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 8px;
   margin-bottom: 10px;
+  flex-shrink: 0;
+}
+
+.timeline-header-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.db-cal-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.db-cal-nav-btn {
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  border: 1px solid var(--card-border-subtle);
+  background: transparent;
+  color: var(--ink-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: color 0.14s ease, border-color 0.14s ease, background-color 0.14s ease;
+}
+
+.db-cal-nav-btn:hover {
+  color: var(--ink-primary);
+  border-color: rgba(139, 154, 110, 0.45);
+  background: rgba(139, 154, 110, 0.08);
+}
+
+.db-today-btn,
+.db-back-month-btn {
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--card-border-subtle);
+  background: transparent;
+  color: var(--ink-secondary);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  cursor: pointer;
+  transition: color 0.14s ease, border-color 0.14s ease, background-color 0.14s ease;
+}
+
+.db-today-btn:hover,
+.db-back-month-btn:hover {
+  color: var(--ink-primary);
+  border-color: rgba(139, 154, 110, 0.45);
+  background: rgba(139, 154, 110, 0.08);
+}
+
+.db-day-today-tag {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(139, 154, 110, 0.16);
+  color: var(--accent-text-emphasis);
+  font-size: 11px;
+  font-weight: 600;
   flex-shrink: 0;
 }
 
@@ -2556,122 +2766,8 @@ html.dark .review-zero-toggle-btn:hover {
   color: var(--olive-accent);
 }
 
-/* Week View */
-.db-weekly-list-gantt {
-  display: flex;
-  flex-direction: column;
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-}
-
-.db-weekly-day-row {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  padding: 8px 4px;
-  border-bottom: 1px solid var(--hairline-divider);
-  cursor: pointer;
-  transition: background-color 0.15s ease;
-}
-
-.db-weekly-day-row:last-child {
-  border-bottom: none;
-}
-
-.db-weekly-day-row:hover {
-  background: rgba(0, 0, 0, 0.02);
-}
-
-html.dark .db-weekly-day-row:hover {
-  background: rgba(255, 255, 255, 0.03);
-}
-
-.db-weekly-day-row.is-today .db-weekly-row-name {
-  color: var(--accent-text-emphasis);
-}
-
-.db-weekly-row-label {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-}
-
-.db-weekly-row-name {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--ink-primary);
-}
-
-.db-weekly-row-count {
-  font-size: 11.5px;
-  color: var(--ink-muted);
-}
-
-.db-weekly-row-timeline {
-  display: flex;
-  gap: 6px;
-  overflow-x: auto;
-  padding-bottom: 2px;
-}
-
-.db-weekly-task-block {
-  display: flex;
-  flex-direction: column;
-  padding: 4px 8px;
-  border-left: 2px solid var(--olive-accent);
-  background: var(--surface-subtle);
-  border-radius: 4px;
-  flex-shrink: 0;
-  min-width: 84px;
-  max-width: 132px;
-  box-sizing: border-box;
-}
-
-.db-weekly-block-time {
-  font-size: 11px;
-  color: var(--ink-muted);
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
-}
-
-.db-weekly-task-block.is-completed {
-  opacity: 0.55;
-}
-
-.db-weekly-task-block.is-completed .db-weekly-block-name {
-  text-decoration: line-through;
-  color: var(--ink-muted);
-}
-
-.db-weekly-block-name {
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--ink-primary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.db-weekly-row-empty {
-  font-size: 11.5px;
-  color: var(--ink-muted);
-  opacity: 0.7;
-  padding: 1px 0;
-}
-
-/* Mode & Day Slide Transitions */
-.timeline-mode-viewport {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  position: relative;
-  overflow: hidden;
-}
-
-.timeline-day-mode-container,
-.timeline-week-mode-container {
+.timeline-month-mode-container,
+.timeline-day-mode-container {
   flex: 1;
   min-height: 0;
   display: flex;
@@ -2733,6 +2829,7 @@ html.dark .db-weekly-day-row:hover {
   overflow-y: auto;
   display: flex;
   flex-direction: column;
+  gap: 6px;
   padding: 2px 0;
 }
 
@@ -2740,30 +2837,41 @@ html.dark .db-weekly-day-row:hover {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 8px 4px;
-  border-bottom: 1px solid var(--hairline-divider);
-  transition: background-color 0.15s ease;
-}
-
-.scheduled-task-card:last-child {
-  border-bottom: none;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  background: rgba(139, 154, 110, 0.16);
+  border: 1px solid rgba(139, 154, 110, 0.34);
+  border-left: 3px solid var(--color-zen-sage);
+  transition: background-color 0.15s ease, box-shadow 0.15s ease;
 }
 
 .scheduled-task-card:hover {
-  background: rgba(0, 0, 0, 0.02);
+  background: rgba(139, 154, 110, 0.24);
+  box-shadow: var(--shadow-sm);
+}
+
+html.dark .scheduled-task-card {
+  background: rgba(139, 154, 110, 0.2);
 }
 
 html.dark .scheduled-task-card:hover {
-  background: rgba(255, 255, 255, 0.03);
+  background: rgba(139, 154, 110, 0.28);
 }
 
 .scheduled-task-card.is-completed {
-  opacity: 0.52;
+  background: rgba(139, 154, 110, 0.08);
+  border-color: var(--border-subtle);
+  border-left-color: rgba(139, 154, 110, 0.5);
+  opacity: 0.72;
 }
 
-.scheduled-task-card.is-completed .scheduled-task-title {
+.scheduled-task-card.is-past {
+  opacity: 0.78;
+}
+
+.scheduled-task-card.is-completed .scheduled-task-title,
+.scheduled-task-card.is-past .scheduled-task-title {
   text-decoration: line-through;
-  color: var(--ink-muted);
 }
 
 .scheduled-task-content {
@@ -2771,65 +2879,91 @@ html.dark .scheduled-task-card:hover {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  cursor: pointer;
+  gap: 2px;
 }
 
-.scheduled-task-content.is-completion-locked {
-  cursor: not-allowed;
+.scheduled-done-tag {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--color-sage-dark);
+  background: rgba(139, 154, 110, 0.16);
+  padding: 0 5px;
+  border-radius: 4px;
 }
 
-.scheduled-task-header {
+html.dark .scheduled-done-tag {
+  color: var(--color-zen-sage);
+}
+
+.scheduled-task-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+}
+
+.scheduled-task-meta {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   flex-wrap: wrap;
 }
 
 .scheduled-task-time {
   font-size: 11.5px;
   font-weight: 500;
-  color: var(--ink-muted);
+  color: var(--color-sage-dark);
   font-variant-numeric: tabular-nums;
 }
 
-.scheduled-task-subject {
-  font-size: 11.5px;
-  font-weight: 500;
-  color: var(--ink-secondary);
-  background: var(--surface-subtle);
-  padding: 1px 6px;
+html.dark .scheduled-task-time {
+  color: var(--color-zen-sage);
+}
+
+.scheduled-overlap-tag {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--color-sage-dark);
+  background: rgba(139, 154, 110, 0.16);
+  padding: 0 5px;
   border-radius: 4px;
 }
 
-.scheduled-task-title {
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--ink-primary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  min-width: 0;
+html.dark .scheduled-overlap-tag {
+  color: var(--color-zen-sage);
 }
 
-.scheduled-task-actions {
+.scheduled-task-location {
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  flex-shrink: 0;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.15s ease;
+  font-size: 11px;
+  color: var(--text-muted);
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.scheduled-task-card:hover .scheduled-task-actions,
-.scheduled-task-card:focus-within .scheduled-task-actions {
-  opacity: 1;
-  pointer-events: auto;
+.scheduled-task-subject {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  background: rgba(255, 255, 255, 0.55);
+  padding: 0 5px;
+  border-radius: 4px;
 }
 
-.task-icon-btn,
-.scheduled-task-remove-btn {
+html.dark .scheduled-task-subject {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.task-icon-btn {
   background: none;
   border: none;
   color: var(--ink-muted);
@@ -2853,20 +2987,17 @@ html.dark .scheduled-task-card:hover {
   background: var(--color-primary-light);
 }
 
-.task-icon-btn.is-danger:hover,
-.scheduled-task-remove-btn:hover {
+.task-icon-btn.is-danger:hover {
   color: #DC2626;
   background: rgba(220, 38, 38, 0.08);
 }
 
-html.dark .task-icon-btn.is-danger:hover,
-html.dark .scheduled-task-remove-btn:hover {
+html.dark .task-icon-btn.is-danger:hover {
   color: #F87171;
   background: rgba(239, 68, 68, 0.18);
 }
 
-.task-icon-btn:disabled,
-.scheduled-task-remove-btn:disabled {
+.task-icon-btn:disabled {
   cursor: not-allowed;
   opacity: 0.35;
 }
@@ -2915,25 +3046,6 @@ html.dark .scheduled-task-remove-btn:hover {
   font-variant-numeric: tabular-nums;
 }
 
-.todo-fab-add-btn {
-  background: var(--surface-subtle);
-  color: var(--ink-primary);
-  border: 1px solid var(--card-border-subtle);
-  border-radius: 50%;
-  width: 26px;
-  height: 26px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  transition: border-color 0.16s ease, background-color 0.16s ease, color 0.16s ease;
-}
-
-.todo-fab-add-btn:hover {
-  border-color: rgba(107, 123, 92, 0.45);
-  color: var(--olive-accent);
-}
-
 .todo-jump-btn {
   display: inline-flex;
   align-items: center;
@@ -2953,6 +3065,19 @@ html.dark .scheduled-task-remove-btn:hover {
 
 .todo-jump-btn:hover {
   color: var(--ink-primary);
+}
+
+.todo-location {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-size: 11px;
+  color: var(--ink-muted);
+  max-width: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .todo-list {
@@ -3158,8 +3283,7 @@ html.dark .todo-due-badge.is-overdue {
 }
 
 @media (hover: none), (any-pointer: coarse) {
-  .todo-item-actions,
-  .scheduled-task-actions {
+  .todo-item-actions {
     opacity: 1;
     pointer-events: auto;
   }

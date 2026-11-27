@@ -19,6 +19,15 @@ export interface WeekDayInfo {
   isToday: boolean
 }
 
+export interface MonthGridCell {
+  date: Date
+  dateKey: string
+  dayNum: number
+  monthNum: number
+  isOutsideMonth: boolean
+  isToday: boolean
+}
+
 export interface LayoutableDayEvent {
   id: string
   startMin: number
@@ -204,4 +213,109 @@ export function findNextFreeSlot(
   }
 
   return { scheduledAt: new Date(earliestMs).toISOString(), durationMinutes: effectiveDuration }
+}
+
+export function parseDateKeyToLocalDate(dateKey: string): Date | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateKey)
+  if (!match) return null
+  const year = Number(match[1])
+  const month = Number(match[2])
+  const day = Number(match[3])
+  const candidate = new Date(year, month - 1, day, 12, 0, 0, 0)
+  if (
+    candidate.getFullYear() !== year
+    || candidate.getMonth() !== month - 1
+    || candidate.getDate() !== day
+  ) {
+    return null
+  }
+  return candidate
+}
+
+export function getSingleDayInfo(anchorDate: Date, today = new Date()): WeekDayInfo {
+  const date = new Date(anchorDate.getFullYear(), anchorDate.getMonth(), anchorDate.getDate(), 12, 0, 0, 0)
+  const dayOfWeek = date.getDay()
+  const monFirstIndex = dayOfWeek === 0 ? 6 : dayOfWeek - 1
+  const dateKey = dateKeyFromLocalDate(date)
+  return {
+    dateKey,
+    date,
+    dayOfWeek,
+    weekdayLabel: WEEKDAY_NAMES_MON_FIRST[monFirstIndex],
+    dayNum: date.getDate(),
+    monthNum: date.getMonth() + 1,
+    isToday: dateKey === dateKeyFromLocalDate(today),
+  }
+}
+
+export function getMonthGridCells(anchorDate: Date, today = new Date()): MonthGridCell[] {
+  const targetYear = anchorDate.getFullYear()
+  const targetMonth = anchorDate.getMonth()
+  const firstOfMonth = new Date(targetYear, targetMonth, 1, 12, 0, 0, 0)
+  const gridStart = startOfWeekMonday(firstOfMonth)
+  const daysInMonth = new Date(targetYear, targetMonth + 1, 0).getDate()
+  const leadDays = (firstOfMonth.getDay() + 6) % 7
+  const totalCells = Math.ceil((leadDays + daysInMonth) / 7) * 7
+  const todayKey = dateKeyFromLocalDate(today)
+
+  return Array.from({ length: totalCells }, (_, index) => {
+    const date = new Date(
+      gridStart.getFullYear(),
+      gridStart.getMonth(),
+      gridStart.getDate() + index,
+      12,
+      0,
+      0,
+      0,
+    )
+    const dateKey = dateKeyFromLocalDate(date)
+    return {
+      date,
+      dateKey,
+      dayNum: date.getDate(),
+      monthNum: date.getMonth() + 1,
+      isOutsideMonth: date.getMonth() !== targetMonth,
+      isToday: dateKey === todayKey,
+    }
+  })
+}
+
+export function findFirstFreeSlotOnDate(
+  tasks: ReadonlyArray<{ id?: string; title?: string; scheduledAt?: string; durationMinutes?: number; status?: string }>,
+  dateKey: string,
+  durationMinutes: number,
+  now = new Date(),
+): { scheduledAt: string; durationMinutes: number } | null {
+  if (!parseDateKeyToLocalDate(dateKey)) return null
+  const todayKey = dateKeyFromLocalDate(now)
+  if (dateKey < todayKey) return null
+
+  const effectiveDuration = Math.max(WEEK_SNAP_MINUTES, durationMinutes || 30)
+  const earliestMin = dateKey === todayKey
+    ? Math.ceil((now.getHours() * 60 + now.getMinutes() + (now.getSeconds() > 0 || now.getMilliseconds() > 0 ? 1 : 0)) / WEEK_SNAP_MINUTES) * WEEK_SNAP_MINUTES
+    : 9 * 60
+  const maxStartMin = WEEK_DAY_END_MINUTES - effectiveDuration
+  if (earliestMin > maxStartMin) return null
+
+  const comparableTasks = tasks
+    .filter((task) => Boolean(task.scheduledAt && task.status !== 'cancelled' && task.status !== 'CANCELLED'))
+    .map((task, idx) => ({
+      id: task.id ?? `occupied-${idx}`,
+      title: task.title ?? '',
+      scheduledAt: task.scheduledAt,
+      durationMinutes: task.durationMinutes,
+      status: task.status,
+    }))
+
+  for (let min = earliestMin; min <= maxStartMin; min += WEEK_SNAP_MINUTES) {
+    const scheduledAt = localIsoFromDateAndMinutes(dateKey, min)
+    if (findOverlappingActiveTasks(comparableTasks, scheduledAt, effectiveDuration).length === 0) {
+      return { scheduledAt, durationMinutes: effectiveDuration }
+    }
+  }
+
+  return {
+    scheduledAt: localIsoFromDateAndMinutes(dateKey, earliestMin),
+    durationMinutes: effectiveDuration,
+  }
 }
