@@ -378,8 +378,17 @@ test('Dashboard defaults to readonly month showcase, drills into selected day ch
     version: 1,
     deletedAt: null,
   }
+  const crossMonthTask = {
+    id: 'sched-next-month',
+    title: '下月模拟测试',
+    status: 'scheduled',
+    scheduledAt: new Date(2026, 11, 15, 9, 30).toISOString(),
+    durationMinutes: 45,
+    version: 1,
+    deletedAt: null,
+  }
   const { page, navigations } = setupDashboardHarness(testContext, {
-    tasks: [laterTask, overlappingEarlier],
+    tasks: [laterTask, overlappingEarlier, crossMonthTask],
   })
 
   assert.equal(page.dashboardViewMode.value, 'month')
@@ -391,6 +400,10 @@ test('Dashboard defaults to readonly month showcase, drills into selected day ch
   assert.deepEqual(page.dayScheduledTasks.value.map((task) => task.id), ['sched-overlap', 'sched-later'])
   assert.equal(page.overlappingDayTaskIds.value.has('sched-overlap'), true)
   assert.equal(page.overlappingDayTaskIds.value.has('sched-later'), true)
+
+  page.openDashboardDayView('2026-12-15')
+  assert.deepEqual(page.dayScheduledTasks.value.map((task) => task.id), ['sched-next-month'])
+  page.openDashboardDayView('2026-11-28')
 
   page.openTimelineForSelectedDate()
   assert.deepEqual(plain(navigations.at(-1)), { path: '/timeline', query: { date: '2026-11-28', view: 'day' } })

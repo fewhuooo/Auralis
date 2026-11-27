@@ -615,7 +615,6 @@ import { useAssetStore } from '@/store/useAssetStore'
 import type { KnowledgeBlockModel } from '@/services/domainMappers'
 import type { SubjectDueSummaryCounts } from '@/services/localReviewService'
 import {
-  getTasksForTimeline,
   isCompletedScheduledTask,
   isCompletedTask,
   isScheduledCompletionLocked,
@@ -776,8 +775,13 @@ watch(
 )
 
 const getScheduledTasksForDateKey = (dateKey: string) => {
-  return getTasksForTimeline(allTasks.value)
-    .filter((task) => Boolean(task.scheduledAt) && timelineDateKey(task.scheduledAt) === dateKey)
+  return allTasks.value
+    .filter((task) =>
+      !task.deletedAt
+      && task.status !== 'cancelled'
+      && Boolean(task.scheduledAt)
+      && timelineDateKey(task.scheduledAt) === dateKey,
+    )
     .sort((left, right) => {
       const leftMs = left.scheduledAt ? Date.parse(left.scheduledAt) : 0
       const rightMs = right.scheduledAt ? Date.parse(right.scheduledAt) : 0

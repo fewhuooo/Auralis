@@ -19,46 +19,116 @@ const pomodoroRing = await readFile(new URL('../src/components/pomodoro/Pomodoro
 const timerCore = await readFile(new URL('../src/components/pomodoro/TimerCore.vue', import.meta.url), 'utf8')
 const knowledgeGraph = await readFile(new URL('../src/components/subject/KnowledgeGraph.vue', import.meta.url), 'utf8')
 
-test('dashboard uses a bounded grid and read-only month-to-day schedule showcase', () => {
-  assert.match(dashboard, /display:\s*grid/)
-  assert.match(dashboard, /getTasksForTimeline\(allTasks\.value\)/)
-  assert.match(dashboard, /<TimelineMonthView/)
-  assert.match(dashboard, /:readonly="true"/)
-  assert.match(dashboard, /getWeekDays\(/)
-  assert.doesNotMatch(dashboard, /getTasksForTimeline\(allTasks\.value,\s*selectedDay\.value\)/)
-  assert.doesNotMatch(dashboard, /timeline-import-btn|focus=unassigned-tasks|TimelineDragConfirmModal|handleRemoveSchedule/)
+test('dashboard drills from default month showcase into past, future, and cross-month days without week-range filtering', async (t) => {
+  const pastMonthTask = {
+    id: 'oct-1',
+    title: '十月复盘',
+    status: 'completed',
+    scheduledAt: new Date(2026, 9, 5, 10, 0).toISOString(),
+    durationMinutes: 60,
+  }
+  const nextMonthLate = {
+    id: 'dec-late',
+    title: '十二月模拟考',
+    status: 'scheduled',
+    scheduledAt: new Date(2026, 11, 15, 14, 30).toISOString(),
+    durationMinutes: 90,
+  }
+  const nextMonthOverlap = {
+    id: 'dec-early',
+    title: '十二月专题梳理',
+    status: 'scheduled',
+    scheduledAt: new Date(2026, 11, 15, 14, 0).toISOString(),
+    durationMinutes: 60,
+  }
+  const nextMonthDeleted = {
+    id: 'dec-del',
+    title: '已删日程',
+    status: 'scheduled',
+    scheduledAt: new Date(2026, 11, 15, 16, 0).toISOString(),
+    durationMinutes: 30,
+    deletedAt: '2026-11-10T00:00:00Z',
+  }
+  const nextMonthCancelled = {
+    id: 'dec-cancel',
+    title: '已取消日程',
+    status: 'cancelled',
+    scheduledAt: new Date(2026, 11, 15, 17, 0).toISOString(),
+    durationMinutes: 30,
+  }
+
+  const { page } = await setupDashboard(t, {
+    currentNow: new Date(2026, 10, 13, 10, 0),
+    allTasks: ref([pastMonthTask, nextMonthLate, nextMonthOverlap, nextMonthDeleted, nextMonthCancelled]),
+  })
+
+  assert.equal(page.dashboardViewMode.value, 'month')
+  assert.equal(page.handleRemoveSchedule, undefined)
+  assert.equal(page.openCreateSchedulePopover, undefined)
+
+  // Cross-month future drill-down includes active tasks chronologically and excludes deleted/cancelled
+  page.openDashboardDayView('2026-12-15')
+  assert.equal(page.dashboardViewMode.value, 'day')
+  assert.equal(page.selectedDateKey.value, '2026-12-15')
+  assert.deepEqual([...page.dayScheduledTasks.value].map((item) => item.id), ['dec-early', 'dec-late'])
+  assert.equal(page.overlappingDayTaskIds.value.has('dec-early'), true)
+  assert.equal(page.overlappingDayTaskIds.value.has('dec-late'), true)
+  assert.equal(page.selectedWeekDays.value.length, 7)
+
+  // Cross-month past drill-down also shows scheduled tasks without week-window clipping
+  page.openDashboardDayView('2026-10-05')
+  assert.deepEqual([...page.dayScheduledTasks.value].map((item) => item.id), ['oct-1'])
+  assert.equal(page.formatTaskTimeRange(pastMonthTask), '10:00–11:00')
 })
 
-test('timeline uses editorial two-column layout with day/week/month views while dashboard schedule stays read-only', () => {
-  assert.match(timeline, /grid-template-columns:\s*268px\s+1fr/)
-  assert.match(timeline, /<TimelineMiniCalendar/)
-  assert.match(timeline, /<TimelineMonthView/)
-  assert.match(timeline, /<TimelineEventPopover/)
-  assert.match(timeline, /<TimelineDragConfirmModal/)
-  assert.match(timeline, /\[\.\.\.pendingTasks\.value\]\.sort\(comparePendingTasks\)/)
-  assert.match(timeline, /getWeekDays\(selectedAnchorDate\.value,\s*currentNow\.value\)/)
-  assert.match(timeline, /layoutDayEvents\(dayEvents\)/)
-  assert.match(timeline, /24 \* WEEK_HOUR_HEIGHT/)
-  assert.doesNotMatch(timeline, /router\.push\(['"`]\/asset\?focus=unassigned-tasks['"`]\)/)
-})
+test('timeline projects overlap columns, past vs completed immutability, and pending order across view modes', async (t) => {
+  const pastActive = {
+    id: 'past-1',
+    title: 'Morning Past',
+    status: 'scheduled',
+    scheduledAt: new Date(2026, 10, 13, 9, 0).toISOString(),
+    durationMinutes: 60,
+  }
+  const pastDone = {
+    id: 'done-past-1',
+    title: 'Morning Completed',
+    status: 'completed',
+    scheduledAt: new Date(2026, 10, 13, 10, 30).toISOString(),
+    durationMinutes: 30,
+  }
+  const futureA = {
+    id: 'fut-a',
+    title: 'Overlap A',
+    status: 'scheduled',
+    scheduledAt: new Date(2026, 10, 13, 14, 0).toISOString(),
+    durationMinutes: 60,
+  }
+  const futureB = {
+    id: 'fut-b',
+    title: 'Overlap B',
+    status: 'scheduled',
+    scheduledAt: new Date(2026, 10, 13, 14, 30).toISOString(),
+    durationMinutes: 30,
+  }
+  const pendingSoon = { id: 'p-soon', title: 'Soon', status: 'pending', dueAt: '2026-11-14T12:00:00Z', durationMinutes: 30 }
+  const pendingLater = { id: 'p-later', title: 'Later', status: 'pending', dueAt: '2026-11-20T12:00:00Z', durationMinutes: 30 }
 
-test('timeline renders scheduled tasks with past strike-through and hides resize handles on immutable cards', () => {
-  assert.match(timeline, /isScheduledTaskPast\(task,\s*currentNow\.value\)/)
-  assert.match(timeline, /'is-past':\s*ev\.isPast\s*&&\s*!isCompletedTask\(ev\.task\)/)
-  assert.match(timeline, /'is-compact':\s*ev\.endMin - ev\.startMin < 45/)
-  assert.match(timeline, /class="event-card-compact-row"/)
-  assert.match(timeline, /text-decoration:\s*line-through/)
-  assert.match(timeline, /v-if="!ev\.isImmutable"\s+class="resize-handle is-top"/)
-  assert.match(timeline, /v-if="!ev\.isImmutable"\s+class="resize-handle is-bottom"/)
-  // Dashboard remains linear and read-only on schedule cards
-  const dashboardScheduleSlice = dashboard.slice(
-    dashboard.indexOf('<!-- Schedule Showcase'),
-    dashboard.indexOf('<!-- Actionable Todo List'),
-  )
-  assert.doesNotMatch(dashboard, /const\s+TIMELINE_SLOT_HEIGHT/)
-  assert.doesNotMatch(dashboard, /:draggable/)
-  assert.doesNotMatch(dashboardScheduleSlice, /type="checkbox"|@change="toggleTaskCompletion|openEditTaskDialog/)
-  assert.match(dashboard, /dayScheduledTasks/)
+  const { page } = await setupTimeline(t, {
+    currentNow: new Date(2026, 10, 13, 12, 0),
+    allTasks: ref([pastActive, pastDone, futureA, futureB]),
+    pendingTasks: ref([pendingLater, pendingSoon]),
+  })
+
+  assert.equal(page.weekDays.value.length, 7)
+  assert.deepEqual([...page.sortedPendingTasks.value].map((item) => item.id), ['p-soon', 'p-later'])
+  const fridayCards = page.positionedEventsByDay.value['2026-11-13']
+  assert.equal(fridayCards.length, 4)
+  assert.equal(fridayCards.find((ev) => ev.id === 'past-1')?.isPast, true)
+  assert.equal(fridayCards.find((ev) => ev.id === 'past-1')?.isImmutable, false)
+  assert.equal(fridayCards.find((ev) => ev.id === 'done-past-1')?.isPast, false)
+  assert.equal(fridayCards.find((ev) => ev.id === 'done-past-1')?.isImmutable, true)
+  assert.equal(fridayCards.find((ev) => ev.id === 'fut-a')?.colCount, 2)
+  assert.equal(fridayCards.find((ev) => ev.id === 'fut-b')?.endMin - fridayCards.find((ev) => ev.id === 'fut-b')?.startMin, 30)
 })
 
 test('the desktop shell does not surface an overdue-task notice', async () => {
@@ -68,12 +138,16 @@ test('the desktop shell does not surface an overdue-task notice', async () => {
   assert.doesNotMatch(app, /已逾期/)
 })
 
-test('dashboard keeps day selector cells compact and moves full day information to the header', () => {
-  assert.match(dashboard, /db-day-date/)
-  assert.match(dashboard, /selectedDayHeading/)
-  assert.match(dashboard, /db-day-week/)
-  assert.match(dashboard, /formatTimelineDate\(day\.dateKey,\s*\{\s*weekday:\s*'short'\s*\}\)/)
-  assert.doesNotMatch(dashboard, /day\.isToday \? '今天'/)
+test('dashboard keeps day selector labels concise and formats time ranges accurately', async (t) => {
+  const { page } = await setupDashboard(t, {
+    currentNow: new Date(2026, 10, 13, 10, 0),
+  })
+  assert.ok(page.selectedDayHeading.value.length > 0)
+  assert.equal(page.isSelectedDayToday.value, true)
+  page.shiftSelectedDay(1)
+  assert.equal(page.isSelectedDayToday.value, false)
+  assert.equal(page.selectedDateKey.value, '2026-11-14')
+  assert.ok(page.formatTimelineDate('2026-11-14', { weekday: 'short' }).length > 0)
 })
 
 test('dashboard keeps task names visible when the subject label is long', () => {
