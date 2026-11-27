@@ -60,12 +60,7 @@
       <!-- 2. Quick Actions (Frameless Left) + Continue Studying (Stacked Wide Cards Right) -->
       <section class="launchpad-mid-row">
         <div class="quick-actions-col">
-          <div class="section-header-bar">
-            <div class="section-title-wrap">
-              <h2 class="section-heading">{{ t({ 'zh-CN': '快捷操作', en: 'Quick actions', ja: 'クイック操作' }) }}</h2>
-            </div>
-          </div>
-          <div class="quick-action-list" :aria-label="t({ 'zh-CN': '快速捕获', en: 'Quick capture', ja: 'クイック入力' })">
+          <div class="quick-action-list" :aria-label="t({ 'zh-CN': '快捷操作', en: 'Quick actions', ja: 'クイック操作' })">
             <button
               type="button"
               class="quick-action-item is-primary"
@@ -95,6 +90,10 @@
                 ? t({ 'zh-CN': '专注中', en: 'Focusing', ja: '集中中' })
                 : t({ 'zh-CN': '立即专注', en: 'Focus now', ja: '今すぐ集中' }) }}</span>
             </button>
+            <button type="button" class="quick-action-item" @click="router.push('/asset')">
+              <IconDatabase :size="15" :stroke-width="1.9" />
+              <span>{{ t({ 'zh-CN': '资料库', en: 'Library', ja: '資料ライブラリ' }) }}</span>
+            </button>
           </div>
         </div>
 
@@ -102,15 +101,6 @@
           <div class="section-header-bar">
             <div class="section-title-wrap">
               <h2 class="section-heading">{{ t({ 'zh-CN': '继续学习', en: 'Continue studying', ja: '学習を続ける' }) }}</h2>
-            </div>
-            <div class="section-links-group">
-              <button type="button" class="section-link-btn" @click="router.push('/asset')">
-                <span>{{ t({ 'zh-CN': '资料库', en: 'Library', ja: '資料ライブラリ' }) }}</span>
-              </button>
-              <button type="button" class="section-link-btn" @click="router.push('/subjects')">
-                <span>{{ t({ 'zh-CN': '全部学科', en: 'All subjects', ja: 'すべての科目' }) }}</span>
-                <IconChevronRight :size="13" :stroke-width="2" />
-              </button>
             </div>
           </div>
 
@@ -549,6 +539,7 @@ import 'element-plus/theme-chalk/el-message-box.css'
 import {
   IconChevronRight,
   IconCircleCheck,
+  IconDatabase,
   IconPencil,
   IconPlayerPlay,
   IconPlus,
@@ -1745,9 +1736,9 @@ html.dark .dashboard-drop-overlay {
 .launchpad-hero {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 12px;
   padding: 0 2px;
-  margin-bottom: 12px;
+  margin-bottom: 14px;
   flex-shrink: 0;
 }
 
@@ -1763,7 +1754,7 @@ html.dark .dashboard-drop-overlay {
   display: flex;
   align-items: baseline;
   flex-wrap: wrap;
-  gap: 12px;
+  gap: 16px;
   min-width: 0;
 }
 
@@ -1771,7 +1762,7 @@ html.dark .dashboard-drop-overlay {
   font-size: calc(26px + var(--ui-font-size-adjustment));
   font-weight: 600;
   color: var(--ink-primary);
-  letter-spacing: -0.025em;
+  letter-spacing: 0.02em;
   line-height: 1.2;
   margin: 0;
 }
@@ -1780,6 +1771,7 @@ html.dark .dashboard-drop-overlay {
   font-size: calc(13px + var(--ui-font-size-adjustment));
   font-weight: 400;
   color: var(--ink-muted);
+  letter-spacing: 0.02em;
   white-space: nowrap;
 }
 
@@ -1788,8 +1780,9 @@ html.dark .dashboard-drop-overlay {
   display: flex;
   align-items: baseline;
   flex-wrap: wrap;
-  gap: 10px;
+  gap: 14px;
   font-size: calc(13px + var(--ui-font-size-adjustment));
+  letter-spacing: 0.015em;
   line-height: 1.45;
   color: var(--ink-muted);
 }
@@ -1797,7 +1790,7 @@ html.dark .dashboard-drop-overlay {
 .hero-metric-item {
   display: inline-flex;
   align-items: baseline;
-  gap: 5px;
+  gap: 6px;
 }
 
 .hero-metric-label {
@@ -1842,10 +1835,14 @@ html.dark .hero-metric-value.is-urgent {
   min-width: 0;
 }
 
+.quick-actions-col {
+  padding-top: 30px;
+}
+
 .quick-action-list {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 7px;
 }
 
 .quick-action-item {
@@ -1947,13 +1944,6 @@ html.dark .quick-action-item.is-primary:hover {
   font-weight: 500;
   color: var(--ink-muted);
   font-variant-numeric: tabular-nums;
-}
-
-.section-links-group {
-  display: inline-flex;
-  align-items: center;
-  gap: 12px;
-  flex-shrink: 0;
 }
 
 .section-link-btn {
@@ -2982,6 +2972,10 @@ html.dark .todo-due-badge.is-overdue {
   .review-subject-grid,
   .onboarding-steps {
     grid-template-columns: 1fr;
+  }
+
+  .quick-actions-col {
+    padding-top: 0;
   }
 
   .quick-action-list {
