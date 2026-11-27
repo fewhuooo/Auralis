@@ -772,3 +772,54 @@ test('SubjectWorkspace honors ?sourceId on mount even when activeSourceFiles sta
     else delete globalThis.localStorage
   }
 })
+
+test('Dashboard editorial presentation hides email handles, splits extensions, and strips duplicate subject prefixes', async (testContext) => {
+  const emailOnly = setupDashboardHarness(testContext, {
+    authOverrides: {
+      username: 'smoke_user@example.com',
+      user: { id: 'user-1', displayName: '  ' },
+    },
+  })
+  assert.equal(emailOnly.page.greetingName.value, '')
+  assert.equal(emailOnly.page.greetingText.value.includes('@'), false)
+  assert.equal(emailOnly.page.greetingText.value, emailOnly.page.greeting.value)
+
+  const withNickname = setupDashboardHarness(testContext, {
+    authOverrides: {
+      username: 'smoke_user@example.com',
+      user: { id: 'user-2', displayName: 'Mina' },
+    },
+  })
+  assert.equal(withNickname.page.greetingName.value, 'Mina')
+  assert.match(withNickname.page.greetingText.value, /Mina/)
+
+  assert.deepEqual(
+    plain(withNickname.page.splitContinueItemTitle('现代软件工程导论期末总复习.docx', 'file')),
+    { baseTitle: '现代软件工程导论期末总复习', badgeText: 'DOCX' },
+  )
+  assert.deepEqual(
+    plain(withNickname.page.splitContinueItemTitle('线性代数', 'subject')),
+    { baseTitle: '线性代数', badgeText: t({ 'zh-CN': '学科', en: 'SUBJECT', ja: '科目' }) },
+  )
+  assert.deepEqual(
+    plain(withNickname.page.splitContinueItemTitle('无扩展名资料', 'file')),
+    { baseTitle: '无扩展名资料', badgeText: 'FILE' },
+  )
+
+  assert.equal(
+    withNickname.page.formatTodoDisplayTitle('编译原理：完成词法分析器实验', '编译原理'),
+    '完成词法分析器实验',
+  )
+  assert.equal(
+    withNickname.page.formatTodoDisplayTitle('[操作系统] 复习进程调度算法', '操作系统'),
+    '复习进程调度算法',
+  )
+  assert.equal(
+    withNickname.page.formatTodoDisplayTitle('编译原理', '编译原理'),
+    '编译原理',
+  )
+  assert.equal(
+    withNickname.page.formatTodoDisplayTitle('完成课后习题', '高等数学'),
+    '完成课后习题',
+  )
+})

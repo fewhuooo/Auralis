@@ -18,47 +18,31 @@
       </div>
     </div>
 
-    <!-- LEFT COLUMN (~55%): Today's Study Launchpad -->
-    <main class="launchpad-column">
-      <!-- 1. Greeting & Today's One-Line Brief -->
-      <section class="launchpad-hero">
+    <!-- LEFT COLUMN (~55%): Today's Study Launchpad (Frameless Editorial Canvas) -->
+    <main class="launchpad-column" @scroll.passive="hideZenTooltip">
+      <!-- 1. Frameless Greeting, Quick Actions & Key Metrics -->
+      <header class="launchpad-hero">
         <div class="hero-top-row">
-          <h1 class="welcome-title">
-            {{ t({ 'zh-CN': '{greeting}，{name}', en: '{greeting}, {name}', ja: '{name}さん、{greeting}' }, { greeting, name: username }) }}
-          </h1>
-          <span class="hero-date-chip">{{ todayDateChip }}</span>
-        </div>
-        <div class="daily-brief-bar">
-          <span class="brief-item">
-            <span class="brief-dot is-sage"></span>
-            <span>{{ t({ 'zh-CN': '今日排期 {done}/{total}', en: 'Scheduled {done}/{total}', ja: '今日の予定 {done}/{total}' }, { done: todayScheduledSummary.completed, total: todayScheduledSummary.total }) }}</span>
-          </span>
-          <span class="brief-sep" aria-hidden="true">·</span>
-          <span class="brief-item">
-            <span class="brief-dot" :class="{ 'is-amber': totalDueReviewCount > 0 }"></span>
-            <span>{{ totalDueReviewCount > 0
-              ? t({ 'zh-CN': '待复习 {count} 张', en: 'Due reviews: {count}', ja: '要復習 {count}件' }, { count: totalDueReviewCount })
-              : t({ 'zh-CN': '复习已清零', en: 'Reviews cleared', ja: '復習クリア' }) }}</span>
-          </span>
-          <template v-if="urgentDeadlineCount > 0">
-            <span class="brief-sep" aria-hidden="true">·</span>
-            <span class="brief-item is-urgent">
-              <span>{{ t({ 'zh-CN': '临近截止 {count} 项', en: 'Upcoming DDL: {count}', ja: '期限間近 {count}件' }, { count: urgentDeadlineCount }) }}</span>
-            </span>
-          </template>
-          <span class="brief-sep" aria-hidden="true">·</span>
-          <span class="brief-item">
-            <span>{{ t({ 'zh-CN': '今日专注 {duration}', en: 'Focused {duration}', ja: '今日の集中 {duration}' }, { duration: todayFocusLabel }) }}</span>
-          </span>
-        </div>
-        <div class="hero-actions-row" :aria-label="t({ 'zh-CN': '快速捕获', en: 'Quick capture', ja: 'クイック入力' })">
-          <div class="hero-action-group">
-            <button type="button" class="hero-action-btn is-primary" @click="openQuickImportDialog">
-              <IconUpload :size="15" :stroke-width="2" />
+          <div class="hero-greeting-block">
+            <h1 class="welcome-title">{{ greetingText }}</h1>
+            <span class="hero-date-text">{{ todayDateChip }}</span>
+          </div>
+          <div class="hero-action-group" :aria-label="t({ 'zh-CN': '快速捕获', en: 'Quick capture', ja: 'クイック入力' })">
+            <button
+              type="button"
+              class="hero-action-btn is-primary"
+              :aria-describedby="zenTooltip?.key === 'hero-import' ? 'dashboard-zen-tooltip' : undefined"
+              @click="openQuickImportDialog"
+              @mouseenter="showZenTooltip($event, 'hero-import', t({ 'zh-CN': '点击导入，或将 PDF / Word / PPT 直接拖入首页任意位置', en: 'Click or drop PDF, Word, or PPT files anywhere on this page', ja: 'クリック、または PDF / Word / PPT を画面にドラッグして取り込み' }), 'bottom')"
+              @mouseleave="hideZenTooltip"
+              @focus="showZenTooltip($event, 'hero-import', t({ 'zh-CN': '点击导入，或将 PDF / Word / PPT 直接拖入首页任意位置', en: 'Click or drop PDF, Word, or PPT files anywhere on this page', ja: 'クリック、または PDF / Word / PPT を画面にドラッグして取り込み' }), 'bottom')"
+              @blur="hideZenTooltip"
+            >
+              <IconUpload :size="14" :stroke-width="2" />
               <span>{{ t({ 'zh-CN': '导入资料', en: 'Import file', ja: '資料を取り込む' }) }}</span>
             </button>
             <button type="button" class="hero-action-btn" @click="openCreateTaskDialog">
-              <IconPlus :size="15" :stroke-width="2.1" />
+              <IconPlus :size="14" :stroke-width="2.1" />
               <span>{{ t({ 'zh-CN': '速记待办', en: 'Quick to-do', ja: 'タスクを追加' }) }}</span>
             </button>
             <button
@@ -68,23 +52,48 @@
               @click="router.push('/pomodoro')"
             >
               <span v-if="isPomodoroRunning" class="live-focus-dot" aria-hidden="true"></span>
-              <IconPlayerPlay v-else :size="14" :stroke-width="2" />
+              <IconPlayerPlay v-else :size="13" :stroke-width="2" />
               <span>{{ isPomodoroRunning
-                ? t({ 'zh-CN': '专注中 · 返回', en: 'Focusing · Open', ja: '集中中 · 開く' })
+                ? t({ 'zh-CN': '专注中', en: 'Focusing', ja: '集中中' })
                 : t({ 'zh-CN': '立即专注', en: 'Focus now', ja: '今すぐ集中' }) }}</span>
             </button>
           </div>
-          <span class="hero-drag-hint">
-            {{ t({ 'zh-CN': '支持直接拖入 PDF / Word / PPT', en: 'Drag PDF, Word, or PPT anywhere to import', ja: 'PDF / Word / PPT をドラッグして取り込み' }) }}
-          </span>
         </div>
-      </section>
 
-      <!-- 2. Continue Studying (Recent Files / Subjects or Calm Onboarding) -->
-      <section class="launchpad-card continue-learning-card">
-        <div class="card-section-header">
-          <div class="card-section-title-wrap">
-            <h2 class="card-section-title">{{ t({ 'zh-CN': '继续学习', en: 'Continue studying', ja: '学習を続ける' }) }}</h2>
+        <div class="hero-metrics-strip">
+          <div class="hero-metric-item">
+            <span class="hero-metric-value">
+              {{ todayScheduledSummary.completed }}<span class="hero-metric-slash">/</span>{{ todayScheduledSummary.total }}
+            </span>
+            <span class="hero-metric-label">{{ t({ 'zh-CN': '今日排期', en: 'Scheduled', ja: '今日の予定' }) }}</span>
+          </div>
+          <div class="hero-metric-item">
+            <span class="hero-metric-value">
+              <span>{{ totalDueReviewCount }}</span>
+              <span v-if="totalDueReviewCount > 0" class="metric-olive-dot" aria-hidden="true"></span>
+            </span>
+            <span class="hero-metric-label">
+              {{ totalDueReviewCount > 0
+                ? t({ 'zh-CN': '待复习', en: 'Due reviews', ja: '要復習' })
+                : t({ 'zh-CN': '复习已清零', en: 'Reviews cleared', ja: '復習クリア' }) }}
+            </span>
+          </div>
+          <div v-if="urgentDeadlineCount > 0" class="hero-metric-item">
+            <span class="hero-metric-value is-urgent">{{ urgentDeadlineCount }}</span>
+            <span class="hero-metric-label">{{ t({ 'zh-CN': '临近截止', en: 'Upcoming DDL', ja: '期限間近' }) }}</span>
+          </div>
+          <div class="hero-metric-item">
+            <span class="hero-metric-value">{{ todayFocusLabel }}</span>
+            <span class="hero-metric-label">{{ t({ 'zh-CN': '今日专注', en: 'Focused today', ja: '今日の集中' }) }}</span>
+          </div>
+        </div>
+      </header>
+
+      <!-- 2. Continue Studying (2x2 Pure White Cards directly on Canvas) -->
+      <section class="launchpad-section continue-learning-section">
+        <div class="section-header-bar">
+          <div class="section-title-wrap">
+            <h2 class="section-heading">{{ t({ 'zh-CN': '继续学习', en: 'Continue studying', ja: '学習を続ける' }) }}</h2>
           </div>
           <div class="section-links-group">
             <button type="button" class="section-link-btn" @click="router.push('/asset')">
@@ -92,7 +101,7 @@
             </button>
             <button type="button" class="section-link-btn" @click="router.push('/subjects')">
               <span>{{ t({ 'zh-CN': '全部学科', en: 'All subjects', ja: 'すべての科目' }) }}</span>
-              <IconChevronRight :size="13" :stroke-width="2.1" />
+              <IconChevronRight :size="13" :stroke-width="2" />
             </button>
           </div>
         </div>
@@ -104,30 +113,21 @@
           <p class="onboarding-lead">{{ t({ 'zh-CN': '三步开启你的今日学习空间：', en: 'Get started in three simple steps:', ja: '3ステップで学習スペースを始めましょう：' }) }}</p>
           <div class="onboarding-steps">
             <button type="button" class="onboarding-step" @click="router.push('/subjects')">
-              <div class="onboarding-step-top">
-                <span class="step-index">1</span>
-                <IconArrowRight :size="14" :stroke-width="2" class="step-arrow" />
-              </div>
+              <span class="step-index">01</span>
               <div class="step-copy">
                 <strong>{{ t({ 'zh-CN': '创建第一门学科', en: 'Create your first subject', ja: '最初の科目を作成' }) }}</strong>
                 <span>{{ t({ 'zh-CN': '按课程或备考目标整理资料与知识块', en: 'Organize materials and notes by course', ja: 'コース別に資料と知識を整理' }) }}</span>
               </div>
             </button>
             <button type="button" class="onboarding-step" @click="router.push('/subjects')">
-              <div class="onboarding-step-top">
-                <span class="step-index">2</span>
-                <IconArrowRight :size="14" :stroke-width="2" class="step-arrow" />
-              </div>
+              <span class="step-index">02</span>
               <div class="step-copy">
                 <strong>{{ t({ 'zh-CN': '导入学习资料', en: 'Import study materials', ja: '学習資料を取り込む' }) }}</strong>
                 <span>{{ t({ 'zh-CN': '拖入 PDF、PPT 或 Word 开启 AI 伴读', en: 'Drop PDF, PPT, or Word files to study with AI', ja: 'PDF・PPT・Word で AI 伴読を開始' }) }}</span>
               </div>
             </button>
             <button type="button" class="onboarding-step" @click="openCreateTaskDialog">
-              <div class="onboarding-step-top">
-                <span class="step-index">3</span>
-                <IconPlus :size="14" :stroke-width="2" class="step-arrow" />
-              </div>
+              <span class="step-index">03</span>
               <div class="step-copy">
                 <strong>{{ t({ 'zh-CN': '记录第一项任务', en: 'Add your first study task', ja: '最初のタスクを記録' }) }}</strong>
                 <span>{{ t({ 'zh-CN': '加入右侧待办，随时拖入时间线或开启专注', en: 'Keep your next focus block visible right here', ja: '右のリストから予定や集中タイマーへ連携' }) }}</span>
@@ -141,17 +141,18 @@
             :key="item.key"
             type="button"
             class="continue-item-card"
+            :aria-describedby="zenTooltip?.key === `continue:${item.key}` ? 'dashboard-zen-tooltip' : undefined"
             @click="openContinueItem(item)"
+            @mouseenter="splitContinueItemTitle(item.title, item.kind).baseTitle.length > 14 && showZenTooltip($event, `continue:${item.key}`, splitContinueItemTitle(item.title, item.kind).baseTitle)"
+            @mouseleave="hideZenTooltip"
+            @focus="splitContinueItemTitle(item.title, item.kind).baseTitle.length > 14 && showZenTooltip($event, `continue:${item.key}`, splitContinueItemTitle(item.title, item.kind).baseTitle)"
+            @blur="hideZenTooltip"
           >
             <div class="continue-item-top">
-              <span class="continue-item-badge" :class="{ 'is-file': item.kind === 'file' }">
-                <IconFileText v-if="item.kind === 'file'" :size="16" :stroke-width="1.8" />
-                <component v-else :is="getSubjectIconComponent(item.subjectIcon)" :size="16" :stroke-width="1.8" />
-              </span>
+              <span class="continue-ext-label">{{ splitContinueItemTitle(item.title, item.kind).badgeText }}</span>
               <span v-if="item.timestampMs > 0" class="continue-item-time">{{ formatRelativeMs(item.timestampMs) }}</span>
-              <IconArrowUpRight :size="14" :stroke-width="2" class="continue-item-arrow" />
             </div>
-            <div class="continue-item-title" :title="item.title">{{ item.title }}</div>
+            <div class="continue-item-title">{{ splitContinueItemTitle(item.title, item.kind).baseTitle }}</div>
             <div class="continue-item-meta">
               <template v-if="item.kind === 'file'">
                 {{ item.subjectName }}
@@ -167,18 +168,18 @@
         </div>
       </section>
 
-      <!-- 3. Today's Due Reviews -->
-      <section class="launchpad-card review-launchpad-card">
-        <div class="card-section-header">
-          <div class="card-section-title-wrap">
-            <h2 class="card-section-title">{{ t({ 'zh-CN': '今日待复习', en: 'Due for review today', ja: '今日の復習' }) }}</h2>
-            <span v-if="totalDueReviewCount > 0" class="section-count-pill">
+      <!-- 3. Today's Due Reviews (Quiet Minimal Cards directly on Canvas) -->
+      <section class="launchpad-section review-launchpad-section">
+        <div class="section-header-bar">
+          <div class="section-title-wrap">
+            <h2 class="section-heading">{{ t({ 'zh-CN': '今日待复习', en: 'Due for review today', ja: '今日の復習' }) }}</h2>
+            <span v-if="totalDueReviewCount > 0" class="section-count-text">
               {{ t({ 'zh-CN': '{count} 张', en: '{count} cards', ja: '{count}件' }, { count: totalDueReviewCount }) }}
             </span>
           </div>
           <button type="button" class="section-link-btn" @click="router.push('/subjects')">
             <span>{{ t({ 'zh-CN': '学科大厅', en: 'Subjects', ja: '科目一覧' }) }}</span>
-            <IconChevronRight :size="13" :stroke-width="2.1" />
+            <IconChevronRight :size="13" :stroke-width="2" />
           </button>
         </div>
 
@@ -191,14 +192,19 @@
             :key="item.subjectId"
             type="button"
             class="review-subject-card"
+            :aria-describedby="zenTooltip?.key === `review:${item.subjectId}` ? 'dashboard-zen-tooltip' : undefined"
             @click="openSubjectReview(item)"
+            @mouseenter="item.subjectName.length > 12 && showZenTooltip($event, `review:${item.subjectId}`, item.subjectName)"
+            @mouseleave="hideZenTooltip"
+            @focus="item.subjectName.length > 12 && showZenTooltip($event, `review:${item.subjectId}`, item.subjectName)"
+            @blur="hideZenTooltip"
           >
             <div class="review-card-top">
-              <span class="review-subject-icon">
-                <component :is="getSubjectIconComponent(item.subjectIcon)" :size="15" :stroke-width="1.8" />
+              <span class="review-subject-name">{{ item.subjectName }}</span>
+              <span class="review-count-numeral">
+                <span v-if="item.dueCount > 0" class="review-due-dot" aria-hidden="true"></span>
+                <span>{{ item.totalCount }}</span>
               </span>
-              <span class="review-subject-name" :title="item.subjectName">{{ item.subjectName }}</span>
-              <span class="review-count-badge">{{ item.totalCount }}</span>
             </div>
             <div class="review-card-bottom">
               <span class="review-subject-breakdown">
@@ -212,24 +218,23 @@
                   {{ t({ 'zh-CN': '待初学 {learn} 张', en: '{learn} ready to learn', ja: '未学習 {learn}件' }, { learn: item.pendingLearningCount }) }}
                 </template>
               </span>
-              <span class="review-go-cta">
-                {{ t({ 'zh-CN': '去复习', en: 'Review', ja: '復習へ' }) }}
-                <IconArrowRight :size="12" :stroke-width="2.1" />
-              </span>
             </div>
           </button>
         </div>
         <div v-else class="review-cleared-banner">
-          <IconCircleCheck :size="16" :stroke-width="2" class="review-cleared-icon" />
+          <IconCircleCheck :size="15" :stroke-width="2" class="review-cleared-icon" />
           <span class="review-cleared-text">{{ t({ 'zh-CN': '今日复习已清零，保持节奏', en: 'All reviews cleared for today', ja: '今日の復習はすべて完了しています' }) }}</span>
         </div>
       </section>
     </main>
 
-    <!-- RIGHT COLUMN (~45%): Schedule + Actionable To-Do List -->
+    <!-- RIGHT COLUMN (~45%): Compact Schedule + Single Flat To-Do Panel -->
     <div class="dashboard-right">
-      <!-- Compact Timeline -->
-      <section class="compact-timeline">
+      <!-- Compact Timeline (Auto-collapses on empty day) -->
+      <section
+        class="compact-timeline"
+        :class="{ 'is-empty-day': dashboardViewMode === 'day' && dayScheduledTasks.length === 0 }"
+      >
         <div class="timeline-header">
           <h3 class="timeline-title">{{ t({ 'zh-CN': '本周日程 · {month}', en: 'Schedule · {month}', ja: '今週の予定 · {month}' }, { month: formatTimelineDate(selectedTimelineDay, { month: 'long' }) }) }}</h3>
           <div class="dashboard-time-actions">
@@ -255,10 +260,9 @@
               type="button"
               class="todo-fab-add-btn"
               @click="openCreateTaskDialog"
-              :title="t({ 'zh-CN': '新建任务', en: 'New task', ja: 'タスクを作成' })"
               :aria-label="t({ 'zh-CN': '新建任务', en: 'New task', ja: 'タスクを作成' })"
             >
-              <IconPlus :size="15" :stroke-width="2.4" class="fab-plus-icon" />
+              <IconPlus :size="14" :stroke-width="2.2" class="fab-plus-icon" />
             </button>
           </div>
         </div>
@@ -282,8 +286,16 @@
                 </button>
               </div>
 
+              <div v-if="dayScheduledTasks.length === 0" class="empty-scheduled-inline">
+                <span class="empty-scheduled-text">{{ t({ 'zh-CN': '今日暂无排期', en: 'No schedule today', ja: '今日の予定はありません' }) }}</span>
+                <span class="empty-scheduled-sep" aria-hidden="true">·</span>
+                <button type="button" class="empty-scheduled-action" @click="openCreateTaskDialog">
+                  {{ t({ 'zh-CN': '点击 + 添加', en: 'Click + to add', ja: '+ で追加' }) }}
+                </button>
+              </div>
+
               <!-- Day Tasks List -->
-              <div class="scheduled-task-viewport">
+              <div v-else class="scheduled-task-viewport">
                 <Transition :name="`timeline-slide-${timelineSlideDirection}`" mode="out-in">
                   <div :key="selectedDay" class="scheduled-task-list">
                     <div
@@ -296,7 +308,7 @@
                         type="checkbox"
                         :checked="isCompletedScheduledTask(task)"
                         :disabled="savingTaskCompletions.has(task.id) || isScheduledCompletionLocked(task, taskStore.currentNow)"
-                        :title="isScheduledCompletionLocked(task, taskStore.currentNow) ? t({ 'zh-CN': '任务时段已结束，完成状态不可取消', en: 'This task\'s scheduled time has ended and completion is locked', ja: '予定時間が終了しているため完了を取り消せません' }) : t({ 'zh-CN': '切换任务完成状态', en: 'Toggle task completion', ja: 'タスクの完了状態を切り替える' })"
+                        :aria-label="isScheduledCompletionLocked(task, taskStore.currentNow) ? t({ 'zh-CN': '任务时段已结束，完成状态不可取消', en: 'This task\'s scheduled time has ended and completion is locked', ja: '予定時間が終了しているため完了を取り消せません' }) : t({ 'zh-CN': '切换任务完成状态', en: 'Toggle task completion', ja: 'タスクの完了状態を切り替える' })"
                         @change="toggleTaskCompletion(task, $event)"
                         class="task-checkbox"
                         @click.stop
@@ -304,7 +316,6 @@
                       <div
                         class="scheduled-task-content"
                         :class="{ 'is-completion-locked': isScheduledCompletionLocked(task, taskStore.currentNow) }"
-                        :title="isScheduledCompletionLocked(task, taskStore.currentNow) ? t({ 'zh-CN': '任务时段已结束，完成状态不可取消', en: 'This task\'s scheduled time has ended and completion is locked', ja: '予定時間が終了しているため完了を取り消せません' }) : t({ 'zh-CN': '点击编辑任务详情', en: 'Click to edit task details', ja: 'クリックしてタスクを編集' })"
                         @click="!isScheduledCompletionLocked(task, taskStore.currentNow) && openEditTaskDialog(task)"
                       >
                         <div class="scheduled-task-header">
@@ -313,32 +324,36 @@
                           </span>
                           <span class="scheduled-task-subject" v-if="task.subject">{{ task.subject }}</span>
                         </div>
-                        <div class="scheduled-task-title">{{ task.title }}</div>
+                        <div class="scheduled-task-title">{{ formatTodoDisplayTitle(task.title, task.subject) }}</div>
                       </div>
                       <div v-if="!isCompletedScheduledTask(task)" class="scheduled-task-actions">
                         <button
                           type="button"
                           class="task-icon-btn is-focus"
-                          :title="t({ 'zh-CN': '带入番茄专注', en: 'Focus on this task', ja: 'このタスクで集中を開始' })"
                           :aria-label="t({ 'zh-CN': '带入番茄专注', en: 'Focus on this task', ja: 'このタスクで集中を開始' })"
                           @click.stop="startFocusForTask(task)"
                         >
-                          <IconPlayerPlay :size="12" :stroke-width="2.2" />
+                          <IconPlayerPlay :size="12" :stroke-width="2.1" />
+                        </button>
+                        <button
+                          v-if="!isScheduledCompletionLocked(task, taskStore.currentNow)"
+                          type="button"
+                          class="task-icon-btn"
+                          :aria-label="t({ 'zh-CN': '编辑任务详情', en: 'Edit task details', ja: 'タスクを編集' })"
+                          @click.stop="openEditTaskDialog(task)"
+                        >
+                          <IconPencil :size="12" :stroke-width="2" />
                         </button>
                         <button
                           type="button"
                           class="scheduled-task-remove-btn"
                           :disabled="unschedulingTaskIds.has(task.id)"
-                          :title="t({ 'zh-CN': '移出日程', en: 'Remove from schedule', ja: '予定から外す' })"
                           :aria-label="t({ 'zh-CN': '移出日程', en: 'Remove from schedule', ja: '予定から外す' })"
                           @click.stop="handleRemoveSchedule(task)"
                         >
-                          <IconX :size="12" :stroke-width="2.2" />
+                          <IconX :size="12" :stroke-width="2.1" />
                         </button>
                       </div>
-                    </div>
-                    <div v-if="dayScheduledTasks.length === 0" class="empty-scheduled-state">
-                      <span class="empty-scheduled-text">{{ t({ 'zh-CN': '当日暂无排期任务', en: 'No tasks scheduled for this day', ja: 'この日の予定はありません' }) }}</span>
                     </div>
                   </div>
                 </Transition>
@@ -365,8 +380,6 @@
                       :key="task.id"
                       class="db-weekly-task-block"
                       :class="{ 'is-completed': isCompletedScheduledTask(task) }"
-                      :style="{ borderLeftColor: 'var(--color-primary-accent)' }"
-                      :title="`${getTaskTimeStr(task.startTime)} ${task.title} (${task.durationMinutes}m)`"
                     >
                       <span class="db-weekly-block-time">{{ getTaskTimeStr(task.startTime) }}</span>
                       <span class="db-weekly-block-name">{{ task.title }}</span>
@@ -382,24 +395,21 @@
         </div>
       </section>
 
-      <!-- Horizontal divider -->
-      <div class="right-divider"></div>
-
-      <!-- Actionable Todo List -->
+      <!-- Actionable Todo List (Single White Panel with Flat Hairline Rows) -->
       <section class="todo-section">
         <div class="todo-header">
           <div class="todo-title-group">
             <h3 class="todo-title">{{ t({ 'zh-CN': '待办清单', en: 'To-do list', ja: 'やることリスト' }) }}</h3>
-            <span v-if="filteredPendingTasks.length > 0" class="todo-count-badge">{{ filteredPendingTasks.length }}</span>
+            <span v-if="filteredPendingTasks.length > 0" class="todo-count-text">{{ filteredPendingTasks.length }}</span>
           </div>
           <button
             type="button"
             class="todo-jump-btn"
             @click="router.push('/timeline')"
-            :title="t({ 'zh-CN': '前往任务排期', en: 'Go to task scheduling', ja: 'タスクの予定を開く' })"
+            :aria-label="t({ 'zh-CN': '前往任务排期', en: 'Go to task scheduling', ja: 'タスクの予定を開く' })"
           >
             <span>{{ t({ 'zh-CN': '前往排期', en: 'Open schedule', ja: '予定を開く' }) }}</span>
-            <IconChevronRight :size="12" :stroke-width="2.2" class="todo-jump-icon" />
+            <IconChevronRight :size="12" :stroke-width="2" class="todo-jump-icon" />
           </button>
         </div>
 
@@ -414,36 +424,30 @@
               type="checkbox"
               :checked="isCompletedTask(task)"
               :disabled="savingTaskCompletions.has(task.id)"
-              :title="t({ 'zh-CN': '标记完成', en: 'Mark complete', ja: '完了にする' })"
+              :aria-label="t({ 'zh-CN': '标记完成', en: 'Mark complete', ja: '完了にする' })"
               class="task-checkbox"
               @change="toggleTaskCompletion(task, $event)"
               @click.stop
             />
-            <div
-              class="todo-main"
-              :title="t({ 'zh-CN': '点击编辑任务', en: 'Click to edit task', ja: 'クリックして編集' })"
-              @click="openEditTaskDialog(task)"
-            >
-              <span class="todo-name">{{ task.title }}</span>
+            <div class="todo-main" @click="openEditTaskDialog(task)">
+              <span class="todo-subject" v-if="task.subject">{{ task.subject }}</span>
+              <span class="todo-name">{{ formatTodoDisplayTitle(task.title, task.subject) }}</span>
               <span v-if="task.dueAt" class="todo-due-badge" :class="{ 'is-overdue': isTaskOverdue(task) }">
                 {{ formatTaskDue(task.dueAt) }}
               </span>
-              <span class="todo-subject" v-if="task.subject">{{ task.subject }}</span>
             </div>
             <div class="todo-item-actions">
               <button
                 type="button"
                 class="task-icon-btn is-focus"
-                :title="t({ 'zh-CN': '立即专注该任务', en: 'Focus on this task', ja: 'このタスクで集中' })"
                 :aria-label="t({ 'zh-CN': '立即专注该任务', en: 'Focus on this task', ja: 'このタスクで集中' })"
                 @click.stop="startFocusForTask(task)"
               >
-                <IconPlayerPlay :size="12" :stroke-width="2.2" />
+                <IconPlayerPlay :size="12" :stroke-width="2.1" />
               </button>
               <button
                 type="button"
                 class="task-icon-btn"
-                :title="t({ 'zh-CN': '编辑任务', en: 'Edit task', ja: 'タスクを編集' })"
                 :aria-label="t({ 'zh-CN': '编辑任务', en: 'Edit task', ja: 'タスクを編集' })"
                 @click.stop="openEditTaskDialog(task)"
               >
@@ -453,7 +457,6 @@
                 type="button"
                 class="task-icon-btn is-danger"
                 :disabled="deletingTaskIds.has(task.id)"
-                :title="t({ 'zh-CN': '删除任务', en: 'Delete task', ja: 'タスクを削除' })"
                 :aria-label="t({ 'zh-CN': '删除任务', en: 'Delete task', ja: 'タスクを削除' })"
                 @click.stop="handleDeleteTask(task)"
               >
@@ -512,6 +515,17 @@
       @submit="handleImportFileSubmit"
       @cancel="handleImportFileCancel"
     />
+    <!-- Shared Light Tooltip (Viewport-Clamped, Outside Button Accessible Names) -->
+    <div
+      v-if="zenTooltip"
+      id="dashboard-zen-tooltip"
+      role="tooltip"
+      class="zen-light-tooltip"
+      :class="`is-${zenTooltip.placement}`"
+      :style="zenTooltipStyle"
+    >
+      {{ zenTooltip.text }}
+    </div>
   </div>
 </template>
 
@@ -524,11 +538,8 @@ import { ElNotification, ElMessageBox } from 'element-plus'
 import 'element-plus/theme-chalk/el-notification.css'
 import 'element-plus/theme-chalk/el-message-box.css'
 import {
-  IconArrowRight,
-  IconArrowUpRight,
   IconChevronRight,
   IconCircleCheck,
-  IconFileText,
   IconPencil,
   IconPlayerPlay,
   IconPlus,
@@ -565,7 +576,6 @@ import {
   type RecentLearningEntry,
 } from '@/services/recentLearningTracker'
 import { validateUploadFile } from '@/utils/filePreview'
-import { getSubjectIconComponent } from '@/utils/subjectIcon'
 import TaskCreateDialog from '@/components/task/TaskCreateDialog.vue'
 import KnowledgeBlockViewDialog from '@/components/knowledge/KnowledgeBlockViewDialog.vue'
 import FileRegisterDialog from '@/components/asset/FileRegisterDialog.vue'
@@ -661,7 +671,54 @@ const getTaskTimeStr = (startTime?: string) => {
   return startTime.split(' ').pop() || startTime
 }
 
-const username = computed(() => authStore.username || t({ 'zh-CN': '同学', en: 'there', ja: '学習者' }))
+const resolveGreetingName = (displayName?: string | null, rawUsername?: string | null): string => {
+  const display = displayName?.trim() ?? ''
+  if (display && !display.includes('@')) return display
+  const uname = rawUsername?.trim() ?? ''
+  if (uname && !uname.includes('@')) return uname
+  return ''
+}
+
+const FILE_EXTENSION_SUFFIX_PATTERN = /\.(pdf|docx?|pptx?|md|txt|csv|xlsx?|png|jpe?g|webp)$/i
+
+const splitContinueItemTitle = (
+  title: string,
+  kind: 'file' | 'subject',
+): { baseTitle: string; badgeText: string } => {
+  if (kind === 'subject') {
+    return {
+      baseTitle: title,
+      badgeText: t({ 'zh-CN': '学科', en: 'SUBJECT', ja: '科目' }),
+    }
+  }
+  const trimmed = title.trim()
+  const match = FILE_EXTENSION_SUFFIX_PATTERN.exec(trimmed)
+  if (match) {
+    const baseTitle = trimmed.slice(0, match.index).trim()
+    if (baseTitle) {
+      return {
+        baseTitle,
+        badgeText: match[1].toUpperCase(),
+      }
+    }
+  }
+  return {
+    baseTitle: title,
+    badgeText: 'FILE',
+  }
+}
+
+const formatTodoDisplayTitle = (title: string, subject?: string): string => {
+  const trimmedTitle = title.trim()
+  const trimmedSubject = subject?.trim() ?? ''
+  if (!trimmedTitle || !trimmedSubject) return title
+  const escaped = trimmedSubject.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const prefixPattern = new RegExp(`^(?:${escaped}\\s*[:：]|\\[\\s*${escaped}\\s*\\]|【\\s*${escaped}\\s*】)\\s*`)
+  const stripped = trimmedTitle.replace(prefixPattern, '').trim()
+  return stripped || title
+}
+
+const greetingName = computed(() => resolveGreetingName(authStore.user?.displayName, authStore.username))
 
 const greeting = computed(() => {
   const h = new Date().getHours()
@@ -670,6 +727,60 @@ const greeting = computed(() => {
   if (h < 14) return t({ 'zh-CN': '中午好', en: 'Hello', ja: 'こんにちは' })
   if (h < 18) return t({ 'zh-CN': '下午好', en: 'Good afternoon', ja: 'こんにちは' })
   return t({ 'zh-CN': '晚上好', en: 'Good evening', ja: 'こんばんは' })
+})
+
+const greetingText = computed(() => (
+  greetingName.value
+    ? t({ 'zh-CN': '{greeting}，{name}', en: '{greeting}, {name}', ja: '{name}さん、{greeting}' }, { greeting: greeting.value, name: greetingName.value })
+    : greeting.value
+))
+
+interface ZenTooltipState {
+  key: string
+  text: string
+  left: number
+  top: number
+  placement: 'top' | 'bottom'
+}
+
+const zenTooltip = ref<ZenTooltipState | null>(null)
+
+const hideZenTooltip = () => {
+  zenTooltip.value = null
+}
+
+const showZenTooltip = (
+  event: Event,
+  key: string,
+  text: string,
+  preferredPlacement: 'top' | 'bottom' = 'top',
+) => {
+  const el = event.currentTarget as HTMLElement | null
+  if (!el || typeof el.getBoundingClientRect !== 'function' || typeof window === 'undefined') return
+  const rect = el.getBoundingClientRect()
+  const maxWidth = 250
+  const halfWidth = maxWidth / 2
+  const viewportWidth = window.innerWidth || 1280
+  const clampedCenter = Math.min(
+    Math.max(rect.left + rect.width / 2, halfWidth + 12),
+    Math.max(halfWidth + 12, viewportWidth - halfWidth - 12),
+  )
+  const placement: 'top' | 'bottom' = preferredPlacement === 'top' && rect.top < 72 ? 'bottom' : preferredPlacement
+  zenTooltip.value = {
+    key,
+    text,
+    left: clampedCenter,
+    top: placement === 'bottom' ? rect.bottom + 8 : rect.top - 8,
+    placement,
+  }
+}
+
+const zenTooltipStyle = computed(() => {
+  if (!zenTooltip.value) return undefined
+  return {
+    left: `${zenTooltip.value.left}px`,
+    top: `${zenTooltip.value.top}px`,
+  }
 })
 
 const todayDateChip = computed(() => {
@@ -1362,6 +1473,7 @@ watch(
 )
 
 onUnmounted(() => {
+  hideZenTooltip()
   window.removeEventListener('open-block-detail', handleOpenBlockDetailEvent)
   window.removeEventListener('auralis-review-local-updated', handleLocalReviewUpdated)
   window.removeEventListener(RECENT_LEARNING_EVENT, handleRecentLearningUpdated)
@@ -1445,6 +1557,7 @@ watch(
     savingTaskCompletions.value.clear()
     unschedulingTaskIds.value.clear()
     deletingTaskIds.value.clear()
+    hideZenTooltip()
     refreshRecentEntries()
   },
   { flush: 'sync' },
@@ -1475,36 +1588,87 @@ onActivated(() => {
 </script>
 
 <style scoped>
-/* ===== Root Layout (Two-Column Launchpad) ===== */
+/* ===== Root Layout (Japanese Editorial Two-Column Minimalism) ===== */
 .dashboard-container {
   position: relative;
   display: grid;
-  grid-template-columns: minmax(0, 1.22fr) minmax(350px, 1fr);
+  grid-template-columns: minmax(0, 1.24fr) minmax(350px, 1fr);
   height: 100%;
   width: 100%;
   overflow: hidden;
-  background: var(--color-bg-page, #EEEEEE);
-  padding: calc(18px - var(--card-padding-reduction));
-  gap: calc(16px - var(--layout-gap-reduction));
+  background: #F7F6F3;
+  padding: calc(20px - var(--card-padding-reduction)) calc(22px - var(--card-padding-reduction));
+  gap: calc(20px - var(--layout-gap-reduction));
 
-  --color-primary-accent: var(--color-zen-sage, #8B9A6E);
-  --color-primary-accent-hover: var(--color-sage-dark, #76855B);
-  --accent-text-emphasis: #4f6338;
-  --color-primary-light: rgba(139, 154, 110, 0.14);
-  --accent-gradient: linear-gradient(135deg, #9EAD80 0%, #8B9A6E 100%);
-  --surface-panel: var(--color-bg-primary, #F7F2EB);
-  --surface-inner: var(--color-bg-tertiary, #FAF7F2);
-  --card-border-color: var(--border-subtle, rgba(0, 0, 0, 0.08));
-  --dashboard-card-shadow: 0 2px 8px -2px rgba(60, 72, 50, 0.04), 0 12px 28px -6px rgba(60, 72, 50, 0.07);
+  --color-primary-accent: #6B7B5C;
+  --color-primary-accent-hover: #5B6B4D;
+  --accent-text-emphasis: #4F6338;
+  --color-primary-light: rgba(107, 123, 92, 0.12);
+  --olive-accent: #6B7B5C;
+  --olive-solid-bg: #6B7B5C;
+  --olive-solid-hover: #5B6B4D;
+  --surface-card: #FFFFFF;
+  --surface-subtle: #F4F3EF;
+  --hairline-divider: #F2F1EC;
+  --card-border-subtle: #ECEAE4;
+  --card-shadow-minimal: 0 1px 3px rgba(0, 0, 0, 0.025);
+  --card-shadow-hover: 0 4px 12px rgba(0, 0, 0, 0.05);
+  --ink-primary: #2C2E2B;
+  --ink-secondary: #5C5B56;
+  --ink-muted: #8A8882;
 }
 
 html.dark .dashboard-container {
-  background: var(--color-bg-page, #191816);
-  --accent-text-emphasis: #c5d4b7;
-  --surface-panel: var(--color-bg-primary, #1f1e1c);
-  --surface-inner: #292724;
-  --card-border-color: rgba(230, 223, 216, 0.08);
-  --dashboard-card-shadow: 0 4px 16px -2px rgba(0, 0, 0, 0.42), 0 16px 36px -8px rgba(0, 0, 0, 0.52);
+  background: #181816;
+  --color-primary-accent: #8B9A6E;
+  --color-primary-accent-hover: #9CAB80;
+  --accent-text-emphasis: #C5D4B7;
+  --color-primary-light: rgba(139, 154, 110, 0.16);
+  --olive-accent: #8B9A6E;
+  --olive-solid-bg: #5E6E4F;
+  --olive-solid-hover: #6D7E5C;
+  --surface-card: #22211F;
+  --surface-subtle: rgba(255, 255, 255, 0.06);
+  --hairline-divider: rgba(255, 255, 255, 0.06);
+  --card-border-subtle: rgba(255, 255, 255, 0.07);
+  --card-shadow-minimal: 0 1px 3px rgba(0, 0, 0, 0.22);
+  --card-shadow-hover: 0 6px 16px rgba(0, 0, 0, 0.34);
+  --ink-primary: #ECEAE4;
+  --ink-secondary: #C4C1B8;
+  --ink-muted: #8E8B83;
+}
+
+/* Custom Subtle Light Tooltip (Viewport-Clamped, Replaces Native Black Title Popups) */
+.zen-light-tooltip {
+  position: fixed;
+  max-width: 250px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--surface-card);
+  color: var(--ink-primary);
+  border: 1px solid var(--card-border-subtle);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.08);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
+  white-space: normal;
+  word-break: break-word;
+  text-align: left;
+  pointer-events: none;
+  z-index: 60;
+}
+
+html.dark .zen-light-tooltip {
+  background: #2C2B28;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.36);
+}
+
+.zen-light-tooltip.is-top {
+  transform: translate(-50%, -100%);
+}
+
+.zen-light-tooltip.is-bottom {
+  transform: translate(-50%, 0);
 }
 
 /* ===== Page Drag Overlay ===== */
@@ -1512,9 +1676,9 @@ html.dark .dashboard-container {
   position: absolute;
   inset: calc(14px - var(--card-padding-reduction));
   z-index: 40;
-  border-radius: 18px;
-  border: 2px dashed var(--color-primary-accent);
-  background: rgba(247, 242, 235, 0.9);
+  border-radius: 16px;
+  border: 1.5px dashed var(--olive-accent);
+  background: rgba(247, 246, 243, 0.92);
   backdrop-filter: blur(8px);
   display: flex;
   align-items: center;
@@ -1523,7 +1687,7 @@ html.dark .dashboard-container {
 }
 
 html.dark .dashboard-drop-overlay {
-  background: rgba(31, 30, 28, 0.9);
+  background: rgba(24, 24, 22, 0.92);
 }
 
 .drop-overlay-card {
@@ -1536,11 +1700,11 @@ html.dark .dashboard-drop-overlay {
 }
 
 .drop-overlay-icon {
-  width: 56px;
-  height: 56px;
-  border-radius: 16px;
+  width: 52px;
+  height: 52px;
+  border-radius: 14px;
   background: var(--color-primary-light);
-  color: var(--color-primary-accent);
+  color: var(--olive-accent);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1548,198 +1712,65 @@ html.dark .dashboard-drop-overlay {
 
 .drop-overlay-title {
   font-size: var(--font-size-body-lg, 18px);
-  font-weight: 750;
-  color: var(--text-primary);
+  font-weight: 600;
+  color: var(--ink-primary);
 }
 
 .drop-overlay-sub {
   font-size: var(--font-size-body-sm, 13px);
-  color: var(--text-muted);
+  color: var(--ink-muted);
 }
 
-/* ===== Left Column: Today's Study Launchpad ===== */
+/* ===== Left Column: Frameless Editorial Launchpad ===== */
 .launchpad-column {
   display: flex;
   flex-direction: column;
-  gap: calc(14px - var(--layout-gap-reduction));
+  gap: 20px;
   min-width: 0;
   min-height: 0;
   overflow-y: auto;
-  padding-right: 2px;
+  padding: 2px 6px 6px 2px;
 }
 
+/* 1. Frameless Hero */
 .launchpad-hero {
-  background: var(--surface-panel);
-  border: 1px solid var(--card-border-color);
-  border-radius: 16px;
-  padding: calc(18px - var(--card-padding-reduction)) calc(20px - var(--card-padding-reduction));
-  box-shadow: var(--dashboard-card-shadow);
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 14px;
+  padding: 4px 2px 2px;
   flex-shrink: 0;
 }
 
 .hero-top-row {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 12px;
+}
+
+.hero-greeting-block {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 10px;
+  min-width: 0;
 }
 
 .welcome-title {
-  font-size: calc(20px + var(--ui-font-size-adjustment));
-  font-weight: 800;
-  color: var(--text-primary);
-  letter-spacing: -0.02em;
-  margin: 0;
-  min-width: 0;
-}
-
-.hero-date-chip {
-  font-size: var(--font-size-caption, 12px);
-  font-weight: 650;
-  color: var(--text-muted);
-  background: var(--surface-inner);
-  border: 1px solid var(--card-border-color);
-  border-radius: 9999px;
-  padding: 4px 11px;
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-
-.daily-brief-bar {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  font-size: var(--font-size-body-sm, 13px);
-  color: var(--text-secondary);
-}
-
-.brief-item {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
+  font-size: calc(22px + var(--ui-font-size-adjustment));
   font-weight: 600;
-}
-
-.brief-item.is-urgent {
-  color: #b45309;
-  font-weight: 700;
-}
-
-html.dark .brief-item.is-urgent {
-  color: #fbbf24;
-}
-
-.brief-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--text-muted);
-  flex-shrink: 0;
-}
-
-.brief-dot.is-sage {
-  background: var(--color-primary-accent);
-}
-
-.brief-dot.is-amber {
-  background: #d97706;
-}
-
-.brief-sep {
-  color: var(--text-muted);
-  opacity: 0.6;
-}
-
-/* Shared Launchpad Cards */
-.launchpad-card {
-  background: var(--surface-panel);
-  border: 1px solid var(--card-border-color);
-  border-radius: 16px;
-  padding: calc(16px - var(--card-padding-reduction)) calc(18px - var(--card-padding-reduction));
-  box-shadow: var(--dashboard-card-shadow);
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  flex-shrink: 0;
-}
-
-.card-section-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.card-section-title-wrap {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.card-section-title {
-  font-size: calc(13px + var(--ui-font-size-adjustment));
-  font-weight: 750;
-  color: var(--text-secondary);
+  color: var(--ink-primary);
+  letter-spacing: -0.02em;
+  line-height: 1.25;
   margin: 0;
-  letter-spacing: 0.01em;
 }
 
-.section-count-pill {
+.hero-date-text {
   font-size: var(--font-size-caption, 12px);
-  font-weight: 700;
-  color: var(--accent-text-emphasis);
-  background: var(--color-primary-light);
-  border-radius: 9999px;
-  padding: 2px 9px;
-  font-variant-numeric: tabular-nums;
-}
-
-.section-links-group {
-  display: inline-flex;
-  align-items: center;
-  gap: 12px;
-  flex-shrink: 0;
-}
-
-.section-link-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  background: none;
-  border: none;
-  padding: 2px 4px;
-  font-size: var(--font-size-caption, 12px);
-  font-weight: 650;
-  color: var(--text-muted);
-  cursor: pointer;
-  border-radius: 6px;
-  transition: color var(--transition-fast), background-color var(--transition-fast);
-}
-
-.section-link-btn:hover {
-  color: var(--color-primary-accent-hover);
-  background: var(--color-primary-light);
-}
-
-html.dark .section-link-btn:hover {
-  color: #e6dfd8;
-}
-
-/* Hero Quick Actions (Inline compact buttons inside Hero) */
-.hero-actions-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 10px;
-  border-top: 1px solid var(--card-border-color);
-  padding-top: 11px;
-  margin-top: 2px;
+  font-weight: 500;
+  color: var(--ink-muted);
+  white-space: nowrap;
 }
 
 .hero-action-group {
@@ -1754,266 +1785,234 @@ html.dark .section-link-btn:hover {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  width: auto;
   height: 32px;
   padding: 0 12px;
-  border-radius: 9px;
-  border: 1px solid var(--card-border-color);
-  background: var(--surface-inner);
-  color: var(--text-primary);
+  border-radius: 8px;
+  border: 1px solid var(--card-border-subtle);
+  background: var(--surface-card);
+  color: var(--ink-primary);
   font-size: var(--font-size-body-sm, 13px);
-  font-weight: 650;
+  font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
-  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+  box-shadow: var(--card-shadow-minimal);
+  transition: border-color 0.16s ease, background-color 0.16s ease, box-shadow 0.16s ease;
 }
 
 .hero-action-btn:hover {
-  border-color: rgba(139, 154, 110, 0.5);
-  background: rgba(139, 154, 110, 0.1);
-  transform: translateY(-1px);
+  border-color: rgba(107, 123, 92, 0.42);
+  box-shadow: var(--card-shadow-hover);
 }
 
 .hero-action-btn.is-primary {
-  background: var(--accent-gradient);
+  background: var(--olive-solid-bg);
   border-color: transparent;
-  color: #ffffff;
-  box-shadow: 0 2px 8px rgba(139, 154, 110, 0.28);
-}
-
-.hero-action-btn.is-primary:hover {
-  opacity: 0.94;
-  background: var(--accent-gradient);
-}
-
-.hero-action-btn.is-focus-running {
-  border-color: rgba(139, 154, 110, 0.55);
-  background: rgba(139, 154, 110, 0.14);
-  color: var(--accent-text-emphasis);
-}
-
-.hero-action-btn.is-focus-running:hover {
-  background: rgba(139, 154, 110, 0.22);
-}
-
-.live-focus-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--color-primary-accent);
-  box-shadow: 0 0 0 3px rgba(139, 154, 110, 0.22);
-}
-
-.hero-drag-hint {
-  font-size: var(--font-size-caption, 12px);
-  color: var(--text-muted);
-  white-space: nowrap;
-}
-
-/* Today's Due Reviews */
-.review-launchpad-card {
-  flex: 1 0 auto;
-}
-
-.review-status-line,
-.continue-loading-line,
-.continue-empty-line {
-  font-size: var(--font-size-caption, 12px);
-  color: var(--text-muted);
-  padding: 4px 2px;
-}
-
-.review-subject-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-}
-
-.review-subject-card {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 12px 13px;
-  border-radius: 12px;
-  background: var(--surface-inner);
-  border: 1px solid var(--card-border-color);
-  cursor: pointer;
-  text-align: left;
-  min-width: 0;
-  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-.review-subject-card:hover {
-  border-color: rgba(139, 154, 110, 0.5);
-  background: rgba(139, 154, 110, 0.1);
-  transform: translateY(-1px);
-}
-
-.review-card-top {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.review-subject-icon {
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
-  background: var(--color-primary-light);
-  color: var(--color-primary-accent);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-}
-
-.review-subject-name {
-  flex: 1;
-  min-width: 0;
-  font-size: var(--font-size-body-sm, 13px);
-  font-weight: 700;
-  color: var(--text-primary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.review-count-badge {
-  font-size: var(--font-size-caption, 12px);
-  font-weight: 750;
-  color: #ffffff;
-  background: var(--color-primary-accent);
-  border-radius: 9999px;
-  min-width: 24px;
-  height: 22px;
-  padding: 0 7px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-variant-numeric: tabular-nums;
-  flex-shrink: 0;
-}
-
-.review-card-bottom {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  min-width: 0;
-}
-
-.review-subject-breakdown {
-  flex: 1;
-  min-width: 0;
-  font-size: var(--font-size-caption, 12px);
-  color: var(--text-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.review-go-cta {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  font-size: var(--font-size-caption, 12px);
-  font-weight: 650;
-  color: var(--accent-text-emphasis);
-  flex-shrink: 0;
-}
-
-.review-cleared-banner {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 4px 2px;
-  color: var(--text-secondary);
-  font-size: var(--font-size-body-sm, 13px);
+  color: #FFFFFF;
   font-weight: 600;
 }
 
-.review-cleared-icon {
-  color: var(--color-primary-accent);
+.hero-action-btn.is-primary:hover {
+  background: var(--olive-solid-hover);
+  border-color: transparent;
+}
+
+.hero-action-btn.is-focus-running {
+  border-color: rgba(107, 123, 92, 0.45);
+  color: var(--accent-text-emphasis);
+}
+
+.live-focus-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--olive-accent);
+  box-shadow: 0 0 0 3px rgba(107, 123, 92, 0.2);
+}
+
+/* Key Editorial Metrics Strip */
+.hero-metrics-strip {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 24px;
+}
+
+.hero-metric-item {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.hero-metric-value {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 20px;
+  font-weight: 600;
+  color: var(--ink-primary);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+  line-height: 1.1;
+}
+
+.hero-metric-value.is-urgent {
+  color: #B45309;
+}
+
+html.dark .hero-metric-value.is-urgent {
+  color: #FBBF24;
+}
+
+.hero-metric-slash {
+  font-size: 14px;
+  font-weight: 400;
+  color: var(--ink-muted);
+  margin: 0 1px;
+}
+
+.hero-metric-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-muted);
+}
+
+.metric-olive-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--olive-accent);
   flex-shrink: 0;
 }
 
-/* Continue Studying Grid */
+/* Frameless Left Sections */
+.launchpad-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.review-launchpad-section {
+  flex: 1 0 auto;
+}
+
+.section-header-bar {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 2px;
+}
+
+.section-title-wrap {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.section-heading {
+  font-size: calc(14px + var(--ui-font-size-adjustment));
+  font-weight: 600;
+  color: var(--ink-primary);
+  margin: 0;
+  letter-spacing: 0.01em;
+}
+
+.section-count-text {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.section-links-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  flex-shrink: 0;
+}
+
+.section-link-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  background: none;
+  border: none;
+  padding: 2px 4px;
+  font-size: var(--font-size-caption, 12px);
+  font-weight: 500;
+  color: var(--ink-muted);
+  cursor: pointer;
+  border-radius: 5px;
+  transition: color 0.15s ease;
+}
+
+.section-link-btn:hover {
+  color: var(--ink-primary);
+}
+
+/* Continue Studying 2x2 Cards */
+.continue-loading-line,
+.continue-empty-line,
+.review-status-line {
+  font-size: var(--font-size-caption, 12px);
+  color: var(--ink-muted);
+  padding: 4px 2px;
+}
+
 .continue-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
+  gap: 14px;
 }
 
 .continue-item-card {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 12px 13px;
+  gap: 7px;
+  padding: 15px 18px;
   border-radius: 12px;
-  background: var(--surface-inner);
-  border: 1px solid var(--card-border-color);
+  background: var(--surface-card);
+  border: 1px solid var(--card-border-subtle);
+  box-shadow: var(--card-shadow-minimal);
   text-align: left;
   cursor: pointer;
   min-width: 0;
-  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, transform 0.16s ease;
 }
 
 .continue-item-card:hover {
-  border-color: rgba(139, 154, 110, 0.5);
-  background: rgba(139, 154, 110, 0.1);
+  border-color: rgba(107, 123, 92, 0.38);
+  box-shadow: var(--card-shadow-hover);
   transform: translateY(-1px);
 }
 
 .continue-item-top {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 8px;
 }
 
-.continue-item-badge {
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
-  background: rgba(110, 136, 152, 0.14);
-  color: #546e7a;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-}
-
-html.dark .continue-item-badge {
-  color: #a9c1cf;
-}
-
-.continue-item-badge.is-file {
-  background: var(--color-primary-light);
-  color: var(--color-primary-accent);
+.continue-ext-label {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
 }
 
 .continue-item-time {
   font-size: 11.5px;
-  color: var(--text-muted);
-  margin-left: auto;
+  color: var(--ink-muted);
   white-space: nowrap;
 }
 
-.continue-item-arrow {
-  color: var(--text-muted);
-  flex-shrink: 0;
-  transition: transform 0.18s ease, color 0.18s ease;
-}
-
-.continue-item-card:hover .continue-item-arrow {
-  color: var(--color-primary-accent);
-  transform: translate(1px, -1px);
-}
-
 .continue-item-title {
-  font-size: var(--font-size-body-sm, 13px);
-  font-weight: 700;
-  color: var(--text-primary);
+  font-size: var(--font-size-body-sm, 13.5px);
+  font-weight: 600;
+  color: var(--ink-primary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2021,7 +2020,7 @@ html.dark .continue-item-badge {
 
 .continue-item-meta {
   font-size: var(--font-size-caption, 12px);
-  color: var(--text-muted);
+  color: var(--ink-muted);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2037,56 +2036,43 @@ html.dark .continue-item-badge {
 .onboarding-lead {
   margin: 0;
   font-size: var(--font-size-body-sm, 13px);
-  color: var(--text-secondary);
-  font-weight: 600;
+  color: var(--ink-secondary);
+  font-weight: 500;
 }
 
 .onboarding-steps {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
+  gap: 14px;
 }
 
 .onboarding-step {
   display: flex;
   flex-direction: column;
-  align-items: stretch;
+  align-items: flex-start;
   gap: 8px;
-  padding: 12px;
+  padding: 14px 16px;
   border-radius: 12px;
-  background: var(--surface-inner);
-  border: 1px solid var(--card-border-color);
+  background: var(--surface-card);
+  border: 1px solid var(--card-border-subtle);
+  box-shadow: var(--card-shadow-minimal);
   cursor: pointer;
   text-align: left;
   min-width: 0;
-  transition: all 0.2s ease;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, transform 0.16s ease;
 }
 
 .onboarding-step:hover {
-  border-color: rgba(139, 154, 110, 0.5);
-  background: rgba(139, 154, 110, 0.08);
+  border-color: rgba(107, 123, 92, 0.38);
+  box-shadow: var(--card-shadow-hover);
   transform: translateY(-1px);
 }
 
-.onboarding-step-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
 .step-index {
-  width: 24px;
-  height: 24px;
-  border-radius: 50%;
-  background: var(--color-primary-light);
-  color: var(--accent-text-emphasis);
   font-size: 12px;
-  font-weight: 750;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
+  font-weight: 600;
+  color: var(--olive-accent);
+  font-variant-numeric: tabular-nums;
 }
 
 .step-copy {
@@ -2099,110 +2085,207 @@ html.dark .continue-item-badge {
 
 .step-copy strong {
   font-size: var(--font-size-body-sm, 13px);
-  color: var(--text-primary);
+  font-weight: 600;
+  color: var(--ink-primary);
   line-height: 1.35;
 }
 
 .step-copy span {
   font-size: var(--font-size-caption, 12px);
-  color: var(--text-muted);
+  color: var(--ink-muted);
   line-height: 1.4;
 }
 
-.step-arrow {
-  color: var(--text-muted);
+/* Today's Due Reviews Grid */
+.review-subject-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.review-subject-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 16px 20px;
+  border-radius: 12px;
+  background: var(--surface-card);
+  border: 1px solid var(--card-border-subtle);
+  box-shadow: var(--card-shadow-minimal);
+  cursor: pointer;
+  text-align: left;
+  min-width: 0;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, transform 0.16s ease;
+}
+
+.review-subject-card:hover {
+  border-color: rgba(107, 123, 92, 0.38);
+  box-shadow: var(--card-shadow-hover);
+  transform: translateY(-1px);
+}
+
+.review-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+
+.review-subject-name {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--font-size-body-sm, 13.5px);
+  font-weight: 600;
+  color: var(--ink-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.review-count-numeral {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--ink-primary);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
   flex-shrink: 0;
 }
 
-/* ===== Right Column: Schedule & Actionable To-Do List ===== */
+.review-due-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--olive-accent);
+  flex-shrink: 0;
+}
+
+.review-card-bottom {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.review-subject-breakdown {
+  font-size: var(--font-size-caption, 12px);
+  color: var(--ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.review-cleared-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 2px;
+  color: var(--ink-secondary);
+  font-size: var(--font-size-body-sm, 13px);
+  font-weight: 500;
+}
+
+.review-cleared-icon {
+  color: var(--olive-accent);
+  flex-shrink: 0;
+}
+
+/* ===== Right Column: Independent Pure White Panels ===== */
 .dashboard-right {
   display: flex;
   flex-direction: column;
+  gap: 14px;
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  background: var(--surface-panel);
-  border-radius: 16px;
-  border: 1px solid var(--card-border-color);
-  box-shadow: var(--dashboard-card-shadow);
 }
 
-/* Compact Timeline */
+/* Compact Timeline Panel */
 .compact-timeline {
-  flex: 1.18;
+  flex: 0 1 auto;
+  max-height: 46%;
   min-height: 0;
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  padding: calc(18px - var(--card-padding-reduction)) calc(18px - var(--card-padding-reduction)) calc(12px - var(--card-padding-reduction));
+  background: var(--surface-card);
+  border: 1px solid var(--card-border-subtle);
+  border-radius: 14px;
+  box-shadow: var(--card-shadow-minimal);
+  padding: 15px 18px;
+}
+
+.compact-timeline.is-empty-day {
+  flex: 0 0 auto;
+  max-height: none;
+  padding: 13px 18px 11px;
 }
 
 .timeline-header {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  margin-bottom: 14px;
+  margin-bottom: 10px;
   flex-shrink: 0;
 }
 
 .timeline-title {
-  font-size: calc(12.5px + var(--ui-font-size-adjustment));
-  font-weight: 800;
-  color: var(--text-secondary);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
+  font-size: calc(13.5px + var(--ui-font-size-adjustment));
+  font-weight: 600;
+  color: var(--ink-primary);
   margin: 0;
 }
 
 .dashboard-time-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   min-width: 0;
 }
 
 .db-view-toggle {
-  display: flex;
-  background: var(--surface-inner);
-  border: 1px solid var(--card-border-color);
-  border-radius: 9999px;
-  padding: 3px;
-  gap: 2px;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
 }
 
 .db-view-toggle-btn {
   background: none;
   border: none;
-  color: var(--text-secondary);
+  border-bottom: 1.5px solid transparent;
+  color: var(--ink-muted);
   font-size: 12px;
-  font-weight: 650;
-  padding: 4px 11px;
-  border-radius: 9999px;
+  font-weight: 500;
+  padding: 3px 1px;
   cursor: pointer;
   outline: none;
   font-family: inherit;
-  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
-  line-height: 1.2;
+  transition: color 0.15s ease, border-color 0.15s ease;
+  line-height: 1.3;
 }
 
 .db-view-toggle-btn:hover {
-  color: var(--text-primary);
-  background: rgba(139, 154, 110, 0.14);
+  color: var(--ink-primary);
 }
 
 .db-view-toggle-btn.is-active {
-  background: var(--accent-gradient);
-  color: #ffffff;
-  font-weight: 750;
-  box-shadow: 0 2px 8px rgba(139, 154, 110, 0.3);
+  color: var(--ink-primary);
+  font-weight: 600;
+  border-bottom-color: var(--olive-accent);
 }
 
 .db-day-selector {
   display: flex;
   justify-content: space-between;
-  margin-bottom: 12px;
+  margin-bottom: 8px;
   padding: 0 2px;
   flex-shrink: 0;
+}
+
+.compact-timeline.is-empty-day .db-day-selector {
+  margin-bottom: 8px;
 }
 
 .db-day-btn {
@@ -2210,99 +2293,132 @@ html.dark .continue-item-badge {
   border: none;
   padding: 0;
   cursor: pointer;
-  color: var(--text-secondary);
-  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+  color: var(--ink-secondary);
+  transition: color 0.16s ease;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
 }
 
 .db-day-btn:active {
-  transform: scale(0.92);
+  transform: scale(0.94);
 }
 
 .db-day-week {
-  font-size: 12px;
-  font-weight: 700;
-  color: var(--text-muted);
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--ink-muted);
   transition: color 0.15s ease;
 }
 
 .db-day-btn.is-today .db-day-week,
 .db-day-btn.is-active .db-day-week {
   color: var(--accent-text-emphasis);
+  font-weight: 600;
 }
 
 .db-day-date-circle {
-  width: 34px;
-  height: 34px;
+  width: 30px;
+  height: 30px;
   display: flex;
   align-items: center;
   justify-content: center;
   border-radius: 50%;
   border: 1.5px solid transparent;
-  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease;
 }
 
 .db-day-date {
-  font-size: 13.5px;
-  font-weight: 650;
+  font-size: 13px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
 }
 
 .db-day-btn.is-today .db-day-date-circle {
-  border-color: var(--color-primary-accent);
+  border-color: var(--olive-accent);
   color: var(--accent-text-emphasis);
-  background: rgba(139, 154, 110, 0.12);
+  background: var(--color-primary-light);
 }
 
 .db-day-btn:hover .db-day-date-circle {
-  background: rgba(139, 154, 110, 0.16);
-  color: var(--text-primary);
-  transform: translateY(-1px);
+  background: var(--surface-subtle);
+  color: var(--ink-primary);
 }
 
 .db-day-btn.is-active .db-day-date-circle {
   border-color: transparent;
-  background: var(--accent-gradient);
-  color: #ffffff;
-  box-shadow: 0 4px 12px rgba(125, 147, 114, 0.35);
+  background: var(--olive-solid-bg);
+  color: #FFFFFF;
 }
 
 .db-day-btn.is-active .db-day-date {
-  font-weight: 800;
+  font-weight: 600;
+}
+
+.empty-scheduled-inline {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px 2px 1px;
+  border-top: 1px solid var(--hairline-divider);
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.empty-scheduled-sep {
+  opacity: 0.6;
+}
+
+.empty-scheduled-action {
+  background: none;
+  border: none;
+  padding: 0;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-secondary);
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.empty-scheduled-action:hover {
+  color: var(--olive-accent);
 }
 
 /* Week View */
 .db-weekly-list-gantt {
   display: flex;
   flex-direction: column;
-  gap: 8px;
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
-  padding: 2px;
 }
 
 .db-weekly-day-row {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 8px 12px;
-  background: var(--surface-inner);
-  border: 1px solid var(--card-border-color);
-  border-radius: var(--radius-md);
+  gap: 5px;
+  padding: 8px 4px;
+  border-bottom: 1px solid var(--hairline-divider);
   cursor: pointer;
-  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: background-color 0.15s ease;
+}
+
+.db-weekly-day-row:last-child {
+  border-bottom: none;
 }
 
 .db-weekly-day-row:hover {
-  border-color: var(--color-primary-accent);
-  background: rgba(139, 154, 110, 0.1);
+  background: rgba(0, 0, 0, 0.02);
 }
 
-.db-weekly-day-row.is-today {
-  border-color: var(--color-primary-accent);
-  background: rgba(139, 154, 110, 0.08);
+html.dark .db-weekly-day-row:hover {
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.db-weekly-day-row.is-today .db-weekly-row-name {
+  color: var(--accent-text-emphasis);
 }
 
 .db-weekly-row-label {
@@ -2313,13 +2429,13 @@ html.dark .continue-item-badge {
 
 .db-weekly-row-name {
   font-size: 12px;
-  font-weight: 700;
-  color: var(--text-primary);
+  font-weight: 600;
+  color: var(--ink-primary);
 }
 
 .db-weekly-row-count {
-  font-size: 12px;
-  color: var(--text-muted);
+  font-size: 11.5px;
+  color: var(--ink-muted);
 }
 
 .db-weekly-row-timeline {
@@ -2333,49 +2449,45 @@ html.dark .continue-item-badge {
   display: flex;
   flex-direction: column;
   padding: 4px 8px;
-  border-left: 2.5px solid;
-  background: rgba(139, 154, 110, 0.1);
-  border-radius: 6px;
+  border-left: 2px solid var(--olive-accent);
+  background: var(--surface-subtle);
+  border-radius: 4px;
   flex-shrink: 0;
   min-width: 84px;
   max-width: 132px;
   box-sizing: border-box;
 }
 
-html.dark .db-weekly-task-block {
-  background: rgba(255, 255, 255, 0.06);
-}
-
 .db-weekly-block-time {
-  font-size: 11.5px;
-  color: var(--text-muted);
-  font-weight: 600;
+  font-size: 11px;
+  color: var(--ink-muted);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
 }
 
 .db-weekly-task-block.is-completed {
   opacity: 0.55;
-  filter: grayscale(100%);
 }
 
 .db-weekly-task-block.is-completed .db-weekly-block-name {
   text-decoration: line-through;
-  color: var(--text-muted);
+  color: var(--ink-muted);
 }
 
 .db-weekly-block-name {
   font-size: 12px;
-  font-weight: 700;
-  color: var(--text-primary);
+  font-weight: 500;
+  color: var(--ink-primary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
 .db-weekly-row-empty {
-  font-size: 12px;
-  color: var(--text-muted);
+  font-size: 11.5px;
+  color: var(--ink-muted);
   opacity: 0.7;
-  padding: 2px 0;
+  padding: 1px 0;
 }
 
 /* Mode & Day Slide Transitions */
@@ -2394,7 +2506,6 @@ html.dark .db-weekly-task-block {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  height: 100%;
   width: 100%;
 }
 
@@ -2402,41 +2513,41 @@ html.dark .db-weekly-task-block {
 .timeline-mode-slide-backward-enter-active,
 .timeline-slide-forward-enter-active,
 .timeline-slide-backward-enter-active {
-  transition: opacity 0.2s cubic-bezier(0.16, 1, 0.3, 1), transform 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: opacity 0.18s cubic-bezier(0.16, 1, 0.3, 1), transform 0.18s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .timeline-mode-slide-forward-leave-active,
 .timeline-mode-slide-backward-leave-active,
 .timeline-slide-forward-leave-active,
 .timeline-slide-backward-leave-active {
-  transition: opacity 0.12s ease, transform 0.12s ease;
+  transition: opacity 0.11s ease, transform 0.11s ease;
 }
 
 .timeline-mode-slide-forward-enter-from,
 .timeline-slide-forward-enter-from {
   opacity: 0;
-  transform: translateX(16px);
+  transform: translateX(14px);
 }
 
 .timeline-mode-slide-forward-leave-to,
 .timeline-slide-forward-leave-to {
   opacity: 0;
-  transform: translateX(-14px);
+  transform: translateX(-12px);
 }
 
 .timeline-mode-slide-backward-enter-from,
 .timeline-slide-backward-enter-from {
   opacity: 0;
-  transform: translateX(-16px);
+  transform: translateX(-14px);
 }
 
 .timeline-mode-slide-backward-leave-to,
 .timeline-slide-backward-leave-to {
   opacity: 0;
-  transform: translateX(14px);
+  transform: translateX(12px);
 }
 
-/* Scheduled Task List */
+/* Scheduled Task List (Flat Hairline Rows) */
 .scheduled-task-viewport {
   flex: 1;
   min-height: 0;
@@ -2448,49 +2559,41 @@ html.dark .db-weekly-task-block {
 
 .scheduled-task-list {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 2px 2px 6px;
-  height: 100%;
+  padding: 2px 0;
 }
 
 .scheduled-task-card {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 10px 12px;
-  background: var(--surface-inner);
-  border: 1px solid rgba(139, 154, 110, 0.28);
-  border-left: 3px solid var(--color-primary-accent);
-  border-radius: 12px;
-  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+  padding: 8px 4px;
+  border-bottom: 1px solid var(--hairline-divider);
+  transition: background-color 0.15s ease;
+}
+
+.scheduled-task-card:last-child {
+  border-bottom: none;
 }
 
 .scheduled-task-card:hover {
-  background: rgba(139, 154, 110, 0.12);
-  border-color: rgba(139, 154, 110, 0.5);
-  transform: translateY(-1px);
-}
-
-html.dark .scheduled-task-card {
-  border-color: rgba(139, 154, 110, 0.22);
+  background: rgba(0, 0, 0, 0.02);
 }
 
 html.dark .scheduled-task-card:hover {
-  background: #312f2b;
-  border-color: rgba(139, 154, 110, 0.45);
+  background: rgba(255, 255, 255, 0.03);
 }
 
 .scheduled-task-card.is-completed {
-  opacity: 0.56;
-  filter: grayscale(100%);
+  opacity: 0.52;
 }
 
 .scheduled-task-card.is-completed .scheduled-task-title {
   text-decoration: line-through;
-  color: var(--text-muted);
+  color: var(--ink-muted);
 }
 
 .scheduled-task-content {
@@ -2498,7 +2601,7 @@ html.dark .scheduled-task-card:hover {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 3px;
   cursor: pointer;
 }
 
@@ -2509,36 +2612,30 @@ html.dark .scheduled-task-card:hover {
 .scheduled-task-header {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   flex-wrap: wrap;
 }
 
 .scheduled-task-time {
-  font-size: 12px;
-  font-weight: 700;
-  color: var(--accent-text-emphasis);
-  background: rgba(139, 154, 110, 0.14);
-  padding: 1.5px 7px;
-  border-radius: 6px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
 }
 
 .scheduled-task-subject {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text-muted);
-  background: rgba(0, 0, 0, 0.04);
-  padding: 1.5px 7px;
-  border-radius: 6px;
-}
-
-html.dark .scheduled-task-subject {
-  background: rgba(255, 255, 255, 0.07);
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--ink-secondary);
+  background: var(--surface-subtle);
+  padding: 1px 6px;
+  border-radius: 4px;
 }
 
 .scheduled-task-title {
   font-size: 13px;
-  font-weight: 700;
-  color: var(--text-primary);
+  font-weight: 500;
+  color: var(--ink-primary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2548,52 +2645,54 @@ html.dark .scheduled-task-subject {
 .scheduled-task-actions {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
   flex-shrink: 0;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.15s ease;
+}
+
+.scheduled-task-card:hover .scheduled-task-actions,
+.scheduled-task-card:focus-within .scheduled-task-actions {
+  opacity: 1;
+  pointer-events: auto;
 }
 
 .task-icon-btn,
 .scheduled-task-remove-btn {
   background: none;
   border: none;
-  color: var(--text-muted);
+  color: var(--ink-muted);
   cursor: pointer;
-  opacity: 0.55;
-  transition: all 0.18s ease;
+  transition: color 0.15s ease, background-color 0.15s ease;
   padding: 5px;
-  border-radius: 7px;
+  border-radius: 6px;
   flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: center;
 }
 
-.scheduled-task-card:hover .task-icon-btn,
-.scheduled-task-card:hover .scheduled-task-remove-btn,
-.todo-item:hover .task-icon-btn,
-.task-icon-btn:focus-visible,
-.scheduled-task-remove-btn:focus-visible {
-  opacity: 1;
-}
-
 .task-icon-btn:hover {
-  color: var(--text-primary);
-  background: rgba(0, 0, 0, 0.06);
-}
-
-html.dark .task-icon-btn:hover {
-  background: rgba(255, 255, 255, 0.09);
+  color: var(--ink-primary);
+  background: var(--surface-subtle);
 }
 
 .task-icon-btn.is-focus:hover {
-  color: var(--color-primary-accent);
-  background: rgba(139, 154, 110, 0.16);
+  color: var(--olive-accent);
+  background: var(--color-primary-light);
 }
 
 .task-icon-btn.is-danger:hover,
 .scheduled-task-remove-btn:hover {
-  color: #ef4444;
-  background: rgba(239, 68, 68, 0.12);
+  color: #DC2626;
+  background: rgba(220, 38, 38, 0.08);
+}
+
+html.dark .task-icon-btn.is-danger:hover,
+html.dark .scheduled-task-remove-btn:hover {
+  color: #F87171;
+  background: rgba(239, 68, 68, 0.18);
 }
 
 .task-icon-btn:disabled,
@@ -2602,167 +2701,136 @@ html.dark .task-icon-btn:hover {
   opacity: 0.35;
 }
 
-.empty-scheduled-state {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 28px 16px;
-  color: var(--text-muted);
-  font-size: 12.5px;
-  text-align: center;
-}
-
-/* Horizontal Divider */
-.right-divider {
-  height: 1px;
-  background: var(--card-border-color);
-  flex-shrink: 0;
-  margin: 0 18px;
-}
-
-/* Actionable Todo Section */
+/* Actionable Todo List Panel (Single White Card + Flat Rows) */
 .todo-section {
   flex: 1;
   min-height: 0;
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  padding: calc(14px - var(--card-padding-reduction)) calc(18px - var(--card-padding-reduction)) calc(16px - var(--card-padding-reduction));
+  background: var(--surface-card);
+  border: 1px solid var(--card-border-subtle);
+  border-radius: 14px;
+  box-shadow: var(--card-shadow-minimal);
+  padding: 15px 18px;
 }
 
 .todo-header {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  margin-bottom: 10px;
+  margin-bottom: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--hairline-divider);
   flex-shrink: 0;
 }
 
 .todo-title-group {
   display: inline-flex;
-  align-items: center;
+  align-items: baseline;
   gap: 8px;
 }
 
 .todo-title {
-  font-size: calc(12.5px + var(--ui-font-size-adjustment));
-  font-weight: 800;
-  color: var(--text-secondary);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
+  font-size: calc(14px + var(--ui-font-size-adjustment));
+  font-weight: 600;
+  color: var(--ink-primary);
   margin: 0;
 }
 
-.todo-count-badge {
-  font-size: 11.5px;
-  font-weight: 700;
-  color: var(--text-muted);
-  background: var(--surface-inner);
-  border: 1px solid var(--card-border-color);
-  border-radius: 9999px;
-  padding: 1px 7px;
+.todo-count-text {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-muted);
   font-variant-numeric: tabular-nums;
 }
 
 .todo-fab-add-btn {
-  background: var(--accent-gradient);
-  color: #FFFFFF;
-  border: none;
+  background: var(--surface-subtle);
+  color: var(--ink-primary);
+  border: 1px solid var(--card-border-subtle);
   border-radius: 50%;
-  width: 28px;
-  height: 28px;
+  width: 26px;
+  height: 26px;
   display: flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  box-shadow: 0 2px 8px rgba(139, 154, 110, 0.35);
-  transition: all 0.22s cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-.todo-fab-add-btn .fab-plus-icon {
-  transition: transform 0.22s cubic-bezier(0.16, 1, 0.3, 1);
-  flex-shrink: 0;
+  transition: border-color 0.16s ease, background-color 0.16s ease, color 0.16s ease;
 }
 
 .todo-fab-add-btn:hover {
-  transform: translateY(-1.5px) scale(1.06);
-  box-shadow: 0 6px 14px rgba(139, 154, 110, 0.44);
-}
-
-.todo-fab-add-btn:hover .fab-plus-icon {
-  transform: rotate(90deg);
+  border-color: rgba(107, 123, 92, 0.45);
+  color: var(--olive-accent);
 }
 
 .todo-jump-btn {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
-  padding: 3px 10px;
+  gap: 2px;
+  padding: 2px 4px;
   font-size: 12px;
-  font-weight: 650;
-  color: var(--accent-text-emphasis);
-  background: rgba(139, 154, 110, 0.14);
-  border: 1px solid rgba(139, 154, 110, 0.3);
-  border-radius: 9999px;
+  font-weight: 500;
+  color: var(--ink-muted);
+  background: none;
+  border: none;
+  border-radius: 5px;
   cursor: pointer;
-  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: color 0.15s ease;
   font-family: inherit;
   line-height: 1.4;
 }
 
 .todo-jump-btn:hover {
-  background: rgba(139, 154, 110, 0.24);
-  color: var(--text-primary);
+  color: var(--ink-primary);
 }
 
 .todo-list {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 2px 2px 6px;
+  padding: 0 2px;
 }
 
 .todo-item {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 9px 12px;
-  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
-  border-radius: 12px;
-  background: var(--surface-inner);
-  border: 1px solid var(--card-border-color);
+  padding: 10px 4px;
+  border-bottom: 1px solid var(--hairline-divider);
+  transition: background-color 0.15s ease;
+}
+
+.todo-item:last-child {
+  border-bottom: none;
 }
 
 .todo-item:hover {
-  background: rgba(139, 154, 110, 0.11);
-  border-color: rgba(139, 154, 110, 0.46);
-  transform: translateY(-1px);
+  background: rgba(0, 0, 0, 0.02);
 }
 
 html.dark .todo-item:hover {
-  background: #312f2b;
-  border-color: rgba(139, 154, 110, 0.42);
+  background: rgba(255, 255, 255, 0.03);
 }
 
 .todo-item.is-completed {
-  opacity: 0.55;
-  filter: grayscale(100%);
+  opacity: 0.52;
 }
 
 .todo-item.is-completed .todo-name {
   text-decoration: line-through;
-  color: var(--text-muted);
+  color: var(--ink-muted);
 }
 
 .task-checkbox {
-  width: 15px;
-  height: 15px;
+  width: 14px;
+  height: 14px;
   border-radius: 4px;
   cursor: pointer;
   flex-shrink: 0;
-  accent-color: var(--color-primary-accent);
+  accent-color: var(--olive-solid-bg);
 }
 
 .task-checkbox:disabled {
@@ -2778,10 +2846,25 @@ html.dark .todo-item:hover {
   cursor: pointer;
 }
 
+.todo-subject {
+  background: var(--surface-subtle);
+  color: var(--ink-secondary);
+  padding: 2px 7px;
+  border-radius: 4px;
+  font-size: 11.5px;
+  font-weight: 500;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .todo-name {
   font-size: calc(13px + var(--ui-font-size-adjustment));
-  font-weight: 650;
-  color: var(--text-primary);
+  font-weight: 500;
+  color: var(--ink-primary);
   flex: 1;
   white-space: nowrap;
   overflow: hidden;
@@ -2789,46 +2872,22 @@ html.dark .todo-item:hover {
   min-width: 0;
 }
 
-.todo-subject {
-  background: rgba(139, 154, 110, 0.16);
-  color: var(--text-primary);
-  border: 1px solid rgba(139, 154, 110, 0.28);
-  padding: 2px 8px;
-  border-radius: 8px;
-  font-size: 11.5px;
-  font-weight: 650;
-  flex: 0 1 auto;
-  min-width: 0;
-  max-width: 108px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .todo-due-badge {
   font-size: 11.5px;
-  color: var(--text-muted);
-  background: rgba(0, 0, 0, 0.04);
-  padding: 2px 7px;
-  border-radius: 6px;
+  color: var(--ink-muted);
   white-space: nowrap;
   flex-shrink: 0;
-  font-weight: 600;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
 }
 
 .todo-due-badge.is-overdue {
-  color: #ef4444;
-  background: rgba(239, 68, 68, 0.12);
-  font-weight: 700;
-}
-
-html.dark .todo-due-badge {
-  background: rgba(255, 255, 255, 0.07);
+  color: #DC2626;
+  font-weight: 600;
 }
 
 html.dark .todo-due-badge.is-overdue {
-  color: #f87171;
-  background: rgba(239, 68, 68, 0.22);
+  color: #F87171;
 }
 
 .todo-item-actions {
@@ -2836,13 +2895,22 @@ html.dark .todo-due-badge.is-overdue {
   align-items: center;
   gap: 2px;
   flex-shrink: 0;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.15s ease;
+}
+
+.todo-item:hover .todo-item-actions,
+.todo-item:focus-within .todo-item-actions {
+  opacity: 1;
+  pointer-events: auto;
 }
 
 .empty-pending {
   font-size: 12.5px;
-  color: var(--text-muted);
+  color: var(--ink-muted);
   text-align: center;
-  padding: 24px 0;
+  padding: 28px 0;
 }
 
 .empty-pending-content {
@@ -2850,11 +2918,11 @@ html.dark .todo-due-badge.is-overdue {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .empty-pending-icon {
-  color: var(--color-primary-accent);
+  color: var(--olive-accent);
   flex-shrink: 0;
 }
 
@@ -2890,6 +2958,14 @@ html.dark .todo-due-badge.is-overdue {
   .review-subject-grid,
   .onboarding-steps {
     grid-template-columns: 1fr;
+  }
+}
+
+@media (hover: none), (any-pointer: coarse) {
+  .todo-item-actions,
+  .scheduled-task-actions {
+    opacity: 1;
+    pointer-events: auto;
   }
 }
 </style>
