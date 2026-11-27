@@ -125,19 +125,6 @@
           <span class="nav-icon"><IconBooks :size="20" :stroke-width="1.7" /></span>
         </router-link>
 
-        <!-- Asset -->
-        <router-link
-          to="/asset"
-          class="nav-item"
-          :class="{ 'is-active': route.path === '/asset' }"
-          :aria-label="t(navigationMessages.assets)"
-          @mouseenter="handleMouseEnter($event, { type: 'nav', item: 'assets' })"
-          @mouseleave="handleMouseLeave"
-        >
-          <span class="nav-active-indicator"></span>
-          <span class="nav-icon"><IconDatabase :size="20" :stroke-width="1.7" /></span>
-        </router-link>
-
         <!-- Timeline -->
         <router-link
           to="/timeline"
@@ -162,6 +149,19 @@
         >
           <span class="nav-active-indicator"></span>
           <span class="nav-icon"><IconStopwatch :size="20" :stroke-width="1.7" /></span>
+        </router-link>
+
+        <!-- Asset -->
+        <router-link
+          to="/asset"
+          class="nav-item"
+          :class="{ 'is-active': route.path === '/asset' }"
+          :aria-label="t(navigationMessages.assets)"
+          @mouseenter="handleMouseEnter($event, { type: 'nav', item: 'assets' })"
+          @mouseleave="handleMouseLeave"
+        >
+          <span class="nav-active-indicator"></span>
+          <span class="nav-icon"><IconDatabase :size="20" :stroke-width="1.7" /></span>
         </router-link>
       </template>
     </nav>
@@ -281,9 +281,9 @@ const navDescriptions = {
   brand: { 'zh-CN': '智能学习与知识工作台', en: 'Workspace for learning and knowledge', ja: '学習と知識のワークスペース' },
   home: { 'zh-CN': '日程与知识总览', en: 'Schedule and knowledge overview', ja: '予定と知識の概要' },
   subjects: { 'zh-CN': '浏览与管理学科', en: 'Browse and manage subjects', ja: '科目の閲覧と管理' },
-  assets: { 'zh-CN': '文件资料与解析队列', en: 'Study files and document processing queue', ja: '資料ファイルと解析キュー' },
   timeline: { 'zh-CN': '日程规划与任务安排', en: 'Plan your schedule and tasks', ja: '予定とタスクの管理' },
   focus: { 'zh-CN': '番茄钟专注与休息', en: 'Pomodoro focus sessions and breaks', ja: 'ポモドーロによる集中と休憩' },
+  assets: { 'zh-CN': '文件资料与解析队列', en: 'Study files and document processing queue', ja: '資料ファイルと解析キュー' },
   wsBack: { 'zh-CN': '返回学科空间列表', en: 'Return to subjects overview', ja: '科目一覧に戻る' },
   wsMaterials: { 'zh-CN': '展开或收起材料列表抽屉', en: 'Toggle source materials drawer', ja: '資料リストドロワーを開閉' },
   wsNotes: { 'zh-CN': '展开笔记目录或编写笔记', en: 'Browse and edit subject notes', ja: 'ノート一覧・編集を開く' },
