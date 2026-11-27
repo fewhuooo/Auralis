@@ -202,7 +202,7 @@ const strokeDashoffset = computed(() => {
 })
 
 const ringColor = computed(() => {
-  return pomodoroStore.isBreakPhase ? '#C89B6D' : '#8B9A6E'
+  return pomodoroStore.isBreakPhase ? '#C89B6D' : '#6B7B5C'
 })
 
 const formattedRemainingTime = computed(() => {
@@ -253,10 +253,8 @@ onMounted(() => {
 <style scoped>
 .app-header {
   height: var(--header-height);
-  background: var(--color-bg-primary, #F7F2EB);
-  backdrop-filter: blur(20px);
-  -webkit-backdrop-filter: blur(20px);
-  border-bottom: 1px solid var(--border-subtle, rgba(0, 0, 0, 0.06));
+  background: #F7F6F3;
+  border-bottom: 1px solid #ECEAE4;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -265,7 +263,7 @@ onMounted(() => {
   z-index: 5;
   user-select: none;
   -webkit-app-region: drag;
-  transition: background-color 0.35s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.35s ease;
+  transition: background-color 0.25s ease, border-color 0.25s ease;
   -webkit-font-smoothing: antialiased;
 }
 
@@ -292,7 +290,7 @@ onMounted(() => {
 .page-title {
   font-size: calc(0.9375rem + var(--ui-font-size-adjustment));
   font-weight: 600;
-  color: var(--text-primary);
+  color: #2C2E2B;
   letter-spacing: -0.2px;
   margin: 0;
   line-height: 1.2;
@@ -318,39 +316,37 @@ onMounted(() => {
   max-width: min(360px, 38vw);
   height: 34px;
   padding: 0 14px;
-  background: var(--color-bg-tertiary, #FAF7F2);
-  border: 1px solid var(--border-default, rgba(0, 0, 0, 0.08));
+  background: #FFFFFF;
+  border: 1px solid #ECEAE4;
   border-radius: 9999px;
   cursor: pointer;
-  transition: all 0.22s cubic-bezier(0.16, 1, 0.3, 1);
-  color: var(--text-muted, #7A7A75);
+  transition: border-color 0.18s ease, box-shadow 0.18s ease, color 0.18s ease;
+  color: #8A8882;
   font-family: inherit;
   font-size: 12.5px;
   outline: none;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.02);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.025);
 }
 
 .search-trigger:hover {
-  background: var(--color-bg-tertiary, #FAF7F2);
-  border-color: rgba(139, 154, 110, 0.5);
-  box-shadow: 0 4px 16px rgba(139, 154, 110, 0.18), 0 0 0 2px rgba(139, 154, 110, 0.1);
-  transform: translateY(-1px);
-  color: var(--text-secondary, #344139);
+  background: #FFFFFF;
+  border-color: rgba(107, 123, 92, 0.42);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.045);
+  color: #5C5B56;
 }
 
 .search-trigger:active {
-  transform: translateY(0.5px) scale(0.99);
+  transform: scale(0.992);
 }
 
 .search-icon {
   display: flex;
   align-items: center;
-  color: var(--text-muted, #7A7A75);
-  transition: color 0.2s ease, transform 0.2s ease;
+  color: #8A8882;
+  transition: color 0.18s ease;
 }
 .search-trigger:hover .search-icon {
-  color: #8B9A6E;
-  transform: scale(1.1);
+  color: #6B7B5C;
 }
 
 .search-placeholder {
@@ -369,21 +365,21 @@ onMounted(() => {
 }
 
 .search-shortcut kbd {
-  background: rgba(0, 0, 0, 0.04);
-  border: 1px solid var(--border-subtle, rgba(0, 0, 0, 0.08));
+  background: #F4F3EF;
+  border: 1px solid #ECEAE4;
   border-radius: 5px;
   padding: 1px 5px;
   font-size: 10.5px;
   font-weight: 600;
   font-family: var(--font-family-mono, monospace);
-  color: var(--text-muted, #7A7A75);
+  color: #8A8882;
   line-height: 1.4;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
-  transition: all 0.2s ease;
+  box-shadow: none;
+  transition: border-color 0.18s ease, color 0.18s ease;
 }
 .search-trigger:hover .search-shortcut kbd {
-  border-color: rgba(139, 154, 110, 0.3);
-  color: #637748;
+  border-color: rgba(107, 123, 92, 0.35);
+  color: #4F6338;
 }
 
 /* Right: 用户状态区与沉浸式窗口控制区 */
@@ -395,7 +391,7 @@ onMounted(() => {
   z-index: 1;
 }
 
-/* 现代沉浸式原生窗口控制组件 (贴紧窗口右上角，VS Code/Chrome 级体验) */
+/* 现代沉浸式原生窗口控制组件 */
 .window-controls {
   display: flex;
   align-items: center;
@@ -413,16 +409,16 @@ onMounted(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-  color: var(--text-secondary, #344139);
+  color: #5C5B56;
   cursor: pointer;
-  transition: all 0.16s ease;
+  transition: background-color 0.15s ease, color 0.15s ease;
   outline: none;
   padding: 0;
 }
 
 .win-btn:hover {
-  background: rgba(0, 0, 0, 0.05);
-  color: var(--text-primary, #1C1C1A);
+  background: rgba(0, 0, 0, 0.04);
+  color: #2C2E2B;
 }
 
 .win-btn:active {
@@ -430,25 +426,25 @@ onMounted(() => {
 }
 
 .win-btn.win-close:hover {
-  background: #E25D5D;
+  background: #D14343;
   color: #FFFFFF;
 }
 
 html.dark .win-btn {
-  color: #B0ACA5;
+  color: #8E8B83;
 }
 
 html.dark .win-btn:hover {
-  background: rgba(255, 255, 255, 0.08);
-  color: #FAF7F2;
+  background: rgba(255, 255, 255, 0.06);
+  color: #ECEAE4;
 }
 
 html.dark .win-btn.win-close:hover {
-  background: #E05353;
+  background: #D14343;
   color: #FFFFFF;
 }
 
-/* 番茄钟顶栏时间胶囊 — 跑道形粗体边框进度条，底部加阴影悬浮在页面上 */
+/* 番茄钟顶栏时间胶囊 */
 .header-pomodoro-pill {
   position: relative;
   display: inline-flex;
@@ -458,27 +454,27 @@ html.dark .win-btn.win-close:hover {
   height: 36px;
   padding: 0;
   border-radius: 9999px;
-  background: var(--color-bg-tertiary, #FAF7F2);
+  background: #FFFFFF;
   border: none;
   cursor: pointer;
   user-select: none;
   margin-right: 8px;
-  box-shadow: 
-    0 4px 14px -2px rgba(28, 28, 26, 0.14),
-    0 2px 6px -1px rgba(28, 28, 26, 0.08);
-  transition: all var(--transition-normal, 0.2s cubic-bezier(0.4, 0, 0.2, 1));
+  box-shadow:
+    0 4px 14px -2px rgba(28, 28, 26, 0.10),
+    0 2px 6px -1px rgba(28, 28, 26, 0.05);
+  transition: transform 0.18s ease, box-shadow 0.18s ease, opacity 0.18s ease;
 }
 
 .header-pomodoro-pill:hover {
-  transform: translateY(-1.5px);
-  box-shadow: 
-    0 7px 18px -2px rgba(28, 28, 26, 0.18),
-    0 3px 8px -1px rgba(28, 28, 26, 0.10);
+  transform: translateY(-1px);
+  box-shadow:
+    0 6px 16px -2px rgba(28, 28, 26, 0.14),
+    0 3px 8px -1px rgba(28, 28, 26, 0.07);
 }
 
 .header-pomodoro-pill:active {
   transform: translateY(0);
-  box-shadow: 
+  box-shadow:
     0 2px 6px -1px rgba(28, 28, 26, 0.08);
 }
 
@@ -493,9 +489,9 @@ html.dark .win-btn.win-close:hover {
   overflow: visible;
 }
 
-/* 底轨 — 和主界面完全一致的粗边框半透明底轨 */
+/* 底轨 */
 .pomo-track-path {
-  stroke: rgba(139, 154, 110, 0.18);
+  stroke: rgba(107, 123, 92, 0.16);
   transition: stroke 0.3s ease;
 }
 
@@ -508,7 +504,7 @@ html.dark .win-btn.win-close:hover {
   transition: stroke-dashoffset 1s linear, stroke 0.3s ease;
 }
 
-/* 胶囊内部排版 — 纯粹居中粗体时间文字 */
+/* 胶囊内部排版 */
 .pomo-pill-content {
   position: relative;
   z-index: 1;
@@ -521,8 +517,8 @@ html.dark .win-btn.win-close:hover {
 
 .pomo-time-display {
   font-size: 14px;
-  font-weight: 800;
-  color: var(--text-primary, #1C1C1A);
+  font-weight: 700;
+  color: #2C2E2B;
   letter-spacing: -0.02em;
   font-variant-numeric: tabular-nums;
   font-feature-settings: 'tnum' 1;
@@ -540,46 +536,60 @@ html.dark .win-btn.win-close:hover {
   stroke-dasharray: 4, 3;
 }
 
-/* 深色模式适配 — 严格对齐主界面 PomodoroRing 和 ring-pill */
+/* 深色模式适配 */
 html.dark .app-header {
-  background: var(--color-bg-secondary, #292825);
-  border-bottom-color: rgba(163, 177, 155, 0.15);
+  background: #181816;
+  border-bottom-color: rgba(255, 255, 255, 0.07);
+}
+html.dark .page-title {
+  color: #ECEAE4;
 }
 html.dark .search-trigger {
-  background: #1f1e1c;
-  border-color: rgba(163, 177, 155, 0.2);
-  color: #b0aca5;
-  box-shadow: 0 2px 8px -1px rgba(0, 0, 0, 0.35);
+  background: #22211F;
+  border-color: rgba(255, 255, 255, 0.07);
+  color: #8E8B83;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.22);
 }
 html.dark .search-trigger:hover {
-  background: #1f1e1c;
-  border-color: #9AB08F;
-  box-shadow: 0 4px 16px rgba(154, 176, 143, 0.2);
+  background: #22211F;
+  border-color: rgba(139, 154, 110, 0.45);
+  color: #C4C1B8;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.30);
+}
+html.dark .search-icon {
+  color: #8E8B83;
+}
+html.dark .search-trigger:hover .search-icon {
+  color: #8B9A6E;
 }
 html.dark .search-shortcut kbd {
   background: rgba(255, 255, 255, 0.06);
-  border-color: rgba(163, 177, 155, 0.2);
-  color: #b0aca5;
+  border-color: rgba(255, 255, 255, 0.08);
+  color: #8E8B83;
+}
+html.dark .search-trigger:hover .search-shortcut kbd {
+  border-color: rgba(139, 154, 110, 0.35);
+  color: #C5D4B7;
 }
 html.dark .header-pomodoro-pill {
-  background: #212621;
-  box-shadow: 
+  background: #22211F;
+  box-shadow:
     0 4px 16px -2px rgba(0, 0, 0, 0.45),
     0 2px 6px -1px rgba(0, 0, 0, 0.30);
 }
 html.dark .header-pomodoro-pill:hover {
-  box-shadow: 
+  box-shadow:
     0 6px 20px -2px rgba(0, 0, 0, 0.55),
     0 3px 8px -1px rgba(0, 0, 0, 0.35);
 }
 html.dark .pomo-track-path {
-  stroke: rgba(163, 177, 155, 0.18);
+  stroke: rgba(139, 154, 110, 0.18);
 }
 html.dark .header-pomodoro-pill.is-break .pomo-track-path {
   stroke: rgba(212, 168, 126, 0.20);
 }
 html.dark .pomo-time-display {
-  color: #FAF7F2;
+  color: #ECEAE4;
 }
 
 /* 进退场微动画 */
