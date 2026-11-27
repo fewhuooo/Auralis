@@ -1788,7 +1788,7 @@ html.dark .dashboard-drop-overlay {
 .launchpad-column {
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: 32px;
   min-width: 0;
   min-height: 0;
   overflow: hidden;
@@ -1801,7 +1801,7 @@ html.dark .dashboard-drop-overlay {
   flex-direction: column;
   gap: 12px;
   padding: 0 2px;
-  margin-bottom: 14px;
+  margin-bottom: 10px;
   flex-shrink: 0;
 }
 
