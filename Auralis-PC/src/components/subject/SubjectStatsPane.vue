@@ -1,12 +1,16 @@
 <template>
-  <section class="subject-stats" :data-again-count="stats?.ratingCounts.againCount">
+  <section
+    class="subject-stats"
+    :class="{ 'is-embedded': props.embedded }"
+    :data-again-count="stats?.ratingCounts.againCount"
+  >
     <div class="subject-stats__container">
-      <!-- 极简顶栏 -->
-      <header class="subject-stats__header" :data-range="days">
+      <!-- 独立顶栏（在工作区独立视图展示，在学科大厅嵌入态隐藏） -->
+      <header v-if="!props.embedded" class="subject-stats__header" :data-range="days">
         <div class="subject-stats__title-wrap">
           <div class="subject-stats__title-row">
             <h2>学科统计</h2>
-            <span class="subject-stats__range-badge">近 7 天</span>
+            <span class="subject-stats__range-badge">近 {{ days }} 天</span>
           </div>
           <p class="subject-stats__subtitle">追踪学科学习进展、记忆保持与持续学习轨迹</p>
         </div>
@@ -34,24 +38,27 @@
           <button type="button" @click="reload">重试</button>
         </div>
 
-        <!-- ========================================================
-             第一级：核心看板 (Hero) —— 学科掌握度与当下行动
-             ======================================================== -->
-        <section class="subject-stats__section subject-stats__section--hero" aria-labelledby="subject-stats-hero">
+        <!-- 第一级：核心看板 (Hero) —— 掌握度与当下行动 -->
+        <section class="subject-stats__section subject-stats__section--hero" aria-label="掌握度与当前行动">
           <div class="subject-stats__hero-card">
-            <!-- 左侧：掌握度总览核心 -->
+            <!-- 左侧：掌握度总览 -->
             <div class="subject-stats__hero-mastery">
-              <div class="subject-stats__subject-header">
+              <div v-if="!props.embedded" class="subject-stats__subject-header">
                 <div class="subject-stats__subject-icon-box">
-                  <IconBook :size="20" :stroke-width="1.8" />
+                  <IconBook :size="18" :stroke-width="1.8" />
                 </div>
                 <div class="subject-stats__subject-info">
-                  <strong class="subject-stats__subject-name" :title="currentSubjectName">{{ currentSubjectName }}</strong>
+                  <strong
+                    class="subject-stats__subject-name"
+                    @mouseenter="showZenTooltip($event, 'subject-name', currentSubjectName)"
+                    @mouseleave="hideZenTooltip"
+                  >
+                    {{ currentSubjectName }}
+                  </strong>
                   <span class="subject-stats__subject-meta">知识库 {{ stats.overview.activeKnowledgeBlockCount }} 个知识块 · 资料 {{ sourceTotal }} 份</span>
                 </div>
               </div>
 
-              <!-- 大字掌握度展示 -->
               <div class="subject-stats__mastery-display">
                 <div class="subject-stats__mastery-num-group">
                   <span class="subject-stats__mastery-val">{{ masteredPercent }}<small>%</small></span>
@@ -64,11 +71,14 @@
                 </div>
               </div>
 
-              <!-- 极简三态细轨与图例 -->
               <div v-if="masteryProportions.total > 0" class="subject-stats__mastery-bar-wrap">
                 <div
                   class="subject-stats__bar-track"
-                  :title="`待学习 ${masteryProportions.pendingPct}% · 待复习 ${masteryProportions.reviewingPct}% · 已掌握 ${masteryProportions.masteredPct}%`"
+                  tabindex="0"
+                  @mouseenter="showZenTooltip($event, 'mastery-bar', masteryBarTooltipText)"
+                  @mouseleave="hideZenTooltip"
+                  @focus="showZenTooltip($event, 'mastery-bar', masteryBarTooltipText)"
+                  @blur="hideZenTooltip"
                 >
                   <div class="subject-stats__bar-seg subject-stats__bar-seg--new" :style="{ width: `${masteryProportions.pendingPct}%` }"></div>
                   <div class="subject-stats__bar-seg subject-stats__bar-seg--due" :style="{ width: `${masteryProportions.reviewingPct}%` }"></div>
@@ -89,108 +99,130 @@
                   </span>
                 </div>
               </div>
+              <div v-else class="subject-stats__mastery-empty-hint">
+                暂无可评估掌握度的知识块
+              </div>
             </div>
 
-            <!-- 右侧：三态交互行动卡片 -->
+            <!-- 右侧：三态扁平发丝线行动行 -->
             <div class="subject-stats__hero-actions">
               <div class="subject-stats__actions-label">当前行动</div>
 
-              <!-- 待复习 (高优先级高光卡片) -->
-              <button
-                type="button"
-                class="subject-stats__action-card subject-stats__action-card--review"
-                :class="{ 'subject-stats__action-card--urgent': stats.overview.dueReviewCount > 0 }"
-                @click="openReviews('reviewing')"
-              >
-                <div class="subject-stats__action-left">
-                  <div class="subject-stats__action-icon subject-stats__action-icon--review">
-                    <IconClock :size="18" :stroke-width="1.8" />
-                  </div>
-                  <div class="subject-stats__action-meta">
-                    <div class="subject-stats__action-title-row">
-                      <span class="subject-stats__action-title">待复习</span>
-                      <span v-if="stats.overview.dueReviewCount > 0" class="subject-stats__action-tag subject-stats__action-tag--urgent">
-                        今日到期 {{ stats.overview.dueReviewCount }}
-                      </span>
-                      <span v-else class="subject-stats__action-tag">暂无今日到期</span>
+              <div class="subject-stats__action-list">
+                <!-- 待复习 -->
+                <button
+                  type="button"
+                  class="subject-stats__action-card subject-stats__action-card--review"
+                  :class="{ 'subject-stats__action-card--urgent': stats.overview.dueReviewCount > 0 }"
+                  @click="openReviews('reviewing')"
+                >
+                  <div class="subject-stats__action-left">
+                    <div class="subject-stats__action-icon subject-stats__action-icon--review">
+                      <IconClock :size="16" :stroke-width="1.8" />
                     </div>
-                    <span class="subject-stats__action-desc">巩固并保持记忆提取节奏</span>
+                    <div class="subject-stats__action-meta">
+                      <div class="subject-stats__action-title-row">
+                        <span class="subject-stats__action-title">待复习</span>
+                        <span v-if="stats.overview.dueReviewCount > 0" class="subject-stats__action-tag subject-stats__action-tag--urgent">
+                          今日到期 {{ stats.overview.dueReviewCount }}
+                        </span>
+                        <span v-else class="subject-stats__action-tag">暂无今日到期</span>
+                      </div>
+                      <span class="subject-stats__action-desc">巩固并保持记忆提取节奏</span>
+                    </div>
                   </div>
-                </div>
-                <div class="subject-stats__action-right">
-                  <span class="subject-stats__action-count">{{ stats.overview.reviewingCount }}</span>
-                  <span class="subject-stats__action-cta">
-                    <span>进入复习</span>
-                    <IconArrowRight :size="13" :stroke-width="2" />
-                  </span>
-                </div>
-              </button>
+                  <div class="subject-stats__action-right">
+                    <span class="subject-stats__action-count">{{ stats.overview.reviewingCount }}</span>
+                    <span class="subject-stats__action-cta">
+                      <span>进入复习</span>
+                      <IconArrowRight :size="12" :stroke-width="2" />
+                    </span>
+                  </div>
+                </button>
 
-              <!-- 待学习 -->
-              <button
-                type="button"
-                class="subject-stats__action-card subject-stats__action-card--learn"
-                @click="openReviews('pending-learning')"
-              >
-                <div class="subject-stats__action-left">
-                  <div class="subject-stats__action-icon subject-stats__action-icon--learn">
-                    <IconBrain :size="18" :stroke-width="1.8" />
+                <!-- 待学习 -->
+                <button
+                  type="button"
+                  class="subject-stats__action-card subject-stats__action-card--learn"
+                  @click="openReviews('pending-learning')"
+                >
+                  <div class="subject-stats__action-left">
+                    <div class="subject-stats__action-icon subject-stats__action-icon--learn">
+                      <IconBrain :size="16" :stroke-width="1.8" />
+                    </div>
+                    <div class="subject-stats__action-meta">
+                      <span class="subject-stats__action-title">待学习</span>
+                      <span class="subject-stats__action-desc">初次理解与吸收新概念</span>
+                    </div>
                   </div>
-                  <div class="subject-stats__action-meta">
-                    <span class="subject-stats__action-title">待学习</span>
-                    <span class="subject-stats__action-desc">初次理解与吸收新概念</span>
+                  <div class="subject-stats__action-right">
+                    <span class="subject-stats__action-count">{{ stats.overview.pendingLearningCount }}</span>
+                    <span class="subject-stats__action-cta">
+                      <span>进入学习</span>
+                      <IconArrowRight :size="12" :stroke-width="2" />
+                    </span>
                   </div>
-                </div>
-                <div class="subject-stats__action-right">
-                  <span class="subject-stats__action-count">{{ stats.overview.pendingLearningCount }}</span>
-                  <span class="subject-stats__action-cta">
-                    <span>进入学习</span>
-                    <IconArrowRight :size="13" :stroke-width="2" />
-                  </span>
-                </div>
-              </button>
+                </button>
 
-              <!-- 已掌握 -->
-              <button
-                type="button"
-                class="subject-stats__action-card subject-stats__action-card--mastered"
-                @click="openReviews('mastered')"
-              >
-                <div class="subject-stats__action-left">
-                  <div class="subject-stats__action-icon subject-stats__action-icon--mastered">
-                    <IconCircleCheck :size="18" :stroke-width="1.8" />
+                <!-- 已掌握 -->
+                <button
+                  type="button"
+                  class="subject-stats__action-card subject-stats__action-card--mastered"
+                  @click="openReviews('mastered')"
+                >
+                  <div class="subject-stats__action-left">
+                    <div class="subject-stats__action-icon subject-stats__action-icon--mastered">
+                      <IconCircleCheck :size="16" :stroke-width="1.8" />
+                    </div>
+                    <div class="subject-stats__action-meta">
+                      <span class="subject-stats__action-title">已掌握</span>
+                      <span class="subject-stats__action-desc">随时可发起抽查自测</span>
+                    </div>
                   </div>
-                  <div class="subject-stats__action-meta">
-                    <span class="subject-stats__action-title">已掌握</span>
-                    <span class="subject-stats__action-desc">随时可发起抽查自测</span>
+                  <div class="subject-stats__action-right">
+                    <span class="subject-stats__action-count">{{ stats.overview.masteredCount }}</span>
+                    <span class="subject-stats__action-cta">
+                      <span>抽查自测</span>
+                      <IconArrowRight :size="12" :stroke-width="2" />
+                    </span>
                   </div>
-                </div>
-                <div class="subject-stats__action-right">
-                  <span class="subject-stats__action-count">{{ stats.overview.masteredCount }}</span>
-                  <span class="subject-stats__action-cta">
-                    <span>抽查自测</span>
-                    <IconArrowRight :size="13" :stroke-width="2" />
-                  </span>
-                </div>
-              </button>
+                </button>
+              </div>
             </div>
           </div>
         </section>
 
-        <!-- ========================================================
-             第二级：学习活力与近 7 天走势 (Activity & Trend Rhythm)
-             ======================================================== -->
+        <!-- 第二级：学习活力与走势 (支持近 7 天 / 近 30 天切换) -->
         <section class="subject-stats__section" aria-labelledby="subject-stats-trend">
           <div class="subject-stats__section-header">
             <div class="subject-stats__section-title-wrap">
               <h3 id="subject-stats-trend">学习活力与走势</h3>
               <p class="subject-stats__section-caption">近 {{ days }} 天每日有效复习次数与学习完成频次</p>
             </div>
-            <span class="subject-stats__section-badge">近 {{ days }} 天</span>
+            <div class="subject-stats__range-toggle" role="group" aria-label="统计时间范围">
+              <button
+                type="button"
+                class="subject-stats__range-btn"
+                :class="{ 'is-active': days === 7 }"
+                :aria-pressed="days === 7"
+                @click="days = 7"
+              >
+                近 7 天
+              </button>
+              <button
+                type="button"
+                class="subject-stats__range-btn"
+                :class="{ 'is-active': days === 30 }"
+                :aria-pressed="days === 30"
+                @click="days = 30"
+              >
+                近 30 天
+              </button>
+            </div>
           </div>
 
           <div class="subject-stats__trend-card">
-            <!-- 顶部三项核心活跃统计指标横向条 -->
+            <!-- 顶部三项核心活跃指标横向条 -->
             <div class="subject-stats__activity-ribbon">
               <div class="subject-stats__activity-cell subject-stats__activity-cell--today">
                 <div class="subject-stats__activity-dot"></div>
@@ -202,44 +234,54 @@
               <div class="subject-stats__activity-sep"></div>
               <div class="subject-stats__activity-cell">
                 <div class="subject-stats__activity-text">
-                  <span class="subject-stats__activity-label">7 天累计复习</span>
+                  <span class="subject-stats__activity-label">{{ days }} 天累计复习</span>
                   <strong class="subject-stats__activity-val">{{ totals.events }} <small>次</small></strong>
                 </div>
               </div>
               <div class="subject-stats__activity-sep"></div>
               <div class="subject-stats__activity-cell">
                 <div class="subject-stats__activity-text">
-                  <span class="subject-stats__activity-label">7 天完成学习</span>
+                  <span class="subject-stats__activity-label">{{ days }} 天完成学习</span>
                   <strong class="subject-stats__activity-val">{{ totals.learningCompletions }} <small>次</small></strong>
                 </div>
               </div>
             </div>
 
             <!-- 每日活跃走势柱状图 -->
-            <div class="subject-stats__chart" role="img" :aria-label="`近 ${days} 天每日学习趋势`">
+            <div
+              class="subject-stats__chart"
+              :class="{ 'is-30-days': days === 30 }"
+              :style="{ gridTemplateColumns: `repeat(${stats.daily.length}, minmax(0, 1fr))` }"
+              role="img"
+              :aria-label="`近 ${days} 天每日学习趋势`"
+            >
               <div
-                v-for="day in stats.daily"
+                v-for="(day, index) in stats.daily"
                 :key="day.date"
                 class="subject-stats__chart-col"
                 :class="{ 'subject-stats__chart-col--today': isDateToday(day.date) }"
-                :title="`${day.date}：复习 ${day.nonSkipReviewEventCount} 次，完成学习 ${day.learningCompletionCount} 次`"
+                tabindex="0"
+                @mouseenter="showZenTooltip($event, `day-${day.date}`, formatDayTooltip(day))"
+                @mouseleave="hideZenTooltip"
+                @focus="showZenTooltip($event, `day-${day.date}`, formatDayTooltip(day))"
+                @blur="hideZenTooltip"
               >
-                <span class="subject-stats__chart-val">{{ dayActivityCount(day) }}</span>
+                <span v-if="days === 7" class="subject-stats__chart-val">{{ dayActivityCount(day) }}</span>
                 <div class="subject-stats__chart-groove">
                   <span class="subject-stats__chart-bar" :style="{ height: `${barHeight(dayActivityCount(day))}%` }"></span>
                 </div>
-                <span class="subject-stats__chart-date">
-                  <span v-if="isDateToday(day.date)" class="subject-stats__today-tag">今</span>
-                  <small>{{ shortDate(day.date) }}</small>
+                <span class="subject-stats__chart-date-slot">
+                  <span v-if="shouldShowDateLabel(index, stats.daily.length)" class="subject-stats__chart-date">
+                    <span v-if="isDateToday(day.date)" class="subject-stats__today-tag">今</span>
+                    <small>{{ shortDate(day.date) }}</small>
+                  </span>
                 </span>
               </div>
             </div>
           </div>
         </section>
 
-        <!-- ========================================================
-             第三级：学科底座与协同任务 (Supporting 2-Column Balance)
-             ======================================================== -->
+        <!-- 第三级：学科底座与协同任务 -->
         <section class="subject-stats__section" aria-labelledby="subject-stats-support">
           <div class="subject-stats__section-header">
             <div class="subject-stats__section-title-wrap">
@@ -308,6 +350,16 @@
         </section>
       </template>
     </div>
+
+    <div
+      v-if="zenTooltip"
+      role="tooltip"
+      class="zen-light-tooltip"
+      :class="`is-${zenTooltip.placement}`"
+      :style="zenTooltipStyle"
+    >
+      {{ zenTooltip.text }}
+    </div>
   </section>
 </template>
 
@@ -327,7 +379,13 @@ import { useAuthStore } from '@/store/useAuthStore'
 import { useSubjectStore } from '@/store/useSubjectStore'
 import { useSyncStore } from '@/store/useSyncStore'
 
-const props = defineProps<{ subjectId: string }>()
+const props = withDefaults(defineProps<{
+  subjectId: string
+  embedded?: boolean
+}>(), {
+  embedded: false,
+})
+
 const router = useRouter()
 const statsStore = useStatsStore()
 const authStore = useAuthStore()
@@ -375,6 +433,10 @@ const masteryProportions = computed(() => {
   }
 })
 
+const masteryBarTooltipText = computed(() =>
+  `待学习 ${masteryProportions.value.pendingPct}% · 待复习 ${masteryProportions.value.reviewingPct}% · 已掌握 ${masteryProportions.value.masteredPct}%`,
+)
+
 const totals = computed(() => (stats.value?.daily ?? []).reduce((result, day) => ({
   events: result.events + day.nonSkipReviewEventCount,
   activity: result.activity + day.nonSkipReviewEventCount + day.learningCompletionCount,
@@ -417,10 +479,68 @@ function shortDate(value: string): string {
   return value.slice(5)
 }
 
+function shouldShowDateLabel(index: number, total: number): boolean {
+  if (total <= 7) return true
+  if (index === 0 || index === total - 1) return true
+  return index % 6 === 0 && total - 1 - index >= 3
+}
+
+function formatDayTooltip(day: NonNullable<typeof stats.value>['daily'][number]): string {
+  return `${day.date} · 复习 ${day.nonSkipReviewEventCount} 次 · 完成学习 ${day.learningCompletionCount} 次`
+}
+
 function isDateToday(dateStr: string): boolean {
   if (!stats.value || stats.value.daily.length === 0) return false
   return dateStr === stats.value.daily[stats.value.daily.length - 1]?.date
 }
+
+interface ZenTooltipState {
+  key: string
+  text: string
+  left: number
+  top: number
+  placement: 'top' | 'bottom'
+}
+
+const zenTooltip = ref<ZenTooltipState | null>(null)
+
+function hideZenTooltip(): void {
+  zenTooltip.value = null
+}
+
+function showZenTooltip(
+  event: Event,
+  key: string,
+  text: string,
+  preferredPlacement: 'top' | 'bottom' = 'top',
+): void {
+  const el = event.currentTarget as HTMLElement | null
+  if (!el || typeof el.getBoundingClientRect !== 'function' || typeof window === 'undefined') return
+  const rect = el.getBoundingClientRect()
+  const maxWidth = 260
+  const halfWidth = maxWidth / 2
+  const viewportWidth = window.innerWidth || 1280
+  const clampedCenter = Math.min(
+    Math.max(rect.left + rect.width / 2, halfWidth + 12),
+    Math.max(halfWidth + 12, viewportWidth - halfWidth - 12),
+  )
+  const placement: 'top' | 'bottom' = preferredPlacement === 'top' && rect.top < 72 ? 'bottom' : preferredPlacement
+  zenTooltip.value = {
+    key,
+    text,
+    left: clampedCenter,
+    top: placement === 'bottom' ? rect.bottom + 8 : rect.top - 8,
+    placement,
+  }
+}
+
+const zenTooltipStyle = computed(() => {
+  if (!zenTooltip.value) return undefined
+  return {
+    left: `${zenTooltip.value.left}px`,
+    top: `${zenTooltip.value.top}px`,
+  }
+})
 
 async function reload(): Promise<void> {
   await statsStore.loadSubjectStats(props.subjectId, { days: days.value, timeZone })
@@ -441,7 +561,15 @@ function accountKey(): string {
 }
 
 function openReviews(state: 'pending-learning' | 'reviewing' | 'mastered'): void {
-  void router.replace({ path: `/subject/${encodeURIComponent(props.subjectId)}`, query: { view: 'review', reviewState: state } })
+  const target = {
+    path: `/subject/${encodeURIComponent(props.subjectId)}`,
+    query: { view: 'review', reviewState: state },
+  }
+  if (props.embedded) {
+    void router.push(target)
+    return
+  }
+  void router.replace(target)
 }
 
 watch([
@@ -457,7 +585,10 @@ watch([isSyncing, accountKey], ([syncing, identity], [previousSyncing, previousI
 })
 
 onMounted(() => window.addEventListener('auralis-review-local-updated', onLocalReviewUpdated))
-onUnmounted(() => window.removeEventListener('auralis-review-local-updated', onLocalReviewUpdated))
+onUnmounted(() => {
+  hideZenTooltip()
+  window.removeEventListener('auralis-review-local-updated', onLocalReviewUpdated)
+})
 </script>
 
 <style scoped>
@@ -465,65 +596,155 @@ onUnmounted(() => window.removeEventListener('auralis-review-local-updated', onL
   height: 100%;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 36px 48px 72px;
-  color: var(--text-primary);
-  background: var(--color-bg-primary);
+  padding: 28px 36px 48px;
+  color: var(--ink-primary);
+  background: var(--canvas-bg);
+  box-sizing: border-box;
+
+  --canvas-bg: #F7F6F3;
+  --color-primary-accent: #6B7B5C;
+  --color-primary-accent-hover: #5B6B4D;
+  --accent-text-emphasis: #4F6338;
+  --color-primary-light: rgba(107, 123, 92, 0.12);
+  --olive-accent: #6B7B5C;
+  --olive-solid-bg: #6B7B5C;
+  --olive-solid-hover: #5B6B4D;
+  --surface-card: #FFFFFF;
+  --surface-subtle: #F4F3EF;
+  --hairline-divider: #F2F1EC;
+  --review-bar-new-bg: #E5E3DB;
+  --mastery-new-fill: #CFCBC0;
+  --card-border-subtle: #ECEAE4;
+  --card-shadow-minimal: 0 1px 3px rgba(0, 0, 0, 0.025);
+  --card-shadow-hover: 0 4px 12px rgba(0, 0, 0, 0.05);
+  --ink-primary: #2C2E2B;
+  --ink-secondary: #5C5B56;
+  --ink-muted: #8A8882;
+  --due-accent: #A97B48;
+  --due-tint: rgba(196, 154, 108, 0.14);
+}
+
+html.dark .subject-stats {
+  --canvas-bg: #181816;
+  --color-primary-accent: #8B9A6E;
+  --color-primary-accent-hover: #9CAB80;
+  --accent-text-emphasis: #C5D4B7;
+  --color-primary-light: rgba(139, 154, 110, 0.16);
+  --olive-accent: #8B9A6E;
+  --olive-solid-bg: #5E6E4F;
+  --olive-solid-hover: #6D7E5C;
+  --surface-card: #22211F;
+  --surface-subtle: rgba(255, 255, 255, 0.06);
+  --hairline-divider: rgba(255, 255, 255, 0.06);
+  --review-bar-new-bg: rgba(255, 255, 255, 0.14);
+  --mastery-new-fill: rgba(255, 255, 255, 0.24);
+  --card-border-subtle: rgba(255, 255, 255, 0.07);
+  --card-shadow-minimal: 0 1px 3px rgba(0, 0, 0, 0.22);
+  --card-shadow-hover: 0 6px 16px rgba(0, 0, 0, 0.34);
+  --ink-primary: #ECEAE4;
+  --ink-secondary: #C4C1B8;
+  --ink-muted: #8E8B83;
+  --due-accent: #D7AE7E;
+  --due-tint: rgba(215, 174, 126, 0.16);
+}
+
+.subject-stats.is-embedded {
+  height: auto;
+  overflow: visible;
+  padding: 0;
+  background: transparent;
 }
 
 .subject-stats__container {
-  max-width: 1160px;
+  max-width: 1120px;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 32px;
+  gap: 24px;
 }
 
-/* 顶部标题栏 */
+.subject-stats.is-embedded .subject-stats__container {
+  max-width: none;
+  gap: 22px;
+}
+
+/* Custom Light Tooltip */
+.zen-light-tooltip {
+  position: fixed;
+  max-width: 260px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--surface-card);
+  color: var(--ink-primary);
+  border: 1px solid var(--card-border-subtle);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.08);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
+  white-space: normal;
+  word-break: break-word;
+  text-align: left;
+  pointer-events: none;
+  z-index: 70;
+}
+
+html.dark .zen-light-tooltip {
+  background: #2C2B28;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.36);
+}
+
+.zen-light-tooltip.is-top {
+  transform: translate(-50%, -100%);
+}
+
+.zen-light-tooltip.is-bottom {
+  transform: translate(-50%, 0);
+}
+
+/* 顶部标题栏 (Standalone) */
 .subject-stats__header {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  padding-bottom: 4px;
+  padding-bottom: 2px;
 }
 
 .subject-stats__title-wrap {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 5px;
 }
 
 .subject-stats__title-row {
   display: flex;
-  align-items: center;
-  gap: 14px;
+  align-items: baseline;
+  gap: 12px;
 }
 
 .subject-stats__title-row h2 {
   margin: 0;
-  font-size: 26px;
-  font-weight: 800;
-  letter-spacing: -0.025em;
-  line-height: 1.2;
-  color: var(--text-primary);
+  font-size: calc(24px + var(--ui-font-size-adjustment));
+  font-weight: 600;
+  letter-spacing: 0.015em;
+  line-height: 1.25;
+  color: var(--ink-primary);
 }
 
 .subject-stats__subtitle {
   margin: 0;
   font-size: 13px;
   font-weight: 400;
-  line-height: 1.5;
-  color: var(--text-muted);
+  line-height: 1.45;
+  color: var(--ink-muted);
 }
 
 .subject-stats__range-badge {
   font-size: 12px;
-  font-weight: 600;
-  color: var(--color-zen-sage, #8B9A6E);
-  background: #FFFFFF;
-  border: 1px solid color-mix(in srgb, var(--color-zen-sage, #8B9A6E) 40%, transparent);
-  padding: 3px 12px;
-  border-radius: var(--radius-full, 9999px);
-  box-shadow: 0 1px 4px color-mix(in srgb, var(--color-zen-sage, #8B9A6E) 12%, transparent);
+  font-weight: 500;
+  color: var(--accent-text-emphasis);
+  background: var(--color-primary-light);
+  padding: 2px 9px;
+  border-radius: 6px;
 }
 
 /* 状态与通知 */
@@ -531,13 +752,13 @@ onUnmounted(() => window.removeEventListener('auralis-review-local-updated', onL
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 12px 18px;
+  padding: 12px 16px;
   border-radius: 12px;
-  background: #FFFFFF;
-  border: 1px solid color-mix(in srgb, var(--color-zen-sage, #8B9A6E) 25%, transparent);
-  box-shadow: 0 2px 8px -2px rgba(0, 0, 0, 0.04);
+  background: var(--surface-card);
+  border: 1px solid var(--card-border-subtle);
+  box-shadow: var(--card-shadow-minimal);
   font-size: 13px;
-  color: var(--text-secondary);
+  color: var(--ink-secondary);
 }
 
 .subject-stats__notice--hidden {
@@ -545,29 +766,33 @@ onUnmounted(() => window.removeEventListener('auralis-review-local-updated', onL
 }
 
 .subject-stats__notice--error {
-  border-color: rgba(229, 115, 115, 0.45);
-  color: var(--color-danger, #E57373);
-  background: #FFFFFF;
-  box-shadow: 0 2px 8px -2px rgba(229, 115, 115, 0.15);
+  border-color: rgba(209, 67, 67, 0.35);
+  color: #B93838;
+  background: var(--surface-card);
+}
+
+html.dark .subject-stats__notice--error {
+  border-color: rgba(248, 113, 113, 0.32);
+  color: #FCA5A5;
 }
 
 .subject-stats__notice--error button {
   margin-left: auto;
-  padding: 3px 10px;
-  border-radius: var(--radius-full, 9999px);
+  padding: 4px 12px;
+  border-radius: 8px;
   border: 1px solid currentColor;
   background: transparent;
   color: inherit;
-  font-size: 11.5px;
-  font-weight: 600;
+  font-size: 12px;
+  font-weight: 500;
   cursor: pointer;
 }
 
 .subject-stats__spinner {
   width: 15px;
   height: 15px;
-  border: 2px solid var(--border-subtle);
-  border-top-color: var(--color-zen-sage, #8B9A6E);
+  border: 2px solid var(--card-border-subtle);
+  border-top-color: var(--olive-accent);
   border-radius: 50%;
   animation: stats-spin 0.8s linear infinite;
 }
@@ -576,13 +801,11 @@ onUnmounted(() => window.removeEventListener('auralis-review-local-updated', onL
   to { transform: rotate(360deg); }
 }
 
-/* ========================================================
-   通用分段标题与结构规范
-   ======================================================== */
+/* 通用分段 */
 .subject-stats__section {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 12px;
 }
 
 .subject-stats__section-header {
@@ -590,121 +813,132 @@ onUnmounted(() => window.removeEventListener('auralis-review-local-updated', onL
   align-items: flex-end;
   justify-content: space-between;
   gap: 16px;
+  padding: 0 2px;
 }
 
 .subject-stats__section-title-wrap {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 3px;
 }
 
 .subject-stats__section-header h3 {
   margin: 0;
-  font-size: 17px;
-  font-weight: 700;
-  letter-spacing: -0.015em;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
   line-height: 1.3;
-  color: var(--text-primary);
+  color: var(--ink-primary);
 }
 
 .subject-stats__section-caption {
   margin: 0;
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 400;
   line-height: 1.4;
-  color: var(--text-muted);
+  color: var(--ink-muted);
 }
 
-.subject-stats__section-badge {
-  font-size: 12px;
+/* 无边框下划线时间范围切换 */
+.subject-stats__range-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  flex-shrink: 0;
+}
+
+.subject-stats__range-btn {
+  background: none;
+  border: none;
+  border-bottom: 1.5px solid transparent;
+  color: var(--ink-muted);
+  font-size: 12.5px;
   font-weight: 500;
-  color: var(--color-zen-sage, #8B9A6E);
-  background: #FFFFFF;
-  border: 1px solid color-mix(in srgb, var(--color-zen-sage, #8B9A6E) 35%, transparent);
-  padding: 3px 12px;
-  border-radius: var(--radius-full, 9999px);
-  box-shadow: 0 1px 4px color-mix(in srgb, var(--color-zen-sage, #8B9A6E) 12%, transparent);
+  padding: 3px 2px;
+  cursor: pointer;
+  font-family: inherit;
+  transition: color 0.15s ease, border-color 0.15s ease;
+  line-height: 1.3;
 }
 
-/* ========================================================
-   第一级：核心看板 (Hero Card) —— 掌握度与当下行动
-   ======================================================== */
+.subject-stats__range-btn:hover {
+  color: var(--ink-primary);
+}
+
+.subject-stats__range-btn.is-active {
+  color: var(--ink-primary);
+  font-weight: 600;
+  border-bottom-color: var(--olive-accent);
+}
+
+/* 第一级：核心看板 Hero Card */
 .subject-stats__hero-card {
   display: grid;
-  grid-template-columns: 1.18fr 0.82fr;
-  gap: 36px;
-  background: #FFFFFF;
-  border: 1px solid color-mix(in srgb, var(--color-zen-sage, #8B9A6E) 35%, transparent);
-  border-radius: 20px;
-  padding: 32px 36px;
-  box-shadow: 0 4px 20px -2px color-mix(in srgb, var(--color-zen-sage, #8B9A6E) 12%, rgba(0, 0, 0, 0.04)), 0 2px 6px -1px rgba(0, 0, 0, 0.02);
-  transition: all 0.25s ease;
-}
-
-.subject-stats__hero-card:hover {
-  border-color: color-mix(in srgb, var(--color-zen-sage, #8B9A6E) 55%, transparent);
-  box-shadow: 0 6px 24px -2px color-mix(in srgb, var(--color-zen-sage, #8B9A6E) 18%, rgba(0, 0, 0, 0.06)), 0 2px 8px -1px rgba(0, 0, 0, 0.03);
+  grid-template-columns: 1.08fr 0.92fr;
+  gap: 28px;
+  background: var(--surface-card);
+  border: 1px solid var(--card-border-subtle);
+  border-radius: 14px;
+  padding: 22px 24px;
+  box-shadow: var(--card-shadow-minimal);
 }
 
 @media (max-width: 960px) {
   .subject-stats__hero-card {
     grid-template-columns: 1fr;
-    gap: 28px;
-    padding: 26px 28px;
+    gap: 22px;
+    padding: 20px;
   }
 }
 
-/* 左侧：掌握度总览 */
 .subject-stats__hero-mastery {
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  gap: 24px;
-  padding-right: 28px;
-  border-right: 1px solid color-mix(in srgb, var(--color-zen-sage, #8B9A6E) 20%, transparent);
+  gap: 20px;
+  padding-right: 24px;
+  border-right: 1px solid var(--hairline-divider);
 }
 
 @media (max-width: 960px) {
   .subject-stats__hero-mastery {
     padding-right: 0;
     border-right: none;
-    border-bottom: 1px solid color-mix(in srgb, var(--color-zen-sage, #8B9A6E) 20%, transparent);
-    padding-bottom: 28px;
+    border-bottom: 1px solid var(--hairline-divider);
+    padding-bottom: 20px;
   }
 }
 
 .subject-stats__subject-header {
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: 12px;
 }
 
 .subject-stats__subject-icon-box {
-  width: 42px;
-  height: 42px;
-  border-radius: 12px;
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
   display: flex;
   align-items: center;
   justify-content: center;
-  background: color-mix(in srgb, var(--color-zen-sage, #8B9A6E) 12%, #FFFFFF);
-  border: 1.5px solid color-mix(in srgb, var(--color-zen-sage, #8B9A6E) 35%, transparent);
-  color: var(--color-zen-sage, #8B9A6E);
-  box-shadow: 0 2px 8px -1px color-mix(in srgb, var(--color-zen-sage, #8B9A6E) 24%, transparent);
+  background: var(--color-primary-light);
+  color: var(--accent-text-emphasis);
   flex-shrink: 0;
 }
 
 .subject-stats__subject-info {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 2px;
   overflow: hidden;
 }
 
 .subject-stats__subject-name {
-  font-size: 17px;
-  font-weight: 700;
+  font-size: 16px;
+  font-weight: 600;
   line-height: 1.3;
-  color: var(--text-primary);
+  color: var(--ink-primary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -714,35 +948,34 @@ onUnmounted(() => window.removeEventListener('auralis-review-local-updated', onL
   font-size: 12px;
   font-weight: 400;
   line-height: 1.4;
-  color: var(--text-muted);
+  color: var(--ink-muted);
 }
 
-/* 核心大字指标展示 */
 .subject-stats__mastery-display {
   display: flex;
   align-items: center;
-  gap: 24px;
-  padding: 8px 0;
+  padding: 4px 0;
 }
 
 .subject-stats__mastery-num-group {
   display: flex;
   align-items: baseline;
-  gap: 18px;
+  gap: 16px;
 }
 
 .subject-stats__mastery-val {
-  font-size: 52px;
-  font-weight: 900;
+  font-size: 44px;
+  font-weight: 600;
   line-height: 1;
-  letter-spacing: -0.03em;
-  color: var(--color-zen-sage, #8B9A6E);
+  letter-spacing: -0.025em;
+  color: var(--ink-primary);
+  font-variant-numeric: tabular-nums;
 }
 
 .subject-stats__mastery-val small {
-  font-size: 22px;
-  font-weight: 700;
-  color: var(--color-zen-sage, #8B9A6E);
+  font-size: 18px;
+  font-weight: 500;
+  color: var(--ink-muted);
   margin-left: 2px;
 }
 
@@ -753,26 +986,32 @@ onUnmounted(() => window.removeEventListener('auralis-review-local-updated', onL
 }
 
 .subject-stats__mastery-title {
-  font-size: 14px;
-  font-weight: 700;
+  font-size: 13.5px;
+  font-weight: 600;
   line-height: 1.3;
-  color: var(--text-primary);
+  color: var(--ink-primary);
 }
 
 .subject-stats__mastery-fraction {
   font-size: 12.5px;
   font-weight: 400;
   line-height: 1.4;
-  color: var(--text-secondary);
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
 }
 
 .subject-stats__mastery-fraction strong {
   font-size: 13px;
-  font-weight: 700;
-  color: var(--color-zen-sage, #8B9A6E);
+  font-weight: 600;
+  color: var(--accent-text-emphasis);
 }
 
-/* 极简细轨进度条 */
+.subject-stats__mastery-empty-hint {
+  font-size: 12.5px;
+  color: var(--ink-muted);
+}
+
+/* 三态细轨进度条 */
 .subject-stats__mastery-bar-wrap {
   display: flex;
   flex-direction: column;
@@ -781,12 +1020,12 @@ onUnmounted(() => window.removeEventListener('auralis-review-local-updated', onL
 
 .subject-stats__bar-track {
   display: flex;
-  height: 8px;
+  height: 6px;
   width: 100%;
-  border-radius: var(--radius-full, 9999px);
+  border-radius: 999px;
   overflow: hidden;
-  background: color-mix(in srgb, var(--color-zen-sage, #8B9A6E) 8%, #FFFFFF);
-  border: 1px solid color-mix(in srgb, var(--color-zen-sage, #8B9A6E) 20%, transparent);
+  background: var(--hairline-divider);
+  outline: none;
 }
 
 .subject-stats__bar-seg {
@@ -794,17 +1033,18 @@ onUnmounted(() => window.removeEventListener('auralis-review-local-updated', onL
   transition: width 0.35s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-.subject-stats__bar-seg--new { background: #88929E; }
+.subject-stats__bar-seg--new { background: var(--mastery-new-fill); }
 .subject-stats__bar-seg--due { background: #C49A6C; }
-.subject-stats__bar-seg--mastered { background: var(--color-zen-sage, #8B9A6E); }
+.subject-stats__bar-seg--mastered { background: var(--olive-accent); }
 
 .subject-stats__bar-legend {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 18px;
+  gap: 16px;
   font-size: 12px;
-  color: var(--text-muted);
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
 }
 
 .subject-stats__legend-item {
@@ -815,226 +1055,212 @@ onUnmounted(() => window.removeEventListener('auralis-review-local-updated', onL
 
 .subject-stats__legend-dot {
   display: inline-block;
-  width: 7px;
-  height: 7px;
-  border-radius: var(--radius-full, 9999px);
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
 }
 
-.subject-stats__legend-dot--new { background: #88929E; }
+.subject-stats__legend-dot--new { background: var(--mastery-new-fill); }
 .subject-stats__legend-dot--due { background: #C49A6C; }
-.subject-stats__legend-dot--mastered { background: var(--color-zen-sage, #8B9A6E); }
+.subject-stats__legend-dot--mastered { background: var(--olive-accent); }
 
-/* 右侧：三态交互行动卡片组 */
+/* 右侧：三态扁平发丝线行动行 */
 .subject-stats__hero-actions {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 6px;
   justify-content: center;
+  min-width: 0;
 }
 
 .subject-stats__actions-label {
   font-size: 12px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  color: var(--text-muted);
-  text-transform: uppercase;
-  margin-bottom: 2px;
+  font-weight: 500;
+  color: var(--ink-muted);
+  padding: 0 6px;
+}
+
+.subject-stats__action-list {
+  display: flex;
+  flex-direction: column;
 }
 
 .subject-stats__action-card {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
-  padding: 16px 20px;
-  border-radius: 14px;
-  border: 1px solid color-mix(in srgb, var(--color-zen-sage, #8B9A6E) 32%, transparent);
-  background: #FFFFFF;
+  gap: 14px;
+  width: 100%;
+  padding: 12px 8px;
+  border: none;
+  border-bottom: 1px solid var(--hairline-divider);
+  border-radius: 8px;
+  background: transparent;
   color: inherit;
   cursor: pointer;
   text-align: left;
-  box-shadow: 0 3px 12px -1px rgba(0, 0, 0, 0.05), 0 1px 4px 0 rgba(0, 0, 0, 0.03), 0 0 0 1px color-mix(in srgb, var(--color-zen-sage, #8B9A6E) 12%, transparent);
-  transition: all 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+  font-family: inherit;
+  transition: background-color 0.15s ease;
+}
+
+.subject-stats__action-card:last-child {
+  border-bottom: none;
 }
 
 .subject-stats__action-card:hover {
-  transform: translateY(-3px);
-  border-color: var(--color-zen-sage, #8B9A6E);
-  box-shadow: 0 10px 26px -3px color-mix(in srgb, var(--color-zen-sage, #8B9A6E) 24%, rgba(0, 0, 0, 0.08)), 0 4px 8px -2px rgba(0, 0, 0, 0.04);
+  background: rgba(0, 0, 0, 0.025);
 }
 
-/* 待复习高优先级卡片高亮 */
-.subject-stats__action-card--urgent {
-  border-color: color-mix(in srgb, #C49A6C 55%, transparent);
-  box-shadow: 0 4px 14px -2px color-mix(in srgb, #C49A6C 25%, rgba(0, 0, 0, 0.06)), 0 1px 4px 0 rgba(0, 0, 0, 0.03), 0 0 0 1px color-mix(in srgb, #C49A6C 15%, transparent);
-}
-
-.subject-stats__action-card--urgent:hover {
-  border-color: #C49A6C;
-  box-shadow: 0 10px 28px -3px color-mix(in srgb, #C49A6C 35%, rgba(0, 0, 0, 0.10)), 0 4px 8px -2px rgba(0, 0, 0, 0.04);
+html.dark .subject-stats__action-card:hover {
+  background: rgba(255, 255, 255, 0.035);
 }
 
 .subject-stats__action-left {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 11px;
+  min-width: 0;
 }
 
 .subject-stats__action-icon {
-  width: 36px;
-  height: 36px;
-  border-radius: 10px;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
   display: flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  background: #FFFFFF;
-  border: 1px solid color-mix(in srgb, var(--color-zen-sage, #8B9A6E) 24%, transparent);
-  box-shadow: 0 2px 6px -1px rgba(0, 0, 0, 0.06);
+  background: var(--surface-subtle);
+  color: var(--ink-secondary);
 }
 
 .subject-stats__action-icon--review {
-  color: #B58752;
-  border-color: color-mix(in srgb, #C49A6C 35%, transparent);
-  background: color-mix(in srgb, #C49A6C 10%, #FFFFFF);
-}
-
-.subject-stats__action-icon--learn {
-  color: #6C7785;
+  background: var(--due-tint);
+  color: var(--due-accent);
 }
 
 .subject-stats__action-icon--mastered {
-  color: var(--color-zen-sage, #8B9A6E);
-  border-color: color-mix(in srgb, var(--color-zen-sage, #8B9A6E) 35%, transparent);
-  background: color-mix(in srgb, var(--color-zen-sage, #8B9A6E) 10%, #FFFFFF);
+  background: var(--color-primary-light);
+  color: var(--accent-text-emphasis);
 }
 
 .subject-stats__action-meta {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 2px;
+  min-width: 0;
 }
 
 .subject-stats__action-title-row {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
 }
 
 .subject-stats__action-title {
-  font-size: 14.5px;
-  font-weight: 700;
+  font-size: 13.5px;
+  font-weight: 600;
   line-height: 1.3;
-  color: var(--text-primary);
+  color: var(--ink-primary);
 }
 
 .subject-stats__action-tag {
   font-size: 11px;
-  font-weight: 600;
-  padding: 1.5px 7px;
-  border-radius: var(--radius-full, 9999px);
-  background: #FFFFFF;
-  color: var(--text-muted);
-  border: 1px solid color-mix(in srgb, var(--color-zen-sage, #8B9A6E) 24%, transparent);
+  font-weight: 500;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--surface-subtle);
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
 }
 
 .subject-stats__action-tag--urgent {
-  background: color-mix(in srgb, #C49A6C 15%, #FFFFFF);
-  border-color: color-mix(in srgb, #C49A6C 40%, transparent);
-  color: #A36E3B;
+  background: var(--due-tint);
+  color: var(--due-accent);
   font-weight: 600;
 }
 
 .subject-stats__action-desc {
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 400;
   line-height: 1.4;
-  color: var(--text-muted);
+  color: var(--ink-muted);
 }
 
 .subject-stats__action-right {
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  gap: 2px;
+  gap: 3px;
   flex-shrink: 0;
 }
 
 .subject-stats__action-count {
-  font-size: 26px;
-  font-weight: 800;
-  letter-spacing: -0.025em;
-  color: var(--text-primary);
+  font-size: 20px;
+  font-weight: 600;
+  color: var(--ink-primary);
+  font-variant-numeric: tabular-nums;
   line-height: 1;
 }
 
 .subject-stats__action-cta {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
   font-size: 11.5px;
-  font-weight: 600;
-  color: var(--text-muted);
+  font-weight: 500;
+  color: var(--ink-muted);
   transition: color 0.15s ease;
 }
 
 .subject-stats__action-card:hover .subject-stats__action-cta {
-  color: var(--color-zen-sage, #8B9A6E);
+  color: var(--accent-text-emphasis);
 }
 
 .subject-stats__action-card--urgent:hover .subject-stats__action-cta {
-  color: #B58752;
+  color: var(--due-accent);
 }
 
-/* ========================================================
-   第二级：学习活力与近 7 天走势 (Activity & Trend Rhythm)
-   ======================================================== */
+/* 第二级：学习活力与走势 */
 .subject-stats__trend-card {
   display: flex;
   flex-direction: column;
-  gap: 26px;
-  background: #FFFFFF;
-  border: 1px solid color-mix(in srgb, var(--color-zen-sage, #8B9A6E) 35%, transparent);
-  border-radius: 20px;
-  padding: 28px 32px 30px;
-  box-shadow: 0 4px 20px -2px color-mix(in srgb, var(--color-zen-sage, #8B9A6E) 12%, rgba(0, 0, 0, 0.04)), 0 2px 6px -1px rgba(0, 0, 0, 0.02);
-  transition: all 0.25s ease;
+  gap: 20px;
+  background: var(--surface-card);
+  border: 1px solid var(--card-border-subtle);
+  border-radius: 14px;
+  padding: 20px 24px 22px;
+  box-shadow: var(--card-shadow-minimal);
 }
 
-.subject-stats__trend-card:hover {
-  border-color: color-mix(in srgb, var(--color-zen-sage, #8B9A6E) 55%, transparent);
-  box-shadow: 0 6px 24px -2px color-mix(in srgb, var(--color-zen-sage, #8B9A6E) 18%, rgba(0, 0, 0, 0.06)), 0 2px 8px -1px rgba(0, 0, 0, 0.03);
-}
-
-/* 顶部三项核心活跃统计指标横向条 */
 .subject-stats__activity-ribbon {
   display: flex;
   align-items: center;
-  gap: 36px;
-  padding-bottom: 22px;
-  border-bottom: 1px solid color-mix(in srgb, var(--color-zen-sage, #8B9A6E) 18%, transparent);
+  gap: 32px;
+  padding-bottom: 18px;
+  border-bottom: 1px solid var(--hairline-divider);
 }
 
 @media (max-width: 680px) {
   .subject-stats__activity-ribbon {
     flex-direction: column;
     align-items: flex-start;
-    gap: 16px;
+    gap: 14px;
   }
 }
 
 .subject-stats__activity-cell {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
 }
 
 .subject-stats__activity-cell--today .subject-stats__activity-dot {
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
-  background: var(--color-zen-sage, #8B9A6E);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-zen-sage, #8B9A6E) 28%, transparent);
+  background: var(--olive-accent);
 }
 
 .subject-stats__activity-text {
@@ -1045,30 +1271,31 @@ onUnmounted(() => window.removeEventListener('auralis-review-local-updated', onL
 
 .subject-stats__activity-label {
   font-size: 12px;
-  font-weight: 500;
+  font-weight: 400;
   line-height: 1.3;
-  color: var(--text-muted);
+  color: var(--ink-muted);
 }
 
 .subject-stats__activity-val {
-  font-size: 28px;
-  font-weight: 800;
-  letter-spacing: -0.025em;
-  color: var(--text-primary);
+  font-size: 24px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--ink-primary);
+  font-variant-numeric: tabular-nums;
   line-height: 1;
 }
 
 .subject-stats__activity-val small {
   font-size: 12px;
   font-weight: 400;
-  color: var(--text-muted);
+  color: var(--ink-muted);
   margin-left: 2px;
 }
 
 .subject-stats__activity-sep {
   width: 1px;
-  height: 36px;
-  background: color-mix(in srgb, var(--color-zen-sage, #8B9A6E) 20%, transparent);
+  height: 30px;
+  background: var(--hairline-divider);
 }
 
 @media (max-width: 680px) {
@@ -1080,11 +1307,14 @@ onUnmounted(() => window.removeEventListener('auralis-review-local-updated', onL
 /* 每日活跃走势柱状图 */
 .subject-stats__chart {
   display: grid;
-  grid-template-columns: repeat(7, 1fr);
-  gap: 16px;
-  height: 150px;
+  gap: 12px;
+  height: 138px;
   align-items: stretch;
-  padding-top: 6px;
+  padding-top: 4px;
+}
+
+.subject-stats__chart.is-30-days {
+  gap: 4px;
 }
 
 .subject-stats__chart-col {
@@ -1092,73 +1322,86 @@ onUnmounted(() => window.removeEventListener('auralis-review-local-updated', onL
   flex-direction: column;
   align-items: center;
   justify-content: flex-end;
-  gap: 8px;
+  gap: 6px;
   height: 100%;
+  min-width: 0;
+  outline: none;
 }
 
 .subject-stats__chart-val {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text-muted);
-  opacity: 0.8;
-  transition: opacity 0.15s ease;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+  transition: color 0.15s ease;
 }
 
-.subject-stats__chart-col:hover .subject-stats__chart-val {
-  opacity: 1;
-  color: var(--color-zen-sage, #8B9A6E);
+.subject-stats__chart-col:hover .subject-stats__chart-val,
+.subject-stats__chart-col:focus-visible .subject-stats__chart-val {
+  color: var(--accent-text-emphasis);
 }
 
 .subject-stats__chart-groove {
   position: relative;
-  width: 16px;
+  width: 14px;
   flex: 1;
-  background: color-mix(in srgb, var(--color-zen-sage, #8B9A6E) 8%, #FFFFFF);
-  border-radius: var(--radius-full, 9999px);
+  background: var(--surface-subtle);
+  border-radius: 999px;
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
   overflow: hidden;
-  border: 1px solid color-mix(in srgb, var(--color-zen-sage, #8B9A6E) 20%, transparent);
+}
+
+.subject-stats__chart.is-30-days .subject-stats__chart-groove {
+  width: 7px;
 }
 
 .subject-stats__chart-bar {
   width: 100%;
-  border-radius: var(--radius-full, 9999px);
-  background: color-mix(in srgb, var(--color-zen-sage, #8B9A6E) 85%, #6B7B50);
-  transition: height 0.35s cubic-bezier(0.16, 1, 0.3, 1), background 0.15s ease;
+  border-radius: 999px;
+  background: rgba(107, 123, 92, 0.62);
+  transition: height 0.3s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.15s ease;
 }
 
-.subject-stats__chart-col:hover .subject-stats__chart-bar {
-  background: var(--color-zen-sage, #8B9A6E);
+html.dark .subject-stats__chart-bar {
+  background: rgba(139, 154, 110, 0.65);
 }
 
-.subject-stats__chart-col--today .subject-stats__chart-groove {
-  border-color: color-mix(in srgb, var(--color-zen-sage, #8B9A6E) 45%, transparent);
+.subject-stats__chart-col:hover .subject-stats__chart-bar,
+.subject-stats__chart-col:focus-visible .subject-stats__chart-bar {
+  background: var(--olive-accent);
 }
 
 .subject-stats__chart-col--today .subject-stats__chart-bar {
-  background: var(--color-zen-sage, #8B9A6E);
-  box-shadow: 0 0 10px color-mix(in srgb, var(--color-zen-sage, #8B9A6E) 35%, transparent);
+  background: var(--olive-accent);
 }
 
 .subject-stats__chart-col--today .subject-stats__chart-val {
-  color: var(--color-zen-sage, #8B9A6E);
-  font-weight: 700;
-  opacity: 1;
+  color: var(--accent-text-emphasis);
+  font-weight: 600;
+}
+
+.subject-stats__chart-date-slot {
+  height: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .subject-stats__chart-date {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   gap: 3px;
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 400;
-  color: var(--text-muted);
+  color: var(--ink-muted);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 .subject-stats__chart-col--today .subject-stats__chart-date {
-  color: var(--color-zen-sage, #8B9A6E);
+  color: var(--accent-text-emphasis);
   font-weight: 600;
 }
 
@@ -1167,19 +1410,17 @@ onUnmounted(() => window.removeEventListener('auralis-review-local-updated', onL
   padding: 0 4px;
   border-radius: 4px;
   font-size: 10px;
-  font-weight: 700;
+  font-weight: 600;
   color: #FFFFFF;
-  background: var(--color-zen-sage, #8B9A6E);
+  background: var(--olive-solid-bg);
   line-height: 14px;
 }
 
-/* ========================================================
-   第三级：学科底座与协同任务 (Supporting 2-Column Balance)
-   ======================================================== */
+/* 第三级：学科底座与协同任务 */
 .subject-stats__support-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 20px;
+  gap: 16px;
 }
 
 @media (max-width: 860px) {
@@ -1191,25 +1432,21 @@ onUnmounted(() => window.removeEventListener('auralis-review-local-updated', onL
 .subject-stats__support-card {
   display: flex;
   flex-direction: column;
-  gap: 20px;
-  background: #FFFFFF;
-  border: 1px solid color-mix(in srgb, var(--color-zen-sage, #8B9A6E) 35%, transparent);
-  border-radius: 18px;
-  padding: 24px 28px;
-  box-shadow: 0 6px 24px -2px color-mix(in srgb, var(--color-zen-sage, #8B9A6E) 15%, rgba(0, 0, 0, 0.06)), 0 2px 8px -1px rgba(0, 0, 0, 0.03);
-  transition: all 0.25s ease;
-}
-
-.subject-stats__support-card:hover {
-  border-color: color-mix(in srgb, var(--color-zen-sage, #8B9A6E) 55%, transparent);
-  box-shadow: 0 8px 28px -2px color-mix(in srgb, var(--color-zen-sage, #8B9A6E) 20%, rgba(0, 0, 0, 0.08)), 0 3px 10px -1px rgba(0, 0, 0, 0.04);
+  gap: 16px;
+  background: var(--surface-card);
+  border: 1px solid var(--card-border-subtle);
+  border-radius: 14px;
+  padding: 20px 22px;
+  box-shadow: var(--card-shadow-minimal);
 }
 
 .subject-stats__support-card-head {
   display: flex;
-  align-items: center;
+  align-items: baseline;
   justify-content: space-between;
   gap: 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--hairline-divider);
 }
 
 .subject-stats__support-head-left {
@@ -1219,78 +1456,69 @@ onUnmounted(() => window.removeEventListener('auralis-review-local-updated', onL
 }
 
 .subject-stats__support-title {
-  font-size: 17px;
-  font-weight: 700;
+  font-size: 14.5px;
+  font-weight: 600;
   line-height: 1.3;
-  color: var(--text-primary);
+  color: var(--ink-primary);
 }
 
 .subject-stats__support-sub {
   font-size: 12px;
   font-weight: 400;
   line-height: 1.4;
-  color: var(--text-muted);
+  color: var(--ink-muted);
 }
 
 .subject-stats__support-badge {
   font-size: 12px;
   font-weight: 500;
-  color: var(--color-zen-sage, #8B9A6E);
-  background: #FFFFFF;
-  border: 1px solid color-mix(in srgb, var(--color-zen-sage, #8B9A6E) 35%, transparent);
-  padding: 3px 12px;
-  border-radius: var(--radius-full, 9999px);
-  box-shadow: 0 1px 4px color-mix(in srgb, var(--color-zen-sage, #8B9A6E) 12%, transparent);
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
-/* 资源列表 */
+/* 资源列表（发丝线扁平分隔） */
 .subject-stats__resource-list {
   display: flex;
   flex-direction: column;
-  gap: 12px;
 }
 
 .subject-stats__resource-item {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 14px 18px;
-  border-radius: 13px;
-  background: #FFFFFF;
-  border: 1px solid color-mix(in srgb, var(--color-zen-sage, #8B9A6E) 30%, transparent);
-  box-shadow: 0 3px 12px -1px rgba(0, 0, 0, 0.07), 0 1px 4px 0 rgba(0, 0, 0, 0.03), 0 0 0 1px color-mix(in srgb, var(--color-zen-sage, #8B9A6E) 12%, transparent);
-  transition: all 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+  padding: 11px 4px;
+  border-bottom: 1px solid var(--hairline-divider);
 }
 
-.subject-stats__resource-item:hover {
-  transform: translateY(-2px);
-  border-color: var(--color-zen-sage, #8B9A6E);
-  box-shadow: 0 8px 22px -2px color-mix(in srgb, var(--color-zen-sage, #8B9A6E) 24%, rgba(0, 0, 0, 0.10)), 0 3px 8px -1px rgba(0, 0, 0, 0.05);
+.subject-stats__resource-item:last-child {
+  border-bottom: none;
 }
 
 .subject-stats__resource-label {
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 500;
   line-height: 1.3;
-  color: var(--text-secondary);
+  color: var(--ink-secondary);
 }
 
 .subject-stats__resource-val {
-  font-size: 24px;
-  font-weight: 800;
-  letter-spacing: -0.025em;
-  color: var(--text-primary);
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--ink-primary);
+  font-variant-numeric: tabular-nums;
   line-height: 1;
 }
 
 .subject-stats__resource-val small {
   font-size: 12px;
   font-weight: 400;
-  color: var(--text-muted);
+  color: var(--ink-muted);
   margin-left: 2px;
 }
 
-/* 任务状态卡片网格 */
+/* 任务状态无框平铺块 */
 .subject-stats__task-grid {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
@@ -1307,37 +1535,38 @@ onUnmounted(() => window.removeEventListener('auralis-review-local-updated', onL
   display: flex;
   flex-direction: column;
   align-items: center;
+  justify-content: center;
   gap: 6px;
-  padding: 14px 10px;
-  border-radius: 13px;
-  background: #FFFFFF;
-  border: 1px solid color-mix(in srgb, var(--color-zen-sage, #8B9A6E) 30%, transparent);
-  box-shadow: 0 3px 12px -1px rgba(0, 0, 0, 0.07), 0 1px 4px 0 rgba(0, 0, 0, 0.03), 0 0 0 1px color-mix(in srgb, var(--color-zen-sage, #8B9A6E) 12%, transparent);
-  transition: all 0.22s cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-.subject-stats__task-chip:hover {
-  transform: translateY(-2px);
-  border-color: var(--color-zen-sage, #8B9A6E);
-  box-shadow: 0 8px 22px -2px color-mix(in srgb, var(--color-zen-sage, #8B9A6E) 24%, rgba(0, 0, 0, 0.10)), 0 3px 8px -1px rgba(0, 0, 0, 0.05);
+  padding: 16px 8px;
+  border-radius: 10px;
+  background: var(--surface-subtle);
 }
 
 .subject-stats__task-label {
   font-size: 12px;
-  font-weight: 600;
-  color: var(--text-muted);
+  font-weight: 500;
+  color: var(--ink-muted);
 }
 
 .subject-stats__task-num {
-  font-size: 24px;
-  font-weight: 800;
-  letter-spacing: -0.025em;
-  color: var(--text-primary);
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--ink-primary);
+  font-variant-numeric: tabular-nums;
   line-height: 1;
 }
 
-.subject-stats__task-chip--todo .subject-stats__task-label { color: #88929E; }
-.subject-stats__task-chip--progress .subject-stats__task-label { color: #C49A6C; }
-.subject-stats__task-chip--done .subject-stats__task-label { color: var(--color-zen-sage, #8B9A6E); }
-.subject-stats__task-chip--cancel .subject-stats__task-label { color: var(--text-muted); opacity: 0.7; }
+.subject-stats__task-chip--progress .subject-stats__task-label {
+  color: var(--due-accent);
+}
+
+.subject-stats__task-chip--done .subject-stats__task-label {
+  color: var(--accent-text-emphasis);
+}
+
+.subject-stats__task-chip--cancel .subject-stats__task-label {
+  color: var(--ink-muted);
+  opacity: 0.75;
+}
 </style>
