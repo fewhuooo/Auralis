@@ -28,7 +28,7 @@ export type ConversationView = components['schemas']['ConversationView']
 export type ConversationCommand = components['schemas']['ConversationCommand']
 export type MessageView = components['schemas']['MessageView']
 export type AiMessageCommand = components['schemas']['AiMessageCommand']
-export type CitationView = components['schemas']['CitationView']
+export type ChatCitationSchemaView = components['schemas']['ChatCitationView']
 
 export interface ReadingContextDto {
   subjectId: string

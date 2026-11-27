@@ -17,8 +17,46 @@ export const useWorkspaceNavStore = defineStore('workspaceNav', () => {
   const drawerOpen = ref(false)
   const drawerMode = ref<WorkspaceDrawerMode>('files')
   const drawerPinned = ref(false)
+  const drawerHoverActive = ref(false)
+  const drawerHoverMode = ref<WorkspaceDrawerMode | null>(null)
   const command = ref<WorkspaceNavCommand | null>(null)
   let commandSeq = 0
+  let hoverCloseTimer: ReturnType<typeof setTimeout> | null = null
+
+  const clearDrawerHover = (): void => {
+    if (hoverCloseTimer) {
+      clearTimeout(hoverCloseTimer)
+      hoverCloseTimer = null
+    }
+    drawerHoverActive.value = false
+    drawerHoverMode.value = null
+  }
+
+  const beginDrawerHover = (mode: WorkspaceDrawerMode): void => {
+    if (hoverCloseTimer) {
+      clearTimeout(hoverCloseTimer)
+      hoverCloseTimer = null
+    }
+    drawerHoverActive.value = true
+    drawerHoverMode.value = mode
+  }
+
+  const keepDrawerHover = (): void => {
+    if (hoverCloseTimer) {
+      clearTimeout(hoverCloseTimer)
+      hoverCloseTimer = null
+    }
+    drawerHoverActive.value = true
+  }
+
+  const scheduleDrawerHoverClose = (delayMs = 200): void => {
+    if (hoverCloseTimer) clearTimeout(hoverCloseTimer)
+    hoverCloseTimer = setTimeout(() => {
+      hoverCloseTimer = null
+      drawerHoverActive.value = false
+      drawerHoverMode.value = null
+    }, delayMs)
+  }
 
   const enterWorkspace = (id: string, name: string): void => {
     subjectId.value = id
@@ -26,6 +64,7 @@ export const useWorkspaceNavStore = defineStore('workspaceNav', () => {
   }
 
   const leaveWorkspace = (): void => {
+    clearDrawerHover()
     subjectId.value = null
     subjectName.value = ''
     activeView.value = 'overview'
@@ -72,6 +111,8 @@ export const useWorkspaceNavStore = defineStore('workspaceNav', () => {
     drawerOpen,
     drawerMode,
     drawerPinned,
+    drawerHoverActive,
+    drawerHoverMode,
     command,
     enterWorkspace,
     leaveWorkspace,
@@ -80,5 +121,9 @@ export const useWorkspaceNavStore = defineStore('workspaceNav', () => {
     requestSection,
     togglePin,
     setDrawerOpen,
+    beginDrawerHover,
+    keepDrawerHover,
+    scheduleDrawerHoverClose,
+    clearDrawerHover,
   }
 })

@@ -1101,7 +1101,7 @@ test('existing Subject and Note Overview Stop controls release only their view-o
   const subjectSection = await source('src/components/subject/SubjectOverviewSection.vue')
   const fileList = await source('src/components/subject/FileOutlineList.vue')
   const summaryMarkdown = await source('src/components/subject/OverviewSummaryView.vue')
-  assert.match(workspace, /stopManualOverview\('subject', subjectId\)/)
+  assert.match(workspace, /stopManualOverview\('subject', subjectId(?:\.value)?\)/)
   assert.match(workspace, /@stop-ai="stopActiveNoteAi"/)
   assert.match(subjectSection, /aria-label="停止学科总览生成"/)
   assert.match(summaryMarkdown, /aria-label="停止当前总览生成"/)

@@ -62,7 +62,7 @@ export interface ActiveChatRun {
 
 export interface ChatCitationView {
   sourceId: string
-  sourceTitle: string
+  title: string
   chunkId?: string | null
   chunkIndex?: number | null
   quote?: string | null

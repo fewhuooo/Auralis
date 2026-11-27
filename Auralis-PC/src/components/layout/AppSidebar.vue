@@ -47,8 +47,8 @@
           :class="{ 'is-active': workspaceNavStore.drawerOpen && workspaceNavStore.drawerMode === 'files' }"
           :aria-label="t(messages.wsMaterials)"
           @click="workspaceNavStore.requestDrawer('files')"
-          @mouseenter="handleMouseEnter($event, { type: 'nav', item: 'wsMaterials' })"
-          @mouseleave="handleMouseLeave"
+          @mouseenter="handleWorkspaceDrawerEnter($event, 'files', 'wsMaterials')"
+          @mouseleave="handleWorkspaceDrawerLeave"
         >
           <span class="nav-active-indicator"></span>
           <span class="nav-icon"><IconFileText :size="18" :stroke-width="1.8" /></span>
@@ -61,8 +61,8 @@
           :class="{ 'is-active': (workspaceNavStore.drawerOpen && workspaceNavStore.drawerMode === 'notes') || workspaceNavStore.activeView === 'note' }"
           :aria-label="t(messages.wsNotes)"
           @click="workspaceNavStore.requestDrawer('notes')"
-          @mouseenter="handleMouseEnter($event, { type: 'nav', item: 'wsNotes' })"
-          @mouseleave="handleMouseLeave"
+          @mouseenter="handleWorkspaceDrawerEnter($event, 'notes', 'wsNotes')"
+          @mouseleave="handleWorkspaceDrawerLeave"
         >
           <span class="nav-active-indicator"></span>
           <span class="nav-icon"><IconNotes :size="18" :stroke-width="1.8" /></span>
@@ -255,7 +255,7 @@ import { navigationMessages } from './navigationMessages'
 import { useAuthStore } from '@/store/useAuthStore'
 import { useSettingsStore } from '@/store/useSettingsStore'
 import { useSubjectStore } from '@/store/useSubjectStore'
-import { useWorkspaceNavStore } from '@/store/useWorkspaceNavStore'
+import { useWorkspaceNavStore, type WorkspaceDrawerMode } from '@/store/useWorkspaceNavStore'
 import type { ConnectionProjection } from '@/services/connectionStatusProjection'
 
 const messages = {
@@ -384,6 +384,27 @@ const handleMouseLeave = () => {
   }, 100)
 }
 
+const handleWorkspaceDrawerEnter = (event: MouseEvent, mode: WorkspaceDrawerMode, item: 'wsMaterials' | 'wsNotes') => {
+  if (workspaceNavStore.drawerPinned) {
+    handleMouseEnter(event, { type: 'nav', item })
+    return
+  }
+  if (closeTimeout) {
+    clearTimeout(closeTimeout)
+    closeTimeout = null
+  }
+  hoverState.value = null
+  workspaceNavStore.beginDrawerHover(mode)
+}
+
+const handleWorkspaceDrawerLeave = () => {
+  if (workspaceNavStore.drawerPinned) {
+    handleMouseLeave()
+    return
+  }
+  workspaceNavStore.scheduleDrawerHoverClose(220)
+}
+
 onMounted(async () => {
   if (!authStore.isAuthenticated) return
   void authStore.loadAvatar()
@@ -396,6 +417,7 @@ onMounted(async () => {
 
 onUnmounted(() => {
   if (closeTimeout) clearTimeout(closeTimeout)
+  workspaceNavStore.clearDrawerHover()
 })
 </script>
 

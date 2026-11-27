@@ -1,9 +1,16 @@
 <template>
   <div class="workspace-container">
     <div
-      v-if="tier2Open && !drawerPinned"
+      v-if="tier2Open && !drawerPinned && !drawerOpenedByHover"
       class="tier2-backdrop"
-      @click="tier2Open = false"
+      @click="closeUnpinnedDrawer"
+    />
+
+    <div
+      v-if="tier2Open && !drawerPinned && drawerOpenedByHover"
+      class="tier2-hover-bridge"
+      @mouseenter="handleDrawerMouseEnter"
+      @mouseleave="handleDrawerMouseLeave"
     />
 
     <!-- ===== TIER-2: Expandable / Floating Drawer ===== -->
@@ -11,6 +18,8 @@
       class="tier2-drawer"
       :class="{ 'is-open': tier2Open, 'is-pinned': drawerPinned, 'is-resizing': isResizing }"
       :style="drawerPinned && tier2Open ? { width: tier2Width + '%' } : undefined"
+      @mouseenter="handleDrawerMouseEnter"
+      @mouseleave="handleDrawerMouseLeave"
     >
       <!-- Files Mode -->
       <div v-if="tier2Mode === 'files'" class="drawer-content">
@@ -114,107 +123,16 @@
                   <span v-else class="note-drawer-badge">未生成</span>
                 </div>
               </div>
-              <button
-                v-if="subjectOverviewGenerating"
-                type="button"
-                class="note-drawer-ai-btn"
-                @click.stop="stopManualOverview('subject', subjectId)"
-              >
-                停止
-              </button>
-              <template v-else>
-                <button
-                  v-if="subjectAiNote"
-                  type="button"
-                  class="note-drawer-ai-btn"
-                  title="仅更新学科结构大纲"
-                  @click.stop="handleSubjectOutlineRegenerate"
-                >
-                  更新大纲
-                </button>
-                <button
-                  type="button"
-                  class="note-drawer-ai-btn"
-                  @click.stop="handleOutlineAi"
-                >
-                  {{ subjectAiNote ? '重生成' : 'AI 生成' }}
-                </button>
-              </template>
             </div>
-            <div
-              v-for="conflict in subjectOverviewRecord?.generationConflicts ?? []"
-              :key="conflict.clientWriteId"
-              class="note-drawer-conflict"
-            >
-              <span>总览有冲突更新</span>
-              <button type="button" class="note-drawer-ai-btn" @click.stop="resolveSubjectGenerationEditConflict({ clientWriteId: conflict.clientWriteId, choice: 'KEEP_LOCAL' })">保留</button>
-              <button type="button" class="note-drawer-ai-btn" @click.stop="resolveSubjectGenerationEditConflict({ clientWriteId: conflict.clientWriteId, choice: 'USE_AI' })">采用 AI</button>
-            </div>
-          </section>
-
-          <section v-if="activeSourceFiles.length > 0" class="note-drawer-section">
-            <div class="drawer-section-label">材料笔记 · {{ activeSourceFiles.length }}</div>
-            <template v-for="item in fileOverviewItems" :key="'note-' + item.id">
-              <div
-                class="note-drawer-card"
-                :class="{
-                  'is-active': centerView === 'note'
-                    && ((fileAiNotesBySourceId[item.id] && activeEditorNote?.id === fileAiNotesBySourceId[item.id].id)
-                      || (!activeEditorNote && noteScopeContext?.kind === 'file' && noteScopeContext.id === item.id)),
-                }"
-                @click="openFileAiNote(item.id)"
-              >
-                <div class="note-drawer-card-main">
-                  <div class="note-drawer-card-title">{{ item.name }}</div>
-                  <div class="note-drawer-card-meta">
-                    <span v-if="item.isGenerating" class="note-drawer-badge is-generating">生成中…</span>
-                    <span v-else-if="fileAiNotesBySourceId[item.id] && noteStore.pendingAiUpdates[fileAiNotesBySourceId[item.id].id]" class="note-drawer-badge is-pending">待确认更新</span>
-                    <span v-else-if="fileAiNotesBySourceId[item.id]" class="note-drawer-badge is-ready">已就绪</span>
-                    <span v-else-if="item.error" class="note-drawer-badge is-error">失败</span>
-                    <span v-else class="note-drawer-badge">未生成</span>
-                  </div>
-                </div>
-                <button
-                  v-if="item.isGenerating"
-                  type="button"
-                  class="note-drawer-ai-btn"
-                  @click.stop="stopManualOverview('file', item.id)"
-                >
-                  停止
-                </button>
-                <button
-                  v-else
-                  type="button"
-                  class="note-drawer-ai-btn"
-                  @click.stop="regenerateFileOverview({ fileId: item.id, mode: 'ALL' })"
-                >
-                  {{ fileAiNotesBySourceId[item.id] ? '重生成' : 'AI 生成' }}
-                </button>
-              </div>
-              <div v-if="item.syncStatus === 'CONFLICT'" class="note-drawer-conflict">
-                <span>总览云端同步冲突</span>
-                <button type="button" class="note-drawer-ai-btn" @click.stop="resolveFileOverviewConflict({ fileId: item.id, choice: 'LOCAL' })">保留本地</button>
-                <button type="button" class="note-drawer-ai-btn" @click.stop="resolveFileOverviewConflict({ fileId: item.id, choice: 'REMOTE' })">采用云端</button>
-              </div>
-              <div
-                v-for="conflict in item.generationConflicts"
-                :key="conflict.clientWriteId"
-                class="note-drawer-conflict"
-              >
-                <span>有新的 AI 生成结果</span>
-                <button type="button" class="note-drawer-ai-btn" @click.stop="resolveFileGenerationEditConflict({ fileId: item.id, clientWriteId: conflict.clientWriteId, choice: 'KEEP_LOCAL' })">保留</button>
-                <button type="button" class="note-drawer-ai-btn" @click.stop="resolveFileGenerationEditConflict({ fileId: item.id, clientWriteId: conflict.clientWriteId, choice: 'USE_AI' })">采用 AI</button>
-              </div>
-            </template>
           </section>
 
           <section class="note-drawer-section">
-            <div class="drawer-section-label">独立笔记 · {{ standaloneNotes.length }}</div>
-            <div v-if="standaloneNotes.length === 0" class="note-drawer-empty">
-              暂无独立笔记，点击右上角 + 创建
+            <div class="drawer-section-label">我的笔记 · {{ drawerUserNotes.length }}</div>
+            <div v-if="drawerUserNotes.length === 0" class="note-drawer-empty">
+              暂无笔记，点击右上角 + 创建
             </div>
             <div
-              v-for="note in standaloneNotes"
+              v-for="note in drawerUserNotes"
               :key="note.id"
               class="note-drawer-card"
               :class="{ 'is-active': centerView === 'note' && activeEditorNote?.id === note.id }"
@@ -223,10 +141,12 @@
               <div class="note-drawer-card-main">
                 <div class="note-drawer-card-title">{{ note.title }}</div>
                 <div class="note-drawer-card-meta">
+                  <span v-if="note.noteKind === 'FILE_AI'" class="note-drawer-badge is-ready">材料笔记</span>
                   <span class="note-drawer-time">{{ timeAgo(note.updatedAt || note.createdAt || '') }}</span>
                 </div>
               </div>
               <button
+                v-if="note.noteKind === 'STANDALONE'"
                 type="button"
                 class="note-drawer-delete"
                 title="删除笔记"
@@ -246,13 +166,10 @@
 
     <!-- ===== CENTER: Main Workspace ===== -->
     <main class="workspace-center">
-      <!-- Micro Status Bar -->
-      <header class="center-status-bar">
+      <!-- Micro Status Bar (Hidden in Note view so WorkspaceNoteEditor toolbar owns the unified header) -->
+      <header v-if="centerView !== 'note'" class="center-status-bar">
         <div class="status-left">
-          <span v-if="centerView === 'note'" class="status-file">
-            <IconNotes :size="14" :stroke-width="1.6" class="status-icon" /> {{ activeEditorNote?.title || activeNoteContextTitle }}
-          </span>
-          <span v-else-if="centerView === 'preview' && selectedFile" class="status-file">
+          <span v-if="centerView === 'preview' && selectedFile" class="status-file">
             <IconFileText :size="14" :stroke-width="1.6" class="status-icon" /> {{ selectedFile.name }}
           </span>
           <span v-else-if="centerView === 'blocks'" class="status-file">
@@ -263,33 +180,6 @@
           <span v-else class="status-file">{{ activeSubject?.name }}</span>
         </div>
         <div class="status-right">
-          <div
-            v-if="selectedFile && (centerView === 'preview' || centerView === 'note')"
-            class="center-view-switch"
-            role="tablist"
-            aria-label="原文与笔记切换"
-          >
-            <button
-              type="button"
-              role="tab"
-              class="center-view-tab"
-              :class="{ 'is-active': centerView === 'preview' }"
-              :aria-selected="centerView === 'preview'"
-              @click="switchToPreviewView"
-            >
-              原文
-            </button>
-            <button
-              type="button"
-              role="tab"
-              class="center-view-tab"
-              :class="{ 'is-active': centerView === 'note' }"
-              :aria-selected="centerView === 'note'"
-              @click="openSelectedFileNote"
-            >
-              笔记
-            </button>
-          </div>
           <div v-if="centerView === 'preview' && selectedFile" class="preview-status-controls" :aria-label="t(messages.previewControls)">
             <div class="preview-control-group preview-zoom-controls" :aria-label="t(messages.zoomControls)">
               <button type="button" class="preview-status-button preview-status-button-icon" :title="t(messages.zoomOut)" @click="filePreviewRef?.zoomOut()">−</button>
@@ -308,15 +198,6 @@
             </div>
           </div>
           <span class="status-page" v-if="centerView === 'preview'">{{ t(messages.filePreview) }}</span>
-          <button
-            type="button"
-            class="status-task-btn"
-            :title="t(messages.saveAsTask)"
-            @click="openWorkspaceTaskModal"
-          >
-            <IconCalendarPlus :size="13" :stroke-width="2" />
-            <span>{{ t(messages.saveAsTask) }}</span>
-          </button>
         </div>
       </header>
 
@@ -350,11 +231,12 @@
             :key="'note-' + (activeEditorNote?.id ?? noteScopeKey)"
             :note="activeEditorNote"
             :pending-ai-update="activePendingAiUpdate"
+            :overview-conflicts="activeNoteScopeResolved === 'SUBJECT' ? (subjectOverviewRecord?.generationConflicts ?? []) : []"
+            :has-conflict="Boolean(activeEditorNote && noteStore.noteConflicts[activeEditorNote.id])"
             :is-ai-generating="activeNoteAiGenerating"
             :ai-error="activeNoteAiError"
             :can-trigger-ai-generate="canTriggerActiveNoteAi"
             :context-title="activeNoteContextTitle"
-            :is-file-scoped="noteScopeContext?.kind === 'file'"
             :is-saving="noteStore.isSaving"
             @save="handleSaveNote"
             @create-blank="createBlankNoteFromEditor"
@@ -363,7 +245,8 @@
             @delete-note="handleDeleteNote"
             @apply-ai-update="handleApplyPendingAiUpdate"
             @dismiss-ai-update="handleDismissPendingAiUpdate"
-            @switch-to-source="switchToPreviewView"
+            @resolve-overview-conflict="resolveSubjectGenerationEditConflict"
+            @resolve-conflict="handleResolveNoteConflict"
           />
 
           <div
@@ -905,11 +788,11 @@
                         :key="`${cite.sourceId}-${cite.chunkId ?? idx}`"
                         type="button"
                         class="citation-chip"
-                        :title="cite.quote ? `${cite.sourceTitle}：${cite.quote}` : t(messages.openSource, { name: cite.sourceTitle })"
+                        :title="cite.quote ? `${cite.title}：${cite.quote}` : t(messages.openSource, { name: cite.title })"
                         @click="handleCitationClick(cite)"
                       >
                         <span class="citation-idx">[{{ idx + 1 }}]</span>
-                        <span class="citation-name">{{ cite.sourceTitle }}</span>
+                        <span class="citation-name">{{ cite.title }}</span>
                       </button>
                     </div>
                   </div>
@@ -1273,7 +1156,6 @@ import WorkspaceKnowledgeBlockDialog from '@/components/knowledge/WorkspaceKnowl
 import WorkspaceNoteEditor from '@/components/subject/WorkspaceNoteEditor.vue'
 import SubjectReviewPane from '@/components/subject/SubjectReviewPane.vue'
 import SubjectStatsPane from '@/components/subject/SubjectStatsPane.vue'
-import type { FileOverviewItem } from '@/components/subject/FileOutlineList.vue'
 import FileRegisterDialog from '@/components/asset/FileRegisterDialog.vue'
 import TaskCreateDialog from '@/components/task/TaskCreateDialog.vue'
 import { useKnowledgeStore } from '@/store/useKnowledgeStore'
@@ -1361,6 +1243,7 @@ const timeAgo = (iso: string) => {
 // ===== Tier-1 / Tier-2 State =====
 const tier2Open = ref(false)
 const drawerPinned = ref(false)
+const drawerOpenedByHover = ref(false)
 const tier2Mode = ref<'files' | 'notes'>('files')
 const centerView = ref<'blocks' | 'preview' | 'note' | 'overview' | 'summary' | 'review' | 'stats'>('overview')
 const rightCollapsed = ref(false)
@@ -1430,28 +1313,56 @@ const handleStatsOpenSource = async (sourceId: string) => {
 
 const toggleDrawerPin = () => {
   drawerPinned.value = !drawerPinned.value
+  drawerOpenedByHover.value = false
+  workspaceNavStore.clearDrawerHover()
 }
 
 const closeUnpinnedDrawer = () => {
-  if (!drawerPinned.value) tier2Open.value = false
+  if (!drawerPinned.value) {
+    tier2Open.value = false
+    drawerOpenedByHover.value = false
+    workspaceNavStore.clearDrawerHover()
+  }
+}
+
+const handleDrawerMouseEnter = () => {
+  if (!drawerPinned.value && drawerOpenedByHover.value) {
+    workspaceNavStore.keepDrawerHover()
+  }
+}
+
+const handleDrawerMouseLeave = () => {
+  if (!drawerPinned.value && drawerOpenedByHover.value) {
+    workspaceNavStore.scheduleDrawerHoverClose(180)
+  }
+}
+
+const leaveSectionToContent = () => {
+  if (centerView.value !== 'blocks' && centerView.value !== 'review' && centerView.value !== 'stats') return
+  centerView.value = selectedFileId.value ? 'preview' : 'overview'
+  if (route.query.view || route.query.reviewState) {
+    const query = { ...route.query }
+    delete query.view
+    delete query.reviewState
+    void router.replace({ query })
+  }
 }
 
 const toggleTier2 = (mode: 'files' | 'notes') => {
+  const promotedHover = tier2Open.value && tier2Mode.value === mode && drawerOpenedByHover.value
+  drawerOpenedByHover.value = false
+  workspaceNavStore.clearDrawerHover()
+  if (promotedHover) {
+    leaveSectionToContent()
+    return
+  }
   if (tier2Open.value && tier2Mode.value === mode && centerView.value !== 'blocks' && centerView.value !== 'review' && centerView.value !== 'stats') {
     tier2Open.value = false
-  } else {
-    tier2Mode.value = mode
-    tier2Open.value = true
-    if (centerView.value === 'blocks' || centerView.value === 'review' || centerView.value === 'stats') {
-      centerView.value = selectedFileId.value ? 'preview' : 'overview'
-      if (route.query.view || route.query.reviewState) {
-        const query = { ...route.query }
-        delete query.view
-        delete query.reviewState
-        void router.replace({ query })
-      }
-    }
+    return
   }
+  tier2Mode.value = mode
+  tier2Open.value = true
+  leaveSectionToContent()
 }
 
 const toggleTier2Panel = () => { tier2Open.value = !tier2Open.value }
@@ -1584,23 +1495,6 @@ const getFileOverviewRecord = (file: SourceFileModel, allowUnknownRevision = fal
   return (revision ? record?.ingestionRevision === revision : allowUnknownRevision) ? record : undefined
 }
 
-const fileOverviewItems = computed<FileOverviewItem[]>(() => activeSourceFiles.value.map((file) => {
-  const record = getFileOverviewRecord(file, true)
-  return {
-    id: file.id,
-    name: file.name,
-    outlineMarkdown: record?.outlineMarkdown ?? null,
-    summaryMarkdown: record?.summaryMarkdown ?? null,
-    status: record?.status ?? (file.ingestionStatus === 'READY' ? 'PENDING' : undefined),
-    error: fileOverviewManualErrors.value[file.id]
-      || (record?.status === 'FAILED' ? overviewFailureMessage(record?.errorCode) : null),
-    syncStatus: record?.syncStatus,
-    generationConflicts: record?.generationConflicts ?? [],
-    generationConflictResolving: Boolean(record?.generationConflicts?.some(conflict => resolvingGenerationConflicts.value.has(`FILE:${conflict.clientWriteId}`))),
-    isGenerating: generatingFileIds.value.has(file.id),
-  }
-}))
-
 const setFileGenerating = (fileId: string, generating: boolean) => {
   const next = new Set(generatingFileIds.value)
   if (generating) next.add(fileId); else next.delete(fileId)
@@ -1705,11 +1599,6 @@ const resolveGenerationEditConflict = async (scopeType: 'FILE' | 'SUBJECT', scop
 }
 const resolveSubjectGenerationEditConflict = (payload: { clientWriteId: string; choice: 'KEEP_LOCAL' | 'USE_AI' }) => {
   return resolveGenerationEditConflict('SUBJECT',subjectId.value,'subject-v1',payload.clientWriteId,payload.choice)
-}
-const resolveFileGenerationEditConflict = (payload: { fileId: string; clientWriteId: string; choice: 'KEEP_LOCAL' | 'USE_AI' }) => {
-  const revision = activeSourceFiles.value.find(file => file.id === payload.fileId)?.ingestionRevision
-  if (!revision) return Promise.resolve()
-  return resolveGenerationEditConflict('FILE',payload.fileId,revision,payload.clientWriteId,payload.choice)
 }
 
 const overviewSkipMessage = (code: string) => {
@@ -1902,11 +1791,6 @@ const resolveSubjectOverviewConflict = (choice: 'LOCAL' | 'REMOTE' = 'LOCAL', si
   if (subjectId.value) void resolveOverviewSyncConflict('SUBJECT',subjectId.value,'subject-v1',choice, silent)
 }
 
-const resolveFileOverviewConflict = (payload: { fileId: string; choice: 'LOCAL' | 'REMOTE' }) => {
-  const file = activeSourceFiles.value.find(item => item.id === payload.fileId)
-  if (file?.ingestionRevision) void resolveOverviewSyncConflict('FILE',payload.fileId,file.ingestionRevision,payload.choice)
-}
-
 const regenerateFileOverview = async ({ fileId, mode }: { fileId: string; mode: 'OUTLINE' | 'ALL' }) => {
   const launchSubjectId = subjectId.value
   setFileGenerating(fileId, true)
@@ -1999,14 +1883,7 @@ const noteScopeContext = ref<{ kind: 'subject' | 'file'; id: string } | null>(nu
 
 const subjectNotes = computed(() => noteStore.notesForSubject(subjectId.value))
 const subjectAiNote = computed(() => noteStore.getSubjectAiNote(subjectId.value))
-const fileAiNotesBySourceId = computed(() => {
-  const entries: Record<string, ReturnType<typeof noteStore.getFileAiNote> & {}> = {}
-  for (const item of subjectNotes.value) {
-    if (item.noteKind === 'FILE_AI' && item.sourceId) entries[item.sourceId] = item
-  }
-  return entries
-})
-const standaloneNotes = computed(() => subjectNotes.value.filter((item) => item.noteKind === 'STANDALONE'))
+const drawerUserNotes = computed(() => subjectNotes.value.filter((item) => item.noteKind !== 'SUBJECT_AI'))
 
 const activeEditorNote = computed(() => {
   if (activeNoteId.value) return noteStore.getNoteById(activeNoteId.value)
@@ -2136,32 +2013,6 @@ const openSubjectAiNote = () => {
   closeUnpinnedDrawer()
 }
 
-const openFileAiNote = async (fileId: string) => {
-  await selectFile(fileId)
-  const existing = noteStore.getFileAiNote(subjectId.value, fileId)
-  activeNoteId.value = existing?.id ?? null
-  noteScopeContext.value = { kind: 'file', id: fileId }
-  centerView.value = 'note'
-  closeUnpinnedDrawer()
-}
-
-const openSelectedFileNote = () => {
-  if (!selectedFile.value) {
-    openSubjectAiNote()
-    return
-  }
-  const existing = noteStore.getFileAiNote(subjectId.value, selectedFile.value.id)
-  activeNoteId.value = existing?.id ?? null
-  noteScopeContext.value = { kind: 'file', id: selectedFile.value.id }
-  centerView.value = 'note'
-  closeUnpinnedDrawer()
-}
-
-const switchToPreviewView = () => {
-  if (!selectedFile.value) return
-  centerView.value = 'preview'
-}
-
 const createStandaloneNote = async () => {
   if (!subjectId.value) return
   try {
@@ -2218,6 +2069,24 @@ const handleSaveNote = async (payload: { noteId: string; title: string; contentM
     })
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : '保存笔记失败')
+  }
+}
+
+const handleResolveNoteConflict = async (payload: { noteId: string; mode: 'ACCEPT_REMOTE' | 'KEEP_LOCAL' }) => {
+  const targetSubjectId = subjectId.value
+  const loginGeneration = authStore.loginGeneration
+  try {
+    const resolved = await noteStore.resolveNoteConflict(payload.noteId, payload.mode)
+    if (!isComponentMounted || subjectId.value !== targetSubjectId || authStore.loginGeneration !== loginGeneration) {
+      return
+    }
+    if (resolved) activeNoteId.value = resolved.id
+    ElMessage.success(payload.mode === 'ACCEPT_REMOTE' ? '已采用云端笔记版本' : '已保留本机修改并等待同步')
+  } catch (error) {
+    if (!isComponentMounted || subjectId.value !== targetSubjectId || authStore.loginGeneration !== loginGeneration) {
+      return
+    }
+    ElMessage.error(error instanceof Error ? error.message : '处理笔记同步冲突失败')
   }
 }
 
@@ -2291,25 +2160,6 @@ const handleOutlineAi = async () => {
       return
     }
     await runManualOverview({ kind: 'subject', id: launchSubjectId }, overviewGeneration.regenerateSubjectOverview(launchSubjectId, 'ALL'))
-  } catch (e) {
-    subjectOverviewGenerating.value = false
-    throw e
-  }
-}
-
-const handleSubjectOutlineRegenerate = async () => {
-  const launchSubjectId = subjectId.value
-  subjectOverviewGenerating.value = true
-  try {
-    if (!await ensureOverviewRuntime() || !overviewGeneration) {
-      subjectOverviewGenerating.value = false
-      return
-    }
-    if (!isComponentMounted || subjectId.value !== launchSubjectId) {
-      subjectOverviewGenerating.value = false
-      return
-    }
-    await runManualOverview({ kind: 'subject', id: launchSubjectId }, overviewGeneration.regenerateSubjectOverview(launchSubjectId, 'OUTLINE'))
   } catch (e) {
     subjectOverviewGenerating.value = false
     throw e
@@ -2541,27 +2391,6 @@ const openTaskModalWithDraft = (title: string, desc = '') => {
   showTaskModal.value = true
 }
 
-const openWorkspaceTaskModal = () => {
-  if (centerView.value === 'note' && activeEditorNote.value) {
-    openTaskModalWithDraft(
-      `整理笔记：${activeEditorNote.value.title || '未命名笔记'}`,
-      activeEditorNote.value.contentMarkdown.slice(0, 300),
-    )
-    return
-  }
-  if (selectedFile.value) {
-    openTaskModalWithDraft(
-      `学习《${selectedFile.value.name}》`,
-      `在「${activeSubject.value?.name || '本学科'}」工作区跟进资料学习`,
-    )
-    return
-  }
-  openTaskModalWithDraft(
-    `${activeSubject.value?.name || '学科'}学习任务`,
-    `在「${activeSubject.value?.name || '本学科'}」工作区跟进学习`,
-  )
-}
-
 const createTaskFromSelection = () => {
   const clean = selectedText.value.trim()
   if (!clean) return
@@ -2580,19 +2409,23 @@ const handleAddTask = async (taskData: { name: string; duration: number; due?: s
   if (!taskData.name.trim() || !activeSubject.value) return
   const s = activeSubject.value
   const description = taskData.desc?.trim() || taskDraftDesc.value.trim() || '从学科工作区'
-  await taskStore.addTask({
-    title: taskData.name.trim(),
-    subject: s.name,
-    description,
-    durationMinutes: taskData.duration,
-    status: 'pending',
-    subjectId: s.id,
-    dueAt: taskData.dueAt,
-  })
-  showTaskModal.value = false
-  taskDraftTitle.value = ''
-  taskDraftDesc.value = ''
-  ElNotification({ title: '已生成', type: 'success', position: 'top-right' })
+  try {
+    await taskStore.addTask({
+      title: taskData.name.trim(),
+      subject: s.name,
+      description,
+      durationMinutes: taskData.duration,
+      status: 'pending',
+      subjectId: s.id,
+      dueAt: taskData.dueAt,
+    })
+    showTaskModal.value = false
+    taskDraftTitle.value = ''
+    taskDraftDesc.value = ''
+    ElNotification({ title: '已生成', type: 'success', position: 'top-right' })
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '创建任务失败，请重试')
+  }
 }
 
 // ===== AI Refine =====
@@ -3618,30 +3451,13 @@ const appendAssistantReplyToNote = async (content: string) => {
         savedNote = await noteStore.appendToNote(currentNote.id, trimmed)
       }
     }
-    if (!savedNote && selectedFile.value) {
-      const file = selectedFile.value
-      const existingFileNote = noteStore.getFileAiNote(targetSubjectId, file.id)
-      savedNote = existingFileNote
-        ? await noteStore.appendToNote(existingFileNote.id, trimmed)
-        : await noteStore.createNote({
-          subjectId: targetSubjectId,
-          sourceId: file.id,
-          noteKind: 'FILE_AI',
-          title: `${file.name} · 笔记`,
-          contentMarkdown: trimmed,
-          sourceIngestionRevision: file.ingestionRevision ?? null,
-        })
-    }
     if (!savedNote) {
-      const existingSubjectNote = noteStore.getSubjectAiNote(targetSubjectId)
-      savedNote = existingSubjectNote
-        ? await noteStore.appendToNote(existingSubjectNote.id, trimmed)
-        : await noteStore.createNote({
-          subjectId: targetSubjectId,
-          noteKind: 'SUBJECT_AI',
-          title: `${activeSubject.value?.name || '本学科'} · AI 笔记`,
-          contentMarkdown: trimmed,
-        })
+      savedNote = await noteStore.appendToAiNote({
+        subjectId: targetSubjectId,
+        noteKind: 'SUBJECT_AI',
+        title: `${activeSubject.value?.name || '本学科'} · AI 笔记`,
+        snippet: trimmed,
+      })
     }
     if (!isComponentMounted || subjectId.value !== targetSubjectId || authStore.loginGeneration !== loginGeneration) {
       return
@@ -3787,7 +3603,7 @@ const renamingSessionTitle = ref('')
 const dismissedLockedBannerKey = ref<string | null>(null)
 
 const subjectChatSessions = computed(() =>
-  chatStore.sessions.filter((session) => !session.subjectId || session.subjectId === subjectId.value),
+  chatStore.sessions.filter((session) => session.subjectId === subjectId.value),
 )
 
 const lockedScopeBannerKey = computed(() => {
@@ -3820,7 +3636,7 @@ const startNewChatForCurrentFile = () => {
   aiReferenceScope.value = 'AUTO'
   selectedAiSourceIds.value = [file.id]
   isAutoScrollLocked.value = false
-  if (!chatSessionInitialization) void startFreshChatSession(file.name, true)
+  void startFreshChatSession(file.name, true)
 }
 
 const loadSubjectChatHistory = async () => {
@@ -3856,9 +3672,16 @@ const selectHistorySession = async (session: ChatSession) => {
   if (isAiDisplayStreaming.value || !subjectId.value) return
   const targetSubjectId = subjectId.value
   const loginGeneration = authStore.loginGeneration
+  chatSessionInitialization = null
   try {
     await chatStore.loadMessages(session.id)
-    if (!isComponentMounted || subjectId.value !== targetSubjectId || authStore.loginGeneration !== loginGeneration) {
+    if (
+      !isComponentMounted
+      || subjectId.value !== targetSubjectId
+      || authStore.loginGeneration !== loginGeneration
+      || chatSessionInitialization !== null
+      || chatStore.activeSession?.id !== session.id
+    ) {
       return
     }
     workspaceChatSession.value = { subjectId: targetSubjectId, sessionId: session.id }
@@ -3948,7 +3771,8 @@ const clearChat = () => {
 const handleNewChatClick = () => {
   showChatHistoryDrawer.value = false
   dismissedLockedBannerKey.value = null
-  clearChat()
+  isAutoScrollLocked.value = false
+  void startFreshChatSession('学科对话', true)
 }
 
 const submitChatActivity = async (questionId: string, answer: import('@/types/chatContent').ChatActivityAnswer) => {
@@ -3969,9 +3793,9 @@ const handleCitationClick = (cite: ChatCitationView) => {
   const byId = cite.sourceId
     ? activeSourceFiles.value.find((f) => f.id === cite.sourceId)
     : undefined
-  const titleLower = cite.sourceTitle.toLowerCase()
+  const titleLower = cite.title.toLowerCase()
   const match = byId || activeSourceFiles.value.find(
-    (f) => f.name === cite.sourceTitle || f.name.toLowerCase() === titleLower || f.name.includes(cite.sourceTitle) || cite.sourceTitle.includes(f.name),
+    (f) => f.name === cite.title || f.name.toLowerCase() === titleLower || f.name.includes(cite.title) || cite.title.includes(f.name),
   )
   if (!match) {
     ElMessage.info('未在当前学科资料中找到该来源文件')
@@ -4468,9 +4292,30 @@ watch(
   },
 )
 
+watch(
+  [() => workspaceNavStore.drawerHoverActive, () => workspaceNavStore.drawerHoverMode],
+  ([active, mode]) => {
+    if (drawerPinned.value) return
+    if (active && mode) {
+      if (!tier2Open.value) {
+        tier2Mode.value = mode
+        tier2Open.value = true
+        drawerOpenedByHover.value = true
+      } else if (drawerOpenedByHover.value && tier2Mode.value !== mode) {
+        tier2Mode.value = mode
+      }
+      return
+    }
+    if (drawerOpenedByHover.value) {
+      tier2Open.value = false
+      drawerOpenedByHover.value = false
+    }
+  },
+)
+
 const handleWorkspaceKeydown = (event: KeyboardEvent) => {
   if (event.key === 'Escape' && tier2Open.value && !drawerPinned.value) {
-    tier2Open.value = false
+    closeUnpinnedDrawer()
   }
 }
 
@@ -4559,22 +4404,58 @@ onUnmounted(() => {
   height: 100%;
   width: 100%;
   overflow: hidden;
-  background: var(--color-bg-secondary, #EEEEEE);
-  padding: calc(8px - var(--card-padding-reduction));
-  gap: calc(8px - var(--layout-gap-reduction));
+  background: var(--canvas-bg);
+  padding: calc(16px - var(--card-padding-reduction)) calc(20px - var(--card-padding-reduction)) calc(20px - var(--card-padding-reduction));
+  gap: calc(14px - var(--layout-gap-reduction));
 
-  /* Editorial Minimalist Theme */
-  --color-primary-accent: #8B9A6E;
-  --color-primary-accent-hover: #76855B;
-  --color-primary-light: rgba(139, 154, 110, 0.14);
-  --color-primary-glow: rgba(139, 154, 110, 0.28);
-  --accent-gradient: linear-gradient(135deg, #8E9F70 0%, #768758 100%);
-  --workspace-card-shadow: 0 16px 36px -6px rgba(0, 0, 0, 0.04), 0 4px 12px -2px rgba(0, 0, 0, 0.02);
+  /* Unified Minimalist Zen Palette (aligned with Dashboard / SubjectHall / AppHeader / AppSidebar) */
+  --canvas-bg: #F7F6F3;
+  --surface-card: #FFFFFF;
+  --surface-subtle: #F4F3EF;
+  --hairline-divider: #F2F1EC;
+  --card-border-subtle: #ECEAE4;
+  --card-shadow-minimal: 0 1px 3px rgba(0, 0, 0, 0.025);
+  --card-shadow-hover: 0 4px 12px rgba(0, 0, 0, 0.05);
+  --ink-primary: #2C2E2B;
+  --ink-secondary: #5C5B56;
+  --ink-muted: #8A8882;
+  --color-primary-accent: #6B7B5C;
+  --color-primary-accent-hover: #5B6B4D;
+  --accent-text-emphasis: #4F6338;
+  --color-primary-light: rgba(107, 123, 92, 0.12);
+  --color-primary-glow: rgba(107, 123, 92, 0.22);
+  --accent-gradient: linear-gradient(135deg, #778866 0%, #6B7B5C 100%);
+  --workspace-card-shadow: var(--card-shadow-minimal);
+
+  /* Scope semantic tokens so nested panes stay consistent */
+  --color-bg-primary: var(--surface-card);
+  --color-bg-secondary: var(--canvas-bg);
+  --color-bg-tertiary: var(--surface-subtle);
+  --color-bg-card: var(--surface-card);
+  --border-subtle: var(--card-border-subtle);
+  --text-primary: var(--ink-primary);
+  --text-secondary: var(--ink-secondary);
+  --text-muted: var(--ink-muted);
 }
 
 html.dark .workspace-container {
-  background: var(--color-bg-primary);
-  --workspace-card-shadow: 0 20px 48px -8px rgba(0, 0, 0, 0.45);
+  --canvas-bg: #181816;
+  --surface-card: #22211F;
+  --surface-subtle: rgba(255, 255, 255, 0.06);
+  --hairline-divider: rgba(255, 255, 255, 0.06);
+  --card-border-subtle: rgba(255, 255, 255, 0.07);
+  --card-shadow-minimal: 0 1px 3px rgba(0, 0, 0, 0.22);
+  --card-shadow-hover: 0 6px 16px rgba(0, 0, 0, 0.34);
+  --ink-primary: #ECEAE4;
+  --ink-secondary: #C4C1B8;
+  --ink-muted: #8E8B83;
+  --color-primary-accent: #8B9A6E;
+  --color-primary-accent-hover: #9CAB80;
+  --accent-text-emphasis: #C5D4B7;
+  --color-primary-light: rgba(139, 154, 110, 0.16);
+  --color-primary-glow: rgba(139, 154, 110, 0.28);
+  --accent-gradient: linear-gradient(135deg, #8E9F70 0%, #768758 100%);
+  --workspace-card-shadow: var(--card-shadow-minimal);
 }
 
 /* ===== Tier-2 Backdrop & Floating/Pinned Drawer ===== */
@@ -4586,15 +4467,25 @@ html.dark .workspace-container {
   backdrop-filter: blur(2px);
 }
 
+.tier2-hover-bridge {
+  position: absolute;
+  top: 16px;
+  left: 0;
+  bottom: 20px;
+  width: 24px;
+  z-index: 29;
+  background: transparent;
+}
+
 .tier2-drawer {
   height: 100%;
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
-  background: var(--color-bg-primary, #F7F2EB);
+  background: var(--surface-card);
   border-radius: 16px;
-  border: 0.5px solid var(--border-subtle, rgba(0, 0, 0, 0.06));
-  box-shadow: var(--workspace-card-shadow);
+  border: 1px solid var(--card-border-subtle);
+  box-shadow: var(--card-shadow-minimal);
   overflow: hidden;
   transition: width 0.26s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.22s ease, transform 0.22s ease, border-width 0.22s ease;
   box-sizing: border-box;
@@ -4602,14 +4493,14 @@ html.dark .workspace-container {
 
 .tier2-drawer:not(.is-pinned) {
   position: absolute;
-  top: 8px;
-  left: 8px;
-  bottom: 8px;
+  top: 16px;
+  left: 20px;
+  bottom: 20px;
   height: auto;
   width: 320px;
-  max-width: calc(100% - 24px);
+  max-width: calc(100% - 40px);
   z-index: 30;
-  box-shadow: 0 22px 48px rgba(0, 0, 0, 0.16);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.09), 0 2px 8px rgba(0, 0, 0, 0.04);
 }
 
 .tier2-drawer:not(.is-pinned):not(.is-open) {
@@ -4627,12 +4518,12 @@ html.dark .workspace-container {
 }
 
 html.dark .tier2-drawer {
-  background: var(--color-bg-secondary);
-  border-color: rgba(255, 255, 255, 0.08);
+  background: var(--surface-card);
+  border-color: var(--card-border-subtle);
 }
 
 html.dark .tier2-drawer:not(.is-pinned) {
-  box-shadow: 0 24px 54px rgba(0, 0, 0, 0.52);
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.45);
 }
 
 .drawer-header-actions {
@@ -4702,26 +4593,31 @@ html.dark .tier2-drawer:not(.is-pinned) {
   padding: 9px 10px;
   border-radius: 10px;
   border: 1px solid transparent;
-  background: var(--color-bg-tertiary, #FAF7F2);
+  background: var(--surface-subtle);
   cursor: pointer;
   transition: all 0.15s ease;
 }
 
 .note-drawer-card:hover {
-  border-color: var(--border-default);
+  border-color: var(--card-border-subtle);
+  background: #EFEDE8;
 }
 
 .note-drawer-card.is-active {
-  border-color: rgba(139, 154, 110, 0.45);
+  border-color: rgba(107, 123, 92, 0.35);
   background: var(--color-primary-light);
 }
 
 html.dark .note-drawer-card {
-  background: rgba(255, 255, 255, 0.035);
+  background: var(--surface-subtle);
+}
+
+html.dark .note-drawer-card:hover {
+  background: rgba(255, 255, 255, 0.08);
 }
 
 html.dark .note-drawer-card.is-active {
-  background: rgba(139, 154, 110, 0.18);
+  background: var(--color-primary-light);
 }
 
 .note-drawer-card-main {
@@ -4781,38 +4677,6 @@ html.dark .note-drawer-card.is-active {
   color: var(--text-muted);
 }
 
-.note-drawer-ai-btn {
-  flex-shrink: 0;
-  border: 1px solid var(--border-default);
-  border-radius: 7px;
-  padding: 3px 8px;
-  background: transparent;
-  color: var(--text-secondary);
-  font-size: 11px;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.note-drawer-ai-btn:hover {
-  border-color: rgba(139, 154, 110, 0.5);
-  color: var(--color-primary-accent);
-}
-
-.note-drawer-conflict {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 8px;
-  border-radius: 8px;
-  background: rgba(200, 155, 109, 0.12);
-  font-size: 11px;
-  color: #a66f34;
-}
-
-.note-drawer-conflict span {
-  flex: 1;
-}
-
 .note-drawer-delete {
   flex-shrink: 0;
   width: 24px;
@@ -4839,38 +4703,6 @@ html.dark .note-drawer-card.is-active {
   font-size: 12px;
   color: var(--text-muted);
   text-align: center;
-}
-
-.center-view-switch {
-  display: inline-flex;
-  align-items: center;
-  padding: 3px;
-  border-radius: var(--radius-full, 9999px);
-  border: 1px solid rgba(139, 154, 110, 0.22);
-  background: var(--color-bg-tertiary, #FAF7F2);
-}
-
-html.dark .center-view-switch {
-  background: var(--color-bg-secondary, #252422);
-  border-color: rgba(163, 177, 155, 0.25);
-}
-
-.center-view-tab {
-  border: none;
-  background: transparent;
-  color: var(--text-muted);
-  height: 26px;
-  padding: 0 12px;
-  border-radius: var(--radius-full, 9999px);
-  font-size: 12px;
-  font-weight: 650;
-  cursor: pointer;
-  transition: all 0.16s ease;
-}
-
-.center-view-tab.is-active {
-  background: var(--color-primary-accent, #8B9A6E);
-  color: #ffffff;
 }
 
 .drawer-content { display: flex; flex-direction: column; height: 100%; overflow: hidden; }
@@ -4949,26 +4781,25 @@ html.dark .drawer-action {
   padding: 10px 14px;
   border-radius: 12px;
   cursor: pointer;
-  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: background-color 0.16s ease, color 0.16s ease;
   position: relative;
   user-select: none;
   background: transparent;
 }
 
 .drawer-item:hover {
-  background: var(--color-bg-tertiary, #FAF7F2);
-  transform: translateX(2px);
+  background: var(--surface-subtle);
 }
 
 html.dark .drawer-item:hover {
-  background: rgba(255, 255, 255, 0.05);
+  background: rgba(255, 255, 255, 0.06);
 }
 
 .drawer-item.is-active {
-  background: linear-gradient(90deg, rgba(139, 154, 110, 0.16) 0%, rgba(139, 154, 110, 0.04) 100%);
-  font-weight: 700;
-  color: var(--color-primary-accent, #76855B);
-  box-shadow: 0 2px 10px rgba(139, 154, 110, 0.08);
+  background: var(--color-primary-light);
+  font-weight: 600;
+  color: var(--accent-text-emphasis);
+  box-shadow: none;
 }
 
 .drawer-item.is-active::before {
@@ -4980,7 +4811,6 @@ html.dark .drawer-item:hover {
   width: 3px;
   background: var(--color-primary-accent);
   border-radius: 1.5px;
-  box-shadow: 0 0 8px rgba(139, 154, 110, 0.5);
 }
 
 .drawer-item-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
@@ -5345,8 +5175,8 @@ html.dark .quote-remove-btn:hover {
 
 /* ===== Resizer (Clean visual spacing gap) ===== */
 .resizer {
-  width: 8px;
-  margin: 0 -4px;
+  width: 14px;
+  margin: 0 -7px;
   flex-shrink: 0;
   background: transparent;
   position: relative;
@@ -5370,14 +5200,14 @@ html.dark .quote-remove-btn:hover {
   flex-direction: column;
   min-width: 0;
   overflow: hidden;
-  background: var(--color-bg-primary, #F7F2EB);
-  border-radius: var(--radius-lg);
-  border: 1px solid var(--border-subtle);
-  box-shadow: var(--workspace-card-shadow);
+  background: var(--surface-card);
+  border-radius: 16px;
+  border: 1px solid var(--card-border-subtle);
+  box-shadow: var(--card-shadow-minimal);
 }
 
 html.dark .workspace-center {
-  border: 1px solid var(--border-subtle);
+  border: 1px solid var(--card-border-subtle);
 }
 
 .center-status-bar {
@@ -5387,11 +5217,11 @@ html.dark .workspace-center {
   justify-content: space-between;
   align-items: center;
   padding: 0 24px;
-  border-bottom: 1px solid var(--border-subtle);
-  background: var(--color-bg-primary, #F7F2EB);
+  border-bottom: 1px solid var(--hairline-divider);
+  background: var(--surface-card);
   position: relative;
   z-index: 2;
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.03);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.02);
 }
 
 .status-left, .status-right { display: flex; align-items: center; gap: 10px; }
@@ -5416,16 +5246,16 @@ html.dark .workspace-center {
   align-items: center;
   gap: 2px;
   padding: 3px 5px;
-  border: 1px solid rgba(139, 154, 110, 0.22);
+  border: 1px solid var(--card-border-subtle);
   border-radius: var(--radius-full, 9999px);
-  background: var(--color-bg-tertiary, #FAF7F2);
-  box-shadow: 0 2px 8px -1px rgba(0, 0, 0, 0.04);
+  background: var(--surface-subtle);
+  box-shadow: none;
 }
 
 html.dark .preview-control-group {
-  background: var(--color-bg-secondary, #252422);
-  border-color: rgba(163, 177, 155, 0.25);
-  box-shadow: 0 2px 8px -1px rgba(0, 0, 0, 0.3);
+  background: var(--surface-subtle);
+  border-color: var(--card-border-subtle);
+  box-shadow: none;
 }
 
 .preview-status-button,
@@ -5461,15 +5291,15 @@ html.dark .preview-control-group {
 }
 
 .preview-page-button {
-  border: 1px solid rgba(139, 154, 110, 0.22);
-  background: var(--color-bg-primary, #FFFFFF);
-  box-shadow: 0 2px 6px -1px rgba(0, 0, 0, 0.04);
+  border: 1px solid var(--card-border-subtle);
+  background: var(--surface-subtle);
+  box-shadow: none;
   padding: 0 14px;
 }
 
 html.dark .preview-page-button {
-  background: var(--color-bg-secondary, #252422);
-  border-color: rgba(163, 177, 155, 0.25);
+  background: var(--surface-subtle);
+  border-color: var(--card-border-subtle);
 }
 
 .preview-page-button:hover:not(:disabled) {
@@ -5539,7 +5369,7 @@ html.dark .preview-page-button {
   overflow: hidden;
   display: flex;
   flex-direction: column;
-  background: var(--color-bg-primary, #F7F2EB);
+  background: var(--surface-card);
 }
 
 .preview-page-footer {
@@ -5550,11 +5380,11 @@ html.dark .preview-page-button {
   gap: 12px;
   min-height: 48px;
   padding: 6px 0;
-  border-top: 1px solid var(--border-subtle);
-  background: var(--color-bg-primary, #F7F2EB);
+  border-top: 1px solid var(--hairline-divider);
+  background: var(--surface-card);
   position: relative;
   z-index: 2;
-  box-shadow: 0 -2px 10px rgba(0, 0, 0, 0.03);
+  box-shadow: 0 -2px 10px rgba(0, 0, 0, 0.02);
 }
 .preview-page-count { min-width: 48px; color: var(--text-secondary); font-size: 12px; text-align: center; }
 
@@ -5605,7 +5435,7 @@ html.dark .preview-page-button {
 .pdf-workspace {
   flex: 1;
   overflow: hidden;
-  background: var(--color-bg-primary, #F7F2EB);
+  background: var(--canvas-bg);
   display: flex;
   flex-direction: column;
 }
@@ -5618,7 +5448,7 @@ html.dark .preview-page-button {
   overflow: hidden;
   min-height: 0;
   padding: 26px 36px 24px;
-  background: var(--color-bg-primary, #F7F2EB);
+  background: var(--surface-card);
 }
 
 .blocks-top-bar {
@@ -5634,25 +5464,25 @@ html.dark .preview-page-button {
   position: relative;
   display: flex;
   align-items: center;
-  background: var(--color-bg-tertiary, #FAF7F2);
-  border: 1px solid var(--border-default, rgba(0, 0, 0, 0.08));
+  background: var(--surface-subtle);
+  border: 1px solid var(--card-border-subtle);
   border-radius: var(--radius-full, 9999px);
   padding: 8px 16px;
   width: 340px;
   transition: all 0.22s cubic-bezier(0.16, 1, 0.3, 1);
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.02);
+  box-shadow: none;
   box-sizing: border-box;
 }
 
 html.dark .blocks-search-wrapper {
-  background: var(--color-bg-secondary, #252422);
-  border-color: rgba(255, 255, 255, 0.08);
+  background: var(--surface-subtle);
+  border-color: var(--card-border-subtle);
 }
 
 .blocks-search-wrapper:focus-within {
-  border-color: var(--color-primary-accent, #8B9A6E);
-  background: var(--color-bg-primary, #FFFFFF);
-  box-shadow: 0 0 0 3.5px rgba(139, 154, 110, 0.16), 0 3px 10px rgba(0, 0, 0, 0.04);
+  border-color: var(--color-primary-accent);
+  background: var(--surface-card);
+  box-shadow: 0 0 0 3px rgba(107, 123, 92, 0.14);
 }
 
 html.dark .blocks-search-wrapper:focus-within {
@@ -5776,7 +5606,7 @@ html.dark .blocks-count-badge {
 
 .block-card {
   position: relative;
-  background: var(--color-bg-tertiary, #FAF7F2);
+  background: var(--canvas-bg);
   border-radius: 16px;
   padding: 16px 18px 14px 18px;
   cursor: pointer;
@@ -5786,37 +5616,39 @@ html.dark .blocks-count-badge {
   height: 190px;
   box-sizing: border-box;
   flex-shrink: 0;
-  border: 0.5px solid var(--border-subtle, rgba(0, 0, 0, 0.06));
-  box-shadow: 0 2px 8px -2px rgba(0, 0, 0, 0.04), 0 1px 3px rgba(0, 0, 0, 0.02);
+  border: 1px solid var(--card-border-subtle);
+  box-shadow: none;
   overflow: hidden;
 }
 
 html.dark .block-card {
-  background: var(--color-bg-secondary, #252422);
-  border-color: rgba(255, 255, 255, 0.08);
-  box-shadow: 0 4px 14px -2px rgba(0, 0, 0, 0.3);
+  background: #292825;
+  border-color: var(--card-border-subtle);
+  box-shadow: none;
 }
 
 .block-card.is-selected {
-  border-color: var(--color-primary-accent, #8B9A6E);
-  box-shadow: 0 0 0 1.5px var(--color-primary-accent, #8B9A6E), 0 8px 20px -3px rgba(139, 154, 110, 0.15);
+  border-color: var(--color-primary-accent);
+  box-shadow: 0 0 0 1.5px var(--color-primary-accent), var(--card-shadow-minimal);
 }
 
 html.dark .block-card.is-selected {
   border-color: rgba(163, 177, 155, 0.7);
-  box-shadow: 0 0 0 1.5px rgba(163, 177, 155, 0.7), 0 10px 22px -3px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 0 0 1.5px rgba(163, 177, 155, 0.7), var(--card-shadow-minimal);
 }
 
 .block-card:hover {
-  transform: translateY(-2.5px);
-  border-color: rgba(139, 154, 110, 0.45);
-  box-shadow: 0 10px 22px -3px rgba(0, 0, 0, 0.06), 0 3px 8px -2px rgba(139, 154, 110, 0.12);
+  transform: translateY(-2px);
+  background: var(--surface-card);
+  border-color: rgba(107, 123, 92, 0.38);
+  box-shadow: var(--card-shadow-hover);
   z-index: 2;
 }
 
 html.dark .block-card:hover {
+  background: #2E2D2A;
   border-color: rgba(163, 177, 155, 0.45);
-  box-shadow: 0 12px 24px -4px rgba(0, 0, 0, 0.45), 0 3px 10px -2px rgba(0, 0, 0, 0.3);
+  box-shadow: var(--card-shadow-hover);
 }
 
 .block-card-header {
@@ -6092,7 +5924,7 @@ html.dark .empty-icon-halo {
   padding: 48px 32px;
   overflow-y: auto;
   text-align: center;
-  background: var(--color-bg-primary);
+  background: var(--surface-card);
 }
 
 .onboarding-header {
@@ -6157,9 +5989,9 @@ html.dark .empty-icon-halo {
 }
 
 .onboarding-card {
-  background: var(--color-bg-primary, #FFFFFF);
-  border: 1px solid rgba(139, 154, 110, 0.16);
-  border-radius: 18px;
+  background: var(--canvas-bg);
+  border: 1px solid var(--card-border-subtle);
+  border-radius: 16px;
   padding: 26px 24px;
   cursor: pointer;
   transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
@@ -6167,19 +5999,24 @@ html.dark .empty-icon-halo {
   flex-direction: column;
   align-items: center;
   gap: 16px;
-  box-shadow: 0 4px 18px -2px rgba(0, 0, 0, 0.04), 0 2px 6px -1px rgba(0, 0, 0, 0.02);
+  box-shadow: var(--card-shadow-minimal);
 }
 
 html.dark .onboarding-card {
-  background: var(--color-bg-secondary, #22211f);
-  border-color: rgba(255, 255, 255, 0.08);
-  box-shadow: 0 6px 20px -2px rgba(0, 0, 0, 0.35);
+  background: #292825;
+  border-color: var(--card-border-subtle);
+  box-shadow: var(--card-shadow-minimal);
 }
 
 .onboarding-card:hover {
-  transform: translateY(-3.5px);
-  border-color: rgba(139, 154, 110, 0.45);
-  box-shadow: 0 14px 28px -4px rgba(139, 154, 110, 0.16), 0 4px 10px -2px rgba(0, 0, 0, 0.04);
+  transform: translateY(-2.5px);
+  background: var(--surface-card);
+  border-color: rgba(107, 123, 92, 0.38);
+  box-shadow: var(--card-shadow-hover);
+}
+
+html.dark .onboarding-card:hover {
+  background: #2E2D2A;
 }
 
 .onboarding-card-icon {
@@ -6257,10 +6094,10 @@ html.dark .onboarding-card {
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
-  background: var(--color-bg-primary, #F7F2EB);
-  border-radius: var(--radius-lg);
-  border: 1px solid var(--border-subtle);
-  box-shadow: var(--workspace-card-shadow);
+  background: var(--surface-card);
+  border-radius: 16px;
+  border: 1px solid var(--card-border-subtle);
+  box-shadow: var(--card-shadow-minimal);
   overflow: hidden;
   min-width: 300px;
   max-width: 650px;
@@ -6280,8 +6117,8 @@ html.dark .onboarding-card {
 }
 
 html.dark .workspace-right {
-  background: var(--color-bg-secondary);
-  border: 1px solid var(--border-subtle);
+  background: var(--surface-card);
+  border: 1px solid var(--card-border-subtle);
 }
 
 .ai-header {
@@ -6290,13 +6127,13 @@ html.dark .workspace-right {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 0 20px;
-  border-bottom: 1px solid var(--border-subtle);
-  background: var(--color-bg-primary, #F7F2EB);
+  padding: 0 16px;
+  border-bottom: 1px solid var(--hairline-divider);
+  background: var(--surface-card);
 }
 
 html.dark .ai-header {
-  background: #181716;
+  background: var(--surface-card);
 }
 
 .ai-title { font-size: 13px; font-weight: 700; color: var(--text-primary); text-transform: uppercase; letter-spacing: 0.5px; }
@@ -7161,17 +6998,17 @@ html.dark .ai-input-wrapper {
 html.dark .summary-markdown :deep(h2) { border-color: rgba(255,255,255,0.04); }
 
 /* ===== Refined Zen Minimalist AI Visual Language (PC) ===== */
-.ai-header { position: relative; justify-content: space-between; background: transparent; backdrop-filter: blur(12px); border-bottom: none; z-index: 10; padding: 24px 20px 12px; }
-.ai-model-switch.ai-file-switch { display: flex; align-items: center; gap: 8px; border: 0.5px solid var(--border-subtle); background: var(--color-bg-tertiary, #FAF7F2); color: var(--text-secondary); font-weight: 600; cursor: pointer; padding: 6px 14px; border-radius: 999px; transition: all 0.2s; font-size: 12.5px; box-shadow: 0 2px 6px -1px rgba(0, 0, 0, 0.04); max-width: 210px; }
-.ai-model-switch.ai-file-switch:hover { background: rgba(139, 154, 110, 0.14); border-color: rgba(139, 154, 110, 0.45); color: var(--color-primary-accent, #8B9A6E); box-shadow: 0 4px 12px rgba(139, 154, 110, 0.2); transform: translateY(-1px); }
-.ai-file-switch .model-icon-top { display: flex; align-items: center; color: var(--color-primary-accent, #8B9A6E); flex-shrink: 0; }
+.ai-header { position: relative; justify-content: space-between; background: var(--surface-card); backdrop-filter: none; border-bottom: 1px solid var(--hairline-divider); z-index: 10; height: 48px; padding: 0 16px; }
+.ai-model-switch.ai-file-switch { display: flex; align-items: center; gap: 8px; border: 1px solid var(--card-border-subtle); background: var(--surface-subtle); color: var(--text-secondary); font-weight: 600; cursor: pointer; padding: 6px 14px; border-radius: 999px; transition: all 0.2s; font-size: 12.5px; box-shadow: none; max-width: 210px; }
+.ai-model-switch.ai-file-switch:hover { background: var(--color-primary-light); border-color: rgba(107, 123, 92, 0.38); color: var(--color-primary-accent); box-shadow: none; transform: translateY(-0.5px); }
+.ai-file-switch .model-icon-top { display: flex; align-items: center; color: var(--color-primary-accent); flex-shrink: 0; }
 .ai-file-switch .model-text { font-size: 12.5px; font-weight: 600; color: var(--text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 130px; }
 .chevron-icon { transition: transform 0.2s; opacity: 0.6; flex-shrink: 0; }
 .chevron-icon.is-rotated { transform: rotate(180deg); opacity: 1; }
-.ai-model-menu.ai-file-menu { position: absolute; top: 62px; left: 20px; z-index: 10; min-width: 240px; max-width: 300px; max-height: 380px; overflow-y: auto; padding: 8px; background: var(--color-bg-tertiary, #FAF7F2); backdrop-filter: blur(16px); border: 0.5px solid var(--border-default); border-radius: 14px; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.08), 0 2px 8px rgba(0, 0, 0, 0.04); display: flex; flex-direction: column; gap: 3px; }
-html.dark .ai-model-menu.ai-file-menu { background: var(--color-bg-secondary); border-color: var(--border-subtle); box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35); }
+.ai-model-menu.ai-file-menu { position: absolute; top: 54px; left: 16px; z-index: 10; min-width: 240px; max-width: 300px; max-height: 380px; overflow-y: auto; padding: 8px; background: var(--surface-card); border: 1px solid var(--card-border-subtle); border-radius: 14px; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.08), 0 2px 8px rgba(0, 0, 0, 0.04); display: flex; flex-direction: column; gap: 3px; }
+html.dark .ai-model-menu.ai-file-menu { background: #292825; border-color: rgba(255, 255, 255, 0.09); box-shadow: 0 12px 32px rgba(0, 0, 0, 0.38); }
 .ai-menu-section-header { display: flex; justify-content: space-between; align-items: center; font-size: 12px; font-weight: 700; color: var(--text-muted); padding: 6px 10px 4px; letter-spacing: 0.5px; text-transform: uppercase; }
-.ai-menu-header-count { font-size: 12px; color: var(--color-primary-accent, #8B9A6E); font-weight: 600; text-transform: none; }
+.ai-menu-header-count { font-size: 12px; color: var(--color-primary-accent); font-weight: 600; text-transform: none; }
 .ai-menu-divider { height: 0.5px; background: var(--border-subtle); margin: 4px 6px; }
 .mini-menu-item { position: relative; display: flex; align-items: center; gap: 10px; padding: 8px 12px 8px 14px; border-radius: 8px; cursor: pointer; transition: all 0.15s ease; user-select: none; }
 .mini-menu-item:hover { background: rgba(0, 0, 0, 0.04); }
@@ -7183,14 +7020,14 @@ html.dark .mini-menu-item:hover { background: rgba(255, 255, 255, 0.04); }
 .mini-menu-text { display: flex; flex-direction: column; gap: 1px; flex: 1; min-width: 0; }
 .mini-menu-label-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .mini-menu-label { font-size: 12.5px; font-weight: 500; color: var(--text-primary); line-height: 1.25; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
-.mini-menu-current-tag { font-size: 12px; font-weight: 600; padding: 1px 5px; border-radius: 4px; background: rgba(139, 154, 110, 0.15); color: var(--color-primary-accent, #8B9A6E); line-height: 1.2; flex-shrink: 0; }
-.mini-menu-item.is-active .mini-menu-current-tag { background: var(--color-primary-accent, #8B9A6E); color: #fff; }
+.mini-menu-current-tag { font-size: 12px; font-weight: 600; padding: 1px 5px; border-radius: 4px; background: rgba(107, 123, 92, 0.15); color: var(--color-primary-accent); line-height: 1.2; flex-shrink: 0; }
+.mini-menu-item.is-active .mini-menu-current-tag { background: var(--color-primary-accent); color: #fff; }
 .mini-menu-item.is-active .mini-menu-label { color: var(--color-primary-accent); font-weight: 700; }
 .mini-menu-desc { font-size: 12px; color: var(--text-muted); line-height: 1.2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mini-menu-item.is-active .mini-menu-desc { color: var(--color-primary-accent); opacity: 0.8; }
-.ai-clear { width: 30px; height: 30px; display: flex; align-items: center; justify-content: center; padding: 0; border-radius: 50%; border: 0.5px solid var(--border-subtle); background: var(--color-bg-tertiary, #FAF7F2); color: var(--text-secondary); cursor: pointer; box-shadow: 0 2px 6px -1px rgba(0, 0, 0, 0.04); transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1); }
+.ai-clear { width: 30px; height: 30px; display: flex; align-items: center; justify-content: center; padding: 0; border-radius: 50%; border: 1px solid var(--card-border-subtle); background: var(--surface-subtle); color: var(--text-secondary); cursor: pointer; box-shadow: none; transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1); }
 .ai-clear svg { stroke: currentColor; }
-.ai-clear:hover { background: rgba(139, 154, 110, 0.14); border-color: rgba(139, 154, 110, 0.4); color: var(--color-primary-accent, #8B9A6E); box-shadow: 0 4px 12px rgba(139, 154, 110, 0.2); transform: rotate(-30deg); }
+.ai-clear:hover { background: var(--color-primary-light); border-color: rgba(107, 123, 92, 0.38); color: var(--color-primary-accent); box-shadow: none; transform: rotate(-30deg); }
 
 .ai-welcome { flex: 1; min-height: 0; display: flex; flex-direction: column; justify-content: center; align-items: stretch; padding: 20px 20px 24px; animation: ai-fade-in 0.4s ease-out; width: 100%; box-sizing: border-box; }
 .ai-welcome-inner { width: 100%; display: flex; flex-direction: column; align-items: stretch; gap: 18px; }
@@ -7198,25 +7035,25 @@ html.dark .mini-menu-item:hover { background: rgba(255, 255, 255, 0.04); }
 .welcome-title { font-size: calc(22px + var(--ui-font-size-adjustment)); font-weight: 700; color: var(--text-primary); margin: 0; letter-spacing: -0.025em; line-height: 1.25; }
 .welcome-subtitle { font-size: calc(12.5px + var(--ui-font-size-adjustment)); font-weight: 400; color: var(--text-muted); margin: 0; line-height: 1.45; word-break: break-word; }
 .starter-cards { display: flex; flex-direction: column; gap: 10px; width: 100%; box-sizing: border-box; }
-.starter-card { display: flex; flex-direction: column; align-items: flex-start; text-align: left; gap: 4px; width: 100%; padding: 13px 15px; border-radius: 15px; background: #FFFFFF; border: 1px solid #EAE6DD; box-shadow: 0 1px 2px rgba(72, 62, 46, 0.03); cursor: pointer; transition: transform 0.14s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.16s ease, box-shadow 0.16s ease; box-sizing: border-box; }
-.starter-card:hover { border-color: #D7D0C2; box-shadow: 0 4px 14px rgba(72, 62, 46, 0.06); transform: translateY(-1px); }
+.starter-card { display: flex; flex-direction: column; align-items: flex-start; text-align: left; gap: 4px; width: 100%; padding: 13px 15px; border-radius: 12px; background: var(--canvas-bg); border: 1px solid var(--card-border-subtle); box-shadow: none; cursor: pointer; transition: transform 0.14s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease; box-sizing: border-box; }
+.starter-card:hover { background: var(--surface-card); border-color: rgba(107, 123, 92, 0.35); box-shadow: var(--card-shadow-hover); transform: translateY(-1px); }
 .starter-card:active { transform: scale(0.988); }
 .starter-card-title { font-size: calc(14px + var(--ui-font-size-adjustment)); font-weight: 700; color: var(--text-primary); line-height: 1.38; letter-spacing: -0.015em; }
 .starter-card-hint { font-size: calc(12px + var(--ui-font-size-adjustment)); font-weight: 400; color: var(--text-muted); line-height: 1.45; }
 
-.assistant-spark-avatar { width: 34px; height: 34px; border: 0.5px solid var(--border-subtle); border-radius: 50%; display: grid; place-items: center; background: var(--color-bg-tertiary, #FAF7F2); flex: 0 0 auto; box-shadow: 0 2px 8px rgba(0,0,0,0.02); }
+.assistant-spark-avatar { width: 34px; height: 34px; border: 1px solid var(--card-border-subtle); border-radius: 50%; display: grid; place-items: center; background: var(--surface-subtle); flex: 0 0 auto; box-shadow: none; }
 .assistant-spark-avatar svg { width: 20px; height: 20px; }
-.chat-msg-row.user .chat-bubble { background: var(--color-bg-card, #ffffff); color: var(--text-primary); border: 1px solid var(--border-subtle, #e0deda); border-radius: 20px 20px 6px 20px; padding: 11px 18px; font-size: calc(14px + var(--ui-font-size-adjustment)); line-height: 1.55; box-shadow: 0 2px 8px rgba(0,0,0,0.04); }
+.chat-msg-row.user .chat-bubble { background: var(--surface-subtle); color: var(--text-primary); border: 1px solid var(--card-border-subtle); border-radius: 20px 20px 6px 20px; padding: 11px 18px; font-size: calc(14px + var(--ui-font-size-adjustment)); line-height: 1.55; box-shadow: none; }
 .chat-msg-row.assistant .chat-bubble { background: transparent; border: none; border-radius: 0; padding: 2px 0 14px; font-size: calc(14.5px + var(--ui-font-size-adjustment)); line-height: 1.74; color: var(--text-primary); box-shadow: none; }
 
-.ai-input-area { padding: calc(16px - var(--card-padding-reduction)) calc(20px - var(--card-padding-reduction)) calc(24px - var(--card-padding-reduction)); background: transparent; backdrop-filter: blur(12px); border-top: none; width: 100%; box-sizing: border-box; }
-.ai-chat-capsule { display: flex; align-items: flex-end; width: 100%; box-sizing: border-box; min-height: 52px; border-radius: 26px; padding: 6px 6px 6px 18px; gap: 10px; background: var(--color-bg-card, #ffffff); border: 1px solid var(--border-default, #e0deda); box-shadow: 0 4px 16px -2px rgba(0,0,0,0.04), 0 2px 8px rgba(0,0,0,0.02); transition: all 0.3s cubic-bezier(0.16, 1, 0.3, 1); }
-.ai-chat-capsule:focus-within { background: var(--color-bg-card, #ffffff); border-color: var(--color-primary-accent, #8B9A6E); box-shadow: 0 0 0 3px rgba(139, 154, 110, 0.18), 0 4px 14px rgba(0,0,0,0.05); transform: translateY(-1px); }
-.ai-input { flex: 1; background: transparent; font-size: calc(14.5px + var(--ui-font-size-adjustment)); line-height: 1.5; padding: 6px 0; color: var(--text-primary); border: none; outline: none; resize: none; overflow-y: auto; }
+.ai-input-area { padding: calc(14px - var(--card-padding-reduction)) calc(18px - var(--card-padding-reduction)) calc(18px - var(--card-padding-reduction)); background: transparent; border-top: none; width: 100%; box-sizing: border-box; }
+.ai-chat-capsule { display: flex; align-items: flex-end; width: 100%; box-sizing: border-box; min-height: 50px; border-radius: 26px; padding: 6px 6px 6px 18px; gap: 10px; background: var(--canvas-bg); border: 1px solid var(--card-border-subtle); box-shadow: none; transition: all 0.22s cubic-bezier(0.16, 1, 0.3, 1); }
+.ai-chat-capsule:focus-within { background: var(--surface-card); border-color: var(--color-primary-accent); box-shadow: 0 0 0 3px rgba(107, 123, 92, 0.14); transform: none; }
+.ai-input { flex: 1; background: transparent; font-size: calc(14px + var(--ui-font-size-adjustment)); line-height: 1.5; padding: 6px 0; color: var(--text-primary); border: none; outline: none; resize: none; overflow-y: auto; }
 .ai-input::placeholder { color: var(--text-muted); }
-.ai-send-btn { width: 36px; height: 36px; border-radius: 50%; transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1); flex-shrink: 0; background: var(--color-bg-card, #ffffff); border: 0.5px solid var(--border-subtle); color: var(--color-primary-accent, #8B9A6E); display: flex; align-items: center; justify-content: center; cursor: pointer; }
-.ai-send-btn.is-ready { background: var(--btn-primary-bg, linear-gradient(135deg, #9EAD80 0%, #8B9A6E 100%)) !important; color: #fff !important; box-shadow: 0 2px 8px rgba(139, 154, 110, 0.4) !important; }
-.ai-send-btn.is-ready:hover { transform: scale(1.06); background: #76855B !important; box-shadow: 0 4px 14px rgba(139, 154, 110, 0.55) !important; }
+.ai-send-btn { width: 36px; height: 36px; border-radius: 50%; transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1); flex-shrink: 0; background: var(--surface-card); border: 1px solid var(--card-border-subtle); color: var(--color-primary-accent); display: flex; align-items: center; justify-content: center; cursor: pointer; }
+.ai-send-btn.is-ready { background: var(--btn-primary-bg, linear-gradient(135deg, #778866 0%, #6B7B5C 100%)) !important; color: #fff !important; box-shadow: 0 2px 8px rgba(107, 123, 92, 0.35) !important; }
+.ai-send-btn.is-ready:hover { transform: scale(1.06); background: #5B6B4D !important; box-shadow: 0 4px 12px rgba(107, 123, 92, 0.45) !important; }
 
 .ai-typing-dots { display: flex; align-items: center; gap: 6px; min-height: 24px; padding: 4px 6px; }
 .ai-typing-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--text-muted); animation: ai-dot-bounce 1.4s ease-in-out infinite both; }
@@ -7224,12 +7061,15 @@ html.dark .mini-menu-item:hover { background: rgba(255, 255, 255, 0.04); }
 .ai-typing-dot:nth-child(2) { animation-delay: -.16s; }
 
 
-html.dark .ai-header, html.dark .ai-model-menu, html.dark .ai-chat-capsule, html.dark .assistant-spark-avatar { background: #1C1C1C; border-color: rgba(255,255,255,0.08); }
-html.dark .chat-msg-row.user .chat-bubble { background: var(--color-bg-secondary, #232220) !important; color: var(--text-primary, #e6e4df) !important; border-color: rgba(255,255,255,0.08) !important; }
+html.dark .ai-header { background: var(--surface-card); border-color: var(--hairline-divider); }
+html.dark .ai-model-menu, html.dark .assistant-spark-avatar { background: #292825; border-color: rgba(255, 255, 255, 0.08); }
+html.dark .ai-chat-capsule { background: #1B1A18; border-color: rgba(255, 255, 255, 0.09); }
+html.dark .ai-chat-capsule:focus-within { background: #262523; border-color: var(--color-primary-accent); }
+html.dark .chat-msg-row.user .chat-bubble { background: #2C2B28 !important; color: var(--text-primary, #ECEAE4) !important; border-color: var(--card-border-subtle) !important; }
 html.dark .chat-msg-row.assistant .chat-bubble { background: transparent !important; border: none !important; }
 html.dark .ai-reply :deep(pre) { background: #232220; border-color: rgba(255, 255, 255, 0.08); color: #e6e4df; }
-html.dark .starter-card { background: rgba(255, 255, 255, 0.04); border-color: rgba(255, 255, 255, 0.08); box-shadow: 0 2px 8px rgba(0, 0, 0, 0.32); }
-html.dark .starter-card:hover { background: rgba(125, 147, 114, 0.12); border-color: rgba(125, 147, 114, 0.4); box-shadow: 0 4px 14px rgba(0, 0, 0, 0.38); }
+html.dark .starter-card { background: rgba(255, 255, 255, 0.04); border-color: var(--card-border-subtle); box-shadow: none; }
+html.dark .starter-card:hover { background: rgba(139, 154, 110, 0.14); border-color: rgba(139, 154, 110, 0.42); box-shadow: var(--card-shadow-hover); }
 html.dark .welcome-title { color: #FFFFFF; }
 
 html.dark .outline-overview-chapter strong { border-color: rgba(255,255,255,0.04); }
@@ -7506,7 +7346,7 @@ html.dark .btn-primary:hover { background: #b0c2a7; box-shadow: 0 4px 12px rgba(
 
 .ai-history-drawer {
   position: absolute;
-  top: 64px;
+  top: 56px;
   left: 16px;
   right: 16px;
   z-index: 12;
@@ -7515,9 +7355,9 @@ html.dark .btn-primary:hover { background: #b0c2a7; box-shadow: 0 4px 12px rgba(
   flex-direction: column;
   padding: 10px;
   border-radius: 14px;
-  background: var(--color-bg-tertiary, #FAF7F2);
-  border: 0.5px solid var(--border-default);
-  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.1), 0 3px 10px rgba(0, 0, 0, 0.05);
+  background: var(--surface-card);
+  border: 1px solid var(--card-border-subtle);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.08), 0 3px 10px rgba(0, 0, 0, 0.04);
 }
 
 .ai-history-header {
@@ -7729,8 +7569,8 @@ html.dark .btn-primary:hover { background: #b0c2a7; box-shadow: 0 4px 12px rgba(
 }
 
 html.dark .ai-history-drawer {
-  background: var(--color-bg-secondary, #252422);
-  border-color: rgba(255, 255, 255, 0.1);
+  background: #292825;
+  border-color: rgba(255, 255, 255, 0.09);
   box-shadow: 0 14px 36px rgba(0, 0, 0, 0.42);
 }
 
@@ -7795,29 +7635,6 @@ html.dark .chat-footer-btn {
   color: #ffffff;
 }
 
-.status-task-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 28px;
-  padding: 0 11px;
-  border-radius: 999px;
-  border: 1px solid var(--border-subtle);
-  background: var(--color-bg-tertiary, #FAF7F2);
-  color: var(--text-secondary);
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-  transition: all 0.16s ease;
-  white-space: nowrap;
-}
-
-.status-task-btn:hover {
-  border-color: rgba(139, 154, 110, 0.45);
-  background: rgba(139, 154, 110, 0.12);
-  color: var(--color-sage-dark, #5c6b44);
-}
-
 .blocks-filter-bar {
   display: flex;
   align-items: center;
@@ -7839,8 +7656,8 @@ html.dark .chat-footer-btn {
   height: 30px;
   padding: 0 10px;
   border-radius: 8px;
-  border: 1px solid var(--border-default, rgba(0, 0, 0, 0.1));
-  background: var(--color-bg-tertiary, #FAF7F2);
+  border: 1px solid var(--card-border-subtle);
+  background: var(--surface-subtle);
   color: var(--text-primary);
   font-size: 12px;
   font-weight: 500;
@@ -7934,7 +7751,6 @@ html.dark .chat-footer-btn {
   color: var(--color-sage-dark, #4f6038);
 }
 
-html.dark .status-task-btn,
 html.dark .blocks-filter-select {
   background: var(--color-bg-secondary, #252422);
   border-color: rgba(255, 255, 255, 0.1);

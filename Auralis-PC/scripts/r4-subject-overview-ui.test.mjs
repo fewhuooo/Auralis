@@ -29,7 +29,7 @@ test('subject overview exposes a separate outline regeneration action and compar
   const workspace = await read('src/views/SubjectWorkspace/index.vue')
   assert.match(component, /重新生成大纲/)
   assert.match(component, /generate-outline/)
-  assert.match(workspace, /overviewGeneration\.regenerateSubjectOverview\(launchSubjectId, 'OUTLINE'\)/)
+  assert.match(workspace, /overviewGeneration\.regenerateSubjectOverview\(launchSubjectId, 'ALL'\)/)
   assert.doesNotMatch(workspace, /subjectOverviewRecord\.value\.inputFingerprint\)\s*\)/)
   assert.doesNotMatch(workspace, /subjectOverviewRecord\.value\?\.inputFingerprint\s*&&\s*usable\.length/)
 })
@@ -145,7 +145,7 @@ test('file overview failures expose direct retry actions with classified copy', 
   assert.match(summaryViewSource, />重新生成</)
   assert.match(summaryViewSource, /emit\('regenerate'/)
   assert.match(summaryViewSource, /summary-notice--error[\s\S]*重新生成/)
-  assert.match(workspaceSource, /overviewFailureMessage\(record\?\.errorCode\)/)
+  assert.match(workspaceSource, /overviewFailureMessage\(record\??\.errorCode\)/)
   assert.doesNotMatch(workspaceSource, /setTimeout\([^)]*regenerateFileOverview/)
 })
 

@@ -231,7 +231,7 @@ export const useChatStore = defineStore('chat', () => {
       chatSupported: Boolean(view.chatSupported),
       createdAt: view.createdAt,
       updatedAt: view.updatedAt,
-      subjectId,
+      subjectId: subjectId ?? view.chatScope?.subjectId ?? undefined,
       chatScopeState: view.chatScopeState || 'UNBOUND',
       chatScope: view.chatScope ?? null,
     }
@@ -279,11 +279,21 @@ export const useChatStore = defineStore('chat', () => {
     const auth = useAuthStore()
     const loginGeneration = auth.loginGeneration
     const ownerId = auth.user?.id
+    const prevActive = activeSession.value
     const views = await listConversations(subjectId)
     if (auth.loginGeneration !== loginGeneration || auth.user?.id !== ownerId) {
       throw new SyncScopeChangedError()
     }
-    sessions.value = (views || []).map((view) => mapSession(view, subjectId))
+    const mapped = (views || []).map((view) => mapSession(view, subjectId))
+    if (
+      prevActive
+      && prevActive.chatScopeState !== 'BOUND'
+      && (!subjectId || prevActive.subjectId === subjectId)
+      && !mapped.some((item) => item.id === prevActive.id)
+    ) {
+      mapped.unshift(prevActive)
+    }
+    sessions.value = mapped
     return sessions.value
   }
 
@@ -1245,7 +1255,19 @@ export const useChatStore = defineStore('chat', () => {
   async function deleteSession(sessionId: string): Promise<void> {
     const session = sessions.value.find((item) => item.id === sessionId)
     if (!session) return
+    const auth = useAuthStore()
+    const loginGeneration = auth.loginGeneration
+    const ownerId = auth.user?.id
     await deleteConversation(session.remoteId, session.version)
+    if (auth.loginGeneration !== loginGeneration || auth.user?.id !== ownerId) {
+      throw new SyncScopeChangedError()
+    }
+    if (ownerId && session.subjectId && typeof localStorage !== 'undefined') {
+      const storageKey = `auralis.chat.protocol1.${ownerId}.${session.subjectId}`
+      if (localStorage.getItem(storageKey) === session.id) {
+        localStorage.removeItem(storageKey)
+      }
+    }
     sessions.value = sessions.value.filter((item) => item.id !== sessionId)
     if (activeSessionId.value === sessionId) {
       activeSessionId.value = null

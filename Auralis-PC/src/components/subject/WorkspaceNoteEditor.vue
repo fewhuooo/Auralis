@@ -2,7 +2,7 @@
   <section class="workspace-note-editor">
     <div v-if="!note" class="note-empty-state">
       <div class="note-empty-card">
-        <div class="note-empty-badge">{{ isFileScoped ? '材料笔记' : '学科笔记' }}</div>
+        <div class="note-empty-badge">学习笔记</div>
         <h3 class="note-empty-title">{{ contextTitle || '开始整理你的结构化笔记' }}</h3>
         <p class="note-empty-desc">
           {{
@@ -40,15 +40,6 @@
             <IconPlus :size="15" :stroke-width="1.8" />
             <span>新建空白笔记</span>
           </button>
-          <button
-            v-if="isFileScoped"
-            type="button"
-            class="note-ghost-btn"
-            @click="emit('switch-to-source')"
-          >
-            <IconFileText :size="15" :stroke-width="1.8" />
-            <span>查看原文</span>
-          </button>
         </div>
       </div>
     </div>
@@ -79,21 +70,11 @@
               type="button"
               role="tab"
               class="note-mode-btn"
-              :class="{ 'is-active': viewMode === 'edit' }"
-              :aria-selected="viewMode === 'edit'"
-              @click="viewMode = 'edit'"
-            >
-              编辑
-            </button>
-            <button
-              type="button"
-              role="tab"
-              class="note-mode-btn"
               :class="{ 'is-active': viewMode === 'split' }"
               :aria-selected="viewMode === 'split'"
               @click="viewMode = 'split'"
             >
-              分栏
+              分栏编辑
             </button>
             <button
               type="button"
@@ -111,11 +92,11 @@
             v-if="canTriggerAiGenerate && !isAiGenerating"
             type="button"
             class="note-tool-btn"
-            title="调用 AI 生成或更新初始笔记内容"
+            title="执行全部重新生成"
             @click="emit('trigger-ai')"
           >
             <IconSparkles :size="14" :stroke-width="1.8" />
-            <span>AI 生成</span>
+            <span>{{ draftContent.trim() ? '重新生成' : 'AI 生成' }}</span>
           </button>
           <button
             v-else-if="isAiGenerating"
@@ -180,6 +161,54 @@
         </div>
       </div>
 
+      <div v-if="hasNoteConflict" class="note-error-banner note-conflict-banner" role="alert">
+        <span>该笔记存在多端同步冲突，请确认保留云端版本或用本机内容覆盖云端。</span>
+        <div class="note-ai-banner-actions">
+          <button
+            type="button"
+            class="banner-btn"
+            @click="emit('resolve-conflict', { noteId: note.id, mode: 'ACCEPT_REMOTE' })"
+          >
+            使用云端版本
+          </button>
+          <button
+            type="button"
+            class="banner-btn banner-btn-primary"
+            @click="emit('resolve-conflict', { noteId: note.id, mode: 'KEEP_LOCAL' })"
+          >
+            保留本机覆盖云端
+          </button>
+        </div>
+      </div>
+
+      <div
+        v-for="conflict in overviewConflicts"
+        :key="conflict.clientWriteId"
+        class="note-ai-banner"
+        role="alert"
+      >
+        <div class="note-ai-banner-text">
+          <IconSparkles :size="15" :stroke-width="1.8" class="banner-icon" />
+          <span>总览生成结果存在冲突更新，请选择保留当前版本或采用最新 AI 生成。</span>
+        </div>
+        <div class="note-ai-banner-actions">
+          <button
+            type="button"
+            class="banner-btn"
+            @click="emit('resolve-overview-conflict', { clientWriteId: conflict.clientWriteId, choice: 'KEEP_LOCAL' })"
+          >
+            保留
+          </button>
+          <button
+            type="button"
+            class="banner-btn banner-btn-primary"
+            @click="emit('resolve-overview-conflict', { clientWriteId: conflict.clientWriteId, choice: 'USE_AI' })"
+          >
+            采用 AI
+          </button>
+        </div>
+      </div>
+
       <div v-if="aiError" class="note-error-banner" role="alert">
         <span>{{ aiError }}</span>
         <button
@@ -193,7 +222,7 @@
       </div>
 
       <div class="note-workspace-body" :class="`mode-${viewMode}`">
-        <div v-if="viewMode !== 'preview'" class="note-pane note-pane-editor">
+        <div v-if="viewMode === 'split'" class="note-pane note-pane-editor">
           <textarea
             v-model="draftContent"
             class="note-markdown-textarea"
@@ -204,7 +233,7 @@
           />
         </div>
 
-        <div v-if="viewMode !== 'edit'" class="note-pane note-pane-preview">
+        <div class="note-pane note-pane-preview">
           <article
             v-if="draftContent.trim()"
             class="note-markdown-preview markdown-body"
@@ -221,7 +250,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { IconCheck, IconFileText, IconPlus, IconRefresh, IconSparkles, IconTrash } from '@tabler/icons-vue'
+import { IconCheck, IconPlus, IconRefresh, IconSparkles, IconTrash } from '@tabler/icons-vue'
 import type { NoteModel } from '@/services/domainMappers'
 import type { PendingAiNoteUpdate } from '@/store/useNoteStore'
 import { renderMarkdown } from '@/utils/markdown'
@@ -231,19 +260,21 @@ const AUTO_SAVE_DELAY_MS = 800
 const props = withDefaults(defineProps<{
   note: NoteModel | null
   pendingAiUpdate?: PendingAiNoteUpdate | null
+  overviewConflicts?: ReadonlyArray<{ clientWriteId: string }>
+  hasConflict?: boolean
   isAiGenerating?: boolean
   aiError?: string | null
   canTriggerAiGenerate?: boolean
   contextTitle?: string
-  isFileScoped?: boolean
   isSaving?: boolean
 }>(), {
   pendingAiUpdate: null,
+  overviewConflicts: () => [],
+  hasConflict: false,
   isAiGenerating: false,
   aiError: null,
   canTriggerAiGenerate: false,
   contextTitle: '',
-  isFileScoped: false,
   isSaving: false,
 })
 
@@ -255,10 +286,11 @@ const emit = defineEmits<{
   'delete-note': [noteId: string]
   'apply-ai-update': [payload: { noteId: string; mode: 'APPEND' | 'REPLACE' }]
   'dismiss-ai-update': [noteId: string]
-  'switch-to-source': []
+  'resolve-overview-conflict': [payload: { clientWriteId: string; choice: 'KEEP_LOCAL' | 'USE_AI' }]
+  'resolve-conflict': [payload: { noteId: string; mode: 'ACCEPT_REMOTE' | 'KEEP_LOCAL' }]
 }>()
 
-const viewMode = ref<'edit' | 'split' | 'preview'>('split')
+const viewMode = ref<'split' | 'preview'>('split')
 const loadedNoteId = ref<string | null>(props.note?.id ?? null)
 const draftTitle = ref(props.note?.title ?? '')
 const draftContent = ref(props.note?.contentMarkdown ?? '')
@@ -286,10 +318,14 @@ const kindLabel = computed(() => {
   return '独立笔记'
 })
 
+const hasNoteConflict = computed(() =>
+  Boolean(props.hasConflict || (props.note && 'sync_status' in props.note && props.note.sync_status === 'conflict')),
+)
+
 const saveStatusLabel = computed(() => {
   if (props.isSaving) return '保存中…'
+  if (hasNoteConflict.value) return '存在同步冲突'
   if (isDirty.value) return '未保存'
-  if (props.note && 'sync_status' in props.note && props.note.sync_status === 'conflict') return '存在同步冲突'
   return '已保存'
 })
 
@@ -300,14 +336,13 @@ const emitSaveForLoaded = () => {
   if (!targetId) return
   if (draftTitle.value === baselineTitle.value && draftContent.value === baselineContent.value) return
   const normalizedTitle = draftTitle.value.trim() || baselineTitle.value || '未命名笔记'
-  const payloadContent = draftContent.value
-  baselineTitle.value = normalizedTitle
-  baselineContent.value = payloadContent
-  draftTitle.value = normalizedTitle
+  if (!draftTitle.value.trim()) {
+    draftTitle.value = normalizedTitle
+  }
   emit('save', {
     noteId: targetId,
     title: normalizedTitle,
-    contentMarkdown: payloadContent,
+    contentMarkdown: draftContent.value,
   })
 }
 
@@ -364,6 +399,7 @@ watch(
 )
 
 const handleGlobalKeydown = (event: KeyboardEvent) => {
+  if (event.defaultPrevented) return
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
     if (!loadedNoteId.value) return
     event.preventDefault()
@@ -393,13 +429,13 @@ onBeforeUnmount(() => {
   width: 100%;
   height: 100%;
   min-height: 0;
-  background: var(--color-bg-primary, #F7F2EB);
-  color: var(--text-primary, #1C1C1A);
+  background: var(--surface-card, #FFFFFF);
+  color: var(--ink-primary, #2C2E2B);
 }
 
 :global(html.dark) .workspace-note-editor {
-  background: var(--color-bg-secondary, #1E1D1B);
-  color: var(--text-primary, #ECEAE4);
+  background: var(--surface-card, #22211F);
+  color: var(--ink-primary, #ECEAE4);
 }
 
 .note-empty-state {
@@ -415,17 +451,17 @@ onBeforeUnmount(() => {
   width: 100%;
   padding: 28px 30px;
   border-radius: 16px;
-  border: 1px solid var(--border-subtle, rgba(0, 0, 0, 0.08));
-  background: var(--color-bg-tertiary, #FAF7F2);
-  box-shadow: var(--shadow-md);
+  border: 1px solid var(--card-border-subtle, #ECEAE4);
+  background: var(--canvas-bg, #F7F6F3);
+  box-shadow: var(--card-shadow-minimal);
   display: flex;
   flex-direction: column;
   gap: 12px;
 }
 
 :global(html.dark) .note-empty-card {
-  background: var(--color-bg-primary, #171614);
-  border-color: rgba(255, 255, 255, 0.08);
+  background: #282724;
+  border-color: rgba(255, 255, 255, 0.07);
 }
 
 .note-empty-badge {
@@ -509,16 +545,18 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 12px 20px;
-  border-bottom: 1px solid var(--border-subtle, rgba(0, 0, 0, 0.07));
-  background: var(--color-bg-tertiary, #FAF7F2);
+  min-height: 48px;
+  padding: 8px 24px;
+  border-bottom: 1px solid var(--hairline-divider, #F2F1EC);
+  background: var(--surface-card, #FFFFFF);
+  box-shadow: none;
   flex-shrink: 0;
   flex-wrap: wrap;
 }
 
 :global(html.dark) .note-toolbar {
-  background: var(--color-bg-secondary, #232220);
-  border-bottom-color: rgba(255, 255, 255, 0.07);
+  background: var(--surface-card, #22211F);
+  border-bottom-color: var(--hairline-divider, rgba(255, 255, 255, 0.06));
 }
 
 .note-toolbar-left {
@@ -560,12 +598,12 @@ onBeforeUnmount(() => {
 }
 
 .note-title-input:focus {
-  border-color: var(--border-accent, rgba(139, 154, 110, 0.5));
-  background: var(--color-bg-primary, #F7F2EB);
+  border-color: var(--border-accent, rgba(107, 123, 92, 0.5));
+  background: var(--surface-subtle, #F4F3EF);
 }
 
 :global(html.dark) .note-title-input:focus {
-  background: var(--color-bg-primary, #171614);
+  background: rgba(255, 255, 255, 0.05);
 }
 
 .note-toolbar-right {
@@ -594,8 +632,8 @@ onBeforeUnmount(() => {
   display: inline-flex;
   padding: 2px;
   border-radius: 999px;
-  border: 1px solid var(--border-subtle, rgba(0, 0, 0, 0.1));
-  background: var(--color-bg-primary, #F7F2EB);
+  border: 1px solid var(--card-border-subtle, #ECEAE4);
+  background: var(--surface-subtle, #F4F3EF);
 }
 
 :global(html.dark) .note-mode-group {
@@ -699,7 +737,7 @@ onBeforeUnmount(() => {
   padding: 4px 10px;
   border-radius: 6px;
   border: 1px solid var(--border-default);
-  background: var(--color-bg-tertiary, #FAF7F2);
+  background: var(--surface-card, #FFFFFF);
   color: var(--text-primary);
   font-size: 11.5px;
   font-weight: 600;
@@ -738,15 +776,13 @@ onBeforeUnmount(() => {
 .note-pane-editor {
   display: flex;
   flex-direction: column;
-  border-right: 1px solid var(--border-subtle, rgba(0, 0, 0, 0.07));
-}
-
-.note-workspace-body.mode-edit .note-pane-editor {
-  border-right: none;
+  background: var(--surface-card, #FFFFFF);
+  border-right: 1px solid var(--hairline-divider, #F2F1EC);
 }
 
 :global(html.dark) .note-pane-editor {
-  border-right-color: rgba(255, 255, 255, 0.07);
+  background: var(--surface-card, #22211F);
+  border-right-color: var(--hairline-divider, rgba(255, 255, 255, 0.06));
 }
 
 .note-markdown-textarea {
@@ -767,11 +803,11 @@ onBeforeUnmount(() => {
 
 .note-pane-preview {
   padding: 24px 32px;
-  background: var(--color-bg-tertiary, #FAF7F2);
+  background: var(--canvas-bg, #F7F6F3);
 }
 
 :global(html.dark) .note-pane-preview {
-  background: var(--color-bg-primary, #171614);
+  background: #1C1B19;
 }
 
 .note-markdown-preview {

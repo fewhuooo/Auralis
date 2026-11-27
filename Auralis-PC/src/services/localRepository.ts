@@ -5,6 +5,7 @@ import type {
   LocalSyncStatus,
 } from '@/types/api'
 import type { KnowledgeBlockView } from '@/api/useKnowledgeApi'
+import type { NoteView } from '@/api/useNoteApi'
 import {
   createVersionedLocalSchema,
   documentProcessingJobFromRow,
@@ -88,6 +89,14 @@ export interface KnowledgeBlockConflictResolution {
   clientMutationId: string
   local: KnowledgeBlockView
   remote: KnowledgeBlockView & { id: string; version: number; deletedAt?: string | null }
+  retryId?: string
+}
+
+export interface NoteConflictResolution {
+  noteId: string
+  clientMutationId: string
+  local: NoteView
+  remote: NoteView & { id: string; version: number; deletedAt?: string | null }
   retryId?: string
 }
 
@@ -281,7 +290,43 @@ function projectCrudSettlement(
       return { resource, archiveRejection: true }
     }
   }
-  if (input.status !== 'applied' || version === undefined || !value || typeof value !== 'object'
+  if (mutation.resourceType === 'NOTE' && (input.status === 'conflict' || input.status === 'error')) {
+    if (mutation.mutationType === 'CREATE' && input.status === 'error') {
+      if (input.error === 'MUTATION_REJECTED') {
+        const remote = asNoteConflictSnapshot(value, typeof (value as { id?: unknown } | null)?.id === 'string'
+          ? String((value as { id: string }).id)
+          : mutation.resourceId)
+        if (remote && version !== undefined && remote.version === version && unresolved.length === 0) {
+          return {
+            resource: current ? { ...current, deletedAt: current.deletedAt ?? nowIso, syncStatus: 'synced' } : null,
+            archiveRejection: true,
+          }
+        }
+      }
+      if (input.error === 'RESOURCE_NOT_FOUND' || input.error === 'RESOURCE_DELETED') {
+        if (unresolved.length > 0) return { resource, archiveRejection: true }
+        return {
+          resource: current ? { ...current, deletedAt: current.deletedAt ?? nowIso, syncStatus: 'synced' } : null,
+          archiveRejection: true,
+        }
+      }
+    }
+    if (input.status === 'error' && (input.error === 'RESOURCE_NOT_FOUND' || input.error === 'RESOURCE_DELETED')) {
+      if (unresolved.length === 0) {
+        return {
+          resource: current ? { ...current, deletedAt: current.deletedAt ?? nowIso, syncStatus: 'synced' } : null,
+          archiveRejection: true,
+        }
+      }
+    }
+  }
+  if (input.status !== 'applied') {
+    const settledStatuses = [input.status, ...statuses]
+    const settledSyncStatus: LocalSyncStatus = settledStatuses.includes('pending') || settledStatuses.includes('inflight')
+      ? 'pending' : settledStatuses.includes('conflict') ? 'conflict' : settledStatuses.includes('error') ? 'error' : 'synced'
+    return { resource: current && { ...current, syncStatus: settledSyncStatus } }
+  }
+  if (version === undefined || !value || typeof value !== 'object'
     || Array.isArray(value) || version < (current?.version ?? 0)) return { resource }
 
   const deletedAt = 'deletedAt' in value && typeof value.deletedAt === 'string' ? value.deletedAt : null
@@ -305,6 +350,52 @@ export function asKnowledgeBlockConflictSnapshot(
   return block?.id === blockId && typeof block.subjectId === 'string' && typeof block.title === 'string'
     && typeof block.content === 'string' && typeof block.version === 'number' && Number.isSafeInteger(block.version)
     && block.version >= 0 ? { ...block, id: block.id, version: block.version } : null
+}
+
+export function asNoteConflictSnapshot(
+  value: unknown,
+  noteId: string,
+): NoteConflictResolution['remote'] | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const note = value as NoteConflictResolution['remote']
+  return note.id === noteId && typeof note.subjectId === 'string' && typeof note.title === 'string'
+    && typeof note.contentMarkdown === 'string' && typeof note.noteKind === 'string'
+    && typeof note.version === 'number' && Number.isSafeInteger(note.version) && note.version >= 0
+    ? {
+      ...note,
+      id: note.id,
+      version: note.version,
+      deletedAt: typeof note.deletedAt === 'string' ? note.deletedAt : undefined,
+    }
+    : null
+}
+
+function projectNoteConflictResolution(
+  input: NoteConflictResolution,
+  unresolved: LocalMutation[],
+  current: LocalEntity<NoteView> | null,
+): LocalEntity<NoteView> {
+  const selected = unresolved.find((mutation) => mutation.clientMutationId === input.clientMutationId)
+  const remote = asNoteConflictSnapshot(input.remote, input.noteId)
+  if (!current || current.deletedAt || !selected || selected.remoteVersion === undefined
+    || !remote || remote.version < selected.remoteVersion || remote.version < current.version
+    || unresolved.some((mutation) => mutation.resourceType !== 'NOTE' || mutation.mutationType !== 'UPDATE')) {
+    throw new LocalConflictError(current, '笔记状态已变化，请刷新后再处理同步冲突。')
+  }
+  const value: NoteView = input.retryId ? {
+    ...remote,
+    title: current.value.title,
+    contentMarkdown: current.value.contentMarkdown,
+    sourceIngestionRevision: current.value.sourceIngestionRevision,
+    updatedAt: current.value.updatedAt,
+  } : remote
+  return {
+    ...current,
+    value,
+    version: remote.version,
+    deletedAt: remote.deletedAt ?? null,
+    syncStatus: input.retryId ? 'pending' : 'synced',
+  }
 }
 
 export function asTaskConflictSnapshot(
@@ -1311,9 +1402,9 @@ export class LocalRepository {
           if (input.expectedLocalVersion !== undefined) {
             this.assertBaseVersion(existing, input.expectedLocalVersion, input.resourceType, input.resourceId)
           }
-          if (mutation.resourceType === 'KNOWLEDGE_BLOCK' && mutation.mutationType === 'UPDATE'
-            && existing.syncStatus === 'conflict') {
-            throw new LocalConflictError(existing, '请先处理此知识块的同步冲突。', true)
+          if ((mutation.resourceType === 'KNOWLEDGE_BLOCK' || mutation.resourceType === 'NOTE')
+            && mutation.mutationType === 'UPDATE' && existing.syncStatus === 'conflict') {
+            throw new LocalConflictError(existing, mutation.resourceType === 'NOTE' ? '请先处理此笔记的同步冲突。' : '请先处理此知识块的同步冲突。', true)
           }
         }
 
@@ -1375,9 +1466,9 @@ export class LocalRepository {
       if (input.expectedLocalVersion !== undefined) {
         this.assertBaseVersion(existing, input.expectedLocalVersion, input.resourceType, input.resourceId)
       }
-      if (mutation.resourceType === 'KNOWLEDGE_BLOCK' && mutation.mutationType === 'UPDATE'
-        && existing.syncStatus === 'conflict') {
-        throw new LocalConflictError(existing, '请先处理此知识块的同步冲突。', true)
+      if ((mutation.resourceType === 'KNOWLEDGE_BLOCK' || mutation.resourceType === 'NOTE')
+        && mutation.mutationType === 'UPDATE' && existing.syncStatus === 'conflict') {
+        throw new LocalConflictError(existing, mutation.resourceType === 'NOTE' ? '请先处理此笔记的同步冲突。' : '请先处理此知识块的同步冲突。', true)
       }
     }
     if (input.rejectIfNonPendingMutation && state.mutations.some((item) => item.userId === this.userId
@@ -1758,6 +1849,72 @@ export class LocalRepository {
       const retry = makeRetry(resource.value)
       if (retry) this.enqueueBrowserMutation(state, retry)
       this.writeBrowserState(state)
+    })
+  }
+
+  async resolveNoteConflict(input: NoteConflictResolution): Promise<LocalEntity<NoteView>> {
+    const makeRetry = (value: NoteView): LocalMutation | null => input.retryId ? this.mutationFromInput({
+      clientMutationId: input.retryId,
+      resourceType: 'NOTE',
+      resourceId: input.noteId,
+      mutationType: 'UPDATE',
+      baseVersion: input.remote.version,
+      payload: {
+        baseVersion: input.remote.version,
+        subjectId: value.subjectId,
+        sourceId: value.sourceId,
+        noteKind: value.noteKind,
+        title: value.title,
+        contentMarkdown: value.contentMarkdown,
+        sourceIngestionRevision: value.sourceIngestionRevision,
+      },
+    }) : null
+    if (this.sql) {
+      return this.runSqlTransaction(async (database) => {
+        const rows = await database.select<LocalMutationRow>(
+          `SELECT client_mutation_id, user_id, resource_type, resource_id, mutation_type, base_version,
+                  payload, status, created_at, error, remote_payload, remote_version
+           FROM local_mutations WHERE user_id = $1 AND resource_type = 'NOTE' AND resource_id = $2
+             AND status IN ('pending', 'inflight', 'conflict', 'error')`,
+          [this.userId, input.noteId],
+        )
+        const resources = await database.select<LocalResourceRow>(
+          `SELECT resource_id, resource_type, user_id, version, deleted_at, sync_status, payload
+           FROM local_resource_records WHERE user_id = $1 AND resource_type = 'NOTE' AND resource_id = $2`,
+          [this.userId, input.noteId],
+        )
+        const resource = projectNoteConflictResolution(input, rows.map(mutationFromRow),
+          resources[0] ? resourceFromRow<NoteView>(resources[0]) : null)
+        await database.execute(
+          `UPDATE local_resource_records SET version = $1, sync_status = $2, payload = $3, deleted_at = $4
+           WHERE user_id = $5 AND resource_type = 'NOTE' AND resource_id = $6`,
+          [resource.version, resource.syncStatus, JSON.stringify(resource.value), resource.deletedAt, this.userId, input.noteId],
+        )
+        await database.execute(
+          `UPDATE local_mutations SET status = 'rejected'
+           WHERE user_id = $1 AND resource_type = 'NOTE' AND resource_id = $2
+             AND status IN ('conflict', 'error')`,
+          [this.userId, input.noteId],
+        )
+        const retry = makeRetry(resource.value)
+        if (retry) await this.enqueueSqlMutation(database, retry)
+        return clone(resource)
+      })
+    }
+    return this.withBrowserStateLock(() => {
+      const state = this.readBrowserState()
+      const unresolved = state.mutations.filter((mutation) => mutation.userId === this.userId
+        && mutation.resourceType === 'NOTE' && mutation.resourceId === input.noteId && isUnresolved(mutation))
+      const index = state.resources.findIndex((resource) => resource.userId === this.userId
+        && resource.resourceType === 'NOTE' && resource.id === input.noteId)
+      const current = state.resources[index] as LocalEntity<NoteView> | undefined
+      const resource = projectNoteConflictResolution(input, unresolved, current ?? null)
+      state.resources[index] = resource
+      for (const mutation of unresolved) mutation.status = 'rejected'
+      const retry = makeRetry(resource.value)
+      if (retry) this.enqueueBrowserMutation(state, retry)
+      this.writeBrowserState(state)
+      return clone(resource)
     })
   }
 

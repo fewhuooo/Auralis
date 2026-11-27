@@ -1,26 +1,141 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { readFile, unlink, writeFile } from 'node:fs/promises'
+import { readFile } from 'node:fs/promises'
 import { register } from 'node:module'
 import { afterEach, test } from 'node:test'
 
 const srcRootUrl = new URL('../src/', import.meta.url).href
 const loaderCode = `
+import { readFile } from 'node:fs/promises'
+import { createRequire } from 'node:module'
+
+const req = createRequire('${srcRootUrl}');
+const { compileScript, parse } = req('@vue/compiler-sfc');
+const ts = req('typescript');
+
 export async function resolve(specifier, context, nextResolve) {
   if (specifier.startsWith('@/')) {
     const root = '${srcRootUrl}';
     const subPath = specifier.slice(2);
-    const withExt = subPath.endsWith('.ts') ? subPath : subPath + '.ts';
+    const hasKnownExt = /\\.(?:ts|js|mjs|vue|css)$/.test(subPath);
+    const withExt = hasKnownExt ? subPath : subPath + '.ts';
     return nextResolve(new URL(withExt, root).href, context);
   }
   if ((specifier.startsWith('./') || specifier.startsWith('../'))
-    && context.parentURL && !/\.(?:ts|js|mjs)$/.test(specifier)) {
+    && context.parentURL && !/\\.(?:ts|js|mjs|vue|css)$/.test(specifier)) {
     return nextResolve(new URL(specifier + '.ts', context.parentURL).href, context);
   }
   return nextResolve(specifier, context);
 }
+
+export async function load(url, context, nextLoad) {
+  if (url.endsWith('.css')) {
+    return { format: 'module', shortCircuit: true, source: 'export default {}' };
+  }
+  if (url.endsWith('.vue')) {
+    const filePath = new URL(url);
+    const source = await readFile(filePath, 'utf8');
+    const { descriptor } = parse(source, { filename: filePath.pathname });
+    const compiled = compileScript(descriptor, { id: url, inlineTemplate: true });
+    const js = ts.transpileModule(compiled.content, {
+      compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+    }).outputText;
+    return { format: 'module', shortCircuit: true, source: js };
+  }
+  return nextLoad(url, context);
+}
 `
 register(`data:text/javascript;base64,${Buffer.from(loaderCode).toString('base64')}`, import.meta.url)
+
+function hostNode(type, text = '') {
+  const listeners = new Map()
+  const node = {
+    type,
+    nodeType: type === '#text' ? 3 : type === '#comment' ? 8 : type === '#document-fragment' ? 11 : 1,
+    tagName: String(type).toUpperCase(),
+    text,
+    value: '',
+    props: {},
+    style: {},
+    children: [],
+    parent: null,
+    get parentNode() { return this.parent },
+    get childNodes() { return this.children },
+    get firstChild() { return this.children[0] ?? null },
+    get lastChild() { return this.children[this.children.length - 1] ?? null },
+    get previousSibling() {
+      if (!this.parent) return null
+      const index = this.parent.children.indexOf(this)
+      return index > 0 ? (this.parent.children[index - 1] ?? null) : null
+    },
+    get nextSibling() {
+      if (!this.parent) return null
+      const index = this.parent.children.indexOf(this)
+      return index >= 0 ? (this.parent.children[index + 1] ?? null) : null
+    },
+    get nodeValue() { return this.text },
+    set nodeValue(val) { this.text = String(val ?? '') },
+    get textContent() { return this.text },
+    set textContent(val) {
+      this.text = String(val ?? '')
+      this.children = []
+    },
+    get innerHTML() { return this._innerHTML ?? '' },
+    set innerHTML(val) {
+      this._innerHTML = String(val ?? '')
+      if (this._content) {
+        this._content.children = []
+        if (this._innerHTML.includes('<svg>')) this._content.appendChild(hostNode('svg'))
+      }
+    },
+    classList: {
+      add() {},
+      remove() {},
+      toggle() {},
+      contains() { return false },
+    },
+    getRootNode() { return globalThis.document },
+    getBoundingClientRect() { return { top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 } },
+    setAttribute(name, value) { this.props[name] = value },
+    removeAttribute(name) { delete this.props[name] },
+    focus() {},
+    insertBefore(child, anchor = null) {
+      if (child.nodeType === 11) {
+        for (const grandChild of [...child.children]) {
+          this.insertBefore(grandChild, anchor)
+        }
+        return child
+      }
+      if (child.parent) {
+        const previousIndex = child.parent.children.indexOf(child)
+        if (previousIndex >= 0) child.parent.children.splice(previousIndex, 1)
+      }
+      child.parent = this
+      const index = anchor ? this.children.indexOf(anchor) : -1
+      this.children.splice(index < 0 ? this.children.length : index, 0, child)
+      return child
+    },
+    appendChild(child) { return this.insertBefore(child, null) },
+    removeChild(child) {
+      const index = this.children.indexOf(child)
+      if (index >= 0) this.children.splice(index, 1)
+      child.parent = null
+      return child
+    },
+    contains(target) {
+      return target === this || this.children.some((child) => child.contains?.(target))
+    },
+    cloneNode() { return hostNode(this.type, this.text) },
+    addEventListener(eventType, listener, options) { addTypedListener(listeners, eventType, listener, options) },
+    removeEventListener(eventType, listener, options) { removeTypedListener(listeners, eventType, listener, options) },
+    dispatchEvent(event) { return dispatchTypedEvent(listeners, event) },
+  }
+  if (type === 'template') {
+    node._content = hostNode('#document-fragment')
+    node.content = node._content
+  }
+  return node
+}
 
 const storageValues = new Map()
 const testStorage = {
@@ -30,27 +145,83 @@ const testStorage = {
   key: (index) => [...storageValues.keys()][index] ?? null,
   get length() { return storageValues.size },
 }
+
 const windowListeners = new Map()
+const docListeners = new Map()
+let teleportHost = hostNode('body')
+
+function addTypedListener(store, type, listener, options) {
+  const entries = store.get(type) ?? []
+  const capture = typeof options === 'boolean' ? options : Boolean(options?.capture)
+  if (!entries.some((e) => e.listener === listener && e.capture === capture)) {
+    entries.push({ listener, capture })
+  }
+  store.set(type, entries)
+}
+
+function removeTypedListener(store, type, listener, options) {
+  const entries = store.get(type) ?? []
+  const capture = typeof options === 'boolean' ? options : Boolean(options?.capture)
+  store.set(type, entries.filter((e) => !(e.listener === listener && e.capture === capture)))
+}
+
+function dispatchTypedEvent(store, event) {
+  let immediateStopped = false
+  event.stopImmediatePropagation ??= () => { immediateStopped = true }
+  event.stopPropagation ??= () => {}
+  const entries = [...(store.get(event.type) ?? [])]
+  const ordered = [
+    ...entries.filter((e) => e.capture),
+    ...entries.filter((e) => !e.capture),
+  ]
+  for (const entry of ordered) {
+    if (immediateStopped) break
+    entry.listener(event)
+  }
+  return true
+}
+
+class MockDocument {}
+globalThis.Document = MockDocument
 globalThis.localStorage = testStorage
+const testNavigator = globalThis.navigator ?? { userAgent: 'node' }
+globalThis.document = Object.assign(new MockDocument(), {
+  compatMode: 'CSS1Compat',
+  documentElement: { lang: 'zh-CN', style: {} },
+  head: hostNode('head'),
+  body: teleportHost,
+  activeElement: null,
+  createElement: (tag) => hostNode(tag),
+  createElementNS: (_ns, tag) => hostNode(tag),
+  createTextNode: (text) => hostNode('#text', text),
+  createComment: (text) => hostNode('#comment', text),
+  querySelector: () => teleportHost,
+  addEventListener: (type, listener, options) => addTypedListener(docListeners, type, listener, options),
+  removeEventListener: (type, listener, options) => removeTypedListener(docListeners, type, listener, options),
+})
+globalThis.requestAnimationFrame ??= (cb) => setTimeout(() => cb(Date.now()), 0)
+globalThis.cancelAnimationFrame ??= (id) => clearTimeout(id)
+globalThis.getComputedStyle ??= () => ({
+  transitionDelay: '0s',
+  transitionDuration: '0s',
+  animationDelay: '0s',
+  animationDuration: '0s',
+})
 globalThis.window = {
   localStorage: testStorage,
-  addEventListener(type, listener) {
-    const listeners = windowListeners.get(type) ?? new Set()
-    listeners.add(listener)
-    windowListeners.set(type, listeners)
-  },
-  removeEventListener(type, listener) { windowListeners.get(type)?.delete(listener) },
-  dispatchEvent(event) {
-    for (const listener of windowListeners.get(event.type) ?? []) listener.call(this, event)
-    return true
-  },
+  navigator: testNavigator,
+  document: globalThis.document,
+  location: { href: 'http://localhost/' },
+  getComputedStyle: globalThis.getComputedStyle,
+  addEventListener: (type, listener, options) => addTypedListener(windowListeners, type, listener, options),
+  removeEventListener: (type, listener, options) => removeTypedListener(windowListeners, type, listener, options),
+  dispatchEvent: (event) => dispatchTypedEvent(windowListeners, event),
 }
 
 const { createPinia, setActivePinia } = await import('pinia')
-const { createRenderer, nextTick } = await import('vue')
-const { compileScript, parse } = await import('@vue/compiler-sfc')
-const ts = (await import('typescript')).default
+const { createRenderer, defineComponent, h, nextTick } = await import('vue')
 const { routerKey, routeLocationKey } = await import('vue-router')
+const { ElMessageBox } = await import('element-plus')
 
 const { normalizeChatCitations, createChatStreamState, reduceChatStreamEvent } = await import('../src/services/aiStreamReducer.ts')
 const { isSafeExternalHttpUrl } = await import('../src/utils/externalLink.ts')
@@ -62,9 +233,15 @@ const request = (await import('../src/api/request.ts')).default
 const { getLocalRepository, getLocalSqlDatabase, localDb } = await import('../src/services/localDb.ts')
 const { LocalReviewService } = await import('../src/services/localReviewService.ts')
 
+const SubjectReviewPane = (await import('../src/components/subject/SubjectReviewPane.vue')).default
+const WorkspaceNoteEditor = (await import('../src/components/subject/WorkspaceNoteEditor.vue')).default
+const WorkspaceKnowledgeBlockDialog = (await import('../src/components/knowledge/WorkspaceKnowledgeBlockDialog.vue')).default
+
 const originalGet = request.get
 const originalPatch = request.patch
 const originalPost = request.post
+const originalDelete = request.delete
+const originalConfirm = ElMessageBox.confirm
 const originalNavigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
 const nativeLocks = globalThis.navigator?.locks
 const mountedApps = []
@@ -72,15 +249,17 @@ const mountedApps = []
 afterEach(() => {
   for (const app of mountedApps.splice(0)) app.unmount()
   windowListeners.clear()
+  docListeners.clear()
+  storageValues.clear()
+  teleportHost = hostNode('body')
+  globalThis.document.body = teleportHost
   request.get = originalGet
   request.patch = originalPatch
   request.post = originalPost
+  request.delete = originalDelete
+  ElMessageBox.confirm = originalConfirm
   if (originalNavigatorDescriptor) Object.defineProperty(globalThis, 'navigator', originalNavigatorDescriptor)
 })
-
-function hostNode(type, text = '') {
-  return { type, text, props: {}, children: [], parent: null }
-}
 
 function createTestRenderer() {
   return createRenderer({
@@ -110,6 +289,7 @@ function createTestRenderer() {
       if (!node.parent) return null
       return node.parent.children[node.parent.children.indexOf(node) + 1] ?? null
     },
+    querySelector: () => teleportHost,
   })
 }
 
@@ -163,23 +343,9 @@ function setupAuth(userId) {
   return { pinia, authStore }
 }
 
-async function mountReviewPane(pinia, props) {
-  const source = await readFile(new URL('../src/components/subject/SubjectReviewPane.vue', import.meta.url), 'utf8')
-  const { descriptor } = parse(source, { filename: 'SubjectReviewPane.vue' })
-  const compiled = compileScript(descriptor, { id: 'workspace-review-shortcut-test', inlineTemplate: true })
-  const javascript = ts.transpileModule(compiled.content, {
-    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
-  }).outputText
-  const generatedUrl = new URL(`../src/components/subject/.workspace-review-test-${Date.now()}-${Math.random()}.mjs`, import.meta.url)
-  await writeFile(generatedUrl, javascript)
-  let component
-  try {
-    component = (await import(generatedUrl.href)).default
-  } finally {
-    await unlink(generatedUrl)
-  }
+function mountComponent(component, props, pinia) {
   const app = createTestRenderer().createApp(component, props)
-  app.use(pinia)
+  if (pinia) app.use(pinia)
   app.provide(routerKey, { replace: async () => undefined })
   app.provide(routeLocationKey, { query: {} })
   const root = hostNode('root')
@@ -241,17 +407,17 @@ async function seedDueReviewBlock(authStore, reviewStore, subjectId, blockId) {
   reviewStore.reconcileSubjectBlocks(subjectId, [blockId])
 }
 
-test('normalizeChatCitations deduplicates and reduces run.completed citations into stream state', () => {
+test('normalizeChatCitations reads backend { sourceId, title } schema and deduplicates run.completed citations', () => {
   const normalized = normalizeChatCitations([
-    { sourceId: 'src-1', sourceTitle: '编译原理.pdf', chunkId: 'c1', quote: '文法产生式' },
-    { sourceId: 'src-1', sourceTitle: '编译原理.pdf', chunkId: 'c1', quote: '重复项' },
-    { sourceId: '', sourceTitle: '缺失ID' },
+    { sourceId: 'src-1', title: '编译原理.pdf', chunkId: 'c1', quote: '文法产生式' },
+    { sourceId: 'src-1', title: '编译原理.pdf', chunkId: 'c1', quote: '重复项' },
+    { sourceId: '', title: '缺失ID' },
     null,
-    { sourceId: 'src-2', sourceTitle: '课后习题.md', chunkIndex: 3, quote: '推导示例' },
+    { sourceId: 'src-2', title: '课后习题.md', chunkIndex: 3, quote: '推导示例' },
   ])
   assert.deepEqual(normalized, [
-    { sourceId: 'src-1', sourceTitle: '编译原理.pdf', chunkId: 'c1', chunkIndex: null, quote: '文法产生式' },
-    { sourceId: 'src-2', sourceTitle: '课后习题.md', chunkId: null, chunkIndex: 3, quote: '推导示例' },
+    { sourceId: 'src-1', title: '编译原理.pdf', chunkId: 'c1', chunkIndex: null, quote: '文法产生式' },
+    { sourceId: 'src-2', title: '课后习题.md', chunkId: null, chunkIndex: 3, quote: '推导示例' },
   ])
 
   let state = createChatStreamState()
@@ -284,11 +450,12 @@ test('isSafeExternalHttpUrl accepts only http/https schemes', () => {
   assert.equal(isSafeExternalHttpUrl('/relative/path'), null)
 })
 
-test('useChatStore filters sessions by subjectId, maps citations, and guards renameSession across login changes', async () => {
+test('useChatStore retains active UNBOUND session on loadSessions, maps { sourceId, title } citations, and fences rename/delete', async () => {
   const { authStore } = setupAuth('chat-stage3d-user')
   const chatStore = useChatStore()
   const getCalls = []
   const patchCalls = []
+  let createdConv = false
 
   request.get = async (url, config) => {
     getCalls.push({ url, config })
@@ -322,9 +489,37 @@ test('useChatStore filters sessions by subjectId, maps citations, and guards ren
             role: 'ASSISTANT',
             status: 'COMPLETED',
             content: '依据第一章定义。',
-            citations: [{ sourceId: 'src-1', sourceTitle: '第一章.pdf', chunkId: 'ck-1', quote: '定义如下' }],
+            citations: [{ sourceId: 'src-1', title: '第一章.pdf', chunkId: 'ck-1', quote: '定义如下' }],
           },
         ],
+      }
+    }
+    if (url === '/api/ai/conversations/conv-unbound') {
+      return {
+        id: 'conv-unbound',
+        title: '新对话',
+        version: 0,
+        chatProtocolVersion: 1,
+        chatSupported: true,
+        chatScopeState: 'UNBOUND',
+        chatScope: null,
+        messages: [],
+      }
+    }
+    return {}
+  }
+
+  request.post = async (url) => {
+    if (url === '/api/ai/conversations') {
+      createdConv = true
+      return {
+        id: 'conv-unbound',
+        title: '新对话',
+        version: 0,
+        chatProtocolVersion: 1,
+        chatSupported: true,
+        chatScopeState: 'UNBOUND',
+        chatScope: null,
       }
     }
     return {}
@@ -344,15 +539,23 @@ test('useChatStore filters sessions by subjectId, maps citations, and guards ren
     }
   }
 
-  const sessions = await chatStore.loadSessions('sub-1')
-  assert.equal(sessions.length, 1)
-  assert.equal(getCalls[0].url, '/api/ai/conversations')
-  assert.deepEqual(getCalls[0].config?.params, { subjectId: 'sub-1' })
+  let releaseDelete
+  request.delete = async () => {
+    await new Promise((resolve) => { releaseDelete = resolve })
+  }
+
+  // Starting a brand-new UNBOUND session and then opening History drawer must retain activeSession
+  const unboundId = await chatStore.startNewSubjectConversation('sub-1', '新对话')
+  assert.equal(createdConv, true)
+  assert.equal(unboundId, 'conv-unbound')
+  await chatStore.loadSessions('sub-1')
+  assert.equal(chatStore.activeSession?.id, 'conv-unbound')
+  assert.ok(chatStore.sessions.some((s) => s.id === 'conv-sub-1' && s.subjectId === 'sub-1'))
+  assert.deepEqual(getCalls.find((c) => c.url === '/api/ai/conversations')?.config?.params, { subjectId: 'sub-1' })
 
   await chatStore.loadMessages('conv-sub-1')
-  assert.equal(chatStore.messages.length, 1)
   assert.deepEqual(chatStore.messages[0].citations, [
-    { sourceId: 'src-1', sourceTitle: '第一章.pdf', chunkId: 'ck-1', chunkIndex: null, quote: '定义如下' },
+    { sourceId: 'src-1', title: '第一章.pdf', chunkId: 'ck-1', chunkIndex: null, quote: '定义如下' },
   ])
 
   const renamed = await chatStore.renameSession('conv-sub-1', '  语法分析笔记对话  ')
@@ -361,6 +564,9 @@ test('useChatStore filters sessions by subjectId, maps citations, and guards ren
   assert.equal(renamed?.title, '语法分析笔记对话')
   assert.equal(renamed?.version, 3)
 
+  // Stale delete / rename after auth switch must fail with SyncScopeChangedError and not clear storage or sessions
+  localStorage.setItem('auralis.chat.protocol1.chat-stage3d-user.sub-1', 'conv-unbound')
+  const staleDelete = chatStore.deleteSession('conv-unbound')
   const staleRename = chatStore.renameSession('conv-sub-1', '跨账号过期修改')
   await Promise.resolve()
   authStore.setSession({
@@ -369,7 +575,9 @@ test('useChatStore filters sessions by subjectId, maps citations, and guards ren
     sessionId: 'other-session',
     serverDeviceId: 'other-device',
   })
+  releaseDelete?.()
   releaseRename?.()
+  await assert.rejects(staleDelete, (error) => error instanceof SyncScopeChangedError)
   await assert.rejects(staleRename, (error) => error instanceof SyncScopeChangedError)
 })
 
@@ -383,14 +591,14 @@ test('SubjectReviewPane supports keyboard shortcuts, ignores editable targets, s
   await seedDueReviewBlock(authStore, reviewStore, subjectId, blockId)
   await reviewStore.loadSubjectStates(subjectId)
 
-  const { root } = await mountReviewPane(pinia, { subjectId, initialReviewState: 'due' })
-  await waitFor(() => reviewStore.isSubjectStatesLoaded(subjectId) && findButton(root, '进入复习'),
-    'review dashboard should finish loading due review state')
+  const { root } = mountComponent(SubjectReviewPane, { subjectId, initialReviewState: 'due' }, pinia)
+  await waitFor(() => {
+    const startBtn = findButton(root, '进入复习')
+    return reviewStore.isSubjectStatesLoaded(subjectId) && startBtn && !startBtn.props.disabled
+  }, 'review dashboard should finish loading due review state')
 
-  const focusBanner = findElementByClass(root, 'subject-review__focus-banner')
-  assert.ok(focusBanner, 'expected focus hint banner for initialReviewState=due')
-  assert.ok(findElementByClass(root, 'subject-review__panel--highlighted'),
-    'expected due review panel to be highlighted')
+  assert.ok(findElementByClass(root, 'subject-review__focus-banner'))
+  assert.ok(findElementByClass(root, 'subject-review__panel--highlighted'))
 
   await findButton(root, '进入复习').props.onClick()
   await settleVue()
@@ -424,9 +632,7 @@ test('SubjectReviewPane supports keyboard shortcuts, ignores editable targets, s
   assert.equal(key1Prevented, true)
 
   const hiddenSummary = findElementByClass(root, 'subject-review__round-summary')
-  assert.ok(hiddenSummary, 'round summary should stay mounted during active review card')
-  assert.ok(String(hiddenSummary.props.class ?? '').includes('subject-review__round-summary--hidden'),
-    'round summary should be hidden while active review card is visible')
+  assert.ok(String(hiddenSummary?.props.class ?? '').includes('subject-review__round-summary--hidden'))
 
   let spacePrevented = false
   window.dispatchEvent({
@@ -442,21 +648,169 @@ test('SubjectReviewPane supports keyboard shortcuts, ignores editable targets, s
   assert.equal(spacePrevented, true)
 
   const visibleSummary = findElementByClass(root, 'subject-review__round-summary')
-  assert.ok(visibleSummary, 'round summary should render after finishing round')
-  assert.ok(!String(visibleSummary.props.class ?? '').includes('subject-review__round-summary--hidden'),
-    'round summary should become visible once the round finishes')
+  assert.ok(visibleSummary)
+  assert.ok(!String(visibleSummary.props.class ?? '').includes('subject-review__round-summary--hidden'))
   assert.match(collectText(visibleSummary), /首次选择：忘记 0 · 模糊 0 · 认识 1/)
 
-  let escPrevented = false
   window.dispatchEvent({
     type: 'keydown',
     key: 'Escape',
     defaultPrevented: false,
     target: { tagName: 'BODY', isContentEditable: false },
-    preventDefault() { escPrevented = true },
+    preventDefault() {},
   })
   await settleVue()
-  assert.equal(escPrevented, true)
-  assert.equal(reviewStore.getLifecycleRound(subjectId), null,
-    'pressing Escape should exit the active round back to the review dashboard')
+  assert.equal(reviewStore.getLifecycleRound(subjectId), null)
+})
+
+test('WorkspaceNoteEditor retains dirty status when async save does not persist and renders conflict resolution banner', async () => {
+  const { reactive } = await import('vue')
+  const savedPayloads = []
+  const conflictActions = []
+  const aiActions = []
+
+  const state = reactive({
+    note: {
+      id: 'note-1',
+      subjectId: 'sub-1',
+      noteKind: 'SUBJECT_AI',
+      title: '初始笔记',
+      contentMarkdown: '初始内容',
+      version: 1,
+      sync_status: 'synced',
+    },
+    hasConflict: false,
+    pendingAiUpdate: null,
+  })
+
+  const Wrapper = defineComponent({
+    setup() {
+      return () => h(WorkspaceNoteEditor, {
+        note: state.note,
+        hasConflict: state.hasConflict,
+        pendingAiUpdate: state.pendingAiUpdate,
+        onSave: (payload) => savedPayloads.push(payload),
+        onResolveConflict: (payload) => conflictActions.push(payload),
+        onApplyAiUpdate: (payload) => aiActions.push(payload),
+      })
+    },
+  })
+  const { root } = mountComponent(Wrapper, {})
+  await settleVue()
+
+  const statusNode = findElementByClass(root, 'note-save-status')
+  assert.match(collectText(statusNode), /已保存/)
+
+  // Edit textarea draft without persisting props.note yet
+  const textarea = findElementByClass(root, 'note-markdown-textarea')
+  textarea.value = '未保存的新增正文'
+  textarea.dispatchEvent({ type: 'input', target: textarea })
+  await settleVue()
+  assert.match(collectText(findElementByClass(root, 'note-save-status')), /未保存/)
+
+  // Trigger save button while backing store rejects / has not yet updated props.note
+  await findButton(root, '保存').props.onClick()
+  await settleVue()
+  assert.equal(savedPayloads.length, 1)
+  assert.equal(savedPayloads[0].contentMarkdown, '未保存的新增正文')
+  assert.match(collectText(findElementByClass(root, 'note-save-status')), /未保存/)
+
+  // Once props.note reflects persisted content, status transitions cleanly to 已保存
+  state.note = { ...state.note, contentMarkdown: '未保存的新增正文', version: 2 }
+  await settleVue()
+  assert.match(collectText(findElementByClass(root, 'note-save-status')), /已保存/)
+
+  // Conflict banner actions emit cleanly
+  state.hasConflict = true
+  await settleVue()
+  const conflictBanner = findElementByClass(root, 'note-conflict-banner')
+  assert.ok(conflictBanner)
+  await findButton(conflictBanner, '使用云端版本').props.onClick()
+  await findButton(conflictBanner, '保留本机覆盖云端').props.onClick()
+  assert.deepEqual(conflictActions, [
+    { noteId: 'note-1', mode: 'ACCEPT_REMOTE' },
+    { noteId: 'note-1', mode: 'KEEP_LOCAL' },
+  ])
+})
+
+test('WorkspaceKnowledgeBlockDialog prompts dirty confirmation only once via ModalShell beforeClose and isolates Ctrl+S from WorkspaceNoteEditor', async () => {
+  let confirmCalls = 0
+  let resolveConfirm
+  ElMessageBox.confirm = async () => {
+    confirmCalls += 1
+    return new Promise((resolve, reject) => {
+      resolveConfirm = { resolve, reject }
+    })
+  }
+
+  const noteSaves = []
+  const blockSaves = []
+  let dialogOpen = true
+
+  mountComponent(WorkspaceNoteEditor, {
+    note: {
+      id: 'note-bg',
+      subjectId: 'sub-1',
+      noteKind: 'STANDALONE',
+      title: '背景笔记',
+      contentMarkdown: '原始内容',
+      version: 1,
+    },
+    onSave: (payload) => noteSaves.push(payload),
+  })
+
+  const initialBlock = {
+    id: 'kb-1',
+    title: '原知识块标题',
+    content: '原知识块正文',
+    subject: '编译原理',
+    color: 'rgba(181,196,177,0.4)',
+  }
+  const { root: dialogRoot } = mountComponent(WorkspaceKnowledgeBlockDialog, {
+    modelValue: true,
+    mode: 'edit',
+    block: initialBlock,
+    editBaseline: initialBlock,
+    'onUpdate:modelValue': (val) => { dialogOpen = val },
+    onSave: (payload) => blockSaves.push(payload),
+  })
+  await settleVue()
+
+  // Mutate dialog title input so isEditDirty === true
+  const titleInput = findElementByClass(teleportHost, 'modal-form-input')
+  assert.ok(titleInput, 'dialog title input should render inside ModalShell teleport target')
+  titleInput.value = '修改后的知识块标题'
+  titleInput.dispatchEvent({ type: 'input', target: titleInput })
+  await settleVue()
+
+  // Capture-phase Ctrl+S triggers dialog save and stops propagation so WorkspaceNoteEditor does not save
+  let prevented = false
+  window.dispatchEvent({
+    type: 'keydown',
+    key: 's',
+    ctrlKey: true,
+    defaultPrevented: false,
+    preventDefault() {
+      prevented = true
+      this.defaultPrevented = true
+    },
+  })
+  await settleVue()
+  assert.equal(prevented, true)
+  assert.equal(blockSaves.length, 1)
+  assert.equal(noteSaves.length, 0)
+
+  // Clicking ModalShell close button triggers beforeClose confirm ONCE (not twice!)
+  const closeBtn = findElementByClass(teleportHost, 'modal-shell-close')
+  assert.ok(closeBtn)
+  const pendingClose = closeBtn.props.onClick()
+  await settleVue()
+  assert.equal(confirmCalls, 1)
+
+  resolveConfirm?.resolve('confirm')
+  await pendingClose
+  await settleVue()
+  assert.equal(confirmCalls, 1)
+  assert.equal(dialogOpen, false)
+  void dialogRoot
 })

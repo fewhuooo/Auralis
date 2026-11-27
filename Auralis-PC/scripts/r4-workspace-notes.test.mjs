@@ -293,17 +293,47 @@ test('syncOrdering orders NOTE mutations accurately and runSyncCycle bootstraps 
   assert.equal((await repository.read('NOTE', 'n-snap'))?.value.title, 'Snap')
 })
 
-test('useWorkspaceNavStore defaults drawer closed, toggles pin, and emits monotonic nav commands', () => {
+test('useWorkspaceNavStore defaults drawer closed, toggles pin, coordinates hover preview, and emits monotonic nav commands', async () => {
   setActivePinia(createPinia())
   const nav = useWorkspaceNavStore()
 
   assert.equal(nav.drawerOpen, false)
   assert.equal(nav.drawerPinned, false)
+  assert.equal(nav.drawerHoverActive, false)
+  assert.equal(nav.drawerHoverMode, null)
 
   nav.enterWorkspace('subj-9', '离散数学')
   assert.equal(nav.subjectId, 'subj-9')
   assert.equal(nav.subjectName, '离散数学')
 
+  nav.beginDrawerHover('files')
+  assert.equal(nav.drawerHoverActive, true)
+  assert.equal(nav.drawerHoverMode, 'files')
+
+  // keepDrawerHover cancels a scheduled hover close before it fires
+  nav.scheduleDrawerHoverClose(20)
+  nav.keepDrawerHover()
+  await new Promise((resolve) => setTimeout(resolve, 40))
+  assert.equal(nav.drawerHoverActive, true)
+  assert.equal(nav.drawerHoverMode, 'files')
+
+  // After scheduling close without cancelling, hover closes cleanly
+  nav.scheduleDrawerHoverClose(20)
+  await new Promise((resolve) => setTimeout(resolve, 40))
+  assert.equal(nav.drawerHoverActive, false)
+  assert.equal(nav.drawerHoverMode, null)
+
+  // leaveWorkspace cancels any pending close timer and resets hover state
+  nav.beginDrawerHover('notes')
+  nav.scheduleDrawerHoverClose(30)
+  nav.leaveWorkspace()
+  assert.equal(nav.drawerHoverActive, false)
+  assert.equal(nav.drawerHoverMode, null)
+  await new Promise((resolve) => setTimeout(resolve, 45))
+  assert.equal(nav.drawerHoverActive, false)
+  assert.equal(nav.drawerHoverMode, null)
+
+  nav.enterWorkspace('subj-9', '离散数学')
   nav.togglePin()
   assert.equal(nav.drawerPinned, true)
 
@@ -322,4 +352,174 @@ test('useWorkspaceNavStore defaults drawer closed, toggles pin, and emits monoto
   assert.equal(nav.subjectName, '')
   assert.equal(nav.drawerOpen, false)
   assert.equal(nav.drawerPinned, false)
+  assert.equal(nav.drawerHoverActive, false)
+  assert.equal(nav.drawerHoverMode, null)
+})
+
+test('useNoteStore prevents duplicate FILE_AI and SUBJECT_AI notes under concurrent creation before loadLocalNotes hydrates', async () => {
+  const { repository, noteStore } = await createNoteFixture('dedup-ai')
+
+  // Seed existing AI note directly into repository while in-memory store is still empty
+  await repository.commitMutation({
+    resourceType: 'NOTE',
+    resourceId: 'existing-subj-ai',
+    value: {
+      id: 'existing-subj-ai',
+      subjectId: 'subj-dup',
+      noteKind: 'SUBJECT_AI',
+      title: '编译原理 · AI 笔记',
+      contentMarkdown: '已有笔记内容',
+      version: 0,
+      createdAt: '2026-11-27T10:00:00Z',
+      updatedAt: '2026-11-27T10:00:00Z',
+      deletedAt: null,
+    },
+    version: 0,
+    deletedAt: null,
+    mutation: {
+      clientMutationId: 'seed-subj-ai',
+      resourceType: 'NOTE',
+      resourceId: 'existing-subj-ai',
+      mutationType: 'CREATE',
+      baseVersion: 0,
+      payload: {
+        baseVersion: 0,
+        subjectId: 'subj-dup',
+        noteKind: 'SUBJECT_AI',
+        title: '编译原理 · AI 笔记',
+        contentMarkdown: '已有笔记内容',
+      },
+    },
+  })
+
+  // Concurrent callers before loadLocalNotes() runs must reuse existing SUBJECT_AI and deduplicate new FILE_AI creation
+  const [fromBridge, fromAppend, fromCreate, fileA, fileB] = await Promise.all([
+    noteStore.syncOverviewToInitialNote({
+      subjectId: 'subj-dup',
+      scope: 'SUBJECT',
+      title: '编译原理',
+      summaryMarkdown: '新生成的学科总结',
+      generatedAt: 't-dup',
+    }),
+    noteStore.appendToAiNote({
+      subjectId: 'subj-dup',
+      noteKind: 'SUBJECT_AI',
+      title: '编译原理 · AI 笔记',
+      snippet: 'AI 对话补充段落',
+    }),
+    noteStore.createNote({
+      subjectId: 'subj-dup',
+      noteKind: 'SUBJECT_AI',
+      title: '不应重复创建的学科笔记',
+      contentMarkdown: '',
+    }),
+    noteStore.createNote({
+      subjectId: 'subj-dup',
+      sourceId: 'src-dup-1',
+      noteKind: 'FILE_AI',
+      title: '材料一 · AI 笔记',
+      contentMarkdown: '首份内容',
+    }),
+    noteStore.createNote({
+      subjectId: 'subj-dup',
+      sourceId: 'src-dup-1',
+      noteKind: 'FILE_AI',
+      title: '材料一 · AI 笔记（并发）',
+      contentMarkdown: '并发重复请求',
+    }),
+  ])
+
+  assert.equal(fromBridge?.id, 'existing-subj-ai')
+  assert.equal(fromAppend?.id, 'existing-subj-ai')
+  assert.equal(fromCreate.id, 'existing-subj-ai')
+  assert.equal(fileA.id, fileB.id)
+  assert.match(noteStore.getNoteById('existing-subj-ai')?.contentMarkdown ?? '', /AI 对话补充段落/)
+  assert.ok(noteStore.pendingAiUpdates['existing-subj-ai'])
+
+  const storedRows = await repository.list('NOTE', { includeDeleted: false })
+  const subjectAiRows = storedRows.filter((row) => row.value?.noteKind === 'SUBJECT_AI')
+  const fileAiRows = storedRows.filter((row) => row.value?.noteKind === 'FILE_AI' && row.value?.sourceId === 'src-dup-1')
+  assert.equal(subjectAiRows.length, 1)
+  assert.equal(fileAiRows.length, 1)
+})
+
+test('useNoteStore captures NOTE version conflicts and resolves via ACCEPT_REMOTE and KEEP_LOCAL', async () => {
+  const { repository, noteStore, syncRequests } = await createNoteFixture('note-conflict')
+
+  const initial = {
+    id: 'n-conf-1',
+    subjectId: 'subj-c',
+    noteKind: 'STANDALONE',
+    title: '初版标题',
+    contentMarkdown: '初版正文',
+    version: 1,
+    createdAt: '2026-11-27T08:00:00Z',
+    updatedAt: '2026-11-27T08:00:00Z',
+    deletedAt: null,
+  }
+  await repository.upsert('NOTE', initial.id, initial, { version: 1, syncStatus: 'synced' })
+  await noteStore.loadLocalNotes()
+
+  await noteStore.updateNote(initial.id, { title: '本机修改标题', contentMarkdown: '本机修改正文' })
+  const pending = (await repository.listUnresolved('NOTE')).find((m) => m.resourceId === initial.id)
+  assert.ok(pending)
+
+  const remoteSnapshot = {
+    ...initial,
+    title: '云端最新标题',
+    contentMarkdown: '云端最新正文',
+    version: 3,
+    updatedAt: '2026-11-27T09:00:00Z',
+  }
+  await repository.claimPending(10)
+  await repository.settleMutation({
+    resourceType: 'NOTE',
+    resourceId: initial.id,
+    clientMutationId: pending.clientMutationId,
+    mutationType: 'UPDATE',
+    status: 'conflict',
+    error: 'RESOURCE_VERSION_CONFLICT',
+    remoteValue: remoteSnapshot,
+    remoteVersion: 3,
+  })
+
+  await noteStore.loadLocalNotes()
+  assert.equal(noteStore.getNoteById(initial.id)?.sync_status, 'conflict')
+  assert.ok(noteStore.noteConflicts[initial.id])
+  await assert.rejects(
+    noteStore.updateNote(initial.id, { contentMarkdown: '冲突未解决时禁止继续更新' }),
+    /同步冲突/,
+  )
+
+  const kept = await noteStore.resolveNoteConflict(initial.id, 'KEEP_LOCAL')
+  assert.equal(kept?.version, 3)
+  assert.equal(kept?.title, '本机修改标题')
+  assert.equal(kept?.sync_status, 'pending_update')
+  assert.equal(noteStore.noteConflicts[initial.id], undefined)
+  assert.ok(syncRequests.length >= 2)
+
+  // Now simulate a second conflict resolved with ACCEPT_REMOTE
+  const retryMutation = (await repository.listUnresolved('NOTE')).find((m) => m.resourceId === initial.id)
+  assert.ok(retryMutation)
+  const remoteSnapshotV4 = { ...remoteSnapshot, title: '云端 v4 标题', contentMarkdown: '云端 v4 正文', version: 4 }
+  await repository.claimPending(10)
+  await repository.settleMutation({
+    resourceType: 'NOTE',
+    resourceId: initial.id,
+    clientMutationId: retryMutation.clientMutationId,
+    mutationType: 'UPDATE',
+    status: 'conflict',
+    error: 'RESOURCE_VERSION_CONFLICT',
+    remoteValue: remoteSnapshotV4,
+    remoteVersion: 4,
+  })
+  await noteStore.loadLocalNotes()
+  assert.ok(noteStore.noteConflicts[initial.id])
+
+  const accepted = await noteStore.resolveNoteConflict(initial.id, 'ACCEPT_REMOTE')
+  assert.equal(accepted?.version, 4)
+  assert.equal(accepted?.title, '云端 v4 标题')
+  assert.equal(accepted?.contentMarkdown, '云端 v4 正文')
+  assert.equal(accepted?.sync_status, 'synced')
+  assert.equal(noteStore.noteConflicts[initial.id], undefined)
 })

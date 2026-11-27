@@ -5,7 +5,7 @@
     :title="dialogAriaLabel"
     :aria-label="dialogAriaLabel"
     :prevent-close="isSaving"
-    @update:model-value="handleOverlayClose"
+    :before-close="confirmDiscardIfDirty"
     @close="handleClose"
   >
     <template #title>
@@ -440,14 +440,7 @@ const confirmDiscardIfDirty = async (): Promise<boolean> => {
   }
 }
 
-const handleOverlayClose = async (val: boolean) => {
-  if (!val) {
-    await handleClose()
-  }
-}
-
-const handleClose = async () => {
-  if (!(await confirmDiscardIfDirty())) return
+const handleClose = () => {
   currentMode.value = 'view'
   emit('update:mode', 'view')
   emit('update:modelValue', false)
@@ -552,19 +545,21 @@ const handleDialogKeydown = (event: KeyboardEvent) => {
   if (!props.modelValue || currentMode.value === 'view') return
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
     event.preventDefault()
+    event.stopPropagation()
+    event.stopImmediatePropagation?.()
     handleSave()
   }
 }
 
 onMounted(() => {
   if (typeof window !== 'undefined') {
-    window.addEventListener('keydown', handleDialogKeydown)
+    window.addEventListener('keydown', handleDialogKeydown, { capture: true })
   }
 })
 
 onBeforeUnmount(() => {
   if (typeof window !== 'undefined') {
-    window.removeEventListener('keydown', handleDialogKeydown)
+    window.removeEventListener('keydown', handleDialogKeydown, { capture: true })
   }
 })
 </script>
