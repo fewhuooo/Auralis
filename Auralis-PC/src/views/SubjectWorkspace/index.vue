@@ -314,6 +314,7 @@
             :key="'stats-' + subjectId"
             :subject-id="subjectId"
             @back="handleReviewOrStatsBack"
+            @open-source="handleStatsOpenSource"
           />
 
           <OverviewSummaryView
@@ -1152,6 +1153,24 @@ const handleReviewOrStatsBack = () => {
     delete query.reviewState
     void router.replace({ query })
   }
+}
+
+const handleStatsOpenSource = async (sourceId: string) => {
+  const targetSubjectId = subjectId.value
+  const loginGeneration = authStore.loginGeneration
+  const switchGen = currentSubjectSwitchGen
+  if (!activeSourceFiles.value.some((item) => item.id === sourceId && item.subjectId === targetSubjectId)) {
+    await subjectStore.loadSourceFiles(targetSubjectId)
+    if (!isComponentMounted || authStore.loginGeneration !== loginGeneration || currentSubjectSwitchGen !== switchGen || subjectId.value !== targetSubjectId) {
+      return
+    }
+  }
+  if (!activeSourceFiles.value.some((item) => item.id === sourceId && item.subjectId === targetSubjectId)) {
+    return
+  }
+  tier2Open.value = true
+  tier2Mode.value = 'files'
+  await selectFile(sourceId)
 }
 
 const toggleTier2 = (mode: 'files' | 'outline') => {

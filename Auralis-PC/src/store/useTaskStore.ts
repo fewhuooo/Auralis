@@ -1,4 +1,4 @@
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
 import {
   type TaskCreateRequest,
@@ -426,10 +426,24 @@ export const useTaskStore = defineStore('task', () => {
     rebuildSchedule(dateKey || day)
   }
 
+  watch(() => useAuthStore().loginGeneration, () => {
+    allTasks.value = []
+    lastError.value = null
+    rebuildSchedule()
+  }, { flush: 'sync' })
+
   async function loadLocalTasks(): Promise<Task[]> {
+    const authStore = useAuthStore()
+    const generation = authStore.loginGeneration
+    const userId = authStore.user?.id
+    const deviceId = authStore.serverDeviceId
+    const isCurrentScope = (): boolean => authStore.loginGeneration === generation
+      && authStore.user?.id === userId
+      && authStore.serverDeviceId === deviceId
     try {
       const repo = await repository()
       const rows = await repo.list<TaskView>('TASK', { includeDeleted: false })
+      if (!isCurrentScope()) return []
       const local = rows.flatMap((row) => {
         const model = dtoFromLocal(row.value)
         if (!model) return []
@@ -439,9 +453,11 @@ export const useTaskStore = defineStore('task', () => {
         return [toPresentationTask(model, status)]
       })
       allTasks.value = local
+      lastError.value = null
       rebuildSchedule()
       return local
     } catch (error) {
+      if (!isCurrentScope()) return []
       lastError.value = error instanceof Error ? error.message : '任务本地缓存加载失败'
       rebuildSchedule()
       return allTasks.value

@@ -282,9 +282,11 @@
           <!-- 单科统计大盘（复用并嵌入） -->
           <SubjectStatsPane
             v-else
+            ref="statsPaneRef"
             :key="selectedSubject.id"
             :subject-id="selectedSubject.id"
             embedded
+            @request-import="openFirstImportDialog"
           />
         </template>
       </main>
@@ -1008,6 +1010,7 @@ const executeDeleteSubject = async () => {
 
 // ===== 零资料学科直接导入第一份资料 =====
 const showFileImportModal = ref(false)
+const statsPaneRef = ref<InstanceType<typeof SubjectStatsPane> | null>(null)
 const isImportingFile = ref(false)
 const importProgress = ref(0)
 const importStage = ref('')
@@ -1087,6 +1090,7 @@ const handleImportFileSubmit = async (payload: { file: File; name: string; subje
       return
     }
     statsStore.invalidateSubjectStats(payload.subjectId)
+    void statsPaneRef.value?.reload().catch(() => undefined)
 
     importProgress.value = 100
     importStage.value = t({ 'zh-CN': '导入完成', en: 'Import complete', ja: '取り込み完了' })

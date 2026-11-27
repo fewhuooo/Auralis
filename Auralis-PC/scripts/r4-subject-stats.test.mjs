@@ -33,6 +33,8 @@ const windowListeners = new Map()
 globalThis.localStorage = testStorage
 globalThis.window = {
   localStorage: testStorage,
+  setInterval: () => 0,
+  clearInterval: () => undefined,
   addEventListener(type, listener) {
     const listeners = windowListeners.get(type) ?? new Set()
     listeners.add(listener)
@@ -57,6 +59,8 @@ const ts = (await import('typescript')).default
 const { useAuthStore } = await import('../src/store/useAuthStore.ts')
 const { useStatsStore } = await import('../src/store/useStatsStore.ts')
 const { useSyncStore } = await import('../src/store/useSyncStore.ts')
+const { useSourceStore } = await import('../src/store/useSourceStore.ts')
+const { useTaskStore } = await import('../src/store/useTaskStore.ts')
 const { useStatsApi } = await import('../src/api/useStatsApi.ts')
 const request = (await import('../src/api/request.ts')).default
 const { localDb, getLocalRepository } = await import('../src/services/localDb.ts')
@@ -96,7 +100,11 @@ function hostNode(type, text = '') {
   return { type, text, props: {}, children: [], parent: null }
 }
 
-async function mountStatsPane(pinia, subjectId) {
+async function mountStatsPane(pinia, subjectId, options = {}) {
+  const embedded = Boolean(options.embedded)
+  const emittedOpenSource = []
+  const routerPushes = []
+  const routerReplaces = []
   const source = await readFile(new URL('../src/components/subject/SubjectStatsPane.vue', import.meta.url), 'utf8')
   const { descriptor } = parse(source, { filename: 'SubjectStatsPane.vue' })
   const compiled = compileScript(descriptor, { id: 'subject-stats-pane-test', inlineTemplate: true })
@@ -136,18 +144,33 @@ async function mountStatsPane(pinia, subjectId) {
     parentNode: (node) => node.parent,
     nextSibling: (node) => node.parent ? node.parent.children[node.parent.children.indexOf(node) + 1] ?? null : null,
   })
-  const app = renderer.createApp(component, { subjectId })
+  const app = renderer.createApp(component, {
+    subjectId,
+    embedded,
+    onOpenSource: (sourceId) => { emittedOpenSource.push(sourceId) },
+  })
   app.use(pinia)
-  app.provide(routerKey, { replace: async () => undefined })
+  app.provide(routerKey, {
+    push: async (target) => { routerPushes.push(target) },
+    replace: async (target) => { routerReplaces.push(target) },
+  })
   app.provide(routeLocationKey, { query: {} })
   const root = hostNode('root')
   app.mount(root)
   mountedApps.push(app)
-  return { app, root }
+  return { app, root, emittedOpenSource, routerPushes, routerReplaces }
 }
 
 function collectText(node) {
   return [node.text, ...node.children.map(collectText)].filter(Boolean).join(' ')
+}
+
+function findNodes(node, predicate) {
+  const matched = predicate(node) ? [node] : []
+  for (const child of node.children) {
+    matched.push(...findNodes(child, predicate))
+  }
+  return matched
 }
 
 async function settleVue() {
@@ -438,4 +461,261 @@ test('stats pane renders locally computed subject totals', async () => {
     'pending review intent notice and locally computed stats stay visible in the same stats branch')
   assert.match(rendered, /1/)
   assert.doesNotMatch(rendered, /focusSeconds|focusCompletedCount/)
+})
+
+test('stats pane renders line chart trend, current-subject material cards, and task completion summary', async () => {
+  const { authStore, pinia, statsStore } = fixture('stats-cards-user')
+  const subjectId = 'stats-cards-subject'
+  const otherSubjectId = 'stats-cards-other-subject'
+  const repository = await seedSubject(authStore.user.id, authStore.serverDeviceId, subjectId)
+  await seedSubject(authStore.user.id, authStore.serverDeviceId, otherSubjectId)
+
+  await repository.upsert('SOURCE', 'src-target-pdf', {
+    id: 'src-target-pdf',
+    title: '算法讲义.pdf',
+    type: 'FILE',
+    assetSizeBytes: 2_097_152,
+    subjectId,
+    ingestionStatus: 'READY',
+  }, { version: 1, syncStatus: 'synced' })
+  await repository.upsert('SOURCE', 'src-target-text', {
+    id: 'src-target-text',
+    title: '课堂摘要笔记',
+    type: 'TEXT',
+    subjectId,
+    ingestionStatus: 'READY',
+  }, { version: 1, syncStatus: 'synced' })
+  await repository.upsert('SOURCE', 'src-target-plain-file', {
+    id: 'src-target-plain-file',
+    title: '复习要点清单',
+    type: 'FILE',
+    subjectId,
+    ingestionStatus: 'READY',
+  }, { version: 1, syncStatus: 'synced' })
+  await repository.upsert('SOURCE', 'src-other-pdf', {
+    id: 'src-other-pdf',
+    title: '无关科目资料.pdf',
+    type: 'FILE',
+    subjectId: otherSubjectId,
+    ingestionStatus: 'READY',
+  }, { version: 1, syncStatus: 'synced' })
+
+  await repository.upsert('TASK', 'task-target-todo', {
+    id: 'task-target-todo',
+    subjectId,
+    title: '复盘二分查找模板',
+    status: 'TODO',
+    durationMinutes: 30,
+  }, { version: 1, syncStatus: 'synced' })
+  await repository.upsert('TASK', 'task-target-done', {
+    id: 'task-target-done',
+    subjectId,
+    title: '整理图论笔记',
+    status: 'DONE',
+    completedAt: new Date().toISOString(),
+    durationMinutes: 45,
+  }, { version: 1, syncStatus: 'synced' })
+  await repository.upsert('TASK', 'task-other', {
+    id: 'task-other',
+    subjectId: otherSubjectId,
+    title: '其他学科任务',
+    status: 'TODO',
+    durationMinutes: 25,
+  }, { version: 1, syncStatus: 'synced' })
+
+  const { root } = await mountStatsPane(pinia, subjectId)
+  await waitFor(
+    () => statsStore.subjectStatsStatus === 'success'
+      && collectText(root).includes('算法讲义.pdf')
+      && collectText(root).includes('复盘二分查找模板'),
+    'stats pane did not hydrate materials and tasks',
+  )
+  await settleVue()
+
+  const rendered = collectText(root)
+  const hasSvgLineChart = (node) => node.type === 'svg'
+    && (node.props.class === 'subject-stats__line-svg' || node.children.some((child) => child.type === 'path'))
+  const treeHasLineChart = (node) => hasSvgLineChart(node) || node.children.some(treeHasLineChart)
+
+  assert.equal(treeHasLineChart(root), true, 'trend section must render an SVG line chart')
+  assert.match(rendered, /PDF/)
+  assert.match(rendered, /TEXT/)
+  assert.match(rendered, /FILE/)
+  assert.match(rendered, /2\.0 MB/)
+  assert.match(rendered, /算法讲义\.pdf/)
+  assert.doesNotMatch(rendered, /APPLI|TEXT\/|未命名资料/)
+  assert.doesNotMatch(rendered, /无关科目资料\.pdf/)
+  assert.match(rendered, /复盘二分查找模板/)
+  assert.match(rendered, /整理图论笔记/)
+  assert.match(rendered, /1 \/ 2 已完成/)
+  assert.doesNotMatch(rendered, /其他学科任务/)
+})
+
+test('standalone material click emits open-source without router replace while embedded mode navigates via router push', async () => {
+  const { authStore, pinia, statsStore } = fixture('stats-open-source-user')
+  const subjectId = 'open-source-subject'
+  const repository = await seedSubject(authStore.user.id, authStore.serverDeviceId, subjectId)
+  await repository.upsert('SOURCE', 'src-open-1', {
+    id: 'src-open-1',
+    title: '线性代数讲义.pdf',
+    type: 'FILE',
+    assetSizeBytes: 1024,
+    subjectId,
+    ingestionStatus: 'READY',
+  }, { version: 1, syncStatus: 'synced' })
+
+  const standalone = await mountStatsPane(pinia, subjectId, { embedded: false })
+  await waitFor(() => collectText(standalone.root).includes('线性代数讲义.pdf'), 'standalone material did not render')
+  const [standaloneCard] = findNodes(
+    standalone.root,
+    (node) => node.type === 'button' && collectText(node).includes('线性代数讲义.pdf'),
+  )
+  assert.ok(standaloneCard)
+  standaloneCard.props.onClick()
+  assert.deepEqual(standalone.emittedOpenSource, ['src-open-1'])
+  assert.equal(standalone.routerReplaces.length, 0)
+
+  const embedded = await mountStatsPane(pinia, subjectId, { embedded: true })
+  await waitFor(
+    () => statsStore.subjectStatsStatus === 'success' && collectText(embedded.root).includes('线性代数讲义.pdf'),
+    'embedded material did not render',
+  )
+  const [embeddedCard] = findNodes(
+    embedded.root,
+    (node) => node.type === 'button' && collectText(node).includes('线性代数讲义.pdf'),
+  )
+  assert.ok(embeddedCard)
+  embeddedCard.props.onClick()
+  assert.equal(embedded.emittedOpenSource.length, 0)
+  assert.deepEqual(embedded.routerPushes, [{
+    path: `/subject/${encodeURIComponent(subjectId)}`,
+    query: { sourceId: 'src-open-1' },
+  }])
+})
+
+test('account switch clears stale material and task collections across shared subject ids', async () => {
+  const { authStore, pinia } = fixture('stats-account-switch-a')
+  const subjectId = 'shared-subject-cards'
+  const repoA = await seedSubject(authStore.user.id, authStore.serverDeviceId, subjectId)
+  await repoA.upsert('SOURCE', 'src-acct-a', {
+    id: 'src-acct-a',
+    title: '账号A专有讲义.pdf',
+    type: 'FILE',
+    subjectId,
+    ingestionStatus: 'READY',
+  }, { version: 1, syncStatus: 'synced' })
+  await repoA.upsert('TASK', 'task-acct-a', {
+    id: 'task-acct-a',
+    subjectId,
+    title: '账号A待办任务',
+    status: 'TODO',
+    durationMinutes: 25,
+  }, { version: 1, syncStatus: 'synced' })
+
+  const { root } = await mountStatsPane(pinia, subjectId)
+  await waitFor(
+    () => collectText(root).includes('账号A专有讲义.pdf') && collectText(root).includes('账号A待办任务'),
+    'account A items did not render',
+  )
+
+  await seedSubject('stats-account-switch-b', 'stats-account-switch-b-device', subjectId)
+  authStore.setSession({
+    user: { id: 'stats-account-switch-b', email: 'b@example.test' },
+    tokens: { accessToken: 'b-access', refreshToken: 'b-refresh' },
+    sessionId: 'stats-account-switch-b-session',
+    serverDeviceId: 'stats-account-switch-b-device',
+  })
+
+  const sourceStore = useSourceStore()
+  const taskStore = useTaskStore()
+  await waitFor(
+    () => sourceStore.sources.length === 0 && taskStore.allTasks.length === 0 && !collectText(root).includes('账号A专有讲义.pdf'),
+    'account switch did not clear stale account A materials and tasks',
+  )
+  await settleVue()
+
+  const textAfterSwitch = collectText(root)
+  assert.doesNotMatch(textAfterSwitch, /账号A专有讲义\.pdf|账号A待办任务/)
+  assert.match(textAfterSwitch, /暂无学习资料/)
+  assert.match(textAfterSwitch, /暂无关联任务/)
+})
+
+test('task checkbox toggles completion, enforces scheduled lock, and surfaces update errors', async () => {
+  const { authStore, pinia, statsStore } = fixture('stats-task-toggle-user')
+  const subjectId = 'task-toggle-subject'
+  const repository = await seedSubject(authStore.user.id, authStore.serverDeviceId, subjectId)
+
+  await repository.upsert('TASK', 'task-unlocked', {
+    id: 'task-unlocked',
+    subjectId,
+    title: '完成课后习题一',
+    status: 'TODO',
+    durationMinutes: 30,
+  }, { version: 1, syncStatus: 'synced' })
+  await repository.upsert('TASK', 'task-locked', {
+    id: 'task-locked',
+    subjectId,
+    title: '已过期锁定排期',
+    status: 'DONE',
+    scheduledAt: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString(),
+    completedAt: new Date(Date.now() - 60 * 60 * 1000).toISOString(),
+    durationMinutes: 30,
+  }, { version: 1, syncStatus: 'synced' })
+
+  const { root } = await mountStatsPane(pinia, subjectId)
+  await waitFor(
+    () => collectText(root).includes('完成课后习题一') && collectText(root).includes('已过期锁定排期'),
+    'subject tasks did not hydrate',
+  )
+  await settleVue()
+
+  const [lockedCheckbox] = findNodes(
+    root,
+    (node) => node.type === 'button' && node.props['aria-label'] === '取消完成 已过期锁定排期',
+  )
+  assert.ok(lockedCheckbox)
+  assert.equal(Boolean(lockedCheckbox.props.disabled), true, 'expired scheduled completed task must be disabled')
+  await lockedCheckbox.props.onClick()
+  const lockedRowAfter = await repository.read('TASK', 'task-locked')
+  assert.equal(lockedRowAfter?.value?.status, 'DONE')
+
+  const [unlockedCheckbox] = findNodes(
+    root,
+    (node) => node.type === 'button' && node.props['aria-label'] === '完成 完成课后习题一',
+  )
+  assert.ok(unlockedCheckbox)
+  assert.equal(Boolean(unlockedCheckbox.props.disabled), false)
+  await unlockedCheckbox.props.onClick()
+
+  const taskStore = useTaskStore()
+  await waitFor(
+    () => taskStore.allTasks.find((item) => item.id === 'task-unlocked')?.status === 'completed',
+    'unlocked task status did not update to completed',
+  )
+  const unlockedRowAfter = await repository.read('TASK', 'task-unlocked')
+  assert.equal(unlockedRowAfter?.value?.status, 'DONE')
+  await waitFor(() => statsStore.subjectStats?.overview.doneTaskCount === 2, 'subject stats did not refresh after toggle')
+  await settleVue()
+  assert.match(collectText(root), /2 \/ 2 已完成/)
+
+  const originalUpdateTaskStatus = taskStore.updateTaskStatus
+  taskStore.updateTaskStatus = async () => {
+    throw new Error('任务状态更新被拒绝')
+  }
+  try {
+    const [retryCheckbox] = findNodes(
+      root,
+      (node) => node.type === 'button' && node.props['aria-label'] === '取消完成 完成课后习题一',
+    )
+    assert.ok(retryCheckbox)
+    await retryCheckbox.props.onClick()
+    await settleVue()
+    const [errorBanner] = findNodes(
+      root,
+      (node) => node.type === 'div' && node.props.role === 'alert' && collectText(node).includes('任务状态更新被拒绝'),
+    )
+    assert.ok(errorBanner, 'failed task toggle must display inline alert feedback')
+  } finally {
+    taskStore.updateTaskStatus = originalUpdateTaskStatus
+  }
 })

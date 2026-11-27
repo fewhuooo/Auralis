@@ -1,4 +1,4 @@
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { acceptHMRUpdate, defineStore } from 'pinia'
 import { useAuthStore } from '@/store/useAuthStore'
 import { useSourceApi, type SourceView } from '@/api/useSourceApi'
@@ -60,6 +60,14 @@ export const useSourceStore = defineStore('source', () => {
   let sourceLoadGeneration = 0
   const isLoading = ref(false)
   const lastError = ref<string | null>(null)
+
+  watch(() => useAuthStore().loginGeneration, () => {
+    ++sourceLoadGeneration
+    sources.value = []
+    activeSourceFiles.value = []
+    activeSubjectId.value = null
+    lastError.value = null
+  }, { flush: 'sync' })
 
   async function repository(): Promise<LocalRepository> {
     const authStore = useAuthStore()
@@ -229,8 +237,9 @@ export const useSourceStore = defineStore('source', () => {
   // newer projection after an auth switch.
   async function refreshLocalProjection(scope?: { userId: string; serverDeviceId: string }): Promise<SourceFileModel[]> {
     const authStore = useAuthStore()
-    const isCurrentScope = (): boolean => !scope
-      || authStore.user?.id === scope.userId && authStore.serverDeviceId === scope.serverDeviceId
+    const generation = authStore.loginGeneration
+    const isCurrentScope = (): boolean => authStore.loginGeneration === generation
+      && (!scope || (authStore.user?.id === scope.userId && authStore.serverDeviceId === scope.serverDeviceId))
     if (!isCurrentScope()) return []
     const local = await readLocal()
     if (!isCurrentScope()) return []

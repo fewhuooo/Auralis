@@ -37,10 +37,10 @@
           <button type="button" @click="reload">重试</button>
         </div>
 
-        <!-- 第一级：核心看板 (Hero) —— 掌握度与当下行动 -->
-        <section class="subject-stats__section subject-stats__section--hero" aria-label="掌握度与当前行动">
+        <!-- 第一级：学科掌握度与即时行动 -->
+        <section class="subject-stats__section subject-stats__section--hero" aria-label="学科掌握度">
           <div class="subject-stats__hero-card">
-            <!-- 左侧：掌握度总览 -->
+            <!-- 左侧：掌握度核心 -->
             <div class="subject-stats__hero-mastery">
               <div v-if="!props.embedded" class="subject-stats__subject-header">
                 <div class="subject-stats__subject-icon-box">
@@ -58,15 +58,14 @@
                 </div>
               </div>
 
+              <div v-else class="subject-stats__card-eyebrow">学科掌握度</div>
+
               <div class="subject-stats__mastery-display">
-                <div class="subject-stats__mastery-num-group">
-                  <span class="subject-stats__mastery-val">{{ masteredPercent }}<small>%</small></span>
-                  <div class="subject-stats__mastery-text-group">
-                    <span class="subject-stats__mastery-title">掌握度</span>
-                    <span class="subject-stats__mastery-fraction">
-                      已掌握 <strong>{{ stats.overview.masteredCount }}</strong> / {{ stats.overview.activeKnowledgeBlockCount }}
-                    </span>
-                  </div>
+                <span class="subject-stats__mastery-val">{{ masteredPercent }}<small>%</small></span>
+                <div class="subject-stats__mastery-text-group">
+                  <span class="subject-stats__mastery-fraction">
+                    已掌握 <strong>{{ stats.overview.masteredCount }}</strong> / {{ stats.overview.activeKnowledgeBlockCount }} 知识块
+                  </span>
                 </div>
               </div>
 
@@ -112,7 +111,7 @@
                 >
                   <div class="subject-stats__action-left">
                     <div class="subject-stats__action-icon subject-stats__action-icon--review">
-                      <IconClock :size="16" :stroke-width="1.8" />
+                      <IconClock :size="15" :stroke-width="1.8" />
                     </div>
                     <div class="subject-stats__action-meta">
                       <div class="subject-stats__action-title-row">
@@ -137,7 +136,7 @@
                 >
                   <div class="subject-stats__action-left">
                     <div class="subject-stats__action-icon subject-stats__action-icon--learn">
-                      <IconBrain :size="16" :stroke-width="1.8" />
+                      <IconBrain :size="15" :stroke-width="1.8" />
                     </div>
                     <div class="subject-stats__action-meta">
                       <span class="subject-stats__action-title">待学习</span>
@@ -157,7 +156,7 @@
                 >
                   <div class="subject-stats__action-left">
                     <div class="subject-stats__action-icon subject-stats__action-icon--mastered">
-                      <IconCircleCheck :size="16" :stroke-width="1.8" />
+                      <IconCircleCheck :size="15" :stroke-width="1.8" />
                     </div>
                     <div class="subject-stats__action-meta">
                       <span class="subject-stats__action-title">已掌握</span>
@@ -173,140 +172,320 @@
           </div>
         </section>
 
-        <!-- 第二级：学习走势 (支持 7 天 / 30 天切换) -->
+        <!-- 第二级：学习走势折线图（单白卡内部顶栏 + 平滑折线面积图） -->
         <section class="subject-stats__section" aria-labelledby="subject-stats-trend">
-          <div class="subject-stats__section-header">
-            <h3 id="subject-stats-trend">学习走势</h3>
-            <div class="subject-stats__range-toggle" role="group" aria-label="统计时间范围">
-              <button
-                type="button"
-                class="subject-stats__range-btn"
-                :class="{ 'is-active': days === 7 }"
-                :aria-pressed="days === 7"
-                @click="days = 7"
-              >
-                7 天
-              </button>
-              <button
-                type="button"
-                class="subject-stats__range-btn"
-                :class="{ 'is-active': days === 30 }"
-                :aria-pressed="days === 30"
-                @click="days = 30"
-              >
-                30 天
-              </button>
-            </div>
-          </div>
-
           <div class="subject-stats__trend-card">
-            <!-- 顶部三项核心活跃指标横向条 -->
-            <div class="subject-stats__activity-ribbon">
-              <div class="subject-stats__activity-cell subject-stats__activity-cell--today">
-                <div class="subject-stats__activity-dot"></div>
-                <div class="subject-stats__activity-text">
-                  <span class="subject-stats__activity-label">今日复习</span>
-                  <strong class="subject-stats__activity-val">{{ todayReviewEvents }} <small>次</small></strong>
-                </div>
+            <div class="subject-stats__trend-head">
+              <div class="subject-stats__trend-title-row">
+                <h3 id="subject-stats-trend" class="subject-stats__card-title">学习走势</h3>
+                <span class="subject-stats__trend-summary">
+                  今日 {{ todayReviewEvents }} · 近 {{ displayedDaysCount }} 天复习 {{ totals.events }} · 完成学习 {{ totals.learningCompletions }}
+                </span>
               </div>
-              <div class="subject-stats__activity-sep"></div>
-              <div class="subject-stats__activity-cell">
-                <div class="subject-stats__activity-text">
-                  <span class="subject-stats__activity-label">近 {{ displayedDaysCount }} 天复习</span>
-                  <strong class="subject-stats__activity-val">{{ totals.events }} <small>次</small></strong>
-                </div>
-              </div>
-              <div class="subject-stats__activity-sep"></div>
-              <div class="subject-stats__activity-cell">
-                <div class="subject-stats__activity-text">
-                  <span class="subject-stats__activity-label">完成学习</span>
-                  <strong class="subject-stats__activity-val">{{ totals.learningCompletions }} <small>次</small></strong>
-                </div>
+              <div class="subject-stats__range-toggle" role="group" aria-label="统计时间范围">
+                <button
+                  type="button"
+                  class="subject-stats__range-btn"
+                  :class="{ 'is-active': days === 7 }"
+                  :aria-pressed="days === 7"
+                  @click="days = 7"
+                >
+                  7 天
+                </button>
+                <button
+                  type="button"
+                  class="subject-stats__range-btn"
+                  :class="{ 'is-active': days === 30 }"
+                  :aria-pressed="days === 30"
+                  @click="days = 30"
+                >
+                  30 天
+                </button>
               </div>
             </div>
 
-            <!-- 每日活跃走势柱状图 -->
-            <div
-              class="subject-stats__chart"
-              :class="{ 'is-30-days': displayedDaysCount === 30 }"
-              :style="{ gridTemplateColumns: `repeat(${stats.daily.length}, minmax(0, 1fr))` }"
-              role="img"
-              :aria-label="`近 ${displayedDaysCount} 天每日学习趋势`"
-            >
-              <div
-                v-for="(day, index) in stats.daily"
-                :key="day.date"
-                class="subject-stats__chart-col"
-                :class="{ 'subject-stats__chart-col--today': isDateToday(day.date) }"
-                tabindex="0"
-                @mouseenter="showZenTooltip($event, `day-${day.date}`, formatDayTooltip(day))"
-                @mouseleave="hideZenTooltip"
-                @focus="showZenTooltip($event, `day-${day.date}`, formatDayTooltip(day))"
-                @blur="hideZenTooltip"
-              >
-                <span v-if="displayedDaysCount <= 7" class="subject-stats__chart-val">{{ dayActivityCount(day) }}</span>
-                <div class="subject-stats__chart-groove">
-                  <span class="subject-stats__chart-bar" :style="{ height: `${barHeight(dayActivityCount(day))}%` }"></span>
+            <div class="subject-stats__chart-shell" role="img" :aria-label="`近 ${displayedDaysCount} 天每日学习折线趋势`">
+              <div class="subject-stats__chart-body">
+                <div class="subject-stats__y-axis" aria-hidden="true">
+                  <span>{{ chartGeometry.maxVal }}</span>
+                  <span>0</span>
                 </div>
-                <span class="subject-stats__chart-date-slot">
-                  <span v-if="shouldShowDateLabel(index, stats.daily.length)" class="subject-stats__chart-date">
-                    {{ isDateToday(day.date) ? '今天' : shortDate(day.date) }}
+
+                <div class="subject-stats__plot-wrap">
+                  <svg
+                    class="subject-stats__line-svg"
+                    viewBox="0 0 600 120"
+                    preserveAspectRatio="none"
+                    aria-hidden="true"
+                  >
+                    <defs>
+                      <linearGradient :id="chartGradientId" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="0%" stop-color="var(--olive-accent)" stop-opacity="0.18" />
+                        <stop offset="100%" stop-color="var(--olive-accent)" stop-opacity="0" />
+                      </linearGradient>
+                    </defs>
+
+                    <line
+                      v-for="gridY in [12, 61, 110]"
+                      :key="gridY"
+                      x1="0"
+                      :y1="gridY"
+                      x2="600"
+                      :y2="gridY"
+                      class="subject-stats__grid-line"
+                      vector-effect="non-scaling-stroke"
+                    />
+
+                    <path
+                      v-if="chartGeometry.areaPath"
+                      :d="chartGeometry.areaPath"
+                      :fill="`url(#${chartGradientId})`"
+                    />
+
+                    <path
+                      v-if="chartGeometry.linePath"
+                      :d="chartGeometry.linePath"
+                      fill="none"
+                      stroke="var(--olive-accent)"
+                      stroke-width="2"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      vector-effect="non-scaling-stroke"
+                    />
+
+                    <line
+                      v-if="hoveredChartPoint"
+                      :x1="hoveredChartPoint.x"
+                      y1="10"
+                      :x2="hoveredChartPoint.x"
+                      y2="110"
+                      class="subject-stats__hover-line"
+                      vector-effect="non-scaling-stroke"
+                    />
+                  </svg>
+
+                  <!-- 正圆节点浮层 -->
+                  <template
+                    v-for="(point, index) in chartGeometry.points"
+                    :key="`dot-${point.day.date}`"
+                  >
+                    <span
+                      v-if="shouldShowChartPoint(point, index)"
+                      class="subject-stats__chart-dot"
+                      :class="{
+                        'is-today': isDateToday(point.day.date),
+                        'is-active': hoveredDayIndex === index,
+                      }"
+                      :style="{ left: `${point.xPct}%`, top: `${point.yPct}%` }"
+                      aria-hidden="true"
+                    ></span>
+                  </template>
+
+                  <!-- 透明交互热区 -->
+                  <div class="subject-stats__hit-layer">
+                    <div
+                      v-for="(point, index) in chartGeometry.points"
+                      :key="`hit-${point.day.date}`"
+                      class="subject-stats__hit-col"
+                      tabindex="0"
+                      :aria-label="formatDayTooltip(point.day)"
+                      @mouseenter="handleChartPointEnter($event, index, point.day)"
+                      @mouseleave="handleChartPointLeave"
+                      @focus="handleChartPointEnter($event, index, point.day)"
+                      @blur="handleChartPointLeave"
+                    ></div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="subject-stats__x-axis" aria-hidden="true">
+                <template v-for="(point, index) in chartGeometry.points" :key="`axis-${point.day.date}`">
+                  <span
+                    v-if="shouldShowDateLabel(index, chartGeometry.points.length)"
+                    class="subject-stats__x-label"
+                    :class="{
+                      'is-first': index === 0,
+                      'is-last': index === chartGeometry.points.length - 1,
+                      'is-today': isDateToday(point.day.date),
+                    }"
+                    :style="{ left: `${point.xPct}%` }"
+                  >
+                    {{ isDateToday(point.day.date) ? '今天' : shortDate(point.day.date) }}
                   </span>
-                </span>
+                </template>
               </div>
             </div>
           </div>
         </section>
 
-        <!-- 第三级：资料与知识 · 关联任务 -->
+        <!-- 第三级：左下角资料卡片 + 右下角关联任务与数量总结 -->
         <section class="subject-stats__section" aria-label="资料与任务概况">
           <div class="subject-stats__support-grid">
-            <!-- 左侧：资料与知识 -->
+            <!-- 左下：学习资料卡片 -->
             <div class="subject-stats__support-card">
               <div class="subject-stats__support-card-head">
-                <span class="subject-stats__support-title">资料与知识</span>
+                <div class="subject-stats__support-title-group">
+                  <span class="subject-stats__support-title">学习资料</span>
+                  <span class="subject-stats__support-count">{{ displayedMaterialCount }} 份</span>
+                </div>
+                <button
+                  v-if="props.embedded"
+                  type="button"
+                  class="subject-stats__inline-action"
+                  @click="emit('request-import')"
+                >
+                  <IconPlus :size="13" :stroke-width="2.1" />
+                  <span>导入</span>
+                </button>
               </div>
 
-              <div class="subject-stats__resource-list">
-                <div class="subject-stats__resource-item">
-                  <span class="subject-stats__resource-label">知识块</span>
-                  <strong class="subject-stats__resource-val">{{ stats.overview.activeKnowledgeBlockCount }} <small>个</small></strong>
-                </div>
-                <div class="subject-stats__resource-item">
-                  <span class="subject-stats__resource-label">学习资料</span>
-                  <strong class="subject-stats__resource-val">{{ sourceTotal }} <small>份</small></strong>
-                </div>
-                <div v-if="stats.overview.fileSourceCount !== sourceTotal" class="subject-stats__resource-item">
-                  <span class="subject-stats__resource-label">其中文件</span>
-                  <strong class="subject-stats__resource-val">{{ stats.overview.fileSourceCount }} <small>份</small></strong>
-                </div>
+              <div v-if="subjectFiles.length > 0" class="subject-stats__file-grid">
+                <button
+                  v-for="file in subjectFiles"
+                  :key="file.id"
+                  type="button"
+                  class="subject-stats__file-card"
+                  @click="openSubjectFile(file.id)"
+                  @mouseenter="showZenTooltip($event, `file-${file.id}`, file.name)"
+                  @mouseleave="hideZenTooltip"
+                  @focus="showZenTooltip($event, `file-${file.id}`, file.name)"
+                  @blur="hideZenTooltip"
+                >
+                  <div class="subject-stats__file-card-top">
+                    <span class="subject-stats__file-ext">{{ resolveFileFormatLabel(file) }}</span>
+                    <span
+                      v-if="file.ingestionStatus === 'FAILED'"
+                      class="subject-stats__file-status is-failed"
+                    >
+                      失败
+                    </span>
+                    <span
+                      v-else-if="file.ingestionStatus && file.ingestionStatus !== 'READY'"
+                      class="subject-stats__file-status is-processing"
+                    >
+                      解析中
+                    </span>
+                  </div>
+                  <span class="subject-stats__file-name">{{ file.name }}</span>
+                  <span v-if="formatFileMeta(file)" class="subject-stats__file-meta">{{ formatFileMeta(file) }}</span>
+                </button>
               </div>
+
+              <div v-else-if="sourcesHydrationError" class="subject-stats__card-error" role="alert">
+                <span>{{ sourcesHydrationError }}</span>
+                <button type="button" class="subject-stats__card-retry" @click="reload">重试</button>
+              </div>
+
+              <div v-else-if="isHydratingCollections && displayedMaterialCount > 0" class="subject-stats__card-empty">
+                正在载入学习资料…
+              </div>
+
+              <button
+                v-else-if="props.embedded"
+                type="button"
+                class="subject-stats__upload-dropcard"
+                @click="emit('request-import')"
+              >
+                <IconPlus :size="15" :stroke-width="2" />
+                <span>导入学习资料</span>
+              </button>
+
+              <div v-else class="subject-stats__card-empty">暂无学习资料</div>
             </div>
 
-            <!-- 右侧：关联任务 -->
+            <!-- 右下：关联任务与数量总结 -->
             <div class="subject-stats__support-card">
               <div class="subject-stats__support-card-head">
                 <span class="subject-stats__support-title">关联任务</span>
-                <span v-if="totalTasks > 0" class="subject-stats__support-badge">{{ totalTasks }} 项 · 完成 {{ taskCompletionRate }}%</span>
+                <div class="subject-stats__task-head-right">
+                  <span v-if="totalTasks > 0" class="subject-stats__support-badge">
+                    {{ stats.overview.doneTaskCount }} / {{ totalTasks }} 已完成
+                  </span>
+                  <span v-else class="subject-stats__support-badge">0 项</span>
+                  <svg class="subject-stats__ring-svg" viewBox="0 0 18 18" aria-hidden="true">
+                    <circle cx="9" cy="9" r="6" class="subject-stats__ring-track" />
+                    <circle
+                      cx="9"
+                      cy="9"
+                      r="6"
+                      class="subject-stats__ring-fill"
+                      :stroke-dasharray="TASK_RING_CIRCUMFERENCE"
+                      :stroke-dashoffset="taskRingDashOffset"
+                    />
+                  </svg>
+                </div>
               </div>
 
-              <div class="subject-stats__task-grid">
-                <div class="subject-stats__task-chip subject-stats__task-chip--todo">
-                  <span class="subject-stats__task-label">待办</span>
-                  <strong class="subject-stats__task-num">{{ stats.overview.todoTaskCount }}</strong>
+              <div v-if="totalTasks > 0" class="subject-stats__task-summary-bar">
+                <span>进行中 {{ stats.overview.inProgressTaskCount }}</span>
+                <span class="subject-stats__summary-dot">·</span>
+                <span>待办 {{ stats.overview.todoTaskCount }}</span>
+                <span class="subject-stats__summary-dot">·</span>
+                <span>已完成 {{ stats.overview.doneTaskCount }}</span>
+                <template v-if="stats.overview.cancelledTaskCount > 0">
+                  <span class="subject-stats__summary-dot">·</span>
+                  <span>已取消 {{ stats.overview.cancelledTaskCount }}</span>
+                </template>
+              </div>
+
+              <div v-if="taskActionError" class="subject-stats__task-error" role="alert">
+                {{ taskActionError }}
+              </div>
+
+              <div v-if="subjectTasks.length > 0" class="subject-stats__task-list">
+                <div
+                  v-for="task in subjectTasks"
+                  :key="task.id"
+                  class="subject-stats__task-row"
+                  :class="{ 'is-done': isCompletedTask(task) }"
+                >
+                  <button
+                    type="button"
+                    class="subject-stats__task-check"
+                    :class="{
+                      'is-checked': isCompletedTask(task),
+                      'is-locked': isScheduledCompletionLocked(task, taskStore.currentNow),
+                    }"
+                    :disabled="togglingTaskIds.has(task.id) || isScheduledCompletionLocked(task, taskStore.currentNow)"
+                    :aria-label="isCompletedTask(task) ? `取消完成 ${task.title}` : `完成 ${task.title}`"
+                    @click="toggleSubjectTask(task)"
+                  >
+                    <IconCheck v-if="isCompletedTask(task)" :size="11" :stroke-width="2.6" />
+                  </button>
+                  <span class="subject-stats__task-title">{{ task.title }}</span>
+                  <span
+                    v-if="taskMetaLabel(task)"
+                    class="subject-stats__task-meta"
+                    :class="{
+                      'is-learning': task.status === 'learning',
+                      'is-overdue': !isCompletedTask(task) && isOverdueTask(task, taskStore.currentNow),
+                    }"
+                  >
+                    {{ taskMetaLabel(task) }}
+                  </span>
                 </div>
-                <div class="subject-stats__task-chip subject-stats__task-chip--progress">
-                  <span class="subject-stats__task-label">进行中</span>
-                  <strong class="subject-stats__task-num">{{ stats.overview.inProgressTaskCount }}</strong>
-                </div>
-                <div class="subject-stats__task-chip subject-stats__task-chip--done">
-                  <span class="subject-stats__task-label">已完成</span>
-                  <strong class="subject-stats__task-num">{{ stats.overview.doneTaskCount }}</strong>
-                </div>
-                <div class="subject-stats__task-chip subject-stats__task-chip--cancel">
-                  <span class="subject-stats__task-label">已取消</span>
-                  <strong class="subject-stats__task-num">{{ stats.overview.cancelledTaskCount }}</strong>
-                </div>
+              </div>
+
+              <div v-else-if="tasksHydrationError" class="subject-stats__card-error" role="alert">
+                <span>{{ tasksHydrationError }}</span>
+                <button type="button" class="subject-stats__card-retry" @click="reload">重试</button>
+              </div>
+
+              <div v-else-if="isHydratingCollections && totalTasks > 0" class="subject-stats__card-empty">
+                正在载入关联任务…
+              </div>
+
+              <div v-else class="subject-stats__task-empty">
+                <span>暂无关联任务</span>
+                <button
+                  v-if="props.embedded"
+                  type="button"
+                  class="subject-stats__timeline-link"
+                  @click="openTimeline"
+                >
+                  <span>前往排期</span>
+                  <IconChevronRight :size="13" :stroke-width="2" />
+                </button>
               </div>
             </div>
           </div>
@@ -336,11 +515,22 @@ import {
   IconClock,
   IconCircleCheck,
   IconArrowRight,
+  IconPlus,
+  IconCheck,
+  IconChevronRight,
 } from '@tabler/icons-vue'
 import { useStatsStore, type SubjectStatsModel } from '@/store/useStatsStore'
 import { useAuthStore } from '@/store/useAuthStore'
 import { useSubjectStore } from '@/store/useSubjectStore'
 import { useSyncStore } from '@/store/useSyncStore'
+import { useSourceStore } from '@/store/useSourceStore'
+import { useTaskStore, type Task } from '@/store/useTaskStore'
+import {
+  comparePendingTasks,
+  isCompletedTask,
+  isOverdueTask,
+  isScheduledCompletionLocked,
+} from '@/services/taskViewRules'
 
 const props = withDefaults(defineProps<{
   subjectId: string
@@ -349,17 +539,41 @@ const props = withDefaults(defineProps<{
   embedded: false,
 })
 
+const emit = defineEmits<{
+  'request-import': []
+  'open-source': [sourceId: string]
+}>()
+
+interface CollectionHydrationState {
+  accountKey: string
+  loginGeneration: symbol
+  sourcesReady: boolean
+  tasksReady: boolean
+  sourcesError: string | null
+  tasksError: string | null
+}
+
+let isComponentMounted = true
+let hydrateSequence = 0
+const isHydratingCollections = ref(false)
+const collectionState = ref<CollectionHydrationState | null>(null)
+const taskActionError = ref<string | null>(null)
+
 const router = useRouter()
 const statsStore = useStatsStore()
 const authStore = useAuthStore()
 const subjectStore = useSubjectStore()
 const syncStore = useSyncStore()
+const sourceStore = useSourceStore()
+const taskStore = useTaskStore()
 
 const { subjectStats, subjectStatsError, isSubjectStatsLoading } = storeToRefs(statsStore)
 const { isSyncing, reviewSyncError } = storeToRefs(syncStore)
 
 const days = ref<7 | 30>(7)
 const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
+const chartGradientId = `subject-stats-area-${Math.random().toString(36).slice(2, 9)}`
+const TASK_RING_CIRCUMFERENCE = 2 * Math.PI * 6
 
 const currentSubject = computed(() => subjectStore.subjects.find((s) => s.id === props.subjectId))
 const currentSubjectName = computed(() => currentSubject.value?.name || '当前学科')
@@ -396,6 +610,45 @@ const sourceTotal = computed(() => {
   if (!stats.value) return 0
   const { fileSourceCount, textSourceCount, urlSourceCount } = stats.value.overview
   return fileSourceCount + textSourceCount + urlSourceCount
+})
+
+const isCurrentCollectionScope = computed(() => (
+  collectionState.value !== null
+  && collectionState.value.accountKey === accountKey()
+  && collectionState.value.loginGeneration === authStore.loginGeneration
+))
+const hasCurrentSourcesScope = computed(() => Boolean(isCurrentCollectionScope.value && collectionState.value?.sourcesReady))
+const hasCurrentTasksScope = computed(() => Boolean(isCurrentCollectionScope.value && collectionState.value?.tasksReady))
+const sourcesHydrationError = computed(() => (isCurrentCollectionScope.value ? collectionState.value?.sourcesError ?? null : null))
+const tasksHydrationError = computed(() => (isCurrentCollectionScope.value ? collectionState.value?.tasksError ?? null : null))
+
+const subjectFiles = computed(() => {
+  if (!hasCurrentSourcesScope.value) return []
+  return sourceStore.sources.filter((item) => item.subjectId === props.subjectId && !item.deletedAt)
+})
+
+const displayedMaterialCount = computed(() => {
+  return subjectFiles.value.length > 0 ? subjectFiles.value.length : sourceTotal.value
+})
+
+const subjectTasks = computed(() => {
+  if (!hasCurrentTasksScope.value) return []
+  return taskStore.allTasks
+    .filter((task) => task.subjectId === props.subjectId && !task.deletedAt && task.status !== 'cancelled')
+    .sort((left, right) => {
+      const leftDone = isCompletedTask(left)
+      const rightDone = isCompletedTask(right)
+      if (leftDone !== rightDone) return leftDone ? 1 : -1
+      if (!leftDone) {
+        const leftLearning = left.status === 'learning'
+        const rightLearning = right.status === 'learning'
+        if (leftLearning !== rightLearning) return leftLearning ? -1 : 1
+        return comparePendingTasks(left, right)
+      }
+      const leftTime = Date.parse(left.updatedAt || left.createdAt || '') || 0
+      const rightTime = Date.parse(right.updatedAt || right.createdAt || '') || 0
+      return rightTime - leftTime
+    })
 })
 
 const masteredPercent = computed(() => {
@@ -450,14 +703,142 @@ const taskCompletionRate = computed(() => {
   return Math.round((stats.value!.overview.doneTaskCount / totalTasks.value) * 100)
 })
 
-function dayActivityCount(day: NonNullable<typeof stats.value>['daily'][number]): number {
+const taskRingDashOffset = computed(() => {
+  return TASK_RING_CIRCUMFERENCE * (1 - taskCompletionRate.value / 100)
+})
+
+type DailyStatItem = NonNullable<typeof stats.value>['daily'][number]
+
+interface ChartPoint {
+  x: number
+  y: number
+  xPct: number
+  yPct: number
+  value: number
+  day: DailyStatItem
+}
+
+function dayActivityCount(day: DailyStatItem): number {
   return day.nonSkipReviewEventCount + day.learningCompletionCount
 }
 
-const barMaximum = computed(() => Math.max(1, ...(stats.value?.daily ?? []).map(dayActivityCount)))
+const CHART_WIDTH = 600
+const CHART_HEIGHT = 120
+const CHART_PAD_X = 8
+const CHART_PAD_TOP = 12
+const CHART_PAD_BOTTOM = 10
 
-function barHeight(value: number): number {
-  return value === 0 ? 4 : Math.max(12, Math.round((value / barMaximum.value) * 100))
+function clampChartY(value: number): number {
+  return Math.min(CHART_HEIGHT - CHART_PAD_BOTTOM, Math.max(CHART_PAD_TOP, value))
+}
+
+const chartGeometry = computed(() => {
+  const daily = stats.value?.daily ?? []
+  if (daily.length === 0) {
+    return { points: [] as ChartPoint[], linePath: '', areaPath: '', maxVal: 0 }
+  }
+
+  const values = daily.map(dayActivityCount)
+  const maxVal = Math.max(0, ...values)
+  const scaleMax = Math.max(1, maxVal)
+  const baselineY = CHART_HEIGHT - CHART_PAD_BOTTOM
+  const plotHeight = baselineY - CHART_PAD_TOP
+  const count = daily.length
+
+  const points: ChartPoint[] = daily.map((day, index) => {
+    const x = count === 1
+      ? CHART_WIDTH / 2
+      : CHART_PAD_X + (index / (count - 1)) * (CHART_WIDTH - 2 * CHART_PAD_X)
+    const value = values[index]
+    const y = value === 0 ? baselineY : clampChartY(baselineY - (value / scaleMax) * plotHeight)
+    return {
+      x,
+      y,
+      xPct: (x / CHART_WIDTH) * 100,
+      yPct: (y / CHART_HEIGHT) * 100,
+      value,
+      day,
+    }
+  })
+
+  if (points.length === 1) {
+    const only = points[0]
+    return {
+      points,
+      linePath: `M ${only.x.toFixed(1)} ${only.y.toFixed(1)}`,
+      areaPath: '',
+      maxVal,
+    }
+  }
+
+  // Monotone cubic spline prevents curves from dipping below 0 or overshooting peaks
+  const secants = points.slice(0, -1).map((point, index) => {
+    const next = points[index + 1]
+    return (next.y - point.y) / (next.x - point.x)
+  })
+  const tangents = points.map((_, index) => {
+    if (index === 0) return secants[0]
+    if (index === points.length - 1) return secants[secants.length - 1]
+    const prevSlope = secants[index - 1]
+    const nextSlope = secants[index]
+    return prevSlope * nextSlope <= 0 ? 0 : (prevSlope + nextSlope) / 2
+  })
+
+  for (let index = 0; index < secants.length; index += 1) {
+    const d = secants[index]
+    if (Math.abs(d) < 1e-6) {
+      tangents[index] = 0
+      tangents[index + 1] = 0
+      continue
+    }
+    const alpha = tangents[index] / d
+    const beta = tangents[index + 1] / d
+    const sumSq = alpha * alpha + beta * beta
+    if (sumSq > 9) {
+      const factor = 3 / Math.sqrt(sumSq)
+      tangents[index] = factor * alpha * d
+      tangents[index + 1] = factor * beta * d
+    }
+  }
+
+  const lineParts = [`M ${points[0].x.toFixed(1)} ${points[0].y.toFixed(1)}`]
+  for (let index = 0; index < points.length - 1; index += 1) {
+    const curr = points[index]
+    const next = points[index + 1]
+    const dx = (next.x - curr.x) / 3
+    const cp1x = curr.x + dx
+    const cp1y = clampChartY(curr.y + dx * tangents[index])
+    const cp2x = next.x - dx
+    const cp2y = clampChartY(next.y - dx * tangents[index + 1])
+    lineParts.push(
+      `C ${cp1x.toFixed(1)} ${cp1y.toFixed(1)}, ${cp2x.toFixed(1)} ${cp2y.toFixed(1)}, ${next.x.toFixed(1)} ${next.y.toFixed(1)}`,
+    )
+  }
+
+  const linePath = lineParts.join(' ')
+  const areaPath = `${linePath} L ${points[points.length - 1].x.toFixed(1)} ${baselineY} L ${points[0].x.toFixed(1)} ${baselineY} Z`
+  return { points, linePath, areaPath, maxVal }
+})
+
+const hoveredDayIndex = ref<number | null>(null)
+const hoveredChartPoint = computed(() => {
+  if (hoveredDayIndex.value === null) return null
+  return chartGeometry.value.points[hoveredDayIndex.value] ?? null
+})
+
+function shouldShowChartPoint(point: ChartPoint, index: number): boolean {
+  if (displayedDaysCount.value <= 7) return true
+  return point.value > 0 || isDateToday(point.day.date) || hoveredDayIndex.value === index
+}
+
+function handleChartPointEnter(event: Event, index: number, day: DailyStatItem): void {
+  hoveredDayIndex.value = index
+  showZenTooltip(event, `day-${day.date}`, formatDayTooltip(day))
+}
+
+function handleChartPointLeave(): void {
+  hoveredDayIndex.value = null
+  hideZenTooltip()
 }
 
 function shortDate(value: string): string {
@@ -470,13 +851,91 @@ function shouldShowDateLabel(index: number, total: number): boolean {
   return index % 6 === 0 && total - 1 - index >= 3
 }
 
-function formatDayTooltip(day: NonNullable<typeof stats.value>['daily'][number]): string {
+function formatDayTooltip(day: DailyStatItem): string {
   return `${day.date} · 复习 ${day.nonSkipReviewEventCount} 次 · 完成学习 ${day.learningCompletionCount} 次`
 }
 
 function isDateToday(dateStr: string): boolean {
   if (!stats.value || stats.value.daily.length === 0) return false
   return dateStr === stats.value.daily[stats.value.daily.length - 1]?.date
+}
+
+function resolveFileFormatLabel(file: { type?: 'FILE' | 'TEXT' | 'URL'; fileType: string; name: string }): string {
+  if (file.type === 'TEXT' || file.fileType === 'text/plain') return 'TEXT'
+  if (file.type === 'URL' || file.fileType === 'text/html') return 'URL'
+  const extMatch = file.name.trim().match(/\.([a-zA-Z0-9]{1,8})$/)
+  if (extMatch?.[1]) return extMatch[1].toUpperCase().slice(0, 5)
+  if (file.fileType === 'application/pdf') return 'PDF'
+  return 'FILE'
+}
+
+function formatFileMeta(file: { fileSize?: number; updatedAt?: string; createdAt?: string }): string {
+  const size = file.fileSize
+  if (typeof size === 'number' && Number.isFinite(size) && size > 0) {
+    if (size < 1024) return `${size} B`
+    if (size < 1024 * 1024) return `${Math.round(size / 1024)} KB`
+    return `${(size / (1024 * 1024)).toFixed(1)} MB`
+  }
+  const timestamp = file.updatedAt || file.createdAt
+  if (!timestamp) return ''
+  const parsed = new Date(timestamp)
+  if (Number.isNaN(parsed.getTime())) return ''
+  return `${parsed.getMonth() + 1}/${parsed.getDate()}`
+}
+
+function taskMetaLabel(task: Task): string {
+  if (isCompletedTask(task)) return ''
+  if (task.status === 'learning') return '进行中'
+  if (task.dueAt) {
+    const due = new Date(task.dueAt)
+    if (!Number.isNaN(due.getTime())) {
+      return `${due.getMonth() + 1}/${due.getDate()} 截止`
+    }
+  }
+  if (task.startTime) return task.startTime
+  return ''
+}
+
+const togglingTaskIds = ref(new Set<string>())
+
+async function toggleSubjectTask(task: Task): Promise<void> {
+  if (!task.id || togglingTaskIds.value.has(task.id) || isScheduledCompletionLocked(task, taskStore.currentNow)) return
+  const loginGeneration = authStore.loginGeneration
+  const targetSubjectId = props.subjectId
+  taskActionError.value = null
+  togglingTaskIds.value.add(task.id)
+  const nextStatus = isCompletedTask(task)
+    ? (task.scheduledAt ? 'scheduled' : 'pending')
+    : 'completed'
+  try {
+    await taskStore.updateTaskStatus(task.id, nextStatus)
+    if (!isComponentMounted || loginGeneration !== authStore.loginGeneration) return
+    statsStore.invalidateSubjectStats(targetSubjectId)
+    if (props.subjectId === targetSubjectId) {
+      void reload().catch(() => undefined)
+    }
+  } catch (error) {
+    if (isComponentMounted && loginGeneration === authStore.loginGeneration && props.subjectId === targetSubjectId) {
+      taskActionError.value = error instanceof Error && error.message ? error.message : '任务状态更新失败，请重试'
+    }
+  } finally {
+    togglingTaskIds.value.delete(task.id)
+  }
+}
+
+function openSubjectFile(sourceId: string): void {
+  if (props.embedded) {
+    void router.push({
+      path: `/subject/${encodeURIComponent(props.subjectId)}`,
+      query: { sourceId },
+    })
+    return
+  }
+  emit('open-source', sourceId)
+}
+
+function openTimeline(): void {
+  void router.push('/timeline')
 }
 
 interface ZenTooltipState {
@@ -527,9 +986,62 @@ const zenTooltipStyle = computed(() => {
   }
 })
 
-async function reload(): Promise<void> {
-  await statsStore.loadSubjectStats(props.subjectId, { days: days.value, timeZone })
+async function hydrateLocalCollections(): Promise<void> {
+  const userId = authStore.user?.id
+  const deviceId = authStore.serverDeviceId
+  const targetKey = accountKey()
+  const targetGeneration = authStore.loginGeneration
+  if (!authStore.isAuthenticated || !userId || !deviceId) {
+    collectionState.value = null
+    return
+  }
+
+  const seq = ++hydrateSequence
+  isHydratingCollections.value = true
+  try {
+    const [sourcesResult, tasksResult] = await Promise.allSettled([
+      sourceStore.refreshLocalProjection({ userId, serverDeviceId: deviceId }),
+      taskStore.loadLocalTasks(),
+    ])
+    if (!isComponentMounted || accountKey() !== targetKey || authStore.loginGeneration !== targetGeneration) {
+      return
+    }
+    const sourcesError = sourcesResult.status === 'rejected'
+      ? (sourcesResult.reason instanceof Error && sourcesResult.reason.message
+        ? sourcesResult.reason.message
+        : '学习资料加载失败')
+      : null
+    const tasksError = tasksResult.status === 'rejected'
+      ? (tasksResult.reason instanceof Error && tasksResult.reason.message
+        ? tasksResult.reason.message
+        : '关联任务加载失败')
+      : (taskStore.lastError || null)
+    if (sourcesError || tasksError) {
+      console.warn('[SubjectStatsPane] Local collection hydration error:', { sourcesError, tasksError })
+    }
+    collectionState.value = {
+      accountKey: targetKey,
+      loginGeneration: targetGeneration,
+      sourcesReady: sourcesError === null,
+      tasksReady: tasksError === null,
+      sourcesError,
+      tasksError,
+    }
+  } finally {
+    if (seq === hydrateSequence) {
+      isHydratingCollections.value = false
+    }
+  }
 }
+
+async function reload(): Promise<void> {
+  await Promise.all([
+    hydrateLocalCollections(),
+    statsStore.loadSubjectStats(props.subjectId, { days: days.value, timeZone }),
+  ])
+}
+
+defineExpose({ reload })
 
 function onLocalReviewUpdated(event: Event): void {
   const detail = (event as CustomEvent<Record<string, unknown>>).detail
@@ -560,8 +1072,14 @@ function openReviews(state: 'pending-learning' | 'reviewing' | 'mastered'): void
 watch([
   () => props.subjectId,
   accountKey,
-], () => {
+  () => authStore.loginGeneration,
+], ([, nextKey, nextGen], [, prevKey, prevGen]) => {
   lastValidStats.value = null
+  hoveredDayIndex.value = null
+  taskActionError.value = null
+  if (nextKey !== prevKey || nextGen !== prevGen) {
+    collectionState.value = null
+  }
 }, { flush: 'sync' })
 
 watch([
@@ -570,14 +1088,19 @@ watch([
   () => authStore.user?.id,
   () => authStore.serverDeviceId,
   () => authStore.sessionId,
+  () => authStore.loginGeneration,
 ], () => { void reload().catch(() => undefined) }, { immediate: true })
 
 watch([isSyncing, accountKey], ([syncing, identity], [previousSyncing, previousIdentity]) => {
   if (previousSyncing && !syncing && identity === previousIdentity) void reload().catch(() => undefined)
 })
 
-onMounted(() => window.addEventListener('auralis-review-local-updated', onLocalReviewUpdated))
+onMounted(() => {
+  isComponentMounted = true
+  window.addEventListener('auralis-review-local-updated', onLocalReviewUpdated)
+})
 onUnmounted(() => {
+  isComponentMounted = false
   hideZenTooltip()
   window.removeEventListener('auralis-review-local-updated', onLocalReviewUpdated)
 })
@@ -607,6 +1130,7 @@ onUnmounted(() => {
   --review-bar-new-bg: #E5E3DB;
   --mastery-new-fill: #CFCBC0;
   --card-border-subtle: #ECEAE4;
+  --control-border-muted: #98958B;
   --card-shadow-minimal: 0 1px 3px rgba(0, 0, 0, 0.025);
   --card-shadow-hover: 0 4px 12px rgba(0, 0, 0, 0.05);
   --ink-primary: #2C2E2B;
@@ -631,6 +1155,7 @@ html.dark .subject-stats {
   --review-bar-new-bg: rgba(255, 255, 255, 0.14);
   --mastery-new-fill: rgba(255, 255, 255, 0.24);
   --card-border-subtle: rgba(255, 255, 255, 0.07);
+  --control-border-muted: rgba(255, 255, 255, 0.34);
   --card-shadow-minimal: 0 1px 3px rgba(0, 0, 0, 0.22);
   --card-shadow-hover: 0 6px 16px rgba(0, 0, 0, 0.34);
   --ink-primary: #ECEAE4;
@@ -652,12 +1177,12 @@ html.dark .subject-stats {
   margin: 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 24px;
+  gap: 18px;
 }
 
 .subject-stats.is-embedded .subject-stats__container {
   max-width: none;
-  gap: 22px;
+  gap: 16px;
 }
 
 /* Custom Light Tooltip */
@@ -704,7 +1229,7 @@ html.dark .zen-light-tooltip {
 .subject-stats__title-wrap {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 4px;
 }
 
 .subject-stats__title-row {
@@ -785,79 +1310,28 @@ html.dark .subject-stats__notice--error {
   to { transform: rotate(360deg); }
 }
 
-/* 通用分段 */
 .subject-stats__section {
   display: flex;
   flex-direction: column;
-  gap: 12px;
 }
 
-.subject-stats__section-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 0 2px;
-}
-
-.subject-stats__section-header h3 {
-  margin: 0;
-  font-size: 15px;
-  font-weight: 600;
-  letter-spacing: 0.01em;
-  line-height: 1.3;
-  color: var(--ink-primary);
-}
-
-/* 无边框下划线时间范围切换 */
-.subject-stats__range-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 12px;
-  flex-shrink: 0;
-}
-
-.subject-stats__range-btn {
-  background: none;
-  border: none;
-  border-bottom: 1.5px solid transparent;
-  color: var(--ink-muted);
-  font-size: 12.5px;
-  font-weight: 500;
-  padding: 3px 2px;
-  cursor: pointer;
-  font-family: inherit;
-  transition: color 0.15s ease, border-color 0.15s ease;
-  line-height: 1.3;
-}
-
-.subject-stats__range-btn:hover {
-  color: var(--ink-primary);
-}
-
-.subject-stats__range-btn.is-active {
-  color: var(--ink-primary);
-  font-weight: 600;
-  border-bottom-color: var(--olive-accent);
-}
-
-/* 第一级：核心看板 Hero Card */
+/* 第一级：掌握度 Hero Card */
 .subject-stats__hero-card {
   display: grid;
-  grid-template-columns: 1.08fr 0.92fr;
-  gap: 28px;
+  grid-template-columns: 1.05fr 0.95fr;
+  gap: 24px;
   background: var(--surface-card);
   border: 1px solid var(--card-border-subtle);
   border-radius: 14px;
-  padding: 22px 24px;
+  padding: 18px 22px;
   box-shadow: var(--card-shadow-minimal);
 }
 
 @media (max-width: 960px) {
   .subject-stats__hero-card {
     grid-template-columns: 1fr;
-    gap: 22px;
-    padding: 20px;
+    gap: 18px;
+    padding: 18px;
   }
 }
 
@@ -865,8 +1339,8 @@ html.dark .subject-stats__notice--error {
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  gap: 20px;
-  padding-right: 24px;
+  gap: 14px;
+  padding-right: 22px;
   border-right: 1px solid var(--hairline-divider);
 }
 
@@ -875,7 +1349,7 @@ html.dark .subject-stats__notice--error {
     padding-right: 0;
     border-right: none;
     border-bottom: 1px solid var(--hairline-divider);
-    padding-bottom: 20px;
+    padding-bottom: 16px;
   }
 }
 
@@ -886,8 +1360,8 @@ html.dark .subject-stats__notice--error {
 }
 
 .subject-stats__subject-icon-box {
-  width: 38px;
-  height: 38px;
+  width: 36px;
+  height: 36px;
   border-radius: 10px;
   display: flex;
   align-items: center;
@@ -905,7 +1379,7 @@ html.dark .subject-stats__notice--error {
 }
 
 .subject-stats__subject-name {
-  font-size: 16px;
+  font-size: 15.5px;
   font-weight: 600;
   line-height: 1.3;
   color: var(--ink-primary);
@@ -921,20 +1395,23 @@ html.dark .subject-stats__notice--error {
   color: var(--ink-muted);
 }
 
-.subject-stats__mastery-display {
-  display: flex;
-  align-items: center;
-  padding: 4px 0;
+.subject-stats__card-eyebrow,
+.subject-stats__card-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink-primary);
+  line-height: 1.3;
 }
 
-.subject-stats__mastery-num-group {
+.subject-stats__mastery-display {
   display: flex;
   align-items: baseline;
-  gap: 16px;
+  gap: 14px;
 }
 
 .subject-stats__mastery-val {
-  font-size: 44px;
+  font-size: 40px;
   font-weight: 600;
   line-height: 1;
   letter-spacing: -0.025em;
@@ -943,7 +1420,7 @@ html.dark .subject-stats__notice--error {
 }
 
 .subject-stats__mastery-val small {
-  font-size: 18px;
+  font-size: 17px;
   font-weight: 500;
   color: var(--ink-muted);
   margin-left: 2px;
@@ -952,14 +1429,7 @@ html.dark .subject-stats__notice--error {
 .subject-stats__mastery-text-group {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-}
-
-.subject-stats__mastery-title {
-  font-size: 13.5px;
-  font-weight: 600;
-  line-height: 1.3;
-  color: var(--ink-primary);
+  gap: 2px;
 }
 
 .subject-stats__mastery-fraction {
@@ -976,11 +1446,10 @@ html.dark .subject-stats__notice--error {
   color: var(--accent-text-emphasis);
 }
 
-/* 三态细轨进度条 */
 .subject-stats__mastery-bar-wrap {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
 }
 
 .subject-stats__bar-track {
@@ -1006,8 +1475,8 @@ html.dark .subject-stats__notice--error {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 16px;
-  font-size: 12px;
+  gap: 14px;
+  font-size: 11.5px;
   color: var(--ink-muted);
   font-variant-numeric: tabular-nums;
 }
@@ -1015,7 +1484,7 @@ html.dark .subject-stats__notice--error {
 .subject-stats__legend-item {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
 }
 
 .subject-stats__legend-dot {
@@ -1029,7 +1498,7 @@ html.dark .subject-stats__notice--error {
 .subject-stats__legend-dot--due { background: #C49A6C; }
 .subject-stats__legend-dot--mastered { background: var(--olive-accent); }
 
-/* 右侧：三态扁平发丝线行动行 */
+/* 右侧行动列表 */
 .subject-stats__hero-actions {
   display: flex;
   flex-direction: column;
@@ -1046,9 +1515,9 @@ html.dark .subject-stats__notice--error {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 14px;
+  gap: 12px;
   width: 100%;
-  padding: 13px 8px;
+  padding: 10px 8px;
   border: none;
   border-bottom: 1px solid var(--hairline-divider);
   border-radius: 8px;
@@ -1075,14 +1544,14 @@ html.dark .subject-stats__action-card:hover {
 .subject-stats__action-left {
   display: flex;
   align-items: center;
-  gap: 11px;
+  gap: 10px;
   min-width: 0;
 }
 
 .subject-stats__action-icon {
-  width: 30px;
-  height: 30px;
-  border-radius: 8px;
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1104,7 +1573,6 @@ html.dark .subject-stats__action-card:hover {
 .subject-stats__action-meta {
   display: flex;
   flex-direction: column;
-  gap: 2px;
   min-width: 0;
 }
 
@@ -1116,7 +1584,7 @@ html.dark .subject-stats__action-card:hover {
 }
 
 .subject-stats__action-title {
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 600;
   line-height: 1.3;
   color: var(--ink-primary);
@@ -1147,7 +1615,7 @@ html.dark .subject-stats__action-card:hover {
 }
 
 .subject-stats__action-count {
-  font-size: 20px;
+  font-size: 19px;
   font-weight: 600;
   color: var(--ink-primary);
   font-variant-numeric: tabular-nums;
@@ -1168,197 +1636,203 @@ html.dark .subject-stats__action-card:hover {
   color: var(--due-accent);
 }
 
-/* 第二级：学习活力与走势 */
+/* 第二级：学习走势折线图 */
 .subject-stats__trend-card {
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: 14px;
   background: var(--surface-card);
   border: 1px solid var(--card-border-subtle);
   border-radius: 14px;
-  padding: 20px 24px 22px;
+  padding: 18px 22px 16px;
   box-shadow: var(--card-shadow-minimal);
 }
 
-.subject-stats__activity-ribbon {
+.subject-stats__trend-head {
   display: flex;
   align-items: center;
-  gap: 32px;
-  padding-bottom: 18px;
-  border-bottom: 1px solid var(--hairline-divider);
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
 }
 
-@media (max-width: 680px) {
-  .subject-stats__activity-ribbon {
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 14px;
-  }
-}
-
-.subject-stats__activity-cell {
+.subject-stats__trend-title-row {
   display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.subject-stats__trend-summary {
+  font-size: 12px;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.subject-stats__range-toggle {
+  display: inline-flex;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
+  flex-shrink: 0;
 }
 
-.subject-stats__activity-cell--today .subject-stats__activity-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--olive-accent);
+.subject-stats__range-btn {
+  background: none;
+  border: none;
+  border-bottom: 1.5px solid transparent;
+  color: var(--ink-muted);
+  font-size: 12px;
+  font-weight: 500;
+  padding: 2px 2px;
+  cursor: pointer;
+  font-family: inherit;
+  transition: color 0.15s ease, border-color 0.15s ease;
+  line-height: 1.3;
 }
 
-.subject-stats__activity-text {
+.subject-stats__range-btn:hover {
+  color: var(--ink-primary);
+}
+
+.subject-stats__range-btn.is-active {
+  color: var(--ink-primary);
+  font-weight: 600;
+  border-bottom-color: var(--olive-accent);
+}
+
+.subject-stats__chart-shell {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
 }
 
-.subject-stats__activity-label {
-  font-size: 12px;
-  font-weight: 400;
-  line-height: 1.3;
+.subject-stats__chart-body {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+  height: 120px;
+}
+
+.subject-stats__y-axis {
+  width: 24px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 6px 0 5px;
+  text-align: right;
+  font-size: 10.5px;
   color: var(--ink-muted);
-}
-
-.subject-stats__activity-val {
-  font-size: 24px;
-  font-weight: 600;
-  letter-spacing: -0.02em;
-  color: var(--ink-primary);
   font-variant-numeric: tabular-nums;
   line-height: 1;
 }
 
-.subject-stats__activity-val small {
-  font-size: 12px;
-  font-weight: 400;
-  color: var(--ink-muted);
-  margin-left: 2px;
-}
-
-.subject-stats__activity-sep {
-  width: 1px;
-  height: 30px;
-  background: var(--hairline-divider);
-}
-
-@media (max-width: 680px) {
-  .subject-stats__activity-sep {
-    display: none;
-  }
-}
-
-/* 每日活跃走势柱状图 */
-.subject-stats__chart {
-  display: grid;
-  gap: 12px;
-  height: 138px;
-  align-items: stretch;
-  padding-top: 4px;
-}
-
-.subject-stats__chart.is-30-days {
-  gap: 4px;
-}
-
-.subject-stats__chart-col {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 6px;
+.subject-stats__plot-wrap {
+  position: relative;
+  flex: 1;
+  min-width: 0;
   height: 100%;
+}
+
+.subject-stats__line-svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.subject-stats__grid-line {
+  stroke: var(--hairline-divider);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+}
+
+.subject-stats__hover-line {
+  stroke: rgba(107, 123, 92, 0.3);
+  stroke-width: 1;
+  stroke-dasharray: 2 2;
+}
+
+html.dark .subject-stats__hover-line {
+  stroke: rgba(139, 154, 110, 0.35);
+}
+
+.subject-stats__chart-dot {
+  position: absolute;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--surface-card);
+  border: 2px solid var(--olive-accent);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  transition: transform 0.15s ease, background-color 0.15s ease;
+}
+
+.subject-stats__chart-dot.is-today {
+  background: var(--olive-accent);
+  border-color: var(--surface-card);
+  box-shadow: 0 0 0 1.5px var(--olive-accent);
+}
+
+.subject-stats__chart-dot.is-active {
+  background: var(--olive-accent);
+  transform: translate(-50%, -50%) scale(1.35);
+}
+
+.subject-stats__hit-layer {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: stretch;
+}
+
+.subject-stats__hit-col {
+  flex: 1;
   min-width: 0;
   outline: none;
+  cursor: pointer;
 }
 
-.subject-stats__chart-val {
-  font-size: 11.5px;
-  font-weight: 500;
-  color: var(--ink-muted);
-  font-variant-numeric: tabular-nums;
-  transition: color 0.15s ease;
-}
-
-.subject-stats__chart-col:hover .subject-stats__chart-val,
-.subject-stats__chart-col:focus-visible .subject-stats__chart-val {
-  color: var(--accent-text-emphasis);
-}
-
-.subject-stats__chart-groove {
+.subject-stats__x-axis {
   position: relative;
-  width: 14px;
-  flex: 1;
-  background: var(--surface-subtle);
-  border-radius: 999px;
-  display: flex;
-  flex-direction: column;
-  justify-content: flex-end;
-  overflow: hidden;
+  height: 18px;
+  margin-left: 32px;
 }
 
-.subject-stats__chart.is-30-days .subject-stats__chart-groove {
-  width: 7px;
-}
-
-.subject-stats__chart-bar {
-  width: 100%;
-  border-radius: 999px;
-  background: rgba(107, 123, 92, 0.62);
-  transition: height 0.3s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.15s ease;
-}
-
-html.dark .subject-stats__chart-bar {
-  background: rgba(139, 154, 110, 0.65);
-}
-
-.subject-stats__chart-col:hover .subject-stats__chart-bar,
-.subject-stats__chart-col:focus-visible .subject-stats__chart-bar {
-  background: var(--olive-accent);
-}
-
-.subject-stats__chart-col--today .subject-stats__chart-bar {
-  background: var(--olive-accent);
-}
-
-.subject-stats__chart-col--today .subject-stats__chart-val {
-  color: var(--accent-text-emphasis);
-  font-weight: 600;
-}
-
-.subject-stats__chart-date-slot {
-  height: 16px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.subject-stats__chart-date {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
+.subject-stats__x-label {
+  position: absolute;
+  top: 2px;
+  transform: translateX(-50%);
   font-size: 11px;
-  font-weight: 400;
   color: var(--ink-muted);
-  white-space: nowrap;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  line-height: 1.2;
 }
 
-.subject-stats__chart-col--today .subject-stats__chart-date {
+.subject-stats__x-label.is-first {
+  transform: translateX(0);
+}
+
+.subject-stats__x-label.is-last {
+  transform: translateX(-100%);
+}
+
+.subject-stats__x-label.is-today {
   color: var(--accent-text-emphasis);
   font-weight: 600;
 }
 
-/* 第三级：学科底座与协同任务 */
+/* 第三级：左下角资料卡片 + 右下角关联任务与总结 */
 .subject-stats__support-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 16px;
+  align-items: stretch;
 }
 
-@media (max-width: 860px) {
+@media (max-width: 960px) {
   .subject-stats__support-grid {
     grid-template-columns: 1fr;
   }
@@ -1367,30 +1841,37 @@ html.dark .subject-stats__chart-bar {
 .subject-stats__support-card {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 12px;
   background: var(--surface-card);
   border: 1px solid var(--card-border-subtle);
   border-radius: 14px;
-  padding: 20px 22px;
+  padding: 18px 20px;
   box-shadow: var(--card-shadow-minimal);
+  min-width: 0;
 }
 
 .subject-stats__support-card-head {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding-bottom: 10px;
-  border-bottom: 1px solid var(--hairline-divider);
+  gap: 10px;
+}
+
+.subject-stats__support-title-group {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
 }
 
 .subject-stats__support-title {
-  font-size: 14.5px;
+  font-size: 14px;
   font-weight: 600;
   line-height: 1.3;
   color: var(--ink-primary);
 }
 
+.subject-stats__support-count,
 .subject-stats__support-badge {
   font-size: 12px;
   font-weight: 500;
@@ -1399,96 +1880,338 @@ html.dark .subject-stats__chart-bar {
   white-space: nowrap;
 }
 
-/* 资源列表（发丝线扁平分隔） */
-.subject-stats__resource-list {
-  display: flex;
-  flex-direction: column;
-}
-
-.subject-stats__resource-item {
-  display: flex;
+.subject-stats__inline-action {
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  padding: 11px 4px;
-  border-bottom: 1px solid var(--hairline-divider);
-}
-
-.subject-stats__resource-item:last-child {
-  border-bottom: none;
-}
-
-.subject-stats__resource-label {
-  font-size: 13px;
-  font-weight: 500;
-  line-height: 1.3;
-  color: var(--ink-secondary);
-}
-
-.subject-stats__resource-val {
-  font-size: 20px;
-  font-weight: 600;
-  letter-spacing: -0.02em;
-  color: var(--ink-primary);
-  font-variant-numeric: tabular-nums;
-  line-height: 1;
-}
-
-.subject-stats__resource-val small {
-  font-size: 12px;
-  font-weight: 400;
+  gap: 4px;
+  border: none;
+  background: transparent;
+  padding: 3px 6px;
+  border-radius: 6px;
   color: var(--ink-muted);
-  margin-left: 2px;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  font-family: inherit;
+  transition: color 0.15s ease, background-color 0.15s ease;
 }
 
-/* 任务状态无框平铺块 */
-.subject-stats__task-grid {
+.subject-stats__inline-action:hover {
+  color: var(--accent-text-emphasis);
+  background: var(--color-primary-light);
+}
+
+/* 学习资料网格卡片 */
+.subject-stats__file-grid {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 10px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  max-height: 224px;
+  overflow-y: auto;
+  padding-right: 2px;
 }
 
-@media (max-width: 540px) {
-  .subject-stats__task-grid {
-    grid-template-columns: repeat(2, 1fr);
+@media (max-width: 680px) {
+  .subject-stats__file-grid {
+    grid-template-columns: 1fr;
   }
 }
 
-.subject-stats__task-chip {
+.subject-stats__file-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--surface-subtle);
+  border: 1px solid transparent;
+  text-align: left;
+  cursor: pointer;
+  font-family: inherit;
+  min-width: 0;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.subject-stats__file-card:hover {
+  background: var(--surface-card);
+  border-color: rgba(107, 123, 92, 0.38);
+}
+
+html.dark .subject-stats__file-card:hover {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(139, 154, 110, 0.42);
+}
+
+.subject-stats__file-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+}
+
+.subject-stats__file-ext {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--ink-muted);
+}
+
+.subject-stats__file-status {
+  font-size: 10.5px;
+  font-weight: 500;
+}
+
+.subject-stats__file-status.is-processing {
+  color: var(--accent-text-emphasis);
+}
+
+.subject-stats__file-status.is-failed {
+  color: #D14343;
+}
+
+html.dark .subject-stats__file-status.is-failed {
+  color: #F87171;
+}
+
+.subject-stats__file-name {
+  width: 100%;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.subject-stats__file-meta {
+  font-size: 11px;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.subject-stats__upload-dropcard {
+  flex: 1;
+  min-height: 120px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border-radius: 10px;
+  border: 1px dashed var(--control-border-muted);
+  background: var(--surface-subtle);
+  color: var(--ink-muted);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  font-family: inherit;
+  transition: border-color 0.15s ease, color 0.15s ease;
+}
+
+.subject-stats__upload-dropcard:hover {
+  border-color: var(--olive-accent);
+  color: var(--accent-text-emphasis);
+}
+
+.subject-stats__card-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--due-tint);
+  color: var(--due-accent);
+  font-size: 12px;
+}
+
+.subject-stats__card-retry {
+  border: 1px solid var(--due-accent);
+  border-radius: 6px;
+  background: transparent;
+  padding: 3px 9px;
+  color: var(--due-accent);
+  font-size: 11.5px;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.subject-stats__task-error {
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: var(--due-tint);
+  color: var(--due-accent);
+  font-size: 12px;
+}
+
+.subject-stats__card-empty {
+  padding: 28px 0;
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--ink-muted);
+}
+
+/* 关联任务列表与总结 */
+.subject-stats__task-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.subject-stats__ring-svg {
+  width: 16px;
+  height: 16px;
+  transform: rotate(-90deg);
+  flex-shrink: 0;
+}
+
+.subject-stats__ring-track {
+  fill: none;
+  stroke: var(--review-bar-new-bg);
+  stroke-width: 2.2;
+}
+
+.subject-stats__ring-fill {
+  fill: none;
+  stroke: var(--olive-accent);
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  transition: stroke-dashoffset 0.3s ease;
+}
+
+.subject-stats__task-summary-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--surface-subtle);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.subject-stats__summary-dot {
+  opacity: 0.45;
+}
+
+.subject-stats__task-list {
+  display: flex;
+  flex-direction: column;
+  max-height: 196px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.subject-stats__task-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 2px;
+  border-bottom: 1px solid var(--hairline-divider);
+  min-width: 0;
+}
+
+.subject-stats__task-row:last-child {
+  border-bottom: none;
+}
+
+.subject-stats__task-check {
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  border: 1.5px solid var(--control-border-muted);
+  background: var(--surface-card);
+  color: #FFFFFF;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.subject-stats__task-check:hover:not(:disabled) {
+  border-color: var(--olive-accent);
+}
+
+.subject-stats__task-check.is-checked {
+  background: var(--olive-solid-bg);
+  border-color: var(--olive-solid-bg);
+}
+
+.subject-stats__task-check.is-locked {
+  opacity: 0.65;
+  cursor: default;
+}
+
+.subject-stats__task-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--ink-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.subject-stats__task-row.is-done .subject-stats__task-title {
+  color: var(--ink-muted);
+  text-decoration: line-through;
+}
+
+.subject-stats__task-meta {
+  flex-shrink: 0;
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.subject-stats__task-meta.is-learning {
+  color: var(--accent-text-emphasis);
+  font-weight: 500;
+}
+
+.subject-stats__task-meta.is-overdue {
+  color: var(--due-accent);
+  font-weight: 500;
+}
+
+.subject-stats__task-empty {
+  flex: 1;
+  min-height: 120px;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  padding: 16px 8px;
-  border-radius: 10px;
-  background: var(--surface-subtle);
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--ink-muted);
 }
 
-.subject-stats__task-label {
+.subject-stats__timeline-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  border: none;
+  background: transparent;
+  padding: 2px 6px;
+  color: var(--accent-text-emphasis);
   font-size: 12px;
   font-weight: 500;
-  color: var(--ink-muted);
+  cursor: pointer;
+  font-family: inherit;
 }
 
-.subject-stats__task-num {
-  font-size: 22px;
-  font-weight: 600;
-  letter-spacing: -0.02em;
-  color: var(--ink-primary);
-  font-variant-numeric: tabular-nums;
-  line-height: 1;
-}
-
-.subject-stats__task-chip--progress .subject-stats__task-label {
-  color: var(--due-accent);
-}
-
-.subject-stats__task-chip--done .subject-stats__task-label {
-  color: var(--accent-text-emphasis);
-}
-
-.subject-stats__task-chip--cancel .subject-stats__task-label {
-  color: var(--ink-muted);
-  opacity: 0.75;
+.subject-stats__timeline-link:hover {
+  text-decoration: underline;
 }
 </style>
