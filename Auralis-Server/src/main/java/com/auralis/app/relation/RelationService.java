@@ -1,5 +1,6 @@
 package com.auralis.app.relation;
 
+import com.auralis.app.identity.IdentityService;
 import com.auralis.app.knowledge.KnowledgeBlockService;
 import com.auralis.app.relation.internal.persistence.RelationEntity;
 import com.auralis.app.relation.internal.persistence.RelationRepository;
@@ -33,6 +34,7 @@ public class RelationService {
 
     private final RelationRepository relationRepository;
     private final CoreResourceInsert resourceInsert;
+    private final IdentityService identityService;
     private final SubjectLockCoordinator subjectLockCoordinator;
     private final SourceService sourceService;
     private final KnowledgeBlockService knowledgeBlockService;
@@ -42,6 +44,7 @@ public class RelationService {
     public RelationService(
             RelationRepository relationRepository,
             CoreResourceInsert resourceInsert,
+            IdentityService identityService,
             SubjectLockCoordinator subjectLockCoordinator,
             SourceService sourceService,
             KnowledgeBlockService knowledgeBlockService,
@@ -49,6 +52,7 @@ public class RelationService {
             ApplicationEventPublisher eventPublisher) {
         this.relationRepository = relationRepository;
         this.resourceInsert = resourceInsert;
+        this.identityService = identityService;
         this.subjectLockCoordinator = subjectLockCoordinator;
         this.sourceService = sourceService;
         this.knowledgeBlockService = knowledgeBlockService;
@@ -250,11 +254,21 @@ public class RelationService {
 
     private Map<Endpoint, UUID> lockEndpointOwners(UUID userId, NormalizedRelation... relations) {
         Map<Endpoint, UUID> ownerSubjects = new HashMap<>();
+        boolean hasSubjectlessEndpoint = false;
         for (NormalizedRelation relation : relations) {
-            ownerSubjects.put(new Endpoint(relation.sourceType(), relation.sourceId()),
-                    ownerSubjectId(userId, relation.sourceType(), relation.sourceId()));
-            ownerSubjects.put(new Endpoint(relation.targetType(), relation.targetId()),
-                    ownerSubjectId(userId, relation.targetType(), relation.targetId()));
+            UUID sourceSubjectId = ownerSubjectId(userId, relation.sourceType(), relation.sourceId());
+            ownerSubjects.put(new Endpoint(relation.sourceType(), relation.sourceId()), sourceSubjectId);
+            if (sourceSubjectId == null) {
+                hasSubjectlessEndpoint = true;
+            }
+            UUID targetSubjectId = ownerSubjectId(userId, relation.targetType(), relation.targetId());
+            ownerSubjects.put(new Endpoint(relation.targetType(), relation.targetId()), targetSubjectId);
+            if (targetSubjectId == null) {
+                hasSubjectlessEndpoint = true;
+            }
+        }
+        if (hasSubjectlessEndpoint) {
+            identityService.lockUserForScheduling(userId);
         }
         List<UUID> subjectIds = ownerSubjects.values().stream()
                 .filter(Objects::nonNull)

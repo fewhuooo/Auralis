@@ -1,5 +1,6 @@
 package com.auralis.app.task;
 
+import com.auralis.app.identity.IdentityService;
 import com.auralis.app.shared.error.DomainException;
 import com.auralis.app.shared.domain.CoreResourceInsert;
 import com.auralis.app.shared.domain.ResourceDeletedEvent;
@@ -28,16 +29,19 @@ public class TaskService {
 
     private final TaskRepository taskRepository;
     private final CoreResourceInsert resourceInsert;
+    private final IdentityService identityService;
     private final SubjectLockCoordinator subjectLockCoordinator;
     private final ApplicationEventPublisher eventPublisher;
 
     public TaskService(
             TaskRepository taskRepository,
             CoreResourceInsert resourceInsert,
+            IdentityService identityService,
             SubjectLockCoordinator subjectLockCoordinator,
             ApplicationEventPublisher eventPublisher) {
         this.taskRepository = taskRepository;
         this.resourceInsert = resourceInsert;
+        this.identityService = identityService;
         this.subjectLockCoordinator = subjectLockCoordinator;
         this.eventPublisher = eventPublisher;
     }
@@ -188,6 +192,9 @@ public class TaskService {
     }
 
     private void lockOptionalSubjects(UUID userId, UUID... subjectIds) {
+        if (Arrays.stream(subjectIds).anyMatch(Objects::isNull)) {
+            identityService.lockUserForScheduling(userId);
+        }
         List<UUID> nonNullIds = Arrays.stream(subjectIds)
                 .filter(Objects::nonNull)
                 .toList();

@@ -9,8 +9,13 @@ import com.auralis.app.identity.internal.persistence.RefreshSessionRepository;
 import com.auralis.app.identity.internal.persistence.UserRepository;
 import com.auralis.app.knowledge.KnowledgeBlockCommand;
 import com.auralis.app.knowledge.KnowledgeBlockService;
+import com.auralis.app.relation.RelationCommand;
+import com.auralis.app.relation.RelationNodeType;
+import com.auralis.app.relation.RelationService;
+import com.auralis.app.relation.RelationType;
 import com.auralis.app.shared.error.DomainException;
 import com.auralis.app.subject.SubjectCommand;
+import com.auralis.app.subject.SubjectLockCoordinator;
 import com.auralis.app.subject.SubjectService;
 import com.auralis.app.subject.SubjectView;
 import com.auralis.app.subject.internal.persistence.SubjectRepository;
@@ -24,22 +29,35 @@ import com.auralis.app.source.internal.persistence.AssetRepository;
 import com.auralis.app.source.internal.persistence.SourceRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.InOrder;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.anyCollection;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 
 @SpringBootTest(classes = AuralisApplication.class)
 @ActiveProfiles("test")
 class CoreDomainServiceTests {
 
-    @Autowired
+    @MockitoSpyBean
     private IdentityService identityService;
+
+    @MockitoSpyBean
+    private SubjectLockCoordinator subjectLockCoordinator;
 
     @Autowired
     private SubjectService subjectService;
@@ -49,6 +67,9 @@ class CoreDomainServiceTests {
 
     @Autowired
     private TaskService taskService;
+
+    @Autowired
+    private RelationService relationService;
 
     @Autowired
     private RefreshSessionRepository refreshSessionRepository;
@@ -200,6 +221,64 @@ class CoreDomainServiceTests {
                 .isInstanceOf(DomainException.class)
                 .extracting(error -> ((DomainException) error).code())
                 .isEqualTo("MUTATION_REJECTED");
+    }
+
+    @Test
+    void subjectlessTaskAndRelationMutationsLockUserBeforeSubjectsAndSkipForSubjectOwned() {
+        var owner = register("subjectless-lock");
+        UUID userId = owner.user().id();
+        SubjectView subjectA = subjectService.create(userId, new SubjectCommand("Subject A", null, null, "001"));
+        SubjectView subjectB = subjectService.create(userId, new SubjectCommand("Subject B", null, null, "002"));
+        Instant start = Instant.parse("2026-09-25T10:00:00Z");
+
+        clearInvocations(identityService, subjectLockCoordinator);
+        var ownedTask = taskService.create(userId, scheduledTask(subjectA.id(), "Owned Task", start, 60));
+        verify(identityService, never()).lockUserForScheduling(userId);
+        verify(subjectLockCoordinator).lockSubjects(userId, List.of(subjectA.id()));
+
+        clearInvocations(identityService, subjectLockCoordinator);
+        var ownedRelation = relationService.create(userId, new RelationCommand(
+                RelationNodeType.TASK, ownedTask.id(), RelationNodeType.SUBJECT, subjectB.id(),
+                RelationType.REFERENCES, "owned"));
+        verify(identityService, never()).lockUserForScheduling(userId);
+        verify(subjectLockCoordinator).lockSubjects(
+                eq(userId),
+                argThat(ids -> ids != null && ids.size() == 2 && ids.containsAll(List.of(subjectA.id(), subjectB.id()))));
+
+        clearInvocations(identityService, subjectLockCoordinator);
+        var standalone = taskService.create(userId, new TaskCommand(
+                null, "Standalone Task", null, TaskStatus.TODO, start, null, 30, "Cafe", "003"));
+        verify(identityService).lockUserForScheduling(userId);
+        verify(subjectLockCoordinator, never()).lockSubjects(eq(userId), anyCollection());
+
+        clearInvocations(identityService, subjectLockCoordinator);
+        var mixedRelation = relationService.create(userId, new RelationCommand(
+                RelationNodeType.TASK, standalone.id(), RelationNodeType.SUBJECT, subjectA.id(),
+                RelationType.DEPENDS_ON, "mixed"));
+        InOrder createOrder = inOrder(identityService, subjectLockCoordinator);
+        createOrder.verify(identityService).lockUserForScheduling(userId);
+        createOrder.verify(subjectLockCoordinator).lockSubjects(userId, List.of(subjectA.id()));
+
+        clearInvocations(identityService, subjectLockCoordinator);
+        var updatedRelation = relationService.update(userId, mixedRelation.id(), mixedRelation.version(),
+                new RelationCommand(RelationNodeType.SUBJECT, subjectB.id(), RelationNodeType.TASK, standalone.id(),
+                        RelationType.RELATED_TO, "swapped"));
+        InOrder updateOrder = inOrder(identityService, subjectLockCoordinator);
+        updateOrder.verify(identityService).lockUserForScheduling(userId);
+        updateOrder.verify(subjectLockCoordinator).lockSubjects(
+                eq(userId),
+                argThat(ids -> ids != null && ids.size() == 2 && ids.containsAll(List.of(subjectA.id(), subjectB.id()))));
+
+        clearInvocations(identityService, subjectLockCoordinator);
+        taskService.delete(userId, standalone.id(), standalone.version());
+        verify(identityService).lockUserForScheduling(userId);
+        assertThat(relationService.list(userId, null, 20).items())
+                .extracting(item -> item.id())
+                .containsExactly(ownedRelation.id());
+
+        clearInvocations(identityService, subjectLockCoordinator);
+        taskService.restore(userId, standalone.id(), standalone.version() + 1);
+        verify(identityService).lockUserForScheduling(userId);
     }
 
     private com.auralis.app.identity.AuthResult register(String suffix) {
