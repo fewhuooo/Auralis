@@ -54,7 +54,7 @@ async function createNoteFixture(tag = 'notes') {
   return { authStore, syncStore, syncRequests, repository, noteStore, userId, serverDeviceId }
 }
 
-test('composeInitialNoteMarkdown merges overview summary and outline cleanly and returns empty when blank', () => {
+test('composeInitialNoteMarkdown places outline before summary cleanly and returns empty when blank', () => {
   assert.equal(composeInitialNoteMarkdown({ title: 'Alg', outlineMarkdown: '  ', summaryMarkdown: null }), '')
 
   const merged = composeInitialNoteMarkdown({
@@ -63,9 +63,19 @@ test('composeInitialNoteMarkdown merges overview summary and outline cleanly and
     outlineMarkdown: '- Dijkstra\n- Bellman-Ford',
   })
   assert.match(merged, /^# 图论基础/)
-  assert.match(merged, /## 核心总结/)
   assert.match(merged, /## 结构大纲/)
+  assert.match(merged, /## 核心总结/)
   assert.match(merged, /- Dijkstra/)
+  assert.ok(merged.indexOf('## 结构大纲') < merged.indexOf('## 核心总结'), 'outline section must precede summary section')
+
+  const mergedWithHeadings = composeInitialNoteMarkdown({
+    title: '图论基础',
+    outlineMarkdown: '# 图论\n## 最短路\n- Dijkstra',
+    summaryMarkdown: '## 核心结论\n最短路总结',
+  })
+  assert.match(mergedWithHeadings, /^# 图论/)
+  assert.doesNotMatch(mergedWithHeadings, /^# 图论基础/)
+  assert.ok(mergedWithHeadings.indexOf('## 最短路') < mergedWithHeadings.indexOf('## 核心结论'))
 
   const mapped = mapNoteView({
     id: 'n-1',
@@ -88,7 +98,7 @@ test('useNoteStore persists CRUD locally with NOTE mutations, survives reload, a
   const subjectNote = await noteStore.createNote({
     subjectId: 'subj-1',
     noteKind: 'SUBJECT_AI',
-    title: '数据结构 · AI 笔记',
+    title: '数据结构 · 总览笔记',
     contentMarkdown: '# 总览\n\n初始正文',
   })
   const standalone = await noteStore.createNote({
@@ -174,7 +184,9 @@ test('syncOverviewToInitialNote bridges AI output non-destructively across creat
   assert.ok(created)
   assert.equal(created.noteKind, 'FILE_AI')
   assert.equal(created.sourceId, 'src-b')
+  assert.equal(created.title, '操作系统 · 笔记')
   assert.match(created.contentMarkdown, /第一版总结/)
+  assert.ok(created.contentMarkdown.indexOf('进程') < created.contentMarkdown.indexOf('第一版总结'))
 
   // 2. Auto-updates in place when user has not edited
   const updated = await noteStore.syncOverviewToInitialNote({
@@ -367,7 +379,7 @@ test('useNoteStore prevents duplicate FILE_AI and SUBJECT_AI notes under concurr
       id: 'existing-subj-ai',
       subjectId: 'subj-dup',
       noteKind: 'SUBJECT_AI',
-      title: '编译原理 · AI 笔记',
+      title: '编译原理 · 总览笔记',
       contentMarkdown: '已有笔记内容',
       version: 0,
       createdAt: '2026-11-27T10:00:00Z',
@@ -386,7 +398,7 @@ test('useNoteStore prevents duplicate FILE_AI and SUBJECT_AI notes under concurr
         baseVersion: 0,
         subjectId: 'subj-dup',
         noteKind: 'SUBJECT_AI',
-        title: '编译原理 · AI 笔记',
+        title: '编译原理 · 总览笔记',
         contentMarkdown: '已有笔记内容',
       },
     },
@@ -404,7 +416,7 @@ test('useNoteStore prevents duplicate FILE_AI and SUBJECT_AI notes under concurr
     noteStore.appendToAiNote({
       subjectId: 'subj-dup',
       noteKind: 'SUBJECT_AI',
-      title: '编译原理 · AI 笔记',
+      title: '编译原理 · 总览笔记',
       snippet: 'AI 对话补充段落',
     }),
     noteStore.createNote({
@@ -417,14 +429,14 @@ test('useNoteStore prevents duplicate FILE_AI and SUBJECT_AI notes under concurr
       subjectId: 'subj-dup',
       sourceId: 'src-dup-1',
       noteKind: 'FILE_AI',
-      title: '材料一 · AI 笔记',
+      title: '材料一 · 笔记',
       contentMarkdown: '首份内容',
     }),
     noteStore.createNote({
       subjectId: 'subj-dup',
       sourceId: 'src-dup-1',
       noteKind: 'FILE_AI',
-      title: '材料一 · AI 笔记（并发）',
+      title: '材料一 · 笔记（并发）',
       contentMarkdown: '并发重复请求',
     }),
   ])

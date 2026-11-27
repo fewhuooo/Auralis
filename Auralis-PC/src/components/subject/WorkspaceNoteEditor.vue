@@ -9,8 +9,8 @@
             aiError
               ? aiError
               : isAiGenerating
-                ? '正在结合学习材料生成 AI 初始笔记，完成后会自动载入此处…'
-                : '当前范围还没有对应笔记。你可以一键复用 AI 梳理能力生成初始笔记，或从空白画布直接撰写。'
+                ? '正在结合学习材料生成总览笔记，完成后会自动载入此处…'
+                : '当前范围还没有对应笔记。你可以一键自动梳理生成笔记，或从空白画布直接撰写。'
           }}
         </p>
         <div class="note-empty-actions">
@@ -21,7 +21,7 @@
             @click="emit('trigger-ai')"
           >
             <IconRefresh :size="15" :stroke-width="1.8" />
-            <span>{{ aiError ? '重试生成 AI 笔记' : '生成 AI 初始笔记' }}</span>
+            <span>{{ aiError ? '重试生成笔记' : '一键生成笔记' }}</span>
           </button>
           <button
             v-else-if="isAiGenerating"
@@ -96,7 +96,7 @@
             @click="emit('trigger-ai')"
           >
             <IconRefresh :size="14" :stroke-width="1.8" />
-            <span>{{ draftContent.trim() ? '重新生成' : 'AI 生成' }}</span>
+            <span>{{ draftContent.trim() ? '重新生成' : '生成笔记' }}</span>
           </button>
           <button
             v-else-if="isAiGenerating"
@@ -105,7 +105,7 @@
             @click="emit('stop-ai')"
           >
             <IconRefresh :size="14" :stroke-width="1.8" class="is-spinning" />
-            <span>停止 AI</span>
+            <span>停止生成</span>
           </button>
 
           <button
@@ -134,7 +134,7 @@
       <div v-if="pendingAiUpdate" class="note-ai-banner" role="status">
         <div class="note-ai-banner-text">
           <IconInfoCircle :size="15" :stroke-width="1.8" class="banner-icon" />
-          <span>AI 已生成新的初始笔记版本；为保护你的手动修改，系统未直接覆盖当前正文。</span>
+          <span>已生成新的笔记版本；为保护你的手动修改，系统未直接覆盖当前正文。</span>
         </div>
         <div class="note-ai-banner-actions">
           <button
@@ -189,7 +189,7 @@
       >
         <div class="note-ai-banner-text">
           <IconAlertCircle :size="15" :stroke-width="1.8" class="banner-icon" />
-          <span>总览生成结果存在冲突更新，请选择保留当前版本或采用最新 AI 生成。</span>
+          <span>总览生成结果存在冲突更新，请选择保留当前版本或采用最新版本。</span>
         </div>
         <div class="note-ai-banner-actions">
           <button
@@ -204,7 +204,7 @@
             class="banner-btn banner-btn-primary"
             @click="emit('resolve-overview-conflict', { clientWriteId: conflict.clientWriteId, choice: 'USE_AI' })"
           >
-            采用 AI
+            采用最新
           </button>
         </div>
       </div>
@@ -313,8 +313,8 @@ const isDirty = computed(() =>
 
 const kindLabel = computed(() => {
   if (!props.note) return ''
-  if (props.note.noteKind === 'SUBJECT_AI') return '学科 AI 笔记'
-  if (props.note.noteKind === 'FILE_AI') return '材料 AI 笔记'
+  if (props.note.noteKind === 'SUBJECT_AI') return '学科总览'
+  if (props.note.noteKind === 'FILE_AI') return '材料笔记'
   return '独立笔记'
 })
 

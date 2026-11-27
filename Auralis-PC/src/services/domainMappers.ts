@@ -395,13 +395,13 @@ export function composeInitialNoteMarkdown(input: {
   if (!outline && !summary) return ''
 
   const sections: string[] = []
-  if (summary) {
-    const hasHeading = /^#{1,3}\s+/m.test(summary)
-    sections.push(hasHeading ? summary : `## 核心总结\n\n${summary}`)
-  }
   if (outline) {
     const hasHeading = /^#{1,3}\s+/m.test(outline)
     sections.push(hasHeading ? outline : `## 结构大纲\n\n${outline}`)
+  }
+  if (summary) {
+    const hasHeading = /^#{1,3}\s+/m.test(summary)
+    sections.push(hasHeading ? summary : `## 核心总结\n\n${summary}`)
   }
 
   const body = sections.join('\n\n')

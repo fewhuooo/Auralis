@@ -100,7 +100,7 @@
 
         <div class="notes-drawer-list">
           <section class="note-drawer-section">
-            <div class="drawer-section-label">学科 AI 笔记</div>
+            <div class="drawer-section-label">学科总览</div>
             <div
               class="note-drawer-card"
               :class="{
@@ -112,7 +112,7 @@
             >
               <div class="note-drawer-card-main">
                 <div class="note-drawer-card-title">
-                  {{ subjectAiNote?.title || `${activeSubject?.name || '本学科'} · AI 笔记` }}
+                  {{ subjectAiNote?.title || `${activeSubject?.name || '本学科'} · 总览笔记` }}
                 </div>
                 <div class="note-drawer-card-meta">
                   <span v-if="subjectOverviewGenerating" class="note-drawer-badge is-generating">生成中…</span>
@@ -1939,9 +1939,9 @@ const canTriggerActiveNoteAi = computed(() => activeNoteScopeResolved.value !== 
 const activeNoteContextTitle = computed(() => {
   if (noteScopeContext.value?.kind === 'file') {
     const file = activeSourceFiles.value.find((item) => item.id === noteScopeContext.value?.id)
-    return file ? `${file.name} · AI 笔记` : '材料笔记'
+    return file ? `${file.name} · 笔记` : '材料笔记'
   }
-  return `${activeSubject.value?.name || '本学科'} · AI 笔记`
+  return `${activeSubject.value?.name || '本学科'} · 总览笔记`
 })
 
 const syncOverviewRecordsToNotes = async (
@@ -2049,7 +2049,7 @@ const createBlankNoteFromEditor = async () => {
       const created = await noteStore.createNote({
         subjectId: subjectId.value,
         noteKind: 'SUBJECT_AI',
-        title: `${activeSubject.value?.name || '本学科'} · AI 笔记`,
+        title: `${activeSubject.value?.name || '本学科'} · 总览笔记`,
         contentMarkdown: '',
       })
       activeNoteId.value = created.id
@@ -2137,9 +2137,9 @@ const stopActiveNoteAi = () => {
 const handleApplyPendingAiUpdate = async (payload: { noteId: string; mode: 'APPEND' | 'REPLACE' }) => {
   try {
     await noteStore.applyPendingAiUpdate(payload.noteId, payload.mode)
-    ElMessage.success(payload.mode === 'APPEND' ? '已追加 AI 更新内容' : '已替换为最新 AI 笔记')
+    ElMessage.success(payload.mode === 'APPEND' ? '已追加最新生成内容' : '已替换为最新笔记版本')
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '应用 AI 更新失败')
+    ElMessage.error(error instanceof Error ? error.message : '应用更新失败')
   }
 }
 
@@ -3455,7 +3455,7 @@ const appendAssistantReplyToNote = async (content: string) => {
       savedNote = await noteStore.appendToAiNote({
         subjectId: targetSubjectId,
         noteKind: 'SUBJECT_AI',
-        title: `${activeSubject.value?.name || '本学科'} · AI 笔记`,
+        title: `${activeSubject.value?.name || '本学科'} · 总览笔记`,
         snippet: trimmed,
       })
     }

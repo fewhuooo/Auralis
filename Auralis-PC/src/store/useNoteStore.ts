@@ -671,8 +671,8 @@ export const useNoteStore = defineStore('note', () => {
 
       const noteKind: NoteKind = input.scope === 'SUBJECT' ? 'SUBJECT_AI' : 'FILE_AI'
       const noteTitle = input.scope === 'SUBJECT'
-        ? `${input.title.trim() || '学科'} · AI 笔记`
-        : `${input.title.trim() || '资料'} · AI 笔记`
+        ? `${input.title.trim() || '学科'} · 总览笔记`
+        : `${input.title.trim() || '资料'} · 笔记`
 
       const existing = await findAiNoteInRepo(
         repo,
