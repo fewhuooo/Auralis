@@ -63,6 +63,7 @@ import { useChatStore } from '@/store/useChatStore'
 import { useTaskStore } from '@/store/useTaskStore'
 import { useSubjectStore } from '@/store/useSubjectStore'
 import { useKnowledgeStore } from '@/store/useKnowledgeStore'
+import { useNoteStore } from '@/store/useNoteStore'
 import { usePomodoroStore } from '@/store/usePomodoroStore'
 import { preloadAuthenticatedRoutes } from '@/router/routePreload'
 import { runStartupBootstrap, type StartupBootstrapStage } from '@/services/startupBootstrap'
@@ -85,6 +86,7 @@ const authStore = useAuthStore()
 const taskStore = useTaskStore()
 const subjectStore = useSubjectStore()
 const knowledgeStore = useKnowledgeStore()
+const noteStore = useNoteStore()
 const pomodoroStore = usePomodoroStore()
 const syncStore = useSyncStore()
 const chatStore = useChatStore()
@@ -111,6 +113,7 @@ const hydrateStartupData = async (): Promise<void> => {
     subjectStore.loadSubjects(),
     knowledgeStore.fetchBlocks(),
     taskStore.fetchTasks(),
+    noteStore.loadLocalNotes(),
     pomodoroStore.initialize(),
   ])
   for (const result of results) {

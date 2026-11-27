@@ -1,0 +1,843 @@
+<template>
+  <section class="workspace-note-editor">
+    <div v-if="!note" class="note-empty-state">
+      <div class="note-empty-card">
+        <div class="note-empty-badge">{{ isFileScoped ? '材料笔记' : '学科笔记' }}</div>
+        <h3 class="note-empty-title">{{ contextTitle || '开始整理你的结构化笔记' }}</h3>
+        <p class="note-empty-desc">
+          {{
+            aiError
+              ? aiError
+              : isAiGenerating
+                ? '正在结合学习材料生成 AI 初始笔记，完成后会自动载入此处…'
+                : '当前范围还没有对应笔记。你可以一键复用 AI 梳理能力生成初始笔记，或从空白画布直接撰写。'
+          }}
+        </p>
+        <div class="note-empty-actions">
+          <button
+            v-if="canTriggerAiGenerate && !isAiGenerating"
+            type="button"
+            class="note-primary-btn"
+            @click="emit('trigger-ai')"
+          >
+            <IconSparkles :size="15" :stroke-width="1.8" />
+            <span>{{ aiError ? '重试生成 AI 笔记' : '生成 AI 初始笔记' }}</span>
+          </button>
+          <button
+            v-else-if="isAiGenerating"
+            type="button"
+            class="note-secondary-btn"
+            @click="emit('stop-ai')"
+          >
+            <IconRefresh :size="15" :stroke-width="1.8" class="is-spinning" />
+            <span>停止生成</span>
+          </button>
+          <button
+            type="button"
+            class="note-secondary-btn"
+            @click="emit('create-blank')"
+          >
+            <IconPlus :size="15" :stroke-width="1.8" />
+            <span>新建空白笔记</span>
+          </button>
+          <button
+            v-if="isFileScoped"
+            type="button"
+            class="note-ghost-btn"
+            @click="emit('switch-to-source')"
+          >
+            <IconFileText :size="15" :stroke-width="1.8" />
+            <span>查看原文</span>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <template v-else>
+      <header class="note-toolbar">
+        <div class="note-toolbar-left">
+          <span class="note-kind-pill" :class="`kind-${note.noteKind.toLowerCase()}`">
+            {{ kindLabel }}
+          </span>
+          <input
+            v-model="draftTitle"
+            type="text"
+            class="note-title-input"
+            maxlength="240"
+            placeholder="输入笔记标题…"
+            aria-label="笔记标题"
+          />
+        </div>
+
+        <div class="note-toolbar-right">
+          <span class="note-save-status" :class="{ 'is-dirty': isDirty, 'is-saving': isSaving }">
+            {{ saveStatusLabel }}
+          </span>
+
+          <div class="note-mode-group" role="tablist" aria-label="笔记视图模式">
+            <button
+              type="button"
+              role="tab"
+              class="note-mode-btn"
+              :class="{ 'is-active': viewMode === 'edit' }"
+              :aria-selected="viewMode === 'edit'"
+              @click="viewMode = 'edit'"
+            >
+              编辑
+            </button>
+            <button
+              type="button"
+              role="tab"
+              class="note-mode-btn"
+              :class="{ 'is-active': viewMode === 'split' }"
+              :aria-selected="viewMode === 'split'"
+              @click="viewMode = 'split'"
+            >
+              分栏
+            </button>
+            <button
+              type="button"
+              role="tab"
+              class="note-mode-btn"
+              :class="{ 'is-active': viewMode === 'preview' }"
+              :aria-selected="viewMode === 'preview'"
+              @click="viewMode = 'preview'"
+            >
+              预览
+            </button>
+          </div>
+
+          <button
+            v-if="canTriggerAiGenerate && !isAiGenerating"
+            type="button"
+            class="note-tool-btn"
+            title="调用 AI 生成或更新初始笔记内容"
+            @click="emit('trigger-ai')"
+          >
+            <IconSparkles :size="14" :stroke-width="1.8" />
+            <span>AI 生成</span>
+          </button>
+          <button
+            v-else-if="isAiGenerating"
+            type="button"
+            class="note-tool-btn is-generating"
+            @click="emit('stop-ai')"
+          >
+            <IconRefresh :size="14" :stroke-width="1.8" class="is-spinning" />
+            <span>停止 AI</span>
+          </button>
+
+          <button
+            type="button"
+            class="note-tool-btn"
+            title="立即保存 (Ctrl+S)"
+            @click="flushSave()"
+          >
+            <IconCheck :size="14" :stroke-width="1.8" />
+            <span>保存</span>
+          </button>
+
+          <button
+            v-if="note.noteKind === 'STANDALONE'"
+            type="button"
+            class="note-icon-btn is-danger"
+            title="删除笔记"
+            aria-label="删除笔记"
+            @click="emit('delete-note', note.id)"
+          >
+            <IconTrash :size="15" :stroke-width="1.8" />
+          </button>
+        </div>
+      </header>
+
+      <div v-if="pendingAiUpdate" class="note-ai-banner" role="status">
+        <div class="note-ai-banner-text">
+          <IconSparkles :size="15" :stroke-width="1.8" class="banner-icon" />
+          <span>AI 已生成新的初始笔记版本；为保护你的手动修改，系统未直接覆盖当前正文。</span>
+        </div>
+        <div class="note-ai-banner-actions">
+          <button
+            type="button"
+            class="banner-btn banner-btn-primary"
+            @click="emit('apply-ai-update', { noteId: note.id, mode: 'APPEND' })"
+          >
+            追加到末尾
+          </button>
+          <button
+            type="button"
+            class="banner-btn"
+            @click="emit('apply-ai-update', { noteId: note.id, mode: 'REPLACE' })"
+          >
+            替换正文
+          </button>
+          <button
+            type="button"
+            class="banner-btn banner-btn-muted"
+            @click="emit('dismiss-ai-update', note.id)"
+          >
+            忽略
+          </button>
+        </div>
+      </div>
+
+      <div v-if="aiError" class="note-error-banner" role="alert">
+        <span>{{ aiError }}</span>
+        <button
+          v-if="canTriggerAiGenerate && !isAiGenerating"
+          type="button"
+          class="banner-btn"
+          @click="emit('trigger-ai')"
+        >
+          重试
+        </button>
+      </div>
+
+      <div class="note-workspace-body" :class="`mode-${viewMode}`">
+        <div v-if="viewMode !== 'preview'" class="note-pane note-pane-editor">
+          <textarea
+            v-model="draftContent"
+            class="note-markdown-textarea"
+            placeholder="使用 Markdown 撰写学习笔记，支持公式 ($E=mc^2$ / $$...$$)、代码块与任务列表…&#10;&#10;支持 Ctrl+S 立即保存，停止输入后也会自动保存。"
+            aria-label="Markdown 笔记正文"
+            @keydown.ctrl.s.prevent="flushSave()"
+            @keydown.meta.s.prevent="flushSave()"
+          />
+        </div>
+
+        <div v-if="viewMode !== 'edit'" class="note-pane note-pane-preview">
+          <article
+            v-if="draftContent.trim()"
+            class="note-markdown-preview markdown-body"
+            v-html="renderedHtml"
+          />
+          <div v-else class="note-preview-placeholder">
+            左侧输入 Markdown 内容后，将在这里实时渲染公式与排版效果。
+          </div>
+        </div>
+      </div>
+    </template>
+  </section>
+</template>
+
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { IconCheck, IconFileText, IconPlus, IconRefresh, IconSparkles, IconTrash } from '@tabler/icons-vue'
+import type { NoteModel } from '@/services/domainMappers'
+import type { PendingAiNoteUpdate } from '@/store/useNoteStore'
+import { renderMarkdown } from '@/utils/markdown'
+
+const AUTO_SAVE_DELAY_MS = 800
+
+const props = withDefaults(defineProps<{
+  note: NoteModel | null
+  pendingAiUpdate?: PendingAiNoteUpdate | null
+  isAiGenerating?: boolean
+  aiError?: string | null
+  canTriggerAiGenerate?: boolean
+  contextTitle?: string
+  isFileScoped?: boolean
+  isSaving?: boolean
+}>(), {
+  pendingAiUpdate: null,
+  isAiGenerating: false,
+  aiError: null,
+  canTriggerAiGenerate: false,
+  contextTitle: '',
+  isFileScoped: false,
+  isSaving: false,
+})
+
+const emit = defineEmits<{
+  save: [payload: { noteId: string; title: string; contentMarkdown: string }]
+  'create-blank': []
+  'trigger-ai': []
+  'stop-ai': []
+  'delete-note': [noteId: string]
+  'apply-ai-update': [payload: { noteId: string; mode: 'APPEND' | 'REPLACE' }]
+  'dismiss-ai-update': [noteId: string]
+  'switch-to-source': []
+}>()
+
+const viewMode = ref<'edit' | 'split' | 'preview'>('split')
+const loadedNoteId = ref<string | null>(props.note?.id ?? null)
+const draftTitle = ref(props.note?.title ?? '')
+const draftContent = ref(props.note?.contentMarkdown ?? '')
+const baselineTitle = ref(props.note?.title ?? '')
+const baselineContent = ref(props.note?.contentMarkdown ?? '')
+
+let saveTimer: ReturnType<typeof setTimeout> | null = null
+
+const clearSaveTimer = () => {
+  if (saveTimer !== null) {
+    clearTimeout(saveTimer)
+    saveTimer = null
+  }
+}
+
+const isDirty = computed(() =>
+  Boolean(loadedNoteId.value)
+  && (draftTitle.value !== baselineTitle.value || draftContent.value !== baselineContent.value),
+)
+
+const kindLabel = computed(() => {
+  if (!props.note) return ''
+  if (props.note.noteKind === 'SUBJECT_AI') return '学科 AI 笔记'
+  if (props.note.noteKind === 'FILE_AI') return '材料 AI 笔记'
+  return '独立笔记'
+})
+
+const saveStatusLabel = computed(() => {
+  if (props.isSaving) return '保存中…'
+  if (isDirty.value) return '未保存'
+  if (props.note && 'sync_status' in props.note && props.note.sync_status === 'conflict') return '存在同步冲突'
+  return '已保存'
+})
+
+const renderedHtml = computed(() => renderMarkdown(draftContent.value))
+
+const emitSaveForLoaded = () => {
+  const targetId = loadedNoteId.value
+  if (!targetId) return
+  if (draftTitle.value === baselineTitle.value && draftContent.value === baselineContent.value) return
+  const normalizedTitle = draftTitle.value.trim() || baselineTitle.value || '未命名笔记'
+  const payloadContent = draftContent.value
+  baselineTitle.value = normalizedTitle
+  baselineContent.value = payloadContent
+  draftTitle.value = normalizedTitle
+  emit('save', {
+    noteId: targetId,
+    title: normalizedTitle,
+    contentMarkdown: payloadContent,
+  })
+}
+
+const flushSave = () => {
+  clearSaveTimer()
+  emitSaveForLoaded()
+}
+
+const scheduleAutoSave = () => {
+  clearSaveTimer()
+  if (!isDirty.value) return
+  saveTimer = setTimeout(() => {
+    saveTimer = null
+    emitSaveForLoaded()
+  }, AUTO_SAVE_DELAY_MS)
+}
+
+watch([draftTitle, draftContent], () => {
+  scheduleAutoSave()
+})
+
+watch(
+  () => props.note,
+  (nextNote) => {
+    const nextId = nextNote?.id ?? null
+    if (nextId !== loadedNoteId.value) {
+      clearSaveTimer()
+      emitSaveForLoaded()
+      loadedNoteId.value = nextId
+      const title = nextNote?.title ?? ''
+      const content = nextNote?.contentMarkdown ?? ''
+      draftTitle.value = title
+      draftContent.value = content
+      baselineTitle.value = title
+      baselineContent.value = content
+      return
+    }
+    if (!nextNote) return
+    if (!isDirty.value) {
+      draftTitle.value = nextNote.title
+      draftContent.value = nextNote.contentMarkdown
+      baselineTitle.value = nextNote.title
+      baselineContent.value = nextNote.contentMarkdown
+      return
+    }
+    if (nextNote.title === draftTitle.value) {
+      baselineTitle.value = nextNote.title
+    }
+    if (nextNote.contentMarkdown === draftContent.value) {
+      baselineContent.value = nextNote.contentMarkdown
+    }
+  },
+  { deep: true },
+)
+
+const handleGlobalKeydown = (event: KeyboardEvent) => {
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+    if (!loadedNoteId.value) return
+    event.preventDefault()
+    flushSave()
+  }
+}
+
+onMounted(() => {
+  if (typeof window !== 'undefined') {
+    window.addEventListener('keydown', handleGlobalKeydown)
+  }
+})
+
+onBeforeUnmount(() => {
+  clearSaveTimer()
+  emitSaveForLoaded()
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('keydown', handleGlobalKeydown)
+  }
+})
+</script>
+
+<style scoped>
+.workspace-note-editor {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  background: var(--color-bg-primary, #F7F2EB);
+  color: var(--text-primary, #1C1C1A);
+}
+
+:global(html.dark) .workspace-note-editor {
+  background: var(--color-bg-secondary, #1E1D1B);
+  color: var(--text-primary, #ECEAE4);
+}
+
+.note-empty-state {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 28px;
+}
+
+.note-empty-card {
+  max-width: 460px;
+  width: 100%;
+  padding: 28px 30px;
+  border-radius: 16px;
+  border: 1px solid var(--border-subtle, rgba(0, 0, 0, 0.08));
+  background: var(--color-bg-tertiary, #FAF7F2);
+  box-shadow: var(--shadow-md);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+:global(html.dark) .note-empty-card {
+  background: var(--color-bg-primary, #171614);
+  border-color: rgba(255, 255, 255, 0.08);
+}
+
+.note-empty-badge {
+  align-self: flex-start;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--color-primary-light, rgba(139, 154, 110, 0.14));
+  color: var(--color-primary-accent, #6B7B5C);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.note-empty-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+.note-empty-desc {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--text-muted, #7A7A75);
+}
+
+.note-empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.note-primary-btn,
+.note-secondary-btn,
+.note-ghost-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 14px;
+  border-radius: 9px;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+
+.note-primary-btn {
+  border: 1px solid transparent;
+  background: var(--color-primary-accent, #6B7B5C);
+  color: #ffffff;
+}
+
+.note-primary-btn:hover {
+  opacity: 0.92;
+}
+
+.note-secondary-btn {
+  border: 1px solid var(--border-default, rgba(0, 0, 0, 0.12));
+  background: transparent;
+  color: var(--text-primary);
+}
+
+.note-secondary-btn:hover {
+  background: rgba(139, 154, 110, 0.08);
+}
+
+.note-ghost-btn {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+}
+
+.note-ghost-btn:hover {
+  color: var(--text-primary);
+}
+
+.note-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 20px;
+  border-bottom: 1px solid var(--border-subtle, rgba(0, 0, 0, 0.07));
+  background: var(--color-bg-tertiary, #FAF7F2);
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+:global(html.dark) .note-toolbar {
+  background: var(--color-bg-secondary, #232220);
+  border-bottom-color: rgba(255, 255, 255, 0.07);
+}
+
+.note-toolbar-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1 1 240px;
+  min-width: 0;
+}
+
+.note-kind-pill {
+  flex-shrink: 0;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 650;
+  background: var(--color-primary-light, rgba(139, 154, 110, 0.14));
+  color: var(--color-primary-accent, #6B7B5C);
+}
+
+.note-kind-pill.kind-standalone {
+  background: rgba(140, 140, 134, 0.14);
+  color: var(--text-muted);
+}
+
+.note-title-input {
+  flex: 1;
+  min-width: 120px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  padding: 5px 8px;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 15px;
+  font-weight: 700;
+  font-family: inherit;
+  outline: none;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.note-title-input:focus {
+  border-color: var(--border-accent, rgba(139, 154, 110, 0.5));
+  background: var(--color-bg-primary, #F7F2EB);
+}
+
+:global(html.dark) .note-title-input:focus {
+  background: var(--color-bg-primary, #171614);
+}
+
+.note-toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.note-save-status {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  padding-right: 4px;
+}
+
+.note-save-status.is-dirty {
+  color: #b4783c;
+  font-weight: 600;
+}
+
+.note-save-status.is-saving {
+  color: var(--color-primary-accent);
+}
+
+.note-mode-group {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle, rgba(0, 0, 0, 0.1));
+  background: var(--color-bg-primary, #F7F2EB);
+}
+
+:global(html.dark) .note-mode-group {
+  background: rgba(255, 255, 255, 0.04);
+  border-color: rgba(255, 255, 255, 0.09);
+}
+
+.note-mode-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.note-mode-btn.is-active {
+  background: var(--color-primary-accent, #6B7B5C);
+  color: #ffffff;
+}
+
+.note-tool-btn,
+.note-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border-default, rgba(0, 0, 0, 0.1));
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.note-icon-btn {
+  width: 28px;
+  padding: 0;
+  justify-content: center;
+}
+
+.note-tool-btn:hover,
+.note-icon-btn:hover {
+  background: rgba(139, 154, 110, 0.1);
+  border-color: rgba(139, 154, 110, 0.35);
+}
+
+.note-icon-btn.is-danger:hover {
+  background: rgba(208, 92, 92, 0.12);
+  border-color: rgba(208, 92, 92, 0.35);
+  color: #c24b4b;
+}
+
+.note-ai-banner,
+.note-error-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 20px;
+  font-size: 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.note-ai-banner {
+  background: rgba(139, 154, 110, 0.12);
+  color: var(--text-primary);
+}
+
+.note-error-banner {
+  background: rgba(208, 92, 92, 0.1);
+  color: #b44343;
+}
+
+.note-ai-banner-text {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.banner-icon {
+  color: var(--color-primary-accent);
+  flex-shrink: 0;
+}
+
+.note-ai-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.banner-btn {
+  padding: 4px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border-default);
+  background: var(--color-bg-tertiary, #FAF7F2);
+  color: var(--text-primary);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.banner-btn-primary {
+  border-color: transparent;
+  background: var(--color-primary-accent, #6B7B5C);
+  color: #ffffff;
+}
+
+.banner-btn-muted {
+  background: transparent;
+  color: var(--text-muted);
+}
+
+.note-workspace-body {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 1fr;
+}
+
+.note-workspace-body.mode-split {
+  grid-template-columns: 1fr 1fr;
+}
+
+.note-pane {
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  overflow-y: auto;
+}
+
+.note-pane-editor {
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid var(--border-subtle, rgba(0, 0, 0, 0.07));
+}
+
+.note-workspace-body.mode-edit .note-pane-editor {
+  border-right: none;
+}
+
+:global(html.dark) .note-pane-editor {
+  border-right-color: rgba(255, 255, 255, 0.07);
+}
+
+.note-markdown-textarea {
+  flex: 1;
+  width: 100%;
+  height: 100%;
+  border: none;
+  outline: none;
+  resize: none;
+  padding: 24px 28px;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: var(--font-family-mono, monospace);
+  font-size: 13.5px;
+  line-height: 1.75;
+  box-sizing: border-box;
+}
+
+.note-pane-preview {
+  padding: 24px 32px;
+  background: var(--color-bg-tertiary, #FAF7F2);
+}
+
+:global(html.dark) .note-pane-preview {
+  background: var(--color-bg-primary, #171614);
+}
+
+.note-markdown-preview {
+  max-width: 780px;
+  margin: 0 auto;
+  font-size: 14px;
+  line-height: 1.8;
+  color: var(--text-secondary);
+}
+
+.note-markdown-preview :deep(h1),
+.note-markdown-preview :deep(h2),
+.note-markdown-preview :deep(h3) {
+  color: var(--text-primary);
+  margin: 1.2em 0 0.5em;
+  line-height: 1.35;
+}
+
+.note-markdown-preview :deep(h1:first-child),
+.note-markdown-preview :deep(h2:first-child) {
+  margin-top: 0;
+}
+
+.note-markdown-preview :deep(p),
+.note-markdown-preview :deep(ul),
+.note-markdown-preview :deep(ol) {
+  margin: 0.6em 0;
+}
+
+.note-markdown-preview :deep(pre) {
+  padding: 12px 14px;
+  border-radius: 10px;
+  overflow-x: auto;
+  background: rgba(0, 0, 0, 0.05);
+}
+
+:global(html.dark) .note-markdown-preview :deep(pre) {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.note-markdown-preview :deep(code) {
+  font-family: var(--font-family-mono, monospace);
+  font-size: 0.9em;
+}
+
+.note-preview-placeholder {
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.is-spinning {
+  animation: note-spin 1s linear infinite;
+}
+
+@keyframes note-spin {
+  to { transform: rotate(360deg); }
+}
+
+@media (max-width: 960px) {
+  .note-workspace-body.mode-split {
+    grid-template-columns: 1fr;
+    grid-template-rows: 1fr 1fr;
+  }
+  .note-pane-editor {
+    border-right: none;
+    border-bottom: 1px solid var(--border-subtle, rgba(0, 0, 0, 0.07));
+  }
+}
+</style>

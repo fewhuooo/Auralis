@@ -27,7 +27,6 @@ declare module 'vue' {
     ElFormItem: typeof import('element-plus/es')['ElFormItem']
     ElInput: typeof import('element-plus/es')['ElInput']
     ElOption: typeof import('element-plus/es')['ElOption']
-    ElPopover: typeof import('element-plus/es')['ElPopover']
     ElSelect: typeof import('element-plus/es')['ElSelect']
     FileOutlineList: typeof import('./src/components/subject/FileOutlineList.vue')['default']
     FilePreview: typeof import('./src/components/FilePreview.vue')['default']
@@ -51,5 +50,6 @@ declare module 'vue' {
     TimerCore: typeof import('./src/components/pomodoro/TimerCore.vue')['default']
     UnsupportedPreview: typeof import('./src/components/preview/UnsupportedPreview.vue')['default']
     WorkspaceKnowledgeBlockDialog: typeof import('./src/components/knowledge/WorkspaceKnowledgeBlockDialog.vue')['default']
+    WorkspaceNoteEditor: typeof import('./src/components/subject/WorkspaceNoteEditor.vue')['default']
   }
 }

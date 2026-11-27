@@ -11,7 +11,7 @@ import type {
   SyncSnapshotResponse,
 } from '@/types/sync'
 
-const SYNC_RESOURCE_TYPES = new Set<SyncResourceType>(['SUBJECT', 'SOURCE', 'KNOWLEDGE_BLOCK', 'TASK', 'RELATION'])
+const SYNC_RESOURCE_TYPES = new Set<SyncResourceType>(['SUBJECT', 'SOURCE', 'KNOWLEDGE_BLOCK', 'TASK', 'RELATION', 'NOTE'])
 
 type SyncRepository = Pick<LocalRepository,
   'claimPending' | 'settleMutation' | 'releaseInflight' | 'getSyncState' | 'saveCursor'
@@ -73,11 +73,12 @@ function snapshotItems(snapshot: SyncSnapshotResponse): Array<{
   value: unknown
 }> {
   const groups: Array<[SyncResourceType, unknown[]]> = [
-    ['SUBJECT', snapshot.subjects],
-    ['SOURCE', snapshot.sources],
-    ['KNOWLEDGE_BLOCK', snapshot.knowledgeBlocks],
-    ['TASK', snapshot.tasks],
-    ['RELATION', snapshot.relations],
+    ['SUBJECT', Array.isArray(snapshot.subjects) ? snapshot.subjects : []],
+    ['SOURCE', Array.isArray(snapshot.sources) ? snapshot.sources : []],
+    ['KNOWLEDGE_BLOCK', Array.isArray(snapshot.knowledgeBlocks) ? snapshot.knowledgeBlocks : []],
+    ['TASK', Array.isArray(snapshot.tasks) ? snapshot.tasks : []],
+    ['RELATION', Array.isArray(snapshot.relations) ? snapshot.relations : []],
+    ['NOTE', Array.isArray(snapshot.notes) ? snapshot.notes : []],
   ]
   return groups.flatMap(([resourceType, values]) => values.flatMap((value) => {
     const resourceId = isRecord(value) && typeof value.id === 'string' ? value.id : null

@@ -883,6 +883,7 @@ test('a new local sync scope bootstraps from a snapshot without losing unresolve
             { id: 'task-local', title: 'Server copy', status: 'TODO', version: 1, deletedAt: null },
           ],
           relations: [],
+          notes: [],
         };
       },
     },
@@ -892,6 +893,7 @@ test('a new local sync scope bootstraps from a snapshot without losing unresolve
   assert.equal(pullCalls, 0);
   assert.deepEqual([...result.changedResourceTypes].sort(), [
     'KNOWLEDGE_BLOCK',
+    'NOTE',
     'RELATION',
     'SOURCE',
     'SUBJECT',

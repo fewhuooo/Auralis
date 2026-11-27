@@ -1,77 +1,36 @@
 <template>
   <div class="workspace-container">
+    <div
+      v-if="tier2Open && !drawerPinned"
+      class="tier2-backdrop"
+      @click="tier2Open = false"
+    />
 
-    <!-- ===== TIER-1: Icon Strip (72px fixed) ===== -->
-    <nav class="tier1-strip">
-      <div class="tier1-top">
-        <button class="tier1-btn" :title="t(messages.back)" @click="router.push('/subjects')">
-          <IconArrowLeft :size="20" :stroke-width="1.6" />
-          <span class="tier1-btn-text">{{ t(messages.back) }}</span>
-        </button>
-        <button
-          class="tier1-btn"
-          :class="{ 'is-active': tier2Open && tier2Mode === 'files' }"
-          :title="t(messages.learningMaterials)"
-          @click="toggleTier2('files')"
-        >
-          <IconFileText :size="20" :stroke-width="1.6" />
-          <span class="tier1-btn-text">{{ t(messages.materials) }}</span>
-        </button>
-        <button
-          class="tier1-btn"
-          :class="{ 'is-active': tier2Open && tier2Mode === 'outline' }"
-          :title="t(messages.overview)"
-          @click="toggleTier2('outline')"
-        >
-          <IconList :size="20" :stroke-width="1.6" />
-          <span class="tier1-btn-text">{{ t(messages.overview) }}</span>
-        </button>
-        <button
-          class="tier1-btn"
-          :class="{ 'is-active': centerView === 'blocks' }"
-          :title="t(messages.knowledgeBase)"
-          @click="centerView = 'blocks'; tier2Open = false"
-        >
-          <IconLayoutGrid :size="20" :stroke-width="1.6" />
-          <span class="tier1-btn-text">{{ t(messages.knowledgeBase) }}</span>
-        </button>
-        <button
-          class="tier1-btn"
-          :class="{ 'is-active': centerView === 'review' }"
-          :title="t(messages.review)"
-          @click="centerView = 'review'; tier2Open = false"
-        >
-          <IconHistory :size="20" :stroke-width="1.6" />
-          <span class="tier1-btn-text">{{ t(messages.review) }}</span>
-        </button>
-        <button
-          class="tier1-btn"
-          :class="{ 'is-active': centerView === 'stats' }"
-          :title="t(messages.statistics)"
-          @click="centerView = 'stats'; tier2Open = false"
-        >
-          <IconChartBar :size="20" :stroke-width="1.6" />
-          <span class="tier1-btn-text">{{ t(messages.statistics) }}</span>
-        </button>
-      </div>
-      <div class="tier1-bottom">
-        <div class="subject-mini-icon" :title="activeSubject?.name">
-          <ElIcon :size="24">
-            <component :is="getSubjectIconComponent(activeSubject?.icon)" />
-          </ElIcon>
-        </div>
-      </div>
-    </nav>
-
-    <!-- ===== TIER-2: Expandable Drawer ===== -->
-    <aside class="tier2-drawer" :class="{ 'is-open': tier2Open, 'is-resizing': isResizing }" :style="{ width: tier2Open ? tier2Width + '%' : '0px' }">
+    <!-- ===== TIER-2: Expandable / Floating Drawer ===== -->
+    <aside
+      class="tier2-drawer"
+      :class="{ 'is-open': tier2Open, 'is-pinned': drawerPinned, 'is-resizing': isResizing }"
+      :style="drawerPinned && tier2Open ? { width: tier2Width + '%' } : undefined"
+    >
       <!-- Files Mode -->
       <div v-if="tier2Mode === 'files'" class="drawer-content">
         <div class="drawer-header">
           <h3 class="drawer-title">{{ t(messages.learningFiles) }}</h3>
-          <button class="drawer-action" @click="openRegisterModal" :title="t(messages.addFile)" :aria-label="t(messages.addFile)">
-            <IconPlus :size="15" :stroke-width="2.4" />
-          </button>
+          <div class="drawer-header-actions">
+            <button
+              type="button"
+              class="drawer-pin-btn"
+              :class="{ 'is-pinned': drawerPinned }"
+              :title="drawerPinned ? '取消锁定抽屉' : '锁定抽屉'"
+              :aria-label="drawerPinned ? '取消锁定抽屉' : '锁定抽屉'"
+              @click="toggleDrawerPin"
+            >
+              <IconPin :size="14" :stroke-width="2" />
+            </button>
+            <button class="drawer-action" @click="openRegisterModal" :title="t(messages.addFile)" :aria-label="t(messages.addFile)">
+              <IconPlus :size="15" :stroke-width="2.4" />
+            </button>
+          </div>
         </div>
 
         <div class="drawer-list" v-if="activeSourceFiles.length > 0">
@@ -80,7 +39,7 @@
             :key="file.id"
             class="drawer-item"
             :class="{ 'is-active': selectedFileId === file.id }"
-            @click="selectFile(file.id)"
+            @click="selectFile(file.id); closeUnpinnedDrawer()"
           >
             <div class="drawer-item-body">
               <span class="drawer-item-name">{{ file.name }}<DocumentProcessingDot :source-id="file.id" /></span>
@@ -103,162 +62,195 @@
         </div>
       </div>
 
-      <!-- Outline Mode -->
-      <div v-else-if="tier2Mode === 'outline'" class="drawer-content">
-        <div class="drawer-header outline-header">
-          <div class="outline-header-left">
-            <h3 class="drawer-title">{{ t(messages.overview) }}</h3>
-            <transition name="hint-capsule-fade">
-              <div v-if="isOutlineComposer" class="outline-header-hint-capsule" :title="t(messages.editMarkdown)">
-                <span class="hint-dot"></span>
-                <span class="hint-text">{{ t(messages.markdownEditor) }}</span>
-              </div>
-            </transition>
-          </div>
-          <div class="outline-header-actions">
+      <!-- Notes Mode -->
+      <div v-else-if="tier2Mode === 'notes'" class="drawer-content">
+        <div class="drawer-header">
+          <h3 class="drawer-title">笔记</h3>
+          <div class="drawer-header-actions">
             <button
-              class="outline-add-button"
-              :class="{ 'is-active': isOutlineComposer }"
-              :title="isOutlineComposer ? t(messages.closeEditor) : t(messages.openEditor)"
-              :aria-label="isOutlineComposer ? t(messages.closeEditor) : t(messages.openEditor)"
-              @click="isOutlineComposer = !isOutlineComposer"
+              type="button"
+              class="drawer-pin-btn"
+              :class="{ 'is-pinned': drawerPinned }"
+              :title="drawerPinned ? '取消锁定抽屉' : '锁定抽屉'"
+              :aria-label="drawerPinned ? '取消锁定抽屉' : '锁定抽屉'"
+              @click="toggleDrawerPin"
             >
-              <IconPlus :size="15" :stroke-width="2.4" class="outline-add-icon" />
+              <IconPin :size="14" :stroke-width="2" />
+            </button>
+            <button
+              type="button"
+              class="drawer-action"
+              title="新建独立笔记"
+              aria-label="新建独立笔记"
+              @click="createStandaloneNote"
+            >
+              <IconPlus :size="15" :stroke-width="2.4" />
             </button>
           </div>
         </div>
-        <div v-if="isOutlineComposer" class="outline-composer">
-          <div class="subject-overview-wrapper">
-            <article class="file-outline subject-overview is-editing">
-              <header class="file-outline__header subject-overview__header">
-                <div class="file-outline__name subject-overview__name" style="cursor: default;">
-                  <IconBook :size="13" :stroke-width="1.6" class="subject-icon" />
-                  <span class="subject-overview-title">{{ t(messages.subjectOutline) }}</span>
-                </div>
-                <span class="file-outline__actions">
-                  <button
-                    type="button"
-                    class="composer-capsule-btn is-primary"
-                    :disabled="isSavingSubjectOutline"
-                    :title="t(messages.saveChanges)"
-                    @click="saveCurrentOutline"
-                  >
-                    <IconCheck v-if="!isSavingSubjectOutline" :size="10.5" :stroke-width="2.2" />
-                    <IconRotate v-else :size="10.5" :stroke-width="2" class="is-spinning" />
-                    <span>{{ isSavingSubjectOutline ? t(messages.saving) : t(messages.save) }}</span>
-                  </button>
-                </span>
-              </header>
-              <div class="subject-overview__body">
-                <textarea
-                  v-model="subjectOutlineDraft"
-                  class="composer-markdown-editor"
-                  :placeholder="t(messages.outlinePlaceholder)"
-                  rows="6"
-                />
-              </div>
-            </article>
 
-            <article
-              v-for="file in activeSourceFiles"
-              :key="'draft-' + file.id"
-              class="file-outline is-editing"
+        <div class="notes-drawer-list">
+          <section class="note-drawer-section">
+            <div class="drawer-section-label">学科 AI 笔记</div>
+            <div
+              class="note-drawer-card"
+              :class="{
+                'is-active': centerView === 'note'
+                  && ((subjectAiNote && activeEditorNote?.id === subjectAiNote.id)
+                    || (!activeEditorNote && noteScopeContext?.kind === 'subject')),
+              }"
+              @click="openSubjectAiNote"
             >
-              <header class="file-outline__header">
+              <div class="note-drawer-card-main">
+                <div class="note-drawer-card-title">
+                  {{ subjectAiNote?.title || `${activeSubject?.name || '本学科'} · AI 笔记` }}
+                </div>
+                <div class="note-drawer-card-meta">
+                  <span v-if="subjectOverviewGenerating" class="note-drawer-badge is-generating">生成中…</span>
+                  <span v-else-if="subjectAiNote && noteStore.pendingAiUpdates[subjectAiNote.id]" class="note-drawer-badge is-pending">待确认更新</span>
+                  <span v-else-if="subjectAiNote && isSubjectOverviewStale" class="note-drawer-badge is-stale">可更新</span>
+                  <span v-else-if="subjectAiNote" class="note-drawer-badge is-ready">已生成</span>
+                  <span v-else-if="subjectOverviewError" class="note-drawer-badge is-error">生成失败</span>
+                  <span v-else class="note-drawer-badge">未生成</span>
+                </div>
+              </div>
+              <button
+                v-if="subjectOverviewGenerating"
+                type="button"
+                class="note-drawer-ai-btn"
+                @click.stop="stopManualOverview('subject', subjectId)"
+              >
+                停止
+              </button>
+              <template v-else>
+                <button
+                  v-if="subjectAiNote"
+                  type="button"
+                  class="note-drawer-ai-btn"
+                  title="仅更新学科结构大纲"
+                  @click.stop="handleSubjectOutlineRegenerate"
+                >
+                  更新大纲
+                </button>
                 <button
                   type="button"
-                  class="overview-collapse-btn"
-                  :title="fileCardCollapsed[file.id] ? t(messages.expandOutline) : t(messages.collapseOutline)"
-                  @click="fileCardCollapsed[file.id] = !fileCardCollapsed[file.id]"
+                  class="note-drawer-ai-btn"
+                  @click.stop="handleOutlineAi"
                 >
-                  <IconChevronDown v-if="!fileCardCollapsed[file.id]" :size="13" :stroke-width="2" />
-                  <IconChevronRight v-else :size="13" :stroke-width="2" />
+                  {{ subjectAiNote ? '重生成' : 'AI 生成' }}
                 </button>
-                <button type="button" class="file-outline__name" :title="t(messages.editNamedFile, { name: file.name })" @click="selectFile(file.id)">
-                  <IconFileText :size="13" :stroke-width="1.6" class="subject-icon" />
-                  <span class="subject-overview-title">{{ file.name }}</span>
-                </button>
-                <span class="file-outline__actions">
-                  <button
-                    type="button"
-                    class="composer-capsule-btn is-primary"
-                    :disabled="fileOutlineSaves.has(file.id) || !file.ingestionRevision || fileDraftRevisions[file.id] !== file.ingestionRevision"
-                    :title="t(messages.saveNamedOutline, { name: file.name })"
-                    @click="saveFileOutline(file.id)"
-                  >
-                    <IconCheck v-if="!fileOutlineSaves.has(file.id)" :size="10.5" :stroke-width="2.2" />
-                    <IconRotate v-else :size="10.5" :stroke-width="2" class="is-spinning" />
-                    <span>{{ fileOutlineSaves.has(file.id) ? t(messages.saving) : t(messages.save) }}</span>
-                  </button>
-                </span>
-              </header>
-              <div v-show="!fileCardCollapsed[file.id]" class="subject-overview__body">
-                <div v-if="!file.ingestionRevision" class="composer-file-empty-box" role="status">
-                  <span class="empty-hint">{{ t(messages.revisionUnconfirmed) }}</span>
-                </div>
-                <div v-else-if="fileDraftRevisions[file.id] !== file.ingestionRevision && fileOutlineDraftHasUnsavedChanges(file.id)" class="composer-file-empty-box">
-                  <span class="empty-hint" role="status">{{ t(messages.revisionChanged) }}</span>
-                  <button
-                    type="button"
-                    class="composer-capsule-btn"
-                    :disabled="fileOutlineSaves.has(file.id)"
-                    @click="initFileOutlineDraft(file, true)"
-                  >{{ t(messages.discardDraft) }}</button>
-                </div>
-                <textarea
-                  v-model="fileOutlineDrafts[file.id]"
-                  class="composer-markdown-editor"
-                  :readonly="!file.ingestionRevision || fileDraftRevisions[file.id] !== file.ingestionRevision"
-                  :placeholder="t(messages.editNamedOutline, { name: file.name })"
-                  rows="5"
-                />
-              </div>
-            </article>
-            <div v-if="!activeSourceFiles.length" class="drawer-empty" style="padding: 18px 0;">
-              <span>{{ t(messages.noFiles) }}</span>
+              </template>
             </div>
-          </div>
-        </div>
-        <div v-else class="outline-overview-list">
-          <SubjectOverviewSection
-            v-model:collapsed="subjectOverviewCollapsed"
-            :overview="subjectOverviewRecord"
-            :source-count="activeSourceFiles.length"
-            :is-stale="isSubjectOverviewStale"
-            :is-generating="subjectOverviewGenerating"
-            :generation-conflict-resolving="Boolean(subjectOverviewRecord?.generationConflicts?.some(conflict => resolvingGenerationConflicts.has('SUBJECT:' + conflict.clientWriteId)))"
-            :error="subjectOverviewError"
-            @generate="handleOutlineAi"
-            @generate-outline="handleSubjectOutlineRegenerate"
-            @stop="stopManualOverview('subject', subjectId)"
-            @open-summary="openSubjectSummary"
-            @resolve-sync-conflict="resolveSubjectOverviewConflict"
-            @resolve-generation-conflict="resolveSubjectGenerationEditConflict"
-          />
-          <FileOutlineList
-            :files="fileOverviewItems"
-            :selected-file-id="selectedFileId"
-            @select-file="selectFile"
-            @select-summary="openFileSummary"
-            @regenerate="regenerateFileOverview"
-            @stop-regeneration="stopManualOverview('file', $event)"
-            @resolve-sync-conflict="resolveFileOverviewConflict"
-            @resolve-generation-conflict="resolveFileGenerationEditConflict"
-          />
+            <div
+              v-for="conflict in subjectOverviewRecord?.generationConflicts ?? []"
+              :key="conflict.clientWriteId"
+              class="note-drawer-conflict"
+            >
+              <span>总览有冲突更新</span>
+              <button type="button" class="note-drawer-ai-btn" @click.stop="resolveSubjectGenerationEditConflict({ clientWriteId: conflict.clientWriteId, choice: 'KEEP_LOCAL' })">保留</button>
+              <button type="button" class="note-drawer-ai-btn" @click.stop="resolveSubjectGenerationEditConflict({ clientWriteId: conflict.clientWriteId, choice: 'USE_AI' })">采用 AI</button>
+            </div>
+          </section>
+
+          <section v-if="activeSourceFiles.length > 0" class="note-drawer-section">
+            <div class="drawer-section-label">材料笔记 · {{ activeSourceFiles.length }}</div>
+            <template v-for="item in fileOverviewItems" :key="'note-' + item.id">
+              <div
+                class="note-drawer-card"
+                :class="{
+                  'is-active': centerView === 'note'
+                    && ((fileAiNotesBySourceId[item.id] && activeEditorNote?.id === fileAiNotesBySourceId[item.id].id)
+                      || (!activeEditorNote && noteScopeContext?.kind === 'file' && noteScopeContext.id === item.id)),
+                }"
+                @click="openFileAiNote(item.id)"
+              >
+                <div class="note-drawer-card-main">
+                  <div class="note-drawer-card-title">{{ item.name }}</div>
+                  <div class="note-drawer-card-meta">
+                    <span v-if="item.isGenerating" class="note-drawer-badge is-generating">生成中…</span>
+                    <span v-else-if="fileAiNotesBySourceId[item.id] && noteStore.pendingAiUpdates[fileAiNotesBySourceId[item.id].id]" class="note-drawer-badge is-pending">待确认更新</span>
+                    <span v-else-if="fileAiNotesBySourceId[item.id]" class="note-drawer-badge is-ready">已就绪</span>
+                    <span v-else-if="item.error" class="note-drawer-badge is-error">失败</span>
+                    <span v-else class="note-drawer-badge">未生成</span>
+                  </div>
+                </div>
+                <button
+                  v-if="item.isGenerating"
+                  type="button"
+                  class="note-drawer-ai-btn"
+                  @click.stop="stopManualOverview('file', item.id)"
+                >
+                  停止
+                </button>
+                <button
+                  v-else
+                  type="button"
+                  class="note-drawer-ai-btn"
+                  @click.stop="regenerateFileOverview({ fileId: item.id, mode: 'ALL' })"
+                >
+                  {{ fileAiNotesBySourceId[item.id] ? '重生成' : 'AI 生成' }}
+                </button>
+              </div>
+              <div v-if="item.syncStatus === 'CONFLICT'" class="note-drawer-conflict">
+                <span>总览云端同步冲突</span>
+                <button type="button" class="note-drawer-ai-btn" @click.stop="resolveFileOverviewConflict({ fileId: item.id, choice: 'LOCAL' })">保留本地</button>
+                <button type="button" class="note-drawer-ai-btn" @click.stop="resolveFileOverviewConflict({ fileId: item.id, choice: 'REMOTE' })">采用云端</button>
+              </div>
+              <div
+                v-for="conflict in item.generationConflicts"
+                :key="conflict.clientWriteId"
+                class="note-drawer-conflict"
+              >
+                <span>有新的 AI 生成结果</span>
+                <button type="button" class="note-drawer-ai-btn" @click.stop="resolveFileGenerationEditConflict({ fileId: item.id, clientWriteId: conflict.clientWriteId, choice: 'KEEP_LOCAL' })">保留</button>
+                <button type="button" class="note-drawer-ai-btn" @click.stop="resolveFileGenerationEditConflict({ fileId: item.id, clientWriteId: conflict.clientWriteId, choice: 'USE_AI' })">采用 AI</button>
+              </div>
+            </template>
+          </section>
+
+          <section class="note-drawer-section">
+            <div class="drawer-section-label">独立笔记 · {{ standaloneNotes.length }}</div>
+            <div v-if="standaloneNotes.length === 0" class="note-drawer-empty">
+              暂无独立笔记，点击右上角 + 创建
+            </div>
+            <div
+              v-for="note in standaloneNotes"
+              :key="note.id"
+              class="note-drawer-card"
+              :class="{ 'is-active': centerView === 'note' && activeEditorNote?.id === note.id }"
+              @click="openNoteInEditor(note.id)"
+            >
+              <div class="note-drawer-card-main">
+                <div class="note-drawer-card-title">{{ note.title }}</div>
+                <div class="note-drawer-card-meta">
+                  <span class="note-drawer-time">{{ timeAgo(note.updatedAt || note.createdAt || '') }}</span>
+                </div>
+              </div>
+              <button
+                type="button"
+                class="note-drawer-delete"
+                title="删除笔记"
+                aria-label="删除笔记"
+                @click.stop="handleDeleteNote(note.id)"
+              >
+                <IconTrash :size="13" :stroke-width="1.9" />
+              </button>
+            </div>
+          </section>
         </div>
       </div>
     </aside>
 
     <!-- Splitter 1 -->
-    <div class="resizer" v-show="tier2Open" @mousedown="startResizeLeft"></div>
+    <div class="resizer" v-show="tier2Open && drawerPinned" @mousedown="startResizeLeft"></div>
 
     <!-- ===== CENTER: Main Workspace ===== -->
     <main class="workspace-center">
       <!-- Micro Status Bar -->
       <header class="center-status-bar">
         <div class="status-left">
-          <span v-if="centerView === 'summary' && summaryTarget" class="status-file">
-            {{ t(messages.summaryFor, { name: summaryTarget.title }) }}
+          <span v-if="centerView === 'note'" class="status-file">
+            <IconNotes :size="14" :stroke-width="1.6" class="status-icon" /> {{ activeEditorNote?.title || activeNoteContextTitle }}
           </span>
           <span v-else-if="centerView === 'preview' && selectedFile" class="status-file">
             <IconFileText :size="14" :stroke-width="1.6" class="status-icon" /> {{ selectedFile.name }}
@@ -271,6 +263,33 @@
           <span v-else class="status-file">{{ activeSubject?.name }}</span>
         </div>
         <div class="status-right">
+          <div
+            v-if="selectedFile && (centerView === 'preview' || centerView === 'note')"
+            class="center-view-switch"
+            role="tablist"
+            aria-label="原文与笔记切换"
+          >
+            <button
+              type="button"
+              role="tab"
+              class="center-view-tab"
+              :class="{ 'is-active': centerView === 'preview' }"
+              :aria-selected="centerView === 'preview'"
+              @click="switchToPreviewView"
+            >
+              原文
+            </button>
+            <button
+              type="button"
+              role="tab"
+              class="center-view-tab"
+              :class="{ 'is-active': centerView === 'note' }"
+              :aria-selected="centerView === 'note'"
+              @click="openSelectedFileNote"
+            >
+              笔记
+            </button>
+          </div>
           <div v-if="centerView === 'preview' && selectedFile" class="preview-status-controls" :aria-label="t(messages.previewControls)">
             <div class="preview-control-group preview-zoom-controls" :aria-label="t(messages.zoomControls)">
               <button type="button" class="preview-status-button preview-status-button-icon" :title="t(messages.zoomOut)" @click="filePreviewRef?.zoomOut()">−</button>
@@ -289,7 +308,6 @@
             </div>
           </div>
           <span class="status-page" v-if="centerView === 'preview'">{{ t(messages.filePreview) }}</span>
-          <span class="status-page" v-else-if="centerView === 'summary'">{{ t(messages.aiSummary) }}</span>
         </div>
       </header>
 
@@ -317,18 +335,25 @@
             @open-source="handleStatsOpenSource"
           />
 
-          <OverviewSummaryView
-            v-else-if="centerView === 'summary' && summaryTarget"
-            key="summary-view"
-            :title="summaryTarget.title"
-            :kind="summaryTarget.kind"
-            :summary-markdown="summaryTarget.record?.summaryMarkdown || null"
-            :is-generating="summaryTarget.isGenerating"
-            :is-stale="summaryTarget.isStale"
-            :error="summaryTarget.error"
-            @close="closeSummary"
-            @regenerate="regenerateSelectedSummary"
-            @stop="summaryTarget && stopManualOverview(summaryTarget.kind, summaryTarget.id)"
+          <WorkspaceNoteEditor
+            v-else-if="centerView === 'note'"
+            :key="'note-' + (activeEditorNote?.id ?? noteScopeKey)"
+            :note="activeEditorNote"
+            :pending-ai-update="activePendingAiUpdate"
+            :is-ai-generating="activeNoteAiGenerating"
+            :ai-error="activeNoteAiError"
+            :can-trigger-ai-generate="canTriggerActiveNoteAi"
+            :context-title="activeNoteContextTitle"
+            :is-file-scoped="noteScopeContext?.kind === 'file'"
+            :is-saving="noteStore.isSaving"
+            @save="handleSaveNote"
+            @create-blank="createBlankNoteFromEditor"
+            @trigger-ai="triggerActiveNoteAi"
+            @stop-ai="stopActiveNoteAi"
+            @delete-note="handleDeleteNote"
+            @apply-ai-update="handleApplyPendingAiUpdate"
+            @dismiss-ai-update="handleDismissPendingAiUpdate"
+            @switch-to-source="switchToPreviewView"
           />
 
           <div
@@ -981,16 +1006,14 @@ import { storeToRefs } from 'pinia'
 import { renderMarkdown } from '@/utils/markdown'
 import { ElIcon, ElNotification, ElMessage, ElMessageBox } from 'element-plus'
 import {
-  IconArrowLeft,
   IconFileText,
-  IconList,
-  IconLayoutGrid,
   IconX,
   IconArrowBackUp,
   IconArrowForwardUp,
   IconChevronLeft,
   IconChevronRight,
   IconChevronDown,
+  IconPin,
   IconSearch,
   IconUpload,
   IconRotate,
@@ -1000,11 +1023,9 @@ import {
   IconSparkles,
   IconFiles,
   IconMessageCircle,
-  IconBook,
   IconCheck,
   IconTrash,
   IconHistory,
-  IconChartBar,
   IconCopy
 } from '@tabler/icons-vue'
 import 'element-plus/theme-chalk/el-notification.css'
@@ -1023,11 +1044,10 @@ import DocumentProcessingDot from '@/components/documentProcessing/DocumentProce
 import DocumentNotReadyDialog from '@/components/documentProcessing/DocumentNotReadyDialog.vue'
 import KnowledgeBlockEditor from '@/components/knowledge/KnowledgeBlockEditor.vue'
 import WorkspaceKnowledgeBlockDialog from '@/components/knowledge/WorkspaceKnowledgeBlockDialog.vue'
-import SubjectOverviewSection from '@/components/subject/SubjectOverviewSection.vue'
+import WorkspaceNoteEditor from '@/components/subject/WorkspaceNoteEditor.vue'
 import SubjectReviewPane from '@/components/subject/SubjectReviewPane.vue'
 import SubjectStatsPane from '@/components/subject/SubjectStatsPane.vue'
-import FileOutlineList, { type FileOverviewItem } from '@/components/subject/FileOutlineList.vue'
-import OverviewSummaryView from '@/components/subject/OverviewSummaryView.vue'
+import type { FileOverviewItem } from '@/components/subject/FileOutlineList.vue'
 import FileRegisterDialog from '@/components/asset/FileRegisterDialog.vue'
 import TaskCreateDialog from '@/components/task/TaskCreateDialog.vue'
 import { useKnowledgeStore } from '@/store/useKnowledgeStore'
@@ -1037,6 +1057,8 @@ import { useTaskStore } from '@/store/useTaskStore'
 import { useAssetStore } from '@/store/useAssetStore'
 import { useSourceStore } from '@/store/useSourceStore'
 import { useChatStore } from '@/store/useChatStore'
+import { useNoteStore } from '@/store/useNoteStore'
+import { useWorkspaceNavStore } from '@/store/useWorkspaceNavStore'
 import { useDocumentProcessingStore } from '@/store/useDocumentProcessingStore'
 import { getLocalRepository, getOverviewRepository } from '@/services/localDb'
 import { LocalConflictError } from '@/services/localRepository'
@@ -1051,7 +1073,6 @@ import { OverviewResultsSyncService, runOverviewConflictResolutionOnce } from '@
 import { subscribeOverviewCacheUpdated } from '@/services/overviewSyncWakeup'
 import { autoSyncEnabled } from '@/services/desktopPreferences'
 import type { FileOverviewRecord, OverviewOperationHandle, OverviewRegenerationResult, SubjectOverviewRecord } from '@/types/overview'
-import { shouldAdoptGeneratedOutline } from '@/services/outlineIdentity'
 import type { KnowledgeBlockModel, SourceFileModel } from '@/services/domainMappers'
 import { getSubjectIconComponent } from '@/utils/subjectIcon'
 import { SUPPORTED_UPLOAD_EXTENSIONS, validateUploadFile } from '@/utils/filePreview'
@@ -1080,6 +1101,8 @@ const {
   pendingMessage: storedPendingMessage,
 } = storeToRefs(chatStore)
 const taskStore = useTaskStore()
+const noteStore = useNoteStore()
+const workspaceNavStore = useWorkspaceNavStore()
 const isScopeLocked = computed(() => Boolean(chatStore.isBoundSession))
 const boundScope = computed(() => {
   if (isScopeLocked.value && chatStore.activeSession?.chatScope) {
@@ -1106,19 +1129,21 @@ const timeAgo = (iso: string) => {
 }
 
 // ===== Tier-1 / Tier-2 State =====
-const tier2Open = ref(true)
-const tier2Mode = ref<'files' | 'outline'>('files')
-const centerView = ref<'blocks' | 'preview' | 'overview' | 'summary' | 'review' | 'stats'>('overview')
+const tier2Open = ref(false)
+const drawerPinned = ref(false)
+const tier2Mode = ref<'files' | 'notes'>('files')
+const centerView = ref<'blocks' | 'preview' | 'note' | 'overview' | 'summary' | 'review' | 'stats'>('overview')
 const rightCollapsed = ref(false)
+const rightCollapsedBeforeReview = ref<boolean | null>(null)
 
 const lastWorkspaceState = ref<{
-  view: 'preview' | 'overview' | 'blocks'
+  view: 'preview' | 'overview' | 'blocks' | 'note'
   tier2Open: boolean
-  tier2Mode: 'files' | 'outline'
+  tier2Mode: 'files' | 'notes'
   selectedFileId: string | null
 }>({
   view: 'overview',
-  tier2Open: true,
+  tier2Open: false,
   tier2Mode: 'files',
   selectedFileId: null,
 })
@@ -1134,17 +1159,17 @@ const handleReviewOrStatsBack = () => {
     }
   } else if (selectedFileId.value) {
     centerView.value = 'preview'
-    tier2Open.value = true
+    tier2Open.value = false
     tier2Mode.value = 'files'
   } else if (activeSourceFiles.value.length > 0) {
     selectedFileId.value = activeSourceFiles.value[0].id
     centerView.value = 'preview'
-    tier2Open.value = true
+    tier2Open.value = false
     tier2Mode.value = 'files'
   } else {
     centerView.value = 'overview'
-    tier2Open.value = true
-    tier2Mode.value = 'outline'
+    tier2Open.value = false
+    tier2Mode.value = 'notes'
   }
 
   if (route.query.view || route.query.reviewState) {
@@ -1168,12 +1193,20 @@ const handleStatsOpenSource = async (sourceId: string) => {
   if (!activeSourceFiles.value.some((item) => item.id === sourceId && item.subjectId === targetSubjectId)) {
     return
   }
-  tier2Open.value = true
+  tier2Open.value = false
   tier2Mode.value = 'files'
   await selectFile(sourceId)
 }
 
-const toggleTier2 = (mode: 'files' | 'outline') => {
+const toggleDrawerPin = () => {
+  drawerPinned.value = !drawerPinned.value
+}
+
+const closeUnpinnedDrawer = () => {
+  if (!drawerPinned.value) tier2Open.value = false
+}
+
+const toggleTier2 = (mode: 'files' | 'notes') => {
   if (tier2Open.value && tier2Mode.value === mode && centerView.value !== 'blocks' && centerView.value !== 'review' && centerView.value !== 'stats') {
     tier2Open.value = false
   } else {
@@ -1297,7 +1330,6 @@ const handlePreviewZoomChange = (state: { label?: string; scale: number }) => {
 const selectedFile = computed<SourceFileModel | null>(() => activeSourceFiles.value.find(f => f.id === selectedFileId.value) || null)
 const selectedSourceId = computed(() => selectedFile.value?.id)
 const deletingFileId = ref<string | null>(null)
-const subjectOverviewCollapsed = ref(true)
 const subjectOverviewRecord = ref<SubjectOverviewRecord | null>(null)
 const fileOverviewRecords = ref<Record<string, FileOverviewRecord>>({})
 const subjectOverviewGenerating = ref(false)
@@ -1338,32 +1370,6 @@ const fileOverviewItems = computed<FileOverviewItem[]>(() => activeSourceFiles.v
     isGenerating: generatingFileIds.value.has(file.id),
   }
 }))
-
-const summaryTarget = computed(() => {
-  const scope = selectedSummaryScope.value
-  if (!scope) return null
-  if (scope.kind === 'subject') return {
-    kind: 'subject' as const,
-    id: scope.id,
-    title: activeSubject.value?.name || '学科',
-    record: subjectOverviewRecord.value,
-    isGenerating: subjectOverviewGenerating.value,
-    isStale: isSubjectOverviewStale.value,
-    error: subjectOverviewError.value,
-  }
-  const file = activeSourceFiles.value.find(item => item.id === scope.id)
-  const record = file ? getFileOverviewRecord(file, true) ?? null : null
-  return file ? {
-    kind: 'file' as const,
-    id: scope.id,
-    title: file.name,
-    record,
-    isGenerating: generatingFileIds.value.has(scope.id),
-    isStale: false,
-    error: fileOverviewManualErrors.value[scope.id]
-      || (record?.status === 'FAILED' ? overviewFailureMessage(record?.errorCode) : null),
-  } : null
-})
 
 const setFileGenerating = (fileId: string, generating: boolean) => {
   const next = new Set(generatingFileIds.value)
@@ -1542,6 +1548,9 @@ const refreshOverviewCache = async () => {
   if (subjectOverview?.syncStatus === 'CONFLICT' && !subjectOverview.generationConflicts?.length) {
     void resolveSubjectOverviewConflict('LOCAL', true)
   }
+  if (typeof syncOverviewRecordsToNotes === 'function') {
+    void syncOverviewRecordsToNotes(requestedSubjectId, requestedFiles, records, subjectOverview)
+  }
   return true
 }
 
@@ -1668,23 +1677,6 @@ const resolveFileOverviewConflict = (payload: { fileId: string; choice: 'LOCAL' 
   if (file?.ingestionRevision) void resolveOverviewSyncConflict('FILE',payload.fileId,file.ingestionRevision,payload.choice)
 }
 
-const openFileSummary = (fileId: string) => {
-  selectedFileId.value = fileId
-  selectedSummaryScope.value = { kind: 'file', id: fileId }
-  centerView.value = 'summary'
-}
-
-const openSubjectSummary = () => {
-  selectedSummaryScope.value = { kind: 'subject', id: subjectId.value }
-  centerView.value = 'summary'
-}
-
-const closeSummary = () => {
-  selectedSummaryScope.value = null
-  centerView.value = selectedFileId.value ? 'preview' : 'overview'
-}
-
-
 const regenerateFileOverview = async ({ fileId, mode }: { fileId: string; mode: 'OUTLINE' | 'ALL' }) => {
   const launchSubjectId = subjectId.value
   setFileGenerating(fileId, true)
@@ -1700,34 +1692,6 @@ const regenerateFileOverview = async ({ fileId, mode }: { fileId: string; mode: 
     await runManualOverview({ kind: 'file', id: fileId }, overviewGeneration.regenerateFileOverview(fileId, mode))
   } catch (e) {
     setFileGenerating(fileId, false)
-    throw e
-  }
-}
-
-const regenerateSelectedSummary = async (instruction?: string) => {
-  const scope = selectedSummaryScope.value
-  if (!scope) return
-  if (scope.kind === 'subject') subjectOverviewGenerating.value = true
-  else setFileGenerating(scope.id, true)
-  try {
-    if (!await ensureOverviewRuntime() || !overviewGeneration) {
-      if (scope.kind === 'subject') subjectOverviewGenerating.value = false
-      else setFileGenerating(scope.id, false)
-      return
-    }
-    if (!isComponentMounted || selectedSummaryScope.value?.kind !== scope.kind || selectedSummaryScope.value?.id !== scope.id) {
-      if (scope.kind === 'subject') subjectOverviewGenerating.value = false
-      else setFileGenerating(scope.id, false)
-      return
-    }
-    if (scope.kind === 'subject') {
-      await runManualOverview(scope, overviewGeneration.regenerateSubjectOverview(scope.id, 'SUMMARY', instruction))
-    } else {
-      await runManualOverview(scope, overviewGeneration.regenerateFileOverview(scope.id, 'SUMMARY', instruction))
-    }
-  } catch (e) {
-    if (scope.kind === 'subject') subjectOverviewGenerating.value = false
-    else setFileGenerating(scope.id, false)
     throw e
   }
 }
@@ -1799,191 +1763,293 @@ const handlePreviewPageChange = (page: number, total: number) => {
   previewPageCount.value = Math.max(1, total)
 }
 
-// ===== 大纲 Markdown 编辑草稿与状态 =====
-const isOutlineComposer = ref(false)
-const subjectOutlineDraft = ref('')
-const subjectOutlineBaseline = ref('')
-const subjectOutlineSave = ref<symbol | null>(null)
-const isSavingSubjectOutline = computed(() => subjectOutlineSave.value !== null)
+// ===== Workspace Markdown Notes & Overview-to-Note Bridge =====
+const activeNoteId = ref<string | null>(null)
+const noteScopeContext = ref<{ kind: 'subject' | 'file'; id: string } | null>(null)
 
-const fileOutlineDrafts = ref<Record<string, string>>({})
-const fileDraftBaselines = ref<Record<string, string>>({})
-const fileDraftRevisions = ref<Record<string, string>>({})
-const fileDraftOutlineGeneratedAt = ref<Record<string, string | null>>({})
-const fileOutlineSaves = ref(new Map<string, symbol>())
-const fileCardCollapsed = ref<Record<string, boolean>>({})
-
-const subjectOutlineHasUnsavedChanges = (): boolean => subjectOutlineDraft.value !== subjectOutlineBaseline.value
-const fileOutlineDraftHasUnsavedChanges = (fileId: string): boolean =>
-  (fileOutlineDrafts.value[fileId] ?? '') !== (fileDraftBaselines.value[fileId] ?? '')
-
-const initFileOutlineDraft = (file: SourceFileModel, discardDraft = false) => {
-  const fileId = file.id
-  if (!file.ingestionRevision || fileOutlineSaves.value.has(fileId)) return
-  if (!discardDraft && fileOutlineDraftHasUnsavedChanges(fileId)) return
-
-  const record = getFileOverviewRecord(file)
-  const remote = record?.outlineMarkdown ?? ''
-  fileOutlineDrafts.value[fileId] = remote
-  fileDraftBaselines.value[fileId] = remote
-  fileDraftRevisions.value[fileId] = file.ingestionRevision
-  fileDraftOutlineGeneratedAt.value[fileId] = record?.outlineGeneratedAt ?? null
-}
-
-const initAllFileOutlineDrafts = () => {
-  for (const file of activeSourceFiles.value) {
-    initFileOutlineDraft(file)
+const subjectNotes = computed(() => noteStore.notesForSubject(subjectId.value))
+const subjectAiNote = computed(() => noteStore.getSubjectAiNote(subjectId.value))
+const fileAiNotesBySourceId = computed(() => {
+  const entries: Record<string, ReturnType<typeof noteStore.getFileAiNote> & {}> = {}
+  for (const item of subjectNotes.value) {
+    if (item.noteKind === 'FILE_AI' && item.sourceId) entries[item.sourceId] = item
   }
-}
+  return entries
+})
+const standaloneNotes = computed(() => subjectNotes.value.filter((item) => item.noteKind === 'STANDALONE'))
 
-const initSubjectOutlineFromExisting = () => {
-  if (isSavingSubjectOutline.value || subjectOutlineHasUnsavedChanges()) return
-  const remote = subjectOverviewRecord.value?.outlineMarkdown ?? ''
-  subjectOutlineDraft.value = remote
-  subjectOutlineBaseline.value = remote
-}
-
-watch(isOutlineComposer, (val) => {
-  if (val) {
-    initSubjectOutlineFromExisting()
-    initAllFileOutlineDrafts()
-  }
+const activeEditorNote = computed(() => {
+  if (activeNoteId.value) return noteStore.getNoteById(activeNoteId.value)
+  if (!noteScopeContext.value) return null
+  if (noteScopeContext.value.kind === 'subject') return subjectAiNote.value
+  return noteStore.getFileAiNote(subjectId.value, noteScopeContext.value.id)
 })
 
-watch(() => subjectOverviewRecord.value?.outlineMarkdown, (newOutline) => {
-  if (isOutlineComposer.value && newOutline !== undefined) {
-    initSubjectOutlineFromExisting()
-  }
+const noteScopeKey = computed(() => {
+  const scope = noteScopeContext.value
+  return scope ? `${scope.kind}:${scope.id}` : `subject:${subjectId.value}`
 })
 
-watch([fileOverviewItems, fileOutlineSaves], () => {
-  if (!isOutlineComposer.value) return
-  for (const file of activeSourceFiles.value) {
-    if (fileOutlineSaves.value.has(file.id)) continue
-    if (fileDraftRevisions.value[file.id] !== file.ingestionRevision) {
-      initFileOutlineDraft(file)
-      continue
-    }
-    const generatedAt = getFileOverviewRecord(file)?.outlineGeneratedAt ?? null
-    const previousGeneratedAt = fileDraftOutlineGeneratedAt.value[file.id]
-    if (shouldAdoptGeneratedOutline(previousGeneratedAt, generatedAt, fileOutlineDraftHasUnsavedChanges(file.id))) {
-      initFileOutlineDraft(file)
-    }
+const activeNoteScopeResolved = computed<'FILE' | 'SUBJECT' | null>(() => {
+  const current = activeEditorNote.value
+  if (current?.noteKind === 'FILE_AI' && current.sourceId) return 'FILE'
+  if (current?.noteKind === 'SUBJECT_AI') return 'SUBJECT'
+  if (current) return null
+  if (noteScopeContext.value?.kind === 'file') return 'FILE'
+  if (noteScopeContext.value?.kind === 'subject') return 'SUBJECT'
+  return null
+})
+
+const activePendingAiUpdate = computed(() => {
+  const id = activeEditorNote.value?.id
+  return id ? noteStore.pendingAiUpdates[id] ?? null : null
+})
+
+const activeNoteAiGenerating = computed(() => {
+  if (activeNoteScopeResolved.value === 'SUBJECT') return subjectOverviewGenerating.value
+  if (activeNoteScopeResolved.value === 'FILE') {
+    const fileId = activeEditorNote.value?.sourceId || noteScopeContext.value?.id
+    return fileId ? generatingFileIds.value.has(fileId) : false
   }
-}, { deep: true, immediate: true })
+  return false
+})
+
+const activeNoteAiError = computed(() => {
+  if (activeNoteScopeResolved.value === 'SUBJECT') return subjectOverviewError.value
+  if (activeNoteScopeResolved.value === 'FILE') {
+    const fileId = activeEditorNote.value?.sourceId || noteScopeContext.value?.id
+    if (!fileId) return null
+    const file = activeSourceFiles.value.find((item) => item.id === fileId)
+    const record = file ? getFileOverviewRecord(file, true) : undefined
+    return fileOverviewManualErrors.value[fileId]
+      || (record?.status === 'FAILED' ? overviewFailureMessage(record.errorCode) : null)
+  }
+  return null
+})
+
+const canTriggerActiveNoteAi = computed(() => activeNoteScopeResolved.value !== null)
+
+const activeNoteContextTitle = computed(() => {
+  if (noteScopeContext.value?.kind === 'file') {
+    const file = activeSourceFiles.value.find((item) => item.id === noteScopeContext.value?.id)
+    return file ? `${file.name} · AI 笔记` : '材料笔记'
+  }
+  return `${activeSubject.value?.name || '本学科'} · AI 笔记`
+})
+
+const syncOverviewRecordsToNotes = async (
+  targetSubjectId: string,
+  files: SourceFileModel[],
+  records: Array<FileOverviewRecord | null>,
+  subjectOverview: SubjectOverviewRecord | null,
+) => {
+  if (!authStore.isAuthenticated || !targetSubjectId || subjectId.value !== targetSubjectId) return
+  if (subjectOverview && (subjectOverview.outlineMarkdown?.trim() || subjectOverview.summaryMarkdown?.trim())) {
+    const subjectTitle = activeSubject.value?.id === targetSubjectId
+      ? activeSubject.value.name
+      : subjectOverview.title || '学科'
+    await noteStore.syncOverviewToInitialNote({
+      subjectId: targetSubjectId,
+      scope: 'SUBJECT',
+      title: subjectTitle,
+      outlineMarkdown: subjectOverview.outlineMarkdown,
+      summaryMarkdown: subjectOverview.summaryMarkdown,
+      generatedAt: subjectOverview.summaryGeneratedAt ?? subjectOverview.outlineGeneratedAt ?? subjectOverview.updatedAt,
+    }).catch((error) => {
+      console.warn('[SubjectWorkspace] failed to bridge subject overview to note', error)
+    })
+  }
+  for (let index = 0; index < files.length; index++) {
+    const file = files[index]
+    const record = records[index]
+    if (!file || !record || file.subjectId !== targetSubjectId) continue
+    if (!hasUsableOverview(record)) continue
+    if (file.ingestionRevision && record.ingestionRevision !== file.ingestionRevision) continue
+    await noteStore.syncOverviewToInitialNote({
+      subjectId: targetSubjectId,
+      scope: 'FILE',
+      sourceId: file.id,
+      title: file.name,
+      outlineMarkdown: record.outlineMarkdown,
+      summaryMarkdown: record.summaryMarkdown,
+      sourceIngestionRevision: file.ingestionRevision ?? record.ingestionRevision,
+      generatedAt: record.summaryGeneratedAt ?? record.outlineGeneratedAt ?? record.updatedAt,
+    }).catch((error) => {
+      console.warn('[SubjectWorkspace] failed to bridge file overview to note', error)
+    })
+  }
+}
 
 watch(activeSourceFiles, async () => {
   if (!isComponentMounted) return
-  if (!await refreshOverviewCache().catch(() => false)) return
-  if (isOutlineComposer.value) {
-    initSubjectOutlineFromExisting()
-    initAllFileOutlineDrafts()
-  }
+  await refreshOverviewCache().catch(() => false)
 }, { deep: true })
 
-const saveCurrentOutline = async () => {
-  const repository = overviewRepository
-  const targetSubjectId = subjectId.value
-  if (!targetSubjectId || !repository || isSavingSubjectOutline.value
-    || repository.userId !== authStore.user?.id || repository.serverDeviceId !== authStore.serverDeviceId) return
-  const submittedDraft = subjectOutlineDraft.value
-  const outlineMarkdown = submittedDraft.trim()
-  if (!outlineMarkdown) {
-    ElMessage.warning('大纲内容不能为空')
+const openNoteInEditor = (noteId: string) => {
+  const note = noteStore.getNoteById(noteId)
+  if (!note) return
+  activeNoteId.value = note.id
+  noteScopeContext.value = note.noteKind === 'SUBJECT_AI'
+    ? { kind: 'subject', id: note.subjectId }
+    : note.noteKind === 'FILE_AI' && note.sourceId
+      ? { kind: 'file', id: note.sourceId }
+      : null
+  centerView.value = 'note'
+  closeUnpinnedDrawer()
+}
+
+const openSubjectAiNote = () => {
+  const existing = subjectAiNote.value
+  activeNoteId.value = existing?.id ?? null
+  noteScopeContext.value = { kind: 'subject', id: subjectId.value }
+  centerView.value = 'note'
+  closeUnpinnedDrawer()
+}
+
+const openFileAiNote = async (fileId: string) => {
+  await selectFile(fileId)
+  const existing = noteStore.getFileAiNote(subjectId.value, fileId)
+  activeNoteId.value = existing?.id ?? null
+  noteScopeContext.value = { kind: 'file', id: fileId }
+  centerView.value = 'note'
+  closeUnpinnedDrawer()
+}
+
+const openSelectedFileNote = () => {
+  if (!selectedFile.value) {
+    openSubjectAiNote()
     return
   }
-  const loginGeneration = authStore.loginGeneration
-  const save = Symbol()
-  subjectOutlineSave.value = save
-  const isStillCurrent = () => isComponentMounted && authStore.loginGeneration === loginGeneration
-    && overviewRepository === repository && subjectId.value === targetSubjectId && subjectOutlineSave.value === save
+  const existing = noteStore.getFileAiNote(subjectId.value, selectedFile.value.id)
+  activeNoteId.value = existing?.id ?? null
+  noteScopeContext.value = { kind: 'file', id: selectedFile.value.id }
+  centerView.value = 'note'
+  closeUnpinnedDrawer()
+}
+
+const switchToPreviewView = () => {
+  if (!selectedFile.value) return
+  centerView.value = 'preview'
+}
+
+const createStandaloneNote = async () => {
+  if (!subjectId.value) return
   try {
-    const fingerprint = subjectOverviewRecord.value?.inputFingerprint || 'manual-edit'
-    const record = await repository.saveSubjectOverviewPart({
-      subjectId: targetSubjectId,
-      mode: 'OUTLINE',
-      response: {
-        schemaVersion: 2,
-        title: subjectOverviewRecord.value?.title || '学科总览',
-        outlineMarkdown,
-        summaryMarkdown: subjectOverviewRecord.value?.summaryMarkdown || null,
-      },
-      inputFingerprint: fingerprint,
-      isStillCurrent,
+    const created = await noteStore.createNote({
+      subjectId: subjectId.value,
+      noteKind: 'STANDALONE',
+      title: '未命名笔记',
+      contentMarkdown: '',
     })
-    if (!isStillCurrent()) return
-    subjectOutlineBaseline.value = submittedDraft
-    subjectOverviewRecord.value = record
-    ElMessage.success('大纲已成功保存')
-  } catch (err) {
-    if (!isStillCurrent()) return
-    console.error('保存大纲失败:', err)
-    ElMessage.error('保存大纲失败，请重试')
-  } finally {
-    if (subjectOutlineSave.value === save) subjectOutlineSave.value = null
+    openNoteInEditor(created.id)
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '新建笔记失败')
   }
 }
 
-const saveFileOutline = async (fileId: string) => {
-  const repository = overviewRepository
-  const targetSubjectId = subjectId.value
-  const file = activeSourceFiles.value.find(f => f.id === fileId && f.subjectId === targetSubjectId)
-  const revision = file?.ingestionRevision
-  if (!file || !revision || fileDraftRevisions.value[fileId] !== revision
-    || !repository || fileOutlineSaves.value.has(fileId)
-    || repository.userId !== authStore.user?.id || repository.serverDeviceId !== authStore.serverDeviceId) return
+const createBlankNoteFromEditor = async () => {
+  if (!subjectId.value) return
+  try {
+    const scope = noteScopeContext.value
+    if (scope?.kind === 'file') {
+      const file = activeSourceFiles.value.find((item) => item.id === scope.id)
+      const created = await noteStore.createNote({
+        subjectId: subjectId.value,
+        sourceId: scope.id,
+        noteKind: 'FILE_AI',
+        title: file ? `${file.name} · 笔记` : '材料笔记',
+        contentMarkdown: '',
+        sourceIngestionRevision: file?.ingestionRevision ?? null,
+      })
+      activeNoteId.value = created.id
+      return
+    }
+    if (scope?.kind === 'subject') {
+      const created = await noteStore.createNote({
+        subjectId: subjectId.value,
+        noteKind: 'SUBJECT_AI',
+        title: `${activeSubject.value?.name || '本学科'} · AI 笔记`,
+        contentMarkdown: '',
+      })
+      activeNoteId.value = created.id
+      return
+    }
+    await createStandaloneNote()
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '创建笔记失败')
+  }
+}
 
-  const submittedDraft = fileOutlineDrafts.value[fileId] ?? ''
-  const outlineMarkdown = submittedDraft.trim()
-  if (!outlineMarkdown) {
-    ElMessage.warning('大纲内容不能为空')
+const handleSaveNote = async (payload: { noteId: string; title: string; contentMarkdown: string }) => {
+  try {
+    await noteStore.updateNote(payload.noteId, {
+      title: payload.title,
+      contentMarkdown: payload.contentMarkdown,
+    })
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '保存笔记失败')
+  }
+}
+
+const handleDeleteNote = async (noteId: string) => {
+  const target = noteStore.getNoteById(noteId)
+  if (!target) return
+  try {
+    await ElMessageBox.confirm(`确认删除笔记“${target.title}”吗？`, '删除笔记', {
+      confirmButtonText: '删除',
+      cancelButtonText: '取消',
+      type: 'warning',
+    })
+    await noteStore.deleteNote(noteId)
+    if (activeNoteId.value === noteId) {
+      activeNoteId.value = null
+      noteScopeContext.value = null
+      centerView.value = selectedFileId.value ? 'preview' : 'overview'
+    }
+    ElMessage.success('已删除笔记')
+  } catch (error) {
+    if (error === 'cancel') return
+    ElMessage.error(error instanceof Error ? error.message : '删除笔记失败')
+  }
+}
+
+const triggerActiveNoteAi = () => {
+  if (activeNoteScopeResolved.value === 'SUBJECT') {
+    void handleOutlineAi()
     return
   }
-  const loginGeneration = authStore.loginGeneration
-  const save = Symbol()
-  fileOutlineSaves.value.set(fileId, save)
-  const isStillCurrent = () => isComponentMounted && authStore.loginGeneration === loginGeneration
-    && overviewRepository === repository && subjectId.value === targetSubjectId
-    && fileOutlineSaves.value.get(fileId) === save
-    && activeSourceFiles.value.some(file => file.id === fileId && file.subjectId === targetSubjectId
-      && file.ingestionRevision === revision)
-  try {
-    const existingRecord = getFileOverviewRecord(file)
-
-    const updatedRecord = await repository.saveFileOverviewPart({
-      sourceId: fileId,
-      ingestionRevision: revision,
-      mode: 'OUTLINE',
-      response: {
-        schemaVersion: 2,
-        title: existingRecord?.title || file.name,
-        outlineMarkdown,
-        summaryMarkdown: existingRecord?.summaryMarkdown || null,
-      },
-      isStillCurrent,
-    })
-    if (!isStillCurrent()) return
-
-    fileDraftBaselines.value[fileId] = submittedDraft
-    fileDraftOutlineGeneratedAt.value[fileId] = updatedRecord.outlineGeneratedAt
-    fileOverviewRecords.value = {
-      ...fileOverviewRecords.value,
-      [fileId]: updatedRecord,
-    }
-    ElMessage.success(`《${file.name}》大纲已保存`)
-  } catch (err) {
-    if (!isStillCurrent()) return
-    console.error(`保存文件大纲失败 [${fileId}]:`, err)
-    ElMessage.error(`保存《${file.name}》大纲失败，请重试`)
-  } finally {
-    if (fileOutlineSaves.value.get(fileId) === save) fileOutlineSaves.value.delete(fileId)
+  if (activeNoteScopeResolved.value === 'FILE') {
+    const fileId = activeEditorNote.value?.sourceId || noteScopeContext.value?.id
+    if (fileId) void regenerateFileOverview({ fileId, mode: 'ALL' })
   }
+}
+
+const stopActiveNoteAi = () => {
+  if (activeNoteScopeResolved.value === 'SUBJECT') {
+    stopManualOverview('subject', subjectId.value)
+    return
+  }
+  if (activeNoteScopeResolved.value === 'FILE') {
+    const fileId = activeEditorNote.value?.sourceId || noteScopeContext.value?.id
+    if (fileId) stopManualOverview('file', fileId)
+  }
+}
+
+const handleApplyPendingAiUpdate = async (payload: { noteId: string; mode: 'APPEND' | 'REPLACE' }) => {
+  try {
+    await noteStore.applyPendingAiUpdate(payload.noteId, payload.mode)
+    ElMessage.success(payload.mode === 'APPEND' ? '已追加 AI 更新内容' : '已替换为最新 AI 笔记')
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '应用 AI 更新失败')
+  }
+}
+
+const handleDismissPendingAiUpdate = (noteId: string) => {
+  noteStore.dismissPendingAiUpdate(noteId)
 }
 
 const handleOutlineAi = async () => {
   const launchSubjectId = subjectId.value
-  tier2Open.value = true
-  subjectOverviewCollapsed.value = false
   subjectOverviewGenerating.value = true
   try {
     if (!await ensureOverviewRuntime() || !overviewGeneration) {
@@ -2003,8 +2069,6 @@ const handleOutlineAi = async () => {
 
 const handleSubjectOutlineRegenerate = async () => {
   const launchSubjectId = subjectId.value
-  tier2Open.value = true
-  subjectOverviewCollapsed.value = false
   subjectOverviewGenerating.value = true
   try {
     if (!await ensureOverviewRuntime() || !overviewGeneration) {
@@ -3555,6 +3619,9 @@ const handleDocSelectionChange = () => {
 onMounted(async () => {
   if (typeof window !== 'undefined') {
     document.addEventListener('selectionchange', handleDocSelectionChange)
+    if (typeof window.addEventListener === 'function') {
+      window.addEventListener('keydown', handleWorkspaceKeydown)
+    }
     unsubscribeOverviewCache = subscribeOverviewCacheUpdated(
       window,
       (detail) => Boolean(authStore.isAuthenticated && authStore.user?.id === detail.userId && authStore.serverDeviceId === detail.serverDeviceId),
@@ -3569,10 +3636,6 @@ onMounted(async () => {
             else subjectOverviewGenerating.value = false
           }
           if (!await refreshOverviewCache().catch(() => false)) return
-          if (isOutlineComposer.value) {
-            initSubjectOutlineFromExisting()
-            initAllFileOutlineDrafts()
-          }
         }
       }
     )
@@ -3624,10 +3687,8 @@ onMounted(async () => {
 watch(subjectId, async (newId) => {
   const switchGen = ++currentSubjectSwitchGen
   stopAllManualOverviews()
-  subjectOutlineSave.value = null
-  fileOutlineSaves.value.clear()
   if (newId) {
-    // 立即同步清空草稿、大纲与选中文件状态，杜绝任何异步间隙内新学科携带旧文件或旧草稿
+    // 立即同步清空草稿与选中文件状态，杜绝异步间隙内新学科携带旧状态
     selectedFileId.value = null
     selectedText.value = ''
     selectionPosition.value = null
@@ -3635,12 +3696,6 @@ watch(subjectId, async (newId) => {
     selectedAiSourceIds.value = []
     aiReferenceScope.value = 'SUBJECT'
     sourceStore.clearActiveSourceFiles()
-    subjectOutlineDraft.value = ''
-    subjectOutlineBaseline.value = ''
-    fileOutlineDrafts.value = {}
-    fileDraftBaselines.value = {}
-    fileDraftRevisions.value = {}
-    fileDraftOutlineGeneratedAt.value = {}
     selectedSummaryScope.value = null
     subjectOverviewRecord.value = null
     fileOverviewRecords.value = {}
@@ -3740,11 +3795,20 @@ watch(
 watch(centerView, (newView, oldView) => {
   if (oldView && oldView !== 'review' && oldView !== 'stats' && (newView === 'review' || newView === 'stats')) {
     lastWorkspaceState.value = {
-      view: oldView === 'blocks' || oldView === 'preview' || oldView === 'overview' ? oldView : (selectedFileId.value ? 'preview' : 'overview'),
+      view: oldView === 'blocks' || oldView === 'preview' || oldView === 'overview' || oldView === 'note'
+        ? oldView
+        : (selectedFileId.value ? 'preview' : 'overview'),
       tier2Open: tier2Open.value,
       tier2Mode: tier2Mode.value,
       selectedFileId: selectedFileId.value,
     }
+  }
+  if (newView === 'review' && oldView !== 'review') {
+    if (rightCollapsedBeforeReview.value === null) rightCollapsedBeforeReview.value = rightCollapsed.value
+    rightCollapsed.value = true
+  } else if (newView !== 'review' && oldView === 'review' && rightCollapsedBeforeReview.value !== null) {
+    rightCollapsed.value = rightCollapsedBeforeReview.value
+    rightCollapsedBeforeReview.value = null
   }
   const queryView = newView === 'review' || newView === 'stats' || newView === 'blocks' ? newView : undefined
   if (route.query.view === queryView) return
@@ -3758,16 +3822,61 @@ watch(() => route.query.view, (newView) => {
   if (newView === 'review' || newView === 'stats' || newView === 'blocks') {
     if (centerView.value !== 'review' && centerView.value !== 'stats' && (newView === 'review' || newView === 'stats')) {
       lastWorkspaceState.value = {
-        view: centerView.value === 'blocks' || centerView.value === 'preview' || centerView.value === 'overview' ? centerView.value : (selectedFileId.value ? 'preview' : 'overview'),
+        view: centerView.value === 'blocks' || centerView.value === 'preview' || centerView.value === 'overview' || centerView.value === 'note'
+          ? centerView.value
+          : (selectedFileId.value ? 'preview' : 'overview'),
         tier2Open: tier2Open.value,
         tier2Mode: tier2Mode.value,
         selectedFileId: selectedFileId.value,
       }
     }
     centerView.value = newView
-    tier2Open.value = false
+    closeUnpinnedDrawer()
   }
 })
+
+watch(
+  [() => subjectId.value, () => activeSubject.value?.name, () => centerView.value, () => tier2Open.value, () => tier2Mode.value, () => drawerPinned.value],
+  ([id, name, view, open, mode, pinned]) => {
+    if (id) workspaceNavStore.enterWorkspace(id, name || '')
+    workspaceNavStore.syncState({
+      subjectName: name || '',
+      activeView: view,
+      drawerOpen: open,
+      drawerMode: mode,
+      drawerPinned: pinned,
+    })
+  },
+  { immediate: true },
+)
+
+watch(() => subjectId.value, () => {
+  activeNoteId.value = null
+  noteScopeContext.value = null
+  if (centerView.value === 'note') {
+    centerView.value = 'overview'
+  }
+  void noteStore.loadLocalNotes()
+})
+
+watch(
+  () => workspaceNavStore.command,
+  (cmd) => {
+    if (!cmd) return
+    if (cmd.type === 'drawer') {
+      toggleTier2(cmd.mode)
+      return
+    }
+    centerView.value = cmd.section
+    closeUnpinnedDrawer()
+  },
+)
+
+const handleWorkspaceKeydown = (event: KeyboardEvent) => {
+  if (event.key === 'Escape' && tier2Open.value && !drawerPinned.value) {
+    tier2Open.value = false
+  }
+}
 
 onUnmounted(() => {
   if (streamSettleTimer) {
@@ -3778,7 +3887,9 @@ onUnmounted(() => {
   cancelProgrammaticScrollFrame()
   if (typeof window !== 'undefined') {
     document.removeEventListener('selectionchange', handleDocSelectionChange)
+    window.removeEventListener('keydown', handleWorkspaceKeydown)
   }
+  workspaceNavStore.leaveWorkspace()
   unsubscribeOverviewCache?.()
   unsubscribeOverviewCache = null
   isComponentMounted = false
@@ -3847,15 +3958,16 @@ onUnmounted(() => {
 
 /* ===== Root & Themes Overrides ===== */
 .workspace-container {
+  position: relative;
   display: flex;
   height: 100%;
   width: 100%;
   overflow: hidden;
-  background: var(--color-bg-secondary, #EEEEEE); /* 页面大背景 / 次级中性底 */
+  background: var(--color-bg-secondary, #EEEEEE);
   padding: calc(8px - var(--card-padding-reduction));
   gap: calc(8px - var(--layout-gap-reduction));
 
-  /* Zen Minimalist Theme override */
+  /* Editorial Minimalist Theme */
   --color-primary-accent: #8B9A6E;
   --color-primary-accent-hover: #76855B;
   --color-primary-light: rgba(139, 154, 110, 0.14);
@@ -3869,119 +3981,15 @@ html.dark .workspace-container {
   --workspace-card-shadow: 0 20px 48px -8px rgba(0, 0, 0, 0.45);
 }
 
-/* ===== Tier-1 Icon Strip ===== */
-.tier1-strip {
-  width: 76px;
-  height: 100%;
-  flex-shrink: 0;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  align-items: center;
-  padding: 22px 0 18px;
-  background: var(--color-bg-primary, #F7F2EB);
-  border-radius: 16px;
-  border: 0.5px solid var(--border-subtle, rgba(0, 0, 0, 0.06));
-  box-shadow: var(--workspace-card-shadow);
-  box-sizing: border-box;
+/* ===== Tier-2 Backdrop & Floating/Pinned Drawer ===== */
+.tier2-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 24;
+  background: rgba(24, 24, 22, 0.16);
+  backdrop-filter: blur(2px);
 }
 
-html.dark .tier1-strip {
-  background: var(--color-bg-secondary);
-  border-color: rgba(255, 255, 255, 0.08);
-}
-
-.tier1-top, .tier1-bottom {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 10px;
-  width: 100%;
-}
-
-.tier1-btn {
-  width: 62px;
-  height: 58px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  border: none;
-  background: transparent;
-  border-radius: 14px;
-  cursor: pointer;
-  color: var(--text-muted, #7A7A75);
-  transition: all 0.22s cubic-bezier(0.16, 1, 0.3, 1);
-  user-select: none;
-  padding: 0;
-}
-
-.tier1-btn svg {
-  stroke-width: 2;
-  transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-.tier1-btn-text {
-  font-size: 12px;
-  font-weight: 600;
-  line-height: 1;
-  letter-spacing: -0.01em;
-}
-
-.tier1-btn:hover {
-  background: rgba(0, 0, 0, 0.045);
-  color: var(--text-primary, #1C1C1A);
-  transform: translateY(-1px);
-}
-
-.tier1-btn:hover svg {
-  transform: scale(1.06);
-}
-
-html.dark .tier1-btn:hover {
-  background: rgba(255, 255, 255, 0.06);
-  color: #e6dfd8;
-}
-
-.tier1-btn:active {
-  transform: scale(0.94);
-}
-
-.tier1-btn.is-active {
-  background: var(--color-primary-light);
-  color: var(--color-primary-accent, #76855B);
-  font-weight: 700;
-  box-shadow: 0 3px 12px rgba(139, 154, 110, 0.16);
-  border-radius: 14px;
-}
-
-html.dark .tier1-btn.is-active {
-  background: rgba(163, 177, 155, 0.18);
-  color: #B4C4AA;
-  box-shadow: 0 3px 12px rgba(0, 0, 0, 0.35);
-}
-
-.subject-mini-icon {
-  width: 40px;
-  height: 40px;
-  border-radius: 12px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 19px;
-  background: linear-gradient(135deg, #8E9F70 0%, #768758 100%);
-  color: #ffffff;
-  box-shadow: 0 4px 12px rgba(118, 135, 88, 0.35);
-  transition: transform 0.24s cubic-bezier(0.16, 1, 0.3, 1);
-  cursor: default;
-}
-
-.subject-mini-icon:hover {
-  transform: scale(1.08) rotate(3deg);
-}
-
-/* ===== Tier-2 Drawer (Rounded Card) ===== */
 .tier2-drawer {
   height: 100%;
   flex-shrink: 0;
@@ -3992,11 +4000,30 @@ html.dark .tier1-btn.is-active {
   border: 0.5px solid var(--border-subtle, rgba(0, 0, 0, 0.06));
   box-shadow: var(--workspace-card-shadow);
   overflow: hidden;
-  transition: width 0.32s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.28s ease, border-width 0.28s ease;
+  transition: width 0.26s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.22s ease, transform 0.22s ease, border-width 0.22s ease;
   box-sizing: border-box;
 }
 
-.tier2-drawer:not(.is-open) {
+.tier2-drawer:not(.is-pinned) {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  bottom: 8px;
+  height: auto;
+  width: 320px;
+  max-width: calc(100% - 24px);
+  z-index: 30;
+  box-shadow: 0 22px 48px rgba(0, 0, 0, 0.16);
+}
+
+.tier2-drawer:not(.is-pinned):not(.is-open) {
+  transform: translateX(-16px);
+  opacity: 0;
+  pointer-events: none;
+  border-width: 0;
+}
+
+.tier2-drawer.is-pinned:not(.is-open) {
   width: 0 !important;
   opacity: 0;
   border-width: 0;
@@ -4006,6 +4033,248 @@ html.dark .tier1-btn.is-active {
 html.dark .tier2-drawer {
   background: var(--color-bg-secondary);
   border-color: rgba(255, 255, 255, 0.08);
+}
+
+html.dark .tier2-drawer:not(.is-pinned) {
+  box-shadow: 0 24px 54px rgba(0, 0, 0, 0.52);
+}
+
+.drawer-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.drawer-pin-btn {
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--border-subtle, rgba(0, 0, 0, 0.08));
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-muted);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+
+.drawer-pin-btn:hover {
+  color: var(--text-primary);
+  border-color: var(--border-default);
+}
+
+.drawer-pin-btn.is-pinned {
+  background: var(--color-primary-light);
+  border-color: rgba(139, 154, 110, 0.4);
+  color: var(--color-primary-accent);
+}
+
+.notes-drawer-list {
+  flex: 1;
+  overflow-y: auto;
+  padding: 0 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  scrollbar-width: none;
+}
+
+.notes-drawer-list::-webkit-scrollbar {
+  display: none;
+}
+
+.note-drawer-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.drawer-section-label {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-muted);
+  padding: 4px 4px 2px;
+  letter-spacing: 0.02em;
+}
+
+.note-drawer-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: var(--color-bg-tertiary, #FAF7F2);
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.note-drawer-card:hover {
+  border-color: var(--border-default);
+}
+
+.note-drawer-card.is-active {
+  border-color: rgba(139, 154, 110, 0.45);
+  background: var(--color-primary-light);
+}
+
+html.dark .note-drawer-card {
+  background: rgba(255, 255, 255, 0.035);
+}
+
+html.dark .note-drawer-card.is-active {
+  background: rgba(139, 154, 110, 0.18);
+}
+
+.note-drawer-card-main {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.note-drawer-card-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.note-drawer-card-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.note-drawer-badge {
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(120, 120, 114, 0.12);
+  color: var(--text-muted);
+}
+
+.note-drawer-badge.is-ready {
+  background: rgba(139, 154, 110, 0.18);
+  color: var(--color-primary-accent);
+}
+
+.note-drawer-badge.is-pending,
+.note-drawer-badge.is-stale {
+  background: rgba(200, 155, 109, 0.18);
+  color: #a66f34;
+}
+
+.note-drawer-badge.is-generating {
+  background: rgba(139, 154, 110, 0.22);
+  color: var(--color-primary-accent);
+}
+
+.note-drawer-badge.is-error {
+  background: rgba(208, 92, 92, 0.14);
+  color: #b44343;
+}
+
+.note-drawer-time {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.note-drawer-ai-btn {
+  flex-shrink: 0;
+  border: 1px solid var(--border-default);
+  border-radius: 7px;
+  padding: 3px 8px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.note-drawer-ai-btn:hover {
+  border-color: rgba(139, 154, 110, 0.5);
+  color: var(--color-primary-accent);
+}
+
+.note-drawer-conflict {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  background: rgba(200, 155, 109, 0.12);
+  font-size: 11px;
+  color: #a66f34;
+}
+
+.note-drawer-conflict span {
+  flex: 1;
+}
+
+.note-drawer-delete {
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.note-drawer-delete:hover {
+  background: rgba(208, 92, 92, 0.14);
+  color: #c24b4b;
+}
+
+.note-drawer-empty {
+  padding: 12px 10px;
+  border-radius: 10px;
+  border: 1px dashed var(--border-subtle);
+  font-size: 12px;
+  color: var(--text-muted);
+  text-align: center;
+}
+
+.center-view-switch {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px;
+  border-radius: var(--radius-full, 9999px);
+  border: 1px solid rgba(139, 154, 110, 0.22);
+  background: var(--color-bg-tertiary, #FAF7F2);
+}
+
+html.dark .center-view-switch {
+  background: var(--color-bg-secondary, #252422);
+  border-color: rgba(163, 177, 155, 0.25);
+}
+
+.center-view-tab {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  height: 26px;
+  padding: 0 12px;
+  border-radius: var(--radius-full, 9999px);
+  font-size: 12px;
+  font-weight: 650;
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+
+.center-view-tab.is-active {
+  background: var(--color-primary-accent, #8B9A6E);
+  color: #ffffff;
 }
 
 .drawer-content { display: flex; flex-direction: column; height: 100%; overflow: hidden; }
@@ -6689,14 +6958,6 @@ html.dark .chat-footer-btn {
 @media (max-width: 1080px) {
   .workspace-center {
     min-width: 320px;
-  }
-  .tier1-strip {
-    width: 64px;
-    padding: 16px 0 12px;
-  }
-  .tier1-btn {
-    width: 52px;
-    height: 50px;
   }
   .tier2-drawer.is-open {
     max-width: 240px;

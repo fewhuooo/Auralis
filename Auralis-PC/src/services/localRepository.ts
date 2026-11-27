@@ -71,7 +71,7 @@ export interface LocalScheduleMutationResolution {
 }
 
 export interface LocalSubjectCascadeResource extends LocalEntity<unknown> {
-  resourceType: 'SOURCE' | 'KNOWLEDGE_BLOCK' | 'TASK' | 'RELATION'
+  resourceType: 'SOURCE' | 'KNOWLEDGE_BLOCK' | 'TASK' | 'RELATION' | 'NOTE'
 }
 
 export interface LocalMutationSettlement extends LocalResourceKey {
@@ -874,7 +874,7 @@ export class LocalRepository {
    */
   async tombstoneSubjectChildren(subjectId: string, deletedAt = this.now()): Promise<LocalSubjectCascadeResource[]> {
     if (!subjectId.trim()) throw new Error('SUBJECT_ID_REQUIRED')
-    const childTypes = ['SOURCE', 'KNOWLEDGE_BLOCK', 'TASK', 'RELATION'] as const
+    const childTypes = ['SOURCE', 'KNOWLEDGE_BLOCK', 'TASK', 'RELATION', 'NOTE'] as const
     const ownsSubject = (resourceType: string, value: unknown): boolean => {
       if (!value || typeof value !== 'object' || Array.isArray(value)) return false
       const record = value as Record<string, unknown>
@@ -890,7 +890,7 @@ export class LocalRepository {
         const rows = await database.select<LocalResourceRow>(
           `SELECT resource_id, resource_type, user_id, version, deleted_at, sync_status, payload
            FROM local_resource_records
-           WHERE user_id = $1 AND resource_type IN ('SOURCE', 'KNOWLEDGE_BLOCK', 'TASK', 'RELATION')`,
+           WHERE user_id = $1 AND resource_type IN ('SOURCE', 'KNOWLEDGE_BLOCK', 'TASK', 'RELATION', 'NOTE')`,
           [this.userId],
         )
         const impacted: LocalSubjectCascadeResource[] = []

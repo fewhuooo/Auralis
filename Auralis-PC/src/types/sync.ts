@@ -44,4 +44,5 @@ export interface SyncSnapshotResponse {
   knowledgeBlocks: unknown[]
   tasks: unknown[]
   relations: unknown[]
+  notes: unknown[]
 }

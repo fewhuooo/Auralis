@@ -89,6 +89,26 @@ export interface TaskModel {
   deletedAt: string | null
 }
 
+export type NoteKind = 'FILE_AI' | 'SUBJECT_AI' | 'STANDALONE'
+
+export function isCanonicalNoteKind(value: unknown): value is NoteKind {
+  return value === 'FILE_AI' || value === 'SUBJECT_AI' || value === 'STANDALONE'
+}
+
+export interface NoteModel {
+  id: string
+  subjectId: string
+  sourceId?: string
+  noteKind: NoteKind
+  title: string
+  contentMarkdown: string
+  sourceIngestionRevision?: string
+  version: number
+  createdAt?: string
+  updatedAt?: string
+  deletedAt: string | null
+}
+
 export interface ReviewStateModel {
   id?: string
   knowledgeBlockId: string
@@ -177,6 +197,20 @@ export interface TaskDtoLike {
   dueAt?: string
   durationMinutes?: number | null
   sortKey?: string
+  version?: number
+  createdAt?: string
+  updatedAt?: string
+  deletedAt?: string | null
+}
+
+export interface NoteDtoLike {
+  id?: string
+  subjectId?: string
+  sourceId?: string | null
+  noteKind?: NoteKind
+  title?: string
+  contentMarkdown?: string
+  sourceIngestionRevision?: string | null
   version?: number
   createdAt?: string
   updatedAt?: string
@@ -332,6 +366,48 @@ export function mapReviewStateView(view: ReviewStateDtoLike): ReviewStateModel {
     version: view.version ?? 0,
     createdAt: view.createdAt,
   }
+}
+
+export function mapNoteView(view: NoteDtoLike): NoteModel {
+  return {
+    id: requiredId(view.id, 'Note'),
+    subjectId: view.subjectId || '',
+    sourceId: view.sourceId || undefined,
+    noteKind: isCanonicalNoteKind(view.noteKind) ? view.noteKind : 'STANDALONE',
+    title: view.title?.trim() || '未命名笔记',
+    contentMarkdown: typeof view.contentMarkdown === 'string' ? view.contentMarkdown : '',
+    sourceIngestionRevision: view.sourceIngestionRevision || undefined,
+    version: view.version ?? 0,
+    createdAt: view.createdAt,
+    updatedAt: view.updatedAt,
+    deletedAt: view.deletedAt ?? null,
+  }
+}
+
+/** Merges Overview AI outline and summary outputs into an initial Markdown note body without fabricating blank sections. */
+export function composeInitialNoteMarkdown(input: {
+  title?: string | null
+  outlineMarkdown?: string | null
+  summaryMarkdown?: string | null
+}): string {
+  const outline = input.outlineMarkdown?.trim() ?? ''
+  const summary = input.summaryMarkdown?.trim() ?? ''
+  if (!outline && !summary) return ''
+
+  const sections: string[] = []
+  if (summary) {
+    const hasHeading = /^#{1,3}\s+/m.test(summary)
+    sections.push(hasHeading ? summary : `## 核心总结\n\n${summary}`)
+  }
+  if (outline) {
+    const hasHeading = /^#{1,3}\s+/m.test(outline)
+    sections.push(hasHeading ? outline : `## 结构大纲\n\n${outline}`)
+  }
+
+  const body = sections.join('\n\n')
+  const title = input.title?.trim() ?? ''
+  if (!title || /^#\s+/.test(body)) return body
+  return `# ${title}\n\n${body}`
 }
 
 export function mapStatsOverviewView(view: StatsOverviewDtoLike): StatsOverviewModel {

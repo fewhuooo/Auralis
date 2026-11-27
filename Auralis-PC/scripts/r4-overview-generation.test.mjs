@@ -1096,13 +1096,13 @@ test('runtime and SourceStore trigger file generation after READY and retry on r
   assert.match(runtime, /this\.snapshot\.overviewGeneration\.cancelAll\(\)/)
 })
 
-test('existing Subject and summaryMarkdown Overview Stop controls release only their view-owned handles', async () => {
+test('existing Subject and Note Overview Stop controls release only their view-owned handles', async () => {
   const workspace = await source('src/views/SubjectWorkspace/index.vue')
   const subjectSection = await source('src/components/subject/SubjectOverviewSection.vue')
   const fileList = await source('src/components/subject/FileOutlineList.vue')
   const summaryMarkdown = await source('src/components/subject/OverviewSummaryView.vue')
-  assert.match(workspace, /@stop="stopManualOverview\('subject', subjectId\)"/)
-  assert.match(workspace, /@stop="summaryTarget && stopManualOverview\(summaryTarget\.kind, summaryTarget\.id\)"/)
+  assert.match(workspace, /stopManualOverview\('subject', subjectId\)/)
+  assert.match(workspace, /@stop-ai="stopActiveNoteAi"/)
   assert.match(subjectSection, /aria-label="停止学科总览生成"/)
   assert.match(summaryMarkdown, /aria-label="停止当前总览生成"/)
   assert.match(fileList, /emit\('regenerate', \{ fileId: file\.id, mode: 'OUTLINE' \}\)/)

@@ -238,7 +238,7 @@ test('SubjectWorkspace uses FilePreview and the shared upload accept list', () =
   assert.match(source, /SUPPORTED_UPLOAD_EXTENSIONS/)
   assert.match(source, /:accept="SUPPORTED_UPLOAD_EXTENSIONS\.join\('\,'\)"/)
   assert.match(source, /validateUploadFile/)
-  assert.match(source, /@click="selectFile\(file\.id\)"/)
+  assert.match(source, /@click="selectFile\(file\.id\)/)
 })
 
 test('SubjectWorkspace keeps preview controls outside the bare renderer', () => {
@@ -401,16 +401,16 @@ test('SubjectWorkspace promotes a subject-only fallback when the matching runtim
   assert.match(ensureSource, /if \(overviewGeneration !== matchingRuntime\.overviewGeneration\) overviewGeneration = matchingRuntime\.overviewGeneration/)
 })
 
-test('SubjectWorkspace renders files directly and can replace the middle preview with a local AI summary', () => {
+test('SubjectWorkspace renders files directly and supports switching into full-screen Markdown notes', () => {
   const workspacePath = path.resolve('src/views/SubjectWorkspace/index.vue')
   const source = fs.readFileSync(workspacePath, 'utf8')
   const previewSource = fs.readFileSync(path.resolve('src/components/FilePreview.vue'), 'utf8')
   assert.match(source, /centerView === 'preview'/)
   assert.match(source, /:bare="true"/)
   assert.match(previewSource, /<header v-if="!bare" class="file-preview-header">/)
-  assert.match(source, /centerView = 'blocks'/)
-  assert.match(source, /centerView === 'summary'/)
-  assert.match(source, /OverviewSummaryView/)
+  assert.match(source, /centerView\.value\s*=\s*'preview'/)
+  assert.match(source, /centerView === 'note'/)
+  assert.match(source, /WorkspaceNoteEditor/)
   assert.doesNotMatch(source, /Markdown 文件/)
 })
 

@@ -10,7 +10,7 @@ import type {
   SyncSnapshotResponse,
 } from '@/types/sync'
 
-const RESOURCE_TYPES = new Set(['SUBJECT', 'SOURCE', 'KNOWLEDGE_BLOCK', 'TASK', 'RELATION'])
+const RESOURCE_TYPES = new Set(['SUBJECT', 'SOURCE', 'KNOWLEDGE_BLOCK', 'TASK', 'RELATION', 'NOTE'])
 const PUSH_MUTATION_TYPES = new Set([
   'CREATE', 'UPDATE', 'DELETE', 'RESTORE', 'SCHEDULE_INSERTION', 'SCHEDULE_SWAP',
 ])
@@ -98,6 +98,7 @@ function normalizeSnapshotResponse(response: Partial<SyncSnapshotResponse>): Syn
     knowledgeBlocks: Array.isArray(response.knowledgeBlocks) ? response.knowledgeBlocks : [],
     tasks: Array.isArray(response.tasks) ? response.tasks : [],
     relations: Array.isArray(response.relations) ? response.relations : [],
+    notes: Array.isArray(response.notes) ? response.notes : [],
   }
 }
 

@@ -1,0 +1,325 @@
+import assert from 'node:assert/strict'
+import { register } from 'node:module'
+import test from 'node:test'
+import { composeInitialNoteMarkdown, mapNoteView } from '../src/services/domainMappers.ts'
+
+const srcRootUrl = new URL('../src/', import.meta.url).href
+const loaderCode = `
+export async function resolve(specifier, context, nextResolve) {
+  if (specifier.startsWith('@/')) {
+    const root = '${srcRootUrl}';
+    const subPath = specifier.slice(2);
+    const withExt = subPath.endsWith('.ts') ? subPath : subPath + '.ts';
+    return nextResolve(new URL(withExt, root).href, context);
+  }
+  if ((specifier.startsWith('./') || specifier.startsWith('../'))
+    && context.parentURL && !/\\.(?:ts|js|mjs)$/.test(specifier)) {
+    return nextResolve(new URL(specifier + '.ts', context.parentURL).href, context);
+  }
+  return nextResolve(specifier, context);
+}
+`
+register(`data:text/javascript;base64,${Buffer.from(loaderCode).toString('base64')}`, import.meta.url)
+
+const { createPinia, setActivePinia } = await import('pinia')
+const { useAuthStore } = await import('../src/store/useAuthStore.ts')
+const { useSyncStore } = await import('../src/store/useSyncStore.ts')
+const { useNoteStore } = await import('../src/store/useNoteStore.ts')
+const { useWorkspaceNavStore } = await import('../src/store/useWorkspaceNavStore.ts')
+const { getLocalRepository } = await import('../src/services/localDb.ts')
+const { createMemoryStorage, LocalRepository } = await import('../src/services/localRepository.ts')
+const { runSyncCycle } = await import('../src/services/syncCycle.ts')
+const { orderMutationsForPush } = await import('../src/services/syncOrdering.ts')
+
+let fixtureSeq = 0
+
+async function createNoteFixture(tag = 'notes') {
+  const id = ++fixtureSeq
+  const userId = `${tag}-user-${id}-${Date.now()}`
+  const serverDeviceId = `${tag}-device-${id}-${Date.now()}`
+  setActivePinia(createPinia())
+
+  const authStore = useAuthStore()
+  authStore.user = { id: userId, email: `${userId}@example.test` }
+  authStore.tokens = { accessToken: 'note-access', refreshToken: 'note-refresh' }
+  authStore.authStatus = 'authenticated'
+  authStore.serverDeviceId = serverDeviceId
+
+  const syncStore = useSyncStore()
+  const syncRequests = []
+  syncStore.requestBackgroundSync = (reason) => syncRequests.push(reason)
+
+  const repository = await getLocalRepository(userId, serverDeviceId)
+  const noteStore = useNoteStore()
+  return { authStore, syncStore, syncRequests, repository, noteStore, userId, serverDeviceId }
+}
+
+test('composeInitialNoteMarkdown merges overview summary and outline cleanly and returns empty when blank', () => {
+  assert.equal(composeInitialNoteMarkdown({ title: 'Alg', outlineMarkdown: '  ', summaryMarkdown: null }), '')
+
+  const merged = composeInitialNoteMarkdown({
+    title: '图论基础',
+    summaryMarkdown: '最短路算法核心要点与复杂度对比。',
+    outlineMarkdown: '- Dijkstra\n- Bellman-Ford',
+  })
+  assert.match(merged, /^# 图论基础/)
+  assert.match(merged, /## 核心总结/)
+  assert.match(merged, /## 结构大纲/)
+  assert.match(merged, /- Dijkstra/)
+
+  const mapped = mapNoteView({
+    id: 'n-1',
+    subjectId: 's-1',
+    sourceId: 'src-1',
+    noteKind: 'FILE_AI',
+    title: '图论笔记',
+    contentMarkdown: merged,
+    sourceIngestionRevision: 'rev-1',
+    version: 2,
+  })
+  assert.equal(mapped.noteKind, 'FILE_AI')
+  assert.equal(mapped.sourceId, 'src-1')
+  assert.equal(mapped.version, 2)
+})
+
+test('useNoteStore persists CRUD locally with NOTE mutations, survives reload, and tombstones on subject cascade', async () => {
+  const { repository, noteStore, syncRequests } = await createNoteFixture('crud')
+
+  const subjectNote = await noteStore.createNote({
+    subjectId: 'subj-1',
+    noteKind: 'SUBJECT_AI',
+    title: '数据结构 · AI 笔记',
+    contentMarkdown: '# 总览\n\n初始正文',
+  })
+  const standalone = await noteStore.createNote({
+    subjectId: 'subj-1',
+    noteKind: 'STANDALONE',
+    title: '错题总结',
+    contentMarkdown: '第一条思考',
+  })
+
+  assert.equal(syncRequests.length, 2)
+  assert.deepEqual(
+    noteStore.notesForSubject('subj-1').map((n) => n.id),
+    [subjectNote.id, standalone.id],
+  )
+
+  await noteStore.appendToNote(standalone.id, '补充边界情况')
+  assert.equal(noteStore.getNoteById(standalone.id)?.contentMarkdown, '第一条思考\n\n补充边界情况')
+
+  await noteStore.updateNote(standalone.id, { title: '错题深入总结' })
+  const rowsAfterUpdate = await repository.list('NOTE', { includeDeleted: false })
+  assert.equal(rowsAfterUpdate.length, 2)
+  const pendingMutations = await repository.listUnresolved('NOTE')
+  assert.equal(pendingMutations.some((m) => m.resourceType === 'NOTE' && m.resourceId === standalone.id), true)
+
+  // Deleting standalone removes it from reactive notes and writes DELETE mutation
+  const deleted = await noteStore.deleteNote(standalone.id)
+  assert.equal(deleted, true)
+  assert.equal(noteStore.getNoteById(standalone.id), null)
+
+  // Cascading subject delete tombstones remaining SUBJECT_AI note locally
+  const impacted = await repository.tombstoneSubjectChildren('subj-1')
+  assert.ok(impacted.some((item) => item.resourceType === 'NOTE' && item.id === subjectNote.id))
+  await noteStore.loadLocalNotes()
+  assert.equal(noteStore.notesForSubject('subj-1').length, 0)
+})
+
+test('useNoteStore clears notes and pending AI updates synchronously when loginGeneration switches', async () => {
+  const { authStore, noteStore } = await createNoteFixture('auth-switch')
+
+  const created = await noteStore.syncOverviewToInitialNote({
+    subjectId: 'subj-auth',
+    scope: 'FILE',
+    sourceId: 'src-auth',
+    title: '编译原理',
+    summaryMarkdown: '初始总结',
+    sourceIngestionRevision: 'rev-1',
+  })
+  assert.ok(created)
+  await noteStore.updateNote(created.id, { contentMarkdown: '手动修改过的内容' })
+  await noteStore.syncOverviewToInitialNote({
+    subjectId: 'subj-auth',
+    scope: 'FILE',
+    sourceId: 'src-auth',
+    title: '编译原理',
+    summaryMarkdown: '更新后的 AI 总结',
+    sourceIngestionRevision: 'rev-2',
+  })
+  assert.ok(noteStore.pendingAiUpdates[created.id])
+
+  authStore.user = { id: 'another-user', email: 'other@example.test' }
+  authStore.serverDeviceId = 'another-device'
+  authStore.loginGeneration = Symbol('next-login')
+
+  // Must be cleared synchronously on flush without waiting an async tick
+  assert.equal(noteStore.notes.length, 0)
+  assert.deepEqual(noteStore.pendingAiUpdates, {})
+})
+
+test('syncOverviewToInitialNote bridges AI output non-destructively across create, auto-update, conflict banner, append/replace, and dismiss', async () => {
+  const { noteStore } = await createNoteFixture('bridge')
+
+  // 1. Creates FILE_AI note when missing
+  const created = await noteStore.syncOverviewToInitialNote({
+    subjectId: 'subj-b',
+    scope: 'FILE',
+    sourceId: 'src-b',
+    title: '操作系统',
+    outlineMarkdown: '- 进程\n- 内存',
+    summaryMarkdown: '第一版总结',
+    sourceIngestionRevision: 'rev-1',
+    generatedAt: 't1',
+  })
+  assert.ok(created)
+  assert.equal(created.noteKind, 'FILE_AI')
+  assert.equal(created.sourceId, 'src-b')
+  assert.match(created.contentMarkdown, /第一版总结/)
+
+  // 2. Auto-updates in place when user has not edited
+  const updated = await noteStore.syncOverviewToInitialNote({
+    subjectId: 'subj-b',
+    scope: 'FILE',
+    sourceId: 'src-b',
+    title: '操作系统',
+    outlineMarkdown: '- 进程\n- 内存\n- 文件系统',
+    summaryMarkdown: '第二版总结',
+    sourceIngestionRevision: 'rev-2',
+    generatedAt: 't2',
+  })
+  assert.ok(updated)
+  assert.equal(updated.id, created.id)
+  assert.match(updated.contentMarkdown, /第二版总结/)
+  assert.equal(noteStore.pendingAiUpdates[created.id], undefined)
+
+  // 3. Protects manual edits by queuing pendingAiUpdates instead of overwriting
+  await noteStore.updateNote(created.id, { contentMarkdown: '我手写的课堂重点笔记' })
+  await noteStore.syncOverviewToInitialNote({
+    subjectId: 'subj-b',
+    scope: 'FILE',
+    sourceId: 'src-b',
+    title: '操作系统',
+    summaryMarkdown: '第三版 AI 总结',
+    sourceIngestionRevision: 'rev-3',
+    generatedAt: 't3',
+  })
+  assert.equal(noteStore.getNoteById(created.id)?.contentMarkdown, '我手写的课堂重点笔记')
+  assert.ok(noteStore.pendingAiUpdates[created.id])
+  assert.match(noteStore.pendingAiUpdates[created.id].contentMarkdown, /第三版 AI 总结/)
+
+  // 4. Dismiss hides the exact same AI version without re-triggering
+  noteStore.dismissPendingAiUpdate(created.id)
+  assert.equal(noteStore.pendingAiUpdates[created.id], undefined)
+  await noteStore.syncOverviewToInitialNote({
+    subjectId: 'subj-b',
+    scope: 'FILE',
+    sourceId: 'src-b',
+    title: '操作系统',
+    summaryMarkdown: '第三版 AI 总结',
+    sourceIngestionRevision: 'rev-3',
+    generatedAt: 't3',
+  })
+  assert.equal(noteStore.pendingAiUpdates[created.id], undefined)
+
+  // 5. Newer AI version triggers banner again; APPEND keeps manual text and adds AI content
+  await noteStore.syncOverviewToInitialNote({
+    subjectId: 'subj-b',
+    scope: 'FILE',
+    sourceId: 'src-b',
+    title: '操作系统',
+    summaryMarkdown: '第四版 AI 总结',
+    sourceIngestionRevision: 'rev-4',
+    generatedAt: 't4',
+  })
+  assert.ok(noteStore.pendingAiUpdates[created.id])
+  await noteStore.applyPendingAiUpdate(created.id, 'APPEND')
+  const afterAppend = noteStore.getNoteById(created.id)?.contentMarkdown ?? ''
+  assert.match(afterAppend, /我手写的课堂重点笔记/)
+  assert.match(afterAppend, /第四版 AI 总结/)
+  assert.equal(noteStore.pendingAiUpdates[created.id], undefined)
+
+  // 6. Newer AI version with REPLACE replaces body cleanly
+  await noteStore.syncOverviewToInitialNote({
+    subjectId: 'subj-b',
+    scope: 'FILE',
+    sourceId: 'src-b',
+    title: '操作系统',
+    summaryMarkdown: '第五版 AI 全量重写',
+    sourceIngestionRevision: 'rev-5',
+    generatedAt: 't5',
+  })
+  await noteStore.applyPendingAiUpdate(created.id, 'REPLACE')
+  const afterReplace = noteStore.getNoteById(created.id)?.contentMarkdown ?? ''
+  assert.doesNotMatch(afterReplace, /我手写的课堂重点笔记/)
+  assert.match(afterReplace, /第五版 AI 全量重写/)
+})
+
+test('syncOrdering orders NOTE mutations accurately and runSyncCycle bootstraps NOTE snapshots', async () => {
+  const orderedCreate = orderMutationsForPush([
+    { clientMutationId: 'm-note', resourceType: 'NOTE', resourceId: 'n1', mutationType: 'CREATE', baseVersion: 0, payload: {}, status: 'pending', createdAt: '2026-01-01T00:00:00Z' },
+    { clientMutationId: 'm-subj', resourceType: 'SUBJECT', resourceId: 's1', mutationType: 'CREATE', baseVersion: 0, payload: {}, status: 'pending', createdAt: '2026-01-01T00:00:01Z' },
+    { clientMutationId: 'm-src', resourceType: 'SOURCE', resourceId: 'f1', mutationType: 'CREATE', baseVersion: 0, payload: {}, status: 'pending', createdAt: '2026-01-01T00:00:02Z' },
+  ])
+  assert.deepEqual(orderedCreate.map((m) => m.resourceType), ['SUBJECT', 'SOURCE', 'NOTE'])
+
+  const orderedDelete = orderMutationsForPush([
+    { clientMutationId: 'd-subj', resourceType: 'SUBJECT', resourceId: 's1', mutationType: 'DELETE', baseVersion: 1, payload: {}, status: 'pending', createdAt: '2026-01-01T00:00:00Z' },
+    { clientMutationId: 'd-note', resourceType: 'NOTE', resourceId: 'n1', mutationType: 'DELETE', baseVersion: 1, payload: {}, status: 'pending', createdAt: '2026-01-01T00:00:01Z' },
+    { clientMutationId: 'd-src', resourceType: 'SOURCE', resourceId: 'f1', mutationType: 'DELETE', baseVersion: 1, payload: {}, status: 'pending', createdAt: '2026-01-01T00:00:02Z' },
+  ])
+  assert.deepEqual(orderedDelete.map((m) => m.resourceType), ['NOTE', 'SOURCE', 'SUBJECT'])
+
+  const repository = new LocalRepository('note-sync-user', 'note-sync-device', { storage: createMemoryStorage() })
+  const syncResult = await runSyncCycle({
+    repository,
+    serverDeviceId: 'note-sync-device',
+    api: {
+      async pushChanges() { return { results: [], serverCursor: null } },
+      async pullChanges() { return { changes: [], nextCursor: null, hasMore: false, resetRequired: false } },
+      async getSnapshot() {
+        return {
+          snapshotCursor: 'cursor-notes-1',
+          subjects: [],
+          sources: [],
+          knowledgeBlocks: [],
+          tasks: [],
+          relations: [],
+          notes: [{ id: 'n-snap', subjectId: 's1', noteKind: 'STANDALONE', title: 'Snap', contentMarkdown: 'Body', version: 1, deletedAt: null }],
+        }
+      },
+    },
+  })
+  assert.ok(syncResult.changedResourceTypes.has('NOTE'))
+  assert.equal((await repository.read('NOTE', 'n-snap'))?.value.title, 'Snap')
+})
+
+test('useWorkspaceNavStore defaults drawer closed, toggles pin, and emits monotonic nav commands', () => {
+  setActivePinia(createPinia())
+  const nav = useWorkspaceNavStore()
+
+  assert.equal(nav.drawerOpen, false)
+  assert.equal(nav.drawerPinned, false)
+
+  nav.enterWorkspace('subj-9', '离散数学')
+  assert.equal(nav.subjectId, 'subj-9')
+  assert.equal(nav.subjectName, '离散数学')
+
+  nav.togglePin()
+  assert.equal(nav.drawerPinned, true)
+
+  nav.requestDrawer('notes')
+  const seq1 = nav.command?.seq ?? 0
+  nav.requestDrawer('notes')
+  assert.equal(nav.command?.seq, seq1 + 1)
+  assert.equal(nav.command?.type, 'drawer')
+
+  nav.requestSection('review')
+  assert.equal(nav.command?.type, 'section')
+  assert.equal(nav.command?.section, 'review')
+
+  nav.leaveWorkspace()
+  assert.equal(nav.subjectId, null)
+  assert.equal(nav.subjectName, '')
+  assert.equal(nav.drawerOpen, false)
+  assert.equal(nav.drawerPinned, false)
+})

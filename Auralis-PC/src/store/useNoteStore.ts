@@ -1,0 +1,678 @@
+import { ref, watch } from 'vue'
+import { defineStore } from 'pinia'
+import type { NoteCreateRequest, NoteKind, NoteUpdateRequest, NoteView } from '@/api/useNoteApi'
+import {
+  composeInitialNoteMarkdown,
+  isCanonicalNoteKind,
+  mapNoteView,
+  type NoteModel,
+} from '@/services/domainMappers'
+import { getLocalRepository } from '@/services/localDb'
+import { subscribeProjectionChange } from '@/services/localProjectionEvents'
+import type { LocalRepository } from '@/services/localRepository'
+import { createStableMutation } from '@/services/offlineWritePolicy'
+import { useAuthStore } from '@/store/useAuthStore'
+import { useSyncStore } from '@/store/useSyncStore'
+import { uuidv7 } from '@/utils/uuid'
+
+export interface NoteItem extends NoteModel {
+  sync_status: 'synced' | 'pending_create' | 'pending_update' | 'pending_delete' | 'conflict'
+}
+
+export interface PendingAiNoteUpdate {
+  noteId: string
+  title: string
+  contentMarkdown: string
+  sourceIngestionRevision: string | null
+  generatedAt: string | null
+}
+
+export interface CreateNoteInput {
+  id?: string
+  subjectId: string
+  sourceId?: string | null
+  noteKind: NoteKind
+  title: string
+  contentMarkdown?: string
+  sourceIngestionRevision?: string | null
+}
+
+export interface OverviewNoteBridgeInput {
+  subjectId: string
+  scope: 'FILE' | 'SUBJECT'
+  sourceId?: string | null
+  title: string
+  outlineMarkdown?: string | null
+  summaryMarkdown?: string | null
+  sourceIngestionRevision?: string | null
+  generatedAt?: string | null
+}
+
+interface AiBaselineEntry {
+  baselineMarkdown: string
+  generatedAt: string | null
+  sourceIngestionRevision: string | null
+  dismissedHash?: string | null
+}
+
+const NOTE_KIND_ORDER: Record<NoteKind, number> = {
+  SUBJECT_AI: 0,
+  FILE_AI: 1,
+  STANDALONE: 2,
+}
+
+const memoryBaselines = new Map<string, Record<string, AiBaselineEntry>>()
+
+function baselineStorageKey(userId: string, serverDeviceId: string): string {
+  return `auralis:note-ai-baselines:${userId}:${serverDeviceId}`
+}
+
+function readBaselines(userId: string, serverDeviceId: string): Record<string, AiBaselineEntry> {
+  const key = baselineStorageKey(userId, serverDeviceId)
+  if (typeof localStorage !== 'undefined') {
+    try {
+      const raw = localStorage.getItem(key)
+      if (raw) {
+        const parsed = JSON.parse(raw) as unknown
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          return parsed as Record<string, AiBaselineEntry>
+        }
+      }
+    } catch {
+      // Fallback to in-memory map if storage is restricted.
+    }
+  }
+  return { ...(memoryBaselines.get(key) ?? {}) }
+}
+
+function writeBaselines(userId: string, serverDeviceId: string, next: Record<string, AiBaselineEntry>): void {
+  const key = baselineStorageKey(userId, serverDeviceId)
+  memoryBaselines.set(key, next)
+  if (typeof localStorage !== 'undefined') {
+    try {
+      localStorage.setItem(key, JSON.stringify(next))
+    } catch {
+      // Non-fatal in quota-limited or SSR environments.
+    }
+  }
+}
+
+function hashMarkdown(value: string): string {
+  let hash = 0x811c9dc5
+  for (let index = 0; index < value.length; index++) {
+    hash ^= value.charCodeAt(index)
+    hash = Math.imul(hash, 0x01000193)
+  }
+  return `${value.length}:${(hash >>> 0).toString(16)}`
+}
+
+function noteDto(model: NoteModel): NoteView {
+  return {
+    id: model.id,
+    subjectId: model.subjectId,
+    sourceId: model.sourceId,
+    noteKind: model.noteKind,
+    title: model.title,
+    contentMarkdown: model.contentMarkdown,
+    sourceIngestionRevision: model.sourceIngestionRevision,
+    version: model.version,
+    createdAt: model.createdAt,
+    updatedAt: model.updatedAt,
+    deletedAt: model.deletedAt || undefined,
+  }
+}
+
+function createPayload(model: NoteModel): NoteCreateRequest {
+  return {
+    baseVersion: 0,
+    subjectId: model.subjectId,
+    sourceId: model.sourceId,
+    noteKind: model.noteKind,
+    title: model.title,
+    contentMarkdown: model.contentMarkdown,
+    sourceIngestionRevision: model.sourceIngestionRevision,
+  }
+}
+
+function updatePayload(model: NoteModel): NoteUpdateRequest {
+  return {
+    ...createPayload(model),
+    baseVersion: model.version,
+  }
+}
+
+function dtoFromLocal(value: unknown): NoteModel | null {
+  if (!value || typeof value !== 'object') return null
+  const candidate = value as NoteView
+  if (typeof candidate.id !== 'string' || typeof candidate.subjectId !== 'string') return null
+  if (!isCanonicalNoteKind(candidate.noteKind)) return null
+  return mapNoteView(candidate)
+}
+
+function toNoteItem(model: NoteModel, syncStatus: NoteItem['sync_status'] = 'synced'): NoteItem {
+  return {
+    ...model,
+    sync_status: syncStatus,
+  }
+}
+
+function mapRepoSyncStatus(status: string, mutationType?: 'CREATE' | 'UPDATE' | 'DELETE'): NoteItem['sync_status'] {
+  if (status === 'conflict') return 'conflict'
+  if (status === 'pending' || status === 'error') {
+    if (mutationType === 'CREATE') return 'pending_create'
+    if (mutationType === 'DELETE') return 'pending_delete'
+    return 'pending_update'
+  }
+  return 'synced'
+}
+
+function sortNotes(items: NoteItem[]): NoteItem[] {
+  return [...items].sort((a, b) => {
+    const kindDiff = NOTE_KIND_ORDER[a.noteKind] - NOTE_KIND_ORDER[b.noteKind]
+    if (kindDiff !== 0) return kindDiff
+    const aTime = a.updatedAt ? Date.parse(a.updatedAt) : 0
+    const bTime = b.updatedAt ? Date.parse(b.updatedAt) : 0
+    const timeDiff = (Number.isFinite(bTime) ? bTime : 0) - (Number.isFinite(aTime) ? aTime : 0)
+    if (timeDiff !== 0) return timeDiff
+    return a.title.localeCompare(b.title)
+  })
+}
+
+function clientMutation(
+  resourceId: string,
+  mutationType: 'CREATE' | 'UPDATE' | 'DELETE',
+  baseVersion: number,
+  payload: Record<string, unknown>,
+) {
+  return createStableMutation({
+    clientMutationId: uuidv7(),
+    resourceType: 'NOTE' as const,
+    resourceId,
+    mutationType,
+    baseVersion,
+    payload,
+  })
+}
+
+/** Local-first Note store synchronized via `NOTE` Sync mutations and bridged from Overview AI results. */
+export const useNoteStore = defineStore('note', () => {
+  const notes = ref<NoteItem[]>([])
+  const pendingAiUpdates = ref<Record<string, PendingAiNoteUpdate>>({})
+  const isLoading = ref(false)
+  const isSaving = ref(false)
+  const lastError = ref<string | null>(null)
+  const writeQueues = new Map<string, Promise<void>>()
+
+  function withSerializedKey<T>(key: string, operation: () => Promise<T>): Promise<T> {
+    const previous = writeQueues.get(key) ?? Promise.resolve()
+    const current = previous.then(operation, operation)
+    const settled = current.then(() => undefined, () => undefined)
+    writeQueues.set(key, settled)
+    void settled.then(() => {
+      if (writeQueues.get(key) === settled) writeQueues.delete(key)
+    })
+    return current
+  }
+
+  async function resolveScope(): Promise<{ repo: LocalRepository; userId: string; serverDeviceId: string }> {
+    const authStore = useAuthStore()
+    if (!authStore.user?.id || !authStore.serverDeviceId) {
+      throw new Error('Notes require an authenticated user and device')
+    }
+    const repo = await getLocalRepository(authStore.user.id, authStore.serverDeviceId)
+    return { repo, userId: authStore.user.id, serverDeviceId: authStore.serverDeviceId }
+  }
+
+  function upsertInMemory(item: NoteItem): void {
+    const idx = notes.value.findIndex((existing) => existing.id === item.id)
+    const next = [...notes.value]
+    if (idx >= 0) next[idx] = item
+    else next.push(item)
+    notes.value = sortNotes(next)
+  }
+
+  watch(() => useAuthStore().loginGeneration, () => {
+    notes.value = []
+    pendingAiUpdates.value = {}
+    lastError.value = null
+    isLoading.value = false
+    isSaving.value = false
+  }, { flush: 'sync' })
+
+  subscribeProjectionChange((change) => {
+    if (change.resourceTypes.has('NOTE') || change.resourceTypes.has('SUBJECT')) {
+      void loadLocalNotes()
+    }
+  })
+
+  async function loadLocalNotes(): Promise<NoteItem[]> {
+    const authStore = useAuthStore()
+    const generation = authStore.loginGeneration
+    const userId = authStore.user?.id
+    const serverDeviceId = authStore.serverDeviceId
+    const isCurrentScope = (): boolean => authStore.loginGeneration === generation
+      && authStore.user?.id === userId
+      && authStore.serverDeviceId === serverDeviceId
+
+    if (!userId || !serverDeviceId) {
+      notes.value = []
+      return []
+    }
+    isLoading.value = true
+    try {
+      const repo = await getLocalRepository(userId, serverDeviceId)
+      const [rows, unresolved] = await Promise.all([
+        repo.list<NoteView>('NOTE', { includeDeleted: false }),
+        repo.listUnresolved('NOTE'),
+      ])
+      if (!isCurrentScope()) return []
+
+      const pendingTypes = new Map(unresolved.map((m) => [m.resourceId, m.mutationType as 'CREATE' | 'UPDATE' | 'DELETE']))
+      const loaded = rows.flatMap((row) => {
+        const model = dtoFromLocal(row.value)
+        if (!model) return []
+        return [toNoteItem(model, mapRepoSyncStatus(row.syncStatus, pendingTypes.get(model.id)))]
+      })
+      const sorted = sortNotes(loaded)
+      notes.value = sorted
+
+      const activeIds = new Set(sorted.map((item) => item.id))
+      const nextPending: Record<string, PendingAiNoteUpdate> = {}
+      for (const [id, pending] of Object.entries(pendingAiUpdates.value)) {
+        if (activeIds.has(id)) nextPending[id] = pending
+      }
+      pendingAiUpdates.value = nextPending
+      lastError.value = null
+      return sorted
+    } catch (error) {
+      if (!isCurrentScope()) return []
+      lastError.value = error instanceof Error ? error.message : '笔记本地缓存加载失败'
+      return notes.value
+    } finally {
+      if (isCurrentScope()) isLoading.value = false
+    }
+  }
+
+  function notesForSubject(subjectId: string): NoteItem[] {
+    if (!subjectId) return []
+    return notes.value.filter((item) => item.subjectId === subjectId && !item.deletedAt)
+  }
+
+  function getNoteById(noteId: string | null | undefined): NoteItem | null {
+    if (!noteId) return null
+    return notes.value.find((item) => item.id === noteId && !item.deletedAt) ?? null
+  }
+
+  function getSubjectAiNote(subjectId: string): NoteItem | null {
+    return notes.value.find(
+      (item) => item.subjectId === subjectId && item.noteKind === 'SUBJECT_AI' && !item.deletedAt,
+    ) ?? null
+  }
+
+  function getFileAiNote(subjectId: string, sourceId: string): NoteItem | null {
+    return notes.value.find(
+      (item) => item.subjectId === subjectId && item.sourceId === sourceId && item.noteKind === 'FILE_AI' && !item.deletedAt,
+    ) ?? null
+  }
+
+  async function createNote(input: CreateNoteInput): Promise<NoteItem> {
+    if (!input.subjectId) throw new Error('Note requires subjectId')
+    if (input.noteKind === 'FILE_AI' && !input.sourceId) {
+      throw new Error('FILE_AI note requires sourceId')
+    }
+    const id = input.id || uuidv7()
+    return withSerializedKey(id, async () => {
+      const authStore = useAuthStore()
+      const generation = authStore.loginGeneration
+      const { repo } = await resolveScope()
+      const nowIso = new Date().toISOString()
+      const normalizedSourceId = input.noteKind === 'FILE_AI'
+        ? (input.sourceId || undefined)
+        : input.noteKind === 'STANDALONE'
+          ? (input.sourceId || undefined)
+          : undefined
+      const model: NoteModel = {
+        id,
+        subjectId: input.subjectId,
+        sourceId: normalizedSourceId,
+        noteKind: input.noteKind,
+        title: input.title.trim() || '未命名笔记',
+        contentMarkdown: input.contentMarkdown ?? '',
+        sourceIngestionRevision: input.sourceIngestionRevision || undefined,
+        version: 0,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        deletedAt: null,
+      }
+      isSaving.value = true
+      try {
+        await repo.commitMutation({
+          resourceType: 'NOTE',
+          resourceId: model.id,
+          value: noteDto(model),
+          version: 0,
+          deletedAt: null,
+          mutation: clientMutation(model.id, 'CREATE', 0, createPayload(model) as unknown as Record<string, unknown>),
+        })
+        if (authStore.loginGeneration !== generation) return toNoteItem(model, 'synced')
+        const created = toNoteItem(model, 'pending_create')
+        upsertInMemory(created)
+        useSyncStore().requestBackgroundSync('write')
+        return created
+      } catch (error) {
+        lastError.value = error instanceof Error ? error.message : '创建笔记失败'
+        throw error
+      } finally {
+        isSaving.value = false
+      }
+    })
+  }
+
+  async function updateNote(
+    noteId: string,
+    patch: { title?: string; contentMarkdown?: string; sourceIngestionRevision?: string | null },
+  ): Promise<NoteItem | null> {
+    return withSerializedKey(noteId, async () => {
+      const authStore = useAuthStore()
+      const generation = authStore.loginGeneration
+      const { repo } = await resolveScope()
+      const existingRow = await repo.read<NoteView>('NOTE', noteId)
+      if (!existingRow || existingRow.deletedAt !== null) return null
+      const currentModel = dtoFromLocal(existingRow.value)
+      if (!currentModel) return null
+
+      const nextTitle = patch.title !== undefined
+        ? (patch.title.trim() || currentModel.title || '未命名笔记')
+        : currentModel.title
+      const nextContent = patch.contentMarkdown !== undefined
+        ? patch.contentMarkdown
+        : currentModel.contentMarkdown
+      const nextRevision = patch.sourceIngestionRevision !== undefined
+        ? (patch.sourceIngestionRevision || undefined)
+        : currentModel.sourceIngestionRevision
+
+      if (
+        nextTitle === currentModel.title
+        && nextContent === currentModel.contentMarkdown
+        && nextRevision === currentModel.sourceIngestionRevision
+      ) {
+        return getNoteById(noteId)
+      }
+
+      const model: NoteModel = {
+        ...currentModel,
+        title: nextTitle,
+        contentMarkdown: nextContent,
+        sourceIngestionRevision: nextRevision,
+        version: existingRow.version,
+        updatedAt: new Date().toISOString(),
+        deletedAt: null,
+      }
+
+      isSaving.value = true
+      try {
+        await repo.commitMutation({
+          resourceType: 'NOTE',
+          resourceId: model.id,
+          value: noteDto(model),
+          version: model.version,
+          deletedAt: null,
+          expectedLocalVersion: existingRow.version,
+          requireActiveResource: true,
+          mutation: clientMutation(model.id, 'UPDATE', model.version, updatePayload(model) as unknown as Record<string, unknown>),
+        })
+        if (authStore.loginGeneration !== generation) return null
+        const updated = toNoteItem(model, 'pending_update')
+        upsertInMemory(updated)
+        useSyncStore().requestBackgroundSync('write')
+        return updated
+      } catch (error) {
+        lastError.value = error instanceof Error ? error.message : '保存笔记失败'
+        throw error
+      } finally {
+        isSaving.value = false
+      }
+    })
+  }
+
+  async function appendToNote(noteId: string, markdownSnippet: string): Promise<NoteItem | null> {
+    const snippet = markdownSnippet.trim()
+    if (!snippet) return getNoteById(noteId)
+    const current = getNoteById(noteId)
+    if (!current) return null
+    const existingBody = current.contentMarkdown.trimEnd()
+    const nextContent = existingBody ? `${existingBody}\n\n${snippet}` : snippet
+    return updateNote(noteId, { contentMarkdown: nextContent })
+  }
+
+  async function deleteNote(noteId: string): Promise<boolean> {
+    return withSerializedKey(noteId, async () => {
+      const authStore = useAuthStore()
+      const generation = authStore.loginGeneration
+      const { repo, userId, serverDeviceId } = await resolveScope()
+      const existingRow = await repo.read<NoteView>('NOTE', noteId)
+      if (!existingRow || existingRow.deletedAt !== null) return false
+      const currentModel = dtoFromLocal(existingRow.value)
+      if (!currentModel) return false
+
+      const deletedAt = new Date().toISOString()
+      const model: NoteModel = {
+        ...currentModel,
+        version: existingRow.version,
+        updatedAt: deletedAt,
+        deletedAt,
+      }
+      await repo.commitMutation({
+        resourceType: 'NOTE',
+        resourceId: model.id,
+        value: noteDto(model),
+        version: existingRow.version,
+        deletedAt,
+        expectedLocalVersion: existingRow.version,
+        requireActiveResource: true,
+        mutation: clientMutation(model.id, 'DELETE', existingRow.version, { id: model.id }),
+      })
+      if (authStore.loginGeneration !== generation) return true
+
+      notes.value = notes.value.filter((item) => item.id !== noteId)
+      const nextPending = { ...pendingAiUpdates.value }
+      delete nextPending[noteId]
+      pendingAiUpdates.value = nextPending
+
+      const baselines = readBaselines(userId, serverDeviceId)
+      if (baselines[noteId]) {
+        delete baselines[noteId]
+        writeBaselines(userId, serverDeviceId, baselines)
+      }
+
+      useSyncStore().requestBackgroundSync('write')
+      return true
+    })
+  }
+
+  function clearPendingAiUpdate(noteId: string): void {
+    if (!pendingAiUpdates.value[noteId]) return
+    const next = { ...pendingAiUpdates.value }
+    delete next[noteId]
+    pendingAiUpdates.value = next
+  }
+
+  async function syncOverviewToInitialNote(input: OverviewNoteBridgeInput): Promise<NoteItem | null> {
+    const composed = composeInitialNoteMarkdown({
+      title: input.title,
+      outlineMarkdown: input.outlineMarkdown,
+      summaryMarkdown: input.summaryMarkdown,
+    })
+    if (!composed) return null
+    if (input.scope === 'FILE' && !input.sourceId) return null
+
+    const scopeKey = input.scope === 'SUBJECT'
+      ? `ai:${input.subjectId}:SUBJECT`
+      : `ai:${input.subjectId}:FILE:${input.sourceId}`
+
+    return withSerializedKey(scopeKey, async () => {
+      const authStore = useAuthStore()
+      const generation = authStore.loginGeneration
+      const { userId, serverDeviceId } = await resolveScope()
+      if (authStore.loginGeneration !== generation) return null
+
+      const noteKind: NoteKind = input.scope === 'SUBJECT' ? 'SUBJECT_AI' : 'FILE_AI'
+      const noteTitle = input.scope === 'SUBJECT'
+        ? `${input.title.trim() || '学科'} · AI 笔记`
+        : `${input.title.trim() || '资料'} · AI 笔记`
+
+      const existing = input.scope === 'SUBJECT'
+        ? getSubjectAiNote(input.subjectId)
+        : getFileAiNote(input.subjectId, input.sourceId!)
+
+      const baselines = readBaselines(userId, serverDeviceId)
+
+      if (!existing) {
+        const created = await createNote({
+          subjectId: input.subjectId,
+          sourceId: input.scope === 'FILE' ? input.sourceId : null,
+          noteKind,
+          title: noteTitle,
+          contentMarkdown: composed,
+          sourceIngestionRevision: input.sourceIngestionRevision ?? null,
+        })
+        if (authStore.loginGeneration !== generation) return created
+        baselines[created.id] = {
+          baselineMarkdown: composed,
+          generatedAt: input.generatedAt ?? null,
+          sourceIngestionRevision: input.sourceIngestionRevision ?? null,
+          dismissedHash: null,
+        }
+        writeBaselines(userId, serverDeviceId, baselines)
+        clearPendingAiUpdate(created.id)
+        return created
+      }
+
+      const existingTrimmed = existing.contentMarkdown.trim()
+      const composedTrimmed = composed.trim()
+      const entry = baselines[existing.id]
+
+      if (existingTrimmed === composedTrimmed) {
+        const revisionChanged = (input.sourceIngestionRevision ?? undefined) !== existing.sourceIngestionRevision
+        const result = revisionChanged
+          ? (await updateNote(existing.id, { sourceIngestionRevision: input.sourceIngestionRevision ?? null })) ?? existing
+          : existing
+        baselines[existing.id] = {
+          baselineMarkdown: composed,
+          generatedAt: input.generatedAt ?? null,
+          sourceIngestionRevision: input.sourceIngestionRevision ?? null,
+          dismissedHash: null,
+        }
+        writeBaselines(userId, serverDeviceId, baselines)
+        clearPendingAiUpdate(existing.id)
+        return result
+      }
+
+      const isUnedited = existingTrimmed === ''
+        || (entry !== undefined && existingTrimmed === entry.baselineMarkdown.trim())
+
+      if (isUnedited) {
+        const updated = await updateNote(existing.id, {
+          contentMarkdown: composed,
+          sourceIngestionRevision: input.sourceIngestionRevision ?? null,
+        })
+        if (authStore.loginGeneration !== generation) return updated
+        baselines[existing.id] = {
+          baselineMarkdown: composed,
+          generatedAt: input.generatedAt ?? null,
+          sourceIngestionRevision: input.sourceIngestionRevision ?? null,
+          dismissedHash: null,
+        }
+        writeBaselines(userId, serverDeviceId, baselines)
+        clearPendingAiUpdate(existing.id)
+        return updated ?? existing
+      }
+
+      const contentHash = hashMarkdown(composed)
+      if (entry?.dismissedHash === contentHash) {
+        return existing
+      }
+
+      pendingAiUpdates.value = {
+        ...pendingAiUpdates.value,
+        [existing.id]: {
+          noteId: existing.id,
+          title: noteTitle,
+          contentMarkdown: composed,
+          sourceIngestionRevision: input.sourceIngestionRevision ?? null,
+          generatedAt: input.generatedAt ?? null,
+        },
+      }
+      return existing
+    })
+  }
+
+  async function applyPendingAiUpdate(noteId: string, mode: 'APPEND' | 'REPLACE'): Promise<NoteItem | null> {
+    const pending = pendingAiUpdates.value[noteId]
+    const current = getNoteById(noteId)
+    if (!pending || !current) return null
+
+    const { userId, serverDeviceId } = await resolveScope()
+    const nextContent = mode === 'REPLACE'
+      ? pending.contentMarkdown
+      : (current.contentMarkdown.trimEnd()
+        ? `${current.contentMarkdown.trimEnd()}\n\n---\n\n${pending.contentMarkdown}`
+        : pending.contentMarkdown)
+
+    const updated = await updateNote(noteId, {
+      contentMarkdown: nextContent,
+      sourceIngestionRevision: pending.sourceIngestionRevision,
+    })
+
+    const baselines = readBaselines(userId, serverDeviceId)
+    baselines[noteId] = {
+      baselineMarkdown: mode === 'REPLACE' ? pending.contentMarkdown : nextContent,
+      generatedAt: pending.generatedAt,
+      sourceIngestionRevision: pending.sourceIngestionRevision,
+      dismissedHash: null,
+    }
+    writeBaselines(userId, serverDeviceId, baselines)
+    clearPendingAiUpdate(noteId)
+    return updated
+  }
+
+  function dismissPendingAiUpdate(noteId: string): void {
+    const pending = pendingAiUpdates.value[noteId]
+    if (!pending) return
+    const authStore = useAuthStore()
+    if (authStore.user?.id && authStore.serverDeviceId) {
+      const baselines = readBaselines(authStore.user.id, authStore.serverDeviceId)
+      const prev = baselines[noteId] ?? {
+        baselineMarkdown: '',
+        generatedAt: null,
+        sourceIngestionRevision: null,
+      }
+      baselines[noteId] = {
+        ...prev,
+        dismissedHash: hashMarkdown(pending.contentMarkdown),
+      }
+      writeBaselines(authStore.user.id, authStore.serverDeviceId, baselines)
+    }
+    clearPendingAiUpdate(noteId)
+  }
+
+  return {
+    notes,
+    pendingAiUpdates,
+    isLoading,
+    isSaving,
+    lastError,
+    loadLocalNotes,
+    notesForSubject,
+    getNoteById,
+    getSubjectAiNote,
+    getFileAiNote,
+    createNote,
+    updateNote,
+    appendToNote,
+    deleteNote,
+    syncOverviewToInitialNote,
+    applyPendingAiUpdate,
+    dismissPendingAiUpdate,
+  }
+})
