@@ -20,17 +20,55 @@
 
     <!-- LEFT COLUMN (~55%): Today's Study Launchpad (Frameless Editorial Canvas) -->
     <main class="launchpad-column" @scroll.passive="hideZenTooltip">
-      <!-- 1. Frameless Greeting, Quick Actions & Key Metrics -->
+      <!-- 1. Frameless Greeting & Light Auxiliary Metrics -->
       <header class="launchpad-hero">
         <div class="hero-top-row">
           <div class="hero-greeting-block">
             <h1 class="welcome-title">{{ greetingText }}</h1>
             <span class="hero-date-text">{{ todayDateChip }}</span>
           </div>
-          <div class="hero-action-group" :aria-label="t({ 'zh-CN': '快速捕获', en: 'Quick capture', ja: 'クイック入力' })">
+        </div>
+
+        <div class="hero-metrics-strip">
+          <div class="hero-metric-item">
+            <span class="hero-metric-label">{{ t({ 'zh-CN': '今日排期', en: 'Scheduled', ja: '今日の予定' }) }}</span>
+            <span class="hero-metric-value">{{ todayScheduledSummary.completed }}/{{ todayScheduledSummary.total }}</span>
+          </div>
+          <span class="hero-metric-sep" aria-hidden="true">/</span>
+          <div class="hero-metric-item">
+            <template v-if="totalDueReviewCount > 0">
+              <span class="hero-metric-label">{{ t({ 'zh-CN': '待复习', en: 'Due reviews', ja: '要復習' }) }}</span>
+              <span class="hero-metric-value">{{ totalDueReviewCount }}</span>
+            </template>
+            <span v-else class="hero-metric-label">{{ t({ 'zh-CN': '复习已清零', en: 'Reviews cleared', ja: '復習クリア' }) }}</span>
+          </div>
+          <template v-if="urgentDeadlineCount > 0">
+            <span class="hero-metric-sep" aria-hidden="true">/</span>
+            <div class="hero-metric-item">
+              <span class="hero-metric-label">{{ t({ 'zh-CN': '临近截止', en: 'Upcoming DDL', ja: '期限間近' }) }}</span>
+              <span class="hero-metric-value is-urgent">{{ urgentDeadlineCount }}</span>
+            </div>
+          </template>
+          <span class="hero-metric-sep" aria-hidden="true">/</span>
+          <div class="hero-metric-item">
+            <span class="hero-metric-label">{{ t({ 'zh-CN': '今日专注', en: 'Focused today', ja: '今日の集中' }) }}</span>
+            <span class="hero-metric-value">{{ todayFocusLabel }}</span>
+          </div>
+        </div>
+      </header>
+
+      <!-- 2. Quick Actions (Frameless Left) + Continue Studying (Stacked Wide Cards Right) -->
+      <section class="launchpad-mid-row">
+        <div class="quick-actions-col">
+          <div class="section-header-bar">
+            <div class="section-title-wrap">
+              <h2 class="section-heading">{{ t({ 'zh-CN': '快捷操作', en: 'Quick actions', ja: 'クイック操作' }) }}</h2>
+            </div>
+          </div>
+          <div class="quick-action-list" :aria-label="t({ 'zh-CN': '快速捕获', en: 'Quick capture', ja: 'クイック入力' })">
             <button
               type="button"
-              class="hero-action-btn is-primary"
+              class="quick-action-item is-primary"
               :aria-describedby="zenTooltip?.key === 'hero-import' ? 'dashboard-zen-tooltip' : undefined"
               @click="openQuickImportDialog"
               @mouseenter="showZenTooltip($event, 'hero-import', t({ 'zh-CN': '点击导入，或将 PDF / Word / PPT 直接拖入首页任意位置', en: 'Click or drop PDF, Word, or PPT files anywhere on this page', ja: 'クリック、または PDF / Word / PPT を画面にドラッグして取り込み' }), 'bottom')"
@@ -38,21 +76,21 @@
               @focus="showZenTooltip($event, 'hero-import', t({ 'zh-CN': '点击导入，或将 PDF / Word / PPT 直接拖入首页任意位置', en: 'Click or drop PDF, Word, or PPT files anywhere on this page', ja: 'クリック、または PDF / Word / PPT を画面にドラッグして取り込み' }), 'bottom')"
               @blur="hideZenTooltip"
             >
-              <IconUpload :size="14" :stroke-width="2" />
+              <IconUpload :size="15" :stroke-width="1.9" />
               <span>{{ t({ 'zh-CN': '导入资料', en: 'Import file', ja: '資料を取り込む' }) }}</span>
             </button>
-            <button type="button" class="hero-action-btn" @click="openCreateTaskDialog">
-              <IconPlus :size="14" :stroke-width="2.1" />
+            <button type="button" class="quick-action-item" @click="openCreateTaskDialog">
+              <IconPlus :size="15" :stroke-width="2" />
               <span>{{ t({ 'zh-CN': '速记待办', en: 'Quick to-do', ja: 'タスクを追加' }) }}</span>
             </button>
             <button
               type="button"
-              class="hero-action-btn"
+              class="quick-action-item"
               :class="{ 'is-focus-running': isPomodoroRunning }"
               @click="router.push('/pomodoro')"
             >
               <span v-if="isPomodoroRunning" class="live-focus-dot" aria-hidden="true"></span>
-              <IconPlayerPlay v-else :size="13" :stroke-width="2" />
+              <IconPlayerPlay v-else :size="14" :stroke-width="1.9" />
               <span>{{ isPomodoroRunning
                 ? t({ 'zh-CN': '专注中', en: 'Focusing', ja: '集中中' })
                 : t({ 'zh-CN': '立即专注', en: 'Focus now', ja: '今すぐ集中' }) }}</span>
@@ -60,111 +98,82 @@
           </div>
         </div>
 
-        <div class="hero-metrics-strip">
-          <div class="hero-metric-item">
-            <span class="hero-metric-value">
-              {{ todayScheduledSummary.completed }}<span class="hero-metric-slash">/</span>{{ todayScheduledSummary.total }}
-            </span>
-            <span class="hero-metric-label">{{ t({ 'zh-CN': '今日排期', en: 'Scheduled', ja: '今日の予定' }) }}</span>
-          </div>
-          <div class="hero-metric-item">
-            <span class="hero-metric-value">
-              <span>{{ totalDueReviewCount }}</span>
-              <span v-if="totalDueReviewCount > 0" class="metric-olive-dot" aria-hidden="true"></span>
-            </span>
-            <span class="hero-metric-label">
-              {{ totalDueReviewCount > 0
-                ? t({ 'zh-CN': '待复习', en: 'Due reviews', ja: '要復習' })
-                : t({ 'zh-CN': '复习已清零', en: 'Reviews cleared', ja: '復習クリア' }) }}
-            </span>
-          </div>
-          <div v-if="urgentDeadlineCount > 0" class="hero-metric-item">
-            <span class="hero-metric-value is-urgent">{{ urgentDeadlineCount }}</span>
-            <span class="hero-metric-label">{{ t({ 'zh-CN': '临近截止', en: 'Upcoming DDL', ja: '期限間近' }) }}</span>
-          </div>
-          <div class="hero-metric-item">
-            <span class="hero-metric-value">{{ todayFocusLabel }}</span>
-            <span class="hero-metric-label">{{ t({ 'zh-CN': '今日专注', en: 'Focused today', ja: '今日の集中' }) }}</span>
-          </div>
-        </div>
-      </header>
-
-      <!-- 2. Continue Studying (2x2 Pure White Cards directly on Canvas) -->
-      <section class="launchpad-section continue-learning-section">
-        <div class="section-header-bar">
-          <div class="section-title-wrap">
-            <h2 class="section-heading">{{ t({ 'zh-CN': '继续学习', en: 'Continue studying', ja: '学習を続ける' }) }}</h2>
-          </div>
-          <div class="section-links-group">
-            <button type="button" class="section-link-btn" @click="router.push('/asset')">
-              <span>{{ t({ 'zh-CN': '资料库', en: 'Library', ja: '資料ライブラリ' }) }}</span>
-            </button>
-            <button type="button" class="section-link-btn" @click="router.push('/subjects')">
-              <span>{{ t({ 'zh-CN': '全部学科', en: 'All subjects', ja: 'すべての科目' }) }}</span>
-              <IconChevronRight :size="13" :stroke-width="2" />
-            </button>
-          </div>
-        </div>
-
-        <div v-if="isInitialLoading && subjectStore.subjects.length === 0" class="continue-loading-line" role="status">
-          {{ t({ 'zh-CN': '正在加载学习动态…', en: 'Loading recent study activity…', ja: '学習履歴を読み込み中…' }) }}
-        </div>
-        <div v-else-if="subjectStore.subjects.length === 0" class="onboarding-guide">
-          <p class="onboarding-lead">{{ t({ 'zh-CN': '三步开启你的今日学习空间：', en: 'Get started in three simple steps:', ja: '3ステップで学習スペースを始めましょう：' }) }}</p>
-          <div class="onboarding-steps">
-            <button type="button" class="onboarding-step" @click="router.push('/subjects')">
-              <span class="step-index">01</span>
-              <div class="step-copy">
-                <strong>{{ t({ 'zh-CN': '创建第一门学科', en: 'Create your first subject', ja: '最初の科目を作成' }) }}</strong>
-                <span>{{ t({ 'zh-CN': '按课程或备考目标整理资料与知识块', en: 'Organize materials and notes by course', ja: 'コース別に資料と知識を整理' }) }}</span>
-              </div>
-            </button>
-            <button type="button" class="onboarding-step" @click="router.push('/subjects')">
-              <span class="step-index">02</span>
-              <div class="step-copy">
-                <strong>{{ t({ 'zh-CN': '导入学习资料', en: 'Import study materials', ja: '学習資料を取り込む' }) }}</strong>
-                <span>{{ t({ 'zh-CN': '拖入 PDF、PPT 或 Word 开启 AI 伴读', en: 'Drop PDF, PPT, or Word files to study with AI', ja: 'PDF・PPT・Word で AI 伴読を開始' }) }}</span>
-              </div>
-            </button>
-            <button type="button" class="onboarding-step" @click="openCreateTaskDialog">
-              <span class="step-index">03</span>
-              <div class="step-copy">
-                <strong>{{ t({ 'zh-CN': '记录第一项任务', en: 'Add your first study task', ja: '最初のタスクを記録' }) }}</strong>
-                <span>{{ t({ 'zh-CN': '加入右侧待办，随时拖入时间线或开启专注', en: 'Keep your next focus block visible right here', ja: '右のリストから予定や集中タイマーへ連携' }) }}</span>
-              </div>
-            </button>
-          </div>
-        </div>
-        <div v-else-if="continueItems.length > 0" class="continue-grid">
-          <button
-            v-for="item in continueItems"
-            :key="item.key"
-            type="button"
-            class="continue-item-card"
-            :aria-describedby="zenTooltip?.key === `continue:${item.key}` ? 'dashboard-zen-tooltip' : undefined"
-            @click="openContinueItem(item)"
-            @mouseenter="splitContinueItemTitle(item.title, item.kind).baseTitle.length > 14 && showZenTooltip($event, `continue:${item.key}`, splitContinueItemTitle(item.title, item.kind).baseTitle)"
-            @mouseleave="hideZenTooltip"
-            @focus="splitContinueItemTitle(item.title, item.kind).baseTitle.length > 14 && showZenTooltip($event, `continue:${item.key}`, splitContinueItemTitle(item.title, item.kind).baseTitle)"
-            @blur="hideZenTooltip"
-          >
-            <div class="continue-item-top">
-              <span class="continue-ext-label">{{ splitContinueItemTitle(item.title, item.kind).badgeText }}</span>
-              <span v-if="item.timestampMs > 0" class="continue-item-time">{{ formatRelativeMs(item.timestampMs) }}</span>
+        <div class="continue-learning-col">
+          <div class="section-header-bar">
+            <div class="section-title-wrap">
+              <h2 class="section-heading">{{ t({ 'zh-CN': '继续学习', en: 'Continue studying', ja: '学習を続ける' }) }}</h2>
             </div>
-            <div class="continue-item-title">{{ splitContinueItemTitle(item.title, item.kind).baseTitle }}</div>
-            <div class="continue-item-meta">
-              <template v-if="item.kind === 'file'">
-                {{ item.subjectName }}
-              </template>
-              <template v-else>
-                {{ t({ 'zh-CN': '{files} 份资料 · {blocks} 知识块', en: '{files} files · {blocks} blocks', ja: '資料 {files}件 · 知識 {blocks}件' }, { files: item.fileCount ?? 0, blocks: item.blockCount ?? 0 }) }}
-              </template>
+            <div class="section-links-group">
+              <button type="button" class="section-link-btn" @click="router.push('/asset')">
+                <span>{{ t({ 'zh-CN': '资料库', en: 'Library', ja: '資料ライブラリ' }) }}</span>
+              </button>
+              <button type="button" class="section-link-btn" @click="router.push('/subjects')">
+                <span>{{ t({ 'zh-CN': '全部学科', en: 'All subjects', ja: 'すべての科目' }) }}</span>
+                <IconChevronRight :size="13" :stroke-width="2" />
+              </button>
             </div>
-          </button>
-        </div>
-        <div v-else class="continue-empty-line">
-          <span>{{ t({ 'zh-CN': '打开任意学科资料后，这里会自动展示你的最近学习现场', en: 'Open any subject or file to resume quickly from here', ja: '科目や資料を開くと、ここに再開カードが表示されます' }) }}</span>
+          </div>
+
+          <div v-if="isInitialLoading && subjectStore.subjects.length === 0" class="continue-loading-line" role="status">
+            {{ t({ 'zh-CN': '正在加载学习动态…', en: 'Loading recent study activity…', ja: '学習履歴を読み込み中…' }) }}
+          </div>
+          <div v-else-if="subjectStore.subjects.length === 0" class="onboarding-guide">
+            <p class="onboarding-lead">{{ t({ 'zh-CN': '三步开启你的今日学习空间：', en: 'Get started in three simple steps:', ja: '3ステップで学習スペースを始めましょう：' }) }}</p>
+            <div class="onboarding-steps">
+              <button type="button" class="onboarding-step" @click="router.push('/subjects')">
+                <span class="step-index">01</span>
+                <div class="step-copy">
+                  <strong>{{ t({ 'zh-CN': '创建第一门学科', en: 'Create your first subject', ja: '最初の科目を作成' }) }}</strong>
+                  <span>{{ t({ 'zh-CN': '按课程或备考目标整理资料与知识块', en: 'Organize materials and notes by course', ja: 'コース別に資料と知識を整理' }) }}</span>
+                </div>
+              </button>
+              <button type="button" class="onboarding-step" @click="router.push('/subjects')">
+                <span class="step-index">02</span>
+                <div class="step-copy">
+                  <strong>{{ t({ 'zh-CN': '导入学习资料', en: 'Import study materials', ja: '学習資料を取り込む' }) }}</strong>
+                  <span>{{ t({ 'zh-CN': '拖入 PDF、PPT 或 Word 开启 AI 伴读', en: 'Drop PDF, PPT, or Word files to study with AI', ja: 'PDF・PPT・Word で AI 伴読を開始' }) }}</span>
+                </div>
+              </button>
+              <button type="button" class="onboarding-step" @click="openCreateTaskDialog">
+                <span class="step-index">03</span>
+                <div class="step-copy">
+                  <strong>{{ t({ 'zh-CN': '记录第一项任务', en: 'Add your first study task', ja: '最初のタスクを記録' }) }}</strong>
+                  <span>{{ t({ 'zh-CN': '加入右侧待办，随时拖入时间线或开启专注', en: 'Keep your next focus block visible right here', ja: '右のリストから予定や集中タイマーへ連携' }) }}</span>
+                </div>
+              </button>
+            </div>
+          </div>
+          <div v-else-if="continueItems.length > 0" class="continue-list">
+            <button
+              v-for="item in continueItems"
+              :key="item.key"
+              type="button"
+              class="continue-item-card"
+              :aria-describedby="zenTooltip?.key === `continue:${item.key}` ? 'dashboard-zen-tooltip' : undefined"
+              @click="openContinueItem(item)"
+              @mouseenter="splitContinueItemTitle(item.title, item.kind).baseTitle.length > 24 && showZenTooltip($event, `continue:${item.key}`, splitContinueItemTitle(item.title, item.kind).baseTitle)"
+              @mouseleave="hideZenTooltip"
+              @focus="splitContinueItemTitle(item.title, item.kind).baseTitle.length > 24 && showZenTooltip($event, `continue:${item.key}`, splitContinueItemTitle(item.title, item.kind).baseTitle)"
+              @blur="hideZenTooltip"
+            >
+              <div class="continue-item-top">
+                <span class="continue-ext-label">{{ splitContinueItemTitle(item.title, item.kind).badgeText }}</span>
+                <span v-if="item.timestampMs > 0" class="continue-item-time">{{ formatRelativeMs(item.timestampMs) }}</span>
+              </div>
+              <div class="continue-item-title">{{ splitContinueItemTitle(item.title, item.kind).baseTitle }}</div>
+              <div class="continue-item-meta">
+                <template v-if="item.kind === 'file'">
+                  {{ item.subjectName }}
+                </template>
+                <template v-else>
+                  {{ t({ 'zh-CN': '{files} 份资料 · {blocks} 知识块', en: '{files} files · {blocks} blocks', ja: '資料 {files}件 · 知識 {blocks}件' }, { files: item.fileCount ?? 0, blocks: item.blockCount ?? 0 }) }}
+                </template>
+              </div>
+            </button>
+          </div>
+          <div v-else class="continue-empty-line">
+            <span>{{ t({ 'zh-CN': '打开任意学科资料后，这里会自动展示你的最近学习现场', en: 'Open any subject or file to resume quickly from here', ja: '科目や資料を開くと、ここに再開カードが表示されます' }) }}</span>
+          </div>
         </div>
       </section>
 
@@ -967,7 +976,7 @@ const continueItems = computed(() => {
     entries: recentEntries.value,
     subjects: subjectStore.subjects,
     sources: sourceStore.sources ?? [],
-    limit: 4,
+    limit: 2,
   })
 })
 
@@ -1725,25 +1734,26 @@ html.dark .dashboard-drop-overlay {
 .launchpad-column {
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: 22px;
   min-width: 0;
   min-height: 0;
   overflow-y: auto;
-  padding: 2px 6px 6px 2px;
+  padding: 18px 6px 8px 2px;
 }
 
 /* 1. Frameless Hero */
 .launchpad-hero {
   display: flex;
   flex-direction: column;
-  gap: 14px;
-  padding: 4px 2px 2px;
+  gap: 8px;
+  padding: 0 2px;
+  margin-bottom: 12px;
   flex-shrink: 0;
 }
 
 .hero-top-row {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 12px;
@@ -1753,106 +1763,52 @@ html.dark .dashboard-drop-overlay {
   display: flex;
   align-items: baseline;
   flex-wrap: wrap;
-  gap: 10px;
+  gap: 12px;
   min-width: 0;
 }
 
 .welcome-title {
-  font-size: calc(22px + var(--ui-font-size-adjustment));
+  font-size: calc(26px + var(--ui-font-size-adjustment));
   font-weight: 600;
   color: var(--ink-primary);
-  letter-spacing: -0.02em;
-  line-height: 1.25;
+  letter-spacing: -0.025em;
+  line-height: 1.2;
   margin: 0;
 }
 
 .hero-date-text {
-  font-size: var(--font-size-caption, 12px);
-  font-weight: 500;
+  font-size: calc(13px + var(--ui-font-size-adjustment));
+  font-weight: 400;
   color: var(--ink-muted);
   white-space: nowrap;
 }
 
-.hero-action-group {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.hero-action-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  height: 32px;
-  padding: 0 12px;
-  border-radius: 8px;
-  border: 1px solid var(--card-border-subtle);
-  background: var(--surface-card);
-  color: var(--ink-primary);
-  font-size: var(--font-size-body-sm, 13px);
-  font-weight: 500;
-  cursor: pointer;
-  white-space: nowrap;
-  box-shadow: var(--card-shadow-minimal);
-  transition: border-color 0.16s ease, background-color 0.16s ease, box-shadow 0.16s ease;
-}
-
-.hero-action-btn:hover {
-  border-color: rgba(107, 123, 92, 0.42);
-  box-shadow: var(--card-shadow-hover);
-}
-
-.hero-action-btn.is-primary {
-  background: var(--olive-solid-bg);
-  border-color: transparent;
-  color: #FFFFFF;
-  font-weight: 600;
-}
-
-.hero-action-btn.is-primary:hover {
-  background: var(--olive-solid-hover);
-  border-color: transparent;
-}
-
-.hero-action-btn.is-focus-running {
-  border-color: rgba(107, 123, 92, 0.45);
-  color: var(--accent-text-emphasis);
-}
-
-.live-focus-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--olive-accent);
-  box-shadow: 0 0 0 3px rgba(107, 123, 92, 0.2);
-}
-
-/* Key Editorial Metrics Strip */
+/* Single-Line 13px Auxiliary Metrics Strip */
 .hero-metrics-strip {
   display: flex;
   align-items: baseline;
   flex-wrap: wrap;
-  gap: 24px;
+  gap: 10px;
+  font-size: calc(13px + var(--ui-font-size-adjustment));
+  line-height: 1.45;
+  color: var(--ink-muted);
 }
 
 .hero-metric-item {
   display: inline-flex;
   align-items: baseline;
-  gap: 6px;
+  gap: 5px;
+}
+
+.hero-metric-label {
+  font-weight: 400;
+  color: var(--ink-muted);
 }
 
 .hero-metric-value {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 20px;
-  font-weight: 600;
+  font-weight: 500;
   color: var(--ink-primary);
   font-variant-numeric: tabular-nums;
-  letter-spacing: -0.02em;
-  line-height: 1.1;
 }
 
 .hero-metric-value.is-urgent {
@@ -1863,25 +1819,92 @@ html.dark .hero-metric-value.is-urgent {
   color: #FBBF24;
 }
 
-.hero-metric-slash {
-  font-size: 14px;
-  font-weight: 400;
+.hero-metric-sep {
   color: var(--ink-muted);
-  margin: 0 1px;
+  opacity: 0.45;
+  user-select: none;
 }
 
-.hero-metric-label {
-  font-size: 12px;
+/* 2. Mid Row: Frameless Quick Actions (Left) + Continue Studying (Right) */
+.launchpad-mid-row {
+  display: grid;
+  grid-template-columns: 152px minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+  flex-shrink: 0;
+}
+
+.quick-actions-col,
+.continue-learning-col {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.quick-action-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.quick-action-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  height: 40px;
+  padding: 0 12px;
+  border: none;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--ink-primary);
+  font-size: calc(13.5px + var(--ui-font-size-adjustment));
   font-weight: 500;
-  color: var(--ink-muted);
+  cursor: pointer;
+  text-align: left;
+  white-space: nowrap;
+  font-family: inherit;
+  transition: background-color 0.15s ease, color 0.15s ease;
 }
 
-.metric-olive-dot {
+.quick-action-item:hover {
+  background: rgba(0, 0, 0, 0.04);
+}
+
+html.dark .quick-action-item:hover {
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.quick-action-item.is-primary {
+  background: rgba(107, 123, 92, 0.12);
+  color: var(--accent-text-emphasis);
+  font-weight: 600;
+}
+
+.quick-action-item.is-primary:hover {
+  background: rgba(107, 123, 92, 0.19);
+}
+
+html.dark .quick-action-item.is-primary {
+  background: rgba(139, 154, 110, 0.16);
+}
+
+html.dark .quick-action-item.is-primary:hover {
+  background: rgba(139, 154, 110, 0.24);
+}
+
+.quick-action-item.is-focus-running {
+  background: rgba(107, 123, 92, 0.09);
+  color: var(--accent-text-emphasis);
+}
+
+.live-focus-dot {
   width: 6px;
   height: 6px;
   border-radius: 50%;
   background: var(--olive-accent);
-  flex-shrink: 0;
+  box-shadow: 0 0 0 3px rgba(107, 123, 92, 0.2);
 }
 
 /* Frameless Left Sections */
@@ -1952,7 +1975,7 @@ html.dark .hero-metric-value.is-urgent {
   color: var(--ink-primary);
 }
 
-/* Continue Studying 2x2 Cards */
+/* Continue Studying Vertical Wide Cards */
 .continue-loading-line,
 .continue-empty-line,
 .review-status-line {
@@ -1961,17 +1984,17 @@ html.dark .hero-metric-value.is-urgent {
   padding: 4px 2px;
 }
 
-.continue-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 14px;
+.continue-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
 }
 
 .continue-item-card {
   display: flex;
   flex-direction: column;
-  gap: 7px;
-  padding: 15px 18px;
+  gap: 5px;
+  padding: 13px 16px;
   border-radius: 12px;
   background: var(--surface-card);
   border: 1px solid var(--card-border-subtle);
@@ -2934,9 +2957,9 @@ html.dark .todo-due-badge.is-overdue {
     gap: calc(12px - var(--layout-gap-reduction));
   }
 
-  .hero-action-btn {
-    font-size: 12px;
-    padding: 0 10px;
+  .launchpad-mid-row {
+    grid-template-columns: 138px minmax(0, 1fr);
+    gap: 14px;
   }
 }
 
@@ -2948,16 +2971,26 @@ html.dark .todo-due-badge.is-overdue {
 
   .launchpad-column {
     overflow-y: visible;
+    padding-top: 8px;
   }
 
   .dashboard-right {
     min-height: 520px;
   }
 
-  .continue-grid,
+  .launchpad-mid-row,
   .review-subject-grid,
   .onboarding-steps {
     grid-template-columns: 1fr;
+  }
+
+  .quick-action-list {
+    flex-direction: row;
+    flex-wrap: wrap;
+  }
+
+  .quick-action-item {
+    width: auto;
   }
 }
 
