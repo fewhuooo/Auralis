@@ -24,7 +24,7 @@
         <header class="hall-list-header">
           <div class="hall-title-wrap">
             <h1 class="hall-title">{{ t({ 'zh-CN': '学科', en: 'Subjects', ja: '科目' }) }}</h1>
-            <span class="hall-total-count">{{ t({ 'zh-CN': '{count} 门', en: '{count}', ja: '{count}科目' }, { count: subjectStore.subjects.length }) }}</span>
+            <span class="hall-total-count">{{ subjectStore.subjects.length }}</span>
           </div>
           <button
             type="button"
@@ -44,7 +44,7 @@
             v-model="searchQuery"
             type="text"
             class="search-input"
-            :placeholder="t({ 'zh-CN': '搜索学科名称或简介…', en: 'Search subjects…', ja: '科目名や説明を検索…' })"
+            :placeholder="t({ 'zh-CN': '搜索学科…', en: 'Search subjects…', ja: '科目を検索…' })"
           />
           <button
             v-if="searchQuery"
@@ -76,7 +76,7 @@
               :aria-pressed="activeFilter === 'due'"
               @click="activeFilter = 'due'"
             >
-              <span>{{ t({ 'zh-CN': '有待复习', en: 'Due', ja: '復習待ち' }) }}</span>
+              <span>{{ t({ 'zh-CN': '待复习', en: 'Due', ja: '復習待ち' }) }}</span>
               <span v-if="dueSubjectsCount > 0" class="filter-count">{{ dueSubjectsCount }}</span>
             </button>
           </div>
@@ -165,9 +165,9 @@
 
             <div class="subject-row-meta">
               <span class="subject-counts">
-                {{ t({ 'zh-CN': '{files} 份资料 · {blocks} 知识块', en: '{files} files · {blocks} blocks', ja: '資料{files} · 知識{blocks}' }, { files: subj.fileCount || 0, blocks: subj.blockCount || 0 }) }}
+                {{ t({ 'zh-CN': '{files} 资料 · {blocks} 知识块', en: '{files} files · {blocks} blocks', ja: '資料{files} · 知識{blocks}' }, { files: subj.fileCount || 0, blocks: subj.blockCount || 0 }) }}
               </span>
-              <span class="subject-mastery-pct">{{ getMasteryPercent(subj) }}%</span>
+              <span v-if="getSubjectProportions(subj).total > 0" class="subject-mastery-pct">{{ getMasteryPercent(subj) }}%</span>
             </div>
 
             <div class="subject-row-bar" aria-hidden="true">
@@ -187,13 +187,13 @@
         <div v-else class="hall-filter-empty">
           <p class="hall-filter-empty-title">
             {{ activeFilter === 'due' && !searchQuery.trim()
-              ? t({ 'zh-CN': '暂无有待复习的学科', en: 'No subjects with due reviews', ja: '復習待ちの科目はありません' })
-              : t({ 'zh-CN': '未找到匹配的学科', en: 'No matching subjects', ja: '該当する科目がありません' }) }}
+              ? t({ 'zh-CN': '暂无待复习学科', en: 'No due subjects', ja: '復習待ちの科目はありません' })
+              : t({ 'zh-CN': '未找到匹配学科', en: 'No matching subjects', ja: '該当する科目がありません' }) }}
           </p>
           <p class="hall-filter-empty-desc">
             {{ activeFilter === 'due' && !searchQuery.trim()
-              ? t({ 'zh-CN': '今日待复习已全部清零，可切换到全部查看所有学科', en: 'All caught up on due reviews. Switch to All to view every subject.', ja: '本日の期限切れ復習はすべて完了しています' })
-              : t({ 'zh-CN': '尝试更换搜索关键词或清除当前筛选条件', en: 'Try another keyword or clear active filters', ja: '別のキーワードを試すかフィルターを解除してください' }) }}
+              ? t({ 'zh-CN': '当前没有到期的复习卡片', en: 'No review cards due now', ja: '期限切れのカードはありません' })
+              : t({ 'zh-CN': '试试其他关键词或清空筛选', en: 'Try another keyword or reset', ja: '別のキーワードを試すか条件をクリア' }) }}
           </p>
           <button type="button" class="hall-reset-filter-btn" @click="resetFilters">
             {{ t({ 'zh-CN': '清空筛选', en: 'Reset filters', ja: '条件をクリア' }) }}
@@ -215,8 +215,8 @@
                 </span>
                 <h2 class="detail-title">{{ selectedSubject.name }}</h2>
               </div>
-              <p class="detail-desc" :class="{ 'is-placeholder': !selectedSubject.description?.trim() }">
-                {{ selectedSubject.description?.trim() || t({ 'zh-CN': '暂未填写学科简介，点击右侧编辑补充学习目标与方向', en: 'No description yet. Click edit to add study goals.', ja: '説明はまだありません。編集から学習目標を追加できます' }) }}
+              <p v-if="selectedSubject.description?.trim()" class="detail-desc">
+                {{ selectedSubject.description.trim() }}
               </p>
             </div>
 
@@ -262,10 +262,10 @@
               <IconBooks :size="26" :stroke-width="1.6" />
             </div>
             <h3 class="empty-subject-title">
-              {{ t({ 'zh-CN': '「{name}」还没有学习资料与知识块', en: '“{name}” has no materials or blocks yet', ja: '「{name}」にはまだ資料や知識ブロックがありません' }, { name: selectedSubject.name }) }}
+              {{ t({ 'zh-CN': '「{name}」暂无学习资料', en: '“{name}” has no materials yet', ja: '「{name}」にはまだ資料がありません' }, { name: selectedSubject.name }) }}
             </h3>
             <p class="empty-subject-desc">
-              {{ t({ 'zh-CN': '先导入第一份课程教材或讲义，或者直接进入工作区整理笔记与任务。', en: 'Import your first study document or jump straight into the workspace.', ja: '最初の資料を取り込むか、ワークスペースでノートやタスクの整理を始めましょう。' }) }}
+              {{ t({ 'zh-CN': '导入第一份资料，或直接进入工作区整理。', en: 'Import your first material or open the workspace.', ja: '最初の資料を取り込むか、ワークスペースを開いて整理しましょう。' }) }}
             </p>
             <div class="empty-subject-actions">
               <button type="button" class="hall-primary-solid-btn" @click="openFirstImportDialog">
@@ -1708,8 +1708,7 @@ html.dark .subject-card.is-selected {
 }
 
 .subject-card:hover .card-enter-btn,
-.subject-card:focus-within .card-enter-btn,
-.subject-card.is-selected .card-enter-btn {
+.subject-card:focus-within .card-enter-btn {
   opacity: 1;
 }
 
@@ -1839,6 +1838,7 @@ html.dark .subject-card.is-selected {
   align-items: center;
   gap: 10px;
   min-width: 0;
+  min-height: 34px;
 }
 
 .detail-subject-icon {
@@ -1870,10 +1870,6 @@ html.dark .subject-card.is-selected {
   font-size: 13px;
   line-height: 1.5;
   color: var(--ink-secondary);
-}
-
-.detail-desc.is-placeholder {
-  color: var(--ink-muted);
 }
 
 .detail-actions {

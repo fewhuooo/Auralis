@@ -12,7 +12,6 @@
             <h2>学科统计</h2>
             <span class="subject-stats__range-badge">近 {{ days }} 天</span>
           </div>
-          <p class="subject-stats__subtitle">追踪学科学习进展、记忆保持与持续学习轨迹</p>
         </div>
       </header>
 
@@ -63,9 +62,9 @@
                 <div class="subject-stats__mastery-num-group">
                   <span class="subject-stats__mastery-val">{{ masteredPercent }}<small>%</small></span>
                   <div class="subject-stats__mastery-text-group">
-                    <span class="subject-stats__mastery-title">学科掌握度</span>
+                    <span class="subject-stats__mastery-title">掌握度</span>
                     <span class="subject-stats__mastery-fraction">
-                      已掌握 <strong>{{ stats.overview.masteredCount }}</strong> / {{ stats.overview.activeKnowledgeBlockCount }} 知识块
+                      已掌握 <strong>{{ stats.overview.masteredCount }}</strong> / {{ stats.overview.activeKnowledgeBlockCount }}
                     </span>
                   </div>
                 </div>
@@ -87,27 +86,22 @@
                 <div class="subject-stats__bar-legend">
                   <span class="subject-stats__legend-item">
                     <i class="subject-stats__legend-dot subject-stats__legend-dot--new"></i>
-                    待学习 {{ stats.overview.pendingLearningCount }} ({{ masteryProportions.pendingPct }}%)
+                    待学习 {{ masteryProportions.pendingPct }}%
                   </span>
                   <span class="subject-stats__legend-item">
                     <i class="subject-stats__legend-dot subject-stats__legend-dot--due"></i>
-                    待复习 {{ stats.overview.reviewingCount }} ({{ masteryProportions.reviewingPct }}%)
+                    待复习 {{ masteryProportions.reviewingPct }}%
                   </span>
                   <span class="subject-stats__legend-item">
                     <i class="subject-stats__legend-dot subject-stats__legend-dot--mastered"></i>
-                    已掌握 {{ stats.overview.masteredCount }} ({{ masteryProportions.masteredPct }}%)
+                    已掌握 {{ masteryProportions.masteredPct }}%
                   </span>
                 </div>
-              </div>
-              <div v-else class="subject-stats__mastery-empty-hint">
-                暂无可评估掌握度的知识块
               </div>
             </div>
 
             <!-- 右侧：三态扁平发丝线行动行 -->
             <div class="subject-stats__hero-actions">
-              <div class="subject-stats__actions-label">当前行动</div>
-
               <div class="subject-stats__action-list">
                 <!-- 待复习 -->
                 <button
@@ -126,17 +120,12 @@
                         <span v-if="stats.overview.dueReviewCount > 0" class="subject-stats__action-tag subject-stats__action-tag--urgent">
                           今日到期 {{ stats.overview.dueReviewCount }}
                         </span>
-                        <span v-else class="subject-stats__action-tag">暂无今日到期</span>
                       </div>
-                      <span class="subject-stats__action-desc">巩固并保持记忆提取节奏</span>
                     </div>
                   </div>
                   <div class="subject-stats__action-right">
                     <span class="subject-stats__action-count">{{ stats.overview.reviewingCount }}</span>
-                    <span class="subject-stats__action-cta">
-                      <span>进入复习</span>
-                      <IconArrowRight :size="12" :stroke-width="2" />
-                    </span>
+                    <IconArrowRight :size="14" :stroke-width="1.9" class="subject-stats__action-chevron" aria-hidden="true" />
                   </div>
                 </button>
 
@@ -152,15 +141,11 @@
                     </div>
                     <div class="subject-stats__action-meta">
                       <span class="subject-stats__action-title">待学习</span>
-                      <span class="subject-stats__action-desc">初次理解与吸收新概念</span>
                     </div>
                   </div>
                   <div class="subject-stats__action-right">
                     <span class="subject-stats__action-count">{{ stats.overview.pendingLearningCount }}</span>
-                    <span class="subject-stats__action-cta">
-                      <span>进入学习</span>
-                      <IconArrowRight :size="12" :stroke-width="2" />
-                    </span>
+                    <IconArrowRight :size="14" :stroke-width="1.9" class="subject-stats__action-chevron" aria-hidden="true" />
                   </div>
                 </button>
 
@@ -176,15 +161,11 @@
                     </div>
                     <div class="subject-stats__action-meta">
                       <span class="subject-stats__action-title">已掌握</span>
-                      <span class="subject-stats__action-desc">随时可发起抽查自测</span>
                     </div>
                   </div>
                   <div class="subject-stats__action-right">
                     <span class="subject-stats__action-count">{{ stats.overview.masteredCount }}</span>
-                    <span class="subject-stats__action-cta">
-                      <span>抽查自测</span>
-                      <IconArrowRight :size="12" :stroke-width="2" />
-                    </span>
+                    <IconArrowRight :size="14" :stroke-width="1.9" class="subject-stats__action-chevron" aria-hidden="true" />
                   </div>
                 </button>
               </div>
@@ -192,13 +173,10 @@
           </div>
         </section>
 
-        <!-- 第二级：学习活力与走势 (支持近 7 天 / 近 30 天切换) -->
+        <!-- 第二级：学习走势 (支持 7 天 / 30 天切换) -->
         <section class="subject-stats__section" aria-labelledby="subject-stats-trend">
           <div class="subject-stats__section-header">
-            <div class="subject-stats__section-title-wrap">
-              <h3 id="subject-stats-trend">学习活力与走势</h3>
-              <p class="subject-stats__section-caption">近 {{ displayedDaysCount }} 天每日有效复习次数与学习完成频次</p>
-            </div>
+            <h3 id="subject-stats-trend">学习走势</h3>
             <div class="subject-stats__range-toggle" role="group" aria-label="统计时间范围">
               <button
                 type="button"
@@ -207,7 +185,7 @@
                 :aria-pressed="days === 7"
                 @click="days = 7"
               >
-                近 7 天
+                7 天
               </button>
               <button
                 type="button"
@@ -216,7 +194,7 @@
                 :aria-pressed="days === 30"
                 @click="days = 30"
               >
-                近 30 天
+                30 天
               </button>
             </div>
           </div>
@@ -234,14 +212,14 @@
               <div class="subject-stats__activity-sep"></div>
               <div class="subject-stats__activity-cell">
                 <div class="subject-stats__activity-text">
-                  <span class="subject-stats__activity-label">{{ displayedDaysCount }} 天累计复习</span>
+                  <span class="subject-stats__activity-label">近 {{ displayedDaysCount }} 天复习</span>
                   <strong class="subject-stats__activity-val">{{ totals.events }} <small>次</small></strong>
                 </div>
               </div>
               <div class="subject-stats__activity-sep"></div>
               <div class="subject-stats__activity-cell">
                 <div class="subject-stats__activity-text">
-                  <span class="subject-stats__activity-label">{{ displayedDaysCount }} 天完成学习</span>
+                  <span class="subject-stats__activity-label">完成学习</span>
                   <strong class="subject-stats__activity-val">{{ totals.learningCompletions }} <small>次</small></strong>
                 </div>
               </div>
@@ -272,8 +250,7 @@
                 </div>
                 <span class="subject-stats__chart-date-slot">
                   <span v-if="shouldShowDateLabel(index, stats.daily.length)" class="subject-stats__chart-date">
-                    <span v-if="isDateToday(day.date)" class="subject-stats__today-tag">今</span>
-                    <small>{{ shortDate(day.date) }}</small>
+                    {{ isDateToday(day.date) ? '今天' : shortDate(day.date) }}
                   </span>
                 </span>
               </div>
@@ -281,24 +258,13 @@
           </div>
         </section>
 
-        <!-- 第三级：学科底座与协同任务 -->
-        <section class="subject-stats__section" aria-labelledby="subject-stats-support">
-          <div class="subject-stats__section-header">
-            <div class="subject-stats__section-title-wrap">
-              <h3 id="subject-stats-support">学科底座与协同</h3>
-              <p class="subject-stats__section-caption">知识资产沉淀与关联任务执行概况</p>
-            </div>
-          </div>
-
+        <!-- 第三级：资料与知识 · 关联任务 -->
+        <section class="subject-stats__section" aria-label="资料与任务概况">
           <div class="subject-stats__support-grid">
-            <!-- 左侧：学科资源沉淀 -->
+            <!-- 左侧：资料与知识 -->
             <div class="subject-stats__support-card">
               <div class="subject-stats__support-card-head">
-                <div class="subject-stats__support-head-left">
-                  <span class="subject-stats__support-title">资源与沉淀</span>
-                  <span class="subject-stats__support-sub">学科内容资产构成</span>
-                </div>
-                <span class="subject-stats__support-badge">共 {{ sourceTotal }} 份资料</span>
+                <span class="subject-stats__support-title">资料与知识</span>
               </div>
 
               <div class="subject-stats__resource-list">
@@ -307,24 +273,21 @@
                   <strong class="subject-stats__resource-val">{{ stats.overview.activeKnowledgeBlockCount }} <small>个</small></strong>
                 </div>
                 <div class="subject-stats__resource-item">
-                  <span class="subject-stats__resource-label">学习文件</span>
-                  <strong class="subject-stats__resource-val">{{ stats.overview.fileSourceCount }} <small>份</small></strong>
-                </div>
-                <div class="subject-stats__resource-item">
-                  <span class="subject-stats__resource-label">资料总数</span>
+                  <span class="subject-stats__resource-label">学习资料</span>
                   <strong class="subject-stats__resource-val">{{ sourceTotal }} <small>份</small></strong>
+                </div>
+                <div v-if="stats.overview.fileSourceCount !== sourceTotal" class="subject-stats__resource-item">
+                  <span class="subject-stats__resource-label">其中文件</span>
+                  <strong class="subject-stats__resource-val">{{ stats.overview.fileSourceCount }} <small>份</small></strong>
                 </div>
               </div>
             </div>
 
-            <!-- 右侧：任务协同状态 -->
+            <!-- 右侧：关联任务 -->
             <div class="subject-stats__support-card">
               <div class="subject-stats__support-card-head">
-                <div class="subject-stats__support-head-left">
-                  <span class="subject-stats__support-title">任务协同</span>
-                  <span class="subject-stats__support-sub">共 {{ totalTasks }} 项关联任务</span>
-                </div>
-                <span class="subject-stats__support-badge">完成率 {{ taskCompletionRate }}%</span>
+                <span class="subject-stats__support-title">关联任务</span>
+                <span v-if="totalTasks > 0" class="subject-stats__support-badge">{{ totalTasks }} 项 · 完成 {{ taskCompletionRate }}%</span>
               </div>
 
               <div class="subject-stats__task-grid">
@@ -759,14 +722,6 @@ html.dark .zen-light-tooltip {
   color: var(--ink-primary);
 }
 
-.subject-stats__subtitle {
-  margin: 0;
-  font-size: 13px;
-  font-weight: 400;
-  line-height: 1.45;
-  color: var(--ink-muted);
-}
-
 .subject-stats__range-badge {
   font-size: 12px;
   font-weight: 500;
@@ -839,16 +794,10 @@ html.dark .subject-stats__notice--error {
 
 .subject-stats__section-header {
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   justify-content: space-between;
   gap: 16px;
   padding: 0 2px;
-}
-
-.subject-stats__section-title-wrap {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
 }
 
 .subject-stats__section-header h3 {
@@ -858,14 +807,6 @@ html.dark .subject-stats__notice--error {
   letter-spacing: 0.01em;
   line-height: 1.3;
   color: var(--ink-primary);
-}
-
-.subject-stats__section-caption {
-  margin: 0;
-  font-size: 12px;
-  font-weight: 400;
-  line-height: 1.4;
-  color: var(--ink-muted);
 }
 
 /* 无边框下划线时间范围切换 */
@@ -1035,11 +976,6 @@ html.dark .subject-stats__notice--error {
   color: var(--accent-text-emphasis);
 }
 
-.subject-stats__mastery-empty-hint {
-  font-size: 12.5px;
-  color: var(--ink-muted);
-}
-
 /* 三态细轨进度条 */
 .subject-stats__mastery-bar-wrap {
   display: flex;
@@ -1097,16 +1033,8 @@ html.dark .subject-stats__notice--error {
 .subject-stats__hero-actions {
   display: flex;
   flex-direction: column;
-  gap: 6px;
   justify-content: center;
   min-width: 0;
-}
-
-.subject-stats__actions-label {
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--ink-muted);
-  padding: 0 6px;
 }
 
 .subject-stats__action-list {
@@ -1120,7 +1048,7 @@ html.dark .subject-stats__notice--error {
   justify-content: space-between;
   gap: 14px;
   width: 100%;
-  padding: 12px 8px;
+  padding: 13px 8px;
   border: none;
   border-bottom: 1px solid var(--hairline-divider);
   border-radius: 8px;
@@ -1210,18 +1138,11 @@ html.dark .subject-stats__action-card:hover {
   font-weight: 600;
 }
 
-.subject-stats__action-desc {
-  font-size: 12px;
-  font-weight: 400;
-  line-height: 1.4;
-  color: var(--ink-muted);
-}
-
 .subject-stats__action-right {
   display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 3px;
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
   flex-shrink: 0;
 }
 
@@ -1233,21 +1154,17 @@ html.dark .subject-stats__action-card:hover {
   line-height: 1;
 }
 
-.subject-stats__action-cta {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  font-size: 11.5px;
-  font-weight: 500;
+.subject-stats__action-chevron {
   color: var(--ink-muted);
-  transition: color 0.15s ease;
+  transition: color 0.15s ease, transform 0.15s ease;
 }
 
-.subject-stats__action-card:hover .subject-stats__action-cta {
+.subject-stats__action-card:hover .subject-stats__action-chevron {
   color: var(--accent-text-emphasis);
+  transform: translateX(2px);
 }
 
-.subject-stats__action-card--urgent:hover .subject-stats__action-cta {
+.subject-stats__action-card--urgent:hover .subject-stats__action-chevron {
   color: var(--due-accent);
 }
 
@@ -1434,17 +1351,6 @@ html.dark .subject-stats__chart-bar {
   font-weight: 600;
 }
 
-.subject-stats__today-tag {
-  display: inline-block;
-  padding: 0 4px;
-  border-radius: 4px;
-  font-size: 10px;
-  font-weight: 600;
-  color: #FFFFFF;
-  background: var(--olive-solid-bg);
-  line-height: 14px;
-}
-
 /* 第三级：学科底座与协同任务 */
 .subject-stats__support-grid {
   display: grid;
@@ -1478,24 +1384,11 @@ html.dark .subject-stats__chart-bar {
   border-bottom: 1px solid var(--hairline-divider);
 }
 
-.subject-stats__support-head-left {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
 .subject-stats__support-title {
   font-size: 14.5px;
   font-weight: 600;
   line-height: 1.3;
   color: var(--ink-primary);
-}
-
-.subject-stats__support-sub {
-  font-size: 12px;
-  font-weight: 400;
-  line-height: 1.4;
-  color: var(--ink-muted);
 }
 
 .subject-stats__support-badge {
