@@ -45,7 +45,7 @@ async function sha256(text: string): Promise<string> {
   return Array.from(new Uint8Array(digest), value => value.toString(16).padStart(2, '0')).join('')
 }
 
-async function currentContentHash(payload: Record<string, unknown>): Promise<string | null> {
+export async function computeKnowledgeBlockContentHash(payload: Record<string, unknown>): Promise<string | null> {
   if (typeof payload.content === 'string') return sha256(payload.content)
   const value = payload.content_hash ?? payload.contentHash
   if (typeof value === 'string' && /^[0-9a-f]{64}$/i.test(value)) return value.toLowerCase()
@@ -218,7 +218,7 @@ export class LocalReviewService {
     return this.repo.executeAtomicReviewCommit(userId, deviceId, kbId, async (tx, currentRecord, kbResource, subjectResource) => {
       if (!currentRecord || !kbResource || kbResource.deleted_at || (subjectResource && subjectResource.deleted_at)) return currentRecord
       const payload = safeJson<Record<string, unknown>>(kbResource.payload, {})
-      const observedHash = await currentContentHash(payload)
+      const observedHash = await computeKnowledgeBlockContentHash(payload)
       const latestSubjectId = subjectIdOf(payload)
       if (!latestSubjectId) return currentRecord
       const subjectChanged = !!latestSubjectId && currentRecord.subjectId !== latestSubjectId
@@ -282,7 +282,7 @@ export class LocalReviewService {
   ): Promise<LifecycleStateView | null> {
     if (row.deleted_at) return null
     const payload = safeJson<Record<string, unknown>>(row.payload, {})
-    const hash = await currentContentHash(payload)
+    const hash = await computeKnowledgeBlockContentHash(payload)
     const blockSubjectId = subjectIdOf(payload)
     const existing = preloadedRecord !== undefined
       ? preloadedRecord.record
@@ -442,7 +442,7 @@ export class LocalReviewService {
         continue
       }
 
-      const hash = await currentContentHash(block.payload)
+      const hash = await computeKnowledgeBlockContentHash(block.payload)
       if (!hash || summary.state.contentHash !== hash) {
         ensureSubject(subjectId).pendingLearningCount += 1
         continue
@@ -484,7 +484,7 @@ export class LocalReviewService {
       if (pendingRows.length) return false
       if (currentRecord?.state && currentRecord.state.version > (history.state?.version ?? 0)) return false
       const payload = safeJson<Record<string, unknown>>(kbResource.payload, {})
-      const hash = await currentContentHash(payload)
+      const hash = await computeKnowledgeBlockContentHash(payload)
       if (!hash) return false
       const subjectId = subjectIdOf(payload)
       const [reread, rereadSubject] = await Promise.all([
@@ -526,7 +526,7 @@ export class LocalReviewService {
     return this.repo.executeAtomicReviewCommit(userId, deviceId, kbId, async (tx, currentRecord, kbResource, subjectResource) => {
       if (!kbResource || kbResource.deleted_at || !subjectResource || subjectResource.deleted_at) return false
       const payload = safeJson<Record<string, unknown>>(kbResource.payload, {})
-      const hash = await currentContentHash(payload)
+      const hash = await computeKnowledgeBlockContentHash(payload)
       const subjectId = subjectIdOf(payload)
       const [reread, rereadSubject] = await Promise.all([
         this.repo.getKbResource(tx, userId, kbId),
@@ -595,7 +595,7 @@ export class LocalReviewService {
       const subjectId = subjectIdOf(payload)
       if (!subjectId) throw new Error('404 RESOURCE_NOT_FOUND')
       if (expectedSubjectId && subjectId !== expectedSubjectId) throw localReviewConflict()
-      const hash = await currentContentHash(payload)
+      const hash = await computeKnowledgeBlockContentHash(payload)
       if (!hash) throw localReviewConflict()
       const [reread, rereadSubject] = await Promise.all([
         this.repo.getKbResource(tx, userId, kbId),

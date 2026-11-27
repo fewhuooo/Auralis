@@ -514,3 +514,183 @@ for (const switchAccount of [false, true]) {
     } finally { fixture.repo.list = originalList }
   })
 }
+
+test('SubjectHall batch summary computes due counts and resets stale content hashes without N+1 queries', async (t) => {
+  const { createMemoryStorage } = await import('../src/services/localRepository.ts')
+  const { LocalReviewService, computeKnowledgeBlockContentHash } = await import('../src/services/localReviewService.ts')
+  const { ReviewRepository } = await import('../src/services/reviewRepository.ts')
+  const previousStorage = globalThis.localStorage
+  globalThis.localStorage = createMemoryStorage()
+  t.after(() => { if (previousStorage) globalThis.localStorage = previousStorage; else delete globalThis.localStorage })
+
+  const fixture = await createFixture({})
+  const authStore = useAuthStore()
+  authStore.tokens = { accessToken: 'test-access', refreshToken: 'test-refresh' }
+  authStore.authStatus = 'authenticated'
+
+  await fixture.repo.upsert('KNOWLEDGE_BLOCK', 'hall-unlearned', {
+    id: 'hall-unlearned', subjectId: fixture.subjectId, content: 'unlearned-body',
+  }, { version: 1, syncStatus: 'synced' })
+  await fixture.repo.upsert('KNOWLEDGE_BLOCK', 'hall-due', {
+    id: 'hall-due', subjectId: fixture.subjectId, content: 'due-body',
+  }, { version: 1, syncStatus: 'synced' })
+  await fixture.repo.upsert('KNOWLEDGE_BLOCK', 'hall-mastered', {
+    id: 'hall-mastered', subjectId: fixture.subjectId, content: 'mastered-body',
+  }, { version: 1, syncStatus: 'synced' })
+  await fixture.repo.upsert('KNOWLEDGE_BLOCK', 'hall-stale-hash', {
+    id: 'hall-stale-hash', subjectId: fixture.subjectId, content: 'original-body',
+  }, { version: 1, syncStatus: 'synced' })
+
+  const reviewService = new LocalReviewService('localstorage', fixture.repo)
+  const [dueHash, masteredHash, staleOriginalHash] = await Promise.all([
+    computeKnowledgeBlockContentHash({ content: 'due-body' }),
+    computeKnowledgeBlockContentHash({ content: 'mastered-body' }),
+    computeKnowledgeBlockContentHash({ content: 'original-body' }),
+  ])
+
+  await reviewService.importLifecycleHistory(authStore.user.id, authStore.serverDeviceId, 'hall-due', {
+    knowledgeBlockId: 'hall-due',
+    knowledgeBlockVersion: 1,
+    protocolVersion: 2,
+    state: {
+      knowledgeBlockId: 'hall-due',
+      dueAt: '2026-01-01T00:00:00.000Z',
+      version: 1,
+      knowledgeBlockVersion: 1,
+      needsLearning: false,
+      mastered: false,
+      stableSuccessCount: 1,
+      nextReviewStage: 'EARLY_RECALL',
+      lastPracticeAt: '2025-12-30T00:00:00.000Z',
+      lastReviewId: 'review-due',
+      pendingReviewId: null,
+      contentHash: dueHash,
+    },
+    commands: [],
+    effectiveReviews: [],
+  })
+  await reviewService.importLifecycleHistory(authStore.user.id, authStore.serverDeviceId, 'hall-mastered', {
+    knowledgeBlockId: 'hall-mastered',
+    knowledgeBlockVersion: 1,
+    protocolVersion: 2,
+    state: {
+      knowledgeBlockId: 'hall-mastered',
+      dueAt: '2099-01-01T00:00:00.000Z',
+      version: 2,
+      knowledgeBlockVersion: 1,
+      needsLearning: false,
+      mastered: true,
+      stableSuccessCount: 4,
+      nextReviewStage: null,
+      lastPracticeAt: '2026-09-01T00:00:00.000Z',
+      lastReviewId: 'review-mastered',
+      pendingReviewId: null,
+      contentHash: masteredHash,
+    },
+    commands: [],
+    effectiveReviews: [],
+  })
+  await reviewService.importLifecycleHistory(authStore.user.id, authStore.serverDeviceId, 'hall-stale-hash', {
+    knowledgeBlockId: 'hall-stale-hash',
+    knowledgeBlockVersion: 1,
+    protocolVersion: 2,
+    state: {
+      knowledgeBlockId: 'hall-stale-hash',
+      dueAt: '2026-01-01T00:00:00.000Z',
+      version: 1,
+      knowledgeBlockVersion: 1,
+      needsLearning: false,
+      mastered: false,
+      stableSuccessCount: 1,
+      nextReviewStage: 'EARLY_RECALL',
+      lastPracticeAt: '2025-12-30T00:00:00.000Z',
+      lastReviewId: 'review-stale',
+      pendingReviewId: null,
+      contentHash: staleOriginalHash,
+    },
+    commands: [],
+    effectiveReviews: [],
+  })
+
+  // Local content edit invalidates stored review state hash
+  await fixture.repo.upsert('KNOWLEDGE_BLOCK', 'hall-stale-hash', {
+    id: 'hall-stale-hash', subjectId: fixture.subjectId, content: 'modified-body',
+  }, { version: 1, syncStatus: 'synced' })
+
+  const originalGetSubjectRecords = ReviewRepository.prototype.getSubjectRecords
+  const originalGetAllSummaries = ReviewRepository.prototype.getAllReviewStateSummaries
+  let subjectRecordsCalls = 0
+  let batchSummaryCalls = 0
+  ReviewRepository.prototype.getSubjectRecords = async function (...args) {
+    subjectRecordsCalls += 1
+    return originalGetSubjectRecords.apply(this, args)
+  }
+  ReviewRepository.prototype.getAllReviewStateSummaries = async function (...args) {
+    batchSummaryCalls += 1
+    return originalGetAllSummaries.apply(this, args)
+  }
+
+  const subjectMasteryMap = ref({})
+  const load = setupCallback(hallScript, 'loadSubjectMasteryData', {
+    subjectStore: fixture.subjectStore,
+    authStore,
+    subjectMasteryMap,
+    isLoadingMastery: false,
+    masteryPending: false,
+    masteryGeneration: 0,
+    disposed: false,
+    defaultMasteryStats: {
+      masteredPercent: 0,
+      pendingPct: 0,
+      reviewingPct: 0,
+      masteredPct: 0,
+      pendingCount: 0,
+      reviewingCount: 0,
+      masteredCount: 0,
+      dueCount: 0,
+      total: 0,
+    },
+  })
+
+  try {
+    await load()
+    const stats = subjectMasteryMap.value[fixture.subjectId]
+    assert.equal(subjectRecordsCalls, 0, 'SubjectHall must not trigger N+1 getSubjectRecords queries')
+    assert.equal(batchSummaryCalls, 1, 'SubjectHall must read review summaries in a single batch call')
+    assert.equal(stats.total, 4)
+    assert.equal(stats.pendingCount, 2)
+    assert.equal(stats.reviewingCount, 1)
+    assert.equal(stats.masteredCount, 1)
+    assert.equal(stats.dueCount, 1)
+    assert.equal(stats.masteredPercent, 25)
+  } finally {
+    ReviewRepository.prototype.getSubjectRecords = originalGetSubjectRecords
+    ReviewRepository.prototype.getAllReviewStateSummaries = originalGetAllSummaries
+  }
+})
+
+test('SubjectHall delete impact summary isolates active linked sources, blocks, and tasks for the target subject', async () => {
+  const fixture = await createFixture({})
+  const otherSubjectId = 'other-subject-impact'
+  const deletedAt = '2026-09-02T00:00:00.000Z'
+
+  await fixture.repo.upsert('SOURCE', 'src-target-1', { id: 'src-target-1', subjectId: fixture.subjectId }, { version: 1, syncStatus: 'synced' })
+  await fixture.repo.upsert('SOURCE', 'src-target-2', { id: 'src-target-2', subject_id: fixture.subjectId }, { version: 1, syncStatus: 'synced' })
+  await fixture.repo.upsert('SOURCE', 'src-target-deleted', { id: 'src-target-deleted', subjectId: fixture.subjectId }, { version: 1, deletedAt, syncStatus: 'synced' })
+  await fixture.repo.upsert('SOURCE', 'src-other', { id: 'src-other', subjectId: otherSubjectId }, { version: 1, syncStatus: 'synced' })
+
+  await fixture.repo.upsert('KNOWLEDGE_BLOCK', 'kb-target-1', { id: 'kb-target-1', subjectId: fixture.subjectId }, { version: 1, syncStatus: 'synced' })
+  await fixture.repo.upsert('KNOWLEDGE_BLOCK', 'kb-target-2', { id: 'kb-target-2', subject_id: fixture.subjectId }, { version: 1, syncStatus: 'synced' })
+  await fixture.repo.upsert('KNOWLEDGE_BLOCK', 'kb-target-3', { id: 'kb-target-3', subjectId: fixture.subjectId }, { version: 1, syncStatus: 'synced' })
+  await fixture.repo.upsert('KNOWLEDGE_BLOCK', 'kb-target-deleted', { id: 'kb-target-deleted', subjectId: fixture.subjectId }, { version: 1, deletedAt, syncStatus: 'synced' })
+  await fixture.repo.upsert('KNOWLEDGE_BLOCK', 'kb-other', { id: 'kb-other', subjectId: otherSubjectId }, { version: 1, syncStatus: 'synced' })
+
+  await fixture.repo.upsert('TASK', 'task-target-1', { id: 'task-target-1', subjectId: fixture.subjectId }, { version: 1, syncStatus: 'synced' })
+  await fixture.repo.upsert('TASK', 'task-target-deleted', { id: 'task-target-deleted', subjectId: fixture.subjectId }, { version: 1, deletedAt, syncStatus: 'synced' })
+  await fixture.repo.upsert('TASK', 'task-other-1', { id: 'task-other-1', subjectId: otherSubjectId }, { version: 1, syncStatus: 'synced' })
+  await fixture.repo.upsert('TASK', 'task-other-2', { id: 'task-other-2', subjectId: otherSubjectId }, { version: 1, syncStatus: 'synced' })
+
+  const collectDeleteImpactCounts = setupCallback(hallScript, 'collectDeleteImpactCounts', {})
+  const impact = await collectDeleteImpactCounts(fixture.repo, fixture.subjectId)
+  assert.deepEqual(impact, { fileCount: 2, blockCount: 3, taskCount: 1 })
+})
