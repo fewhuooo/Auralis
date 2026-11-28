@@ -476,7 +476,9 @@
                   type="checkbox"
                   :checked="isCompletedTask(task)"
                   :disabled="savingTaskCompletions.has(task.id)"
-                  :aria-label="t({ 'zh-CN': '标记完成', en: 'Mark complete', ja: '完了にする' })"
+                  :aria-label="isCompletedTask(task)
+                    ? t({ 'zh-CN': '取消完成', en: 'Mark incomplete', ja: '未完了に戻す' })
+                    : t({ 'zh-CN': '标记完成', en: 'Mark complete', ja: '完了にする' })"
                   class="task-checkbox"
                   @change="toggleTaskCompletion(task, $event)"
                   @click.stop
@@ -1562,8 +1564,27 @@ const handleSavePopover = async (payload: PopoverSavePayload) => {
   }
 }
 
+const sessionCompletedTaskIds = ref(new Set<string>())
+
 const filteredPendingTasks = computed(() => {
-  return [...pendingTasks.value].sort(comparePendingTasks)
+  const visibleById = new Map<string, Task>()
+  for (const task of pendingTasks.value) {
+    visibleById.set(task.id, task)
+  }
+  if (sessionCompletedTaskIds.value.size > 0) {
+    for (const task of allTasks.value) {
+      if (
+        sessionCompletedTaskIds.value.has(task.id)
+        && !visibleById.has(task.id)
+        && !task.deletedAt
+        && !task.scheduledAt
+        && isCompletedTask(task)
+      ) {
+        visibleById.set(task.id, task)
+      }
+    }
+  }
+  return Array.from(visibleById.values()).sort(comparePendingTasks)
 })
 
 const dayScheduledTasks = computed(() => getScheduledTasksForDateKey(selectedDateKey.value))
@@ -1592,6 +1613,7 @@ const handlePopoverDeleteTask = async (task: Task) => {
   try {
     await taskStore.deleteTask(task.id)
     if (loginGeneration !== authStore.loginGeneration) return
+    sessionCompletedTaskIds.value.delete(task.id)
     if (editingTask.value?.id === task.id) {
       taskPopoverVisible.value = false
       editingTask.value = null
@@ -1632,6 +1654,7 @@ const handleDeleteTask = async (task: Task) => {
     if (loginGeneration !== authStore.loginGeneration) return
     await taskStore.deleteTask(task.id)
     if (loginGeneration !== authStore.loginGeneration) return
+    sessionCompletedTaskIds.value.delete(task.id)
     ElNotification({
       title: t({ 'zh-CN': '任务已删除', en: 'Task deleted', ja: 'タスクを削除しました' }),
       type: 'success',
@@ -1701,6 +1724,7 @@ watch(
 
 onUnmounted(() => {
   hideZenTooltip()
+  sessionCompletedTaskIds.value.clear()
   window.removeEventListener('open-block-detail', handleOpenBlockDetailEvent)
   window.removeEventListener('auralis-review-local-updated', handleLocalReviewUpdated)
   window.removeEventListener(RECENT_LEARNING_EVENT, handleRecentLearningUpdated)
@@ -1724,6 +1748,9 @@ const toggleTaskCompletion = async (task: Task, event?: Event) => {
     ? (currentTask.scheduledAt ? 'scheduled' : 'pending')
     : 'completed'
   savingTaskCompletions.value.add(task.id)
+  if (newStatus === 'completed' && !currentTask.scheduledAt) {
+    sessionCompletedTaskIds.value.add(task.id)
+  }
   try {
     await taskStore.updateTaskStatus(task.id, newStatus)
   } catch (error: unknown) {
@@ -1736,9 +1763,14 @@ const toggleTaskCompletion = async (task: Task, event?: Event) => {
       position: 'top-right'
     })
   } finally {
-    if (checkbox && loginGeneration === authStore.loginGeneration) {
+    if (loginGeneration === authStore.loginGeneration) {
       const latestTask = allTasks.value.find((candidate) => candidate.id === task.id) ?? currentTask
-      checkbox.checked = isTaskChecked(latestTask)
+      if (checkbox) {
+        checkbox.checked = isTaskChecked(latestTask)
+      }
+      if (latestTask.deletedAt || latestTask.scheduledAt || !isCompletedTask(latestTask)) {
+        sessionCompletedTaskIds.value.delete(task.id)
+      }
     }
     savingTaskCompletions.value.delete(task.id)
   }
@@ -1796,6 +1828,7 @@ watch(
     resetImportQueueState()
     savingTaskCompletions.value.clear()
     deletingTaskIds.value.clear()
+    sessionCompletedTaskIds.value.clear()
     hideZenTooltip()
     refreshRecentEntries()
   },
@@ -1829,6 +1862,7 @@ onMounted(async () => {
 })
 
 onActivated(() => {
+  sessionCompletedTaskIds.value.clear()
   resetToToday()
   refreshRecentEntries()
   if (!isHydratingDashboard) {

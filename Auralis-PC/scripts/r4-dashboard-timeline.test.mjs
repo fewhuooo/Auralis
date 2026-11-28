@@ -1036,12 +1036,144 @@ test('Timeline supports route query deep linking, day/week/month view switching,
   assert.equal(page.visibleGridDays.value[0].dateKey, '2026-11-20')
 })
 
+test('dashboard retains completed unscheduled todos until leaving or switching pages', async (t) => {
+  const earlyTodo = {
+    id: 'todo-early',
+    title: 'Early deadline task',
+    status: 'pending',
+    dueAt: '2026-11-14T12:00:00Z',
+    durationMinutes: 30,
+  }
+  const lateTodo = {
+    id: 'todo-late',
+    title: 'Later deadline task',
+    status: 'pending',
+    dueAt: '2026-11-20T12:00:00Z',
+    durationMinutes: 45,
+  }
+  const failingTodo = {
+    id: 'todo-fail',
+    title: 'Failing toggle task',
+    status: 'pending',
+    dueAt: '2026-11-22T12:00:00Z',
+    durationMinutes: 60,
+  }
+  const scheduledTask = {
+    id: 'sched-1',
+    title: 'Scheduled block',
+    status: 'scheduled',
+    scheduledAt: '2026-11-14T09:00:00Z',
+    durationMinutes: 60,
+  }
+
+  let shouldFailNextStatus = false
+  let storeRef
+  const applyStatusProjection = (taskId, status) => {
+    storeRef.allTasks = storeRef.allTasks.map((item) => (
+      item.id === taskId ? { ...item, status } : item
+    ))
+    storeRef.pendingTasks = storeRef.allTasks.filter((item) => !item.deletedAt && !item.scheduledAt && item.status === 'pending')
+  }
+
+  const { page, store, authStore, setup, triggerUnmounted, triggerActivated } = await setupDashboard(t, {
+    allTasks: ref([earlyTodo, lateTodo, failingTodo, scheduledTask]),
+    pendingTasks: ref([earlyTodo, lateTodo, failingTodo]),
+    updateTaskStatus: async (id, status) => {
+      if (shouldFailNextStatus) {
+        shouldFailNextStatus = false
+        throw new Error('status update failed')
+      }
+      applyStatusProjection(id, status)
+    },
+    deleteTask: async (id) => {
+      storeRef.allTasks = storeRef.allTasks.map((item) => (
+        item.id === id ? { ...item, deletedAt: '2026-11-13T12:00:00Z' } : item
+      ))
+      storeRef.pendingTasks = storeRef.allTasks.filter((item) => !item.deletedAt && !item.scheduledAt && item.status === 'pending')
+    },
+  })
+  storeRef = store
+
+  // 1. Completing an unscheduled to-do keeps it in filteredPendingTasks at its stable position
+  const checkbox1 = { checked: true }
+  await page.toggleTaskCompletion(earlyTodo, { currentTarget: checkbox1 })
+  assert.deepEqual(
+    Array.from(page.filteredPendingTasks.value, (item) => [item.id, item.status]),
+    [
+      ['todo-early', 'completed'],
+      ['todo-late', 'pending'],
+      ['todo-fail', 'pending'],
+    ],
+  )
+  assert.equal(checkbox1.checked, true)
+
+  // 2. Unchecking restores it cleanly without dropping from list
+  checkbox1.checked = false
+  await page.toggleTaskCompletion(earlyTodo, { currentTarget: checkbox1 })
+  assert.deepEqual(
+    Array.from(page.filteredPendingTasks.value, (item) => [item.id, item.status]),
+    [
+      ['todo-early', 'pending'],
+      ['todo-late', 'pending'],
+      ['todo-fail', 'pending'],
+    ],
+  )
+  assert.equal(checkbox1.checked, false)
+
+  // 3. Re-complete, verify failed uncheck keeps item retained, and failed initial completion does not retain
+  checkbox1.checked = true
+  await page.toggleTaskCompletion(earlyTodo, { currentTarget: checkbox1 })
+  shouldFailNextStatus = true
+  const undoFailBox = { checked: false }
+  await page.toggleTaskCompletion(earlyTodo, { currentTarget: undoFailBox })
+  assert.equal(undoFailBox.checked, true)
+  assert.equal(page.filteredPendingTasks.value.some((item) => item.id === 'todo-early' && item.status === 'completed'), true)
+
+  shouldFailNextStatus = true
+  const failBox = { checked: true }
+  await page.toggleTaskCompletion(failingTodo, { currentTarget: failBox })
+  assert.equal(failBox.checked, false)
+  assert.equal(page.filteredPendingTasks.value.find((item) => item.id === 'todo-fail')?.status, 'pending')
+
+  // 4. Scheduled tasks completed on Dashboard never leak into filteredPendingTasks
+  await page.toggleTaskCompletion(scheduledTask, { currentTarget: { checked: true } })
+  assert.equal(page.filteredPendingTasks.value.some((item) => item.id === 'sched-1'), false)
+
+  // 5. Deleting a retained completed task removes it immediately
+  await page.handleDeleteTask(earlyTodo)
+  assert.equal(page.filteredPendingTasks.value.some((item) => item.id === 'todo-early'), false)
+
+  // 6. Switching away / reactivating clears completed tasks from list
+  await page.toggleTaskCompletion(lateTodo, { currentTarget: { checked: true } })
+  assert.equal(page.filteredPendingTasks.value.some((item) => item.id === 'todo-late' && item.status === 'completed'), true)
+  triggerUnmounted()
+  assert.equal(page.filteredPendingTasks.value.some((item) => item.id === 'todo-late'), false)
+
+  const remounted = setup(dashboard)
+  assert.equal(remounted.filteredPendingTasks.value.some((item) => item.id === 'todo-late'), false)
+
+  // Reset todo-late to pending, complete again, and verify KeepAlive reactivation + login switch both clear
+  applyStatusProjection('todo-late', 'pending')
+  await remounted.toggleTaskCompletion(lateTodo, { currentTarget: { checked: true } })
+  assert.equal(remounted.filteredPendingTasks.value.some((item) => item.id === 'todo-late'), true)
+  triggerActivated()
+  assert.equal(remounted.filteredPendingTasks.value.some((item) => item.id === 'todo-late'), false)
+
+  applyStatusProjection('todo-late', 'pending')
+  await remounted.toggleTaskCompletion(lateTodo, { currentTarget: { checked: true } })
+  assert.equal(remounted.filteredPendingTasks.value.some((item) => item.id === 'todo-late'), true)
+  authStore.loginGeneration = Symbol('auth-next')
+  assert.equal(remounted.filteredPendingTasks.value.some((item) => item.id === 'todo-late'), false)
+})
+
 async function setupDashboard(testContext, storeOverrides) {
   const taskViewRules = await import('../src/services/taskViewRules.ts')
   const filePreview = await import('../src/utils/filePreview.ts')
   const scope = effectScope()
   testContext.after(() => scope.stop())
   const notifications = []
+  const unmountedHandlers = []
+  const activatedHandlers = []
   const store = reactive({
     allTasks: ref([]),
     currentNow: new Date('2026-11-13T10:00:00Z'),
@@ -1050,15 +1182,33 @@ async function setupDashboard(testContext, storeOverrides) {
     setSelectedDay(day) { store.selectedDay = day },
     ...storeOverrides,
   })
+  const authStore = reactive({
+    username: 'Student',
+    isAuthenticated: true,
+    loginGeneration: Symbol('auth'),
+    user: { id: 'u1' },
+    serverDeviceId: 'd1',
+    sessionId: 's1',
+  })
   const modules = {
-    vue: { computed, defineComponent, nextTick, reactive, ref, watch, onActivated() {}, onMounted() {}, onUnmounted() {} },
+    vue: {
+      computed,
+      defineComponent,
+      nextTick,
+      reactive,
+      ref,
+      watch,
+      onActivated(fn) { activatedHandlers.push(fn) },
+      onMounted() {},
+      onUnmounted(fn) { unmountedHandlers.push(fn) },
+    },
     'vue-router': { useRouter: () => ({ push: async () => {}, replace: async () => {} }), useRoute: () => ({ path: '/', query: {}, hash: '' }) },
     pinia: { storeToRefs },
     '@/i18n': { locale, t },
     'element-plus': { ElNotification: (notification) => notifications.push(notification), ElMessageBox: { confirm: async () => 'confirm' } },
     '@tabler/icons-vue': {},
     '@/store/useKnowledgeStore': { useKnowledgeStore: () => reactive({ recentBlocks: ref([]), fetchBlocks: async () => [], loadLocalBlocks: async () => [] }) },
-    '@/store/useAuthStore': { useAuthStore: () => ({ username: 'Student', isAuthenticated: true, loginGeneration: Symbol('auth'), user: { id: 'u1' }, serverDeviceId: 'd1', sessionId: 's1' }) },
+    '@/store/useAuthStore': { useAuthStore: () => authStore },
     '@/store/useSubjectStore': { useSubjectStore: () => reactive({ subjects: ref([]), loadSubjects: async () => {} }) },
     '@/store/useTaskStore': { useTaskStore: () => store, DAY_CODES: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'], getTodayDayCode: () => 'Fri' },
     '@/store/useSourceStore': { useSourceStore: () => reactive({ sources: ref([]), loadSources: async () => [], createFileSource: async () => 'src-1' }) },
@@ -1086,8 +1236,22 @@ async function setupDashboard(testContext, storeOverrides) {
       compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
     })
     const exports = {}
-    runInNewContext(outputText, { exports, Error, console: { error() {} }, require: (name) => modules[name] ?? {} })
+    runInNewContext(outputText, {
+      exports,
+      Error,
+      console: { error() {} },
+      window: { addEventListener() {}, removeEventListener() {}, innerWidth: 1280 },
+      require: (name) => modules[name] ?? {},
+    })
     return exports.default.setup(props, { expose() {}, emit })
   })
-  return { page: setup(dashboard), store, notifications, setup }
+  return {
+    page: setup(dashboard),
+    store,
+    authStore,
+    notifications,
+    setup,
+    triggerUnmounted: () => unmountedHandlers.forEach((fn) => fn()),
+    triggerActivated: () => activatedHandlers.forEach((fn) => fn()),
+  }
 }
