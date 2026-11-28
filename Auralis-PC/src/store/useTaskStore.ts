@@ -47,6 +47,7 @@ export interface Task {
   version: number
   createdAt?: string
   updatedAt?: string
+  completedAt?: string
   deletedAt: string | null
   subject: string
   startTime?: string
@@ -66,6 +67,7 @@ export interface TaskInput {
   location?: string
   sortKey?: string
   version?: number
+  completedAt?: string
   subject?: string
   position?: string
 }
@@ -125,6 +127,9 @@ function normalizeDueAtForUserInput(value?: string | null): string | undefined {
 function toTaskModel(input: TaskInput): TaskModel {
   const scheduledAt = input.scheduledAt
   const status = toTaskStatus(input.status)
+  const completedAt = status === 'DONE'
+    ? (input.completedAt || new Date().toISOString())
+    : undefined
   const rawDueAt = input.dueAt
   return {
     id: input.id || uuidv7(),
@@ -140,6 +145,7 @@ function toTaskModel(input: TaskInput): TaskModel {
     location: input.location?.trim() || undefined,
     sortKey: input.sortKey ?? input.position,
     version: input.version ?? 0,
+    ...(completedAt !== undefined ? { completedAt } : {}),
     deletedAt: null,
   }
 }
@@ -180,6 +186,7 @@ function taskDto(model: TaskModel): TaskView {
     version: model.version,
     createdAt: model.createdAt,
     updatedAt: model.updatedAt,
+    ...(model.completedAt !== undefined ? { completedAt: model.completedAt } : {}),
     deletedAt: model.deletedAt || undefined,
   }
 }
@@ -332,6 +339,7 @@ export const useTaskStore = defineStore('task', () => {
             const latestTask = toPresentationTask(localModel)
             if (!isOverdueTask(latestTask)) return
             const model: TaskModel = { ...localModel, status: 'DONE', version: localRow.version }
+            model.completedAt = localModel.completedAt || new Date().toISOString()
             await updateTaskModel(model, {
               expectedLocalVersion: localRow.version,
               rejectIfNonPendingMutation: true,

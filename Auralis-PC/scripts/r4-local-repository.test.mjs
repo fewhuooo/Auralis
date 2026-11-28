@@ -1262,4 +1262,196 @@ for (const backend of ['browser', 'sqlite']) {
       sqlite?.close();
     }
   });
+
+  test(`${backend}: SUBJECT conflict/rejection settlements converge to cloud state while preserving DELETE recovery`, async () => {
+    const sqlite = backend === 'sqlite' ? new TemporarySqlite() : null;
+    const options = sqlite ? { sql: sqlite, now: () => '2026-11-19T01:00:00Z' } : { storage: createMemoryStorage(), now: () => '2026-11-19T01:00:00Z' };
+    const repository = new LocalRepository('subject-converge-user', 'device-1', options);
+    try {
+      // 1. SUBJECT UPDATE REJECTED (MUTATION_REJECTED) with valid remote SubjectView converges cleanly, while CONFLICT retains conflict
+      const remoteSubject = { id: 's-conf', name: 'Remote Subject', description: 'Server', iconKey: 'book', version: 2, deletedAt: null };
+      await repository.commitMutation({
+        resourceType: 'SUBJECT',
+        resourceId: 's-conf',
+        value: { id: 's-conf', name: 'Local Subject', description: 'Local', iconKey: 'book', version: 1 },
+        version: 1,
+        deletedAt: null,
+        mutation: {
+          clientMutationId: 'subj-conf-1',
+          resourceType: 'SUBJECT',
+          resourceId: 's-conf',
+          mutationType: 'UPDATE',
+          baseVersion: 1,
+          payload: { name: 'Local Subject', baseVersion: 1 },
+        },
+      });
+      await repository.claimPending(10);
+      await repository.settleMutation({
+        clientMutationId: 'subj-conf-1',
+        resourceType: 'SUBJECT',
+        resourceId: 's-conf',
+        mutationType: 'UPDATE',
+        status: 'error',
+        error: 'MUTATION_REJECTED',
+        remoteValue: remoteSubject,
+        remoteVersion: 2,
+      });
+      const converged = await repository.read('SUBJECT', 's-conf');
+      assert.equal(converged.version, 2);
+      assert.equal(converged.syncStatus, 'synced');
+      assert.equal(converged.value.name, 'Remote Subject');
+      assert.deepEqual(await repository.listUnresolved('SUBJECT'), []);
+
+      // 2. SUBJECT CREATE conflict/error and SUBJECT UPDATE RESOURCE_DELETED tombstone cleanly
+      await repository.commitMutation({
+        resourceType: 'SUBJECT',
+        resourceId: 's-create-err',
+        value: { id: 's-create-err', name: 'Duplicate Error', version: 0 },
+        version: 0,
+        deletedAt: null,
+        mutation: {
+          clientMutationId: 'subj-create-err',
+          resourceType: 'SUBJECT',
+          resourceId: 's-create-err',
+          mutationType: 'CREATE',
+          baseVersion: 0,
+          payload: { name: 'Duplicate Error' },
+        },
+      });
+      await repository.commitMutation({
+        resourceType: 'SUBJECT',
+        resourceId: 's-create-conf',
+        value: { id: 's-create-conf', name: 'Duplicate Conflict', version: 0 },
+        version: 0,
+        deletedAt: null,
+        mutation: {
+          clientMutationId: 'subj-create-conf',
+          resourceType: 'SUBJECT',
+          resourceId: 's-create-conf',
+          mutationType: 'CREATE',
+          baseVersion: 0,
+          payload: { name: 'Duplicate Conflict' },
+        },
+      });
+      await repository.upsert('SUBJECT', 's-gone', { id: 's-gone', name: 'Removed', version: 3 }, { version: 3 });
+      await repository.commitMutation({
+        resourceType: 'SUBJECT',
+        resourceId: 's-gone',
+        value: { id: 's-gone', name: 'Edited', version: 3 },
+        version: 3,
+        deletedAt: null,
+        mutation: {
+          clientMutationId: 'subj-gone-upd',
+          resourceType: 'SUBJECT',
+          resourceId: 's-gone',
+          mutationType: 'UPDATE',
+          baseVersion: 3,
+          payload: { name: 'Edited', baseVersion: 3 },
+        },
+      });
+      await repository.claimPending(10);
+      await repository.settleMutation({
+        clientMutationId: 'subj-create-err',
+        resourceType: 'SUBJECT',
+        resourceId: 's-create-err',
+        mutationType: 'CREATE',
+        status: 'error',
+        error: 'SUBJECT_NAME_ALREADY_EXISTS',
+      });
+      await repository.settleMutation({
+        clientMutationId: 'subj-create-conf',
+        resourceType: 'SUBJECT',
+        resourceId: 's-create-conf',
+        mutationType: 'CREATE',
+        status: 'conflict',
+        error: 'SUBJECT_NAME_ALREADY_EXISTS',
+      });
+      await repository.settleMutation({
+        clientMutationId: 'subj-gone-upd',
+        resourceType: 'SUBJECT',
+        resourceId: 's-gone',
+        mutationType: 'UPDATE',
+        status: 'error',
+        error: 'RESOURCE_DELETED',
+      });
+      assert.ok((await repository.read('SUBJECT', 's-create-err')).deletedAt);
+      assert.ok((await repository.read('SUBJECT', 's-create-conf')).deletedAt);
+      assert.ok((await repository.read('SUBJECT', 's-gone')).deletedAt);
+      assert.deepEqual(await repository.listUnresolved('SUBJECT'), []);
+
+      // 3. resolveRejectedSubjectMutation reconciles VALIDATION_FAILED UPDATE from snapshot and leaves DELETE to resolveRejectedSubjectDelete
+      await repository.upsert('SUBJECT', 's-val', { id: 's-val', name: 'Before', version: 4 }, { version: 4 });
+      await repository.commitMutation({
+        resourceType: 'SUBJECT',
+        resourceId: 's-val',
+        value: { id: 's-val', name: 'Too Long', version: 4 },
+        version: 4,
+        deletedAt: null,
+        mutation: {
+          clientMutationId: 'subj-val-err',
+          resourceType: 'SUBJECT',
+          resourceId: 's-val',
+          mutationType: 'UPDATE',
+          baseVersion: 4,
+          payload: { name: 'Too Long', baseVersion: 4 },
+        },
+      });
+      await repository.claimPending(10);
+      await repository.settleMutation({
+        clientMutationId: 'subj-val-err',
+        resourceType: 'SUBJECT',
+        resourceId: 's-val',
+        mutationType: 'UPDATE',
+        status: 'error',
+        error: 'VALIDATION_FAILED',
+      });
+      const staleIgnored = await repository.resolveRejectedSubjectMutation({
+        clientMutationId: 'subj-val-err',
+        snapshotSubject: { resourceType: 'SUBJECT', resourceId: 's-val', version: 3, deletedAt: null, value: { id: 's-val', name: 'Stale', version: 3 } },
+      });
+      assert.equal(staleIgnored, false);
+      const reconciled = await repository.resolveRejectedSubjectMutation({
+        clientMutationId: 'subj-val-err',
+        snapshotSubject: { resourceType: 'SUBJECT', resourceId: 's-val', version: 5, deletedAt: null, value: { id: 's-val', name: 'Cloud Valid', version: 5 } },
+      });
+      assert.equal(reconciled, true);
+      assert.equal((await repository.read('SUBJECT', 's-val')).value.name, 'Cloud Valid');
+      assert.equal((await repository.read('SUBJECT', 's-val')).syncStatus, 'synced');
+
+      await repository.upsert('SUBJECT', 's-del-keep', { id: 's-del-keep', name: 'Keep', version: 2 }, { version: 2 });
+      await repository.commitMutation({
+        resourceType: 'SUBJECT',
+        resourceId: 's-del-keep',
+        value: { id: 's-del-keep', name: 'Keep', version: 2 },
+        version: 2,
+        deletedAt: '2026-11-19T01:00:00Z',
+        mutation: {
+          clientMutationId: 'subj-del-keep',
+          resourceType: 'SUBJECT',
+          resourceId: 's-del-keep',
+          mutationType: 'DELETE',
+          baseVersion: 2,
+          payload: { id: 's-del-keep' },
+        },
+      });
+      await repository.claimPending(10);
+      await repository.settleMutation({
+        clientMutationId: 'subj-del-keep',
+        resourceType: 'SUBJECT',
+        resourceId: 's-del-keep',
+        mutationType: 'DELETE',
+        status: 'conflict',
+        error: 'RESOURCE_VERSION_CONFLICT',
+        remoteValue: { id: 's-del-keep', name: 'Keep Remote', version: 3 },
+        remoteVersion: 3,
+      });
+      assert.equal(await repository.resolveRejectedSubjectMutation({
+        clientMutationId: 'subj-del-keep',
+        snapshotSubject: { resourceType: 'SUBJECT', resourceId: 's-del-keep', version: 3, deletedAt: null, value: { id: 's-del-keep', name: 'Keep Remote', version: 3 } },
+      }), false);
+      assert.equal((await repository.listUnresolved('SUBJECT')).length, 1);
+    } finally {
+      sqlite?.close();
+    }
+  });
 }

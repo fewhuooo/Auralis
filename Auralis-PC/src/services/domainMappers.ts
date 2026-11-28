@@ -87,6 +87,7 @@ export interface TaskModel {
   version: number
   createdAt?: string
   updatedAt?: string
+  completedAt?: string
   deletedAt: string | null
 }
 
@@ -202,6 +203,7 @@ export interface TaskDtoLike {
   version?: number
   createdAt?: string
   updatedAt?: string
+  completedAt?: string
   deletedAt?: string | null
 }
 
@@ -346,6 +348,7 @@ export function mapTaskView(view: TaskDtoLike): TaskModel {
     version: view.version ?? 0,
     createdAt: view.createdAt,
     updatedAt: view.updatedAt,
+    ...(view.completedAt !== undefined ? { completedAt: view.completedAt } : {}),
     deletedAt: view.deletedAt ?? null,
   }
 }

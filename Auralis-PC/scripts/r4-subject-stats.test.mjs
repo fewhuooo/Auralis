@@ -773,3 +773,84 @@ test('useStatsStore fences dashboard overview/weekly against account switch and 
   assert.equal(statsStore.overview.activeTasks, 2)
   assert.equal(statsStore.weekly.days.length, 1)
 })
+
+test('completing a task via useTaskStore persists completedAt so LocalSubjectStats computes COMPLETE daily counts', async () => {
+  const { authStore, statsStore } = fixture('stats-task-completed-at')
+  const subjectId = 'stats-completed-at-subject'
+  const repository = await seedSubject(authStore.user.id, authStore.serverDeviceId, subjectId)
+  const syncStore = useSyncStore()
+  syncStore.requestBackgroundSync = () => undefined
+
+  const taskStore = useTaskStore()
+  const taskId = await taskStore.addTask({
+    subjectId,
+    title: 'Verify completedAt stats',
+    status: 'pending',
+    durationMinutes: 30,
+  })
+  await taskStore.updateTaskStatus(taskId, 'completed')
+
+  const persisted = await repository.read('TASK', taskId)
+  assert.equal(persisted?.value.status, 'DONE')
+  assert.equal(typeof persisted?.value.completedAt, 'string')
+  assert.equal(Number.isFinite(Date.parse(persisted?.value.completedAt)), true)
+
+  const stats = await statsStore.loadSubjectStats(subjectId, { days: 7, timeZone: 'UTC' })
+  assert.equal(stats.historyCoverage, 'COMPLETE')
+  assert.equal(stats.overview.doneTaskCount, 1)
+  assert.equal(stats.daily.reduce((sum, day) => sum + day.completedTaskCount, 0), 1)
+})
+
+test('LocalSubjectStats counts future-due reviewing block with valid pendingReviewId as dueReviewCount', async () => {
+  const { authStore, statsStore } = fixture('stats-pending-due-user')
+  const subjectId = 'stats-pending-due-subject'
+  const repository = await seedSubject(authStore.user.id, authStore.serverDeviceId, subjectId)
+  const block = { id: 'stats-pending-due-kb', subjectId, title: 'Pending selection block', content: 'pending-selection-body' }
+  await repository.upsert('KNOWLEDGE_BLOCK', block.id, block, { version: 1, syncStatus: 'synced' })
+
+  const { LocalReviewService, computeKnowledgeBlockContentHash } = await import('../src/services/localReviewService.ts')
+  const reviewService = new LocalReviewService('localstorage', repository)
+  const contentHash = await computeKnowledgeBlockContentHash(block)
+
+  await reviewService.importLifecycleHistory(authStore.user.id, authStore.serverDeviceId, block.id, {
+    knowledgeBlockId: block.id,
+    knowledgeBlockVersion: 1,
+    protocolVersion: 2,
+    state: {
+      knowledgeBlockId: block.id,
+      dueAt: '2099-01-01T00:00:00.000Z',
+      version: 2,
+      knowledgeBlockVersion: 1,
+      needsLearning: false,
+      mastered: false,
+      stableSuccessCount: 1,
+      nextReviewStage: 'EARLY_RECALL',
+      lastPracticeAt: '2026-10-01T00:00:00.000Z',
+      lastReviewId: 'rev-prev',
+      pendingReviewId: 'rev-pending-1',
+      contentHash,
+    },
+    commands: [],
+    effectiveReviews: [{
+      reviewId: 'rev-pending-1',
+      knowledgeBlockId: block.id,
+      rating: null,
+      selectedRating: 'GOOD',
+      resolution: null,
+      schedulingBaseline: {
+        dueAt: '2026-10-01T00:00:00.000Z',
+        stableSuccessCount: 1,
+        nextReviewStage: 'EARLY_RECALL',
+        needsLearning: false,
+        mastered: false,
+      },
+      selectedAt: '2026-10-02T00:00:00.000Z',
+      resolvedAt: null,
+    }],
+  }, [])
+
+  const stats = await statsStore.loadSubjectStats(subjectId, { days: 7, timeZone: 'UTC' })
+  assert.equal(stats.overview.reviewingCount, 1)
+  assert.equal(stats.overview.dueReviewCount, 1)
+  assert.equal(stats.overview.scheduledReviewCount, 0)
+})

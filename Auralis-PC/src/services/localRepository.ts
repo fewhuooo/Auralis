@@ -226,17 +226,23 @@ function projectCrudSettlement(
       }
     }
   }
-  if (mutation.resourceType === 'TASK'
-    && (input.status === 'conflict' || input.status === 'error')) {
+  const isTaskSettlement = mutation.resourceType === 'TASK' && (input.status === 'conflict' || input.status === 'error')
+  const isSubjectCreateSettlement = mutation.resourceType === 'SUBJECT' && mutation.mutationType === 'CREATE'
+    && (input.status === 'conflict' || input.status === 'error')
+  const isSubjectUpdateRejectionSettlement = mutation.resourceType === 'SUBJECT' && mutation.mutationType === 'UPDATE'
+    && input.status === 'error'
+  if (isTaskSettlement || isSubjectCreateSettlement || isSubjectUpdateRejectionSettlement) {
     if ((input.status === 'conflict' && input.error === 'RESOURCE_VERSION_CONFLICT')
       || (input.status === 'error' && input.error === 'MUTATION_REJECTED')) {
-      const remote = asTaskConflictSnapshot(value, mutation.resourceId)
+      const remote = mutation.resourceType === 'SUBJECT'
+        ? asSubjectConflictSnapshot(value, mutation.resourceId)
+        : asTaskConflictSnapshot(value, mutation.resourceId)
       if (remote && version !== undefined && remote.version === version && version >= (current?.version ?? 0)) {
         if (unresolved.length > 0) return { resource, archiveRejection: true }
         return {
           resource: {
             id: mutation.resourceId,
-            resourceType: 'TASK',
+            resourceType: mutation.resourceType,
             userId: mutation.userId,
             version,
             deletedAt: remote.deletedAt ?? null,
@@ -254,7 +260,8 @@ function projectCrudSettlement(
         archiveRejection: true,
       }
     }
-    if (mutation.mutationType === 'CREATE' && input.status === 'error') {
+    if (mutation.mutationType === 'CREATE'
+      && (input.status === 'error' || (mutation.resourceType === 'SUBJECT' && input.status === 'conflict'))) {
       if (unresolved.length > 0) return { resource, archiveRejection: true }
       return {
         resource: current ? { ...current, deletedAt: current.deletedAt ?? nowIso, syncStatus: 'synced' } : null,
@@ -387,6 +394,23 @@ export function asTaskConflictSnapshot(
     title: task.title,
     version: task.version,
     deletedAt: typeof task.deletedAt === 'string' ? task.deletedAt : null,
+  }
+}
+
+export function asSubjectConflictSnapshot(
+  value: unknown,
+  subjectId: string,
+): { id: string; name: string; version: number; deletedAt: string | null; [key: string]: unknown } | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const subject = value as Record<string, unknown>
+  if (subject.id !== subjectId || typeof subject.name !== 'string') return null
+  if (typeof subject.version !== 'number' || !Number.isSafeInteger(subject.version) || subject.version < 0) return null
+  return {
+    ...subject,
+    id: subjectId,
+    name: subject.name,
+    version: subject.version,
+    deletedAt: typeof subject.deletedAt === 'string' ? subject.deletedAt : null,
   }
 }
 
@@ -872,15 +896,38 @@ export class LocalRepository {
    */
   async tombstoneSubjectChildren(subjectId: string, deletedAt = this.now()): Promise<LocalSubjectCascadeResource[]> {
     if (!subjectId.trim()) throw new Error('SUBJECT_ID_REQUIRED')
-    const childTypes = ['SOURCE', 'KNOWLEDGE_BLOCK', 'TASK', 'RELATION', 'NOTE'] as const
-    const ownsSubject = (resourceType: string, value: unknown): boolean => {
+    const directChildTypes = new Set(['SOURCE', 'KNOWLEDGE_BLOCK', 'TASK', 'NOTE'])
+    const endpointKey = (resourceType: string, resourceId: string): string => `${resourceType}\u0000${resourceId}`
+    const ownedSubjectId = (value: unknown): string | null => {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+      const record = value as Record<string, unknown>
+      if (typeof record.subjectId === 'string') return record.subjectId
+      if (typeof record.subject_id === 'string') return record.subject_id
+      return null
+    }
+    const relationTouchesEndpoints = (value: unknown, endpoints: ReadonlySet<string>): boolean => {
       if (!value || typeof value !== 'object' || Array.isArray(value)) return false
       const record = value as Record<string, unknown>
-      if (resourceType === 'RELATION') {
-        return (record.sourceType === 'SUBJECT' && record.sourceId === subjectId)
-          || (record.targetType === 'SUBJECT' && record.targetId === subjectId)
+      const sourceType = record.sourceType ?? record.source_type
+      const sourceId = record.sourceId ?? record.source_id
+      const targetType = record.targetType ?? record.target_type
+      const targetId = record.targetId ?? record.target_id
+      const sourceMatched = typeof sourceType === 'string' && typeof sourceId === 'string'
+        && endpoints.has(endpointKey(sourceType, sourceId))
+      const targetMatched = typeof targetType === 'string' && typeof targetId === 'string'
+        && endpoints.has(endpointKey(targetType, targetId))
+      return sourceMatched || targetMatched
+    }
+    const selectImpactedEntities = <T extends LocalEntity<unknown>>(entities: T[]): T[] => {
+      const directChildren = entities.filter((entity) =>
+        directChildTypes.has(entity.resourceType) && ownedSubjectId(entity.value) === subjectId)
+      const deletedEndpoints = new Set<string>([endpointKey('SUBJECT', subjectId)])
+      for (const child of directChildren) {
+        deletedEndpoints.add(endpointKey(child.resourceType, child.id))
       }
-      return record.subjectId === subjectId
+      const relations = entities.filter((entity) =>
+        entity.resourceType === 'RELATION' && relationTouchesEndpoints(entity.value, deletedEndpoints))
+      return [...directChildren, ...relations]
     }
 
     if (this.sql) {
@@ -891,13 +938,11 @@ export class LocalRepository {
            WHERE user_id = $1 AND resource_type IN ('SOURCE', 'KNOWLEDGE_BLOCK', 'TASK', 'RELATION', 'NOTE')`,
           [this.userId],
         )
-        const impacted: LocalSubjectCascadeResource[] = []
-        for (const row of rows) {
-          const entity = resourceFromRow(row)
-          if (!ownsSubject(entity.resourceType, entity.value)) continue
-          // Preserve the prior marker in the returned value so the coordinator
-          // can distinguish a first local fence from an idempotent replay.
-          impacted.push({ ...entity, resourceType: entity.resourceType as LocalSubjectCascadeResource['resourceType'] })
+        const impacted = selectImpactedEntities(rows.map(resourceFromRow)).map((entity) => ({
+          ...entity,
+          resourceType: entity.resourceType as LocalSubjectCascadeResource['resourceType'],
+        }))
+        for (const entity of impacted) {
           await database.execute(
             `UPDATE local_resource_records SET deleted_at = $1, sync_status = 'synced'
              WHERE user_id = $2 AND resource_type = $3 AND resource_id = $4`,
@@ -914,16 +959,22 @@ export class LocalRepository {
 
     return this.withBrowserStateLock(() => {
       const state = this.readBrowserState()
-      const impacted: LocalSubjectCascadeResource[] = []
-      for (const entity of state.resources) {
-        if (entity.userId !== this.userId || !childTypes.includes(entity.resourceType as typeof childTypes[number])
-          || !ownsSubject(entity.resourceType, entity.value)) continue
-        impacted.push({ ...clone(entity), resourceType: entity.resourceType as LocalSubjectCascadeResource['resourceType'] })
+      const matched = selectImpactedEntities(
+        state.resources.filter((entity) => entity.userId === this.userId),
+      )
+      // Preserve the prior marker in the returned value before mutating state
+      // so the coordinator can distinguish first fence from idempotent replay.
+      const impacted: LocalSubjectCascadeResource[] = matched.map((entity) => ({
+        ...clone(entity),
+        resourceType: entity.resourceType as LocalSubjectCascadeResource['resourceType'],
+      }))
+      const impactedKeys = new Set(matched.map((entity) => endpointKey(entity.resourceType, entity.id)))
+      for (const entity of matched) {
         entity.deletedAt = deletedAt
         entity.syncStatus = 'synced'
-        state.mutations = state.mutations.filter((mutation) => !(mutation.userId === this.userId
-          && mutation.resourceType === entity.resourceType && mutation.resourceId === entity.id))
       }
+      state.mutations = state.mutations.filter((mutation) => !(mutation.userId === this.userId
+        && impactedKeys.has(endpointKey(mutation.resourceType, mutation.resourceId))))
       this.writeBrowserState(state)
       return impacted
     })
@@ -1580,6 +1631,36 @@ export class LocalRepository {
     error?: string
     snapshotTask?: LocalSnapshotItem | null
   }): Promise<boolean> {
+    return this.resolveRejectedEntityMutation({
+      resourceType: 'TASK',
+      allowedMutationTypes: new Set(['UPDATE', 'DELETE']),
+      clientMutationId: input.clientMutationId,
+      error: input.error,
+      snapshotItem: input.snapshotTask,
+    })
+  }
+
+  async resolveRejectedSubjectMutation(input: {
+    clientMutationId: string
+    error?: string
+    snapshotSubject?: LocalSnapshotItem | null
+  }): Promise<boolean> {
+    return this.resolveRejectedEntityMutation({
+      resourceType: 'SUBJECT',
+      allowedMutationTypes: new Set(['UPDATE']),
+      clientMutationId: input.clientMutationId,
+      error: input.error,
+      snapshotItem: input.snapshotSubject,
+    })
+  }
+
+  private async resolveRejectedEntityMutation(input: {
+    resourceType: 'TASK' | 'SUBJECT'
+    allowedMutationTypes: ReadonlySet<LocalMutation['mutationType']>
+    clientMutationId: string
+    error?: string
+    snapshotItem?: LocalSnapshotItem | null
+  }): Promise<boolean> {
     if (!input.clientMutationId.trim()) throw new Error('MUTATION_ID_REQUIRED')
     if (this.sql) {
       return this.runSqlTransaction(async (database) => {
@@ -1590,13 +1671,13 @@ export class LocalRepository {
           [this.userId, input.clientMutationId],
         )
         const mutation = rows[0] ? mutationFromRow(rows[0]) : null
-        if (!mutation || mutation.resourceType !== 'TASK'
-          || mutation.mutationType === 'CREATE'
+        if (!mutation || mutation.resourceType !== input.resourceType
+          || !input.allowedMutationTypes.has(mutation.mutationType)
           || (mutation.status !== 'inflight' && mutation.status !== 'conflict' && mutation.status !== 'error')) return false
         const otherUnresolvedRows = await database.select<{ status: string }>(
-          `SELECT status FROM local_mutations WHERE user_id = $1 AND resource_type = 'TASK'
-             AND resource_id = $2 AND client_mutation_id <> $3 AND status IN ('pending', 'inflight', 'conflict', 'error')`,
-          [this.userId, mutation.resourceId, input.clientMutationId],
+          `SELECT status FROM local_mutations WHERE user_id = $1 AND resource_type = $2
+             AND resource_id = $3 AND client_mutation_id <> $4 AND status IN ('pending', 'inflight', 'conflict', 'error')`,
+          [this.userId, input.resourceType, mutation.resourceId, input.clientMutationId],
         )
         const nextError = input.error ?? mutation.error ?? null
         if (otherUnresolvedRows.length > 0) {
@@ -1608,50 +1689,50 @@ export class LocalRepository {
               : 'error'
           await database.execute(
             `UPDATE local_resource_records SET sync_status = $1
-             WHERE user_id = $2 AND resource_type = 'TASK' AND resource_id = $3`,
-            [nextSyncStatus, this.userId, mutation.resourceId],
+             WHERE user_id = $2 AND resource_type = $3 AND resource_id = $4`,
+            [nextSyncStatus, this.userId, input.resourceType, mutation.resourceId],
           )
           await database.execute(
             `UPDATE local_mutations SET status = 'rejected', error = $1, in_flight_at = NULL,
                remote_payload = $2, remote_version = $3
              WHERE user_id = $4 AND client_mutation_id = $5`,
-            [nextError, input.snapshotTask ? JSON.stringify(input.snapshotTask.value) : null,
-              input.snapshotTask ? input.snapshotTask.version : null, this.userId, input.clientMutationId],
+            [nextError, input.snapshotItem ? JSON.stringify(input.snapshotItem.value) : null,
+              input.snapshotItem ? input.snapshotItem.version : null, this.userId, input.clientMutationId],
           )
           return true
         }
         const currentRows = await database.select<LocalResourceRow>(
           `SELECT resource_id, resource_type, user_id, version, deleted_at, sync_status, payload
-           FROM local_resource_records WHERE user_id = $1 AND resource_type = 'TASK' AND resource_id = $2`,
-          [this.userId, mutation.resourceId],
+           FROM local_resource_records WHERE user_id = $1 AND resource_type = $2 AND resource_id = $3`,
+          [this.userId, input.resourceType, mutation.resourceId],
         )
         const current = currentRows[0] ? resourceFromRow(currentRows[0]) : null
-        if (input.snapshotTask) {
-          if (input.snapshotTask.resourceType !== 'TASK' || input.snapshotTask.resourceId !== mutation.resourceId) return false
-          if (current && current.version > input.snapshotTask.version) return false
+        if (input.snapshotItem) {
+          if (input.snapshotItem.resourceType !== input.resourceType || input.snapshotItem.resourceId !== mutation.resourceId) return false
+          if (current && current.version > input.snapshotItem.version) return false
           await database.execute(
             `INSERT INTO local_resource_records
                (user_id, resource_type, resource_id, version, deleted_at, sync_status, payload)
-             VALUES ($1, 'TASK', $2, $3, $4, 'synced', $5)
+             VALUES ($1, $2, $3, $4, $5, 'synced', $6)
              ON CONFLICT (user_id, resource_type, resource_id) DO UPDATE SET
                version = excluded.version, deleted_at = excluded.deleted_at,
                sync_status = 'synced', payload = excluded.payload`,
-            [this.userId, mutation.resourceId, input.snapshotTask.version,
-              input.snapshotTask.deletedAt, JSON.stringify(input.snapshotTask.value)],
+            [this.userId, input.resourceType, mutation.resourceId, input.snapshotItem.version,
+              input.snapshotItem.deletedAt, JSON.stringify(input.snapshotItem.value)],
           )
         } else if (current) {
           await database.execute(
             `UPDATE local_resource_records SET deleted_at = $1, sync_status = 'synced'
-             WHERE user_id = $2 AND resource_type = 'TASK' AND resource_id = $3`,
-            [current.deletedAt ?? this.now(), this.userId, mutation.resourceId],
+             WHERE user_id = $2 AND resource_type = $3 AND resource_id = $4`,
+            [current.deletedAt ?? this.now(), this.userId, input.resourceType, mutation.resourceId],
           )
         }
         await database.execute(
           `UPDATE local_mutations SET status = 'rejected', error = $1, in_flight_at = NULL,
              remote_payload = $2, remote_version = $3
            WHERE user_id = $4 AND client_mutation_id = $5`,
-          [nextError, input.snapshotTask ? JSON.stringify(input.snapshotTask.value) : null,
-            input.snapshotTask ? input.snapshotTask.version : null, this.userId, input.clientMutationId],
+          [nextError, input.snapshotItem ? JSON.stringify(input.snapshotItem.value) : null,
+            input.snapshotItem ? input.snapshotItem.version : null, this.userId, input.clientMutationId],
         )
         return true
       })
@@ -1659,12 +1740,12 @@ export class LocalRepository {
     return this.withBrowserStateLock(() => {
       const state = this.readBrowserState()
       const mutation = state.mutations.find((item) => item.userId === this.userId && item.clientMutationId === input.clientMutationId)
-      if (!mutation || mutation.resourceType !== 'TASK'
-        || mutation.mutationType === 'CREATE'
+      if (!mutation || mutation.resourceType !== input.resourceType
+        || !input.allowedMutationTypes.has(mutation.mutationType)
         || (mutation.status !== 'inflight' && mutation.status !== 'conflict' && mutation.status !== 'error')) return false
-      const otherUnresolved = state.mutations.filter((item) => item.userId === this.userId && item.resourceType === 'TASK'
+      const otherUnresolved = state.mutations.filter((item) => item.userId === this.userId && item.resourceType === input.resourceType
         && item.resourceId === mutation.resourceId && item !== mutation && isUnresolved(item))
-      const resource = state.resources.find((item) => item.userId === this.userId && item.resourceType === 'TASK' && item.id === mutation.resourceId)
+      const resource = state.resources.find((item) => item.userId === this.userId && item.resourceType === input.resourceType && item.id === mutation.resourceId)
       const nextError = input.error ?? mutation.error
       if (otherUnresolved.length > 0) {
         const otherStatuses = otherUnresolved.map((item) => item.status)
@@ -1675,9 +1756,9 @@ export class LocalRepository {
               ? 'conflict'
               : 'error'
         }
-        if (input.snapshotTask) {
-          mutation.remoteValue = clone(input.snapshotTask.value)
-          mutation.remoteVersion = input.snapshotTask.version
+        if (input.snapshotItem) {
+          mutation.remoteValue = clone(input.snapshotItem.value)
+          mutation.remoteVersion = input.snapshotItem.version
         }
         if (nextError) mutation.error = nextError
         else delete mutation.error
@@ -1685,28 +1766,28 @@ export class LocalRepository {
         this.writeBrowserState(state)
         return true
       }
-      if (input.snapshotTask) {
-        if (input.snapshotTask.resourceType !== 'TASK' || input.snapshotTask.resourceId !== mutation.resourceId) return false
-        if (resource && resource.version > input.snapshotTask.version) return false
-        const snapshotValue = clone(input.snapshotTask.value)
+      if (input.snapshotItem) {
+        if (input.snapshotItem.resourceType !== input.resourceType || input.snapshotItem.resourceId !== mutation.resourceId) return false
+        if (resource && resource.version > input.snapshotItem.version) return false
+        const snapshotValue = clone(input.snapshotItem.value)
         if (resource) {
           resource.value = snapshotValue
-          resource.version = input.snapshotTask.version
-          resource.deletedAt = input.snapshotTask.deletedAt
+          resource.version = input.snapshotItem.version
+          resource.deletedAt = input.snapshotItem.deletedAt
           resource.syncStatus = 'synced'
         } else {
           state.resources.push({
             id: mutation.resourceId,
-            resourceType: 'TASK',
+            resourceType: input.resourceType,
             userId: this.userId,
-            version: input.snapshotTask.version,
-            deletedAt: input.snapshotTask.deletedAt,
+            version: input.snapshotItem.version,
+            deletedAt: input.snapshotItem.deletedAt,
             syncStatus: 'synced',
             value: snapshotValue,
           })
         }
         mutation.remoteValue = snapshotValue
-        mutation.remoteVersion = input.snapshotTask.version
+        mutation.remoteVersion = input.snapshotItem.version
       } else if (resource) {
         resource.deletedAt = resource.deletedAt ?? this.now()
         resource.syncStatus = 'synced'

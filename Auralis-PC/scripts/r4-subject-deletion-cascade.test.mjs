@@ -242,12 +242,12 @@ test('SQL cascade is user-scoped, cleans relations, and publishes every affected
     assert.equal((await first.list('SOURCE', { includeDeleted: false })).length, 0)
     assert.equal((await first.list('RELATION', { includeDeleted: false })).length, 0)
     assert.equal((await other.list('SOURCE', { includeDeleted: false })).length, 1)
-    assert.deepEqual(changes.at(-1), ['KNOWLEDGE_BLOCK', 'RELATION', 'SOURCE', 'SUBJECT', 'TASK'])
+    assert.deepEqual(changes.at(-1), ['KNOWLEDGE_BLOCK', 'NOTE', 'RELATION', 'SOURCE', 'SUBJECT', 'TASK'])
     const replayChanges = []
     const unsubscribeReplay = subscribeProjectionChange((change) => replayChanges.push([...change.resourceTypes].sort()))
     await coordinator.reconcileDeletedSubject('subject-a')
     unsubscribeReplay()
-    assert.deepEqual(replayChanges.at(-1), ['KNOWLEDGE_BLOCK', 'RELATION', 'SOURCE', 'SUBJECT', 'TASK'], 'reconciliation replay must refresh stores even when child tombstones already exist')
+    assert.deepEqual(replayChanges.at(-1), ['KNOWLEDGE_BLOCK', 'NOTE', 'RELATION', 'SOURCE', 'SUBJECT', 'TASK'], 'reconciliation replay must refresh stores even when child tombstones already exist')
   } finally { sqlite.close() }
 })
 
@@ -391,4 +391,101 @@ test('a failed Subject cascade keeps the durable deletion fence and rejects a la
 
 test('a failed Subject Overview cleanup keeps the durable deletion fence and rejects a late Overview save', async () => {
   await assertDeletedSubjectFenceSurvivesCleanupFailure('overview-cleanup')
+})
+
+test('tombstoneSubjectChildren cascades child-endpoint RELATIONs and NOTEs across browser and SQL backends', async () => {
+  for (const mode of ['browser', 'sql']) {
+    const sqlite = mode === 'sql' ? new TemporarySqlite() : null
+    try {
+      if (sqlite) await createVersionedLocalSchema(sqlite)
+      const repo = new LocalRepository('user-rel-cascade', `device-${mode}`, sqlite
+        ? { sql: sqlite, now: () => now }
+        : { storage: createMemoryStorage(), now: () => now })
+
+      await repo.upsert('SUBJECT', 's-target', { id: 's-target', name: 'Target' }, { version: 1 })
+      await repo.upsert('SUBJECT', 's-other', { id: 's-other', name: 'Other' }, { version: 1 })
+      await repo.upsert('KNOWLEDGE_BLOCK', 'kb-1', { id: 'kb-1', subjectId: 's-target' }, { version: 1 })
+      await repo.upsert('KNOWLEDGE_BLOCK', 'kb-2', { id: 'kb-2', subjectId: 's-target' }, { version: 1 })
+      await repo.upsert('SOURCE', 'src-1', { id: 'src-1', subjectId: 's-target' }, { version: 1 })
+      await repo.upsert('NOTE', 'note-1', { id: 'note-1', subjectId: 's-target' }, { version: 1 })
+      await repo.upsert('NOTE', 'note-2', { id: 'note-2', subject_id: 's-target' }, { version: 1 })
+      await repo.upsert('KNOWLEDGE_BLOCK', 'kb-other', { id: 'kb-other', subjectId: 's-other' }, { version: 1 })
+      await repo.upsert('NOTE', 'note-other', { id: 'note-other', subjectId: 's-other' }, { version: 1 })
+
+      // Child-to-child relations that do not directly reference SUBJECT must still cascade.
+      await repo.upsert('RELATION', 'rel-kb-kb', {
+        id: 'rel-kb-kb',
+        sourceType: 'KNOWLEDGE_BLOCK',
+        sourceId: 'kb-1',
+        targetType: 'KNOWLEDGE_BLOCK',
+        targetId: 'kb-2',
+      }, { version: 1 })
+      await repo.upsert('RELATION', 'rel-src-note', {
+        id: 'rel-src-note',
+        sourceType: 'SOURCE',
+        sourceId: 'src-1',
+        targetType: 'NOTE',
+        targetId: 'note-1',
+      }, { version: 1 })
+      await repo.upsert('RELATION', 'rel-snake', {
+        id: 'rel-snake',
+        source_type: 'KNOWLEDGE_BLOCK',
+        source_id: 'kb-2',
+        target_type: 'NOTE',
+        target_id: 'note-other',
+      }, { version: 1 })
+      await repo.upsert('RELATION', 'rel-other', {
+        id: 'rel-other',
+        sourceType: 'KNOWLEDGE_BLOCK',
+        sourceId: 'kb-other',
+        targetType: 'NOTE',
+        targetId: 'note-other',
+      }, { version: 1 })
+
+      await repo.commitMutation({
+        resourceType: 'NOTE',
+        resourceId: 'note-1',
+        value: { id: 'note-1', subjectId: 's-target', title: 'Updated Note' },
+        version: 1,
+        deletedAt: null,
+        mutation: mutation('NOTE', 'note-1', 'UPDATE'),
+      })
+      await repo.commitMutation({
+        resourceType: 'RELATION',
+        resourceId: 'rel-kb-kb',
+        value: {
+          id: 'rel-kb-kb',
+          sourceType: 'KNOWLEDGE_BLOCK',
+          sourceId: 'kb-1',
+          targetType: 'KNOWLEDGE_BLOCK',
+          targetId: 'kb-2',
+        },
+        version: 1,
+        deletedAt: null,
+        mutation: mutation('RELATION', 'rel-kb-kb', 'UPDATE'),
+      })
+
+      await repo.tombstoneSubjectChildren('s-target', now)
+
+      for (const [type, id] of [
+        ['KNOWLEDGE_BLOCK', 'kb-1'],
+        ['KNOWLEDGE_BLOCK', 'kb-2'],
+        ['SOURCE', 'src-1'],
+        ['NOTE', 'note-1'],
+        ['NOTE', 'note-2'],
+        ['RELATION', 'rel-kb-kb'],
+        ['RELATION', 'rel-src-note'],
+        ['RELATION', 'rel-snake'],
+      ]) {
+        const entity = await repo.read(type, id)
+        assert.equal(entity?.deletedAt, now, `${mode}: expected ${type} ${id} to be tombstoned`)
+        assert.equal(entity?.syncStatus, 'synced', `${mode}: expected ${type} ${id} syncStatus=synced`)
+      }
+      assert.equal((await repo.read('NOTE', 'note-other'))?.deletedAt, null)
+      assert.equal((await repo.read('RELATION', 'rel-other'))?.deletedAt, null)
+      assert.deepEqual(await repo.listUnresolved(), [])
+    } finally {
+      sqlite?.close()
+    }
+  }
 })

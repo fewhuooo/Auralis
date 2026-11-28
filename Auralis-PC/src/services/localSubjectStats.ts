@@ -157,7 +157,13 @@ export class LocalSubjectStats {
         masteredCount += 1
       } else {
         reviewingCount += 1
-        if (hasValidInstant(state.dueAt) && Date.parse(state.dueAt) <= now) dueReviewCount += 1
+        const record = reviewRecordById.get(block.id)
+        const pendingReviewId = state.pendingReviewId ?? record?.state?.pendingReviewId ?? null
+        const pending = pendingReviewId
+          ? record?.effectiveReviews.find((item) => item.reviewId === pendingReviewId) ?? null
+          : null
+        const hasPendingSelection = Boolean(pending?.selectedRating && pending?.schedulingBaseline)
+        if (hasPendingSelection || (hasValidInstant(state.dueAt) && Date.parse(state.dueAt) <= now)) dueReviewCount += 1
         else scheduledReviewCount += 1
       }
     }

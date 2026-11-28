@@ -62,7 +62,7 @@ function setupCallback(sourceFile, name, bindings) {
 const modalScript = await readSetupScript('components/subject/SubjectCreateModal.vue')
 const hallScript = await readSetupScript('views/SubjectHall/index.vue')
 
-async function createFixture({ includeSubject = true, subjectName = '原学科名称' } = {}) {
+async function createFixture({ includeSubject = true, subjectName = '原学科名称', authenticated = false } = {}) {
   const suffix = ++fixtureNumber
   const userId = `subject-edit-user-${suffix}`
   const deviceId = `subject-edit-device-${suffix}`
@@ -72,8 +72,17 @@ async function createFixture({ includeSubject = true, subjectName = '原学科�
 
   setActivePinia(createPinia())
   const authStore = useAuthStore()
-  authStore.user = { id: userId, email: `${userId}@example.test` }
-  authStore.serverDeviceId = deviceId
+  if (authenticated) {
+    authStore.setSession({
+      user: { id: userId, email: `${userId}@example.test` },
+      tokens: { accessToken: `access-${suffix}`, refreshToken: `refresh-${suffix}` },
+      sessionId: `session-${suffix}`,
+      serverDeviceId: deviceId,
+    })
+  } else {
+    authStore.user = { id: userId, email: `${userId}@example.test` }
+    authStore.serverDeviceId = deviceId
+  }
 
   const syncStore = useSyncStore()
   syncStore.requestBackgroundSync = () => undefined
@@ -485,10 +494,8 @@ for (const switchAccount of [false, true]) {
     const previousStorage = globalThis.localStorage
     globalThis.localStorage = createMemoryStorage()
     t.after(() => { if (previousStorage) globalThis.localStorage = previousStorage; else delete globalThis.localStorage })
-    const fixture = await createFixture({})
+    const fixture = await createFixture({ authenticated: true })
     const authStore = useAuthStore()
-    authStore.tokens = { accessToken: 'test-access', refreshToken: 'test-refresh' }
-    authStore.authStatus = 'authenticated'
     await fixture.repo.upsert('KNOWLEDGE_BLOCK', 'hall-block', { id: 'hall-block', subjectId: fixture.subjectId },
       { version: 1, syncStatus: 'synced' })
     const subjectMasteryMap = ref({ retained: { total: 42 } })
@@ -523,10 +530,8 @@ test('SubjectHall batch summary computes due counts and resets stale content has
   globalThis.localStorage = createMemoryStorage()
   t.after(() => { if (previousStorage) globalThis.localStorage = previousStorage; else delete globalThis.localStorage })
 
-  const fixture = await createFixture({})
+  const fixture = await createFixture({ authenticated: true })
   const authStore = useAuthStore()
-  authStore.tokens = { accessToken: 'test-access', refreshToken: 'test-refresh' }
-  authStore.authStatus = 'authenticated'
 
   await fixture.repo.upsert('KNOWLEDGE_BLOCK', 'hall-unlearned', {
     id: 'hall-unlearned', subjectId: fixture.subjectId, content: 'unlearned-body',
@@ -693,4 +698,171 @@ test('SubjectHall delete impact summary isolates active linked sources, blocks, 
   const collectDeleteImpactCounts = setupCallback(hallScript, 'collectDeleteImpactCounts', {})
   const impact = await collectDeleteImpactCounts(fixture.repo, fixture.subjectId)
   assert.deepEqual(impact, { fileCount: 2, blockCount: 3, taskCount: 1 })
+})
+
+test('useSubjectStore clears state on session switch and fences in-flight loads and writes', async (t) => {
+  const { createMemoryStorage } = await import('../src/services/localRepository.ts')
+  const { LocalReviewService } = await import('../src/services/localReviewService.ts')
+  const previousStorage = globalThis.localStorage
+  globalThis.localStorage = createMemoryStorage()
+  t.after(() => {
+    if (previousStorage) globalThis.localStorage = previousStorage
+    else delete globalThis.localStorage
+  })
+  void LocalReviewService
+
+  setActivePinia(createPinia())
+  const authStore = useAuthStore()
+  const syncStore = useSyncStore()
+  syncStore.requestBackgroundSync = () => undefined
+
+  authStore.setSession({
+    user: { id: 'scope-user-a', email: 'a@example.test' },
+    tokens: { accessToken: 'tok-a', refreshToken: 'ref-a' },
+    sessionId: 'sess-a',
+    serverDeviceId: 'dev-a',
+  })
+  const repoA = await getLocalRepository('scope-user-a', 'dev-a')
+  await repoA.upsert('SUBJECT', 'subj-a', {
+    id: 'subj-a',
+    name: 'Account A Subject',
+    version: 1,
+    createdAt: '2026-09-01T00:00:00.000Z',
+  }, { version: 1, syncStatus: 'synced' })
+
+  authStore.setSession({
+    user: { id: 'scope-user-b', email: 'b@example.test' },
+    tokens: { accessToken: 'tok-b', refreshToken: 'ref-b' },
+    sessionId: 'sess-b',
+    serverDeviceId: 'dev-b',
+  })
+  const repoB = await getLocalRepository('scope-user-b', 'dev-b')
+  await repoB.upsert('SUBJECT', 'subj-b', {
+    id: 'subj-b',
+    name: 'Account B Subject',
+    version: 1,
+    createdAt: '2026-09-01T00:00:00.000Z',
+  }, { version: 1, syncStatus: 'synced' })
+
+  authStore.setSession({
+    user: { id: 'scope-user-a', email: 'a@example.test' },
+    tokens: { accessToken: 'tok-a', refreshToken: 'ref-a' },
+    sessionId: 'sess-a',
+    serverDeviceId: 'dev-a',
+  })
+  const subjectStore = useSubjectStore()
+  await subjectStore.loadSubjects()
+  subjectStore.setActiveSubject('subj-a', { skipSourceLoad: true })
+  assert.deepEqual(subjectStore.subjects.map((s) => s.id), ['subj-a'])
+  assert.equal(subjectStore.activeSubjectId, 'subj-a')
+
+  const loadGate = deferred()
+  const originalListA = repoA.list.bind(repoA)
+  repoA.list = async (...args) => {
+    const rows = await originalListA(...args)
+    if (args[0] === 'SUBJECT') await loadGate.promise
+    return rows
+  }
+
+  try {
+    const pendingLoadA = subjectStore.loadSubjects()
+    assert.equal(subjectStore.isLoading, true)
+
+    // Switch to account B mid-flight: store must clear synchronously and never accept A's result
+    authStore.setSession({
+      user: { id: 'scope-user-b', email: 'b@example.test' },
+      tokens: { accessToken: 'tok-b', refreshToken: 'ref-b' },
+      sessionId: 'sess-b',
+      serverDeviceId: 'dev-b',
+    })
+    assert.deepEqual(subjectStore.subjects, [])
+    assert.equal(subjectStore.activeSubjectId, null)
+    assert.equal(subjectStore.isLoading, false)
+
+    await subjectStore.loadSubjects()
+    assert.deepEqual(subjectStore.subjects.map((s) => s.id), ['subj-b'])
+
+    loadGate.resolve()
+    await pendingLoadA
+    assert.deepEqual(subjectStore.subjects.map((s) => s.id), ['subj-b'], 'stale account A load must not overwrite B subjects')
+
+    // Switch back to A and verify stale addSubject stops on loginGeneration mismatch after async name check
+    authStore.setSession({
+      user: { id: 'scope-user-a', email: 'a@example.test' },
+      tokens: { accessToken: 'tok-a', refreshToken: 'ref-a' },
+      sessionId: 'sess-a',
+      serverDeviceId: 'dev-a',
+    })
+    const addGate = deferred()
+    repoA.list = async (...args) => {
+      const rows = await originalListA(...args)
+      await addGate.promise
+      return rows
+    }
+    const pendingAddA = subjectStore.addSubject('Late Subject', 'desc', 'book')
+    authStore.clearSession()
+    assert.deepEqual(subjectStore.subjects, [])
+    addGate.resolve()
+    await assert.rejects(pendingAddA, /SYNC_SCOPE_CHANGED/)
+  } finally {
+    repoA.list = originalListA
+  }
+})
+
+test('useSubjectStore.updateSubject enforces local version CAS, trims description, and rejects blank names', async () => {
+  const { LocalConflictError } = await import('../src/services/localRepository.ts')
+  const fixture = await createFixture({ subjectName: 'Math CAS' })
+
+  await assert.rejects(
+    fixture.subjectStore.addSubject('   ', 'desc', 'book'),
+    /SUBJECT_NAME_REQUIRED/,
+  )
+
+  // Trims description on matching version
+  await fixture.subjectStore.updateSubject({
+    ...fixture.subject,
+    name: 'Math CAS Edited',
+    description: '  trimmed desc  ',
+  })
+  const saved = await fixture.repo.read('SUBJECT', fixture.subjectId)
+  assert.equal(saved?.value.description, 'trimmed desc')
+
+  // Simulate newer concurrent local version in repository without updating caller copy
+  await fixture.repo.upsert('SUBJECT', fixture.subjectId, {
+    id: fixture.subjectId,
+    name: 'Newer Server Name',
+    description: 'newer',
+    iconKey: 'book',
+    version: fixture.baseVersion + 2,
+  }, { version: fixture.baseVersion + 2, syncStatus: 'synced' })
+
+  await assert.rejects(
+    fixture.subjectStore.updateSubject({
+      ...fixture.subject,
+      name: 'Stale Overwrite',
+      version: fixture.baseVersion,
+    }),
+    (error) => error instanceof LocalConflictError,
+  )
+})
+
+test('useSubjectStore.deleteSubject invalidates cached subject stats for the deleted subject', async (t) => {
+  const { createMemoryStorage } = await import('../src/services/localRepository.ts')
+  const { useStatsStore } = await import('../src/store/useStatsStore.ts')
+  const previousStorage = globalThis.localStorage
+  globalThis.localStorage = createMemoryStorage()
+  t.after(() => {
+    if (previousStorage) globalThis.localStorage = previousStorage
+    else delete globalThis.localStorage
+  })
+
+  const fixture = await createFixture({ subjectName: 'Stats Invalidate Subject', authenticated: true })
+
+  const statsStore = useStatsStore()
+  await statsStore.loadSubjectStats(fixture.subjectId, { days: 7, timeZone: 'UTC' })
+  assert.equal(statsStore.subjectStats?.subjectId, fixture.subjectId)
+
+  await fixture.subjectStore.deleteSubject(fixture.subjectId)
+  assert.equal(statsStore.subjectStats, null)
+  assert.equal(statsStore.subjectStatsStatus, 'idle')
 })

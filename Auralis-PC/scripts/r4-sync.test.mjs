@@ -2336,3 +2336,94 @@ test('useSyncStore.resetOfflineData clears current scope recent learning history
     else delete globalThis.localStorage;
   }
 });
+
+test('runSyncCycle converges rejected SUBJECT UPDATE without inline current via snapshot', async () => {
+  const { LocalRepository, createMemoryStorage } = await import('../src/services/localRepository.ts');
+  const { runSyncCycle } = await import('../src/services/syncCycle.ts');
+  const repository = new LocalRepository('subj-reject-user', 'subj-reject-device', {
+    storage: createMemoryStorage(),
+    now: () => '2026-11-19T02:00:00Z',
+  });
+  await repository.saveCursor('cursor-subj-1', false);
+  await repository.upsert('SUBJECT', 'subj-err', {
+    id: 'subj-err',
+    name: 'Original Valid Name',
+    description: 'Orig',
+    iconKey: 'book',
+    version: 2,
+  }, { version: 2, syncStatus: 'synced' });
+  await repository.commitMutation({
+    resourceType: 'SUBJECT',
+    resourceId: 'subj-err',
+    value: {
+      id: 'subj-err',
+      name: 'Rejected Local Edit',
+      description: 'Local edit',
+      iconKey: 'book',
+      version: 2,
+    },
+    version: 2,
+    deletedAt: null,
+    expectedLocalVersion: 2,
+    requireActiveResource: true,
+    mutation: {
+      clientMutationId: 'm-subj-rejected',
+      resourceType: 'SUBJECT',
+      resourceId: 'subj-err',
+      mutationType: 'UPDATE',
+      baseVersion: 2,
+      payload: { name: 'Rejected Local Edit', baseVersion: 2 },
+    },
+  });
+
+  let snapshotCalls = 0;
+  const result = await runSyncCycle({
+    repository,
+    serverDeviceId: 'subj-reject-device',
+    api: {
+      async pushChanges({ mutations }) {
+        return {
+          results: [{
+            clientMutationId: mutations[0].clientMutationId,
+            decision: 'REJECTED',
+            resourceType: 'SUBJECT',
+            resourceId: 'subj-err',
+            mutationType: 'UPDATE',
+            code: 'VALIDATION_FAILED',
+            current: null,
+          }],
+        };
+      },
+      async getSnapshot() {
+        snapshotCalls += 1;
+        return {
+          snapshotCursor: 'cursor-subj-2',
+          subjects: [{
+            id: 'subj-err',
+            name: 'Server Valid Name',
+            description: 'From server',
+            iconKey: 'book',
+            version: 3,
+          }],
+          sources: [],
+          knowledgeBlocks: [],
+          tasks: [],
+          relations: [],
+          notes: [],
+        };
+      },
+      async pullChanges({ cursor }) {
+        return { changes: [], nextCursor: cursor, hasMore: false, resetRequired: false };
+      },
+    },
+  });
+
+  assert.equal(snapshotCalls, 1);
+  assert.equal(result.changedResourceTypes.has('SUBJECT'), true);
+  assert.equal(result.cursor, 'cursor-subj-2');
+  const finalRow = await repository.read('SUBJECT', 'subj-err');
+  assert.equal(finalRow?.version, 3);
+  assert.equal(finalRow?.syncStatus, 'synced');
+  assert.equal(finalRow?.value.name, 'Server Valid Name');
+  assert.deepEqual(await repository.listUnresolved('SUBJECT'), []);
+});

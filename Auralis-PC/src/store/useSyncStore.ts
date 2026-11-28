@@ -554,7 +554,7 @@ export const useSyncStore = defineStore('sync', () => {
     clearRecentLearningHistory(recentScope)
     cursor.value = null
     resetRequired.value = true
-    publishProjectionChange({ resourceTypes: new Set(['SUBJECT', 'SOURCE', 'KNOWLEDGE_BLOCK', 'TASK', 'REVIEW_STATE']) })
+    publishProjectionChange({ resourceTypes: new Set(['SUBJECT', 'SOURCE', 'KNOWLEDGE_BLOCK', 'TASK', 'RELATION', 'NOTE', 'REVIEW_STATE']) })
     publishUpdated()
     await flushNow()
   }
