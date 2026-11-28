@@ -46,7 +46,7 @@ const todayKey = computed(() => dateKeyFromLocalDate(props.currentNow))
 const cells = computed(() => getMonthGridCells(props.anchorDate, props.currentNow))
 const weekRowCount = computed(() => Math.max(1, Math.round(cells.value.length / 7)))
 const maxVisible = computed(() => (props.compact ? 2 : 3))
-const minRowHeightPx = computed(() => (props.compact ? 76 : 112))
+const minRowHeightPx = computed(() => (props.compact ? 64 : 112))
 
 const tasksByDateKey = computed(() => {
   const buckets = new Map<string, Task[]>()
@@ -277,8 +277,8 @@ function handleCellDrop(event: DragEvent, dateKey: string): void {
 }
 
 .month-grid-root.is-compact .month-day-cell {
-  gap: 2px;
-  padding: 3px 3px 2px;
+  gap: 1px;
+  padding: 2px 3px;
 }
 
 .month-grid-root.is-readonly .month-day-cell {
@@ -352,8 +352,8 @@ function handleCellDrop(event: DragEvent, dateKey: string): void {
 }
 
 .month-grid-root.is-compact .month-day-number {
-  min-width: 19px;
-  height: 19px;
+  min-width: 18px;
+  height: 18px;
   padding: 0 4px;
   font-size: 11px;
 }
@@ -365,6 +365,10 @@ function handleCellDrop(event: DragEvent, dateKey: string): void {
   min-width: 0;
   min-height: 0;
   overflow: hidden;
+}
+
+.month-grid-root.is-compact .month-cell-events {
+  gap: 1.5px;
 }
 
 .month-event-pill {
@@ -403,9 +407,12 @@ html.dark .month-event-pill:hover {
 }
 
 .month-grid-root.is-compact .month-event-pill {
-  padding: 1px 4px;
-  font-size: 10.5px;
-  line-height: 1.2;
+  padding: 0.5px 4px;
+  font-size: 10px;
+  line-height: 1.25;
+  border-top: none;
+  border-right: none;
+  border-bottom: none;
 }
 
 .month-pill-title {
@@ -460,5 +467,10 @@ html.dark .month-pill-time {
 
 .month-more-btn:hover {
   color: var(--text-primary, var(--ink-primary));
+}
+
+.month-grid-root.is-compact .month-more-btn {
+  font-size: 10px;
+  line-height: 1.1;
 }
 </style>
