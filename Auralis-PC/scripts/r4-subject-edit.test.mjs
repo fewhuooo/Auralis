@@ -177,6 +177,7 @@ function createSaveHarness({ subjectStore, subject, formSubjectData = subject })
     openCreateSubject,
     closeCreateSubject,
     showSubjectModal,
+    subjectPopoverAnchor,
     isSavingSubject,
     selectedSubjectForEdit,
     notifications,
@@ -480,6 +481,22 @@ test('the Subject popover avoids fullscreen modal blocking and disables actions 
   assert.ok(fixture.subject)
   const harness = createSaveHarness(fixture)
   harness.isSavingSubject.value = true
+
+  class MockNode {}
+  class MockElement extends MockNode {
+    constructor(isTrigger = false) {
+      super()
+      this.isTrigger = isTrigger
+    }
+    closest(selector) {
+      return selector === '[data-subject-popover-trigger]' && this.isTrigger ? this : null
+    }
+  }
+  const insideNode = new MockNode()
+  const triggerNode = new MockElement(true)
+  const outsideNode = new MockElement(false)
+  const mockPopoverRef = { value: { contains: (node) => node === insideNode } }
+
   const events = []
   const savingProps = { saving: true, modelValue: true }
   const guardedClose = setupCallback(modalScript, 'handleClose', {
@@ -498,13 +515,15 @@ test('the Subject popover avoids fullscreen modal blocking and disables actions 
   })
   const guardedOutsideMouseDown = setupCallback(modalScript, 'handleDocumentMouseDown', {
     props: savingProps,
-    popoverRef: { value: null },
+    popoverRef: mockPopoverRef,
+    Node: MockNode,
+    Element: MockElement,
     handleClose: guardedClose,
   })
   guardedSave()
   guardedClose()
   guardedKeyDown({ key: 'Escape' })
-  guardedOutsideMouseDown({ target: {} })
+  guardedOutsideMouseDown({ target: outsideNode })
   assert.deepEqual(events, [], 'Escape, outside click, cancel, and save callbacks must not emit while saving')
 
   const idleEvents = []
@@ -519,11 +538,17 @@ test('the Subject popover avoids fullscreen modal blocking and disables actions 
   })
   const idleOutsideMouseDown = setupCallback(modalScript, 'handleDocumentMouseDown', {
     props: idleProps,
-    popoverRef: { value: null },
+    popoverRef: mockPopoverRef,
+    Node: MockNode,
+    Element: MockElement,
     handleClose: idleClose,
   })
+  idleOutsideMouseDown({ target: insideNode })
+  idleOutsideMouseDown({ target: triggerNode })
+  assert.deepEqual(idleEvents, [], 'Clicks inside the popover or on trigger buttons must not emit close')
+
   idleKeyDown({ key: 'Escape' })
-  idleOutsideMouseDown({ target: {} })
+  idleOutsideMouseDown({ target: outsideNode })
   assert.deepEqual(idleEvents, [
     ['update:modelValue', false],
     ['close'],
@@ -538,31 +563,76 @@ test('SubjectHall toggles the same trigger closed and SubjectCreateModal keeps a
   const harness = createSaveHarness(fixture)
   harness.showSubjectModal.value = false
   harness.selectedSubjectForEdit.value = null
+  harness.subjectPopoverAnchor.value = null
 
-  harness.openCreateSubject(null)
+  class FakeHtmlElement {
+    constructor(rect, triggerAncestor = null) {
+      this.rect = rect
+      this.triggerAncestor = triggerAncestor
+    }
+    getBoundingClientRect() {
+      return this.rect
+    }
+    closest(selector) {
+      return selector === '[data-subject-popover-trigger]' ? this.triggerAncestor : null
+    }
+  }
+  const domOpenCreateSubject = setupCallback(hallScript, 'openCreateSubject', {
+    selectedSubjectForEdit: harness.selectedSubjectForEdit,
+    showSubjectModal: harness.showSubjectModal,
+    subjectPopoverAnchor: harness.subjectPopoverAnchor,
+    isSavingSubject: harness.isSavingSubject,
+    closeCreateSubject: harness.closeCreateSubject,
+    HTMLElement: FakeHtmlElement,
+  })
+
+  const createBtn = new FakeHtmlElement({ top: 32, left: 260, right: 318, bottom: 60 })
+  domOpenCreateSubject(null, { currentTarget: createBtn, target: createBtn }, 'right')
   assert.equal(harness.showSubjectModal.value, true)
   assert.equal(harness.selectedSubjectForEdit.value, null)
+  assert.deepEqual(harness.subjectPopoverAnchor.value, {
+    top: 32,
+    left: 260,
+    right: 318,
+    bottom: 60,
+    placement: 'right',
+  })
 
-  harness.openCreateSubject(null)
+  domOpenCreateSubject(null, { currentTarget: createBtn, target: createBtn }, 'right')
   assert.equal(harness.showSubjectModal.value, false)
+  harness.timers.at(-1).callback()
+  assert.equal(harness.subjectPopoverAnchor.value, null)
 
-  harness.openCreateSubject(fixture.subject)
+  domOpenCreateSubject(null, { currentTarget: createBtn, target: createBtn }, 'right')
+  const editTriggerBtn = new FakeHtmlElement({ top: 48, left: 1120, right: 1154, bottom: 82 })
+  const editTriggerChild = new FakeHtmlElement({ top: 55, left: 1128, right: 1144, bottom: 71 }, editTriggerBtn)
+  domOpenCreateSubject(fixture.subject, { currentTarget: null, target: editTriggerChild }, 'below-end')
   assert.equal(harness.showSubjectModal.value, true)
   assert.equal(harness.selectedSubjectForEdit.value?.id, fixture.subject.id)
+  assert.deepEqual(harness.subjectPopoverAnchor.value, {
+    top: 48,
+    left: 1120,
+    right: 1154,
+    bottom: 82,
+    placement: 'below-end',
+  })
 
-  harness.openCreateSubject(fixture.subject)
+  domOpenCreateSubject(fixture.subject, { currentTarget: null, target: editTriggerChild }, 'below-end')
   assert.equal(harness.showSubjectModal.value, false)
+  harness.timers.at(-1).callback()
+  assert.equal(harness.selectedSubjectForEdit.value, null)
+  assert.equal(harness.subjectPopoverAnchor.value, null)
 
   const clampCoord = setupCallback(modalScript, 'clampCoord', {})
   const resolveBelowPosition = setupCallback(modalScript, 'resolveBelowPosition', {
     VIEWPORT_PADDING: 16,
     clampCoord,
   })
-  const anchor = ref({ top: 32, left: 260, right: 318, bottom: 60, placement: 'right' })
+  const anchor = ref(null)
   const viewport = ref({ width: 1280, height: 800 })
   const computePopoverStyle = setupCallback(modalScript, 'popoverStyle', {
-    POPOVER_WIDTH: 380,
-    ESTIMATED_POPOVER_HEIGHT: 384,
+    POPOVER_WIDTH: 356,
+    ESTIMATED_POPOVER_HEIGHT: 318,
     VIEWPORT_PADDING: 16,
     ANCHOR_GAP: 10,
     viewport,
@@ -576,12 +646,41 @@ test('SubjectHall toggles the same trigger closed and SubjectCreateModal keeps a
     computed: (fn) => fn,
   })
 
+  // anchor: null fallback centers cleanly
+  assert.deepEqual(computePopoverStyle(), { left: '462px', top: '241px' })
+
+  // right placement normal & flipping left near right edge
+  anchor.value = { top: 32, left: 260, right: 318, bottom: 60, placement: 'right' }
   assert.deepEqual(computePopoverStyle(), { left: '328px', top: '24px' })
 
+  anchor.value = { top: 32, left: 1180, right: 1230, bottom: 60, placement: 'right' }
+  assert.deepEqual(computePopoverStyle(), { left: '814px', top: '24px' })
+
+  // left placement normal & flipping right near left edge
+  anchor.value = { top: 40, left: 500, right: 540, bottom: 70, placement: 'left' }
+  assert.deepEqual(computePopoverStyle(), { left: '134px', top: '32px' })
+
+  anchor.value = { top: 40, left: 120, right: 160, bottom: 70, placement: 'left' }
+  assert.deepEqual(computePopoverStyle(), { left: '170px', top: '32px' })
+
+  // below-start normal & flipping above near bottom edge
+  anchor.value = { top: 100, left: 200, right: 320, bottom: 134, placement: 'below-start' }
+  assert.deepEqual(computePopoverStyle(), { left: '200px', top: '142px' })
+
+  anchor.value = { top: 700, left: 200, right: 320, bottom: 734, placement: 'below-start' }
+  assert.deepEqual(computePopoverStyle(), { left: '200px', top: '374px' })
+
+  // below-end normal & flipping above near bottom edge
+  anchor.value = { top: 48, left: 1120, right: 1154, bottom: 82, placement: 'below-end' }
+  assert.deepEqual(computePopoverStyle(), { left: '798px', top: '90px' })
+
   anchor.value = { top: 700, left: 1180, right: 1240, bottom: 728, placement: 'below-end' }
-  const clampedBelowEnd = computePopoverStyle()
-  assert.equal(clampedBelowEnd.left, '860px')
-  assert.equal(clampedBelowEnd.top, '308px')
+  assert.deepEqual(computePopoverStyle(), { left: '884px', top: '374px' })
+
+  // narrow viewport clamping
+  viewport.value = { width: 320, height: 300 }
+  anchor.value = { top: 180, left: 260, right: 300, bottom: 210, placement: 'right' }
+  assert.deepEqual(computePopoverStyle(), { left: '16px', top: '16px' })
 })
 
 

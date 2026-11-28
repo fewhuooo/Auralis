@@ -11,14 +11,7 @@
         :aria-label="popoverTitle"
       >
         <div class="popover-header">
-          <div class="popover-title-wrap">
-            <span class="popover-header-badge">
-              <ElIcon :size="15">
-                <component :is="getSubjectIconComponent(form.icon)" />
-              </ElIcon>
-            </span>
-            <h3 class="popover-title">{{ popoverTitle }}</h3>
-          </div>
+          <h3 class="popover-title">{{ popoverTitle }}</h3>
           <button
             type="button"
             class="popover-close-btn"
@@ -26,15 +19,19 @@
             :aria-label="t({ 'zh-CN': '关闭', en: 'Close', ja: '閉じる' })"
             @click="handleClose"
           >
-            <IconX :size="15" :stroke-width="2" />
+            <IconX :size="14" :stroke-width="2" />
           </button>
         </div>
 
         <form class="subject-form" novalidate @submit.prevent="handleSave">
-          <div class="popover-field">
-            <label for="subj-name" class="popover-field-label">
+          <div class="popover-hero-row">
+            <span class="popover-icon-preview" aria-hidden="true">
+              <ElIcon :size="20">
+                <component :is="getSubjectIconComponent(form.icon)" />
+              </ElIcon>
+            </span>
+            <label for="subj-name" class="sr-only">
               {{ t({ 'zh-CN': '学科名称', en: 'Subject name', ja: '科目名' }) }}
-              <span class="required">*</span>
             </label>
             <input
               id="subj-name"
@@ -42,15 +39,33 @@
               v-model="form.name"
               type="text"
               :disabled="saving"
-              :placeholder="t({ 'zh-CN': '例如: 算法与数据结构、应用物理学', en: 'For example: Algorithms, Applied Physics', ja: '例：アルゴリズム、応用物理学' })"
+              :placeholder="t({ 'zh-CN': '输入学科名称（必填）', en: 'Subject name (required)', ja: '科目名を入力（必須）' })"
               maxlength="20"
               required
-              class="popover-title-input"
+              class="popover-name-input"
             />
           </div>
 
           <div class="popover-field">
-            <span class="popover-field-label">{{ t({ 'zh-CN': '选择空间图标', en: 'Subject icon', ja: '科目のアイコン' }) }}</span>
+            <label for="subj-desc" class="sr-only">
+              {{ t({ 'zh-CN': '学科简述', en: 'Description', ja: '説明' }) }}
+            </label>
+            <textarea
+              id="subj-desc"
+              v-model="form.description"
+              :disabled="saving"
+              :placeholder="t({ 'zh-CN': '补充研究方向或课程简述（可选）', en: 'Optional brief description…', ja: '科目の概要を入力（任意）…' })"
+              maxlength="100"
+              rows="2"
+              class="popover-textarea"
+            ></textarea>
+          </div>
+
+          <div class="popover-field">
+            <div class="icon-tray-head">
+              <span class="icon-tray-label">{{ t({ 'zh-CN': '图标', en: 'Icon', ja: 'アイコン' }) }}</span>
+              <span class="icon-tray-selected">{{ t(selectedIconLabel) }}</span>
+            </div>
             <div class="icon-grid">
               <button
                 v-for="option in subjectIconOptions"
@@ -66,19 +81,6 @@
                 <ElIcon :size="17"><component :is="option.component" /></ElIcon>
               </button>
             </div>
-          </div>
-
-          <div class="popover-field">
-            <label for="subj-desc" class="popover-field-label">{{ t({ 'zh-CN': '学科简述', en: 'Description', ja: '説明' }) }}</label>
-            <textarea
-              id="subj-desc"
-              v-model="form.description"
-              :disabled="saving"
-              :placeholder="t({ 'zh-CN': '简短描述这个学科的研究方向或课程定位...', en: 'Briefly describe the subject or course…', ja: '科目や授業の概要を入力…' })"
-              maxlength="100"
-              rows="2"
-              class="popover-textarea"
-            ></textarea>
           </div>
 
           <div class="popover-footer">
@@ -146,8 +148,8 @@ interface SubjectProps {
   anchor?: SubjectPopoverAnchor | null
 }
 
-const POPOVER_WIDTH = 380
-const ESTIMATED_POPOVER_HEIGHT = 384
+const POPOVER_WIDTH = 356
+const ESTIMATED_POPOVER_HEIGHT = 318
 const VIEWPORT_PADDING = 16
 const ANCHOR_GAP = 10
 
@@ -201,8 +203,12 @@ const form = ref<SubjectFormPayload>({
 
 const popoverTitle = computed(() => (
   isEdit.value
-    ? t({ 'zh-CN': '编辑学科空间', en: 'Edit subject', ja: '科目を編集' })
-    : t({ 'zh-CN': '创建学科空间', en: 'Create subject', ja: '科目を作成' })
+    ? t({ 'zh-CN': '编辑学科', en: 'Edit subject', ja: '科目を編集' })
+    : t({ 'zh-CN': '新建学科', en: 'New subject', ja: '科目を作成' })
+))
+
+const selectedIconLabel = computed(() => (
+  iconLabels[form.value.icon as keyof typeof iconLabels] ?? iconLabels.book
 ))
 
 const clampCoord = (value: number, min: number, max: number) => Math.min(Math.max(value, min), max)
@@ -276,6 +282,13 @@ const updateViewport = () => {
   }
 }
 
+const focusNameInput = () => {
+  void nextTick(() => {
+    updateViewport()
+    nameInputRef.value?.focus()
+  })
+}
+
 const initForm = () => {
   if (props.subjectData) {
     isEdit.value = true
@@ -299,9 +312,12 @@ const initForm = () => {
 }
 
 watch(
-  () => props.subjectData,
+  () => [props.subjectData, props.anchor],
   () => {
     initForm()
+    if (props.modelValue) {
+      focusNameInput()
+    }
   },
   { immediate: true }
 )
@@ -311,11 +327,9 @@ watch(
   (val) => {
     if (!val) return
     initForm()
-    void nextTick(() => {
-      updateViewport()
-      nameInputRef.value?.focus()
-    })
-  }
+    focusNameInput()
+  },
+  { immediate: true }
 )
 
 const handleClose = () => {
@@ -365,65 +379,85 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .subject-popover {
+  --sp-surface: #FFFFFF;
+  --sp-border: rgba(34, 30, 24, 0.09);
+  --sp-shadow: 0 18px 42px -10px rgba(34, 30, 24, 0.16), 0 4px 14px -2px rgba(34, 30, 24, 0.06);
+  --sp-field-bg: #F6F5F1;
+  --sp-field-focus-bg: #FFFFFF;
+  --sp-field-hover-bg: rgba(107, 123, 92, 0.08);
+  --sp-ink: #2C2E2B;
+  --sp-ink-secondary: #5C5B56;
+  --sp-ink-muted: #8E8B84;
+  --sp-accent: #6B7B5C;
+  --sp-accent-hover: #5B6B4D;
+  --sp-accent-ink: #4F6338;
+  --sp-accent-tint: rgba(107, 123, 92, 0.11);
+  --sp-focus-ring: rgba(107, 123, 92, 0.24);
+  --sp-pill-shadow: 0 1px 3px rgba(28, 30, 26, 0.1), 0 0 0 1px rgba(107, 123, 92, 0.22);
+  --sp-disabled-bg: #EAE8E1;
+  --sp-disabled-ink: #9E9C94;
+
   position: fixed;
   z-index: 2600;
-  width: min(380px, calc(100vw - 32px));
-  background: var(--modal-bg, #FFFFFF);
-  border: 1px solid var(--modal-border, #ECE4D7);
-  border-radius: 12px;
-  box-shadow: var(--modal-shadow, 0 14px 36px rgba(34, 30, 24, 0.14), 0 3px 10px rgba(34, 30, 24, 0.06));
-  color: var(--ink-primary, #2C2E2B);
-  overflow: hidden;
+  width: min(356px, calc(100vw - 32px));
+  max-height: calc(100vh - 32px);
+  overflow-y: auto;
+  background: var(--sp-surface);
+  border: 1px solid var(--sp-border);
+  border-radius: 14px;
+  box-shadow: var(--sp-shadow);
+  color: var(--sp-ink);
+  font-family: inherit;
+  scrollbar-width: thin;
 }
 
 html.dark .subject-popover {
-  background: var(--modal-bg, #22211E);
-  border-color: var(--modal-border, rgba(255, 255, 255, 0.1));
-  color: var(--text-primary, #E6DFD8);
+  --sp-surface: #242320;
+  --sp-border: rgba(255, 255, 255, 0.1);
+  --sp-shadow: 0 20px 48px rgba(0, 0, 0, 0.48), 0 4px 16px rgba(0, 0, 0, 0.28);
+  --sp-field-bg: #2E2D29;
+  --sp-field-focus-bg: #34322E;
+  --sp-field-hover-bg: rgba(255, 255, 255, 0.06);
+  --sp-ink: #E8E4DC;
+  --sp-ink-secondary: #B9B3A9;
+  --sp-ink-muted: #8F8A80;
+  --sp-accent: #6A7C5B;
+  --sp-accent-hover: #788B68;
+  --sp-accent-ink: #B9C9AB;
+  --sp-accent-tint: rgba(139, 154, 110, 0.18);
+  --sp-focus-ring: rgba(154, 173, 134, 0.3);
+  --sp-pill-shadow: 0 1px 4px rgba(0, 0, 0, 0.35), 0 0 0 1px rgba(163, 177, 155, 0.28);
+  --sp-disabled-bg: #33322E;
+  --sp-disabled-ink: #78756E;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }
 
 .popover-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 12px 14px 10px;
-  border-bottom: 1px solid var(--hairline-divider, #F2EFE9);
-}
-
-html.dark .popover-header {
-  border-bottom-color: rgba(255, 255, 255, 0.08);
-}
-
-.popover-title-wrap {
-  display: flex;
-  align-items: center;
   gap: 8px;
-  min-width: 0;
-}
-
-.popover-header-badge {
-  width: 24px;
-  height: 24px;
-  border-radius: 7px;
-  background: var(--modal-accent, #6B7B5C);
-  color: #FFFFFF;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
+  padding: 13px 14px 4px 16px;
 }
 
 .popover-title {
   margin: 0;
-  font-size: 13.5px;
-  font-weight: 700;
-  color: var(--text-primary, #2C2E2B);
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: var(--sp-ink-muted);
   line-height: 1.3;
-}
-
-html.dark .popover-title {
-  color: var(--text-primary, #E6DFD8);
 }
 
 .popover-close-btn {
@@ -432,7 +466,8 @@ html.dark .popover-title {
   border: none;
   border-radius: 7px;
   background: transparent;
-  color: var(--text-muted, #8A8882);
+  color: var(--sp-ink-muted);
+  font-family: inherit;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -441,8 +476,8 @@ html.dark .popover-title {
 }
 
 .popover-close-btn:hover:not(:disabled) {
-  background: var(--modal-inset-bg, #F5F2EB);
-  color: var(--text-primary, #2C2E2B);
+  background: var(--sp-field-bg);
+  color: var(--sp-ink);
 }
 
 .popover-close-btn:disabled {
@@ -453,8 +488,60 @@ html.dark .popover-title {
 .subject-form {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  padding: 14px 16px;
+  gap: 10px;
+  padding: 6px 16px 15px;
+}
+
+.popover-hero-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.popover-icon-preview {
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  background: var(--sp-accent-tint);
+  color: var(--sp-accent-ink);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: background-color 0.16s ease, color 0.16s ease;
+}
+
+.popover-name-input {
+  flex: 1;
+  min-width: 0;
+  height: 38px;
+  box-sizing: border-box;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  padding: 0 12px;
+  font-size: 14px;
+  font-weight: 600;
+  font-family: inherit;
+  color: var(--sp-ink);
+  background: var(--sp-field-bg);
+  outline: none;
+  transition: border-color 0.16s ease, background-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.popover-name-input:focus {
+  background: var(--sp-field-focus-bg);
+  border-color: var(--sp-accent);
+  box-shadow: 0 0 0 3px var(--sp-focus-ring);
+}
+
+.popover-name-input::placeholder {
+  font-weight: 400;
+  color: var(--sp-ink-muted);
+}
+
+.popover-name-input:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
 .popover-field {
@@ -463,136 +550,30 @@ html.dark .popover-title {
   gap: 6px;
 }
 
-.popover-field-label {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text-secondary, #5C5B56);
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-}
-
-html.dark .popover-field-label {
-  color: var(--text-secondary, #B5AEA4);
-}
-
-.required {
-  color: #C25E53;
-}
-
-.popover-title-input {
-  width: 100%;
-  box-sizing: border-box;
-  border: none;
-  border-bottom: 1.5px solid var(--modal-border, #E5DDD0);
-  border-radius: 0;
-  padding: 6px 2px 7px;
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--text-primary, #1C1C1A);
-  background: transparent;
-  outline: none;
-  transition: border-color 0.16s ease;
-}
-
-.popover-title-input:focus {
-  border-bottom-color: var(--modal-accent, #6B7B5C);
-}
-
-.popover-title-input::placeholder {
-  font-weight: 400;
-  color: var(--text-muted, #9A968E);
-}
-
-.popover-title-input:disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
-}
-
-html.dark .popover-title-input {
-  color: var(--text-primary, #E6DFD8);
-  border-bottom-color: rgba(255, 255, 255, 0.14);
-}
-
-.icon-grid {
-  display: grid;
-  grid-template-columns: repeat(8, 1fr);
-  gap: 6px;
-}
-
-.icon-btn {
-  background: var(--modal-inset-bg, #FAF7F2);
-  border: 1px solid var(--modal-inset-border, rgba(0, 0, 0, 0.08));
-  border-radius: 8px;
-  height: 34px;
-  color: var(--text-secondary, #2C2C28);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  transition: border-color 0.16s ease, background-color 0.16s ease, color 0.16s ease, transform 0.16s ease;
-}
-
-.icon-btn:hover:not(:disabled) {
-  background: #FFFFFF;
-  border-color: var(--modal-accent, #6B7B5C);
-  color: var(--text-primary, #1C1C1A);
-  transform: translateY(-1px);
-}
-
-.icon-btn.is-selected {
-  background: var(--modal-accent-subtle, rgba(107, 123, 92, 0.14));
-  border-color: var(--modal-accent, #6B7B5C);
-  color: var(--modal-accent, #5B6B4D);
-  box-shadow: 0 0 0 1.5px rgba(107, 123, 92, 0.28);
-}
-
-.icon-btn:disabled {
-  opacity: 0.55;
-  cursor: not-allowed;
-}
-
-html.dark .icon-btn {
-  background: var(--modal-inset-bg, #2E2C29);
-  border-color: var(--modal-inset-border, rgba(255, 255, 255, 0.08));
-  color: var(--text-primary, #E6DFD8);
-}
-
-html.dark .icon-btn:hover:not(:disabled) {
-  background: var(--color-bg-secondary, #292825);
-  border-color: var(--modal-accent, #A3B19B);
-  color: #FFFFFF;
-}
-
-html.dark .icon-btn.is-selected {
-  background: rgba(163, 177, 155, 0.2);
-  border-color: var(--modal-accent, #A3B19B);
-  color: #B4C4AA;
-  box-shadow: 0 0 0 1.5px rgba(163, 177, 155, 0.35);
-}
-
 .popover-textarea {
   width: 100%;
   box-sizing: border-box;
-  border: 1px solid var(--modal-inset-border, rgba(0, 0, 0, 0.09));
-  border-radius: 8px;
-  padding: 8px 10px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  padding: 8px 12px;
   font-size: 12.5px;
   line-height: 1.45;
-  color: var(--text-primary, #1C1C1A);
-  background: var(--modal-inset-bg, #FAF7F2);
+  font-family: inherit;
+  color: var(--sp-ink);
+  background: var(--sp-field-bg);
   resize: none;
   outline: none;
-  transition: border-color 0.16s ease, background-color 0.16s ease;
+  transition: border-color 0.16s ease, background-color 0.16s ease, box-shadow 0.16s ease;
 }
 
 .popover-textarea:focus {
-  border-color: var(--modal-accent, #6B7B5C);
-  background: #FFFFFF;
+  background: var(--sp-field-focus-bg);
+  border-color: var(--sp-accent);
+  box-shadow: 0 0 0 3px var(--sp-focus-ring);
 }
 
 .popover-textarea::placeholder {
-  color: var(--text-muted, #9A968E);
+  color: var(--sp-ink-muted);
 }
 
 .popover-textarea:disabled {
@@ -600,15 +581,63 @@ html.dark .icon-btn.is-selected {
   cursor: not-allowed;
 }
 
-html.dark .popover-textarea {
-  background: var(--modal-inset-bg, #2E2C29);
-  border-color: rgba(255, 255, 255, 0.1);
-  color: var(--text-primary, #E6DFD8);
+.icon-tray-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 2px;
 }
 
-html.dark .popover-textarea:focus {
-  background: rgba(255, 255, 255, 0.04);
-  border-color: var(--modal-accent, #A3B19B);
+.icon-tray-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--sp-ink-muted);
+}
+
+.icon-tray-selected {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--sp-accent-ink);
+}
+
+.icon-grid {
+  display: grid;
+  grid-template-columns: repeat(8, 1fr);
+  gap: 3px;
+  padding: 5px;
+  border-radius: 11px;
+  background: var(--sp-field-bg);
+}
+
+.icon-btn {
+  height: 32px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--sp-ink-secondary);
+  font-family: inherit;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.icon-btn:hover:not(:disabled) {
+  background: var(--sp-field-hover-bg);
+  color: var(--sp-ink);
+}
+
+.icon-btn.is-selected {
+  background: var(--sp-surface);
+  color: var(--sp-accent-ink);
+  box-shadow: var(--sp-pill-shadow);
+}
+
+.icon-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 .popover-footer {
@@ -616,63 +645,59 @@ html.dark .popover-textarea:focus {
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
-  padding-top: 10px;
-  border-top: 1px solid var(--hairline-divider, #F2EFE9);
-}
-
-html.dark .popover-footer {
-  border-top-color: rgba(255, 255, 255, 0.08);
+  padding-top: 2px;
 }
 
 .popover-btn {
   height: 32px;
   padding: 0 14px;
-  border-radius: 8px;
+  border-radius: 9px;
   font-size: 12.5px;
   font-weight: 600;
-  border: 1px solid transparent;
+  font-family: inherit;
+  border: none;
   cursor: pointer;
-  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+  transition: background-color 0.15s ease, color 0.15s ease;
 }
 
 .popover-btn.is-secondary {
   background: transparent;
-  border-color: var(--modal-border, #E5DDD0);
-  color: var(--text-secondary, #5C5B56);
+  color: var(--sp-ink-secondary);
 }
 
 .popover-btn.is-secondary:hover:not(:disabled) {
-  background: var(--modal-inset-bg, #F5F2EB);
-  color: var(--text-primary, #2C2E2B);
+  background: var(--sp-field-bg);
+  color: var(--sp-ink);
 }
 
-html.dark .popover-btn.is-secondary {
-  border-color: rgba(255, 255, 255, 0.14);
-  color: var(--text-secondary, #C6BFB5);
+.popover-btn.is-secondary:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .popover-btn.is-primary {
-  background: var(--modal-accent, #6B7B5C);
+  background: var(--sp-accent);
   color: #FFFFFF;
 }
 
 .popover-btn.is-primary:hover:not(:disabled) {
-  background: var(--color-primary-accent-hover, #5B6B4D);
+  background: var(--sp-accent-hover);
 }
 
-.popover-btn:disabled {
-  opacity: 0.48;
+.popover-btn.is-primary:disabled {
+  background: var(--sp-disabled-bg);
+  color: var(--sp-disabled-ink);
   cursor: not-allowed;
 }
 
 .subject-popover-fade-enter-active,
 .subject-popover-fade-leave-active {
-  transition: opacity 0.16s cubic-bezier(0.16, 1, 0.3, 1), transform 0.16s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: opacity 0.16s ease, transform 0.2s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .subject-popover-fade-enter-from,
 .subject-popover-fade-leave-to {
   opacity: 0;
-  transform: translateY(-4px) scale(0.985);
+  transform: translateY(4px) scale(0.975);
 }
 </style>

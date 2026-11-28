@@ -26,9 +26,8 @@
       </div>
       <template v-else-if="stats">
         <div
-          :key="props.subjectId"
           class="subject-stats__stage"
-          :class="props.switchDirection === 'backward' ? 'is-switch-backward' : 'is-switch-forward'"
+          :class="{ 'is-content-entering': isContentTransitioning }"
         >
           <div v-if="reviewSyncError" class="subject-stats__notice" role="status">{{ reviewSyncError }}</div>
         <div v-if="stats?.historyCoverage === 'INCOMPLETE'" class="subject-stats__notice subject-stats__notice--hidden" role="status">
@@ -66,7 +65,7 @@
               <div v-else class="subject-stats__card-eyebrow">学科掌握度</div>
 
               <div class="subject-stats__mastery-display">
-                <span class="subject-stats__mastery-val">{{ masteredPercent }}<small>%</small></span>
+                <span class="subject-stats__mastery-val">{{ displayedMasteredPercent }}<small>%</small></span>
                 <div class="subject-stats__mastery-text-group">
                   <span class="subject-stats__mastery-fraction">
                     已掌握 <strong>{{ stats.overview.masteredCount }}</strong> / {{ stats.overview.activeKnowledgeBlockCount }} 知识块
@@ -542,10 +541,8 @@ import {
 const props = withDefaults(defineProps<{
   subjectId: string
   embedded?: boolean
-  switchDirection?: 'forward' | 'backward'
 }>(), {
   embedded: false,
-  switchDirection: 'forward',
 })
 
 const emit = defineEmits<{
@@ -587,7 +584,13 @@ const TASK_RING_CIRCUMFERENCE = 2 * Math.PI * 6
 const currentSubject = computed(() => subjectStore.subjects.find((s) => s.id === props.subjectId))
 const currentSubjectName = computed(() => currentSubject.value?.name || '当前学科')
 
+const statsCache = new Map<string, SubjectStatsModel>()
 const lastValidStats = ref<SubjectStatsModel | null>(null)
+let lastValidStatsScope: { accountKey: string; loginGeneration: symbol } | null = null
+
+const buildStatsCacheKey = (subjectId: string): string => {
+  return `${accountKey()}:${subjectId}:${days.value}:${timeZone}`
+}
 
 const freshStats = computed(() => subjectStats.value?.subjectId === props.subjectId
   && subjectStats.value.timeZone === timeZone
@@ -595,11 +598,17 @@ const freshStats = computed(() => subjectStats.value?.subjectId === props.subjec
   ? subjectStats.value
   : null)
 
+const cachedCurrentStats = computed(() => statsCache.get(buildStatsCacheKey(props.subjectId)) ?? null)
+
 watch(
   freshStats,
   (next) => {
-    if (next) {
-      lastValidStats.value = next
+    if (!next) return
+    statsCache.set(buildStatsCacheKey(props.subjectId), next)
+    lastValidStats.value = next
+    lastValidStatsScope = {
+      accountKey: accountKey(),
+      loginGeneration: authStore.loginGeneration,
     }
   },
   { immediate: true, flush: 'sync' },
@@ -607,7 +616,16 @@ watch(
 
 const stats = computed(() => {
   if (freshStats.value) return freshStats.value
-  if (lastValidStats.value?.subjectId === props.subjectId && lastValidStats.value?.timeZone === timeZone) {
+  if (cachedCurrentStats.value) return cachedCurrentStats.value
+  if (
+    lastValidStats.value
+    && lastValidStats.value.timeZone === timeZone
+    && lastValidStatsScope !== null
+    && lastValidStatsScope.accountKey === accountKey()
+    && lastValidStatsScope.loginGeneration === authStore.loginGeneration
+    && isSubjectStatsLoading.value
+    && !subjectStatsError.value
+  ) {
     return lastValidStats.value
   }
   return null
@@ -664,6 +682,79 @@ const masteredPercent = computed(() => {
   if (!stats.value || stats.value.overview.activeKnowledgeBlockCount === 0) return 0
   return Math.round((stats.value.overview.masteredCount / stats.value.overview.activeKnowledgeBlockCount) * 100)
 })
+
+const prefersReducedMotion = (): boolean => {
+  return typeof window !== 'undefined'
+    && typeof window.matchMedia === 'function'
+    && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+}
+
+const displayedMasteredPercent = ref(masteredPercent.value)
+let masteryRafId: number | null = null
+
+watch(
+  masteredPercent,
+  (next, prev) => {
+    if (masteryRafId !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(masteryRafId)
+      masteryRafId = null
+    }
+    if (
+      prev === undefined
+      || next === prev
+      || typeof window === 'undefined'
+      || typeof requestAnimationFrame !== 'function'
+      || prefersReducedMotion()
+    ) {
+      displayedMasteredPercent.value = next
+      return
+    }
+    const startValue = displayedMasteredPercent.value
+    const delta = next - startValue
+    const startTime = typeof performance !== 'undefined' ? performance.now() : Date.now()
+    const duration = 220
+    const tick = (now: number) => {
+      const elapsed = Math.min(1, Math.max(0, (now - startTime) / duration))
+      const eased = 1 - Math.pow(1 - elapsed, 3)
+      displayedMasteredPercent.value = Math.round(startValue + delta * eased)
+      if (elapsed < 1) {
+        masteryRafId = requestAnimationFrame(tick)
+        return
+      }
+      displayedMasteredPercent.value = next
+      masteryRafId = null
+    }
+    masteryRafId = requestAnimationFrame(tick)
+  },
+)
+
+const isContentTransitioning = ref(false)
+let switchMotionTimer: ReturnType<typeof setTimeout> | null = null
+
+const triggerSwitchMotion = () => {
+  if (switchMotionTimer !== null) {
+    clearTimeout(switchMotionTimer)
+    switchMotionTimer = null
+  }
+  if (typeof window === 'undefined' || prefersReducedMotion()) {
+    isContentTransitioning.value = false
+    return
+  }
+  isContentTransitioning.value = false
+  const applyPulse = () => {
+    if (!isComponentMounted) return
+    isContentTransitioning.value = true
+    switchMotionTimer = setTimeout(() => {
+      isContentTransitioning.value = false
+      switchMotionTimer = null
+    }, 210)
+  }
+  if (typeof requestAnimationFrame === 'function') {
+    requestAnimationFrame(applyPulse)
+    return
+  }
+  applyPulse()
+}
 
 const masteryProportions = computed(() => {
   if (!stats.value) return { pendingPct: 0, reviewingPct: 0, masteredPct: 0, total: 0 }
@@ -1054,6 +1145,7 @@ async function performReload(hydrateCollections = true): Promise<void> {
 }
 
 async function reload(): Promise<void> {
+  statsCache.clear()
   await performReload(true)
 }
 
@@ -1065,6 +1157,7 @@ function onLocalReviewUpdated(event: Event): void {
     || detail.userId !== authStore.user?.id
     || detail.deviceId !== authStore.serverDeviceId
     || detail.sessionId !== authStore.sessionId) return
+  statsCache.delete(buildStatsCacheKey(props.subjectId))
   statsStore.invalidateSubjectStats(props.subjectId)
   void reload().catch(() => undefined)
 }
@@ -1089,12 +1182,19 @@ watch([
   () => props.subjectId,
   accountKey,
   () => authStore.loginGeneration,
-], ([, nextKey, nextGen], [, prevKey, prevGen]) => {
-  lastValidStats.value = null
+], ([nextSubjectId, nextKey, nextGen], [prevSubjectId, prevKey, prevGen]) => {
   hoveredDayIndex.value = null
   taskActionError.value = null
   if (nextKey !== prevKey || nextGen !== prevGen) {
+    statsCache.clear()
+    lastValidStats.value = null
+    lastValidStatsScope = null
     collectionState.value = null
+    isContentTransitioning.value = false
+    return
+  }
+  if (prevSubjectId && nextSubjectId !== prevSubjectId) {
+    triggerSwitchMotion()
   }
 }, { flush: 'sync' })
 
@@ -1126,6 +1226,7 @@ onMounted(() => {
       || change.resourceTypes.has('TASK')
       || change.resourceTypes.has('REVIEW_STATE')
     ) {
+      statsCache.clear()
       statsStore.invalidateSubjectStats(props.subjectId)
       void reload().catch(() => undefined)
     }
@@ -1133,6 +1234,14 @@ onMounted(() => {
 })
 onUnmounted(() => {
   isComponentMounted = false
+  if (masteryRafId !== null && typeof cancelAnimationFrame === 'function') {
+    cancelAnimationFrame(masteryRafId)
+    masteryRafId = null
+  }
+  if (switchMotionTimer !== null) {
+    clearTimeout(switchMotionTimer)
+    switchMotionTimer = null
+  }
   hideZenTooltip()
   stopProjectionSubscription?.()
   stopProjectionSubscription = null
@@ -1350,47 +1459,31 @@ html.dark .subject-stats__notice--error {
   gap: 28px;
 }
 
-.subject-stats__stage.is-switch-forward > .subject-stats__section {
-  animation: subject-stats-enter-forward 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+.subject-stats__stage.is-content-entering .subject-stats__mastery-text-group,
+.subject-stats__stage.is-content-entering .subject-stats__action-list,
+.subject-stats__stage.is-content-entering .subject-stats__chart-shell,
+.subject-stats__stage.is-content-entering .subject-stats__file-grid,
+.subject-stats__stage.is-content-entering .subject-stats__task-list {
+  animation: subject-content-settle 0.19s cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
-.subject-stats__stage.is-switch-backward > .subject-stats__section {
-  animation: subject-stats-enter-backward 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
-}
-
-.subject-stats__stage > .subject-stats__section:nth-child(2) {
-  animation-delay: 0.04s;
-}
-
-.subject-stats__stage > .subject-stats__section:nth-child(3) {
-  animation-delay: 0.08s;
-}
-
-@keyframes subject-stats-enter-forward {
+@keyframes subject-content-settle {
   from {
-    opacity: 0;
-    transform: translateY(10px);
+    opacity: 0.55;
+    transform: translateX(5px);
   }
   to {
     opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-@keyframes subject-stats-enter-backward {
-  from {
-    opacity: 0;
-    transform: translateY(-10px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
+    transform: translateX(0);
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .subject-stats__stage.is-switch-forward > .subject-stats__section,
-  .subject-stats__stage.is-switch-backward > .subject-stats__section {
+  .subject-stats__stage.is-content-entering .subject-stats__mastery-text-group,
+  .subject-stats__stage.is-content-entering .subject-stats__action-list,
+  .subject-stats__stage.is-content-entering .subject-stats__chart-shell,
+  .subject-stats__stage.is-content-entering .subject-stats__file-grid,
+  .subject-stats__stage.is-content-entering .subject-stats__task-list {
     animation: none;
   }
 }
@@ -2165,7 +2258,7 @@ html.dark .subject-stats__file-status.is-failed {
   stroke: var(--olive-accent);
   stroke-width: 2.2;
   stroke-linecap: round;
-  transition: stroke-dashoffset 0.3s ease;
+  transition: stroke-dashoffset 0.35s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .subject-stats__task-summary-bar {
