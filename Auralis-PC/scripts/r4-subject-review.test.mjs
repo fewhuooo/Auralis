@@ -849,7 +849,7 @@ test('subject review UI contains the three state lists and round controls', asyn
   assert.match(source, /结束本轮/)
   assert.match(source, /下一组知识块数量/)
   assert.match(source, /round\.firstGroupCount/)
-  assert.match(source, /SHA-256/)
+  assert.match(source, /sha256Hex\(/)
 })
 
 test('active review shows a failed rating and replays its exact command from the card', async () => {

@@ -539,6 +539,7 @@ import { getLocalRepository } from '@/services/localDb'
 import { subscribeProjectionChange } from '@/services/localProjectionEvents'
 import { mapKnowledgeBlockView, type KnowledgeBlockModel } from '@/services/domainMappers'
 import { renderMarkdown } from '@/utils/markdown'
+import { sha256Hex } from '@/utils/sha256'
 import { IconBook, IconRotate, IconChevronRight, IconArrowLeft, IconEye, IconCircleCheck } from '@tabler/icons-vue'
 
 const props = defineProps<{
@@ -1072,12 +1073,6 @@ function elapsedSeconds(): number {
   return startedAt ? Math.max(0, Math.floor((Date.now() - Date.parse(startedAt)) / 1000)) : 0
 }
 
-async function sha256ExactContent(content: string): Promise<string> {
-  const bytes = new TextEncoder().encode(content)
-  const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes)
-  return Array.from(new Uint8Array(digest), (value) => value.toString(16).padStart(2, '0')).join('')
-}
-
 async function withCurrentContentHash<T>(action: (contentHash: string) => Promise<T> | T | void): Promise<void> {
   const subjectId = props.subjectId
   const identity = accountKey()
@@ -1094,7 +1089,7 @@ async function withCurrentContentHash<T>(action: (contentHash: string) => Promis
   hashingBlockId.value = blockId
   localActionError.value = null
   try {
-    const contentHash = await sha256ExactContent(content)
+    const contentHash = await sha256Hex(content)
     const latestRound = round.value
     const latestBlock = currentBlock.value
     if (accountKey() !== identity || props.subjectId !== subjectId || latestRound?.roundId !== roundId

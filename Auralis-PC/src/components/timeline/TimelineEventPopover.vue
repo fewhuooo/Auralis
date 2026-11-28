@@ -499,7 +499,7 @@ function handleDeleteClick(): void {
         </button>
       </div>
 
-      <form class="popover-form" @submit.prevent="handleSubmit">
+      <form class="popover-form" novalidate @submit.prevent="handleSubmit">
         <input
           ref="titleInputRef"
           v-model="form.title"
@@ -569,7 +569,7 @@ function handleDeleteClick(): void {
                 type="number"
                 :min="MIN_DURATION_MINUTES"
                 :max="MAX_DURATION_MINUTES"
-                step="5"
+                step="1"
                 class="popover-control duration-number-input"
                 :disabled="saving || isScheduleLocked"
               />

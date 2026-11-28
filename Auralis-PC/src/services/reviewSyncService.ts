@@ -2,6 +2,7 @@ import type { SyncRequestScopeTicket } from '@/api/request'
 import { useReviewApi, type EffectiveReviewView, type LifecycleCommandResponse, type LifecycleHistoryCommandView, type LifecycleHistoryResponse } from '@/api/useReviewApi'
 import type { LocalSqlDatabase } from './localSchema'
 import { LocalReviewService } from './localReviewService'
+import { sha256Hex } from '@/utils/sha256'
 import { ReviewRepository, type LocalReviewCanonicalAnchor, type LocalReviewIntent, type LocalReviewRecord } from './reviewRepository'
 import type { LocalRepository } from './localRepository'
 
@@ -73,13 +74,8 @@ function classifyStatus(error: unknown): number | null {
       : typeof value.response?.status === 'number' ? value.response.status : null
 }
 
-async function hashContent(value: string): Promise<string> {
-  const digest = await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(value))
-  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
-}
-
 async function currentContentHash(payload: Record<string, unknown>): Promise<string | null> {
-  if (typeof payload.content === 'string') return hashContent(payload.content)
+  if (typeof payload.content === 'string') return sha256Hex(payload.content)
   const value = payload.content_hash ?? payload.contentHash
   return typeof value === 'string' && /^[0-9a-f]{64}$/i.test(value) ? value.toLowerCase() : null
 }

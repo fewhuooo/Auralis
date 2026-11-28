@@ -725,7 +725,11 @@ test('TimelineEventPopover validates past/invalid times, preserves untouched due
 })
 
 test('TimelineEventPopover supports unscheduled duration customization, validation, edit persistence, and schedule toggle sync', async (t) => {
-  // 1. Custom unscheduled duration emits on create and rejects invalid values
+  assert.match(timelineEventPopover, /<form class="popover-form" novalidate @submit\.prevent="handleSubmit">/)
+  assert.match(timelineEventPopover, /class="popover-control duration-number-input"/)
+  assert.match(timelineEventPopover, /step="1"[\s\S]*?class="popover-control duration-number-input"/)
+
+  // 1. Custom unscheduled duration emits on create (including non-multiple-of-5) and rejects invalid values
   const createCase = await setupPopover(t, {
     mode: 'create',
     defaultScheduled: false,
@@ -741,12 +745,19 @@ test('TimelineEventPopover supports unscheduled duration customization, validati
     assert.ok(createCase.vm.validationError.value.length > 0)
   }
 
-  createCase.vm.form.durationMinutes = 45
+  createCase.vm.form.durationMinutes = 17
   createCase.vm.handleSubmit()
   assert.equal(createCase.emitted.length, 1)
   assert.equal(createCase.emitted[0].payload.scheduledAt, null)
-  assert.equal(createCase.emitted[0].payload.durationMinutes, 45)
+  assert.equal(createCase.emitted[0].payload.durationMinutes, 17)
   assert.equal(createCase.emitted[0].payload.scheduleChanged, true)
+
+  createCase.vm.form.durationMinutes = 45
+  createCase.vm.handleSubmit()
+  assert.equal(createCase.emitted.length, 2)
+  assert.equal(createCase.emitted[1].payload.scheduledAt, null)
+  assert.equal(createCase.emitted[1].payload.durationMinutes, 45)
+  assert.equal(createCase.emitted[1].payload.scheduleChanged, true)
 
   // 2. Editing an unscheduled task preserves durationMinutes until modified
   const unscheduledEditTask = {

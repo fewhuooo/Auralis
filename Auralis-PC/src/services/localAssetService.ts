@@ -12,6 +12,7 @@ import {
   type LocalAssetReadResult,
 } from '@/api/tauri'
 import { getFileExtension } from '@/utils/filePreview'
+import { sha256Bytes } from '@/utils/sha256'
 import { uuidv7 } from '@/utils/uuid'
 import type { LocalAssetRepository } from '@/services/localAssetRepository'
 import { withLocalAssetLifecycleLock } from '@/services/localAssetLifecycleLock'
@@ -118,19 +119,19 @@ export class TauriLocalAssetNativeAdapter implements LocalAssetNativeAdapter {
       if (buffer.byteLength > MAX_LOCAL_ASSET_BYTES) {
         throw new Error('LOCAL_ASSET_SIZE_LIMIT: File size exceeds 50MB limit')
       }
-      const hashBuffer = await globalThis.crypto.subtle.digest('SHA-256', buffer)
-      const computedSha = [...new Uint8Array(hashBuffer)].map(b => b.toString(16).padStart(2, '0')).join('')
-      const expectedSize = args.expectedSize ?? buffer.byteLength
+      const bytes = new Uint8Array(buffer)
+      const computedSha = await sha256Bytes(bytes)
+      const expectedSize = args.expectedSize ?? bytes.byteLength
       const expectedSha256 = (args.expectedSha256 ?? computedSha).toLowerCase()
 
-      if (expectedSize !== buffer.byteLength) {
+      if (expectedSize !== bytes.byteLength) {
         throw new Error('LOCAL_ASSET_SIZE_MISMATCH')
       }
       if (expectedSha256 !== computedSha) {
         throw new Error('LOCAL_ASSET_HASH_MISMATCH')
       }
 
-      const content = Array.from(new Uint8Array(buffer))
+      const content = Array.from(bytes)
       return importLocalAssetBytes({
         userScope: args.userId,
         deviceId: args.serverDeviceId,
@@ -291,9 +292,9 @@ export class TransientBrowserAssetAdapter implements LocalAssetNativeAdapter {
     if (args.file && (!args.expectedSha256 || args.expectedSize === undefined)) {
       try {
         const buffer = await args.file.arrayBuffer()
-        const hash = await globalThis.crypto.subtle.digest('SHA-256', buffer)
-        sha256 = [...new Uint8Array(hash)].map(b => b.toString(16).padStart(2, '0')).join('')
-        size = buffer.byteLength
+        const bytes = new Uint8Array(buffer)
+        sha256 = await sha256Bytes(bytes)
+        size = bytes.byteLength
       } catch {
         // fallback to default
       }
@@ -412,8 +413,7 @@ export class TransientBrowserAssetAdapter implements LocalAssetNativeAdapter {
     }
     const buffer = await found.blob.arrayBuffer()
     const bytes = new Uint8Array(buffer)
-    const hashBuffer = await globalThis.crypto.subtle.digest('SHA-256', buffer)
-    const computedSha = [...new Uint8Array(hashBuffer)].map(b => b.toString(16).padStart(2, '0')).join('')
+    const computedSha = await sha256Bytes(bytes)
     if (bytes.byteLength !== args.expectedSize) {
       throw new Error('LOCAL_ASSET_SIZE_MISMATCH')
     }
