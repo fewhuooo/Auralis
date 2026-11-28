@@ -279,6 +279,10 @@ class CoreDomainServiceTests {
                     .isInstanceOf(DomainException.class)
                     .extracting(error -> ((DomainException) error).code())
                     .isEqualTo("RESOURCE_VERSION_CONFLICT");
+            assertThatThrownBy(() -> subjectService.delete(userId, UUID.randomUUID(), 1L))
+                    .isInstanceOf(DomainException.class)
+                    .extracting(error -> ((DomainException) error).code())
+                    .isEqualTo("RESOURCE_NOT_FOUND");
             assertThat(status.isRollbackOnly()).isFalse();
         });
     }

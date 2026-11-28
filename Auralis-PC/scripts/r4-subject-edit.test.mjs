@@ -792,6 +792,55 @@ test('useSubjectStore clears state on session switch and fences in-flight loads 
     await pendingLoadA
     assert.deepEqual(subjectStore.subjects.map((s) => s.id), ['subj-b'], 'stale account A load must not overwrite B subjects')
 
+    // Regression test: stale A load resuming when B has set hydrationDirty must exit instead of racing B
+    authStore.setSession({
+      user: { id: 'scope-user-a', email: 'a@example.test' },
+      tokens: { accessToken: 'tok-a', refreshToken: 'ref-a' },
+      sessionId: 'sess-a',
+      serverDeviceId: 'dev-a',
+    })
+    const staleGateA = deferred()
+    repoA.list = async (...args) => {
+      const rows = await originalListA(...args)
+      if (args[0] === 'SUBJECT') await staleGateA.promise
+      return rows
+    }
+    const staleRaceA = subjectStore.loadSubjects()
+    authStore.setSession({
+      user: { id: 'scope-user-b', email: 'b@example.test' },
+      tokens: { accessToken: 'tok-b', refreshToken: 'ref-b' },
+      sessionId: 'sess-b',
+      serverDeviceId: 'dev-b',
+    })
+    const originalListB = repoB.list.bind(repoB)
+    const bGate = deferred()
+    let bCalls = 0
+    repoB.list = async (...args) => {
+      const rows = await originalListB(...args)
+      if (args[0] === 'SUBJECT') {
+        bCalls += 1
+        if (bCalls === 1) await bGate.promise
+      }
+      return rows
+    }
+    try {
+      const loadB1 = subjectStore.loadSubjects()
+      const loadB2 = subjectStore.loadSubjects()
+      staleGateA.resolve()
+      await staleRaceA
+      await repoB.upsert('SUBJECT', 'subj-b-fresh', {
+        id: 'subj-b-fresh',
+        name: 'Account B Fresh',
+        version: 1,
+        createdAt: '2026-09-02T00:00:00.000Z',
+      }, { version: 1, syncStatus: 'synced' })
+      bGate.resolve()
+      await Promise.all([loadB1, loadB2])
+      assert.deepEqual(subjectStore.subjects.map((s) => s.id), ['subj-b', 'subj-b-fresh'])
+    } finally {
+      repoB.list = originalListB
+    }
+
     // Switch back to A and verify stale addSubject stops on loginGeneration mismatch after async name check
     authStore.setSession({
       user: { id: 'scope-user-a', email: 'a@example.test' },

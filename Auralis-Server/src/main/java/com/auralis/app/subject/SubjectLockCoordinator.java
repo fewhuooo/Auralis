@@ -28,17 +28,17 @@ public class SubjectLockCoordinator {
         this.subjectRepository = subjectRepository;
     }
 
-    @Transactional
+    @Transactional(noRollbackFor = DomainException.class)
     public void lockSubjects(UUID userId, Collection<UUID> subjectIds) {
         lockSubjects(userId, subjectIds, true);
     }
 
-    @Transactional
+    @Transactional(noRollbackFor = DomainException.class)
     public void lockSubjectsIncludingDeleted(UUID userId, Collection<UUID> subjectIds) {
         lockSubjects(userId, subjectIds, false);
     }
 
-    @Transactional
+    @Transactional(noRollbackFor = DomainException.class)
     public boolean lockSubjectIfActive(UUID userId, UUID subjectId) {
         return subjectRepository.findForUpdateByIdAndUserId(subjectId, userId)
                 .filter(subject -> subject.getDeletedAt() == null)

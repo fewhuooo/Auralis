@@ -92,7 +92,7 @@ public class IdentityService {
      * this lock before Subject/resource locks and keep the surrounding transaction
      * open for the complete mutation.
      */
-    @Transactional
+    @Transactional(noRollbackFor = DomainException.class)
     public void lockUserForScheduling(UUID userId) {
         userRepository.findForUpdateById(userId)
                 .orElseThrow(() -> new DomainException("RESOURCE_NOT_FOUND", "User was not found"));

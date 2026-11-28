@@ -134,25 +134,26 @@ export const useSubjectStore = defineStore('subject', () => {
       hydrationDirty = true
       return activeHydrationPromise
     }
+    const startingGeneration = useAuthStore().loginGeneration
     const currentPromise = (async () => {
       do {
         hydrationDirty = false
         const authStore = useAuthStore()
-        if (!authStore.user?.id || !authStore.serverDeviceId) break
+        if (authStore.loginGeneration !== startingGeneration || !authStore.user?.id || !authStore.serverDeviceId) break
         const scope = captureAuthScope()
         // The Subject tombstone is the crash-recovery marker. Repair any child
         // projections left behind by a process exit after that marker committed.
         try {
           await (await deletionCoordinator(scope)).reconcileDeletedSubjects()
         } catch (error) {
-          if (!isCurrentAuthScope(scope)) continue
+          if (!isCurrentAuthScope(scope)) break
           console.warn('[SubjectStore] deleted Subject reconciliation deferred', error)
         }
-        if (!isCurrentAuthScope(scope)) continue
+        if (!isCurrentAuthScope(scope)) break
         const nextSubjects = await localSubjects(scope)
-        if (!isCurrentAuthScope(scope)) continue
+        if (!isCurrentAuthScope(scope)) break
         replaceSubjects(nextSubjects)
-      } while (hydrationDirty)
+      } while (hydrationDirty && useAuthStore().loginGeneration === startingGeneration)
     })()
     activeHydrationPromise = currentPromise
     try {
