@@ -37,16 +37,11 @@
               {{ currentSubject?.name || '学科文件夹' }}
             </span>
           </template>
-
-          <template v-else-if="activeNav.kind === 'queue'">
-            <span class="crumb-sep" aria-hidden="true">/</span>
-            <span class="crumb-current">文件解析队列</span>
-          </template>
         </nav>
       </div>
 
       <div class="topbar-actions">
-        <label v-if="activeNav.kind !== 'queue'" class="search-box">
+        <label class="search-box">
           <IconSearch :size="14" :stroke-width="1.9" class="search-icon" />
           <input
             v-model="searchQuery"
@@ -66,7 +61,7 @@
           </button>
         </label>
 
-        <div v-if="activeNav.kind !== 'queue'" ref="sortDropdownRef" class="sort-group">
+        <div ref="sortDropdownRef" class="sort-group">
           <div class="sort-dropdown">
             <button
               type="button"
@@ -164,37 +159,43 @@
 
         <div class="sidebar-footer">
           <button
+            ref="queueTriggerRef"
             type="button"
             class="queue-entry-btn"
             :class="{
-              'is-active': activeNav.kind === 'queue',
+              'is-active': isQueueDrawerOpen,
               'has-failed': queueStats.failed > 0,
             }"
-            @click="openQueueView"
+            :aria-expanded="isQueueDrawerOpen"
+            aria-controls="asset-queue-drawer"
+            @click="toggleQueueDrawer"
           >
             <span class="nav-row-leading">
               <IconActivity :size="16" :stroke-width="1.9" />
               <span class="nav-label">文件解析队列</span>
             </span>
-            <span
-              v-if="queueStats.total > 0"
-              class="queue-badge"
-              :class="{ 'is-failed': queueStats.failed > 0 }"
-            >
-              {{ queueStats.total }}
+            <span class="queue-entry-trailing">
+              <span
+                v-if="queueStats.total > 0"
+                class="queue-badge"
+                :class="{ 'is-failed': queueStats.failed > 0 }"
+              >
+                {{ queueStats.total }}
+              </span>
+              <IconChevronDown
+                :size="14"
+                :stroke-width="2"
+                class="queue-chevron"
+                :class="{ 'is-open': isQueueDrawerOpen }"
+              />
             </span>
           </button>
         </div>
       </aside>
 
       <main class="asset-stage" @click.self="handleStageBackgroundClick">
-        <!-- Processing Queue View -->
-        <div v-if="activeNav.kind === 'queue'" class="queue-stage-wrap">
-          <DocumentProcessingCenter />
-        </div>
-
         <!-- Medium-Icon Grid Explorer -->
-        <div v-else class="grid-scroll" @click.self="handleStageBackgroundClick">
+        <div class="grid-scroll" @click.self="handleStageBackgroundClick">
           <div
             v-if="visibleSubjectFolders.length === 0 && displayedItems.length === 0"
             class="empty-stage"
@@ -419,6 +420,43 @@
               </div>
             </div>
           </section>
+        </aside>
+      </Transition>
+
+      <!-- Bottom-left slide-up processing queue drawer -->
+      <Transition name="queue-drawer-slide">
+        <aside
+          v-if="isQueueDrawerOpen"
+          id="asset-queue-drawer"
+          ref="queueDrawerRef"
+          class="queue-floating-drawer"
+          aria-label="文件解析队列"
+        >
+          <header class="queue-drawer-head">
+            <div class="queue-drawer-title-group">
+              <IconActivity :size="15" :stroke-width="2" />
+              <span class="queue-drawer-title">文件解析队列</span>
+              <span
+                v-if="queueStats.total > 0"
+                class="queue-badge"
+                :class="{ 'is-failed': queueStats.failed > 0 }"
+              >
+                {{ queueStats.total }}
+              </span>
+            </div>
+            <button
+              type="button"
+              class="queue-drawer-close"
+              title="收起解析队列"
+              aria-label="关闭文件解析队列"
+              @click="closeQueueDrawer"
+            >
+              <IconX :size="14" :stroke-width="2" />
+            </button>
+          </header>
+          <div class="queue-drawer-body">
+            <DocumentProcessingCenter />
+          </div>
         </aside>
       </Transition>
     </div>
@@ -818,7 +856,6 @@ type ExplorerItem =
 type NavState =
   | { kind: 'all' }
   | { kind: 'subject'; subjectId: string }
-  | { kind: 'queue' }
 
 type SortField = 'updated' | 'name' | 'size'
 
@@ -871,6 +908,8 @@ const isExternalDragOver = ref(false)
 const sortDropdownRef = ref<HTMLElement | null>(null)
 const contextMenuRef = ref<HTMLElement | null>(null)
 const renameInputRef = ref<HTMLInputElement | null>(null)
+const queueDrawerRef = ref<HTMLElement | null>(null)
+const queueTriggerRef = ref<HTMLElement | null>(null)
 
 const SORT_OPTIONS: Array<{ field: SortField; label: string }> = [
   { field: 'updated', label: '最近修改' },
@@ -880,6 +919,7 @@ const SORT_OPTIONS: Array<{ field: SortField; label: string }> = [
 
 const NOTE_TYPE_KEYWORDS = new Set(['md', '.md', 'markdown', '笔记', 'md笔记'])
 
+const isQueueDrawerOpen = ref(false)
 const showSortMenu = ref(false)
 const contextMenu = ref<ContextMenuState | null>(null)
 const showMoveSubmenu = ref(false)
@@ -1048,7 +1088,6 @@ const visibleSubjectFolders = computed(() => {
 const displayedItems = computed<ExplorerItem[]>(() => {
   const keyword = searchQuery.value.trim().toLowerCase()
   const nav = activeNav.value
-  if (nav.kind === 'queue') return []
   if (nav.kind === 'all' && !keyword) return []
 
   const items: ExplorerItem[] = []
@@ -1179,6 +1218,7 @@ watch(
   () => {
     closeContextMenu()
     showSortMenu.value = false
+    isQueueDrawerOpen.value = false
     selectedItemKeys.value = []
     selectedFolderId.value = null
     selectionAnchorKey.value = null
@@ -1227,9 +1267,18 @@ function enterSubjectFolder(subjectId: string) {
   activeNav.value = { kind: 'subject', subjectId }
 }
 
-function openQueueView() {
-  closePreviewDrawer()
-  activeNav.value = { kind: 'queue' }
+function toggleQueueDrawer() {
+  if (isQueueDrawerOpen.value) {
+    isQueueDrawerOpen.value = false
+    return
+  }
+  closeContextMenu()
+  showSortMenu.value = false
+  isQueueDrawerOpen.value = true
+}
+
+function closeQueueDrawer() {
+  isQueueDrawerOpen.value = false
 }
 
 function selectFolderTile(subjectId: string) {
@@ -1948,6 +1997,13 @@ function handleWindowPointerDown(event: MouseEvent) {
   if (showSortMenu.value && !(sortDropdownRef.value && target && sortDropdownRef.value.contains(target))) {
     showSortMenu.value = false
   }
+  if (
+    isQueueDrawerOpen.value &&
+    !(queueDrawerRef.value && target && queueDrawerRef.value.contains(target)) &&
+    !(queueTriggerRef.value && target && queueTriggerRef.value.contains(target))
+  ) {
+    isQueueDrawerOpen.value = false
+  }
   if (!contextMenu.value) return
   if (contextMenuRef.value && target && contextMenuRef.value.contains(target)) return
   closeContextMenu()
@@ -1971,6 +2027,10 @@ function handleWindowKeydown(event: KeyboardEvent) {
       showDeleteModal.value = false
       return
     }
+    if (isQueueDrawerOpen.value) {
+      closeQueueDrawer()
+      return
+    }
     if (previewTarget.value) {
       closePreviewDrawer()
       return
@@ -1980,7 +2040,6 @@ function handleWindowKeydown(event: KeyboardEvent) {
   }
 
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a') {
-    if (activeNav.value.kind === 'queue') return
     if (showRegisterModal.value || showRenameModal.value || showDeleteModal.value) return
     const activeEl = document.activeElement
     if (
@@ -2628,6 +2687,24 @@ html.dark .sort-option:hover {
   font-weight: 600;
 }
 
+.queue-entry-trailing {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.queue-chevron {
+  color: var(--asset-text-muted);
+  transform: rotate(180deg);
+  transition: transform 0.18s ease, color 0.15s ease;
+}
+
+.queue-chevron.is-open {
+  transform: rotate(0deg);
+  color: var(--asset-accent);
+}
+
 .queue-badge {
   min-width: 20px;
   height: 20px;
@@ -2662,18 +2739,11 @@ html.dark .asset-stage {
   background: #1C1C1A;
 }
 
-.grid-scroll,
-.queue-stage-wrap {
+.grid-scroll {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
   padding: 20px 24px 36px;
-}
-
-.queue-stage-wrap {
-  max-width: 960px;
-  width: 100%;
-  margin: 0 auto;
 }
 
 .tile-grid {
@@ -3119,6 +3189,107 @@ html.dark .note-markdown-body :deep(pre) {
   font-size: 13px;
 }
 
+/* Bottom-left Slide-Up Processing Queue Drawer */
+.queue-floating-drawer {
+  position: absolute;
+  left: 10px;
+  bottom: 62px;
+  z-index: 40;
+  width: 400px;
+  max-width: calc(100% - 20px);
+  max-height: min(460px, calc(100% - 76px));
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 14px;
+  background: var(--asset-surface);
+  border: 1px solid rgba(17, 17, 15, 0.1);
+  box-shadow: 0 14px 36px rgba(17, 17, 15, 0.14);
+}
+
+html.dark .queue-floating-drawer {
+  border-color: rgba(255, 255, 255, 0.12);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45);
+}
+
+.queue-drawer-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 14px;
+  border-bottom: 1px solid var(--asset-border);
+}
+
+.queue-drawer-title-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  color: var(--asset-text);
+}
+
+.queue-drawer-title {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.queue-drawer-close {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  border: 1px solid var(--asset-border);
+  background: transparent;
+  color: var(--asset-text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.queue-drawer-close:hover {
+  background: var(--asset-hover);
+  color: var(--asset-text);
+}
+
+.queue-drawer-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.queue-drawer-body :deep(.processing-center),
+html.dark .queue-drawer-body :deep(.processing-center) {
+  padding: 12px 14px 14px;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.queue-drawer-body :deep(.processing-center h3) {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--asset-text-muted);
+}
+
+.queue-drawer-body :deep(.processing-empty) {
+  padding: 18px 0 8px;
+}
+
+.queue-drawer-slide-enter-active,
+.queue-drawer-slide-leave-active {
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease;
+}
+
+.queue-drawer-slide-enter-from,
+.queue-drawer-slide-leave-to {
+  transform: translateY(14px);
+  opacity: 0;
+}
+
 /* Context Menu */
 .ctx-menu {
   position: fixed;
@@ -3343,8 +3514,7 @@ html.dark .dialog-input:focus {
     width: 176px;
   }
 
-  .grid-scroll,
-  .queue-stage-wrap {
+  .grid-scroll {
     padding: 14px;
   }
 
@@ -3357,6 +3527,12 @@ html.dark .dialog-input:focus {
     position: absolute;
     inset: 0;
     width: 100%;
+  }
+
+  .queue-floating-drawer {
+    left: 8px;
+    bottom: 58px;
+    width: calc(100% - 16px);
   }
 }
 </style>

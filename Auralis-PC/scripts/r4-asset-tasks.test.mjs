@@ -458,7 +458,14 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
           confirmDeleteItems,
           runCtxExportItems,
           handleWindowScroll,
-          openQueueView,
+          handleWindowPointerDown,
+          handleWindowKeydown,
+          isQueueDrawerOpen,
+          queueDrawerRef,
+          queueTriggerRef,
+          toggleQueueDrawer,
+          closeQueueDrawer,
+          showSortMenu,
           enterSubjectFolder,
           navigateToAll,
           wrapFileItem,
@@ -694,6 +701,43 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
     ])
     assert.equal(exportClicks.length, clicksBeforeStale)
     assert.equal(cleanedAssets.includes('stale:a-stale'), true)
+
+    // Bottom-left slide-up queue drawer toggles cleanly without altering activeNav or previewTarget, and closes on outside click or Escape
+    ctrl.enterSubjectFolder('sub-1')
+    ctrl.openItemPreview(ctrl.wrapFileItem(mockSources.value[0]))
+    ctrl.showSortMenu.value = true
+    ctrl.contextMenu.value = { kind: 'file', x: 10, y: 10, file: mockSources.value[0] }
+
+    ctrl.toggleQueueDrawer()
+    assert.equal(ctrl.isQueueDrawerOpen.value, true)
+    assert.deepEqual(ctrl.activeNav.value, { kind: 'subject', subjectId: 'sub-1' })
+    assert.ok(ctrl.previewTarget.value, 'opening queue drawer must preserve active preview drawer')
+    assert.equal(ctrl.showSortMenu.value, false)
+    assert.equal(ctrl.contextMenu.value, null)
+
+    const insideDrawerNode = { id: 'queue-drawer-item' }
+    const triggerNode = { id: 'queue-trigger-btn' }
+    const outsideDrawerNode = { id: 'grid-canvas' }
+    ctrl.queueDrawerRef.value = { contains: node => node === insideDrawerNode }
+    ctrl.queueTriggerRef.value = { contains: node => node === triggerNode }
+
+    ctrl.handleWindowPointerDown({ target: insideDrawerNode })
+    assert.equal(ctrl.isQueueDrawerOpen.value, true)
+    ctrl.handleWindowPointerDown({ target: triggerNode })
+    assert.equal(ctrl.isQueueDrawerOpen.value, true)
+    ctrl.handleWindowPointerDown({ target: outsideDrawerNode })
+    assert.equal(ctrl.isQueueDrawerOpen.value, false)
+
+    ctrl.toggleQueueDrawer()
+    assert.equal(ctrl.isQueueDrawerOpen.value, true)
+    ctrl.handleWindowKeydown({ key: 'Escape' })
+    assert.equal(ctrl.isQueueDrawerOpen.value, false)
+    assert.ok(ctrl.previewTarget.value, 'Escape closes queue drawer first without closing preview underneath')
+
+    ctrl.toggleQueueDrawer()
+    assert.equal(ctrl.isQueueDrawerOpen.value, true)
+    ctrl.toggleQueueDrawer()
+    assert.equal(ctrl.isQueueDrawerOpen.value, false)
   } finally {
     loader.deregister()
   }
