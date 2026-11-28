@@ -12,7 +12,6 @@ import {
   IconMapPin,
   IconPlayerPlay,
   IconPlus,
-  IconSparkles,
 } from '@tabler/icons-vue'
 import TimelineMiniCalendar from '@/components/timeline/TimelineMiniCalendar.vue'
 import TimelineMonthView from '@/components/timeline/TimelineMonthView.vue'
@@ -45,6 +44,7 @@ import {
   comparePendingTasks,
   isCompletedTask,
   isScheduledCompletionLocked,
+  isScheduledIntervalEnded,
   isScheduledTaskPast,
 } from '@/services/taskViewRules'
 import { useSubjectStore } from '@/store/useSubjectStore'
@@ -282,6 +282,7 @@ function isImmutableTask(task: Task): boolean {
     isCompletedTask(task)
     || isCancelledTask(task)
     || isScheduledCompletionLocked(task, currentNow.value)
+    || isScheduledIntervalEnded(task, currentNow.value)
   )
 }
 
@@ -1326,7 +1327,6 @@ onBeforeUnmount(() => {
                     class="event-card-meta"
                   >
                     <span v-if="ev.task.subjectId && subjectNameMap.get(ev.task.subjectId)" class="event-subject-tag">
-                      <IconSparkles :size="10" />
                       {{ subjectNameMap.get(ev.task.subjectId) }}
                     </span>
                     <span v-if="ev.task.location" class="event-location-tag">

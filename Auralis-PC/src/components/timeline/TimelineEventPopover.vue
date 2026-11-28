@@ -19,6 +19,7 @@ import {
 import {
   isCompletedTask,
   isScheduledCompletionLocked,
+  isScheduledIntervalEnded,
 } from '@/services/taskViewRules'
 import type { Task } from '@/store/useTaskStore'
 
@@ -115,8 +116,11 @@ const isCancelled = computed(() => props.task?.status === 'cancelled')
 const isCompletionLocked = computed(() =>
   props.task ? isScheduledCompletionLocked(props.task, props.currentNow ?? new Date()) : false,
 )
+const isPastEnded = computed(() =>
+  props.task ? isScheduledIntervalEnded(props.task, props.currentNow ?? new Date()) : false,
+)
 const isScheduleLocked = computed(
-  () => props.mode === 'edit' && (isCompleted.value || isCancelled.value || isCompletionLocked.value),
+  () => props.mode === 'edit' && (isCompleted.value || isCancelled.value || isCompletionLocked.value || isPastEnded.value),
 )
 const hasExistingSchedule = computed(() => Boolean(props.task?.scheduledAt))
 
@@ -334,13 +338,15 @@ function handleSubmit(): void {
     return
   }
 
-  const scheduleChanged = props.mode === 'create'
+  const scheduleChanged = !isScheduleLocked.value && (
+    props.mode === 'create'
     || form.isScheduled !== initialScheduleSnapshot.value.isScheduled
     || (form.isScheduled && (
       form.scheduledDate !== initialScheduleSnapshot.value.scheduledDate
       || form.startTime !== initialScheduleSnapshot.value.startTime
       || form.endTime !== initialScheduleSnapshot.value.endTime
     ))
+  )
 
   let scheduledAt: string | null = props.task?.scheduledAt ?? null
   let durationMinutes = props.task?.durationMinutes ?? 30
@@ -481,7 +487,9 @@ function handleDeleteClick(): void {
           <div v-if="isScheduleLocked" class="locked-hint">
             {{ isCompletionLocked
               ? t({ 'zh-CN': '时段已结束，完成状态与排期已锁定', en: 'Slot ended; status & schedule locked', ja: '期間終了のためロック済み' })
-              : t({ 'zh-CN': '已完成/已取消任务的排期不可修改', en: 'Completed or cancelled schedules are fixed', ja: '完了/キャンセル済みタスクは固定' }) }}
+              : isPastEnded
+                ? t({ 'zh-CN': '时段已结束，排期不可再修改', en: 'Slot ended; schedule is fixed', ja: '期間終了のため予定は固定' })
+                : t({ 'zh-CN': '已完成/已取消任务的排期不可修改', en: 'Completed or cancelled schedules are fixed', ja: '完了/キャンセル済みタスクは固定' }) }}
           </div>
         </div>
 
@@ -557,7 +565,7 @@ function handleDeleteClick(): void {
           </button>
 
           <button
-            v-if="hasExistingSchedule && !isCompleted && !isCancelled && !isCompletionLocked"
+            v-if="hasExistingSchedule && !isScheduleLocked"
             type="button"
             class="quick-action-btn"
             :disabled="saving"

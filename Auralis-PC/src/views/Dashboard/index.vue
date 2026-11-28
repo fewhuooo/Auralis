@@ -358,15 +358,6 @@
                 {{ t({ 'zh-CN': '日', en: 'Day', ja: '日' }) }}
               </button>
             </div>
-            <button
-              type="button"
-              class="todo-jump-btn"
-              @click="openTimelineForSelectedDate"
-              :aria-label="t({ 'zh-CN': '前往任务排期', en: 'Go to task scheduling', ja: 'タスクの予定を開く' })"
-            >
-              <span>{{ t({ 'zh-CN': '前往排期', en: 'Schedule', ja: '予定へ' }) }}</span>
-              <IconChevronRight :size="12" :stroke-width="2" class="todo-jump-icon" />
-            </button>
           </div>
         </div>
 
@@ -485,15 +476,17 @@
               @click.stop
             />
             <div class="todo-main" @click="openEditTaskDialog(task, $event.currentTarget as HTMLElement)">
-              <span class="todo-subject" v-if="task.subject">{{ task.subject }}</span>
               <span class="todo-name">{{ formatTodoDisplayTitle(task.title, task.subject) }}</span>
-              <span v-if="task.location" class="todo-location">
-                <IconMapPin :size="11" />
-                <span>{{ task.location }}</span>
-              </span>
-              <span v-if="task.dueAt" class="todo-due-badge" :class="{ 'is-overdue': isTaskOverdue(task) }">
-                {{ formatTaskDue(task.dueAt) }}
-              </span>
+              <div v-if="task.location || task.dueAt || task.subject" class="todo-meta">
+                <span v-if="task.location" class="todo-location">
+                  <IconMapPin :size="11" />
+                  <span>{{ task.location }}</span>
+                </span>
+                <span v-if="task.dueAt" class="todo-due-badge" :class="{ 'is-overdue': isTaskOverdue(task) }">
+                  {{ formatTaskDue(task.dueAt) }}
+                </span>
+                <span v-if="task.subject" class="todo-subject">{{ task.subject }}</span>
+              </div>
             </div>
             <div class="todo-item-actions">
               <button
@@ -2529,7 +2522,9 @@ html.dark .review-zero-toggle-btn:hover {
 }
 
 .compact-timeline.is-month-view {
-  min-height: 292px;
+  flex: 1.3 1 0;
+  min-height: 196px;
+  max-height: none;
 }
 
 .compact-timeline.is-empty-day {
@@ -2770,6 +2765,15 @@ html.dark .review-zero-toggle-btn:hover {
   color: var(--olive-accent);
 }
 
+.timeline-mode-viewport {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  overflow: hidden;
+}
+
 .timeline-month-mode-container,
 .timeline-day-mode-container {
   flex: 1;
@@ -3008,8 +3012,8 @@ html.dark .task-icon-btn.is-danger:hover {
 
 /* Actionable Todo List Panel (Single White Card + Flat Rows) */
 .todo-section {
-  flex: 1;
-  min-height: 0;
+  flex: 1 1 0;
+  min-height: 150px;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -3024,6 +3028,7 @@ html.dark .task-icon-btn.is-danger:hover {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 12px;
   margin-bottom: 8px;
   padding-bottom: 8px;
   border-bottom: 1px solid var(--hairline-divider);
@@ -3034,6 +3039,7 @@ html.dark .task-icon-btn.is-danger:hover {
   display: inline-flex;
   align-items: baseline;
   gap: 8px;
+  flex-shrink: 0;
 }
 
 .todo-title {
@@ -3065,6 +3071,8 @@ html.dark .task-icon-btn.is-danger:hover {
   transition: color 0.15s ease;
   font-family: inherit;
   line-height: 1.4;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .todo-jump-btn:hover {
@@ -3088,17 +3096,36 @@ html.dark .task-icon-btn.is-danger:hover {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(139, 154, 110, 0.32) transparent;
   display: flex;
   flex-direction: column;
+  gap: 1px;
   padding: 0 2px;
 }
 
+.todo-list::-webkit-scrollbar {
+  width: 5px;
+}
+
+.todo-list::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: rgba(139, 154, 110, 0.28);
+}
+
+.todo-list::-webkit-scrollbar-track {
+  background: transparent;
+}
+
 .todo-item {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 10px 4px;
+  padding: 8px 8px;
   border-bottom: 1px solid var(--hairline-divider);
+  border-radius: 7px;
   transition: background-color 0.15s ease;
 }
 
@@ -3141,23 +3168,9 @@ html.dark .todo-item:hover {
   min-width: 0;
   display: flex;
   align-items: center;
-  gap: 8px;
+  justify-content: space-between;
+  gap: 10px;
   cursor: pointer;
-}
-
-.todo-subject {
-  background: var(--surface-subtle);
-  color: var(--ink-secondary);
-  padding: 2px 7px;
-  border-radius: 4px;
-  font-size: 11.5px;
-  font-weight: 500;
-  flex: 0 1 auto;
-  min-width: 0;
-  max-width: 96px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .todo-name {
@@ -3169,6 +3182,30 @@ html.dark .todo-item:hover {
   overflow: hidden;
   text-overflow: ellipsis;
   min-width: 0;
+}
+
+.todo-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 1;
+  min-width: 0;
+  transition: opacity 0.14s ease;
+}
+
+.todo-subject {
+  background: rgba(139, 154, 110, 0.09);
+  color: var(--ink-muted);
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 108px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .todo-due-badge {
@@ -3189,14 +3226,25 @@ html.dark .todo-due-badge.is-overdue {
   color: #F87171;
 }
 
+.todo-item:hover .todo-meta,
+.todo-item:focus-within .todo-meta {
+  opacity: 0;
+  pointer-events: none;
+}
+
 .todo-item-actions {
+  position: absolute;
+  right: 6px;
+  background: var(--surface-card);
+  border-radius: 6px;
+  padding: 2px 2px 2px 6px;
   display: inline-flex;
   align-items: center;
   gap: 2px;
   flex-shrink: 0;
   opacity: 0;
   pointer-events: none;
-  transition: opacity 0.15s ease;
+  transition: opacity 0.14s ease;
 }
 
 .todo-item:hover .todo-item-actions,
@@ -3254,6 +3302,11 @@ html.dark .todo-due-badge.is-overdue {
     min-height: 520px;
   }
 
+  .compact-timeline.is-month-view {
+    flex: 0 0 auto;
+    height: 380px;
+  }
+
   .launchpad-mid-row,
   .onboarding-steps {
     grid-template-columns: 1fr;
@@ -3286,8 +3339,17 @@ html.dark .todo-due-badge.is-overdue {
   }
 }
 
-@media (hover: none), (any-pointer: coarse) {
+@media (hover: none) {
+  .todo-item:hover .todo-meta,
+  .todo-item:focus-within .todo-meta {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
   .todo-item-actions {
+    position: static;
+    background: transparent;
+    padding: 0;
     opacity: 1;
     pointer-events: auto;
   }

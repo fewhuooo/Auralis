@@ -123,12 +123,19 @@ test('timeline projects overlap columns, past vs completed immutability, and pen
   assert.deepEqual([...page.sortedPendingTasks.value].map((item) => item.id), ['p-soon', 'p-later'])
   const fridayCards = page.positionedEventsByDay.value['2026-11-13']
   assert.equal(fridayCards.length, 4)
-  assert.equal(fridayCards.find((ev) => ev.id === 'past-1')?.isPast, true)
-  assert.equal(fridayCards.find((ev) => ev.id === 'past-1')?.isImmutable, false)
+  const pastActiveCard = fridayCards.find((ev) => ev.id === 'past-1')
+  assert.equal(pastActiveCard?.isPast, true)
+  assert.equal(pastActiveCard?.isImmutable, true)
   assert.equal(fridayCards.find((ev) => ev.id === 'done-past-1')?.isPast, false)
   assert.equal(fridayCards.find((ev) => ev.id === 'done-past-1')?.isImmutable, true)
   assert.equal(fridayCards.find((ev) => ev.id === 'fut-a')?.colCount, 2)
   assert.equal(fridayCards.find((ev) => ev.id === 'fut-b')?.endMin - fridayCards.find((ev) => ev.id === 'fut-b')?.startMin, 30)
+
+  // Naturally ended past active task refuses pointer drag and opens popover cleanly instead
+  page.beginCardPointerAction({ button: 0, clientX: 20, clientY: 100, currentTarget: { getBoundingClientRect: () => ({ top: 0, left: 0, width: 100, height: 60 }) } }, 'move', pastActiveCard, '2026-11-13')
+  assert.equal(page.pointerAction.value, null)
+  assert.equal(page.popoverVisible.value, true)
+  page.popoverVisible.value = false
 })
 
 test('the desktop shell does not surface an overdue-task notice', async () => {
@@ -697,6 +704,27 @@ test('TimelineEventPopover validates past/invalid times, preserves untouched due
   assert.equal(lockedCase.emitted[0].payload.scheduleChanged, false)
   assert.equal(lockedCase.emitted[0].payload.scheduledAt, completedTask.scheduledAt)
   assert.equal(lockedCase.emitted[0].payload.durationMinutes, 45)
+
+  // 5. Naturally elapsed active tasks lock schedule fields too while keeping original timestamps
+  const endedActiveTask = {
+    id: 'task-ended-1',
+    title: 'Morning Training',
+    status: 'scheduled',
+    scheduledAt: new Date(2026, 10, 13, 8, 0).toISOString(),
+    durationMinutes: 45,
+  }
+  const endedLockedCase = await setupPopover(t, {
+    mode: 'edit',
+    task: endedActiveTask,
+    currentNow: new Date(2026, 10, 13, 10, 0),
+  })
+  assert.equal(endedLockedCase.vm.isPastEnded.value, true)
+  assert.equal(endedLockedCase.vm.isScheduleLocked.value, true)
+  endedLockedCase.vm.form.title = 'Morning Training (summary)'
+  endedLockedCase.vm.handleSubmit()
+  assert.equal(endedLockedCase.emitted[0].payload.scheduleChanged, false)
+  assert.equal(endedLockedCase.emitted[0].payload.scheduledAt, endedActiveTask.scheduledAt)
+  assert.equal(endedLockedCase.emitted[0].payload.durationMinutes, 45)
 })
 
 test('Timeline pointer move, resize-bottom, resize-top, create, and pool unschedule dismiss open popovers and route confirms', async (t) => {

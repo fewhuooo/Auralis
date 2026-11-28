@@ -46,6 +46,7 @@ const todayKey = computed(() => dateKeyFromLocalDate(props.currentNow))
 const cells = computed(() => getMonthGridCells(props.anchorDate, props.currentNow))
 const weekRowCount = computed(() => Math.max(1, Math.round(cells.value.length / 7)))
 const maxVisible = computed(() => (props.compact ? 2 : 3))
+const minRowHeightPx = computed(() => (props.compact ? 76 : 112))
 
 const tasksByDateKey = computed(() => {
   const buckets = new Map<string, Task[]>()
@@ -148,7 +149,7 @@ function handleCellDrop(event: DragEvent, dateKey: string): void {
 
     <div
       class="month-grid-cells"
-      :style="{ gridTemplateRows: `repeat(${weekRowCount}, minmax(0, 1fr))` }"
+      :style="{ gridTemplateRows: `repeat(${weekRowCount}, minmax(${minRowHeightPx}px, 1fr))` }"
     >
       <div
         v-for="cell in cells"
@@ -249,6 +250,23 @@ function handleCellDrop(event: DragEvent, dateKey: string): void {
   min-height: 0;
   display: grid;
   grid-template-columns: repeat(7, minmax(0, 1fr));
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(139, 154, 110, 0.32) transparent;
+}
+
+.month-grid-cells::-webkit-scrollbar {
+  width: 5px;
+}
+
+.month-grid-cells::-webkit-scrollbar-thumb {
+  background: rgba(139, 154, 110, 0.32);
+  border-radius: 999px;
+}
+
+.month-grid-cells::-webkit-scrollbar-track {
+  background: transparent;
 }
 
 .month-day-cell {
