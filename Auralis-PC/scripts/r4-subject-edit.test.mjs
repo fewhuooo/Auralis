@@ -136,6 +136,7 @@ function createSaveHarness({ subjectStore, subject, formSubjectData = subject })
     ? { type: 'error', message: options }
     : { ...options, type: options?.type ?? 'error' })
   const parentSave = setupCallback(hallScript, 'handleSaveSubject', {
+    authStore: useAuthStore(),
     subjectStore,
     selectedSubjectForEdit,
     isSavingSubject,
@@ -695,9 +696,14 @@ test('SubjectHall delete impact summary isolates active linked sources, blocks, 
   await fixture.repo.upsert('TASK', 'task-other-1', { id: 'task-other-1', subjectId: otherSubjectId }, { version: 1, syncStatus: 'synced' })
   await fixture.repo.upsert('TASK', 'task-other-2', { id: 'task-other-2', subjectId: otherSubjectId }, { version: 1, syncStatus: 'synced' })
 
+  await fixture.repo.upsert('NOTE', 'note-target-1', { id: 'note-target-1', subjectId: fixture.subjectId }, { version: 1, syncStatus: 'synced' })
+  await fixture.repo.upsert('NOTE', 'note-target-2', { id: 'note-target-2', subject_id: fixture.subjectId }, { version: 1, syncStatus: 'synced' })
+  await fixture.repo.upsert('NOTE', 'note-target-deleted', { id: 'note-target-deleted', subjectId: fixture.subjectId }, { version: 1, deletedAt, syncStatus: 'synced' })
+  await fixture.repo.upsert('NOTE', 'note-other', { id: 'note-other', subjectId: otherSubjectId }, { version: 1, syncStatus: 'synced' })
+
   const collectDeleteImpactCounts = setupCallback(hallScript, 'collectDeleteImpactCounts', {})
   const impact = await collectDeleteImpactCounts(fixture.repo, fixture.subjectId)
-  assert.deepEqual(impact, { fileCount: 2, blockCount: 3, taskCount: 1 })
+  assert.deepEqual(impact, { fileCount: 2, blockCount: 3, taskCount: 1, noteCount: 2 })
 })
 
 test('useSubjectStore clears state on session switch and fences in-flight loads and writes', async (t) => {
@@ -865,4 +871,48 @@ test('useSubjectStore.deleteSubject invalidates cached subject stats for the del
   await fixture.subjectStore.deleteSubject(fixture.subjectId)
   assert.equal(statsStore.subjectStats, null)
   assert.equal(statsStore.subjectStatsStatus, 'idle')
+})
+
+test('handleSaveSubject fences stale save across loginGeneration switches and URL-encodes created route', async () => {
+  const fixture = await createFixture({ includeSubject: false, authenticated: true })
+  const authStore = useAuthStore()
+  const harness = createSaveHarness({ subjectStore: fixture.subjectStore, subject: null })
+
+  const gate = deferred()
+  const originalAdd = fixture.subjectStore.addSubject
+  fixture.subjectStore.addSubject = async (...args) => {
+    await gate.promise
+    return 'subj/a b?#'
+  }
+  try {
+    const encodedSave = harness.saveFromParent({ name: 'Encoded Subject', description: '', icon: 'book' })
+    gate.resolve()
+    await encodedSave
+    assert.deepEqual(harness.routes, ['/subject/subj%2Fa%20b%3F%23'])
+    assert.equal(harness.notifications.length, 0)
+
+    // Now test account switch mid-save: no route push, no close, no stale notification
+    harness.routes.length = 0
+    harness.showSubjectModal.value = true
+    const switchGate = deferred()
+    fixture.subjectStore.addSubject = async () => {
+      await switchGate.promise
+      return 'late-subj'
+    }
+    const staleSave = harness.saveFromParent({ name: 'Stale Subject', description: '', icon: 'book' })
+    assert.equal(harness.isSavingSubject.value, true)
+    authStore.setSession({
+      user: { id: 'switched-save-user', email: 'switched@example.test' },
+      tokens: { accessToken: 'sw-a', refreshToken: 'sw-r' },
+      sessionId: 'sw-s',
+      serverDeviceId: 'sw-d',
+    })
+    switchGate.reject(new Error('SYNC_SCOPE_CHANGED'))
+    await staleSave
+    assert.deepEqual(harness.routes, [])
+    assert.equal(harness.notifications.length, 0)
+    assert.equal(harness.showSubjectModal.value, true)
+  } finally {
+    fixture.subjectStore.addSubject = originalAdd
+  }
 })

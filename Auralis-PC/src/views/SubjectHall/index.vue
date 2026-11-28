@@ -283,7 +283,6 @@
           <SubjectStatsPane
             v-else
             ref="statsPaneRef"
-            :key="selectedSubject.id"
             :subject-id="selectedSubject.id"
             embedded
             @request-import="openFirstImportDialog"
@@ -345,6 +344,12 @@
               {{ isLoadingDeleteImpact ? '…' : t({ 'zh-CN': '{count} 项', en: '{count}', ja: '{count}件' }, { count: deleteImpactCounts.taskCount }) }}
             </strong>
           </div>
+          <div class="delete-impact-item">
+            <span class="delete-impact-label">{{ t({ 'zh-CN': '学习笔记', en: 'Notes', ja: 'ノート' }) }}</span>
+            <strong class="delete-impact-value">
+              {{ isLoadingDeleteImpact ? '…' : t({ 'zh-CN': '{count} 篇', en: '{count}', ja: '{count}件' }, { count: deleteImpactCounts.noteCount }) }}
+            </strong>
+          </div>
         </div>
       </div>
 
@@ -360,7 +365,7 @@
         <button
           type="button"
           class="modal-btn modal-btn-danger"
-          :disabled="isDeletingSubject"
+          :disabled="isDeletingSubject || isLoadingDeleteImpact"
           @click="executeDeleteSubject"
         >
           {{ isDeletingSubject ? t({ 'zh-CN': '正在删除…', en: 'Deleting…', ja: '削除中…' }) : t({ 'zh-CN': '确认删除', en: 'Delete permanently', ja: '完全に削除' }) }}
@@ -414,9 +419,11 @@ import 'element-plus/theme-chalk/el-notification.css'
 import { useSubjectStore, type Subject } from '@/store/useSubjectStore'
 import { useStatsStore } from '@/store/useStatsStore'
 import { useAuthStore } from '@/store/useAuthStore'
+import { useSyncStore } from '@/store/useSyncStore'
 import { useSourceStore } from '@/store/useSourceStore'
 import { useAssetStore } from '@/store/useAssetStore'
 import type { LocalRepository } from '@/services/localRepository'
+import { subscribeProjectionChange } from '@/services/localProjectionEvents'
 import {
   RECENT_LEARNING_EVENT,
   readRecentLearningEntries,
@@ -454,6 +461,7 @@ interface SubjectDeleteImpactCounts {
   fileCount: number
   blockCount: number
   taskCount: number
+  noteCount: number
 }
 
 type SubjectFilterMode = 'all' | 'due'
@@ -476,6 +484,7 @@ const route = useRoute()
 const subjectStore = useSubjectStore()
 const statsStore = useStatsStore()
 const authStore = useAuthStore()
+const syncStore = useSyncStore()
 const sourceStore = useSourceStore()
 const assetStore = useAssetStore()
 
@@ -809,20 +818,33 @@ const handleKeydown = (event: KeyboardEvent) => {
   }
 }
 
+let stopProjectionSubscription: (() => void) | null = null
+
 onMounted(async () => {
   window.addEventListener('auralis-review-local-updated', handleReviewUpdated)
   window.addEventListener(RECENT_LEARNING_EVENT, handleRecentLearningUpdated)
   document.addEventListener('click', handleDocumentClick)
   window.addEventListener('keydown', handleKeydown)
+  stopProjectionSubscription = subscribeProjectionChange((change) => {
+    if (disposed || !authStore.isAuthenticated) return
+    if (change.resourceTypes.has('REVIEW_STATE') || change.resourceTypes.has('KNOWLEDGE_BLOCK')) {
+      void loadSubjectMasteryData()
+    }
+  })
   refreshRecentEntries()
+  const subjectsBeforeLoad = subjectStore.subjects
   await subjectStore.loadSubjects()
-  await loadSubjectMasteryData()
+  if (!disposed && subjectStore.subjects === subjectsBeforeLoad) {
+    await loadSubjectMasteryData()
+  }
 })
 
 onUnmounted(() => {
   disposed = true
   masteryGeneration += 1
   hideZenTooltip()
+  stopProjectionSubscription?.()
+  stopProjectionSubscription = null
   window.removeEventListener('auralis-review-local-updated', handleReviewUpdated)
   window.removeEventListener(RECENT_LEARNING_EVENT, handleRecentLearningUpdated)
   document.removeEventListener('click', handleDocumentClick)
@@ -835,6 +857,15 @@ watch(
     void loadSubjectMasteryData()
   },
   { deep: false },
+)
+
+watch(
+  () => [syncStore.isSyncing, authStore.loginGeneration, authStore.user?.id, authStore.serverDeviceId] as const,
+  ([syncing, gen, uid, dev], [prevSyncing, prevGen, prevUid, prevDev]) => {
+    if (prevSyncing && !syncing && gen === prevGen && uid === prevUid && dev === prevDev && authStore.isAuthenticated) {
+      void loadSubjectMasteryData()
+    }
+  },
 )
 
 const openCreateSubject = (subject: Subject | null) => {
@@ -855,6 +886,7 @@ const closeCreateSubject = () => {
 
 const handleSaveSubject = async (formData: SubjectFormSubmission) => {
   if (isSavingSubject.value) return
+  const loginGeneration = authStore.loginGeneration
   isSavingSubject.value = true
   let closeAfterSave = false
   let createdSubjectId: string | null = null
@@ -877,12 +909,15 @@ const handleSaveSubject = async (formData: SubjectFormSubmission) => {
         iconKey: formData.icon,
         version: formData.version ?? existing.version,
       })
+      if (authStore.loginGeneration !== loginGeneration) return
       closeAfterSave = true
     } else {
       createdSubjectId = await subjectStore.addSubject(formData.name, formData.description, formData.icon)
+      if (authStore.loginGeneration !== loginGeneration) return
       closeAfterSave = true
     }
   } catch (e) {
+    if (authStore.loginGeneration !== loginGeneration) return
     const duplicateName = e instanceof Error && e.message === 'SUBJECT_NAME_ALREADY_EXISTS'
     if (!duplicateName) console.error('Failed to save subject:', e)
     ElNotification({
@@ -892,23 +927,26 @@ const handleSaveSubject = async (formData: SubjectFormSubmission) => {
       position: 'top-right',
     })
   } finally {
-    isSavingSubject.value = false
+    if (authStore.loginGeneration === loginGeneration) {
+      isSavingSubject.value = false
+    }
   }
-  if (closeAfterSave) {
+  if (closeAfterSave && authStore.loginGeneration === loginGeneration) {
     closeCreateSubject()
-    if (createdSubjectId) router.push(`/subject/${createdSubjectId}`)
+    if (createdSubjectId) router.push(`/subject/${encodeURIComponent(createdSubjectId)}`)
   }
 }
 
-// ===== 删除确认弹窗（明示关联资料 / 知识块 / 任务数） =====
+// ===== 删除确认弹窗（明示关联资料 / 知识块 / 任务 / 笔记数） =====
 const collectDeleteImpactCounts = async (
   repo: LocalRepository,
   subjectId: string,
 ): Promise<SubjectDeleteImpactCounts> => {
-  const [sourceRows, blockRows, taskRows] = await Promise.all([
+  const [sourceRows, blockRows, taskRows, noteRows] = await Promise.all([
     repo.list<Record<string, unknown>>('SOURCE', { includeDeleted: false }),
     repo.list<Record<string, unknown>>('KNOWLEDGE_BLOCK', { includeDeleted: false }),
     repo.list<Record<string, unknown>>('TASK', { includeDeleted: false }),
+    repo.list<Record<string, unknown>>('NOTE', { includeDeleted: false }),
   ])
   const matchesSubject = (row: { deletedAt: string | null; value: Record<string, unknown> }): boolean => {
     if (row.deletedAt || !row.value) return false
@@ -919,12 +957,13 @@ const collectDeleteImpactCounts = async (
     fileCount: sourceRows.filter(matchesSubject).length,
     blockCount: blockRows.filter(matchesSubject).length,
     taskCount: taskRows.filter(matchesSubject).length,
+    noteCount: noteRows.filter(matchesSubject).length,
   }
 }
 
 const showDeleteModal = ref(false)
 const subjectPendingDelete = ref<Subject | null>(null)
-const deleteImpactCounts = ref<SubjectDeleteImpactCounts>({ fileCount: 0, blockCount: 0, taskCount: 0 })
+const deleteImpactCounts = ref<SubjectDeleteImpactCounts>({ fileCount: 0, blockCount: 0, taskCount: 0, noteCount: 0 })
 const isLoadingDeleteImpact = ref(false)
 const isDeletingSubject = ref(false)
 let deleteImpactGeneration = 0
@@ -949,6 +988,7 @@ const confirmDeleteSubject = async (subject: Subject) => {
     fileCount: subject.fileCount || 0,
     blockCount: subject.blockCount || 0,
     taskCount: 0,
+    noteCount: 0,
   }
   showDeleteModal.value = true
 
@@ -990,7 +1030,11 @@ const executeDeleteSubject = async () => {
     subjectPendingDelete.value = null
     ElNotification({
       title: t({ 'zh-CN': '学科已删除', en: 'Subject deleted', ja: '科目を削除しました' }),
-      message: t({ 'zh-CN': '「{name}」及关联资料、知识块与任务已删除。', en: '“{name}” and its linked data were deleted.', ja: '科目「{name}」と関連データを削除しました。' }, { name: target.name }),
+      message: t({
+        'zh-CN': '「{name}」及关联资料、知识块、笔记与任务已删除。',
+        en: '“{name}” and its linked sources, blocks, notes, and tasks were deleted.',
+        ja: '科目「{name}」と関連資料・知識ブロック・ノート・タスクを削除しました。',
+      }, { name: target.name }),
       type: 'success',
       position: 'top-right',
     })
@@ -1179,6 +1223,13 @@ watch(
     showDeleteModal.value = false
     subjectPendingDelete.value = null
     isLoadingDeleteImpact.value = false
+    showSubjectModal.value = false
+    selectedSubjectForEdit.value = null
+    isSavingSubject.value = false
+    searchQuery.value = ''
+    activeFilter.value = 'all'
+    isSortMenuOpen.value = false
+    selectedSubjectId.value = null
     showFileImportModal.value = false
     importAttemptGeneration += 1
     isImportingFile.value = false
@@ -2049,7 +2100,7 @@ html.dark .delete-confirm-heading {
 
 .delete-impact-summary {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(2, 1fr);
   gap: 10px;
   text-align: center;
 }

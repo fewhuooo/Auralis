@@ -525,6 +525,7 @@ import { useSubjectStore } from '@/store/useSubjectStore'
 import { useSyncStore } from '@/store/useSyncStore'
 import { useSourceStore } from '@/store/useSourceStore'
 import { useTaskStore, type Task } from '@/store/useTaskStore'
+import { subscribeProjectionChange } from '@/services/localProjectionEvents'
 import {
   comparePendingTasks,
   isCompletedTask,
@@ -628,7 +629,7 @@ const subjectFiles = computed(() => {
 })
 
 const displayedMaterialCount = computed(() => {
-  return subjectFiles.value.length > 0 ? subjectFiles.value.length : sourceTotal.value
+  return hasCurrentSourcesScope.value ? subjectFiles.value.length : sourceTotal.value
 })
 
 const subjectTasks = computed(() => {
@@ -694,8 +695,8 @@ const todayReviewEvents = computed(() => {
 
 const totalTasks = computed(() => {
   if (!stats.value) return 0
-  const { todoTaskCount, inProgressTaskCount, doneTaskCount, cancelledTaskCount } = stats.value.overview
-  return todoTaskCount + inProgressTaskCount + doneTaskCount + cancelledTaskCount
+  const { todoTaskCount, inProgressTaskCount, doneTaskCount } = stats.value.overview
+  return todoTaskCount + inProgressTaskCount + doneTaskCount
 })
 
 const taskCompletionRate = computed(() => {
@@ -1034,11 +1035,18 @@ async function hydrateLocalCollections(): Promise<void> {
   }
 }
 
-async function reload(): Promise<void> {
-  await Promise.all([
-    hydrateLocalCollections(),
+async function performReload(hydrateCollections = true): Promise<void> {
+  const tasks: Promise<unknown>[] = [
     statsStore.loadSubjectStats(props.subjectId, { days: days.value, timeZone }),
-  ])
+  ]
+  if (hydrateCollections) {
+    tasks.unshift(hydrateLocalCollections())
+  }
+  await Promise.all(tasks)
+}
+
+async function reload(): Promise<void> {
+  await performReload(true)
 }
 
 defineExpose({ reload })
@@ -1089,19 +1097,37 @@ watch([
   () => authStore.serverDeviceId,
   () => authStore.sessionId,
   () => authStore.loginGeneration,
-], () => { void reload().catch(() => undefined) }, { immediate: true })
+], () => {
+  void performReload(!hasCurrentSourcesScope.value || !hasCurrentTasksScope.value).catch(() => undefined)
+}, { immediate: true })
 
 watch([isSyncing, accountKey], ([syncing, identity], [previousSyncing, previousIdentity]) => {
   if (previousSyncing && !syncing && identity === previousIdentity) void reload().catch(() => undefined)
 })
 
+let stopProjectionSubscription: (() => void) | null = null
+
 onMounted(() => {
   isComponentMounted = true
   window.addEventListener('auralis-review-local-updated', onLocalReviewUpdated)
+  stopProjectionSubscription = subscribeProjectionChange((change) => {
+    if (!isComponentMounted || !authStore.isAuthenticated) return
+    if (
+      change.resourceTypes.has('SOURCE')
+      || change.resourceTypes.has('KNOWLEDGE_BLOCK')
+      || change.resourceTypes.has('TASK')
+      || change.resourceTypes.has('REVIEW_STATE')
+    ) {
+      statsStore.invalidateSubjectStats(props.subjectId)
+      void reload().catch(() => undefined)
+    }
+  })
 })
 onUnmounted(() => {
   isComponentMounted = false
   hideZenTooltip()
+  stopProjectionSubscription?.()
+  stopProjectionSubscription = null
   window.removeEventListener('auralis-review-local-updated', onLocalReviewUpdated)
 })
 </script>

@@ -53,7 +53,7 @@ if (typeof globalThis.CustomEvent === 'undefined') {
 }
 
 const { createPinia, setActivePinia } = await import('pinia')
-const { createRenderer, nextTick } = await import('vue')
+const { createRenderer, defineComponent, h, isRef, nextTick, ref } = await import('vue')
 const { compileScript, parse } = await import('@vue/compiler-sfc')
 const ts = (await import('typescript')).default
 const { useAuthStore } = await import('../src/store/useAuthStore.ts')
@@ -144,11 +144,21 @@ async function mountStatsPane(pinia, subjectId, options = {}) {
     parentNode: (node) => node.parent,
     nextSibling: (node) => node.parent ? node.parent.children[node.parent.children.indexOf(node) + 1] ?? null : null,
   })
-  const app = renderer.createApp(component, {
-    subjectId,
-    embedded,
-    onOpenSource: (sourceId) => { emittedOpenSource.push(sourceId) },
-  })
+  const app = isRef(subjectId)
+    ? renderer.createApp(defineComponent({
+      setup() {
+        return () => h(component, {
+          subjectId: subjectId.value,
+          embedded,
+          onOpenSource: (sourceId) => { emittedOpenSource.push(sourceId) },
+        })
+      },
+    }))
+    : renderer.createApp(component, {
+      subjectId,
+      embedded,
+      onOpenSource: (sourceId) => { emittedOpenSource.push(sourceId) },
+    })
   app.use(pinia)
   app.provide(routerKey, {
     push: async (target) => { routerPushes.push(target) },
@@ -853,4 +863,128 @@ test('LocalSubjectStats counts future-due reviewing block with valid pendingRevi
   assert.equal(stats.overview.reviewingCount, 1)
   assert.equal(stats.overview.dueReviewCount, 1)
   assert.equal(stats.overview.scheduledReviewCount, 0)
+})
+
+test('SubjectStatsPane excludes cancelled tasks from totalTasks and hides summary bar when only cancelled tasks exist', async () => {
+  const { authStore, pinia, statsStore } = fixture('stats-cancelled-task-user')
+  const subjectA = 'stats-cancelled-mixed'
+  const subjectB = 'stats-cancelled-only'
+  const repository = await seedSubject(authStore.user.id, authStore.serverDeviceId, subjectA)
+  await seedSubject(authStore.user.id, authStore.serverDeviceId, subjectB)
+
+  await repository.upsert('TASK', 'task-mixed-done', {
+    id: 'task-mixed-done', subjectId: subjectA, title: 'Active Done', status: 'DONE',
+    completedAt: new Date().toISOString(), durationMinutes: 30,
+  }, { version: 1, syncStatus: 'synced' })
+  await repository.upsert('TASK', 'task-mixed-cancelled', {
+    id: 'task-mixed-cancelled', subjectId: subjectA, title: 'Cancelled Noise', status: 'CANCELLED',
+    durationMinutes: 30,
+  }, { version: 1, syncStatus: 'synced' })
+
+  await repository.upsert('TASK', 'task-only-cancelled', {
+    id: 'task-only-cancelled', subjectId: subjectB, title: 'Only Cancelled', status: 'CANCELLED',
+    durationMinutes: 30,
+  }, { version: 1, syncStatus: 'synced' })
+
+  const mixed = await mountStatsPane(pinia, subjectA)
+  await waitFor(
+    () => statsStore.subjectStatsStatus === 'success' && collectText(mixed.root).includes('Active Done'),
+    'mixed task subject did not render',
+  )
+  await settleVue()
+  const mixedText = collectText(mixed.root)
+  assert.match(mixedText, /1 \/ 1 已完成/)
+  assert.doesNotMatch(mixedText, /1 \/ 2 已完成/)
+  assert.match(mixedText, /已取消 1/)
+
+  const onlyCancelled = await mountStatsPane(pinia, subjectB)
+  await waitFor(
+    () => statsStore.subjectStats?.subjectId === subjectB && collectText(onlyCancelled.root).includes('暂无关联任务'),
+    'cancelled-only task subject did not render empty state',
+  )
+  await settleVue()
+  const cancelledOnlyText = collectText(onlyCancelled.root)
+  assert.match(cancelledOnlyText, /0 项/)
+  assert.doesNotMatch(cancelledOnlyText, /0 \/ 1 已完成/)
+})
+
+test('SubjectStatsPane drops displayedMaterialCount to 0 on last file deletion and refreshes live via projection change', async () => {
+  const { authStore, pinia, statsStore } = fixture('stats-material-live-user')
+  const subjectId = 'stats-material-live-subject'
+  const repository = await seedSubject(authStore.user.id, authStore.serverDeviceId, subjectId)
+  const { publishProjectionChange } = await import('../src/services/localProjectionEvents.ts')
+
+  await repository.upsert('SOURCE', 'src-live-1', {
+    id: 'src-live-1', title: '实时资料.pdf', type: 'FILE', subjectId, ingestionStatus: 'READY',
+  }, { version: 1, syncStatus: 'synced' })
+
+  const { root } = await mountStatsPane(pinia, subjectId)
+  await waitFor(
+    () => collectText(root).includes('实时资料.pdf') && collectText(root).includes('1 份'),
+    'initial live material did not render',
+  )
+
+  await repository.upsert('SOURCE', 'src-live-1', {
+    id: 'src-live-1', title: '实时资料.pdf', type: 'FILE', subjectId, ingestionStatus: 'READY',
+  }, { version: 2, deletedAt: new Date().toISOString(), syncStatus: 'synced' })
+  publishProjectionChange({ resourceTypes: new Set(['SOURCE']) })
+
+  await waitFor(
+    () => collectText(root).includes('0 份') && collectText(root).includes('暂无学习资料'),
+    'material count did not drop to 0 after projection change',
+  )
+  assert.equal(statsStore.subjectStats?.overview.fileSourceCount, 0)
+})
+
+test('SubjectStatsPane reuses hydrated collections across in-place subject switches', async () => {
+  const { authStore, pinia, statsStore } = fixture('stats-switch-no-flicker')
+  const subjectA = 'switch-subj-a'
+  const subjectB = 'switch-subj-b'
+  const repository = await seedSubject(authStore.user.id, authStore.serverDeviceId, subjectA)
+  await seedSubject(authStore.user.id, authStore.serverDeviceId, subjectB)
+
+  await repository.upsert('SOURCE', 'src-a', {
+    id: 'src-a', title: '学科A讲义.pdf', type: 'FILE', subjectId: subjectA, ingestionStatus: 'READY',
+  }, { version: 1, syncStatus: 'synced' })
+  await repository.upsert('SOURCE', 'src-b', {
+    id: 'src-b', title: '学科B讲义.pdf', type: 'FILE', subjectId: subjectB, ingestionStatus: 'READY',
+  }, { version: 1, syncStatus: 'synced' })
+
+  const sourceStore = useSourceStore()
+  const taskStore = useTaskStore()
+  const originalRefreshSources = sourceStore.refreshLocalProjection
+  const originalLoadTasks = taskStore.loadLocalTasks
+  let sourceRefreshCalls = 0
+  let taskLoadCalls = 0
+  sourceStore.refreshLocalProjection = async (...args) => {
+    sourceRefreshCalls += 1
+    return originalRefreshSources.apply(sourceStore, args)
+  }
+  taskStore.loadLocalTasks = async (...args) => {
+    taskLoadCalls += 1
+    return originalLoadTasks.apply(taskStore, args)
+  }
+
+  try {
+    const subjectIdRef = ref(subjectA)
+    const { root } = await mountStatsPane(pinia, subjectIdRef)
+    await waitFor(
+      () => statsStore.subjectStats?.subjectId === subjectA && collectText(root).includes('学科A讲义.pdf'),
+      'subject A stats did not render',
+    )
+    assert.equal(sourceRefreshCalls, 1)
+    assert.equal(taskLoadCalls, 1)
+
+    subjectIdRef.value = subjectB
+    await waitFor(
+      () => statsStore.subjectStats?.subjectId === subjectB && collectText(root).includes('学科B讲义.pdf'),
+      'subject B stats did not render after in-place switch',
+    )
+    await settleVue()
+    assert.equal(sourceRefreshCalls, 1, 'subject switch under same session must not re-hydrate sources')
+    assert.equal(taskLoadCalls, 1, 'subject switch under same session must not re-hydrate tasks')
+  } finally {
+    sourceStore.refreshLocalProjection = originalRefreshSources
+    taskStore.loadLocalTasks = originalLoadTasks
+  }
 })
