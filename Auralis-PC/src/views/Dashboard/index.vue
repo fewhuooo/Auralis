@@ -22,31 +22,43 @@
       <!-- LEFT COLUMN: Minimalist Date Anchor + Compact Quick Grid + Original Month/Day Showcase -->
       <aside class="zen-anchor-column">
         <header class="zen-date-hero" :aria-label="greetingText">
-          <div class="zen-date-display" :title="todayDateChip">{{ heroMonthDay }}</div>
-          <h1 class="zen-greeting-line">{{ heroWeekdayGreeting }}</h1>
+          <div class="zen-masthead">
+            <div class="zen-date-display" :title="todayDateChip">{{ heroMonthDay }}</div>
+            <span class="zen-masthead-sep" aria-hidden="true"></span>
+            <div class="zen-masthead-meta">
+              <div class="zen-date-full">{{ heroFullDateLabel }}</div>
+              <h1 class="zen-greeting-line">{{ heroCalmGreeting }}</h1>
+            </div>
+          </div>
 
           <div class="zen-summary-line">
-            <span>{{ t({ 'zh-CN': '今日排期', en: 'Scheduled', ja: '今日の予定' }) }} {{ todayScheduledSummary.completed }}/{{ todayScheduledSummary.total }}</span>
+            <span class="zen-summary-item">
+              <span>{{ t({ 'zh-CN': '今日排期', en: 'Scheduled', ja: '今日の予定' }) }}</span>
+              <strong class="zen-summary-num">{{ todayScheduledSummary.completed }}/{{ todayScheduledSummary.total }}</strong>
+            </span>
             <span class="zen-summary-sep" aria-hidden="true">·</span>
-            <span v-if="totalDueOnlyCount > 0">
-              {{ t({ 'zh-CN': '待复习 {count}', en: '{count} due', ja: '要復習 {count}' }, { count: totalDueOnlyCount }) }}
+            <span v-if="totalDueOnlyCount > 0" class="zen-summary-item">
+              <span>{{ t({ 'zh-CN': '待复习', en: 'Due', ja: '要復習' }) }}</span>
+              <strong class="zen-summary-num">{{ totalDueOnlyCount }}</strong>
             </span>
-            <span v-else-if="totalDueReviewCount > 0">
-              {{ t({ 'zh-CN': '待学 {count}', en: '{count} new', ja: '未学習 {count}' }, { count: totalDueReviewCount }) }}
+            <span v-else-if="totalDueReviewCount > 0" class="zen-summary-item">
+              <span>{{ t({ 'zh-CN': '待学习', en: 'New', ja: '未学習' }) }}</span>
+              <strong class="zen-summary-num">{{ totalDueReviewCount }}</strong>
             </span>
-            <span v-else>{{ t({ 'zh-CN': '复习已清零', en: 'Reviews cleared', ja: '復習クリア' }) }}</span>
+            <span v-else class="zen-summary-item">{{ t({ 'zh-CN': '复习已清零', en: 'Reviews cleared', ja: '復習クリア' }) }}</span>
             <template v-if="urgentDeadlineCount > 0">
               <span class="zen-summary-sep" aria-hidden="true">·</span>
               <span class="zen-summary-urgent">{{ t({ 'zh-CN': '临近截止 {count}', en: '{count} DDL', ja: '期限 {count}' }, { count: urgentDeadlineCount }) }}</span>
             </template>
-            <template v-if="isPomodoroRunning || todayFocusLabel !== '0m'">
-              <span class="zen-summary-sep" aria-hidden="true">·</span>
-              <span v-if="isPomodoroRunning" class="zen-focus-live">
-                <span class="live-focus-dot" aria-hidden="true"></span>
-                <span>{{ t({ 'zh-CN': '专注中', en: 'Focusing', ja: '集中中' }) }}</span>
-              </span>
-              <span v-else>{{ t({ 'zh-CN': '今日专注 {time}', en: 'Focus {time}', ja: '集中 {time}' }, { time: todayFocusLabel }) }}</span>
-            </template>
+            <span class="zen-summary-sep" aria-hidden="true">·</span>
+            <span v-if="isPomodoroRunning" class="zen-focus-live">
+              <span class="live-focus-dot" aria-hidden="true"></span>
+              <span>{{ t({ 'zh-CN': '专注中', en: 'Focusing', ja: '集中中' }) }}</span>
+            </span>
+            <span v-else class="zen-summary-item">
+              <span>{{ t({ 'zh-CN': '专注', en: 'Focus', ja: '集中' }) }}</span>
+              <strong class="zen-summary-num">{{ todayFocusLabel }}</strong>
+            </span>
           </div>
 
           <div class="zen-quick-list" :aria-label="t({ 'zh-CN': '快捷操作', en: 'Quick actions', ja: 'クイック操作' })">
@@ -921,9 +933,56 @@ const heroMonthDay = computed(() => {
   return `${String(now.getMonth() + 1).padStart(2, '0')}.${String(now.getDate()).padStart(2, '0')}`
 })
 
-const heroWeekdayGreeting = computed(() => {
-  const weekday = new Intl.DateTimeFormat(locale.value, { weekday: 'short' }).format(taskStore.currentNow)
-  return `${weekday} · ${greeting.value}`
+const heroFullDateLabel = computed(() => {
+  const now = taskStore.currentNow
+  if (locale.value === 'en') {
+    const weekday = new Intl.DateTimeFormat('en-US', { weekday: 'long' }).format(now)
+    const monthYear = new Intl.DateTimeFormat('en-US', { month: 'short', year: 'numeric' }).format(now)
+    return `${weekday} · ${monthYear}`
+  }
+  if (locale.value === 'ja') {
+    const weekday = new Intl.DateTimeFormat('ja-JP', { weekday: 'long' }).format(now)
+    return `${now.getFullYear()}年${now.getMonth() + 1}月 · ${weekday}`
+  }
+  const weekday = new Intl.DateTimeFormat('zh-CN', { weekday: 'long' }).format(now)
+  return `${now.getFullYear()}年${now.getMonth() + 1}月 · ${weekday}`
+})
+
+const heroCalmGreeting = computed(() => {
+  if (isPomodoroRunning.value) {
+    return t({
+      'zh-CN': '专注进行中，保持节奏',
+      en: 'In focus · Stay steady',
+      ja: '集中中 · ペースを保って',
+    })
+  }
+  const h = taskStore.currentNow.getHours()
+  if (h < 12) {
+    return t({
+      'zh-CN': '早上好，从容开启今天',
+      en: 'Good morning · Fresh start',
+      ja: 'おはようございます · 穏やかに',
+    })
+  }
+  if (h < 14) {
+    return t({
+      'zh-CN': '中午好，劳逸结合片刻',
+      en: 'Hello · Take a calm pause',
+      ja: 'こんにちは · 少しひと息',
+    })
+  }
+  if (h < 18) {
+    return t({
+      'zh-CN': '下午好，稳步推进即可',
+      en: 'Good afternoon · Steady pace',
+      ja: 'こんにちは · 落ち着いて',
+    })
+  }
+  return t({
+    'zh-CN': '晚上好，沉淀今日所学',
+    en: 'Good evening · Calm review',
+    ja: 'こんばんは · 今日の振り返り',
+  })
 })
 
 // ===== Today's One-Line Brief Metrics =====
@@ -1965,24 +2024,63 @@ html.dark .zen-column-divider {
 }
 
 .zen-date-hero {
+  width: 100%;
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   flex-shrink: 0;
+  padding: 0 2px;
+  box-sizing: border-box;
+}
+
+.zen-masthead {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 14px;
+  max-width: 100%;
+  min-width: 0;
 }
 
 .zen-date-display {
-  font-size: clamp(42px, 3.8vw, 52px);
+  font-size: clamp(42px, 3.6vw, 48px);
   font-weight: 300;
-  line-height: 1.05;
-  letter-spacing: -0.02em;
+  line-height: 1;
+  letter-spacing: -0.025em;
   color: var(--ink-primary);
   font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.zen-masthead-sep {
+  width: 1px;
+  height: 34px;
+  background: var(--hairline-divider);
+  flex-shrink: 0;
+}
+
+.zen-masthead-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  text-align: left;
+  gap: 4px;
+  min-width: 0;
+}
+
+.zen-date-full {
+  font-size: calc(12px + var(--ui-font-size-adjustment));
+  font-weight: 400;
+  letter-spacing: 0.04em;
+  line-height: 1.3;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .zen-greeting-line {
-  margin: 8px 0 0;
-  font-size: calc(18px + var(--ui-font-size-adjustment));
+  margin: 0;
+  font-size: calc(15.5px + var(--ui-font-size-adjustment));
   font-weight: 500;
   letter-spacing: 0.02em;
   line-height: 1.35;
@@ -1990,16 +2088,28 @@ html.dark .zen-column-divider {
 }
 
 .zen-summary-line {
-  margin-top: 8px;
+  margin-top: 12px;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
-  font-size: calc(13px + var(--ui-font-size-adjustment));
+  gap: 6px 8px;
+  font-size: calc(12.5px + var(--ui-font-size-adjustment));
   font-weight: 400;
   color: var(--ink-muted);
   letter-spacing: 0.015em;
   font-variant-numeric: tabular-nums;
+}
+
+.zen-summary-item {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.zen-summary-num {
+  font-weight: 500;
+  color: var(--ink-secondary);
 }
 
 .zen-summary-sep {
@@ -2010,6 +2120,7 @@ html.dark .zen-column-divider {
 .zen-summary-urgent {
   color: #B45309;
   font-weight: 500;
+  white-space: nowrap;
 }
 
 html.dark .zen-summary-urgent {
@@ -3331,6 +3442,22 @@ html.dark .todo-due-badge.is-overdue {
   .dashboard-stage {
     grid-template-columns: clamp(300px, 35vw, 360px) 1px minmax(0, 1fr);
     gap: 20px;
+  }
+
+  .zen-masthead {
+    gap: 11px;
+  }
+
+  .zen-masthead-sep {
+    height: 30px;
+  }
+
+  .zen-date-display {
+    font-size: clamp(38px, 3.6vw, 44px);
+  }
+
+  .zen-greeting-line {
+    font-size: calc(14.5px + var(--ui-font-size-adjustment));
   }
 
   .zen-bottom-grid {
