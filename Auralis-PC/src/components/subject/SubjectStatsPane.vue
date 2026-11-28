@@ -25,10 +25,7 @@
         <button type="button" @click="reload">重试</button>
       </div>
       <template v-else-if="stats">
-        <div
-          class="subject-stats__stage"
-          :class="{ 'is-content-entering': isContentTransitioning }"
-        >
+        <div class="subject-stats__stage">
           <div v-if="reviewSyncError" class="subject-stats__notice" role="status">{{ reviewSyncError }}</div>
         <div v-if="stats?.historyCoverage === 'INCOMPLETE'" class="subject-stats__notice subject-stats__notice--hidden" role="status">
           当前设备历史复习记录未完全同步，趋势图仅统计当前已有记录。
@@ -728,34 +725,6 @@ watch(
   },
 )
 
-const isContentTransitioning = ref(false)
-let switchMotionTimer: ReturnType<typeof setTimeout> | null = null
-
-const triggerSwitchMotion = () => {
-  if (switchMotionTimer !== null) {
-    clearTimeout(switchMotionTimer)
-    switchMotionTimer = null
-  }
-  if (typeof window === 'undefined' || prefersReducedMotion()) {
-    isContentTransitioning.value = false
-    return
-  }
-  isContentTransitioning.value = false
-  const applyPulse = () => {
-    if (!isComponentMounted) return
-    isContentTransitioning.value = true
-    switchMotionTimer = setTimeout(() => {
-      isContentTransitioning.value = false
-      switchMotionTimer = null
-    }, 210)
-  }
-  if (typeof requestAnimationFrame === 'function') {
-    requestAnimationFrame(applyPulse)
-    return
-  }
-  applyPulse()
-}
-
 const masteryProportions = computed(() => {
   if (!stats.value) return { pendingPct: 0, reviewingPct: 0, masteredPct: 0, total: 0 }
   const { pendingLearningCount, reviewingCount, activeKnowledgeBlockCount } = stats.value.overview
@@ -1182,7 +1151,7 @@ watch([
   () => props.subjectId,
   accountKey,
   () => authStore.loginGeneration,
-], ([nextSubjectId, nextKey, nextGen], [prevSubjectId, prevKey, prevGen]) => {
+], ([, nextKey, nextGen], [, prevKey, prevGen]) => {
   hoveredDayIndex.value = null
   taskActionError.value = null
   if (nextKey !== prevKey || nextGen !== prevGen) {
@@ -1190,11 +1159,6 @@ watch([
     lastValidStats.value = null
     lastValidStatsScope = null
     collectionState.value = null
-    isContentTransitioning.value = false
-    return
-  }
-  if (prevSubjectId && nextSubjectId !== prevSubjectId) {
-    triggerSwitchMotion()
   }
 }, { flush: 'sync' })
 
@@ -1237,10 +1201,6 @@ onUnmounted(() => {
   if (masteryRafId !== null && typeof cancelAnimationFrame === 'function') {
     cancelAnimationFrame(masteryRafId)
     masteryRafId = null
-  }
-  if (switchMotionTimer !== null) {
-    clearTimeout(switchMotionTimer)
-    switchMotionTimer = null
   }
   hideZenTooltip()
   stopProjectionSubscription?.()
@@ -1459,32 +1419,11 @@ html.dark .subject-stats__notice--error {
   gap: 28px;
 }
 
-.subject-stats__stage.is-content-entering .subject-stats__mastery-text-group,
-.subject-stats__stage.is-content-entering .subject-stats__action-list,
-.subject-stats__stage.is-content-entering .subject-stats__chart-shell,
-.subject-stats__stage.is-content-entering .subject-stats__file-grid,
-.subject-stats__stage.is-content-entering .subject-stats__task-list {
-  animation: subject-content-settle 0.19s cubic-bezier(0.16, 1, 0.3, 1) both;
-}
-
-@keyframes subject-content-settle {
-  from {
-    opacity: 0.55;
-    transform: translateX(5px);
-  }
-  to {
-    opacity: 1;
-    transform: translateX(0);
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .subject-stats__stage.is-content-entering .subject-stats__mastery-text-group,
-  .subject-stats__stage.is-content-entering .subject-stats__action-list,
-  .subject-stats__stage.is-content-entering .subject-stats__chart-shell,
-  .subject-stats__stage.is-content-entering .subject-stats__file-grid,
-  .subject-stats__stage.is-content-entering .subject-stats__task-list {
-    animation: none;
+  .subject-stats__bar-seg,
+  .subject-stats__ring-fill,
+  .subject-stats__chart-dot {
+    transition: none;
   }
 }
 
@@ -1642,7 +1581,7 @@ html.dark .subject-stats__notice--error {
 
 .subject-stats__bar-seg {
   height: 100%;
-  transition: width 0.35s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: width 0.36s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .subject-stats__bar-seg--new { background: var(--mastery-new-fill); }
@@ -1944,7 +1883,7 @@ html.dark .subject-stats__hover-line {
   border: 2px solid var(--olive-accent);
   transform: translate(-50%, -50%);
   pointer-events: none;
-  transition: transform 0.15s ease, background-color 0.15s ease;
+  transition: top 0.32s cubic-bezier(0.22, 1, 0.36, 1), left 0.32s cubic-bezier(0.22, 1, 0.36, 1), transform 0.15s ease, background-color 0.15s ease;
 }
 
 .subject-stats__chart-dot.is-today {
@@ -2258,7 +2197,7 @@ html.dark .subject-stats__file-status.is-failed {
   stroke: var(--olive-accent);
   stroke-width: 2.2;
   stroke-linecap: round;
-  transition: stroke-dashoffset 0.35s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: stroke-dashoffset 0.36s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .subject-stats__task-summary-bar {

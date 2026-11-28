@@ -111,7 +111,7 @@
         </div>
 
         <!-- 紧凑学科列表 -->
-        <div v-if="filteredSubjects.length > 0" class="subject-list">
+        <div v-if="filteredSubjects.length > 0" ref="subjectListRef" class="subject-list">
           <div
             v-for="subj in filteredSubjects"
             :key="subj.id"
@@ -182,6 +182,14 @@
               ></div>
             </div>
           </div>
+
+          <div
+            v-if="activeIndicatorStyle"
+            class="subject-active-indicator"
+            :class="{ 'is-animated': activeIndicatorReady }"
+            :style="activeIndicatorStyle"
+            aria-hidden="true"
+          ></div>
         </div>
 
         <!-- 搜索 / 筛选空状态 -->
@@ -203,24 +211,26 @@
       </aside>
 
       <!-- 右栏：单科统计大盘与学科管理 -->
-      <main class="hall-detail-column">
+      <main ref="detailColumnRef" class="hall-detail-column">
         <template v-if="selectedSubject">
           <!-- 无框编辑式学科顶栏 -->
           <header class="detail-header">
             <div class="detail-header-left">
-              <div :key="selectedSubject.id" class="detail-header-copy">
-                <div class="detail-title-row">
-                  <span class="detail-subject-icon" aria-hidden="true">
-                    <ElIcon :size="20">
-                      <component :is="getSubjectIconComponent(selectedSubject.icon)" />
-                    </ElIcon>
-                  </span>
-                  <h2 class="detail-title">{{ selectedSubject.name }}</h2>
+              <Transition :name="subjectSwitchDirection === 'backward' ? 'detail-swap-backward' : 'detail-swap-forward'">
+                <div :key="selectedSubject.id" class="detail-header-copy">
+                  <div class="detail-title-row">
+                    <span class="detail-subject-icon" aria-hidden="true">
+                      <ElIcon :size="20">
+                        <component :is="getSubjectIconComponent(selectedSubject.icon)" />
+                      </ElIcon>
+                    </span>
+                    <h2 class="detail-title">{{ selectedSubject.name }}</h2>
+                  </div>
+                  <p v-if="selectedSubject.description?.trim()" class="detail-desc">
+                    {{ selectedSubject.description.trim() }}
+                  </p>
                 </div>
-                <p v-if="selectedSubject.description?.trim()" class="detail-desc">
-                  {{ selectedSubject.description.trim() }}
-                </p>
-              </div>
+              </Transition>
             </div>
 
             <div class="detail-actions">
@@ -409,7 +419,7 @@
 
 <script setup lang="ts">
 import { t } from '@/i18n'
-import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
+import { ref, computed, nextTick, onMounted, onUnmounted, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { ElIcon, ElNotification } from 'element-plus'
 import {
@@ -635,8 +645,78 @@ const isSelectedSubjectEmpty = computed(() => {
   return (subj.fileCount || 0) === 0 && (subj.blockCount || 0) === 0
 })
 
+const subjectListRef = ref<HTMLElement | null>(null)
+const detailColumnRef = ref<HTMLElement | null>(null)
+const activeIndicatorStyle = ref<Record<string, string> | null>(null)
+const activeIndicatorReady = ref(false)
+const subjectSwitchDirection = ref<'forward' | 'backward'>('forward')
+let indicatorRafId: number | null = null
+let listResizeObserver: ResizeObserver | null = null
+
+const syncActiveIndicator = () => {
+  if (typeof window === 'undefined') return
+  const listEl = subjectListRef.value
+  const selectedCard = listEl?.querySelector<HTMLElement>('.subject-card.is-selected') ?? null
+  if (!selectedCard) {
+    activeIndicatorStyle.value = null
+    return
+  }
+  const top = selectedCard.offsetTop + 10
+  const height = Math.max(16, selectedCard.offsetHeight - 20)
+  activeIndicatorStyle.value = {
+    transform: `translateY(${top}px)`,
+    height: `${height}px`,
+  }
+  if (!activeIndicatorReady.value) {
+    const enableTransition = () => {
+      if (disposed) return
+      activeIndicatorReady.value = true
+      indicatorRafId = null
+    }
+    if (typeof requestAnimationFrame === 'function') {
+      if (indicatorRafId !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(indicatorRafId)
+      }
+      indicatorRafId = requestAnimationFrame(enableTransition)
+      return
+    }
+    enableTransition()
+  }
+}
+
+watch(subjectListRef, (el) => {
+  listResizeObserver?.disconnect()
+  listResizeObserver = null
+  if (!el || typeof ResizeObserver === 'undefined') return
+  listResizeObserver = new ResizeObserver(() => {
+    syncActiveIndicator()
+  })
+  listResizeObserver.observe(el)
+  void nextTick(syncActiveIndicator)
+})
+
+watch(
+  [selectedSubjectId, filteredSubjects, subjectMasteryMap],
+  () => {
+    void nextTick(syncActiveIndicator)
+  },
+  { immediate: true },
+)
+
 const selectSubject = (subjectId: string) => {
+  const prevId = selectedSubjectId.value
+  if (prevId && prevId !== subjectId) {
+    const visible = filteredSubjects.value
+    const prevIndex = visible.findIndex((item) => item.id === prevId)
+    const nextIndex = visible.findIndex((item) => item.id === subjectId)
+    subjectSwitchDirection.value = prevIndex >= 0 && nextIndex >= 0 && nextIndex < prevIndex
+      ? 'backward'
+      : 'forward'
+  }
   selectedSubjectId.value = subjectId
+  if (detailColumnRef.value && detailColumnRef.value.scrollTop > 0) {
+    detailColumnRef.value.scrollTo({ top: 0, behavior: 'smooth' })
+  }
 }
 
 const openSubjectWorkspace = (subjectId: string) => {
@@ -794,6 +874,8 @@ onMounted(async () => {
   window.addEventListener(RECENT_LEARNING_EVENT, handleRecentLearningUpdated)
   document.addEventListener('click', handleDocumentClick)
   window.addEventListener('keydown', handleKeydown)
+  window.addEventListener('resize', syncActiveIndicator)
+  void nextTick(syncActiveIndicator)
   stopProjectionSubscription = subscribeProjectionChange((change) => {
     if (disposed || !authStore.isAuthenticated) return
     if (change.resourceTypes.has('REVIEW_STATE') || change.resourceTypes.has('KNOWLEDGE_BLOCK')) {
@@ -811,6 +893,12 @@ onMounted(async () => {
 onUnmounted(() => {
   disposed = true
   masteryGeneration += 1
+  if (indicatorRafId !== null && typeof cancelAnimationFrame === 'function') {
+    cancelAnimationFrame(indicatorRafId)
+    indicatorRafId = null
+  }
+  listResizeObserver?.disconnect()
+  listResizeObserver = null
   hideZenTooltip()
   stopProjectionSubscription?.()
   stopProjectionSubscription = null
@@ -818,6 +906,7 @@ onUnmounted(() => {
   window.removeEventListener(RECENT_LEARNING_EVENT, handleRecentLearningUpdated)
   document.removeEventListener('click', handleDocumentClick)
   window.removeEventListener('keydown', handleKeydown)
+  window.removeEventListener('resize', syncActiveIndicator)
 })
 
 watch(
@@ -1649,6 +1738,7 @@ html.dark .sort-menu {
 
 /* 左侧滚动学科列表 */
 .subject-list {
+  position: relative;
   flex: 1;
   min-height: 0;
   overflow-y: auto;
@@ -1657,6 +1747,22 @@ html.dark .sort-menu {
   gap: 8px;
   padding-right: 0;
   padding-bottom: 4px;
+}
+
+.subject-active-indicator {
+  position: absolute;
+  top: 0;
+  left: 1px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--olive-accent);
+  pointer-events: none;
+  z-index: 2;
+  will-change: transform, height;
+}
+
+.subject-active-indicator.is-animated {
+  transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), height 0.24s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .subject-card {
@@ -1673,21 +1779,7 @@ html.dark .sort-menu {
   cursor: pointer;
   user-select: none;
   flex-shrink: 0;
-  transition: border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease, transform 0.16s cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.subject-card::before {
-  content: '';
-  position: absolute;
-  left: 0;
-  top: 10px;
-  bottom: 10px;
-  width: 3px;
-  border-radius: 0 3px 3px 0;
-  background: var(--olive-accent);
-  opacity: 0;
-  transform: scaleY(0.35);
-  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease, background-color 0.2s ease;
 }
 
 .subject-card:hover {
@@ -1695,18 +1787,9 @@ html.dark .sort-menu {
   box-shadow: var(--card-shadow-hover);
 }
 
-.subject-card:active {
-  transform: scale(0.992);
-}
-
 .subject-card.is-selected {
   border-color: rgba(107, 123, 92, 0.46);
   box-shadow: var(--card-shadow-minimal);
-}
-
-.subject-card.is-selected::before {
-  opacity: 1;
-  transform: scaleY(1);
 }
 
 html.dark .subject-card.is-selected {
@@ -1914,10 +1997,13 @@ html.dark .subject-card.is-selected {
 }
 
 .detail-header-left {
+  position: relative;
   display: flex;
   flex-direction: column;
+  flex: 1;
   gap: 6px;
   min-width: 0;
+  min-height: 36px;
 }
 
 .detail-header-copy {
@@ -1925,7 +2011,41 @@ html.dark .subject-card.is-selected {
   flex-direction: column;
   gap: 6px;
   min-width: 0;
-  animation: detail-header-enter 0.19s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.detail-swap-forward-enter-active,
+.detail-swap-backward-enter-active {
+  transition: opacity 0.22s ease, transform 0.26s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.detail-swap-forward-leave-active,
+.detail-swap-backward-leave-active {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  pointer-events: none;
+  transition: opacity 0.14s ease, transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.detail-swap-forward-enter-from {
+  opacity: 0;
+  transform: translateY(10px);
+}
+
+.detail-swap-forward-leave-to {
+  opacity: 0;
+  transform: translateY(-8px);
+}
+
+.detail-swap-backward-enter-from {
+  opacity: 0;
+  transform: translateY(-10px);
+}
+
+.detail-swap-backward-leave-to {
+  opacity: 0;
+  transform: translateY(8px);
 }
 
 .detail-title-row {
@@ -1946,27 +2066,6 @@ html.dark .subject-card.is-selected {
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  animation: detail-icon-settle 0.19s cubic-bezier(0.16, 1, 0.3, 1) both;
-}
-
-@keyframes detail-header-enter {
-  from {
-    opacity: 0.35;
-    transform: translateX(6px);
-  }
-  to {
-    opacity: 1;
-    transform: translateX(0);
-  }
-}
-
-@keyframes detail-icon-settle {
-  from {
-    transform: scale(0.92);
-  }
-  to {
-    transform: scale(1);
-  }
 }
 
 .detail-title {
@@ -2084,19 +2183,30 @@ html.dark .detail-icon-btn.is-danger:hover {
   align-items: center;
   text-align: center;
   gap: 10px;
-  animation: detail-header-enter 0.2s cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: empty-card-fade 0.2s ease both;
+}
+
+@keyframes empty-card-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .subject-card,
-  .subject-card::before,
-  .card-enter-btn {
-    transition: opacity 0.12s ease;
+  .card-enter-btn,
+  .subject-active-indicator.is-animated,
+  .detail-swap-forward-enter-active,
+  .detail-swap-forward-leave-active,
+  .detail-swap-backward-enter-active,
+  .detail-swap-backward-leave-active {
+    transition: none;
     transform: none;
   }
 
-  .detail-header-copy,
-  .detail-subject-icon,
   .empty-subject-card {
     animation: none;
   }
