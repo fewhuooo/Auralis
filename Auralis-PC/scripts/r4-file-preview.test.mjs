@@ -3,14 +3,16 @@ import fs from 'node:fs'
 import path from 'node:path'
 import test from 'node:test'
 import ts from 'typescript'
-import { ref, watch } from 'vue'
+import { computed, onUnmounted, ref, watch } from 'vue'
 import { parse } from '@vue/compiler-sfc'
 import {
   SUPPORTED_UPLOAD_EXTENSIONS,
   canPreviewFile,
+  getPreviewSourceIdentity,
   resolveFileCapability,
   validateUploadFile,
 } from '../src/utils/filePreview.ts'
+import { isSafeExternalHttpUrl, openSafeExternalUrl } from '../src/utils/externalLink.ts'
 import { PreviewRequestGate } from '../src/components/preview/PreviewRequestGate.ts'
 
 test('rejects Excel before upload intent', () => {
@@ -443,10 +445,329 @@ test('Asset view uses FilePreview with assetId and fileType and removes legacy p
   assert.doesNotMatch(assetSource, /selected\.markdown/)
   assert.doesNotMatch(assetSource, /markdown-preview/)
   assert.match(assetSource, /import FilePreview from ['"]@\/components\/FilePreview\.vue['"]/)
-  assert.match(assetSource, /selectedPreviewFile/)
-  assert.match(assetSource, /<FilePreview[^>]*:file="selectedPreviewFile"[^>]*:bare="true"/)
+  assert.match(assetSource, /previewFile/)
+  assert.match(assetSource, /<FilePreview[\s\S]*?:file="previewFile"[\s\S]*?:bare="false"/)
   assert.match(assetSource, /assetId/)
   assert.match(assetSource, /fileType/)
+})
+
+test('FilePreview executes downloadOriginal, openExternal, commitPageInput, and cleanupActiveInput behaviorally', () => {
+  const previewSource = fs.readFileSync(path.resolve('src/components/FilePreview.vue'), 'utf8')
+  const parsed = parse(previewSource)
+  const scriptContent = parsed.descriptor.scriptSetup?.content
+  assert.ok(scriptContent)
+
+  const ast = ts.createSourceFile('FilePreview.ts', scriptContent, ts.ScriptTarget.Latest, true)
+  const statements = ast.statements
+    .filter(statement => !ts.isImportDeclaration(statement) && !ts.isTypeAliasDeclaration(statement) && !ts.isInterfaceDeclaration(statement))
+    .map(statement => statement.getText(ast))
+    .join('\n')
+
+  const emittedEvents = []
+  const openedWindows = []
+  const clickedLinks = []
+  const createdUrls = []
+  const revokedUrls = []
+  const scheduledTimers = []
+  const clearedTimers = []
+  const rendererGoToCalls = []
+  let nextTimerId = 1
+
+  const mockWindow = {
+    open(url, target, features) {
+      const win = { url, target, features, opener: 'self' }
+      openedWindows.push(win)
+      return win
+    },
+    setTimeout(fn, delay) {
+      const id = nextTimerId++
+      scheduledTimers.push({ id, fn, delay, active: true })
+      return id
+    },
+    clearTimeout(id) {
+      clearedTimers.push(id)
+      const entry = scheduledTimers.find(item => item.id === id)
+      if (entry) entry.active = false
+    },
+    getSelection: () => null,
+  }
+  const mockDocument = {
+    createElement(tag) {
+      assert.equal(tag, 'a')
+      const link = {
+        href: '',
+        download: '',
+        rel: '',
+        target: '',
+        clicked: false,
+        click() {
+          link.clicked = true
+          clickedLinks.push({ href: link.href, download: link.download, rel: link.rel, target: link.target })
+        },
+      }
+      return link
+    },
+  }
+  const mockUrl = {
+    createObjectURL(file) {
+      const url = `blob:mock-${createdUrls.length + 1}-${file.name}`
+      createdUrls.push(url)
+      return url
+    },
+    revokeObjectURL(url) {
+      revokedUrls.push(url)
+    },
+  }
+
+  const prevGlobalWindow = globalThis.window
+  globalThis.window = mockWindow
+  try {
+    const propsObj = {
+      file: { id: 'src-1', name: 'archive.zip', assetId: 'asset-1', fileType: 'zip' },
+      compact: false,
+      bare: false,
+    }
+    const emitFn = (event, ...args) => emittedEvents.push({ event, args })
+
+    const buildController = new Function(
+      'computed',
+      'onUnmounted',
+      'ref',
+      'watch',
+      'withDefaults',
+      'defineProps',
+      'defineEmits',
+      'defineExpose',
+      'ElButton',
+      'useAssetStore',
+      'useAuthStore',
+      'isSafeExternalHttpUrl',
+      'openSafeExternalUrl',
+      'getPreviewSourceIdentity',
+      'resolveFileCapability',
+      'FileViewerRenderer',
+      'UnsupportedPreview',
+      'PreviewRequestGate',
+      'window',
+      'document',
+      'URL',
+      'rendererGoToCalls',
+      ts.transpile(`
+        ${statements}
+        rendererRef.value = { goToPage: (page) => { rendererGoToCalls.push(page); return Promise.resolve() } }
+        return {
+          downloadableFile,
+          previewFile,
+          originalName,
+          signedUrl,
+          canPreview,
+          canDownloadOriginal,
+          currentPage,
+          totalPages,
+          pageInput,
+          downloadOriginal,
+          openExternal,
+          handlePageChange,
+          commitPageInput,
+          cleanupActiveInput,
+        }
+      `, { target: ts.ScriptTarget.ES2022 }),
+    )
+
+    const ctrl = buildController(
+      computed,
+      () => {},
+      ref,
+      () => () => {},
+      (_def, _defaults) => propsObj,
+      () => propsObj,
+      () => emitFn,
+      () => {},
+      {},
+      () => ({ downloadAssetInfo: async () => ({}), resolveLocalFile: async () => null }),
+      () => ({ user: { id: 'u1' }, serverDeviceId: 'd1' }),
+      isSafeExternalHttpUrl,
+      openSafeExternalUrl,
+      getPreviewSourceIdentity,
+      resolveFileCapability,
+      {},
+      {},
+      PreviewRequestGate,
+      mockWindow,
+      mockDocument,
+      mockUrl,
+      rendererGoToCalls,
+    )
+
+    // 1. Unsupported format stays downloadable when backed by downloadableFile or safe signedUrl
+    const localZip = { name: 'archive.zip', size: 64, type: 'application/zip' }
+    ctrl.originalName.value = 'archive.zip'
+    ctrl.downloadableFile.value = localZip
+    assert.equal(ctrl.canPreview.value, false)
+    assert.equal(ctrl.canDownloadOriginal.value, true)
+
+    // 2. downloadOriginal defers URL revocation instead of revoking synchronously
+    ctrl.downloadOriginal()
+    assert.equal(clickedLinks.length, 1)
+    assert.equal(clickedLinks[0].download, 'archive.zip')
+    assert.equal(revokedUrls.length, 0)
+    assert.equal(emittedEvents.some(e => e.event === 'download'), true)
+    assert.equal(scheduledTimers.length, 1)
+    scheduledTimers[0].fn()
+    assert.deepEqual(revokedUrls, [clickedLinks[0].href])
+
+    // 3. Repeated openExternal calls keep earlier blob tabs alive until timers/cleanup run
+    ctrl.openExternal()
+    ctrl.openExternal()
+    assert.equal(openedWindows.length, 2)
+    assert.equal(openedWindows[0].opener, null)
+    assert.equal(openedWindows[1].opener, null)
+    assert.notEqual(openedWindows[0].url, openedWindows[1].url)
+    assert.equal(revokedUrls.length, 1, 'second openExternal must not revoke first open tab URL')
+
+    ctrl.cleanupActiveInput()
+    assert.equal(revokedUrls.length, 3, 'cleanupActiveInput revokes all active external blob URLs')
+    assert.equal(clearedTimers.length >= 2, true)
+
+    // 4. Unsafe signedUrl schemes are blocked for both downloadOriginal and openExternal
+    ctrl.downloadableFile.value = null
+    ctrl.previewFile.value = null
+    ctrl.signedUrl.value = 'javascript:alert(1)'
+    ctrl.downloadOriginal()
+    ctrl.openExternal()
+    assert.equal(clickedLinks.length, 1)
+    assert.equal(openedWindows.length, 2)
+
+    ctrl.signedUrl.value = 'https://cdn.example.com/manual.pdf?sig=ok'
+    ctrl.downloadOriginal()
+    ctrl.openExternal()
+    assert.equal(clickedLinks.length, 2)
+    assert.equal(clickedLinks[1].href, 'https://cdn.example.com/manual.pdf?sig=ok')
+    assert.equal(openedWindows.length, 3)
+    assert.equal(openedWindows[2].url, 'https://cdn.example.com/manual.pdf?sig=ok')
+
+    // 5. Page jump input clamps bounds and resets invalid text without triggering renderer
+    ctrl.handlePageChange(3, 10)
+    assert.equal(ctrl.pageInput.value, '3')
+    ctrl.pageInput.value = '0'
+    ctrl.commitPageInput()
+    assert.equal(ctrl.pageInput.value, '1')
+    assert.equal(rendererGoToCalls.at(-1), 1)
+
+    ctrl.pageInput.value = '99'
+    ctrl.commitPageInput()
+    assert.equal(ctrl.pageInput.value, '10')
+    assert.equal(rendererGoToCalls.at(-1), 10)
+
+    const countBeforeInvalid = rendererGoToCalls.length
+    ctrl.pageInput.value = 'abc'
+    ctrl.commitPageInput()
+    assert.equal(ctrl.pageInput.value, '3')
+    assert.equal(rendererGoToCalls.length, countBeforeInvalid)
+  } finally {
+    globalThis.window = prevGlobalWindow
+  }
+})
+
+test('FileViewerRenderer fitMode/goToPage and SubjectWorkspace commitWorkspacePageJump clamp and delegate page actions', async () => {
+  const rendererSource = fs.readFileSync(path.resolve('src/components/preview/FileViewerRenderer.vue'), 'utf8')
+  const rendererScript = parse(rendererSource).descriptor.scriptSetup?.content
+  assert.ok(rendererScript)
+
+  const rendererAst = ts.createSourceFile('FileViewerRenderer.ts', rendererScript, ts.ScriptTarget.Latest, true)
+  const rendererNames = new Set(['fitMode', 'goToPage', 'applyPage'])
+  const rendererFns = rendererAst.statements
+    .filter(statement => ts.isFunctionDeclaration(statement) && rendererNames.has(statement.name?.text))
+    .map(statement => statement.getText(rendererAst))
+    .join('\n')
+
+  const fitCalls = []
+  const appliedPages = []
+  const zoomUpdates = []
+  const buildRendererCtrl = new Function(
+    'ref',
+    'onZoomChange',
+    'fitCalls',
+    'appliedPages',
+    ts.transpile(`
+      const viewerRef = ref({
+        fitToView: async (mode) => { fitCalls.push(mode) },
+        getZoomState: () => ({ scale: 1.25, label: '125%' }),
+        applyViewState: async (state) => { appliedPages.push(state); return state },
+      })
+      const currentState = ref({ page: 1, pageCount: 8, rotation: 0 })
+      ${rendererFns}
+      return { fitMode, goToPage }
+    `, { target: ts.ScriptTarget.ES2022 }),
+  )
+  const rendererCtrl = buildRendererCtrl(ref, state => zoomUpdates.push(state), fitCalls, appliedPages)
+
+  await rendererCtrl.fitMode('width')
+  await rendererCtrl.fitMode('contain')
+  assert.deepEqual(fitCalls, ['width', 'contain'])
+  assert.equal(zoomUpdates.length, 2)
+  assert.equal(zoomUpdates[0].label, '125%')
+
+  await rendererCtrl.goToPage(0)
+  await rendererCtrl.goToPage(99)
+  assert.deepEqual(appliedPages, [
+    { page: 1, pageCount: 8 },
+    { page: 8, pageCount: 8 },
+  ])
+
+  // SubjectWorkspace page jump clamping & invalid reset
+  const workspaceSource = fs.readFileSync(path.resolve('src/views/SubjectWorkspace/index.vue'), 'utf8')
+  const workspaceScript = parse(workspaceSource).descriptor.scriptSetup?.content
+  assert.ok(workspaceScript)
+
+  const workspaceAst = ts.createSourceFile('SubjectWorkspace.ts', workspaceScript, ts.ScriptTarget.Latest, true)
+  const targetNames = new Set([
+    'filePreviewRef',
+    'previewPage',
+    'previewPageCount',
+    'previewPageInput',
+    'commitWorkspacePageJump',
+    'handlePreviewPageChange',
+  ])
+  const workspaceStatements = workspaceAst.statements
+    .filter(statement => statement.declarationList?.declarations.some(d => targetNames.has(d.name.text)))
+    .map(statement => statement.getText(workspaceAst))
+    .join('\n')
+
+  const jumpedPages = []
+  const buildWorkspacePageCtrl = new Function(
+    'ref',
+    'jumpedPages',
+    ts.transpile(`
+      ${workspaceStatements}
+      filePreviewRef.value = { goToPage: (page) => { jumpedPages.push(page); return Promise.resolve() } }
+      return { previewPage, previewPageCount, previewPageInput, commitWorkspacePageJump, handlePreviewPageChange }
+    `, { target: ts.ScriptTarget.ES2022 }),
+  )
+  const workspaceCtrl = buildWorkspacePageCtrl(ref, jumpedPages)
+
+  workspaceCtrl.handlePreviewPageChange(4, 12)
+  assert.equal(workspaceCtrl.previewPageInput.value, '4')
+  workspaceCtrl.previewPageInput.value = '-2'
+  workspaceCtrl.commitWorkspacePageJump()
+  assert.equal(workspaceCtrl.previewPageInput.value, '1')
+  assert.equal(jumpedPages.at(-1), 1)
+
+  workspaceCtrl.previewPageInput.value = '50'
+  workspaceCtrl.commitWorkspacePageJump()
+  assert.equal(workspaceCtrl.previewPageInput.value, '12')
+  assert.equal(jumpedPages.at(-1), 12)
+
+  const countBeforeInvalid = jumpedPages.length
+  workspaceCtrl.previewPageInput.value = 'not-a-number'
+  workspaceCtrl.commitWorkspacePageJump()
+  assert.equal(workspaceCtrl.previewPageInput.value, '4')
+  assert.equal(jumpedPages.length, countBeforeInvalid)
+
+  workspaceCtrl.previewPageInput.value = '7'
+  workspaceCtrl.commitWorkspacePageJump()
+  assert.equal(workspaceCtrl.previewPageInput.value, '7')
+  assert.equal(jumpedPages.at(-1), 7)
 })
 
 test('components declaration has no PdfViewer entry', () => {

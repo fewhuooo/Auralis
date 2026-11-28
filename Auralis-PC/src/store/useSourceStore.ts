@@ -1,7 +1,7 @@
 import { computed, ref, watch } from 'vue'
 import { acceptHMRUpdate, defineStore } from 'pinia'
 import { useAuthStore } from '@/store/useAuthStore'
-import { useSourceApi, type SourceView } from '@/api/useSourceApi'
+import { useSourceApi, type SourceUpdateRequest, type SourceView } from '@/api/useSourceApi'
 import { SyncScopeChangedError } from '@/api/request'
 import { getLocalRepository, getLocalAssetRepository } from '@/services/localDb'
 import { getOrCreateLocalAssetService } from '@/services/localAssetService'
@@ -369,6 +369,117 @@ export const useSourceStore = defineStore('source', () => {
     return id
   }
 
+  async function updateSourceFile(
+    id: string,
+    changes: { title?: string; subjectId?: string },
+  ): Promise<SourceFileModel> {
+    const authStore = useAuthStore()
+    const userId = authStore.user?.id
+    const serverDeviceId = authStore.serverDeviceId
+    const loginGeneration = authStore.loginGeneration
+    if (!authStore.isAuthenticated || !userId || !serverDeviceId) {
+      throw new Error('Sources require an authenticated user and device')
+    }
+    const requireCurrentScope = (): void => {
+      if (authStore.loginGeneration !== loginGeneration
+        || authStore.user?.id !== userId
+        || authStore.serverDeviceId !== serverDeviceId) {
+        throw new SyncScopeChangedError()
+      }
+    }
+
+    const [repo, assetRepo] = await Promise.all([
+      getLocalRepository(userId, serverDeviceId),
+      getLocalAssetRepository(userId, serverDeviceId),
+    ])
+
+    const result = await withLocalAssetLifecycleLock(userId, serverDeviceId, async () => {
+      requireCurrentScope()
+      const existing = await repo.read<SourceView>('SOURCE', id)
+      if (!existing || existing.deletedAt !== null || !existing.value) {
+        throw new Error('RESOURCE_NOT_FOUND')
+      }
+
+      const nextTitle = changes.title !== undefined ? changes.title.trim() : existing.value.title
+      if (!nextTitle || nextTitle.length > 240) {
+        throw new Error('SOURCE_TITLE_INVALID')
+      }
+
+      const nextSubjectId = changes.subjectId !== undefined ? changes.subjectId.trim() : (existing.value.subjectId ?? '')
+      if (!nextSubjectId) {
+        throw new Error('SOURCE_SUBJECT_INVALID')
+      }
+      const targetSubject = await repo.read('SUBJECT', nextSubjectId)
+      if (!targetSubject || targetSubject.deletedAt) {
+        throw new Error('RESOURCE_DELETED')
+      }
+
+      if (nextTitle === existing.value.title && nextSubjectId === existing.value.subjectId) {
+        return { view: existing.value, isLocalDraft: true, changed: false }
+      }
+
+      const now = new Date().toISOString()
+      const updatedView: SourceView = {
+        ...existing.value,
+        title: nextTitle,
+        subjectId: nextSubjectId,
+        updatedAt: now,
+      }
+
+      const draft = await assetRepo.getSourceDraft(id)
+      if (draft && !draft.serverSourceId && draft.state === 'DRAFT') {
+        await assetRepo.updateSourceDraft(id, {
+          title: nextTitle,
+          subjectId: nextSubjectId,
+        })
+        await repo.upsertUnlocked('SOURCE', id, updatedView, {
+          version: existing.version,
+          deletedAt: null,
+          syncStatus: 'pending',
+        })
+        return { view: updatedView, isLocalDraft: true, changed: true }
+      }
+
+      const payload: SourceUpdateRequest = {
+        baseVersion: existing.version,
+        subjectId: nextSubjectId,
+        type: existing.value.type ?? 'FILE',
+        title: nextTitle,
+        ...(existing.value.assetId ? { assetId: existing.value.assetId } : {}),
+        ...(existing.value.originUrl ? { originUrl: existing.value.originUrl } : {}),
+        ...(existing.value.rawText !== undefined ? { rawText: existing.value.rawText } : {}),
+        ...(existing.value.outline !== undefined ? { outline: existing.value.outline } : {}),
+      }
+
+      await repo.commitMutationUnlocked({
+        resourceType: 'SOURCE',
+        resourceId: id,
+        value: updatedView,
+        version: existing.version,
+        deletedAt: null,
+        expectedLocalVersion: existing.version,
+        requireActiveResource: true,
+        mutation: createStableMutation({
+          clientMutationId: uuidv7(),
+          resourceType: 'SOURCE',
+          resourceId: id,
+          mutationType: 'UPDATE',
+          baseVersion: existing.version,
+          payload: payload as unknown as Record<string, unknown>,
+        }),
+      })
+      return { view: updatedView, isLocalDraft: false, changed: true }
+    })
+
+    requireCurrentScope()
+    const model = mapSourceView(result.view)
+    if (result.changed) {
+      replaceSources(sources.value.map((item) => (item.id === id ? model : item)))
+      if (!result.isLocalDraft) scheduleSync()
+    }
+    return model
+  }
+
   async function deleteSourceFile(id: string): Promise<void> {
     const source = sources.value.find((item) => item.id === id) || activeSourceFiles.value.find((item) => item.id === id)
     if (!source) return
@@ -522,6 +633,7 @@ export const useSourceStore = defineStore('source', () => {
     loadLocalSourceFiles,
     clearActiveSourceFiles,
     createFileSource,
+    updateSourceFile,
     deleteSourceFile,
     attachDocumentScheduler,
     attachFileOverviewGenerator,

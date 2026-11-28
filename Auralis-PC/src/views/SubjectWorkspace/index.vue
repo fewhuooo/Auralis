@@ -186,6 +186,8 @@
               <span class="preview-zoom-value" aria-live="polite">{{ previewZoomLabel }}</span>
               <button type="button" class="preview-status-button preview-status-button-icon" :title="t(messages.zoomIn)" @click="filePreviewRef?.zoomIn()">＋</button>
               <button type="button" class="preview-status-button preview-status-button-wide" :title="t(messages.resetZoom)" @click="filePreviewRef?.resetZoom()">{{ t(messages.reset) }}</button>
+              <button type="button" class="preview-status-button preview-status-button-wide" :title="t({ 'zh-CN': '适应宽度', en: 'Fit width', ja: '幅に合わせる' })" @click="filePreviewRef?.fitWidth()">{{ t({ 'zh-CN': '适宽', en: 'Fit W', ja: '幅' }) }}</button>
+              <button type="button" class="preview-status-button preview-status-button-wide" :title="t({ 'zh-CN': '适应整页', en: 'Fit page', ja: 'ページ全体' })" @click="filePreviewRef?.fitPage()">{{ t({ 'zh-CN': '整页', en: 'Fit P', ja: '全体' }) }}</button>
             </div>
             <div class="preview-control-group preview-rotation-controls" :aria-label="t(messages.rotationControls)">
               <button type="button" class="preview-status-button preview-status-button-icon" :title="t(messages.rotateLeft)" :aria-label="t(messages.rotateLeft)" @click="filePreviewRef?.rotateLeft()">
@@ -195,6 +197,10 @@
               <button type="button" class="preview-status-button preview-status-button-icon" :title="t(messages.rotateRight)" :aria-label="t(messages.rotateRight)" @click="filePreviewRef?.rotateRight()">
                 <IconArrowForwardUp :size="14" :stroke-width="1.9" aria-hidden="true" />
               </button>
+            </div>
+            <div class="preview-control-group">
+              <button type="button" class="preview-status-button preview-status-button-wide" :title="t({ 'zh-CN': '下载原文件', en: 'Download original', ja: '原本をダウンロード' })" @click="filePreviewRef?.downloadOriginal()">{{ t({ 'zh-CN': '下载', en: 'Download', ja: 'DL' }) }}</button>
+              <button type="button" class="preview-status-button preview-status-button-wide" :title="t({ 'zh-CN': '在新窗口打开原文件', en: 'Open original in new window', ja: '新しいウィンドウで開く' })" @click="filePreviewRef?.openExternal()">{{ t({ 'zh-CN': '新窗口', en: 'Open', ja: '開く' }) }}</button>
             </div>
           </div>
           <span class="status-page" v-if="centerView === 'preview'">{{ t(messages.filePreview) }}</span>
@@ -287,7 +293,18 @@
 
             <footer class="preview-page-footer" :aria-label="t(messages.documentPages)">
               <button type="button" class="preview-page-button" :disabled="previewPage <= 1" @click="filePreviewRef?.prevPage()">{{ t(messages.previousPage) }}</button>
-              <span class="preview-page-count">{{ previewPage }} / {{ previewPageCount }}</span>
+              <label class="preview-page-count">
+                <input
+                  v-model="previewPageInput"
+                  type="text"
+                  inputmode="numeric"
+                  class="preview-page-input"
+                  :aria-label="t(messages.documentPages)"
+                  @keydown.enter.prevent="commitWorkspacePageJump"
+                  @blur="commitWorkspacePageJump"
+                />
+                <span>/ {{ previewPageCount }}</span>
+              </label>
               <button type="button" class="preview-page-button" :disabled="previewPage >= previewPageCount" @click="filePreviewRef?.nextPage()">{{ t(messages.nextPage) }}</button>
             </footer>
           </div>
@@ -1367,9 +1384,21 @@ const retryingSourceId = ref<string | null>(null)
 const filePreviewRef = ref<InstanceType<typeof FilePreview> | null>(null)
 const previewPage = ref(1)
 const previewPageCount = ref(1)
+const previewPageInput = ref('1')
 const previewControlsReady = ref(false)
 const previewZoomLabel = ref('100%')
 const previewRotation = ref(0)
+
+const commitWorkspacePageJump = () => {
+  const parsed = Number.parseInt(previewPageInput.value, 10)
+  if (!Number.isFinite(parsed)) {
+    previewPageInput.value = String(previewPage.value)
+    return
+  }
+  const clamped = Math.min(Math.max(1, previewPageCount.value), Math.max(1, parsed))
+  previewPageInput.value = String(clamped)
+  void filePreviewRef.value?.goToPage(clamped)
+}
 
 const handleRetryFileProcessing = async (sourceId: string) => {
   if (retryingSourceId.value === sourceId) return
@@ -1387,6 +1416,7 @@ const handleRetryFileProcessing = async (sourceId: string) => {
 watch(selectedFileId, () => {
   previewPage.value = 1
   previewPageCount.value = 1
+  previewPageInput.value = '1'
   previewControlsReady.value = false
   previewZoomLabel.value = '100%'
   previewRotation.value = 0
@@ -1807,6 +1837,7 @@ const handlePreviewError = (message: string) => {
 const handlePreviewPageChange = (page: number, total: number) => {
   previewPage.value = page
   previewPageCount.value = Math.max(1, total)
+  previewPageInput.value = String(page)
 }
 
 // ===== Workspace Markdown Notes & Overview-to-Note Bridge =====
@@ -5266,7 +5297,43 @@ html.dark .preview-page-button {
   z-index: 2;
   box-shadow: 0 -2px 10px rgba(0, 0, 0, 0.02);
 }
-.preview-page-count { min-width: 48px; color: var(--text-secondary); font-size: 12px; text-align: center; }
+.preview-page-count {
+  min-width: 48px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  text-align: center;
+}
+.preview-page-input {
+  width: 42px;
+  height: 24px;
+  padding: 0 4px;
+  border: 1px solid rgba(17, 17, 15, 0.14);
+  border-radius: 6px;
+  background: rgba(247, 246, 243, 0.9);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  outline: none;
+  transition: border-color 0.16s ease, background-color 0.16s ease;
+}
+.preview-page-input:focus {
+  border-color: #6B7B5C;
+  background: #FFFFFF;
+}
+html.dark .preview-page-input {
+  border-color: rgba(255, 255, 255, 0.14);
+  background: #2C2B28;
+  color: #E5E5E0;
+}
+html.dark .preview-page-input:focus {
+  border-color: #8DA17B;
+  background: #22211F;
+}
 
 /* Edge Collapse Buttons */
 .edge-collapse {

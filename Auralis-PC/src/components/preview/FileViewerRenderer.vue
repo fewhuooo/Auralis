@@ -140,6 +140,20 @@ async function resetZoom(): Promise<FileViewerZoomState> {
   return state
 }
 
+async function fitMode(mode: 'width' | 'contain'): Promise<FileViewerZoomState | undefined> {
+  const viewer = viewerRef.value!
+  await viewer.fitToView(mode)
+  const state = viewer.getZoomState()
+  if (state) onZoomChange(state)
+  return state
+}
+
+function goToPage(page: number): Promise<unknown> | undefined {
+  const maxPage = Math.max(1, currentState.value.pageCount)
+  const clamped = Math.min(maxPage, Math.max(1, Math.trunc(page)))
+  return applyPage(clamped)
+}
+
 function applyPage(page: number): Promise<unknown> | undefined {
   return viewerRef.value?.applyViewState({
     page,
@@ -242,8 +256,11 @@ defineExpose({
   zoomIn: () => runViewerAction(() => zoomIn()),
   zoomOut: () => runViewerAction(() => zoomOut()),
   resetZoom: () => runViewerAction(() => resetZoom()),
+  fitWidth: () => runViewerAction(() => fitMode('width')),
+  fitPage: () => runViewerAction(() => fitMode('contain')),
   rotateLeft: () => runViewerAction(() => rotate(-90)),
   rotateRight: () => runViewerAction(() => rotate(90)),
+  goToPage: (page: number) => runViewerAction(() => goToPage(page)),
   prevPage: () => runViewerAction(() => currentState.value.page > 1
     ? applyPage(currentState.value.page - 1)
     : undefined),
@@ -306,5 +323,11 @@ defineExpose({
 .file-viewer-renderer :deep(.file-viewer-paper),
 .file-viewer-renderer :deep(.ff-file-viewer-render-surface) {
   background: var(--color-bg-tertiary, #FAF7F2) !important;
+}
+
+html.dark .file-viewer-renderer,
+html.dark .file-viewer-rotation-layer {
+  background: #1B1B19;
+  --file-viewer-bg: #1B1B19;
 }
 </style>

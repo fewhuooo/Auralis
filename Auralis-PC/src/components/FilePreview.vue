@@ -4,6 +4,7 @@ import { ElButton } from 'element-plus'
 import { useAssetStore } from '@/store/useAssetStore'
 import { useAuthStore } from '@/store/useAuthStore'
 import type { SourceFileModel } from '@/services/domainMappers'
+import { isSafeExternalHttpUrl, openSafeExternalUrl } from '@/utils/externalLink'
 import { getPreviewSourceIdentity, resolveFileCapability } from '@/utils/filePreview'
 import FileViewerRenderer from '@/components/preview/FileViewerRenderer.vue'
 import UnsupportedPreview from '@/components/preview/UnsupportedPreview.vue'
@@ -33,6 +34,7 @@ const emit = defineEmits<{
 const assetStore = useAssetStore()
 const authStore = useAuthStore()
 const previewFile = ref<File | null>(null)
+const downloadableFile = ref<File | null>(null)
 const originalName = ref('')
 const signedUrl = ref<string | null>(null)
 const isLoading = ref(false)
@@ -41,29 +43,48 @@ const errorMessage = ref<string | null>(null)
 const previewRequests = new PreviewRequestGate()
 let activePreviewAbort: AbortController | null = null
 let activeLocalCleanup: (() => void) | null = null
-let activeDownloadObjectUrl: string | null = null
+const activeObjectUrls = new Set<string>()
+const pendingRevokeTimers = new Set<number>()
 
 const rendererRef = ref<InstanceType<typeof FileViewerRenderer> | null>(null)
 const currentPage = ref(1)
 const totalPages = ref(1)
+const pageInput = ref('1')
+const zoomLabel = ref('100%')
 const isRendererReady = ref(false)
 const pendingRendererActions: Array<(renderer: InstanceType<typeof FileViewerRenderer>) => Promise<unknown> | unknown> = []
 
 const capability = computed(() => resolveFileCapability({ name: originalName.value }))
 const canPreview = computed(() => capability.value.renderer === 'file-viewer')
+const canDownloadOriginal = computed(() => Boolean(previewFile.value || downloadableFile.value || signedUrl.value))
 
 function readableError(error: unknown): string {
   if (error instanceof Error && error.message.trim()) return error.message
   return '文件预览加载失败'
 }
 
+function scheduleObjectUrlRevoke(url: string, delayMs: number): void {
+  activeObjectUrls.add(url)
+  const timer = window.setTimeout(() => {
+    pendingRevokeTimers.delete(timer)
+    if (activeObjectUrls.delete(url)) {
+      URL.revokeObjectURL(url)
+    }
+  }, delayMs)
+  pendingRevokeTimers.add(timer)
+}
+
 function cleanupActiveInput(): void {
   activeLocalCleanup?.()
   activeLocalCleanup = null
-  if (activeDownloadObjectUrl) {
-    URL.revokeObjectURL(activeDownloadObjectUrl)
-    activeDownloadObjectUrl = null
+  for (const timer of pendingRevokeTimers) {
+    window.clearTimeout(timer)
   }
+  pendingRevokeTimers.clear()
+  for (const url of activeObjectUrls) {
+    URL.revokeObjectURL(url)
+  }
+  activeObjectUrls.clear()
 }
 
 async function loadPreview(): Promise<void> {
@@ -73,6 +94,7 @@ async function loadPreview(): Promise<void> {
   cleanupActiveInput()
   const assetId = props.file.assetId
   previewFile.value = null
+  downloadableFile.value = null
   originalName.value = ''
   signedUrl.value = null
   isLoading.value = false
@@ -80,6 +102,8 @@ async function loadPreview(): Promise<void> {
   errorMessage.value = null
   currentPage.value = 1
   totalPages.value = 1
+  pageInput.value = '1'
+  zoomLabel.value = '100%'
   isRendererReady.value = false
   pendingRendererActions.splice(0)
   emit('control-ready', false)
@@ -101,6 +125,7 @@ async function loadPreview(): Promise<void> {
     if (localInput) {
       activeLocalCleanup = localInput.cleanup
       originalName.value = localInput.file.name
+      downloadableFile.value = localInput.file
       if (canPreview.value) previewFile.value = localInput.file
       return
     }
@@ -112,14 +137,16 @@ async function loadPreview(): Promise<void> {
     const download = await assetStore.downloadAssetInfo(assetId)
     if (!previewRequests.isCurrent(requestId)) return
     originalName.value = download.originalName
+    signedUrl.value = download.url
     if (!canPreview.value) return
     const url = download.url
-    signedUrl.value = url
     const response = await fetch(url, { signal: abort.signal })
     if (!response.ok) throw new Error(`文件下载失败（${response.status}）`)
     const blob = await response.blob()
     if (!previewRequests.isCurrent(requestId)) return
-    previewFile.value = new File([blob], download.originalName, { type: download.mimeType })
+    const fetchedFile = new File([blob], download.originalName, { type: download.mimeType })
+    downloadableFile.value = fetchedFile
+    previewFile.value = fetchedFile
   } catch (error) {
     if (!previewRequests.isCurrent(requestId)) return
     if (error instanceof DOMException && error.name === 'AbortError') return
@@ -139,25 +166,33 @@ onUnmounted(() => {
 })
 
 function downloadOriginal(): void {
-  const localFile = previewFile.value
+  const localFile = previewFile.value ?? downloadableFile.value
   const objectUrl = localFile ? URL.createObjectURL(localFile) : null
-  const href = objectUrl || signedUrl.value
+  const href = objectUrl || (signedUrl.value ? isSafeExternalHttpUrl(signedUrl.value) : null)
   if (!href) return
-  if (activeDownloadObjectUrl) URL.revokeObjectURL(activeDownloadObjectUrl)
-  activeDownloadObjectUrl = objectUrl
+  if (objectUrl) {
+    scheduleObjectUrlRevoke(objectUrl, 1000)
+  }
   const link = document.createElement('a')
   link.href = href
-  link.download = originalName.value
+  link.download = originalName.value || props.file.name
   link.rel = 'noopener'
   link.target = '_blank'
   link.click()
-  if (objectUrl) {
-    window.setTimeout(() => {
-      if (activeDownloadObjectUrl === objectUrl) activeDownloadObjectUrl = null
-      URL.revokeObjectURL(objectUrl)
-    }, 0)
-  }
   emit('download')
+}
+
+function openExternal(): void {
+  const localFile = previewFile.value ?? downloadableFile.value
+  if (localFile) {
+    const objectUrl = URL.createObjectURL(localFile)
+    const opened = window.open(objectUrl, '_blank', 'noopener,noreferrer')
+    if (opened) opened.opener = null
+    scheduleObjectUrlRevoke(objectUrl, 30_000)
+    return
+  }
+  if (!signedUrl.value) return
+  openSafeExternalUrl(signedUrl.value)
 }
 
 function retry(): void {
@@ -167,11 +202,24 @@ function retry(): void {
 
 function handlePageChange(page: number, total: number): void {
   currentPage.value = page
-  totalPages.value = total
+  totalPages.value = Math.max(1, total)
+  pageInput.value = String(page)
   emit('page-change', page, total)
 }
 
+function commitPageInput(): void {
+  const parsed = Number.parseInt(pageInput.value, 10)
+  if (!Number.isFinite(parsed)) {
+    pageInput.value = String(currentPage.value)
+    return
+  }
+  const clamped = Math.min(Math.max(1, totalPages.value), Math.max(1, parsed))
+  pageInput.value = String(clamped)
+  void runRendererAction(renderer => renderer.goToPage(clamped))
+}
+
 function handleZoomChange(state: FileViewerZoomState): void {
+  zoomLabel.value = state.label || `${Math.round(state.scale * 100)}%`
   emit('zoom-change', state)
 }
 
@@ -230,10 +278,15 @@ defineExpose({
   zoomIn: () => runRendererAction(renderer => renderer.zoomIn()),
   zoomOut: () => runRendererAction(renderer => renderer.zoomOut()),
   resetZoom: () => runRendererAction(renderer => renderer.resetZoom()),
+  fitWidth: () => runRendererAction(renderer => renderer.fitWidth()),
+  fitPage: () => runRendererAction(renderer => renderer.fitPage()),
   rotateLeft: () => runRendererAction(renderer => renderer.rotateLeft()),
   rotateRight: () => runRendererAction(renderer => renderer.rotateRight()),
+  goToPage: (page: number) => runRendererAction(renderer => renderer.goToPage(page)),
   prevPage: () => runRendererAction(renderer => renderer.prevPage()),
   nextPage: () => runRendererAction(renderer => renderer.nextPage()),
+  downloadOriginal,
+  openExternal,
 })
 
 watch(
@@ -250,21 +303,30 @@ watch(
 <template>
   <section class="file-preview" :class="{ 'is-compact': compact, 'is-bare': bare }" aria-label="文件预览">
     <header v-if="!bare" class="file-preview-header">
-      <div class="file-preview-title-wrap">
-        <span class="file-preview-eyebrow">文件预览</span>
-        <h3 class="file-preview-title" :title="file.name">{{ file.name }}</h3>
+      <div class="file-preview-header-top">
+        <div class="file-preview-title-wrap">
+          <h3 class="file-preview-title" :title="file.name">{{ file.name }}</h3>
+        </div>
+        <div class="file-preview-header-slot">
+          <slot name="header-actions" />
+          <ElButton v-if="compact" text size="small" @click="emit('close')">关闭</ElButton>
+        </div>
       </div>
-      <div class="file-preview-actions">
-        <template v-if="previewFile && canPreview">
-          <ElButton text size="small" @click="runRendererAction(renderer => renderer.zoomOut())">缩小</ElButton>
-          <ElButton text size="small" @click="runRendererAction(renderer => renderer.zoomIn())">放大</ElButton>
-          <ElButton text size="small" @click="runRendererAction(renderer => renderer.resetZoom())">重置</ElButton>
-          <ElButton text size="small" @click="runRendererAction(renderer => renderer.rotateLeft())">左旋</ElButton>
-          <ElButton text size="small" @click="runRendererAction(renderer => renderer.rotateRight())">右旋</ElButton>
-        </template>
-        <ElButton v-if="previewFile || signedUrl" text size="small" @click="downloadOriginal">下载原文件</ElButton>
-        <ElButton v-if="errorMessage" text size="small" @click="retry">重试</ElButton>
-        <ElButton v-if="compact" text size="small" @click="emit('close')">关闭</ElButton>
+      <div v-if="canDownloadOriginal || errorMessage" class="file-preview-actions">
+        <div v-if="previewFile && canPreview" class="file-preview-tool-group">
+          <button type="button" class="preview-mini-btn" title="缩小" @click="runRendererAction(renderer => renderer.zoomOut())">−</button>
+          <span class="preview-zoom-pill">{{ zoomLabel }}</span>
+          <button type="button" class="preview-mini-btn" title="放大" @click="runRendererAction(renderer => renderer.zoomIn())">+</button>
+          <button type="button" class="preview-mini-btn preview-text-btn" title="适应宽度" @click="runRendererAction(renderer => renderer.fitWidth())">适宽</button>
+          <button type="button" class="preview-mini-btn preview-text-btn" title="适应整页" @click="runRendererAction(renderer => renderer.fitPage())">整页</button>
+          <button type="button" class="preview-mini-btn" title="向左旋转" @click="runRendererAction(renderer => renderer.rotateLeft())">↺</button>
+          <button type="button" class="preview-mini-btn" title="向右旋转" @click="runRendererAction(renderer => renderer.rotateRight())">↻</button>
+        </div>
+        <div class="file-preview-tool-group">
+          <button v-if="canDownloadOriginal" type="button" class="preview-mini-btn preview-text-btn" @click="downloadOriginal">下载</button>
+          <button v-if="canDownloadOriginal" type="button" class="preview-mini-btn preview-text-btn" @click="openExternal">新窗口</button>
+          <button v-if="errorMessage" type="button" class="preview-mini-btn preview-text-btn" @click="retry">重试</button>
+        </div>
       </div>
     </header>
 
@@ -280,7 +342,11 @@ watch(
         <span v-if="!bare && signedUrl">可以重试，或下载原文件查看。</span>
       </div>
 
-      <UnsupportedPreview v-else-if="!canPreview" />
+      <UnsupportedPreview
+        v-else-if="!canPreview"
+        :can-download="canDownloadOriginal"
+        @download="downloadOriginal"
+      />
 
       <div v-else-if="previewFile" class="file-preview-renderer-shell">
         <FileViewerRenderer
@@ -299,9 +365,20 @@ watch(
     </div>
 
     <footer v-if="previewFile && canPreview && !bare" class="file-preview-footer">
-      <ElButton text size="small" :disabled="currentPage <= 1" @click="rendererRef?.prevPage()">上一页</ElButton>
-      <span class="file-preview-page-count">{{ currentPage }} / {{ totalPages }}</span>
-      <ElButton text size="small" :disabled="currentPage >= totalPages" @click="rendererRef?.nextPage()">下一页</ElButton>
+      <button type="button" class="preview-mini-btn preview-text-btn" :disabled="currentPage <= 1" @click="rendererRef?.prevPage()">上一页</button>
+      <label class="file-preview-page-count">
+        <input
+          v-model="pageInput"
+          type="text"
+          inputmode="numeric"
+          class="preview-page-input"
+          aria-label="跳转页码"
+          @keydown.enter.prevent="commitPageInput"
+          @blur="commitPageInput"
+        />
+        <span>/ {{ totalPages }}</span>
+      </label>
+      <button type="button" class="preview-mini-btn preview-text-btn" :disabled="currentPage >= totalPages" @click="rendererRef?.nextPage()">下一页</button>
     </footer>
   </section>
 </template>
@@ -312,11 +389,10 @@ watch(
   min-height: 0;
   height: 100%;
   flex-direction: column;
-  gap: 14px;
-  padding: 18px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 16px;
-  background: var(--color-bg-tertiary, #FAF7F2);
+  gap: 10px;
+  padding: 12px 14px;
+  box-sizing: border-box;
+  background: var(--surface-card, #FFFFFF);
 }
 
 .file-preview.is-compact {
@@ -351,7 +427,6 @@ watch(
   border-radius: 10px;
   border: 1px solid var(--border-subtle);
   background: var(--color-bg-tertiary, #FAF7F2);
-  box-shadow: 0 4px 14px -2px rgba(0, 0, 0, 0.04), 0 2px 6px -1px rgba(0, 0, 0, 0.02);
 }
 
 .file-preview.is-bare :deep(.unsupported-preview) {
@@ -362,38 +437,97 @@ watch(
 
 .file-preview-header {
   display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: none;
+}
+
+.file-preview-header-top {
+  display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  gap: 10px;
+  min-width: 0;
 }
 
 .file-preview-title-wrap {
   min-width: 0;
-}
-
-.file-preview-eyebrow {
-  display: block;
-  margin-bottom: 4px;
-  color: var(--text-muted, #8a8a84);
-  font-size: 12px;
+  flex: 1;
 }
 
 .file-preview-title {
-  max-width: 52vw;
   margin: 0;
   overflow: hidden;
-  color: var(--text-primary, #1c1c1a);
-  font-size: 17px;
-  font-weight: 700;
+  color: var(--ink-primary, #2C2E2B);
+  font-size: 13.5px;
+  font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+.file-preview-header-slot {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
 .file-preview-actions {
   display: flex;
-  flex: none;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 4px;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--card-border-subtle, #ECEAE4);
+  background: var(--surface-subtle, #F4F3EF);
+}
+
+.file-preview-tool-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.preview-mini-btn {
+  height: 24px;
+  min-width: 24px;
+  padding: 0 5px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-secondary, #5C5B56);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  white-space: nowrap;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+.preview-mini-btn:hover:not(:disabled) {
+  background: var(--surface-card, #FFFFFF);
+  color: var(--olive-accent, #6B7B5C);
+}
+.preview-mini-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+.preview-text-btn {
+  padding: 0 7px;
+  font-size: 11.5px;
+}
+
+.preview-zoom-pill {
+  min-width: 40px;
+  text-align: center;
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-primary, #2C2E2B);
 }
 
 .file-preview-body {
@@ -402,17 +536,18 @@ watch(
   flex: 1;
   display: flex;
   flex-direction: column;
-  background: var(--color-bg-primary, #F7F2EB);
+  background: transparent;
 }
 
 .file-preview-renderer-shell {
   position: relative;
   width: 100%;
   height: 100%;
-  min-height: 460px;
+  min-height: 360px;
   background: var(--color-bg-tertiary, #FAF7F2);
   border-radius: 10px;
-  border: 1px solid var(--border-subtle);
+  border: 1px solid var(--card-border-subtle, #ECEAE4);
+  overflow: hidden;
 }
 
 .file-preview-state {
@@ -425,24 +560,24 @@ watch(
   height: 100%;
   min-height: 320px;
   gap: 12px;
-  color: var(--text-secondary, #656560);
+  color: var(--ink-secondary, #5C5B56);
   font-size: 13px;
   text-align: center;
 }
 
 .file-preview-state.is-error {
-  color: var(--error, #b4534b);
+  color: #dc2626;
 }
 
 .file-preview-state.is-error > span {
-  color: var(--text-muted, #8a8a84);
+  color: var(--ink-muted, #8A8882);
 }
 
 .file-preview-spinner {
   width: 18px;
   height: 18px;
   border: 2px solid rgba(139, 154, 110, 0.25);
-  border-top-color: var(--color-primary-accent, #8B9A6E);
+  border-top-color: var(--olive-accent, #6B7B5C);
   border-radius: 50%;
   animation: file-preview-spin 0.8s linear infinite;
 }
@@ -456,11 +591,66 @@ watch(
   flex: none;
   align-items: center;
   justify-content: center;
-  gap: 12px;
+  gap: 10px;
+  padding-top: 2px;
 }
 
 .file-preview-page-count {
-  color: var(--text-secondary, #656560);
-  font-size: 13px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--ink-secondary, #5C5B56);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.preview-page-input {
+  width: 38px;
+  height: 22px;
+  padding: 0 4px;
+  border: 1px solid var(--card-border-subtle, #ECEAE4);
+  border-radius: 6px;
+  background: var(--surface-subtle, #F4F3EF);
+  color: var(--ink-primary, #2C2E2B);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  text-align: center;
+  outline: none;
+}
+.preview-page-input:focus {
+  border-color: var(--olive-accent, #6B7B5C);
+  background: var(--surface-card, #FFFFFF);
+}
+
+html.dark .file-preview {
+  background: #22211F;
+}
+html.dark .file-preview-title {
+  color: #ECEAE4;
+}
+html.dark .file-preview-actions {
+  background: rgba(255, 255, 255, 0.05);
+  border-color: rgba(255, 255, 255, 0.08);
+}
+html.dark .preview-mini-btn {
+  color: #C4C1B8;
+}
+html.dark .preview-mini-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.08);
+  color: #8B9A6E;
+}
+html.dark .preview-zoom-pill,
+html.dark .file-preview-page-count {
+  color: #ECEAE4;
+}
+html.dark .file-preview-renderer-shell {
+  border-color: rgba(255, 255, 255, 0.08);
+  background: #1B1B19;
+}
+html.dark .preview-page-input {
+  background: rgba(255, 255, 255, 0.06);
+  border-color: rgba(255, 255, 255, 0.1);
+  color: #ECEAE4;
 }
 </style>
