@@ -602,6 +602,7 @@ test('Pomodoro accepts ?taskId for pending tasks and does not override an active
     loadSubjects: async () => {},
   })
   const taskStore = reactive({
+    currentNow: ref(new Date('2026-11-28T12:00:00Z')),
     allTasks: ref([
       { id: 'pending-1', subjectId: 's1', title: '精读论文导论', status: 'pending', durationMinutes: 45, version: 1, deletedAt: null },
       { id: 'sched-1', subjectId: 's1', title: '晚间复习', status: 'scheduled', scheduledAt: '2099-11-27T12:00:00Z', durationMinutes: 30, version: 1, deletedAt: null },
@@ -704,6 +705,145 @@ test('Pomodoro accepts ?taskId for pending tasks and does not override an active
   await nextTick()
   assert.equal(page.displayedTask.value.id, 'pending-1')
   assert.equal(syncedFocusDurations.length, countBeforeActive)
+})
+
+test('Pomodoro excludes naturally elapsed scheduled and overdue unscheduled tasks from task picker', async (testContext) => {
+  const scope = effectScope()
+  testContext.after(() => scope.stop())
+
+  const route = reactive({ path: '/pomodoro', query: {}, hash: '' })
+  const authStore = reactive({
+    loginGeneration: Symbol('pomodoro-gen-elapsed'),
+  })
+  const subjectStore = reactive({
+    subjects: ref([{ id: 's1', name: '计算机体系结构', icon: 'book', iconKey: 'book', description: '', version: 1, deletedAt: null }]),
+    loadSubjects: async () => {},
+  })
+  const taskStore = reactive({
+    currentNow: ref(new Date('2026-11-28T12:00:00Z')),
+    allTasks: ref([
+      {
+        id: 'sched-ended',
+        subjectId: 's1',
+        title: '上午限时训练',
+        status: 'scheduled',
+        scheduledAt: '2026-11-28T09:30:00Z',
+        durationMinutes: 90,
+        version: 1,
+        deletedAt: null,
+      },
+      {
+        id: 'sched-active',
+        subjectId: 's1',
+        title: '午间论文精读',
+        status: 'scheduled',
+        scheduledAt: '2026-11-28T11:30:00Z',
+        durationMinutes: 60,
+        version: 1,
+        deletedAt: null,
+      },
+      {
+        id: 'pending-overdue',
+        subjectId: 's1',
+        title: '昨日遗留整理',
+        status: 'pending',
+        dueAt: '2026-11-27T15:59:59.999Z',
+        durationMinutes: 40,
+        version: 1,
+        deletedAt: null,
+      },
+      {
+        id: 'pending-active',
+        subjectId: 's1',
+        title: '明日章节预习',
+        status: 'pending',
+        dueAt: '2026-11-29T15:59:59.999Z',
+        durationMinutes: 45,
+        version: 1,
+        deletedAt: null,
+      },
+    ]),
+    loadLocalTasks: async () => {},
+    fetchTasks: async () => {},
+    updateTaskStatus: async () => {},
+  })
+  const syncedFocusDurations = []
+  const pomodoroStore = reactive({
+    runtime: ref({
+      phase: 'focus',
+      elapsedBeforeRunMs: 0,
+      activeSession: null,
+      durations: { focusDurationSeconds: 1500 },
+    }),
+    isReady: ref(true),
+    isRunning: ref(false),
+    completedToday: ref(0),
+    focusSecondsToday: ref(0),
+    setFocusDurationSeconds: async (seconds) => {
+      syncedFocusDurations.push(seconds)
+      return true
+    },
+  })
+
+  const page = scope.run(() => {
+    const { content } = compileScript(parse(pomodoroSource).descriptor, { id: 'pomodoro-elapsed-filter-test' })
+    const { outputText } = ts.transpileModule(content, {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+    })
+    const modules = {
+      vue: { computed, defineComponent, nextTick, reactive, ref, watch, onMounted() {}, onUnmounted() {} },
+      'vue-router': {
+        useRoute: () => route,
+        useRouter: () => ({ replace: async () => {} }),
+      },
+      '@/i18n': { locale, t },
+      '@tabler/icons-vue': {},
+      'element-plus': { ElNotification: () => {} },
+      '@/components/pomodoro/TimerCore.vue': {},
+      '@/services/pomodoroSessionRuntime': { DEFAULT_FOCUS_DURATION_SECONDS: 25 * 60 },
+      '@/store/useAuthStore': { useAuthStore: () => authStore },
+      '@/store/useTaskStore': { useTaskStore: () => taskStore },
+      '@/store/useSubjectStore': { useSubjectStore: () => subjectStore },
+      '@/store/usePomodoroStore': { usePomodoroStore: () => pomodoroStore },
+      '@/services/taskViewRules': taskViewRules,
+    }
+    const exports = {}
+    runInNewContext(outputText, { exports, require: (name) => modules[name] ?? {} })
+    return exports.default.setup({}, { expose() {}, emit: assert.fail })
+  })
+
+  assert.deepEqual(plain(page.timelineTasks.value.map((item) => item.id)), ['sched-active'])
+  assert.deepEqual(plain(page.pendingFocusTasks.value.map((item) => item.id)), ['pending-active'])
+  assert.equal(page.displayedTask.value.id, 'sched-active')
+  assert.equal(syncedFocusDurations.at(-1), 60 * 60)
+
+  route.query = { taskId: 'sched-ended' }
+  assert.equal(page.applyRequestedTaskFromRoute(), false)
+  assert.equal(page.displayedTask.value.id, 'sched-active')
+
+  route.query = { taskId: 'pending-overdue' }
+  assert.equal(page.applyRequestedTaskFromRoute(), false)
+  assert.equal(page.displayedTask.value.id, 'sched-active')
+  route.query = {}
+
+  taskStore.currentNow = new Date('2026-11-28T12:30:00Z')
+  await nextTick()
+  assert.deepEqual(plain(page.timelineTasks.value.map((item) => item.id)), [])
+  assert.equal(page.displayedTask.value.id, 'free-study')
+  assert.equal(syncedFocusDurations.at(-1), 25 * 60)
+
+  taskStore.currentNow = new Date('2026-11-28T12:00:00Z')
+  await nextTick()
+  pomodoroStore.runtime = {
+    phase: 'focus',
+    elapsedBeforeRunMs: 0,
+    activeSession: { taskId: 'sched-active', clientSessionId: 'cs-active' },
+    durations: { focusDurationSeconds: 3600 },
+  }
+  await nextTick()
+  taskStore.currentNow = new Date('2026-11-28T12:45:00Z')
+  await nextTick()
+  assert.equal(page.displayedTask.value.id, 'sched-active')
 })
 
 test('TaskCreateDialog edit mode preserves untouched exact dueAt and clears on edit', async (testContext) => {

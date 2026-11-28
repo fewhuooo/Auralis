@@ -186,7 +186,7 @@ import { useAuthStore } from '@/store/useAuthStore'
 import { useTaskStore } from '@/store/useTaskStore'
 import { useSubjectStore } from '@/store/useSubjectStore'
 import { usePomodoroStore } from '@/store/usePomodoroStore'
-import { comparePendingTasks, isCompletedTask } from '@/services/taskViewRules'
+import { comparePendingTasks, isCompletedTask, isOverdueTask } from '@/services/taskViewRules'
 import type { Task } from '@/store/useTaskStore'
 
 interface FocusTaskOption {
@@ -301,16 +301,24 @@ function toTaskOption(task: Task, scheduled: boolean): FocusTaskOption {
   }
 }
 
+const currentNow = computed(() => taskStore.currentNow ?? new Date())
+
+function isSelectableFocusTask(task: Task, now: Date): boolean {
+  return !isCompletedTask(task)
+    && task.status !== 'cancelled'
+    && !isOverdueTask(task, now)
+}
+
 const timelineTasks = computed<FocusTaskOption[]>(() =>
   (taskStore.allTasks ?? [])
-    .filter((task) => Boolean(task.scheduledAt) && !isCompletedTask(task) && task.status !== 'cancelled')
+    .filter((task) => Boolean(task.scheduledAt) && isSelectableFocusTask(task, currentNow.value))
     .sort((a, b) => (Date.parse(a.scheduledAt || '') || 0) - (Date.parse(b.scheduledAt || '') || 0))
     .map((task) => toTaskOption(task, true)),
 )
 
 const pendingFocusTasks = computed<FocusTaskOption[]>(() =>
   [...(taskStore.allTasks ?? [])]
-    .filter((task) => !task.scheduledAt && !isCompletedTask(task) && task.status !== 'cancelled')
+    .filter((task) => !task.scheduledAt && isSelectableFocusTask(task, currentNow.value))
     .sort(comparePendingTasks)
     .map((task) => toTaskOption(task, false)),
 )
@@ -396,6 +404,7 @@ const canCompleteSelectedTask = computed(() =>
     && !activeSession.value
     && selectedTaskRecord.value
     && !isCompletedTask(selectedTaskRecord.value)
+    && !isOverdueTask(selectedTaskRecord.value, currentNow.value)
     && typeof taskStore.updateTaskStatus === 'function',
   ),
 )
@@ -483,7 +492,7 @@ function applyRequestedTaskFromRoute(): boolean {
 function resolveDefaultTask(): void {
   if (userManuallySelected) return
 
-  const now = Date.now()
+  const now = currentNow.value.getTime()
   const ongoingTask = timelineTasks.value.find((item) => {
     if (!item.scheduledAt) return false
     const start = Date.parse(item.scheduledAt)
