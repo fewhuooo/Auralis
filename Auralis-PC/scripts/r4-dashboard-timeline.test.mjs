@@ -1341,7 +1341,7 @@ async function setupDashboard(testContext, storeOverrides) {
 }
 
 test('TimelineEventPopover mode tabs, duration slider track, subject menu, and null dueDate clearing behave cleanly', async (t) => {
-  assert.doesNotMatch(timelineEventPopover, /duration-preset-chip|duration-stepper|radius-full|9999px/)
+  assert.doesNotMatch(timelineEventPopover, /duration-preset-chip|duration-stepper|radius-full|9999px|type="time"/)
 
   const popover = await setupPopover(t, {
     mode: 'create',
@@ -1589,6 +1589,7 @@ test('TimelineEventPopover locks saving/completed states, rejects empty duration
   const subjectOptionEl = new MockElement()
   const insideOtherEl = new MockElement()
   const datePopperEl = new MockElement({ popperMatch: true })
+  const teleportedMenuItemEl = new MockElement()
   const outsideEl = new MockElement()
   const domCase = await setupPopover(t, {
     mode: 'create',
@@ -1609,9 +1610,47 @@ test('TimelineEventPopover locks saving/completed states, rejects empty duration
     },
   })
   const subjectBox = new MockElement({ children: [subjectOptionEl] })
-  const popoverBox = new MockElement({ children: [subjectBox, insideOtherEl] })
+  const subjectMenuBox = new MockElement({ children: [teleportedMenuItemEl] })
+  const timePanelOptionEl = new MockElement()
+  const timePanelBox = new MockElement({ children: [timePanelOptionEl] })
+  const startFieldEl = new MockElement()
+  const endFieldEl = new MockElement()
+  const popoverBox = new MockElement({ children: [subjectBox, startFieldEl, endFieldEl, insideOtherEl] })
   domCase.vm.subjectSelectRef.value = subjectBox
+  domCase.vm.subjectMenuRef.value = subjectMenuBox
+  domCase.vm.startTimeFieldRef.value = startFieldEl
+  domCase.vm.endTimeFieldRef.value = endFieldEl
+  domCase.vm.timePanelRef.value = timePanelBox
   domCase.vm.popoverRef.value = popoverBox
+
+  // Teleported subject menu computes downward coordinates when spaceBelow is sufficient and flips upward near bottom
+  domCase.vm.subjectTriggerRef.value = {
+    getBoundingClientRect: () => ({ top: 280, bottom: 316, left: 420, right: 590, width: 170, height: 36 }),
+  }
+  domCase.vm.toggleSubjectMenu()
+  assert.equal(domCase.vm.subjectMenuOpen.value, true)
+  assert.equal(domCase.vm.subjectMenuStyle.value.position, 'fixed')
+  assert.equal(domCase.vm.subjectMenuStyle.value.top, '321px')
+  assert.equal(domCase.vm.subjectMenuStyle.value.width, '170px')
+
+  // Clicking an option inside the teleported subject menu keeps both menu and popover open during mousedown
+  docListeners.mousedown({ target: teleportedMenuItemEl })
+  assert.equal(domCase.emitted.length, 0)
+  assert.equal(domCase.vm.subjectMenuOpen.value, true)
+
+  // Scrolling the popover closes open subject menu cleanly
+  domCase.vm.handlePopoverScroll()
+  assert.equal(domCase.vm.subjectMenuOpen.value, false)
+
+  // Opening near bottom of viewport flips subject menu upward using `bottom`
+  domCase.vm.subjectTriggerRef.value = {
+    getBoundingClientRect: () => ({ top: 720, bottom: 756, left: 420, right: 590, width: 170, height: 36 }),
+  }
+  domCase.vm.toggleSubjectMenu()
+  assert.equal(domCase.vm.subjectMenuOpen.value, true)
+  assert.equal(domCase.vm.subjectMenuStyle.value.bottom, '85px')
+  assert.equal(domCase.vm.subjectMenuStyle.value.top, undefined)
+  domCase.vm.subjectMenuOpen.value = false
 
   domCase.vm.subjectMenuOpen.value = true
   docListeners.mousedown({ target: datePopperEl })
@@ -1658,6 +1697,55 @@ test('TimelineEventPopover locks saving/completed states, rejects empty duration
   winListeners.blur()
   assert.equal(domCase.vm.isDraggingDuration.value, false)
   assert.equal(winListeners.mouseup, undefined)
+
+  // 7. Zen time picker opens teleported 2-column panel, preserves dynamic 59m, normalizes HH:mm, and enforces mutual exclusion/locks
+  domCase.vm.startTimeFieldRef.value = {
+    getBoundingClientRect: () => ({ top: 210, bottom: 246, left: 420, right: 580, width: 160, height: 36 }),
+    contains: (target) => startFieldEl.contains(target),
+  }
+  domCase.vm.endTimeFieldRef.value = {
+    getBoundingClientRect: () => ({ top: 730, bottom: 766, left: 600, right: 760, width: 160, height: 36 }),
+    contains: (target) => endFieldEl.contains(target),
+  }
+
+  domCase.vm.subjectMenuOpen.value = true
+  domCase.vm.openTimePicker('start')
+  assert.equal(domCase.vm.activeTimePicker.value, 'start')
+  assert.equal(domCase.vm.subjectMenuOpen.value, false)
+  assert.equal(domCase.vm.timePanelStyle.value.position, 'fixed')
+  assert.equal(domCase.vm.timePanelStyle.value.top, '251px')
+
+  domCase.vm.selectTimePart('hour', '15')
+  domCase.vm.selectTimePart('minute', '45')
+  assert.equal(domCase.vm.form.startTime, '15:45')
+
+  domCase.vm.form.endTime = '23:59'
+  domCase.vm.openTimePicker('end')
+  assert.equal(domCase.vm.timePanelStyle.value.bottom, '75px')
+  assert.equal(domCase.vm.activeMinuteOptions.value.at(-1), '59')
+
+  docListeners.mousedown({ target: timePanelOptionEl })
+  assert.equal(domCase.vm.activeTimePicker.value, 'end')
+
+  docListeners.mousedown({ target: insideOtherEl })
+  assert.equal(domCase.vm.activeTimePicker.value, null)
+
+  domCase.vm.openTimePicker('start')
+  winListeners.keydown({ key: 'Escape' })
+  assert.equal(domCase.vm.activeTimePicker.value, null)
+
+  domCase.vm.openTimePicker('start')
+  domCase.vm.handlePopoverScroll()
+  assert.equal(domCase.vm.activeTimePicker.value, null)
+
+  domCase.vm.form.startTime = '9:30'
+  domCase.vm.normalizeTimeField('start')
+  assert.equal(domCase.vm.form.startTime, '09:30')
+
+  domCase.props.saving = true
+  domCase.vm.openTimePicker('start')
+  assert.equal(domCase.vm.activeTimePicker.value, null)
+  domCase.props.saving = false
 })
 
 test('Timeline loginGeneration fences discard stale completions across save/toggle/unschedule/delete and dedupe deletes', async (t) => {

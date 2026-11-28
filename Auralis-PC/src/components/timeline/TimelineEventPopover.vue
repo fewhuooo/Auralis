@@ -91,6 +91,10 @@ const ESTIMATED_POPOVER_HEIGHT = 436
 const VIEWPORT_PADDING = 16
 const ANCHOR_GAP = 10
 const POPOVER_DATE_POPPER_SELECTOR = '.timeline-popover-date-popper'
+const POPOVER_SUBJECT_MENU_SELECTOR = '.timeline-popover-subject-menu'
+const POPOVER_TIME_PANEL_SELECTOR = '.timeline-popover-time-panel'
+const HOUR_OPTIONS = Array.from({ length: 24 }, (_, hour) => String(hour).padStart(2, '0'))
+const BASE_MINUTE_OPTIONS = [0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55] as const
 const DURATION_STOPS = [
   { minutes: 15, label: '15m' },
   { minutes: 30, label: '30m' },
@@ -108,8 +112,16 @@ const TRACK_INSET_PX = 3
 const popoverRef = ref<HTMLElement | null>(null)
 const titleInputRef = ref<HTMLInputElement | null>(null)
 const subjectSelectRef = ref<HTMLElement | null>(null)
+const subjectTriggerRef = ref<HTMLElement | null>(null)
+const subjectMenuRef = ref<HTMLElement | null>(null)
+const startTimeFieldRef = ref<HTMLElement | null>(null)
+const endTimeFieldRef = ref<HTMLElement | null>(null)
+const timePanelRef = ref<HTMLElement | null>(null)
 const sliderTrackRef = ref<HTMLElement | null>(null)
 const subjectMenuOpen = ref(false)
+const activeTimePicker = ref<'start' | 'end' | null>(null)
+const subjectMenuStyle = ref<Record<string, string>>({})
+const timePanelStyle = ref<Record<string, string>>({})
 const isDraggingDuration = ref(false)
 const dragThumbLeftPx = ref<number | null>(null)
 const validationError = ref('')
@@ -172,6 +184,27 @@ const scheduledDurationMinutes = computed(() => {
   const endMin = parseClockMinutes(form.endTime)
   if (startMin === null || endMin === null || endMin <= startMin) return null
   return endMin - startMin
+})
+
+const activeTimeParts = computed(() => {
+  const raw = activeTimePicker.value === 'end' ? form.endTime : form.startTime
+  const parsed = parseClockMinutes(raw)
+  if (parsed === null) return { hour: '09', minute: '00' }
+  return {
+    hour: String(Math.floor(parsed / 60)).padStart(2, '0'),
+    minute: String(parsed % 60).padStart(2, '0'),
+  }
+})
+
+const activeMinuteOptions = computed(() => {
+  const mins = new Set<number>(BASE_MINUTE_OPTIONS)
+  const currentMin = Number(activeTimeParts.value.minute)
+  if (Number.isInteger(currentMin) && currentMin >= 0 && currentMin <= 59) {
+    mins.add(currentMin)
+  }
+  return Array.from(mins)
+    .sort((a, b) => a - b)
+    .map((minute) => String(minute).padStart(2, '0'))
 })
 
 const lockedBadgeLabel = computed(() => {
@@ -267,6 +300,7 @@ function closePopover(): void {
   if (props.saving) return
   stopDurationDrag()
   subjectMenuOpen.value = false
+  activeTimePicker.value = null
   confirmingDelete.value = false
   emit('update:modelValue', false)
 }
@@ -364,9 +398,164 @@ function setScheduleMode(scheduled: boolean): void {
   validationError.value = ''
 }
 
+function updateSubjectMenuPosition(): void {
+  const triggerEl = subjectTriggerRef.value
+  if (!triggerEl) return
+  const rect = triggerEl.getBoundingClientRect()
+  const viewportHeight = viewportSize.value.height
+  const viewportWidth = viewportSize.value.width
+  const gap = 5
+  const edgePad = 12
+  const spaceBelow = viewportHeight - rect.bottom - gap - edgePad
+  const spaceAbove = rect.top - gap - edgePad
+  const width = Math.min(rect.width, Math.max(160, viewportWidth - edgePad * 2))
+  const left = Math.min(
+    Math.max(edgePad, rect.left),
+    Math.max(edgePad, viewportWidth - width - edgePad),
+  )
+
+  if (spaceBelow >= 170 || spaceBelow >= spaceAbove) {
+    const maxHeight = Math.max(112, Math.min(220, Math.floor(spaceBelow)))
+    subjectMenuStyle.value = {
+      position: 'fixed',
+      top: `${Math.round(rect.bottom + gap)}px`,
+      left: `${Math.round(left)}px`,
+      width: `${Math.round(width)}px`,
+      maxHeight: `${maxHeight}px`,
+      zIndex: '2700',
+    }
+    return
+  }
+
+  const maxHeight = Math.max(112, Math.min(220, Math.floor(spaceAbove)))
+  subjectMenuStyle.value = {
+    position: 'fixed',
+    bottom: `${Math.round(viewportHeight - rect.top + gap)}px`,
+    left: `${Math.round(left)}px`,
+    width: `${Math.round(width)}px`,
+    maxHeight: `${maxHeight}px`,
+    zIndex: '2700',
+  }
+}
+
 function toggleSubjectMenu(): void {
   if (props.saving) return
   subjectMenuOpen.value = !subjectMenuOpen.value
+  if (!subjectMenuOpen.value) return
+  activeTimePicker.value = null
+  updateSubjectMenuPosition()
+  void nextTick(() => {
+    if (subjectMenuOpen.value) {
+      updateSubjectMenuPosition()
+    }
+  })
+}
+
+function updateTimePickerPosition(): void {
+  const field = activeTimePicker.value
+  if (!field) return
+  const anchorEl = field === 'start' ? startTimeFieldRef.value : endTimeFieldRef.value
+  if (!anchorEl) return
+
+  const rect = anchorEl.getBoundingClientRect()
+  const viewportHeight = viewportSize.value.height
+  const viewportWidth = viewportSize.value.width
+  const panelWidth = Math.max(156, Math.min(184, Math.round(rect.width)))
+  const panelHeight = 224
+  const gap = 5
+  const edgePad = 12
+  const left = Math.min(
+    Math.max(edgePad, rect.left),
+    Math.max(edgePad, viewportWidth - panelWidth - edgePad),
+  )
+  const spaceBelow = viewportHeight - rect.bottom - gap - edgePad
+  const spaceAbove = rect.top - gap - edgePad
+
+  if (spaceBelow >= 180 || spaceBelow >= spaceAbove) {
+    const maxHeight = Math.max(140, Math.min(panelHeight, Math.floor(spaceBelow)))
+    timePanelStyle.value = {
+      position: 'fixed',
+      top: `${Math.round(rect.bottom + gap)}px`,
+      left: `${Math.round(left)}px`,
+      width: `${panelWidth}px`,
+      height: `${maxHeight}px`,
+      maxHeight: `${maxHeight}px`,
+      zIndex: '2700',
+    }
+    return
+  }
+
+  const maxHeight = Math.max(140, Math.min(panelHeight, Math.floor(spaceAbove)))
+  timePanelStyle.value = {
+    position: 'fixed',
+    bottom: `${Math.round(viewportHeight - rect.top + gap)}px`,
+    left: `${Math.round(left)}px`,
+    width: `${panelWidth}px`,
+    height: `${maxHeight}px`,
+    maxHeight: `${maxHeight}px`,
+    zIndex: '2700',
+  }
+}
+
+function openTimePicker(field: 'start' | 'end'): void {
+  if (props.saving || isScheduleLocked.value) return
+  subjectMenuOpen.value = false
+  activeTimePicker.value = field
+  updateTimePickerPosition()
+  void nextTick(() => {
+    if (activeTimePicker.value !== field) return
+    updateTimePickerPosition()
+    timePanelRef.value?.querySelectorAll?.('.time-panel-option.is-selected')?.forEach((node) => {
+      const optionEl = node as { scrollIntoView?: (options?: ScrollIntoViewOptions) => void }
+      optionEl.scrollIntoView?.({ block: 'center' })
+    })
+  })
+}
+
+function toggleTimePicker(field: 'start' | 'end'): void {
+  if (props.saving || isScheduleLocked.value) return
+  if (activeTimePicker.value === field) {
+    activeTimePicker.value = null
+    return
+  }
+  openTimePicker(field)
+}
+
+function selectTimePart(part: 'hour' | 'minute', value: string): void {
+  if (props.saving || isScheduleLocked.value || !activeTimePicker.value) return
+  const nextHour = part === 'hour' ? value : activeTimeParts.value.hour
+  const nextMinute = part === 'minute' ? value : activeTimeParts.value.minute
+  const nextClock = `${nextHour}:${nextMinute}`
+  if (activeTimePicker.value === 'start') {
+    form.startTime = nextClock
+  } else {
+    form.endTime = nextClock
+  }
+  validationError.value = ''
+}
+
+function normalizeTimeField(field: 'start' | 'end'): void {
+  const current = field === 'start' ? form.startTime : form.endTime
+  const match = /^(\d{1,2}):(\d{2})$/.exec(current.trim())
+  if (!match) return
+  const hours = Number(match[1])
+  const mins = Number(match[2])
+  if (hours < 0 || hours > 23 || mins < 0 || mins > 59) return
+  const formatted = `${String(hours).padStart(2, '0')}:${String(mins).padStart(2, '0')}`
+  if (field === 'start') {
+    form.startTime = formatted
+    return
+  }
+  form.endTime = formatted
+}
+
+function handlePopoverScroll(): void {
+  if (subjectMenuOpen.value) {
+    subjectMenuOpen.value = false
+  }
+  if (activeTimePicker.value) {
+    activeTimePicker.value = null
+  }
 }
 
 function selectSubject(subjectId: string): void {
@@ -381,6 +570,7 @@ function hydrateForm(): void {
     validationError.value = ''
     confirmingDelete.value = false
     subjectMenuOpen.value = false
+    activeTimePicker.value = null
     const now = props.currentNow ?? new Date()
 
     if (props.mode === 'edit' && props.task) {
@@ -471,6 +661,7 @@ watch(
     if (!visible) {
       stopDurationDrag()
       subjectMenuOpen.value = false
+      activeTimePicker.value = null
       confirmingDelete.value = false
       return
     }
@@ -504,6 +695,7 @@ watch(
     }
     const startMin = parseClockMinutes(form.startTime)
     const endMin = parseClockMinutes(form.endTime)
+    activeTimePicker.value = null
     if (startMin !== null && endMin !== null && endMin > startMin) {
       form.durationMinutes = clampDurationMinutes(endMin - startMin)
     }
@@ -555,6 +747,12 @@ const popoverStyle = computed(() => {
 function handleViewportResize(): void {
   if (typeof window === 'undefined') return
   viewportSize.value = { width: window.innerWidth, height: window.innerHeight }
+  if (subjectMenuOpen.value) {
+    updateSubjectMenuPosition()
+  }
+  if (activeTimePicker.value) {
+    updateTimePickerPosition()
+  }
 }
 
 function handleDocumentMouseDown(event: MouseEvent): void {
@@ -562,10 +760,19 @@ function handleDocumentMouseDown(event: MouseEvent): void {
   const target = event.target
   if (!(target instanceof Element)) return
   if (target.closest(POPOVER_DATE_POPPER_SELECTOR)) return
+  if (subjectMenuRef.value?.contains(target) || target.closest(POPOVER_SUBJECT_MENU_SELECTOR)) return
+  if (timePanelRef.value?.contains(target) || target.closest(POPOVER_TIME_PANEL_SELECTOR)) return
 
   if (popoverRef.value?.contains(target)) {
     if (subjectMenuOpen.value && !subjectSelectRef.value?.contains(target)) {
       subjectMenuOpen.value = false
+    }
+    if (
+      activeTimePicker.value
+      && !startTimeFieldRef.value?.contains(target)
+      && !endTimeFieldRef.value?.contains(target)
+    ) {
+      activeTimePicker.value = null
     }
     return
   }
@@ -575,8 +782,9 @@ function handleDocumentMouseDown(event: MouseEvent): void {
 
 function handleKeyDown(event: KeyboardEvent): void {
   if (!props.modelValue || props.saving || event.key !== 'Escape') return
-  if (subjectMenuOpen.value) {
+  if (subjectMenuOpen.value || activeTimePicker.value) {
     subjectMenuOpen.value = false
+    activeTimePicker.value = null
     return
   }
   closePopover()
@@ -719,6 +927,7 @@ function handleDeleteClick(): void {
       :style="popoverStyle"
       role="dialog"
       aria-modal="false"
+      @scroll="handlePopoverScroll"
     >
       <div class="popover-header">
         <div v-if="!isScheduleLocked" class="mode-tabs" role="tablist">
@@ -821,19 +1030,69 @@ function handleDeleteClick(): void {
               @update:model-value="form.scheduledDate = normalizePickerDate($event)"
             />
             <div class="time-range-row">
-              <input
-                v-model="form.startTime"
-                type="time"
-                class="time-range-input"
-                :disabled="saving || isScheduleLocked"
-              />
+              <div
+                ref="startTimeFieldRef"
+                class="time-picker-field"
+                :class="{ 'is-open': activeTimePicker === 'start', 'is-disabled': saving || isScheduleLocked }"
+              >
+                <input
+                  v-model="form.startTime"
+                  type="text"
+                  inputmode="numeric"
+                  maxlength="5"
+                  placeholder="HH:mm"
+                  class="time-field-input"
+                  :disabled="saving || isScheduleLocked"
+                  :aria-label="t({ 'zh-CN': '开始时间', en: 'Start time', ja: '開始時刻' })"
+                  @focus="openTimePicker('start')"
+                  @click="openTimePicker('start')"
+                  @blur="normalizeTimeField('start')"
+                />
+                <button
+                  type="button"
+                  class="time-field-btn"
+                  tabindex="-1"
+                  :disabled="saving || isScheduleLocked"
+                  :aria-label="t({ 'zh-CN': '选择开始时间', en: 'Choose start time', ja: '開始時刻を選択' })"
+                  @mousedown.prevent
+                  @click="toggleTimePicker('start')"
+                >
+                  <IconClock :size="14" />
+                </button>
+              </div>
+
               <span class="time-arrow" aria-hidden="true">→</span>
-              <input
-                v-model="form.endTime"
-                type="time"
-                class="time-range-input"
-                :disabled="saving || isScheduleLocked"
-              />
+
+              <div
+                ref="endTimeFieldRef"
+                class="time-picker-field"
+                :class="{ 'is-open': activeTimePicker === 'end', 'is-disabled': saving || isScheduleLocked }"
+              >
+                <input
+                  v-model="form.endTime"
+                  type="text"
+                  inputmode="numeric"
+                  maxlength="5"
+                  placeholder="HH:mm"
+                  class="time-field-input"
+                  :disabled="saving || isScheduleLocked"
+                  :aria-label="t({ 'zh-CN': '结束时间', en: 'End time', ja: '終了時刻' })"
+                  @focus="openTimePicker('end')"
+                  @click="openTimePicker('end')"
+                  @blur="normalizeTimeField('end')"
+                />
+                <button
+                  type="button"
+                  class="time-field-btn"
+                  tabindex="-1"
+                  :disabled="saving || isScheduleLocked"
+                  :aria-label="t({ 'zh-CN': '选择结束时间', en: 'Choose end time', ja: '終了時刻を選択' })"
+                  @mousedown.prevent
+                  @click="toggleTimePicker('end')"
+                >
+                  <IconClock :size="14" />
+                </button>
+              </div>
             </div>
           </div>
 
@@ -890,6 +1149,7 @@ function handleDeleteClick(): void {
             <span class="popover-col-label">{{ t({ 'zh-CN': '学科', en: 'Subject', ja: '科目' }) }}</span>
             <div class="subject-dropdown">
               <button
+                ref="subjectTriggerRef"
                 type="button"
                 class="subject-trigger"
                 :class="{ 'is-open': subjectMenuOpen, 'is-placeholder': !form.subjectId }"
@@ -901,33 +1161,6 @@ function handleDeleteClick(): void {
                 <span class="subject-trigger-text">{{ selectedSubjectLabel }}</span>
                 <IconChevronDown :size="14" class="subject-trigger-chevron" />
               </button>
-
-              <div v-if="subjectMenuOpen" class="subject-menu" role="listbox">
-                <button
-                  type="button"
-                  role="option"
-                  class="subject-option"
-                  :class="{ 'is-selected': form.subjectId === '' }"
-                  :aria-selected="form.subjectId === ''"
-                  @click="selectSubject('')"
-                >
-                  <span>{{ t({ 'zh-CN': '不关联学科', en: 'No subject', ja: '科目なし' }) }}</span>
-                  <IconCheck v-if="form.subjectId === ''" :size="13" class="subject-option-check" />
-                </button>
-                <button
-                  v-for="subject in subjects"
-                  :key="subject.id"
-                  type="button"
-                  role="option"
-                  class="subject-option"
-                  :class="{ 'is-selected': form.subjectId === subject.id }"
-                  :aria-selected="form.subjectId === subject.id"
-                  @click="selectSubject(subject.id)"
-                >
-                  <span>{{ subject.name }}</span>
-                  <IconCheck v-if="form.subjectId === subject.id" :size="13" class="subject-option-check" />
-                </button>
-              </div>
             </div>
           </div>
 
@@ -1045,6 +1278,85 @@ function handleDeleteClick(): void {
           </button>
         </div>
       </form>
+    </div>
+
+    <div
+      v-if="modelValue && subjectMenuOpen"
+      ref="subjectMenuRef"
+      class="subject-menu timeline-popover-subject-menu"
+      :style="subjectMenuStyle"
+      role="listbox"
+    >
+      <button
+        type="button"
+        role="option"
+        class="subject-option"
+        :class="{ 'is-selected': form.subjectId === '' }"
+        :aria-selected="form.subjectId === ''"
+        @click="selectSubject('')"
+      >
+        <span>{{ t({ 'zh-CN': '不关联学科', en: 'No subject', ja: '科目なし' }) }}</span>
+        <IconCheck v-if="form.subjectId === ''" :size="13" class="subject-option-check" />
+      </button>
+      <button
+        v-for="subject in subjects"
+        :key="subject.id"
+        type="button"
+        role="option"
+        class="subject-option"
+        :class="{ 'is-selected': form.subjectId === subject.id }"
+        :aria-selected="form.subjectId === subject.id"
+        @click="selectSubject(subject.id)"
+      >
+        <span>{{ subject.name }}</span>
+        <IconCheck v-if="form.subjectId === subject.id" :size="13" class="subject-option-check" />
+      </button>
+    </div>
+
+    <div
+      v-if="modelValue && form.isScheduled && activeTimePicker"
+      ref="timePanelRef"
+      class="time-picker-panel timeline-popover-time-panel"
+      :style="timePanelStyle"
+      role="dialog"
+      :aria-label="
+        activeTimePicker === 'start'
+          ? t({ 'zh-CN': '选择开始时间', en: 'Select start time', ja: '開始時刻を選択' })
+          : t({ 'zh-CN': '选择结束时间', en: 'Select end time', ja: '終了時刻を選択' })
+      "
+    >
+      <div class="time-panel-header">
+        <span>{{ t({ 'zh-CN': '时', en: 'Hr', ja: '時' }) }}</span>
+        <span>{{ t({ 'zh-CN': '分', en: 'Min', ja: '分' }) }}</span>
+      </div>
+      <div class="time-panel-columns">
+        <div class="time-panel-col">
+          <button
+            v-for="hour in HOUR_OPTIONS"
+            :key="hour"
+            type="button"
+            class="time-panel-option"
+            :class="{ 'is-selected': activeTimeParts.hour === hour }"
+            @mousedown.prevent
+            @click="selectTimePart('hour', hour)"
+          >
+            {{ hour }}
+          </button>
+        </div>
+        <div class="time-panel-col">
+          <button
+            v-for="minute in activeMinuteOptions"
+            :key="minute"
+            type="button"
+            class="time-panel-option"
+            :class="{ 'is-selected': activeTimeParts.minute === minute }"
+            @mousedown.prevent
+            @click="selectTimePart('minute', minute)"
+          >
+            {{ minute }}
+          </button>
+        </div>
+      </div>
     </div>
   </Teleport>
 </template>
@@ -1377,30 +1689,74 @@ function handleDeleteClick(): void {
   gap: 8px;
 }
 
-.time-range-input {
-  width: 100%;
+.time-picker-field {
+  display: flex;
+  align-items: center;
+  height: 36px;
   min-width: 0;
   box-sizing: border-box;
-  height: 36px;
   border-radius: 8px;
   border: 1px solid var(--border-subtle, #ECE4D7);
   background: var(--color-bg-tertiary, #FAF7F2);
-  padding: 0 10px;
+  padding: 0 8px 0 11px;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.time-picker-field:hover:not(.is-disabled) {
+  border-color: var(--border-default, #D8CDBB);
+}
+
+.time-picker-field.is-open,
+.time-picker-field:focus-within:not(.is-disabled) {
+  border-color: var(--color-zen-sage, #8B9A6E);
+  box-shadow: 0 0 0 2px rgba(139, 154, 110, 0.15);
+}
+
+.time-picker-field.is-disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.time-field-input {
+  width: 100%;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  padding: 0;
   font-size: 13px;
   font-weight: 500;
   font-variant-numeric: tabular-nums;
   color: var(--text-primary);
   outline: none;
-  transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
-.time-range-input:focus {
-  border-color: var(--color-zen-sage, #8B9A6E);
-  box-shadow: 0 0 0 2px rgba(139, 154, 110, 0.15);
+.time-field-input::placeholder {
+  color: var(--text-muted);
 }
 
-.time-range-input:disabled {
-  opacity: 0.6;
+.time-field-input:disabled {
+  cursor: not-allowed;
+}
+
+.time-field-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: color 0.14s ease;
+}
+
+.time-field-btn:hover:not(:disabled),
+.time-picker-field.is-open .time-field-btn {
+  color: var(--color-sage-dark, #76855B);
+}
+
+.time-field-btn:disabled {
   cursor: not-allowed;
 }
 
@@ -1408,6 +1764,79 @@ function handleDeleteClick(): void {
   font-size: 12px;
   color: var(--text-muted);
   user-select: none;
+}
+
+.time-picker-panel {
+  position: fixed;
+  z-index: 2700;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle, #ECE4D7);
+  background: var(--modal-bg, var(--color-bg-card, #FAF7F2));
+  box-shadow: 0 16px 32px -8px rgba(45, 38, 30, 0.18), 0 4px 12px -4px rgba(45, 38, 30, 0.08);
+  overflow: hidden;
+  color: var(--text-primary);
+}
+
+.time-panel-header {
+  flex-shrink: 0;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border-subtle, #ECE4D7);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  text-align: center;
+}
+
+.time-panel-columns {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+}
+
+.time-panel-col {
+  height: 100%;
+  overflow-y: auto;
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb, rgba(139, 154, 110, 0.3)) transparent;
+}
+
+.time-panel-col:first-child {
+  border-right: 1px solid var(--border-subtle, #ECE4D7);
+}
+
+.time-panel-option {
+  width: 100%;
+  flex-shrink: 0;
+  border: none;
+  background: transparent;
+  border-radius: 6px;
+  height: 28px;
+  font-size: 12.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.time-panel-option:hover {
+  background: rgba(139, 154, 110, 0.1);
+}
+
+.time-panel-option.is-selected {
+  background: rgba(139, 154, 110, 0.18);
+  color: var(--color-sage-dark, #76855B);
+  font-weight: 700;
 }
 
 .popover-input-shell {
@@ -1526,18 +1955,17 @@ function handleDeleteClick(): void {
 }
 
 .subject-menu {
-  position: absolute;
-  top: calc(100% + 5px);
-  left: 0;
-  right: 0;
-  z-index: 20;
-  max-height: 184px;
+  position: fixed;
+  z-index: 2700;
   overflow-y: auto;
+  box-sizing: border-box;
   padding: 4px;
   border-radius: 8px;
   border: 1px solid var(--border-subtle, #ECE4D7);
   background: var(--modal-bg, var(--color-bg-card, #FAF7F2));
   box-shadow: 0 14px 28px -8px rgba(45, 38, 30, 0.16);
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb, rgba(139, 154, 110, 0.3)) transparent;
 }
 
 .subject-option {
@@ -1794,7 +2222,7 @@ function handleDeleteClick(): void {
   border-color: rgba(242, 236, 226, 0.12);
 }
 
-:global(html.dark) .time-range-input,
+:global(html.dark) .time-picker-field,
 :global(html.dark) .popover-input-shell,
 :global(html.dark) .subject-trigger,
 :global(html.dark) .popover-control {
@@ -1802,9 +2230,24 @@ function handleDeleteClick(): void {
   border-color: rgba(242, 236, 226, 0.12);
 }
 
-:global(html.dark) .subject-menu {
-  background: #28241E;
+:global(html.dark) .subject-menu,
+:global(html.dark) .time-picker-panel {
+  background: #24211C;
   border-color: rgba(242, 236, 226, 0.14);
+}
+
+:global(html.dark) .time-panel-header,
+:global(html.dark) .time-panel-col:first-child {
+  border-color: rgba(242, 236, 226, 0.08);
+}
+
+:global(html.dark) .time-panel-option:hover {
+  background: rgba(154, 176, 143, 0.14);
+}
+
+:global(html.dark) .time-panel-option.is-selected {
+  background: rgba(154, 176, 143, 0.22);
+  color: #9AB08F;
 }
 
 :global(html.dark) :deep(.zen-date-picker.popover-date-picker .el-input__wrapper) {
