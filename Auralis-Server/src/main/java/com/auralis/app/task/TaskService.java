@@ -267,7 +267,7 @@ public class TaskService {
                 entity.getId(), entity.getSubjectId(), entity.getTitle(), entity.getDescription(), entity.getStatus(),
                 entity.getScheduledAt(), entity.getDueAt(), entity.getDurationMinutes(), entity.getLocation(),
                 entity.getSortKey(), entity.getVersion(), entity.getCreatedAt(),
-                entity.getUpdatedAt(), entity.getDeletedAt());
+                entity.getUpdatedAt(), entity.getCompletedAt(), entity.getDeletedAt());
     }
 
     private void publishChange(UUID userId, TaskView view, String mutationType) {

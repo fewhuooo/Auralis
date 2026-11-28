@@ -1,5 +1,6 @@
 package com.auralis.app.subject;
 
+import com.auralis.app.identity.IdentityService;
 import com.auralis.app.shared.error.DomainException;
 import com.auralis.app.shared.domain.CoreResourceInsert;
 import com.auralis.app.shared.domain.ResourceDeletedEvent;
@@ -22,30 +23,40 @@ import java.util.UUID;
 @Service
 public class SubjectService {
 
+    private static final int MAX_NAME_LENGTH = 120;
+    private static final int MAX_DESCRIPTION_LENGTH = 2000;
+    private static final int MAX_ICON_KEY_LENGTH = 64;
+    private static final int MAX_SORT_KEY_LENGTH = 128;
+
     private final SubjectRepository subjectRepository;
     private final CoreResourceInsert resourceInsert;
     private final SubjectLockCoordinator subjectLockCoordinator;
+    private final IdentityService identityService;
     private final ApplicationEventPublisher eventPublisher;
 
     public SubjectService(
             SubjectRepository subjectRepository,
             CoreResourceInsert resourceInsert,
             SubjectLockCoordinator subjectLockCoordinator,
+            IdentityService identityService,
             ApplicationEventPublisher eventPublisher) {
         this.subjectRepository = subjectRepository;
         this.resourceInsert = resourceInsert;
         this.subjectLockCoordinator = subjectLockCoordinator;
+        this.identityService = identityService;
         this.eventPublisher = eventPublisher;
     }
 
-    @Transactional
+    @Transactional(noRollbackFor = DomainException.class)
     public SubjectView create(UUID userId, SubjectCommand command) {
         return create(userId, UUID.randomUUID(), command);
     }
 
     @Transactional(noRollbackFor = DomainException.class)
     public SubjectView create(UUID userId, UUID subjectId, SubjectCommand command) {
+        validateSubjectCommand(command);
         String name = requiredName(command.name());
+        identityService.lockUserForScheduling(userId);
         if (subjectRepository.existsByUserIdAndNameIgnoreCaseAndDeletedAtIsNull(userId, name)) {
             throw new DomainException("MUTATION_REJECTED", "Subject name is already used");
         }
@@ -99,11 +110,13 @@ public class SubjectService {
 
     @Transactional(noRollbackFor = DomainException.class)
     public SubjectView update(UUID userId, UUID id, long baseVersion, SubjectCommand command) {
+        validateSubjectCommand(command);
+        String name = requiredName(command.name());
+        identityService.lockUserForScheduling(userId);
         subjectLockCoordinator.lockSubjects(userId, List.of(id));
         SubjectEntity entity = mutable(userId, id);
         requireActive(entity);
         requireVersion(entity, baseVersion);
-        String name = requiredName(command.name());
         if (!entity.getName().equalsIgnoreCase(name)
                 && subjectRepository.existsByUserIdAndNameIgnoreCaseAndDeletedAtIsNull(userId, name)) {
             throw new DomainException("MUTATION_REJECTED", "Subject name is already used");
@@ -114,7 +127,7 @@ public class SubjectService {
         return result;
     }
 
-    @Transactional
+    @Transactional(noRollbackFor = DomainException.class)
     public void delete(UUID userId, UUID id, long baseVersion) {
         subjectLockCoordinator.lockSubjects(userId, List.of(id));
         SubjectEntity entity = mutable(userId, id);
@@ -128,6 +141,7 @@ public class SubjectService {
 
     @Transactional(noRollbackFor = DomainException.class)
     public SubjectView restore(UUID userId, UUID id, long baseVersion) {
+        identityService.lockUserForScheduling(userId);
         subjectLockCoordinator.lockSubjectsIncludingDeleted(userId, List.of(id));
         SubjectEntity entity = mutable(userId, id);
         if (entity.getDeletedAt() == null) {
@@ -189,6 +203,25 @@ public class SubjectService {
     private void requireVersion(SubjectEntity entity, long baseVersion) {
         if (entity.getVersion() != baseVersion) {
             throw new DomainException("RESOURCE_VERSION_CONFLICT", "Subject version does not match", view(entity));
+        }
+    }
+
+    private void validateSubjectCommand(SubjectCommand command) {
+        if (command == null) {
+            throw new DomainException("VALIDATION_FAILED", "Subject command is required");
+        }
+        String trimmedName = requiredName(command.name());
+        if (trimmedName.length() > MAX_NAME_LENGTH) {
+            throw new DomainException("VALIDATION_FAILED", "Subject name must be at most 120 characters");
+        }
+        if (command.description() != null && command.description().length() > MAX_DESCRIPTION_LENGTH) {
+            throw new DomainException("VALIDATION_FAILED", "Subject description must be at most 2000 characters");
+        }
+        if (command.iconKey() != null && command.iconKey().length() > MAX_ICON_KEY_LENGTH) {
+            throw new DomainException("VALIDATION_FAILED", "Subject iconKey must be at most 64 characters");
+        }
+        if (command.sortKey() != null && command.sortKey().length() > MAX_SORT_KEY_LENGTH) {
+            throw new DomainException("VALIDATION_FAILED", "Subject sortKey must be at most 128 characters");
         }
     }
 

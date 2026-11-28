@@ -71,11 +71,12 @@ public final class TaskDtos {
             long version,
             Instant createdAt,
             Instant updatedAt,
+            Instant completedAt,
             Instant deletedAt) {
         static Response from(TaskView view) {
             return new Response(view.id(), view.subjectId(), view.title(), view.description(), view.status(),
                     view.scheduledAt(), view.dueAt(), view.durationMinutes(), view.location(), view.sortKey(),
-                    view.version(), view.createdAt(), view.updatedAt(), view.deletedAt());
+                    view.version(), view.createdAt(), view.updatedAt(), view.completedAt(), view.deletedAt());
         }
     }
 }

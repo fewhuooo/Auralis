@@ -530,6 +530,40 @@ class SyncServiceTests {
     }
 
     @Test
+    void pushValidatesSubjectFieldLengthsWithoutBreakingBatch() {
+        AuthResult auth = register("sync-subject-validation");
+        UUID userId = auth.user().id();
+        UUID validId = UUID.randomUUID();
+
+        var oversizedName = objectMapper.createObjectNode().put("name", "n".repeat(121));
+        var oversizedDesc = objectMapper.createObjectNode().put("name", "Valid").put("description", "d".repeat(2001));
+        var oversizedIcon = objectMapper.createObjectNode().put("name", "Valid").put("iconKey", "i".repeat(65));
+        var oversizedSort = objectMapper.createObjectNode().put("name", "Valid").put("sortKey", "s".repeat(129));
+        var validCreate = objectMapper.createObjectNode().put("name", "Algebra").put("sortKey", "001");
+
+        var pushResults = syncService.push(userId, auth.serverDeviceId(), List.of(
+                new SyncMutation("sub-over-name", SyncResourceType.SUBJECT, UUID.randomUUID(), SyncMutationType.CREATE, 0, oversizedName),
+                new SyncMutation("sub-over-desc", SyncResourceType.SUBJECT, UUID.randomUUID(), SyncMutationType.CREATE, 0, oversizedDesc),
+                new SyncMutation("sub-over-icon", SyncResourceType.SUBJECT, UUID.randomUUID(), SyncMutationType.CREATE, 0, oversizedIcon),
+                new SyncMutation("sub-over-sort", SyncResourceType.SUBJECT, UUID.randomUUID(), SyncMutationType.CREATE, 0, oversizedSort),
+                new SyncMutation("sub-valid-create", SyncResourceType.SUBJECT, validId, SyncMutationType.CREATE, 0, validCreate)));
+
+        assertThat(pushResults).hasSize(5);
+        assertThat(pushResults.subList(0, 4)).allSatisfy(item -> {
+            assertThat(item.decision()).isEqualTo(MutationDecision.REJECTED);
+            assertThat(item.code()).isEqualTo("VALIDATION_FAILED");
+        });
+        assertThat(pushResults.get(4).decision()).isEqualTo(MutationDecision.APPLIED);
+
+        var oversizedUpdate = objectMapper.createObjectNode().put("name", "u".repeat(121));
+        var updateResult = syncService.push(userId, auth.serverDeviceId(), List.of(
+                new SyncMutation("sub-over-update", SyncResourceType.SUBJECT, validId, SyncMutationType.UPDATE, 0, oversizedUpdate))).getFirst();
+        assertThat(updateResult.decision()).isEqualTo(MutationDecision.REJECTED);
+        assertThat(updateResult.code()).isEqualTo("VALIDATION_FAILED");
+        assertThat(subjectService.get(userId, validId).name()).isEqualTo("Algebra");
+    }
+
+    @Test
     void snapshotContainsDeletedResourceTombstones() {
         AuthResult auth = register("sync-snapshot");
         UUID subjectId = subjectService.create(auth.user().id(), new SubjectCommand(

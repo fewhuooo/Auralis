@@ -3402,6 +3402,10 @@
             "type" : "string",
             "format" : "date-time"
           },
+          "completedAt" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
           "deletedAt" : {
             "type" : "string",
             "format" : "date-time"
@@ -5365,54 +5369,52 @@
           "float" : {
             "type" : "boolean"
           },
+          "container" : {
+            "type" : "boolean"
+          },
           "missingNode" : {
             "type" : "boolean"
           },
           "object" : {
             "type" : "boolean"
           },
-          "container" : {
-            "type" : "boolean"
-          },
-          "string" : {
-            "type" : "boolean"
-          },
-          "pojo" : {
-            "type" : "boolean"
-          },
-          "int" : {
-            "type" : "boolean"
-          },
-          "boolean" : {
+          "floatingPointNumber" : {
             "type" : "boolean"
           },
           "short" : {
             "type" : "boolean"
           },
+          "int" : {
+            "type" : "boolean"
+          },
+          "string" : {
+            "type" : "boolean"
+          },
+          "number" : {
+            "type" : "boolean"
+          },
+          "double" : {
+            "type" : "boolean"
+          },
+          "pojo" : {
+            "type" : "boolean"
+          },
           "long" : {
             "type" : "boolean"
           },
-          "binary" : {
+          "boolean" : {
             "type" : "boolean"
           },
           "textual" : {
             "type" : "boolean",
             "deprecated" : true
           },
-          "double" : {
+          "binary" : {
             "type" : "boolean"
           },
-          "number" : {
-            "type" : "boolean"
-          },
-          "floatingPointNumber" : {
-            "type" : "boolean"
-          },
-          "bigInteger" : {
-            "type" : "boolean"
-          },
-          "bigDecimal" : {
-            "type" : "boolean"
+          "nodeType" : {
+            "type" : "string",
+            "enum" : [ "ARRAY", "BINARY", "BOOLEAN", "MISSING", "NULL", "NUMBER", "OBJECT", "POJO", "STRING" ]
           },
           "integralNumber" : {
             "type" : "boolean"
@@ -5420,9 +5422,11 @@
           "valueNode" : {
             "type" : "boolean"
           },
-          "nodeType" : {
-            "type" : "string",
-            "enum" : [ "ARRAY", "BINARY", "BOOLEAN", "MISSING", "NULL", "NUMBER", "OBJECT", "POJO", "STRING" ]
+          "bigDecimal" : {
+            "type" : "boolean"
+          },
+          "bigInteger" : {
+            "type" : "boolean"
           },
           "embeddedValue" : {
             "type" : "boolean"

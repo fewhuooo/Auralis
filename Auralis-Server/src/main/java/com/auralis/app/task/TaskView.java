@@ -17,5 +17,6 @@ public record TaskView(
         long version,
         Instant createdAt,
         Instant updatedAt,
+        Instant completedAt,
         Instant deletedAt) {
 }

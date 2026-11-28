@@ -1194,6 +1194,8 @@ export interface components {
             /** Format: date-time */
             updatedAt?: string;
             /** Format: date-time */
+            completedAt?: string;
+            /** Format: date-time */
             deletedAt?: string;
         };
         SourceUpdateRequest: {
@@ -1976,27 +1978,27 @@ export interface components {
             empty?: boolean;
             null?: boolean;
             float?: boolean;
+            container?: boolean;
             missingNode?: boolean;
             object?: boolean;
-            container?: boolean;
-            string?: boolean;
-            pojo?: boolean;
-            int?: boolean;
-            boolean?: boolean;
+            floatingPointNumber?: boolean;
             short?: boolean;
+            int?: boolean;
+            string?: boolean;
+            number?: boolean;
+            double?: boolean;
+            pojo?: boolean;
             long?: boolean;
-            binary?: boolean;
+            boolean?: boolean;
             /** @deprecated */
             textual?: boolean;
-            double?: boolean;
-            number?: boolean;
-            floatingPointNumber?: boolean;
-            bigInteger?: boolean;
-            bigDecimal?: boolean;
-            integralNumber?: boolean;
-            valueNode?: boolean;
+            binary?: boolean;
             /** @enum {string} */
             nodeType?: "ARRAY" | "BINARY" | "BOOLEAN" | "MISSING" | "NULL" | "NUMBER" | "OBJECT" | "POJO" | "STRING";
+            integralNumber?: boolean;
+            valueNode?: boolean;
+            bigDecimal?: boolean;
+            bigInteger?: boolean;
             embeddedValue?: boolean;
         };
         ReadingContext: {

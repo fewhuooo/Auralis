@@ -34,6 +34,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Instant;
 import java.util.List;
@@ -97,6 +98,9 @@ class CoreDomainServiceTests {
 
     @Autowired
     private UserRepository userRepository;
+
+    @Autowired
+    private TransactionTemplate transactionTemplate;
 
     @BeforeEach
     void cleanData() {
@@ -214,13 +218,69 @@ class CoreDomainServiceTests {
     @Test
     void activeSubjectNamesAreUniqueWithinAUser() {
         var result = register("unique");
-        subjectService.create(result.user().id(), new SubjectCommand("Physics", null, null, "001"));
+        UUID userId = result.user().id();
+        clearInvocations(identityService, subjectLockCoordinator);
+        SubjectView created = subjectService.create(userId, new SubjectCommand("Physics", null, null, "001"));
+        verify(identityService).lockUserForScheduling(userId);
 
-        assertThatThrownBy(() -> subjectService.create(result.user().id(),
+        assertThatThrownBy(() -> subjectService.create(userId,
                 new SubjectCommand(" physics ", null, null, "002")))
                 .isInstanceOf(DomainException.class)
                 .extracting(error -> ((DomainException) error).code())
                 .isEqualTo("MUTATION_REJECTED");
+
+        SubjectView math = subjectService.create(userId, new SubjectCommand("Math", null, null, "003"));
+        clearInvocations(identityService, subjectLockCoordinator);
+        SubjectView renamed = subjectService.update(userId, math.id(), math.version(),
+                new SubjectCommand("Calculus", null, null, "003"));
+        InOrder updateOrder = inOrder(identityService, subjectLockCoordinator);
+        updateOrder.verify(identityService).lockUserForScheduling(userId);
+        updateOrder.verify(subjectLockCoordinator).lockSubjects(userId, List.of(math.id()));
+
+        assertThatThrownBy(() -> subjectService.update(userId, renamed.id(), renamed.version(),
+                new SubjectCommand(" physics ", null, null, "003")))
+                .isInstanceOf(DomainException.class)
+                .extracting(error -> ((DomainException) error).code())
+                .isEqualTo("MUTATION_REJECTED");
+
+        subjectService.delete(userId, created.id(), created.version());
+        clearInvocations(identityService, subjectLockCoordinator);
+        subjectService.restore(userId, created.id(), created.version() + 1);
+        InOrder restoreOrder = inOrder(identityService, subjectLockCoordinator);
+        restoreOrder.verify(identityService).lockUserForScheduling(userId);
+        restoreOrder.verify(subjectLockCoordinator).lockSubjectsIncludingDeleted(userId, List.of(created.id()));
+    }
+
+    @Test
+    void taskViewExposesCompletedAtWhenDoneAndClearsWhenReopened() {
+        var owner = register("task-completed-at");
+        UUID userId = owner.user().id();
+        var created = taskService.create(userId, new TaskCommand(
+                null, "Read paper", null, TaskStatus.TODO, null, null, 30, null, "001"));
+        assertThat(created.completedAt()).isNull();
+
+        var done = taskService.update(userId, created.id(), created.version(), new TaskCommand(
+                null, "Read paper", null, TaskStatus.DONE, null, null, 30, null, "001"));
+        assertThat(done.completedAt()).isNotNull();
+
+        var reopened = taskService.update(userId, done.id(), done.version(), new TaskCommand(
+                null, "Read paper", null, TaskStatus.TODO, null, null, 30, null, "001"));
+        assertThat(reopened.completedAt()).isNull();
+    }
+
+    @Test
+    void subjectDeleteDoesNotMarkEnclosingTransactionRollbackOnlyOnDomainException() {
+        var owner = register("subject-delete-norollback");
+        UUID userId = owner.user().id();
+        SubjectView created = subjectService.create(userId, new SubjectCommand("Chemistry", null, null, "001"));
+
+        transactionTemplate.executeWithoutResult(status -> {
+            assertThatThrownBy(() -> subjectService.delete(userId, created.id(), created.version() + 99))
+                    .isInstanceOf(DomainException.class)
+                    .extracting(error -> ((DomainException) error).code())
+                    .isEqualTo("RESOURCE_VERSION_CONFLICT");
+            assertThat(status.isRollbackOnly()).isFalse();
+        });
     }
 
     @Test
