@@ -110,6 +110,7 @@ async function createFixture({ includeSubject = true, subjectName = '原学科�
 
 function createSaveHarness({ subjectStore, subject, formSubjectData = subject }) {
   const showSubjectModal = ref(true)
+  const subjectPopoverAnchor = ref(null)
   const selectedSubjectForEdit = ref(subject)
   const isSavingSubject = ref(false)
   const timers = []
@@ -122,6 +123,7 @@ function createSaveHarness({ subjectStore, subject, formSubjectData = subject })
   }
   const closeCreateSubject = setupCallback(hallScript, 'closeCreateSubject', {
     showSubjectModal,
+    subjectPopoverAnchor,
     selectedSubjectForEdit,
     isSavingSubject,
     setTimeout: deferredTimers,
@@ -129,7 +131,9 @@ function createSaveHarness({ subjectStore, subject, formSubjectData = subject })
   const openCreateSubject = setupCallback(hallScript, 'openCreateSubject', {
     selectedSubjectForEdit,
     showSubjectModal,
+    subjectPopoverAnchor,
     isSavingSubject,
+    closeCreateSubject,
   })
   const notify = (options) => notifications.push(options)
   notify.error = (options) => notifications.push(typeof options === 'string'
@@ -457,14 +461,18 @@ test('a pending edit ignores duplicate saves and cannot close or switch to anoth
   }
 })
 
-test('the Subject modal disables actions and blocks ModalShell close requests while saving', async () => {
+test('the Subject popover avoids fullscreen modal blocking and disables actions while saving', async () => {
   const modalText = await readFile(new URL('../src/components/subject/SubjectCreateModal.vue', import.meta.url), 'utf8')
   const template = modalText.slice(0, modalText.indexOf('<script setup'))
-  assert.match(template, /:prevent-close="(?:props\.)?saving"/)
-  const cancelButton = template.match(/<button[^>]*class="modal-btn modal-btn-secondary"[^>]*>/)?.[0]
-  const saveButton = template.match(/<button[^>]*class="modal-btn modal-btn-primary"[^>]*>/)?.[0]
+  assert.doesNotMatch(template, /<ModalShell/)
+  assert.match(template, /aria-modal="false"/)
+  const closeButton = template.match(/<button[\s\S]*?class="popover-close-btn"[\s\S]*?>/)?.[0]
+  const cancelButton = template.match(/<button[\s\S]*?class="popover-btn is-secondary"[\s\S]*?>/)?.[0]
+  const saveButton = template.match(/<button[\s\S]*?class="popover-btn is-primary"[\s\S]*?>/)?.[0]
+  assert.ok(closeButton)
   assert.ok(cancelButton)
   assert.ok(saveButton)
+  assert.match(closeButton, /:disabled="[^\"]*saving/)
   assert.match(cancelButton, /:disabled="[^\"]*saving/)
   assert.match(saveButton, /:disabled="[^\"]*saving/)
 
@@ -473,19 +481,107 @@ test('the Subject modal disables actions and blocks ModalShell close requests wh
   const harness = createSaveHarness(fixture)
   harness.isSavingSubject.value = true
   const events = []
+  const savingProps = { saving: true, modelValue: true }
   const guardedClose = setupCallback(modalScript, 'handleClose', {
     emit: (...args) => events.push(args),
-    props: { saving: true },
+    props: savingProps,
   })
   const guardedSave = setupCallback(modalScript, 'handleSave', {
     form: harness.form,
     emit: (...args) => events.push(args),
     handleClose: guardedClose,
-    props: { saving: true },
+    props: savingProps,
+  })
+  const guardedKeyDown = setupCallback(modalScript, 'handleKeyDown', {
+    props: savingProps,
+    handleClose: guardedClose,
+  })
+  const guardedOutsideMouseDown = setupCallback(modalScript, 'handleDocumentMouseDown', {
+    props: savingProps,
+    popoverRef: { value: null },
+    handleClose: guardedClose,
   })
   guardedSave()
   guardedClose()
-  assert.deepEqual(events, [], 'Escape/backdrop, cancel, and save callbacks must not emit while saving')
+  guardedKeyDown({ key: 'Escape' })
+  guardedOutsideMouseDown({ target: {} })
+  assert.deepEqual(events, [], 'Escape, outside click, cancel, and save callbacks must not emit while saving')
+
+  const idleEvents = []
+  const idleProps = { saving: false, modelValue: true }
+  const idleClose = setupCallback(modalScript, 'handleClose', {
+    emit: (...args) => idleEvents.push(args),
+    props: idleProps,
+  })
+  const idleKeyDown = setupCallback(modalScript, 'handleKeyDown', {
+    props: idleProps,
+    handleClose: idleClose,
+  })
+  const idleOutsideMouseDown = setupCallback(modalScript, 'handleDocumentMouseDown', {
+    props: idleProps,
+    popoverRef: { value: null },
+    handleClose: idleClose,
+  })
+  idleKeyDown({ key: 'Escape' })
+  idleOutsideMouseDown({ target: {} })
+  assert.deepEqual(idleEvents, [
+    ['update:modelValue', false],
+    ['close'],
+    ['update:modelValue', false],
+    ['close'],
+  ])
+})
+
+test('SubjectHall toggles the same trigger closed and SubjectCreateModal keeps anchored popovers in bounds', async () => {
+  const fixture = await createFixture()
+  assert.ok(fixture.subject)
+  const harness = createSaveHarness(fixture)
+  harness.showSubjectModal.value = false
+  harness.selectedSubjectForEdit.value = null
+
+  harness.openCreateSubject(null)
+  assert.equal(harness.showSubjectModal.value, true)
+  assert.equal(harness.selectedSubjectForEdit.value, null)
+
+  harness.openCreateSubject(null)
+  assert.equal(harness.showSubjectModal.value, false)
+
+  harness.openCreateSubject(fixture.subject)
+  assert.equal(harness.showSubjectModal.value, true)
+  assert.equal(harness.selectedSubjectForEdit.value?.id, fixture.subject.id)
+
+  harness.openCreateSubject(fixture.subject)
+  assert.equal(harness.showSubjectModal.value, false)
+
+  const clampCoord = setupCallback(modalScript, 'clampCoord', {})
+  const resolveBelowPosition = setupCallback(modalScript, 'resolveBelowPosition', {
+    VIEWPORT_PADDING: 16,
+    clampCoord,
+  })
+  const anchor = ref({ top: 32, left: 260, right: 318, bottom: 60, placement: 'right' })
+  const viewport = ref({ width: 1280, height: 800 })
+  const computePopoverStyle = setupCallback(modalScript, 'popoverStyle', {
+    POPOVER_WIDTH: 380,
+    ESTIMATED_POPOVER_HEIGHT: 384,
+    VIEWPORT_PADDING: 16,
+    ANCHOR_GAP: 10,
+    viewport,
+    props: {
+      get anchor() {
+        return anchor.value
+      },
+    },
+    resolveBelowPosition,
+    clampCoord,
+    computed: (fn) => fn,
+  })
+
+  assert.deepEqual(computePopoverStyle(), { left: '328px', top: '24px' })
+
+  anchor.value = { top: 700, left: 1180, right: 1240, bottom: 728, placement: 'below-end' }
+  const clampedBelowEnd = computePopoverStyle()
+  assert.equal(clampedBelowEnd.left, '860px')
+  assert.equal(clampedBelowEnd.top, '308px')
 })
 
 

@@ -11,7 +11,7 @@
       <p class="hall-global-empty-desc">
         {{ t({ 'zh-CN': '创建你的第一个学科空间，开始系统化沉淀资料、笔记与复习计划', en: 'Create your first subject to organize materials, notes, and review plans', ja: '最初の科目を作成して資料・ノート・復習計画を整理しましょう' }) }}
       </p>
-      <button type="button" class="hall-primary-solid-btn" @click="openCreateSubject(null)">
+      <button type="button" class="hall-primary-solid-btn" data-subject-popover-trigger @click="openCreateSubject(null, $event, 'below-start')">
         <IconPlus :size="15" :stroke-width="2.1" />
         <span>{{ t({ 'zh-CN': '创建第一个学科', en: 'Create first subject', ja: '最初の科目を作成' }) }}</span>
       </button>
@@ -29,8 +29,9 @@
           <button
             type="button"
             class="hall-create-btn"
+            data-subject-popover-trigger
             :aria-label="t({ 'zh-CN': '新建学科空间', en: 'New subject', ja: '科目を作成' })"
-            @click="openCreateSubject(null)"
+            @click="openCreateSubject(null, $event, 'right')"
           >
             <IconPlus :size="14" :stroke-width="2.2" />
             <span>{{ t({ 'zh-CN': '新建', en: 'New', ja: '新規' }) }}</span>
@@ -231,8 +232,9 @@
               <button
                 type="button"
                 class="detail-icon-btn"
+                data-subject-popover-trigger
                 :aria-label="t({ 'zh-CN': '编辑学科', en: 'Edit subject', ja: '科目を編集' })"
-                @click="openCreateSubject(selectedSubject)"
+                @click="openCreateSubject(selectedSubject, $event, 'below-end')"
                 @mouseenter="showZenTooltip($event, 'detail-edit', t({ 'zh-CN': '编辑学科信息', en: 'Edit subject', ja: '科目を編集' }))"
                 @mouseleave="hideZenTooltip"
                 @focus="showZenTooltip($event, 'detail-edit', t({ 'zh-CN': '编辑学科信息', en: 'Edit subject', ja: '科目を編集' }))"
@@ -307,6 +309,7 @@
     <!-- 新建 / 编辑学科弹窗 -->
     <SubjectCreateModal
       v-model="showSubjectModal"
+      :anchor="subjectPopoverAnchor"
       :saving="isSavingSubject"
       :subject-data="selectedSubjectForEdit || undefined"
       @close="closeCreateSubject"
@@ -444,7 +447,7 @@ import {
   type RecentLearningEntry,
 } from '@/services/recentLearningTracker'
 import { validateUploadFile } from '@/utils/filePreview'
-import SubjectCreateModal from '@/components/subject/SubjectCreateModal.vue'
+import SubjectCreateModal, { type SubjectPopoverAnchor } from '@/components/subject/SubjectCreateModal.vue'
 import SubjectStatsPane from '@/components/subject/SubjectStatsPane.vue'
 import FileRegisterDialog from '@/components/asset/FileRegisterDialog.vue'
 import ModalShell from '@/components/modal/ModalShell.vue'
@@ -502,6 +505,7 @@ const sourceStore = useSourceStore()
 const assetStore = useAssetStore()
 
 const showSubjectModal = ref(false)
+const subjectPopoverAnchor = ref<SubjectPopoverAnchor | null>(null)
 const selectedSubjectForEdit = ref<Subject | null>(null)
 const isSavingSubject = ref(false)
 
@@ -851,8 +855,37 @@ watch(
   },
 )
 
-const openCreateSubject = (subject: Subject | null) => {
+const openCreateSubject = (
+  subject: Subject | null,
+  event?: Event,
+  placement: NonNullable<SubjectPopoverAnchor['placement']> = 'right',
+) => {
   if (isSavingSubject.value) return
+  const isSameTarget = showSubjectModal.value
+    && ((subject === null && selectedSubjectForEdit.value === null)
+      || (subject !== null && selectedSubjectForEdit.value?.id === subject.id))
+  if (isSameTarget) {
+    closeCreateSubject()
+    return
+  }
+  const triggerEl = event && typeof HTMLElement !== 'undefined'
+    ? event.currentTarget instanceof HTMLElement
+      ? event.currentTarget
+      : event.target instanceof HTMLElement
+        ? event.target.closest('[data-subject-popover-trigger]')
+        : null
+    : null
+  subjectPopoverAnchor.value = null
+  if (triggerEl && typeof HTMLElement !== 'undefined' && triggerEl instanceof HTMLElement) {
+    const rect = triggerEl.getBoundingClientRect()
+    subjectPopoverAnchor.value = {
+      top: rect.top,
+      left: rect.left,
+      right: rect.right,
+      bottom: rect.bottom,
+      placement,
+    }
+  }
   selectedSubjectForEdit.value = subject
   showSubjectModal.value = true
 }
@@ -863,6 +896,7 @@ const closeCreateSubject = () => {
   setTimeout(() => {
     if (!showSubjectModal.value) {
       selectedSubjectForEdit.value = null
+      subjectPopoverAnchor.value = null
     }
   }, 240)
 }
@@ -1207,6 +1241,7 @@ watch(
     subjectPendingDelete.value = null
     isLoadingDeleteImpact.value = false
     showSubjectModal.value = false
+    subjectPopoverAnchor.value = null
     selectedSubjectForEdit.value = null
     isSavingSubject.value = false
     searchQuery.value = ''
