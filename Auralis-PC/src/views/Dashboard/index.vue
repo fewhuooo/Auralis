@@ -3060,7 +3060,7 @@ html.dark .task-icon-btn.is-danger:hover {
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  padding: 2px 4px;
+  padding: 2px 0;
   font-size: 12px;
   font-weight: 500;
   color: var(--ink-muted);
@@ -3097,25 +3097,10 @@ html.dark .task-icon-btn.is-danger:hover {
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  scrollbar-width: thin;
-  scrollbar-color: rgba(139, 154, 110, 0.32) transparent;
   display: flex;
   flex-direction: column;
   gap: 1px;
-  padding: 0 2px;
-}
-
-.todo-list::-webkit-scrollbar {
-  width: 5px;
-}
-
-.todo-list::-webkit-scrollbar-thumb {
-  border-radius: 999px;
-  background: rgba(139, 154, 110, 0.28);
-}
-
-.todo-list::-webkit-scrollbar-track {
-  background: transparent;
+  padding: 0;
 }
 
 .todo-item {
@@ -3123,9 +3108,8 @@ html.dark .task-icon-btn.is-danger:hover {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 8px 8px;
+  padding: 8px 0;
   border-bottom: 1px solid var(--hairline-divider);
-  border-radius: 7px;
   transition: background-color 0.15s ease;
 }
 
@@ -3151,6 +3135,7 @@ html.dark .todo-item:hover {
 }
 
 .task-checkbox {
+  margin: 0;
   width: 14px;
   height: 14px;
   border-radius: 4px;
@@ -3234,10 +3219,10 @@ html.dark .todo-due-badge.is-overdue {
 
 .todo-item-actions {
   position: absolute;
-  right: 6px;
+  right: 0;
   background: var(--surface-card);
   border-radius: 6px;
-  padding: 2px 2px 2px 6px;
+  padding: 2px 0 2px 6px;
   display: inline-flex;
   align-items: center;
   gap: 2px;
