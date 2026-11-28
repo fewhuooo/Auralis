@@ -1,190 +1,263 @@
 <template>
   <div class="profile-studio">
-    <!-- ===== LEFT PANEL: 数据透视 ===== -->
-      <aside class="studio-left">
-        <!-- 1. 用户基本资料 (User Profile Card) -->
-        <div class="user-profile-card">
-          <div class="avatar-wrap" @click="triggerAvatarUpload" :title="t(profileMessages.changeAvatarTitle)">
-            <img v-if="userAvatarUrl" :src="userAvatarUrl" class="user-avatar-img" :alt="t(profileMessages.avatar)" />
-            <div v-else class="user-avatar">{{ userInitial }}</div>
-            <div class="avatar-hover-overlay">
-              <IconCamera :size="14" />
-            </div>
+    <!-- ===== LEFT RAIL: 身份概览与账户安全 ===== -->
+    <aside class="studio-left">
+      <!-- 1. 用户基本资料 -->
+      <div class="user-profile-card">
+        <button
+          type="button"
+          class="avatar-wrap"
+          :disabled="isAvatarBusy"
+          :title="t(profileMessages.changeAvatarTitle)"
+          :aria-label="t(profileMessages.changeAvatarTitle)"
+          @click="triggerAvatarUpload"
+        >
+          <img v-if="userAvatarUrl" :src="userAvatarUrl" class="user-avatar-img" :alt="t(profileMessages.avatar)" />
+          <div v-else class="user-avatar">{{ userInitial }}</div>
+          <div class="avatar-hover-overlay" aria-hidden="true">
+            <IconCamera :size="14" />
           </div>
-          <div class="user-profile-meta">
-            <h2 class="user-name">{{ accountName }}</h2>
-            <div class="user-badges">
-              <span class="user-streak-pill">
-                <IconFlame :size="13" :stroke-width="2.2" class="streak-icon" />
-                {{ t(profileMessages.focusDays, { count: continuousStudyDays }) }}
-              </span>
-              <span class="device-pill">{{ deviceName }}</span>
-            </div>
-          </div>
-        </div>
-
-        <!-- 2. 核心学习指标 (Study Overview) -->
-        <div class="study-stats-card">
-          <div class="study-stats-header">
-            <span class="study-stats-title">{{ t(profileMessages.learningMetrics) }}</span>
-          </div>
-
-          <div class="stats-grid">
-            <div class="stat-cell" v-for="s in coreStats" :key="s.icon.name">
-              <div class="stat-top">
-                <div class="stat-icon-wrap">
-                  <component :is="s.icon" :size="14" :stroke-width="2" class="stat-icon" />
-                </div>
-                <span class="stat-label">{{ t(s.label) }}</span>
-              </div>
-              <span class="stat-value" :class="{ accent: s.accent }">{{ s.value }}</span>
-            </div>
+        </button>
+        <div class="user-profile-meta">
+          <h2 class="user-name" :title="accountName">{{ accountName }}</h2>
+          <div class="user-badges">
+            <span class="user-streak-pill">
+              <IconFlame :size="13" :stroke-width="2.1" class="streak-icon" aria-hidden="true" />
+              <span>{{ t(profileMessages.focusDays, { count: continuousStudyDays }) }}</span>
+            </span>
           </div>
         </div>
+      </div>
 
-        <!-- 3. 学科知识分布 -->
-        <div class="subject-dist-card">
-          <div class="subject-dist-header">
-            <span class="subject-dist-title">{{ t(profileMessages.subjectDistribution) }}</span>
-          </div>
-          <div v-if="subjects.length === 0" class="no-data-hint">
-            {{ t(profileMessages.noSubjectData) }}
-          </div>
-          <div v-else class="subject-list">
-            <div v-for="sub in subjects" :key="sub.name" class="subject-row">
-              <span class="subject-dot" :style="{ backgroundColor: sub.color || '#8B9A6E' }"></span>
-              <span class="subject-name" :title="sub.name">{{ sub.name }}</span>
-              <div class="subject-bar-bg">
-                <div class="subject-bar-fill" :style="{ width: sub.pct + '%', backgroundColor: sub.color || '#8B9A6E' }"></div>
-              </div>
-              <span class="subject-count-badge">{{ t(profileMessages.blockCount, { count: sub.count }) }}</span>
-            </div>
-          </div>
+      <!-- 2. 核心学习指标 -->
+      <section class="left-section-card study-stats-card" aria-labelledby="profile-metrics-title">
+        <div class="left-card-header">
+          <h3 id="profile-metrics-title" class="left-card-title">{{ t(profileMessages.learningMetrics) }}</h3>
+          <button
+            type="button"
+            class="icon-action-btn"
+            :disabled="statsStore.isLoading"
+            :title="t(profileMessages.refresh)"
+            :aria-label="t(profileMessages.refresh)"
+            @click="loadStats"
+          >
+            <IconRefresh :size="14" :stroke-width="2" :class="{ 'is-spinning': statsStore.isLoading }" />
+          </button>
         </div>
 
-        <!-- 4. 账号与安全凭证管理 (Account & Security) -->
-        <section class="account-card" aria-labelledby="profile-account-title">
-          <h2 id="profile-account-title" class="account-card-title">{{ t(profileMessages.accountSecurity) }}</h2>
+        <div v-if="statsError" class="inline-error-banner" role="alert">
+          <span class="inline-error-text">{{ statsError }}</span>
+          <button type="button" class="inline-retry-btn" :disabled="statsStore.isLoading" @click="loadStats">
+            {{ t(profileMessages.retry) }}
+          </button>
+        </div>
 
-          <div class="account-section" role="group" aria-labelledby="profile-account-details-title">
-            <div class="account-section-header">
-              <h3 id="profile-account-details-title" class="account-section-title setting-label-with-icon">
-                <IconId class="setting-icon" aria-hidden="true" />
-                {{ t(profileMessages.accountProfile) }}
-              </h3>
+        <div class="stats-grid">
+          <div v-for="s in coreStats" :key="s.id" class="stat-cell">
+            <div class="stat-top">
+              <div class="stat-icon-wrap" aria-hidden="true">
+                <component :is="s.icon" :size="14" :stroke-width="2" class="stat-icon" />
+              </div>
+              <span class="stat-label">{{ t(s.label) }}</span>
             </div>
-            <div class="account-details account-section-body">
-              <div class="account-detail">
-                <span class="cell-label">{{ t(profileMessages.account) }}</span>
-                <span class="cell-val">{{ accountName }}</span>
-              </div>
-
-              <div class="account-detail">
-                <span class="cell-label">{{ t(profileMessages.userAvatar) }}</span>
-                <div class="mini-avatar">
-                  <img v-if="userAvatarUrl" :src="userAvatarUrl" class="mini-avatar-img" :alt="t(profileMessages.avatar)" />
-                  <span v-else>{{ userInitial }}</span>
-                </div>
-                <div class="cell-actions">
-                  <button v-if="userAvatarUrl" class="cell-btn" :aria-label="t(profileMessages.resetAvatar)" @click="resetAvatar">
-                    {{ t(profileMessages.reset) }}
-                  </button>
-                  <button class="cell-btn" :aria-label="t(profileMessages.changeAvatar)" @click="triggerAvatarUpload">
-                    {{ t(profileMessages.change) }}
-                  </button>
-                </div>
-              </div>
-
-              <div class="account-detail">
-                <span class="cell-label">{{ t(profileMessages.password) }}</span>
-                <span class="cell-sub">••••••••</span>
-                <button class="cell-btn" :aria-label="t(profileMessages.editPassword)" @click="openPasswordModal">
-                  {{ t(profileMessages.edit) }}
-                </button>
-              </div>
-            </div>
+            <span class="stat-value" :class="{ accent: s.accent }">{{ s.value }}</span>
           </div>
+        </div>
+      </section>
 
-          <section class="account-sessions" aria-labelledby="profile-sessions-title">
-            <div class="account-section-header">
-              <h3 id="profile-sessions-title" class="account-section-title setting-label-with-icon">
-                <IconDevices class="setting-icon" aria-hidden="true" />
-                {{ t(profileMessages.devices) }}
-              </h3>
-              <button class="cell-btn" type="button" @click="handleLogout">{{ t(profileMessages.signOut) }}</button>
+      <!-- 3. 学科知识分布 -->
+      <section class="left-section-card subject-dist-card" aria-labelledby="profile-subjects-title">
+        <div class="left-card-header">
+          <h3 id="profile-subjects-title" class="left-card-title">{{ t(profileMessages.subjectDistribution) }}</h3>
+        </div>
+        <div v-if="subjects.length === 0" class="no-data-hint">
+          {{ t(profileMessages.noSubjectData) }}
+        </div>
+        <div v-else class="subject-list">
+          <div v-for="sub in subjects" :key="sub.id" class="subject-row">
+            <span class="subject-dot" :style="{ backgroundColor: sub.color }"></span>
+            <span class="subject-name" :title="sub.name">{{ sub.name }}</span>
+            <div class="subject-bar-bg" aria-hidden="true">
+              <div class="subject-bar-fill" :style="{ width: `${sub.pct}%`, backgroundColor: sub.color }"></div>
             </div>
-            <div class="account-section-body">
-              <p v-if="sessionsLoading && sessions.length === 0" class="session-empty">{{ t(profileMessages.loadingDevices) }}</p>
-              <p v-else-if="sessionsError" class="session-empty session-error">{{ sessionsError }}</p>
-              <p v-else-if="sessions.length === 0" class="session-empty">{{ t(profileMessages.noOtherDevices) }}</p>
-              <div v-if="sessions.length > 0">
-                <div v-for="session in sessions" :key="session.id || session.serverDeviceId" class="account-operation">
-                  <div class="row-info">
-                    <div class="session-title-line">
-                      <span class="row-label">{{ session.deviceName || session.platform || t(profileMessages.unknownDevice) }}</span>
-                      <span v-if="isCurrentSession(session)" class="session-current-pill">{{ t(profileMessages.currentDevice) }}</span>
-                    </div>
-                    <span class="row-desc">
-                      {{ t(profileMessages.lastActive, { platform: session.platform || t(profileMessages.unknownDate), date: formatSessionDate(session.lastUsedAt) }) }}
-                    </span>
-                  </div>
-                  <button
-                    v-if="session.id && !isCurrentSession(session)"
-                    class="cell-btn danger"
-                    type="button"
-                    :disabled="revokingSessionId === session.id"
-                    @click="handleRevokeSession(session)"
-                  >
-                    {{ t(revokingSessionId === session.id ? profileMessages.revoking : profileMessages.revoke) }}
-                  </button>
-                </div>
+            <span class="subject-count-badge">{{ t(profileMessages.blockCount, { count: sub.count }) }}</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- 4. 账号与安全凭证管理 -->
+      <section class="left-section-card account-card" aria-labelledby="profile-account-title">
+        <h2 id="profile-account-title" class="account-card-title">{{ t(profileMessages.accountSecurity) }}</h2>
+
+        <div class="account-section" role="group" aria-labelledby="profile-account-details-title">
+          <div class="account-section-header">
+            <h3 id="profile-account-details-title" class="account-section-title setting-label-with-icon">
+              <IconId class="setting-icon" aria-hidden="true" />
+              {{ t(profileMessages.accountProfile) }}
+            </h3>
+          </div>
+          <div class="account-details account-section-body">
+            <div class="account-detail">
+              <span class="cell-label">{{ t(profileMessages.account) }}</span>
+              <span class="cell-val">{{ accountName }}</span>
+            </div>
+
+            <div class="account-detail">
+              <span class="cell-label">{{ t(profileMessages.userAvatar) }}</span>
+              <div class="mini-avatar">
+                <img v-if="userAvatarUrl" :src="userAvatarUrl" class="mini-avatar-img" :alt="t(profileMessages.avatar)" />
+                <span v-else>{{ userInitial }}</span>
               </div>
-            </div>
-          </section>
-
-          <section class="danger-zone" aria-labelledby="profile-reset-title">
-            <div class="account-section-header">
-              <h3 id="profile-reset-title" class="account-section-title setting-label-with-icon">
-                <IconShieldLock class="setting-icon" aria-hidden="true" />
-                {{ t(profileMessages.accountReset) }}
-              </h3>
-            </div>
-            <div class="account-section-body">
-              <div class="account-operation">
-                <div class="row-info">
-                  <span class="row-label">{{ t(profileMessages.resetOfflineData) }}</span>
-                  <span class="row-desc">{{ t(profileMessages.resetOfflineDescription) }}</span>
-                </div>
-                <button class="cell-btn danger" type="button" :aria-label="t(profileMessages.resetOfflineData)" @click="handleResetOfflineData">
+              <div class="cell-actions">
+                <button
+                  v-if="userAvatarUrl"
+                  type="button"
+                  class="cell-btn"
+                  :disabled="isAvatarBusy"
+                  :aria-label="t(profileMessages.resetAvatar)"
+                  @click="resetAvatar"
+                >
                   {{ t(profileMessages.reset) }}
                 </button>
-              </div>
-              <div class="account-operation">
-                <div class="row-info">
-                  <span class="row-label">{{ t(profileMessages.closeAccount) }}</span>
-                  <span class="row-desc">{{ t(profileMessages.closeAccountDescription) }}</span>
-                </div>
-                <button class="cell-btn danger" type="button" :aria-label="t(profileMessages.closeAccount)" @click="handleDeleteAccount">
-                  {{ t(profileMessages.close) }}
+                <button
+                  type="button"
+                  class="cell-btn"
+                  :disabled="isAvatarBusy"
+                  :aria-label="t(profileMessages.changeAvatar)"
+                  @click="triggerAvatarUpload"
+                >
+                  {{ t(profileMessages.change) }}
                 </button>
               </div>
             </div>
-          </section>
-        </section>
-      </aside>
 
-      <!-- ===== RIGHT PANEL: 分项设置 ===== -->
-      <main class="studio-right">
+            <div class="account-detail">
+              <span class="cell-label">{{ t(profileMessages.password) }}</span>
+              <span class="cell-sub">••••••••</span>
+              <button
+                type="button"
+                class="cell-btn"
+                :aria-label="t(profileMessages.editPassword)"
+                @click="openPasswordModal"
+              >
+                {{ t(profileMessages.edit) }}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <section class="account-sessions" aria-labelledby="profile-sessions-title">
+          <div class="account-section-header">
+            <h3 id="profile-sessions-title" class="account-section-title setting-label-with-icon">
+              <IconDevices class="setting-icon" aria-hidden="true" />
+              {{ t(profileMessages.devices) }}
+            </h3>
+            <div class="section-header-actions">
+              <button
+                type="button"
+                class="icon-action-btn"
+                :disabled="sessionsLoading"
+                :title="t(profileMessages.refreshDevices)"
+                :aria-label="t(profileMessages.refreshDevices)"
+                @click="loadSessions"
+              >
+                <IconRefresh :size="13" :stroke-width="2" :class="{ 'is-spinning': sessionsLoading }" />
+              </button>
+              <button class="cell-btn" type="button" @click="handleLogout">{{ t(profileMessages.signOut) }}</button>
+            </div>
+          </div>
+          <div class="account-section-body">
+            <p v-if="sessionsLoading && sessions.length === 0" class="session-empty">{{ t(profileMessages.loadingDevices) }}</p>
+            <div v-else-if="sessionsError" class="session-error-row" role="alert">
+              <p class="session-empty session-error">{{ sessionsError }}</p>
+              <button type="button" class="inline-retry-btn" :disabled="sessionsLoading" @click="loadSessions">
+                {{ t(profileMessages.retry) }}
+              </button>
+            </div>
+            <p v-else-if="sessions.length === 0" class="session-empty">{{ t(profileMessages.noOtherDevices) }}</p>
+            <div v-if="sessions.length > 0">
+              <div v-for="session in sessions" :key="session.id || session.serverDeviceId" class="account-operation">
+                <div class="row-info">
+                  <div class="session-title-line">
+                    <span class="row-label">{{ session.deviceName || session.platform || t(profileMessages.unknownDevice) }}</span>
+                    <span v-if="isCurrentSession(session)" class="session-current-pill">{{ t(profileMessages.currentDevice) }}</span>
+                  </div>
+                  <span class="row-desc">
+                    {{ t(profileMessages.lastActive, { platform: session.platform || t(profileMessages.unknownDate), date: formatSessionDate(session.lastUsedAt) }) }}
+                  </span>
+                </div>
+                <button
+                  v-if="session.id && !isCurrentSession(session)"
+                  class="cell-btn danger"
+                  type="button"
+                  :disabled="revokingSessionId === session.id"
+                  @click="handleRevokeSession(session)"
+                >
+                  {{ t(revokingSessionId === session.id ? profileMessages.revoking : profileMessages.revoke) }}
+                </button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="danger-zone" aria-labelledby="profile-reset-title">
+          <div class="account-section-header">
+            <h3 id="profile-reset-title" class="account-section-title setting-label-with-icon">
+              <IconShieldLock class="setting-icon" aria-hidden="true" />
+              {{ t(profileMessages.accountReset) }}
+            </h3>
+          </div>
+          <div class="account-section-body">
+            <div class="account-operation">
+              <div class="row-info">
+                <span class="row-label">{{ t(profileMessages.resetOfflineData) }}</span>
+                <span class="row-desc">{{ t(profileMessages.resetOfflineDescription) }}</span>
+              </div>
+              <button
+                class="cell-btn danger"
+                type="button"
+                :disabled="isResettingOffline"
+                :aria-label="t(profileMessages.resetOfflineData)"
+                @click="handleResetOfflineData"
+              >
+                {{ t(profileMessages.reset) }}
+              </button>
+            </div>
+            <div class="account-operation">
+              <div class="row-info">
+                <span class="row-label">{{ t(profileMessages.closeAccount) }}</span>
+                <span class="row-desc">{{ t(profileMessages.closeAccountDescription) }}</span>
+              </div>
+              <button
+                class="cell-btn danger"
+                type="button"
+                :disabled="isDeletingAccount"
+                :aria-label="t(profileMessages.closeAccount)"
+                @click="handleDeleteAccount"
+              >
+                {{ t(profileMessages.close) }}
+              </button>
+            </div>
+          </div>
+        </section>
+      </section>
+    </aside>
+
+    <!-- ===== RIGHT WORKSPACE: 分项设置 ===== -->
+    <main class="studio-right">
+      <div class="studio-right-inner">
         <h1 class="settings-title">{{ t(profileMessages.personalSettings) }}</h1>
 
-        <!-- Settings Groups -->
-        <div
+        <!-- Display & Sync Settings Groups -->
+        <section
           v-for="group in settingGroups"
+          :id="`profile-section-${group.id}`"
           :key="group.id"
           class="settings-group"
+          :aria-labelledby="`profile-group-${group.id}`"
         >
           <div class="group-header">
-            <h3 class="group-title setting-label-with-icon">
+            <h3 :id="`profile-group-${group.id}`" class="group-title setting-label-with-icon">
               <component :is="group.icon" class="setting-icon" aria-hidden="true" />
               {{ t(group.title) }}
             </h3>
@@ -201,7 +274,9 @@
                   {{ t(item.label) }}
                 </span>
               </div>
+
               <div class="row-control" :class="{ 'sync-status-controls': item.id === 'sync_status' }">
+                <!-- Toggle -->
                 <button
                   v-if="item.type === 'toggle'"
                   class="toggle-btn"
@@ -214,41 +289,83 @@
                 >
                   <span class="toggle-knob"></span>
                 </button>
-                <select
-                  v-else-if="item.id === 'lang'"
-                  class="settings-select"
-                  :value="locale"
-                  :aria-label="t(item.label)"
-                  @change="setLocale(($event.target as HTMLSelectElement).value)"
-                >
-                  <option v-for="option in localeOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
-                </select>
-                <select
+
+                <!-- Custom Language Dropdown -->
+                <div v-else-if="item.id === 'lang'" :ref="setLangDropdownRef" class="custom-select-wrap">
+                  <button
+                    type="button"
+                    class="custom-select-trigger"
+                    aria-haspopup="listbox"
+                    :aria-expanded="showLangMenu"
+                    :aria-label="t(item.label)"
+                    @click="showLangMenu = !showLangMenu"
+                  >
+                    <span>{{ activeLocaleLabel }}</span>
+                    <IconChevronDown :size="14" :stroke-width="2" class="select-chevron" :class="{ 'is-open': showLangMenu }" />
+                  </button>
+                  <div v-if="showLangMenu" class="custom-select-menu" role="listbox" :aria-label="t(item.label)">
+                    <button
+                      v-for="option in localeOptions"
+                      :key="option.value"
+                      type="button"
+                      role="option"
+                      class="custom-select-option"
+                      :class="{ 'is-active': locale === option.value }"
+                      :aria-selected="locale === option.value"
+                      @click="selectLocale(option.value)"
+                    >
+                      <span>{{ option.label }}</span>
+                      <IconCheck v-if="locale === option.value" :size="14" :stroke-width="2.2" />
+                    </button>
+                  </div>
+                </div>
+
+                <!-- Segmented Font Size Control -->
+                <div
                   v-else-if="item.id === 'font_size'"
-                  class="settings-select"
-                  :value="settingsStore.fontSize"
+                  class="segmented-control"
+                  role="radiogroup"
                   :aria-label="t(item.label)"
-                  @change="settingsStore.setFontSize(($event.target as HTMLSelectElement).value)"
                 >
-                  <option>12px</option>
-                  <option>14px</option>
-                  <option>16px</option>
-                </select>
+                  <button
+                    v-for="sizeOpt in fontSizeOptions"
+                    :key="sizeOpt.value"
+                    type="button"
+                    role="radio"
+                    class="segmented-btn"
+                    :class="{ 'is-active': settingsStore.fontSize === sizeOpt.value }"
+                    :aria-checked="settingsStore.fontSize === sizeOpt.value"
+                    @click="settingsStore.setFontSize(sizeOpt.value)"
+                  >
+                    {{ t(sizeOpt.label) }}
+                  </button>
+                </div>
+
+                <!-- Sync Status Pill & Sync Now -->
                 <template v-else>
-                  <div class="status-pill-badge" :class="{ 'is-warning': item.id === 'sync_status' && (syncStore.lastSyncError || syncStore.resetRequired || !autoSyncEnabled || hasPendingFocusSessions) }">
+                  <div
+                    class="status-pill-badge"
+                    :class="`is-${syncStatusLevel}`"
+                  >
                     <span class="status-dot-indicator"></span>
                     <span>{{ syncStatusText }}</span>
                   </div>
-                  <button class="action-btn primary" type="button" :disabled="syncButtonMessage === profileMessages.syncingButton" @click="handleSyncNow">
+                  <button
+                    class="action-btn primary"
+                    type="button"
+                    :disabled="syncStore.isSyncing || syncButtonMessage === profileMessages.syncingButton"
+                    @click="handleSyncNow"
+                  >
                     {{ t(syncButtonMessage) }}
                   </button>
                 </template>
               </div>
             </div>
           </div>
-        </div>
+        </section>
 
-        <section class="settings-group" aria-labelledby="profile-ai-title">
+        <!-- AI Settings & Usage -->
+        <section id="profile-section-ai" class="settings-group" aria-labelledby="profile-ai-title">
           <div class="group-header">
             <h3 id="profile-ai-title" class="group-title setting-label-with-icon">
               <IconSparkles class="setting-icon" aria-hidden="true" />
@@ -291,19 +408,31 @@
             <div class="ai-section-content">
               <div class="settings-row byok-field-row">
                 <div class="row-info">
-                  <label class="row-label setting-label-with-icon" for="profile-ai-provider">
+                  <span id="profile-ai-provider-label" class="row-label setting-label-with-icon">
                     <IconServer class="setting-icon" aria-hidden="true" />
                     {{ t(profileMessages.aiProvider) }}
-                  </label>
+                  </span>
                 </div>
                 <div class="row-control byok-control-wrap">
-                  <input
-                    id="profile-ai-provider"
-                    v-model="customProvider"
-                    type="text"
-                    class="settings-input byok-input"
-                    :disabled="aiSettingsInitializing"
-                  />
+                  <div
+                    class="segmented-control provider-segmented"
+                    role="radiogroup"
+                    aria-labelledby="profile-ai-provider-label"
+                  >
+                    <button
+                      v-for="providerOpt in providerOptions"
+                      :key="providerOpt.value"
+                      type="button"
+                      role="radio"
+                      class="segmented-btn"
+                      :class="{ 'is-active': canonicalAiProvider === providerOpt.value }"
+                      :aria-checked="canonicalAiProvider === providerOpt.value"
+                      :disabled="aiSettingsInitializing"
+                      @click="selectAiProvider(providerOpt.value)"
+                    >
+                      {{ t(providerOpt.label) }}
+                    </button>
+                  </div>
                 </div>
               </div>
 
@@ -323,6 +452,7 @@
                     v-model="customBaseUrl"
                     type="text"
                     class="settings-input byok-input"
+                    :placeholder="baseUrlPlaceholder"
                     aria-describedby="profile-ai-base-url-hint"
                   />
                 </div>
@@ -345,6 +475,7 @@
                       v-model="customApiKey"
                       :type="showApiKey ? 'text' : 'password'"
                       class="settings-input byok-input byok-key-input"
+                      :placeholder="t(currentProviderHasKey ? profileMessages.apiKeyConfiguredPlaceholder : profileMessages.apiKeyPlaceholder)"
                       :aria-describedby="aiSettingsInitializing ? undefined : 'profile-ai-key-status'"
                       autocomplete="new-password"
                     />
@@ -352,6 +483,7 @@
                       type="button"
                       class="eye-toggle-btn"
                       :title="t(showApiKey ? profileMessages.hideKey : profileMessages.showKey)"
+                      :aria-label="t(showApiKey ? profileMessages.hideKey : profileMessages.showKey)"
                       @click="showApiKey = !showApiKey"
                     >
                       <IconEyeOff v-if="showApiKey" :size="15" />
@@ -378,6 +510,7 @@
                       :placeholder="t(profileMessages.modelPlaceholder)"
                     />
                     <button
+                      type="button"
                       class="action-btn byok-detect-btn"
                       :disabled="detectingModels || aiSettingsBusy"
                       @click="handleDetectModels"
@@ -385,7 +518,6 @@
                       {{ t(detectingModels ? profileMessages.detectingModels : profileMessages.detectModels) }}
                     </button>
                   </div>
-                  <!-- 自动检测模型快速选取托盘 -->
                   <div v-if="detectedModels.length > 0" class="detected-models-tray">
                     <span class="tray-label">{{ t(profileMessages.modelCandidates, { count: detectedModels.length }) }}</span>
                     <div class="tray-chips">
@@ -395,6 +527,7 @@
                         type="button"
                         class="model-chip"
                         :class="{ 'is-selected': customChatModel === m }"
+                        :aria-pressed="customChatModel === m"
                         @click="selectDetectedModel(m)"
                       >
                         {{ m }}
@@ -406,9 +539,11 @@
             </div>
 
             <div class="byok-action-footer ai-section-content">
-              <span class="byok-tip">{{ t(aiSettingsInitializing ? profileMessages.loadingAiSettings : profileMessages.saveBeforeTest) }}</span>
+              <span v-if="aiSettingsLoadError" class="byok-tip is-error" role="alert">{{ aiSettingsLoadError }}</span>
+              <span v-else class="byok-tip">{{ t(aiSettingsInitializing ? profileMessages.loadingAiSettings : profileMessages.saveBeforeTest) }}</span>
               <div class="byok-btn-group">
                 <button
+                  type="button"
                   class="action-btn"
                   :disabled="testingConnection || aiSettingsBusy"
                   @click="handleTestConnection"
@@ -416,6 +551,7 @@
                   {{ t(testingConnection ? profileMessages.testingConnection : profileMessages.testConnection) }}
                 </button>
                 <button
+                  type="button"
                   class="action-btn primary"
                   :disabled="aiSettingsBusy"
                   @click="handleSaveAiSettings"
@@ -428,51 +564,83 @@
 
           <div class="ai-settings-section" role="group" aria-labelledby="profile-ai-usage-title">
             <div class="ai-subheader">
-              <h4 id="profile-ai-usage-title" class="group-title ai-subtitle setting-label-with-icon">
-                <IconGauge class="setting-icon" aria-hidden="true" />
-                {{ t(profileMessages.aiUsage) }}
-              </h4>
-              <button v-if="aiUsage && !loadingAiUsage && !aiUsageError" class="action-btn secondary" type="button" @click="fetchAiUsage">
-                {{ t(profileMessages.refresh) }}
+              <div class="ai-subheader-title-wrap">
+                <h4 id="profile-ai-usage-title" class="group-title ai-subtitle setting-label-with-icon">
+                  <IconGauge class="setting-icon" aria-hidden="true" />
+                  {{ t(profileMessages.aiUsage) }}
+                </h4>
+                <span class="ai-usage-scope-note">{{ t(profileMessages.aiUsageScopeHint) }}</span>
+              </div>
+              <button
+                type="button"
+                class="icon-action-btn"
+                :disabled="loadingAiUsage || !authStore.token"
+                :title="t(profileMessages.refresh)"
+                :aria-label="t(profileMessages.refresh)"
+                @click="fetchAiUsage"
+              >
+                <IconRefresh :size="14" :stroke-width="2" :class="{ 'is-spinning': loadingAiUsage }" />
               </button>
             </div>
 
             <div class="ai-section-content">
-              <div v-if="loadingAiUsage" class="usage-loading">{{ t(profileMessages.loading) }}</div>
-              <div v-else-if="aiUsageError" class="usage-error">
-                <span>{{ aiUsageError }}</span>
-                <button class="action-btn secondary" @click="fetchAiUsage">{{ t(profileMessages.retry) }}</button>
+              <div v-if="aiUsageError && aiUsage" class="inline-error-banner usage-inline-error" role="alert">
+                <span class="inline-error-text">{{ aiUsageError }}</span>
+                <button type="button" class="inline-retry-btn" :disabled="loadingAiUsage" @click="fetchAiUsage">
+                  {{ t(profileMessages.retry) }}
+                </button>
               </div>
-              <div v-else-if="aiUsage" class="usage-content">
+
+              <div v-if="loadingAiUsage && !aiUsage" class="usage-loading">{{ t(profileMessages.loading) }}</div>
+              <div v-else-if="aiUsageError && !aiUsage" class="usage-error" role="alert">
+                <span>{{ aiUsageError }}</span>
+                <button type="button" class="action-btn" @click="fetchAiUsage">{{ t(profileMessages.retry) }}</button>
+              </div>
+              <div v-else-if="!aiUsage" class="usage-empty">{{ t(profileMessages.aiUsageEmpty) }}</div>
+              <div v-else class="usage-content">
                 <!-- Hourly -->
                 <div class="usage-card">
                   <div class="usage-card-header">
                     <div class="usage-header-left">
                       <span class="usage-plan-name">{{ t(profileMessages.hourlyLimit) }}</span>
-                      <span class="usage-percent-badge" :class="{ 'is-low': hourlyUsagePercent < 20 }">{{ t(profileMessages.remainingPercent, { percent: hourlyUsagePercent }) }}</span>
+                      <span class="usage-percent-badge" :class="{ 'is-low': hourlyUsagePercent < 20 }">
+                        {{ t(profileMessages.remainingPercent, { percent: hourlyUsagePercent }) }}
+                      </span>
                     </div>
-                    <span class="usage-reset-tag">{{ t(profileMessages.resetTime, { time: new Date(aiUsage.hourly.resetAt).toLocaleTimeString(locale) }) }}</span>
+                    <span class="usage-reset-tag">
+                      {{ t(profileMessages.resetTime, { time: formatResetTime(aiUsage.hourly.resetAt, true) }) }}
+                    </span>
                   </div>
-                  <!-- 进度条 -->
-                  <div class="usage-progress-bar-wrap">
-                    <div class="usage-progress-bar-fill" :style="{ width: hourlyUsagePercent + '%' }" :class="{ 'is-low': hourlyUsagePercent < 20 }"></div>
+                  <div
+                    class="usage-progress-bar-wrap"
+                    role="progressbar"
+                    :aria-label="t(profileMessages.hourlyLimit)"
+                    :aria-valuenow="hourlyUsagePercent"
+                    aria-valuemin="0"
+                    aria-valuemax="100"
+                  >
+                    <div
+                      class="usage-progress-bar-fill"
+                      :style="{ width: `${hourlyUsagePercent}%` }"
+                      :class="{ 'is-low': hourlyUsagePercent < 20 }"
+                    ></div>
                   </div>
                   <div class="usage-grid">
                     <div class="usage-stat-box">
                       <span class="usage-stat-label">{{ t(profileMessages.totalLimit) }}</span>
-                      <span class="usage-stat-val">{{ aiUsage.hourly.limitTokens }} token</span>
+                      <span class="usage-stat-val">{{ formatTokenCount(aiUsage.hourly.limitTokens) }} token</span>
                     </div>
                     <div class="usage-stat-box">
                       <span class="usage-stat-label">{{ t(profileMessages.remainingLimit) }}</span>
-                      <span class="usage-stat-val accent">{{ aiUsage.hourly.remainingTokens }} token</span>
+                      <span class="usage-stat-val accent">{{ formatTokenCount(aiUsage.hourly.remainingTokens) }} token</span>
                     </div>
-                    <div class="usage-stat-box" >
-                      <span class="usage-stat-label">{{ t(profileMessages.usedLimit) }}</span>
-                      <span class="usage-stat-val">{{ aiUsage.hourly.chargedTokens }} token</span>
+                    <div class="usage-stat-box" :title="t(profileMessages.usageEstimation)">
+                      <span class="usage-stat-label">{{ t(profileMessages.settledEstimate) }}</span>
+                      <span class="usage-stat-val">{{ formatTokenCount(aiUsage.hourly.chargedTokens) }} token</span>
                     </div>
-                    <div class="usage-stat-box" >
-                      <span class="usage-stat-label">{{ t(profileMessages.reservedLimit) }}</span>
-                      <span class="usage-stat-val">{{ aiUsage.hourly.reservedTokens }} token</span>
+                    <div class="usage-stat-box" :title="t(profileMessages.reservedEstimation)">
+                      <span class="usage-stat-label">{{ t(profileMessages.reservedEstimate) }}</span>
+                      <span class="usage-stat-val">{{ formatTokenCount(aiUsage.hourly.reservedTokens) }} token</span>
                     </div>
                   </div>
                 </div>
@@ -482,30 +650,44 @@
                   <div class="usage-card-header">
                     <div class="usage-header-left">
                       <span class="usage-plan-name">{{ t(profileMessages.dailyLimit) }}</span>
-                      <span class="usage-percent-badge" :class="{ 'is-low': dailyUsagePercent < 20 }">{{ t(profileMessages.remainingPercent, { percent: dailyUsagePercent }) }}</span>
+                      <span class="usage-percent-badge" :class="{ 'is-low': dailyUsagePercent < 20 }">
+                        {{ t(profileMessages.remainingPercent, { percent: dailyUsagePercent }) }}
+                      </span>
                     </div>
-                    <span class="usage-reset-tag">{{ t(profileMessages.resetTime, { time: new Date(aiUsage.daily.resetAt).toLocaleString(locale) }) }}</span>
+                    <span class="usage-reset-tag">
+                      {{ t(profileMessages.resetTime, { time: formatResetTime(aiUsage.daily.resetAt, false) }) }}
+                    </span>
                   </div>
-                  <!-- 进度条 -->
-                  <div class="usage-progress-bar-wrap">
-                    <div class="usage-progress-bar-fill" :style="{ width: dailyUsagePercent + '%' }" :class="{ 'is-low': dailyUsagePercent < 20 }"></div>
+                  <div
+                    class="usage-progress-bar-wrap"
+                    role="progressbar"
+                    :aria-label="t(profileMessages.dailyLimit)"
+                    :aria-valuenow="dailyUsagePercent"
+                    aria-valuemin="0"
+                    aria-valuemax="100"
+                  >
+                    <div
+                      class="usage-progress-bar-fill"
+                      :style="{ width: `${dailyUsagePercent}%` }"
+                      :class="{ 'is-low': dailyUsagePercent < 20 }"
+                    ></div>
                   </div>
                   <div class="usage-grid">
                     <div class="usage-stat-box">
                       <span class="usage-stat-label">{{ t(profileMessages.totalLimit) }}</span>
-                      <span class="usage-stat-val">{{ aiUsage.daily.limitTokens }} token</span>
+                      <span class="usage-stat-val">{{ formatTokenCount(aiUsage.daily.limitTokens) }} token</span>
                     </div>
                     <div class="usage-stat-box">
                       <span class="usage-stat-label">{{ t(profileMessages.remainingLimit) }}</span>
-                      <span class="usage-stat-val accent">{{ aiUsage.daily.remainingTokens }} token</span>
+                      <span class="usage-stat-val accent">{{ formatTokenCount(aiUsage.daily.remainingTokens) }} token</span>
                     </div>
                     <div class="usage-stat-box" :title="t(profileMessages.usageEstimation)">
                       <span class="usage-stat-label">{{ t(profileMessages.settledEstimate) }}</span>
-                      <span class="usage-stat-val">{{ aiUsage.daily.chargedTokens }} token</span>
+                      <span class="usage-stat-val">{{ formatTokenCount(aiUsage.daily.chargedTokens) }} token</span>
                     </div>
                     <div class="usage-stat-box" :title="t(profileMessages.reservedEstimation)">
                       <span class="usage-stat-label">{{ t(profileMessages.reservedEstimate) }}</span>
-                      <span class="usage-stat-val">{{ aiUsage.daily.reservedTokens }} token</span>
+                      <span class="usage-stat-val">{{ formatTokenCount(aiUsage.daily.reservedTokens) }} token</span>
                     </div>
                   </div>
                 </div>
@@ -513,21 +695,23 @@
             </div>
           </div>
         </section>
-      </main>
+      </div>
+    </main>
 
-    <!-- Password Change Modal (修改密码弹窗) -->
+    <!-- Password Change Modal -->
     <ChangePasswordDialog
       v-model="showPasswordModal"
       :submitting="pwdSubmitting"
       :error-message="pwdError"
+      @clear-error="pwdError = ''"
       @submit="submitPasswordChange"
     />
 
-    <!-- 隐藏的头像文件上传 input -->
+    <!-- Avatar File Input -->
     <input
       ref="avatarFileInputRef"
       type="file"
-      accept="image/*"
+      accept="image/png,image/jpeg"
       style="display: none"
       @change="handleAvatarFileSelected"
     />
@@ -535,12 +719,14 @@
 </template>
 
 <script setup lang="ts">
-import { ref, shallowRef, reactive, computed, onMounted, watch } from 'vue'
+import { ref, shallowRef, reactive, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   IconActivity,
   IconCamera,
+  IconCheck,
   IconChecklist,
+  IconChevronDown,
   IconClock,
   IconCloud,
   IconCpu,
@@ -596,21 +782,31 @@ import 'element-plus/theme-chalk/el-notification.css'
 import 'element-plus/theme-chalk/el-message-box.css'
 import ChangePasswordDialog from '@/components/profile/ChangePasswordDialog.vue'
 
+interface ApiErrorShape {
+  message?: string
+  problem?: {
+    detail?: string
+  }
+}
+
+interface SubjectDistributionItem {
+  id: string
+  name: string
+  color: string
+  count: number
+  pct: number
+}
+
+function extractErrorDetail(error: unknown, fallback: string): string {
+  if (error && typeof error === 'object') {
+    const candidate = error as ApiErrorShape
+    if (candidate.problem?.detail) return candidate.problem.detail
+    if (candidate.message) return candidate.message
+  }
+  return fallback
+}
+
 const settingsStore = useSettingsStore()
-
-const hourlyUsagePercent = computed(() => {
-  if (!aiUsage.value?.hourly?.limitTokens) return 100
-  const remaining = aiUsage.value.hourly.remainingTokens ?? 0
-  const limit = aiUsage.value.hourly.limitTokens
-  return Math.min(100, Math.max(0, Math.round((remaining / limit) * 100)))
-})
-
-const dailyUsagePercent = computed(() => {
-  if (!aiUsage.value?.daily?.limitTokens) return 100
-  const remaining = aiUsage.value.daily.remainingTokens ?? 0
-  const limit = aiUsage.value.daily.limitTokens
-  return Math.min(100, Math.max(0, Math.round((remaining / limit) * 100)))
-})
 const knowledgeStore = useKnowledgeStore()
 const statsStore = useStatsStore()
 const authStore = useAuthStore()
@@ -618,21 +814,75 @@ const subjectStore = useSubjectStore()
 const pomodoroStore = usePomodoroStore()
 const router = useRouter()
 
+const fontSizeOptions: ReadonlyArray<{ value: '12px' | '14px' | '16px'; label: Message }> = [
+  { value: '12px', label: profileMessages.fontSmall },
+  { value: '14px', label: profileMessages.fontMedium },
+  { value: '16px', label: profileMessages.fontLarge },
+]
+
+const providerOptions: ReadonlyArray<{ value: CanonicalAiProvider; label: Message }> = [
+  { value: 'DEEPSEEK', label: profileMessages.providerDeepSeek },
+  { value: 'SILICONFLOW', label: profileMessages.providerSiliconFlow },
+  { value: 'OPENAI_COMPATIBLE', label: profileMessages.providerOpenAiCompatible },
+]
+
+const showLangMenu = ref(false)
+const langDropdownRef = ref<{ contains: (target: Node | null) => boolean } | null>(null)
+const activeLocaleLabel = computed(() => localeOptions.find(opt => opt.value === locale.value)?.label || locale.value)
+
+function setLangDropdownRef(el: unknown) {
+  langDropdownRef.value =
+    el && typeof el === 'object' && 'contains' in el
+      ? (el as { contains: (target: Node | null) => boolean })
+      : null
+}
+
+function selectLocale(nextLocale: string) {
+  setLocale(nextLocale)
+  showLangMenu.value = false
+}
+
+function formatTokenCount(count: number | undefined): string {
+  const safe = typeof count === 'number' && Number.isFinite(count) ? count : 0
+  return safe.toLocaleString(locale.value)
+}
+
+function formatResetTime(iso: string | undefined, timeOnly: boolean): string {
+  if (!iso) return t(profileMessages.unknownDate)
+  const parsed = new Date(iso)
+  if (Number.isNaN(parsed.getTime())) return t(profileMessages.unknownDate)
+  return timeOnly ? parsed.toLocaleTimeString(locale.value) : parsed.toLocaleString(locale.value)
+}
+
+const hourlyUsagePercent = computed(() => {
+  const limit = aiUsage.value?.hourly?.limitTokens ?? 0
+  if (limit <= 0) return 0
+  const remaining = aiUsage.value?.hourly?.remainingTokens ?? 0
+  return Math.min(100, Math.max(0, Math.round((remaining / limit) * 100)))
+})
+
+const dailyUsagePercent = computed(() => {
+  const limit = aiUsage.value?.daily?.limitTokens ?? 0
+  if (limit <= 0) return 0
+  const remaining = aiUsage.value?.daily?.remainingTokens ?? 0
+  return Math.min(100, Math.max(0, Math.round((remaining / limit) * 100)))
+})
+
 const sessions = ref<SessionResponse[]>([])
 const sessionsLoading = ref(false)
 const sessionsError = ref<string | null>(null)
 const revokingSessionId = ref<string | null>(null)
 
 const accountName = computed(() => authStore.username || t(profileMessages.notSignedIn))
-const deviceName = computed(() => authStore.serverDeviceId ? t(profileMessages.deviceId, { id: authStore.serverDeviceId.slice(0, 8) }) : t(profileMessages.noDevice))
-
 const userInitial = computed(() => authStore.username?.charAt(0).toUpperCase() || 'A')
 
-const continuousStudyDays = ref(1)
+const continuousStudyDays = ref(0)
+const statsError = ref<string | null>(null)
 
 // === Avatar State & Methods ===
 const userAvatarUrl = computed(() => authStore.avatarUrl)
 const avatarFileInputRef = ref<HTMLInputElement | null>(null)
+const isAvatarBusy = ref(false)
 
 const loadAvatar = async () => {
   // authStore.loadAvatar() encapsulates IndexedDB avatar cache fallback and useAuthApi.getAvatarBlob() sync
@@ -640,13 +890,17 @@ const loadAvatar = async () => {
 }
 
 const triggerAvatarUpload = () => {
+  if (isAvatarBusy.value) return
   avatarFileInputRef.value?.click()
 }
 
 const handleAvatarFileSelected = async (event: Event) => {
   const target = event.target as HTMLInputElement
   const file = target.files?.[0]
-  if (!file) return
+  if (!file || isAvatarBusy.value) {
+    target.value = ''
+    return
+  }
 
   const mime = file.type?.toLowerCase() || ''
   if (!mime.includes('png') && !mime.includes('jpeg') && !mime.includes('jpg')) {
@@ -672,6 +926,7 @@ const handleAvatarFileSelected = async (event: Event) => {
   }
 
   const requestedUserId = authStore.user?.id
+  isAvatarBusy.value = true
   try {
     await useAuthApi.uploadAvatar(file)
     if (requestedUserId && authStore.user?.id === requestedUserId) {
@@ -687,39 +942,60 @@ const handleAvatarFileSelected = async (event: Event) => {
       type: 'success',
       duration: 2500,
     })
-  } catch (err: any) {
+  } catch (err: unknown) {
     ElNotification({
       title: t(profileMessages.avatarUploadFailed),
-      message: err?.problem?.detail || err?.message || t(profileMessages.avatarUploadRetry),
+      message: extractErrorDetail(err, t(profileMessages.avatarUploadRetry)),
       type: 'error',
       duration: 3500,
     })
   } finally {
+    isAvatarBusy.value = false
     target.value = ''
   }
 }
 
 const resetAvatar = async () => {
+  if (isAvatarBusy.value) return
+  const generation = authStore.loginGeneration
   const requestedUserId = authStore.user?.id
   try {
+    await ElMessageBox.confirm(t(profileMessages.confirmResetAvatar), t(profileMessages.resetAvatar), {
+      confirmButtonText: t(profileMessages.reset),
+      cancelButtonText: t(profileMessages.cancel),
+      type: 'warning',
+    })
+  } catch {
+    return
+  }
+  if (authStore.loginGeneration !== generation || isAvatarBusy.value) return
+
+  isAvatarBusy.value = true
+  try {
     await useAuthApi.resetAvatar()
-    if (authStore.user) {
-      authStore.user.hasAvatar = false
+    if (requestedUserId && authStore.user?.id === requestedUserId && authStore.loginGeneration === generation) {
+      if (authStore.user) {
+        authStore.user.hasAvatar = false
+      }
+      await authStore.clearAvatar(requestedUserId)
     }
-    if (requestedUserId) await authStore.clearAvatar(requestedUserId)
+    if (authStore.loginGeneration !== generation) return
     ElNotification({
       title: t(profileMessages.avatarReset),
       message: t(profileMessages.avatarResetDescription),
       type: 'info',
       duration: 2500,
     })
-  } catch (err: any) {
+  } catch (err: unknown) {
+    if (authStore.loginGeneration !== generation) return
     ElNotification({
       title: t(profileMessages.avatarResetFailed),
-      message: err?.problem?.detail || err?.message || t(profileMessages.networkRetry),
+      message: extractErrorDetail(err, t(profileMessages.networkRetry)),
       type: 'error',
       duration: 3000,
     })
+  } finally {
+    isAvatarBusy.value = false
   }
 }
 
@@ -752,8 +1028,8 @@ const submitPasswordChange = async ({ oldPassword, newPassword }: { oldPassword:
       duration: 4000,
     })
     await Promise.all([loadSessions(), authStore.fetchMe().catch(() => {})])
-  } catch (err: any) {
-    pwdError.value = err?.problem?.detail || err?.message || t(profileMessages.passwordUpdateFailed)
+  } catch (err: unknown) {
+    pwdError.value = extractErrorDetail(err, t(profileMessages.passwordUpdateFailed))
   } finally {
     pwdSubmitting.value = false
   }
@@ -761,18 +1037,14 @@ const submitPasswordChange = async ({ oldPassword, newPassword }: { oldPassword:
 
 // === Stats ===
 const coreStats = ref([
-  { label: profileMessages.knowledgeBlocks, value: '0', accent: false, icon: IconNotes },
-  { label: profileMessages.completedTasks, value: '0', accent: false, icon: IconChecklist },
-  { label: profileMessages.totalFocus, value: '0h', accent: true, icon: IconClock },
-  { label: profileMessages.completedPomodoros, value: '0', accent: false, icon: IconFlame },
-  { label: profileMessages.newThisWeek, value: '0', accent: false, icon: IconTrendingUp },
+  { id: 'blocks', label: profileMessages.knowledgeBlocks, value: '0', accent: false, icon: IconNotes },
+  { id: 'tasks', label: profileMessages.activeTasks, value: '0', accent: false, icon: IconChecklist },
+  { id: 'focus', label: profileMessages.totalFocus, value: '0h', accent: true, icon: IconClock },
+  { id: 'pomodoros', label: profileMessages.completedPomodoros, value: '0', accent: false, icon: IconFlame },
+  { id: 'weekly_new', label: profileMessages.newThisWeek, value: '0', accent: false, icon: IconTrendingUp },
 ])
 
-// === Week bars ===
-const weekBars = ref<any[]>([])
-
-// === Subjects ===
-const subjects = ref<any[]>([])
+const subjects = ref<SubjectDistributionItem[]>([])
 
 const formatSessionDate = (value?: string) => {
   if (!value) return t(profileMessages.unknownDate)
@@ -791,7 +1063,7 @@ const loadSessions = async () => {
     const response = await useAuthApi.listSessions()
     if (generation !== sessionsLoadGeneration) return
     sessions.value = response?.items ?? []
-  } catch (error) {
+  } catch (error: unknown) {
     if (generation !== sessionsLoadGeneration) return
     sessionsError.value = error instanceof Error ? error.message : t(profileMessages.sessionsLoadFailed)
   } finally {
@@ -801,20 +1073,31 @@ const loadSessions = async () => {
 
 const handleRevokeSession = async (session: SessionResponse) => {
   if (!session.id || isCurrentSession(session)) return
+  const deviceLabel = session.deviceName || session.platform || t(profileMessages.unknownDevice)
+  try {
+    await ElMessageBox.confirm(
+      t(profileMessages.confirmRevokeSession, { device: deviceLabel }),
+      t(profileMessages.revoke),
+      {
+        confirmButtonText: t(profileMessages.revoke),
+        cancelButtonText: t(profileMessages.cancel),
+        type: 'warning',
+      },
+    )
+  } catch {
+    return
+  }
+
   revokingSessionId.value = session.id
   try {
     await useAuthApi.revokeSession(session.id)
-    sessions.value = sessions.value.filter((item) => item.serverDeviceId !== session.serverDeviceId)
+    sessions.value = sessions.value.filter((item) => item.id !== session.id)
     ElNotification({ title: t(profileMessages.sessionRevoked), message: t(profileMessages.sessionRevokedDescription), type: 'success', duration: 3000 })
-  } catch (error) {
+  } catch (error: unknown) {
     ElNotification({ title: t(profileMessages.sessionRevokeFailed), message: error instanceof Error ? error.message : t(profileMessages.retryLater), type: 'error', duration: 3000 })
   } finally {
     revokingSessionId.value = null
   }
-}
-
-const dayMapping: Record<string, string> = {
-  'Mon': '一', 'Tue': '二', 'Wed': '三', 'Thu': '四', 'Fri': '五', 'Sat': '六', 'Sun': '日'
 }
 
 // === BYOK AI Settings ===
@@ -832,6 +1115,7 @@ const customApiKey = ref('')
 const showApiKey = ref(false)
 const aiSettingsList = ref<AiSettingsView[]>([])
 const aiSettingsInitializing = ref(true)
+const aiSettingsLoadError = ref<string | null>(null)
 const aiSettingsLoading = ref(false)
 const detectingModels = ref(false)
 const detectedModels = ref<string[]>([])
@@ -844,6 +1128,11 @@ const currentProviderSetting = computed(() =>
 )
 const currentProviderHasKey = computed(() => Boolean(currentProviderSetting.value?.hasApiKey))
 const effectiveAiBaseUrl = computed(() => customBaseUrl.value.trim() || defaultAiBaseUrls[canonicalAiProvider.value])
+const baseUrlPlaceholder = computed(() => defaultAiBaseUrls[canonicalAiProvider.value] || t(profileMessages.baseUrlCompatiblePlaceholder))
+
+const selectAiProvider = (provider: CanonicalAiProvider) => {
+  customProvider.value = provider
+}
 
 const loadAiProviderForm = (provider: CanonicalAiProvider) => {
   const saved = currentProviderSetting.value
@@ -862,6 +1151,7 @@ watch(
     aiConnectionGeneration++
     detectedModels.value = []
     detectingModels.value = false
+    testingConnection.value = false
   },
   { flush: 'sync' },
 )
@@ -906,7 +1196,16 @@ const handleDetectModels = async () => {
     if (generation !== aiConnectionGeneration || res.provider !== canonical) return
     const models = res.models || []
     detectedModels.value = models
-    if (!customChatModel.value && models.length > 0) {
+    if (models.length === 0) {
+      ElNotification({
+        title: t(profileMessages.detectionEmpty),
+        message: t(profileMessages.detectionFailedDescription),
+        type: 'info',
+        duration: 3000,
+      })
+      return
+    }
+    if (!customChatModel.value) {
       customChatModel.value = models[0]
     }
     ElNotification({
@@ -963,7 +1262,7 @@ const handleTestConnection = async () => {
       duration: 4500,
     })
   } finally {
-    testingConnection.value = false
+    if (generation === aiConnectionGeneration) testingConnection.value = false
   }
 }
 
@@ -972,6 +1271,7 @@ const selectDetectedModel = (model: string) => {
 }
 
 const loadAiSettings = async () => {
+  aiSettingsLoadError.value = null
   try {
     const list = await getAiSettings()
     aiSettingsList.value = list || []
@@ -980,8 +1280,8 @@ const loadAiSettings = async () => {
     const saved = currentProviderSetting.value ?? aiSettingsList.value[0]
     if (saved?.provider) customProvider.value = saved.provider
     loadAiProviderForm(canonicalAiProvider.value)
-  } catch (error) {
-    console.error('Failed to load AI settings:', error)
+  } catch {
+    aiSettingsLoadError.value = t(profileMessages.aiSettingsLoadFailed)
   } finally {
     aiSettingsInitializing.value = false
   }
@@ -1010,6 +1310,7 @@ const handleSaveAiSettings = async () => {
       aiSettingsList.value[idx] = updated
     }
     if (idx < 0) aiSettingsList.value.push(updated)
+    aiSettingsLoadError.value = null
     ElNotification({ title: t(profileMessages.aiSettingsSaved), message: t(profileMessages.providerSaved, { provider: canonical }), type: 'success', duration: 3000 })
   } catch (error) {
     ElNotification({ title: t(profileMessages.saveFailed), message: error instanceof Error ? error.message : t(profileMessages.retryLater), type: 'error', duration: 3000 })
@@ -1020,94 +1321,111 @@ const handleSaveAiSettings = async () => {
 
 const syncStore = useSyncStore()
 const hasPendingFocusSessions = computed(() => pomodoroStore.pendingSessions.length > 0)
+const isNetworkOnline = ref(typeof navigator !== 'undefined' ? navigator.onLine : true)
+
+const syncStatusLevel = computed<'offline' | 'error' | 'warning' | 'ready'>(() => {
+  if (!isNetworkOnline.value) return 'offline'
+  if (syncStore.lastSyncError || syncStore.reviewSyncError) return 'error'
+  if (syncStore.resetRequired || !autoSyncEnabled.value || hasPendingFocusSessions.value) return 'warning'
+  return 'ready'
+})
 
 const syncStatusText = computed(() => {
   if (syncStore.isSyncing) return t(profileMessages.syncing)
+  if (!isNetworkOnline.value) return t(profileMessages.offline)
   if (syncStore.lastSyncError) return t(profileMessages.syncError, { error: syncStore.lastSyncError })
+  if (syncStore.reviewSyncError) return syncStore.reviewSyncError
   if (syncStore.resetRequired) return t(profileMessages.resetRequired)
   if (!autoSyncEnabled.value) return t(profileMessages.syncPaused)
   if (hasPendingFocusSessions.value) return t(profileMessages.pendingFocus)
   return t(profileMessages.synced)
 })
 
+const resetCoreStats = () => {
+  continuousStudyDays.value = 0
+  statsError.value = null
+  coreStats.value[0].value = '0'
+  coreStats.value[1].value = '0'
+  coreStats.value[2].value = '0h'
+  coreStats.value[3].value = '0'
+  coreStats.value[4].value = '0'
+  subjects.value = []
+}
+
+const loadLocalSubjectDistribution = async (generation: symbol) => {
+  try {
+    await knowledgeStore.loadLocalBlocks()
+  } catch {
+    // Keep going so subject headers still appear if blocks cache is empty.
+  }
+  if (subjectStore.subjects.length === 0) {
+    try {
+      await subjectStore.loadSubjects()
+    } catch {
+      // Ignore offline subject list refresh errors.
+    }
+  }
+  if (generation !== authStore.loginGeneration) return
+
+  const blocks = knowledgeStore.recentBlocks || []
+  const blockCountBySubject = new Map<string, number>()
+  for (const b of blocks) {
+    if (b.deletedAt) continue
+    if (b.subjectId) {
+      blockCountBySubject.set(b.subjectId, (blockCountBySubject.get(b.subjectId) || 0) + 1)
+    } else if (b.subject) {
+      blockCountBySubject.set(b.subject, (blockCountBySubject.get(b.subject) || 0) + 1)
+    }
+  }
+
+  if (subjectStore.subjects.length === 0) {
+    subjects.value = []
+    return
+  }
+
+  const colors = ['#6B7B5C', '#B45309', '#4F6F80', '#7D6A8A', '#8DA17B']
+  const subjectList = subjectStore.subjects
+    .map((subj) => ({
+      id: subj.id,
+      name: subj.name,
+      count: blockCountBySubject.get(subj.id) ?? blockCountBySubject.get(subj.name) ?? 0,
+    }))
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 5)
+  const maxCount = Math.max(...subjectList.map((s) => s.count), 1)
+
+  subjects.value = subjectList.map((subj, idx) => ({
+    id: subj.id,
+    name: subj.name,
+    color: colors[idx % colors.length],
+    count: subj.count,
+    pct: subj.count > 0 ? Math.max(10, Math.round((subj.count * 100) / maxCount)) : 0,
+  }))
+}
+
 const loadStats = async () => {
+  const generation = authStore.loginGeneration
+  statsError.value = null
+
+  const localDistributionPromise = loadLocalSubjectDistribution(generation)
   try {
     await statsStore.loadDashboard()
+    if (generation !== authStore.loginGeneration) return
     const overview = statsStore.overview
     const weekly = statsStore.weekly
 
     const activeDays = weekly.days.filter((day) => day.focusSeconds > 0)
-    continuousStudyDays.value = activeDays.length || 0
-    
+    continuousStudyDays.value = activeDays.length
     coreStats.value[0].value = String(overview.activeKnowledgeBlocks)
     coreStats.value[1].value = String(overview.activeTasks)
-    coreStats.value[2].value = (overview.focusSeconds / 3600).toFixed(1) + 'h'
+    coreStats.value[2].value = `${(overview.focusSeconds / 3600).toFixed(1)}h`
     coreStats.value[3].value = String(overview.focusCompletedCount)
     coreStats.value[4].value = String(weekly.days.reduce((sum, day) => sum + day.createdKnowledgeCount, 0))
-
-    // Map week bars
-    const maxSeconds = Math.max(...weekly.days.map((day) => day.focusSeconds), 3600)
-    const todayStr = new Date().toISOString().slice(0, 10)
-    weekBars.value = weekly.days.map((day) => ({
-      day: dayMapping[new Date(`${day.date}T00:00:00Z`).toLocaleDateString('en-US', { weekday: 'short' })] || day.date.slice(5),
-      pct: Math.round((day.focusSeconds * 100) / maxSeconds),
-      today: day.date === todayStr
-    }))
-
-    // Load knowledge blocks to accurately count knowledge blocks per subject
-    try {
-      await knowledgeStore.loadLocalBlocks()
-    } catch {
-      // ignore
-    }
-    if (subjectStore.subjects.length === 0) {
-      try {
-        await subjectStore.loadSubjects()
-      } catch {
-        // ignore
-      }
-    }
-    const blocks = knowledgeStore.recentBlocks || []
-
-    const blockCountBySubject = new Map<string, number>()
-    for (const b of blocks) {
-      if (b.deletedAt) continue
-      const idKey = b.subjectId
-      const nameKey = b.subject
-      if (idKey) {
-        blockCountBySubject.set(idKey, (blockCountBySubject.get(idKey) || 0) + 1)
-      } else if (nameKey) {
-        blockCountBySubject.set(nameKey, (blockCountBySubject.get(nameKey) || 0) + 1)
-      }
-    }
-
-    // Map subjects from store
-    if (subjectStore.subjects.length > 0) {
-      const colors = ['#8B9A6E', '#C89B6D', '#6B8E9B', '#9D85A8', '#8FA87D']
-      const subjectList = subjectStore.subjects.map((subj) => {
-        const count = blockCountBySubject.get(subj.id) ?? blockCountBySubject.get(subj.name) ?? 0
-        return {
-          id: subj.id,
-          name: subj.name,
-          count,
-        }
-      })
-      subjectList.sort((a, b) => b.count - a.count)
-      const top5 = subjectList.slice(0, 5)
-      const maxCount = Math.max(...top5.map((s) => s.count), 1)
-
-      subjects.value = top5.map((subj, idx) => ({
-        name: subj.name,
-        color: colors[idx % colors.length],
-        count: subj.count,
-        pct: subj.count > 0 ? Math.max(10, Math.round((subj.count * 100) / maxCount)) : 0,
-      }))
-    } else {
-      subjects.value = []
-    }
-  } catch (e) {
-    console.error('Failed to load stats:', e)
+  } catch (error: unknown) {
+    if (generation !== authStore.loginGeneration) return
+    statsError.value = extractErrorDetail(error, t(profileMessages.statsLoadFailed))
   }
+  await localDistributionPromise
 }
 
 // === Settings ===
@@ -1168,6 +1486,7 @@ const handleToggle = (item: ToggleSetting) => {
 }
 
 const handleSyncNow = async () => {
+  if (syncStore.isSyncing || syncButtonMessage.value === profileMessages.syncingButton) return
   const generation = authStore.loginGeneration
   clearTimeout(syncFeedbackTimer)
   syncButtonMessage.value = profileMessages.syncingButton
@@ -1195,7 +1514,7 @@ const handleSyncNow = async () => {
     }
     syncButtonMessage.value = profileMessages.syncSucceededButton
     ElNotification({ title: t(profileMessages.syncCompleted), message: t(profileMessages.syncCompletedDescription), type: 'success', duration: 3000 })
-  } catch (e) {
+  } catch (e: unknown) {
     if (authStore.loginGeneration !== generation || e instanceof SyncScopeChangedError) return
     syncButtonMessage.value = profileMessages.syncFailedButton
     const message = e instanceof SyncOfflineError ? profileMessages.syncOfflineDescription : profileMessages.syncFailedDescription
@@ -1204,22 +1523,6 @@ const handleSyncNow = async () => {
     syncFeedbackTimer = setTimeout(() => { syncButtonMessage.value = profileMessages.syncNow }, 2500)
   }
 }
-
-onMounted(async () => {
-  void loadAiSettings()
-  void pomodoroStore.initialize().then(() => {
-    if (hasPendingFocusSessions.value) syncStore.requestBackgroundSync('read')
-  }).catch((error) => console.error('Failed to initialize focus sessions:', error))
-  await loadAvatar()
-  await loadStats()
-  await loadSessions()
-})
-
-watch(() => pomodoroStore.syncRevision, (revision, previous) => {
-  if (revision > previous) void loadStats()
-})
-
-
 
 const handleLogout = async () => {
   const generation = authStore.loginGeneration
@@ -1252,7 +1555,12 @@ const handleLogout = async () => {
   })
 }
 
+const isResettingOffline = ref(false)
+const isDeletingAccount = ref(false)
+
 const handleResetOfflineData = async () => {
+  if (isResettingOffline.value) return
+  const generation = authStore.loginGeneration
   try {
     await ElMessageBox.confirm(
       t(profileMessages.confirmLocalReset),
@@ -1261,62 +1569,91 @@ const handleResetOfflineData = async () => {
         confirmButtonText: t(profileMessages.resetOfflineAction),
         cancelButtonText: t(profileMessages.cancel),
         type: 'warning',
-      }
+      },
     )
+  } catch {
+    return
+  }
+  if (authStore.loginGeneration !== generation || isResettingOffline.value) return
+
+  isResettingOffline.value = true
+  try {
+    await syncStore.resetOfflineData()
+    if (authStore.loginGeneration !== generation) return
     ElNotification({
       title: t(profileMessages.offlineDataReset),
       message: t(profileMessages.offlineDataResync),
       type: 'warning',
       duration: 4000,
     })
-    await syncStore.resetOfflineData()
     await loadStats()
-  } catch (error: any) {
-    if (error === 'cancel' || error === 'close') return
-    console.error('重置离线数据失败:', error)
+  } catch (error: unknown) {
+    if (authStore.loginGeneration !== generation) return
     ElNotification({
       title: t(profileMessages.resetFailed),
-      message: error instanceof Error ? error.message : t(profileMessages.offlineResetRetry),
+      message: extractErrorDetail(error, t(profileMessages.offlineResetRetry)),
       type: 'error',
       duration: 4000,
     })
+  } finally {
+    isResettingOffline.value = false
   }
 }
 
 const handleDeleteAccount = async () => {
+  if (isDeletingAccount.value) return
+  const generation = authStore.loginGeneration
+  let inputPwd = ''
   try {
-    const { value: inputPwd } = await ElMessageBox.prompt(
+    const result = await ElMessageBox.prompt(
       t(profileMessages.confirmAccountClose),
       t(profileMessages.accountCloseTitle),
       {
         confirmButtonText: t(profileMessages.confirmClose),
         cancelButtonText: t(profileMessages.cancel),
+        type: 'warning',
         inputType: 'password',
         inputPlaceholder: t(profileMessages.accountPasswordPlaceholder),
-      }
+        inputValidator: (value: string) => Boolean(value.trim()) || t(profileMessages.passwordRequired),
+      },
     )
-    if (!inputPwd) return
-
-    try {
-      const res = await useAuthApi.deleteAccount({ password: inputPwd })
-      authStore.clearSession()
-      ElNotification({
-        title: t(profileMessages.accountCloseAccepted),
-        message: t(profileMessages.accountCloseRequest, { id: res.id ? String(res.id).slice(0, 8) : t(profileMessages.referenceGenerated) }),
-        type: 'warning',
-        duration: 6000,
-      })
-      await router.push('/login')
-    } catch (apiErr: any) {
-      ElNotification({
-        title: t(profileMessages.accountCloseFailed),
-        message: apiErr?.problem?.detail || apiErr?.message || t(profileMessages.accountCloseFailedDescription),
-        type: 'error',
-        duration: 4000,
-      })
-    }
+    inputPwd = result.value
   } catch {
-    // User cancelled
+    return
+  }
+  if (authStore.loginGeneration !== generation || isDeletingAccount.value || !inputPwd.trim()) return
+
+  let deleted = false
+  isDeletingAccount.value = true
+  try {
+    const res = await useAuthApi.deleteAccount({ password: inputPwd })
+    if (authStore.loginGeneration !== generation) return
+    deleted = true
+    authStore.clearSession()
+    ElNotification({
+      title: t(profileMessages.accountCloseAccepted),
+      message: t(profileMessages.accountCloseRequest, { id: res.id ? String(res.id).slice(0, 8) : t(profileMessages.referenceGenerated) }),
+      type: 'warning',
+      duration: 6000,
+    })
+  } catch (apiErr: unknown) {
+    if (authStore.loginGeneration !== generation) return
+    ElNotification({
+      title: t(profileMessages.accountCloseFailed),
+      message: extractErrorDetail(apiErr, t(profileMessages.accountCloseFailedDescription)),
+      type: 'error',
+      duration: 4000,
+    })
+  } finally {
+    isDeletingAccount.value = false
+  }
+
+  if (deleted && authStore.loginGeneration === generation) {
+    await router.push('/login').catch(() => {
+      if (!authStore.isAuthenticated && typeof window !== 'undefined' && window.location.pathname !== '/login') {
+        window.location.assign('/login')
+      }
+    })
   }
 }
 
@@ -1343,10 +1680,9 @@ const fetchAiUsage = async () => {
     const res = await getAiUsage()
     if (!isCurrentUsageRequest(gen, currentUsageRequestGeneration, requestIdentity, currentUsageAccountIdentity())) return
     aiUsage.value = res
-  } catch (err: any) {
+  } catch (err: unknown) {
     if (!isCurrentUsageRequest(gen, currentUsageRequestGeneration, requestIdentity, currentUsageAccountIdentity())) return
-    aiUsage.value = null
-    aiUsageError.value = err.message || t(profileMessages.aiUsageLoadFailed)
+    aiUsageError.value = extractErrorDetail(err, t(profileMessages.aiUsageLoadFailed))
   } finally {
     if (isCurrentUsageRequest(gen, currentUsageRequestGeneration, requestIdentity, currentUsageAccountIdentity())) {
       loadingAiUsage.value = false
@@ -1360,140 +1696,235 @@ watch([() => authStore.token, () => authStore.user?.id], () => {
   aiUsageError.value = ''
   loadingAiUsage.value = false
   if (authStore.token) {
-    fetchAiUsage()
+    void fetchAiUsage()
   }
 }, { flush: 'sync' })
 
-onMounted(() => {
-  if (authStore.token) {
-    fetchAiUsage()
-  }
+watch(() => authStore.loginGeneration, () => {
+  sessionsLoadGeneration += 1
+  sessions.value = []
+  sessionsError.value = null
+  sessionsLoading.value = false
+  resetCoreStats()
+}, { flush: 'sync' })
+
+watch(() => pomodoroStore.syncRevision, (revision, previous) => {
+  if (revision > previous) void loadStats()
 })
-// =============================
+
+const handleOnlineStatusChange = () => {
+  isNetworkOnline.value = typeof navigator !== 'undefined' ? navigator.onLine : true
+}
+
+const handleWindowPointerDown = (event: MouseEvent) => {
+  if (!showLangMenu.value) return
+  const target = event.target as Node | null
+  if (langDropdownRef.value && target && langDropdownRef.value.contains(target)) return
+  showLangMenu.value = false
+}
+
+const handleWindowKeydown = (event: KeyboardEvent) => {
+  if (event.key === 'Escape' && showLangMenu.value) {
+    showLangMenu.value = false
+  }
+}
+
+onMounted(async () => {
+  window.addEventListener('online', handleOnlineStatusChange)
+  window.addEventListener('offline', handleOnlineStatusChange)
+  window.addEventListener('mousedown', handleWindowPointerDown)
+  window.addEventListener('keydown', handleWindowKeydown)
+
+  void loadAiSettings()
+  if (authStore.token) {
+    void fetchAiUsage()
+  }
+  void pomodoroStore.initialize().then(() => {
+    if (hasPendingFocusSessions.value) syncStore.requestBackgroundSync('read')
+  }).catch((error) => console.error('Failed to initialize focus sessions:', error))
+
+  await Promise.all([loadAvatar(), loadStats(), loadSessions()])
+})
+
+onUnmounted(() => {
+  clearTimeout(syncFeedbackTimer)
+  window.removeEventListener('online', handleOnlineStatusChange)
+  window.removeEventListener('offline', handleOnlineStatusChange)
+  window.removeEventListener('mousedown', handleWindowPointerDown)
+  window.removeEventListener('keydown', handleWindowKeydown)
+})
 </script>
 
 <style scoped>
-/* ==========================================================================
-   Auralis Profile Studio — Awwwards 获奖级视觉设计系统与微交互体系
-   ========================================================================== */
-
-/* ===== 1. Main Studio Layout ===== */
+/* Semantic Design Tokens */
 .profile-studio {
+  --profile-canvas: #FAF9F6;
+  --profile-surface: #FFFFFF;
+  --profile-surface-subtle: #F4F3EE;
+  --profile-hover: #ECEAE4;
+  --profile-border: rgba(17, 17, 15, 0.08);
+  --profile-border-strong: rgba(17, 17, 15, 0.16);
+  --profile-text: #1A1A18;
+  --profile-text-secondary: #4D4D48;
+  --profile-text-muted: #686862;
+  --profile-accent: #6B7B5C;
+  --profile-accent-soft: rgba(107, 123, 92, 0.13);
+  --profile-accent-ring: rgba(107, 123, 92, 0.36);
+  --profile-danger: #B91C1C;
+  --profile-danger-soft: rgba(185, 28, 28, 0.09);
+  --profile-danger-ring: rgba(185, 28, 28, 0.28);
+  --profile-warn: #B45309;
+  --profile-warn-soft: rgba(180, 83, 9, 0.1);
+  --profile-warn-ring: rgba(180, 83, 9, 0.3);
+  --profile-input-bg: #FFFFFF;
+  --profile-track-off: #D6D5CF;
+  --profile-header-tint: rgba(17, 17, 15, 0.02);
+
   display: flex;
   flex-direction: row;
   width: 100%;
   height: 100%;
-  background: var(--color-bg-secondary, #EEEEEE);
-  padding: calc(14px - var(--card-padding-reduction)) calc(18px - var(--card-padding-reduction)) calc(18px - var(--card-padding-reduction));
-  gap: calc(16px - var(--layout-gap-reduction));
+  min-height: 0;
+  background: var(--profile-canvas);
+  color: var(--profile-text);
   overflow: hidden;
   box-sizing: border-box;
 }
 
-/* ===== 2. LEFT PANEL: 数据透视与身份面板 (38%) ===== */
+html.dark .profile-studio {
+  --profile-canvas: #181816;
+  --profile-surface: #22211F;
+  --profile-surface-subtle: #282724;
+  --profile-hover: #2C2B28;
+  --profile-border: rgba(255, 255, 255, 0.08);
+  --profile-border-strong: rgba(255, 255, 255, 0.16);
+  --profile-text: #E5E5E0;
+  --profile-text-secondary: #C2C1BA;
+  --profile-text-muted: #9B9A93;
+  --profile-accent: #8DA17B;
+  --profile-accent-soft: rgba(141, 161, 123, 0.18);
+  --profile-accent-ring: rgba(141, 161, 123, 0.42);
+  --profile-danger: #F87171;
+  --profile-danger-soft: rgba(248, 113, 113, 0.14);
+  --profile-danger-ring: rgba(248, 113, 113, 0.32);
+  --profile-warn: #FBBF24;
+  --profile-warn-soft: rgba(251, 191, 36, 0.14);
+  --profile-warn-ring: rgba(251, 191, 36, 0.32);
+  --profile-input-bg: #1C1C1A;
+  --profile-track-off: #3B3A35;
+  --profile-header-tint: rgba(255, 255, 255, 0.025);
+}
+
+/* Shared scrollbar styling */
+.studio-left::-webkit-scrollbar,
+.studio-right::-webkit-scrollbar {
+  width: 5px;
+}
+
+.studio-left::-webkit-scrollbar-track,
+.studio-right::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.studio-left::-webkit-scrollbar-thumb,
+.studio-right::-webkit-scrollbar-thumb {
+  background: var(--profile-border-strong);
+  border-radius: 999px;
+}
+
+/* ===== Left Rail ===== */
 .studio-left {
-  flex: 3.8;
-  min-width: 380px;
-  max-width: 480px;
+  width: clamp(380px, 32vw, 480px);
+  min-width: 360px;
+  flex: none;
   height: 100%;
   overflow-y: auto;
   overflow-x: hidden;
-  scrollbar-width: none;
-  background: var(--color-bg-primary, #F7F2EB);
-  border: 0.5px solid var(--border-subtle, rgba(0, 0, 0, 0.08));
-  border-radius: 20px;
-  box-shadow: 
-    0 10px 30px -4px rgba(35, 45, 30, 0.08), 
-    0 2px 8px -1px rgba(0, 0, 0, 0.04);
-  padding: calc(22px - var(--card-padding-reduction)) calc(20px - var(--card-padding-reduction));
+  background: var(--profile-surface);
+  border-right: 1px solid var(--profile-border);
+  padding: calc(18px - var(--card-padding-reduction, 0px)) calc(16px - var(--card-padding-reduction, 0px));
   display: flex;
   flex-direction: column;
-  gap: calc(16px - var(--layout-gap-reduction));
+  gap: calc(14px - var(--layout-gap-reduction, 0px));
   box-sizing: border-box;
-  transition: background 0.3s ease, border-color 0.3s ease, box-shadow 0.3s ease;
 }
-.studio-left::-webkit-scrollbar {
-  display: none;
-}
+
 .studio-left > * {
   flex-shrink: 0;
   max-width: 100%;
   box-sizing: border-box;
 }
 
-/* 2.1 用户基本资料卡 (User Profile Card) */
 .user-profile-card {
   display: flex;
   align-items: center;
-  gap: calc(16px - var(--layout-gap-reduction));
-  background: var(--color-bg-tertiary, #FAF7F2);
-  border: 0.5px solid var(--border-subtle, rgba(0, 0, 0, 0.08));
-  border-radius: 18px;
-  padding: calc(18px - var(--card-padding-reduction)) calc(20px - var(--card-padding-reduction));
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.025);
-  transition: transform 0.25s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.25s ease;
-}
-.user-profile-card:hover {
-  transform: translateY(-1px);
-  box-shadow: 0 6px 18px rgba(35, 45, 30, 0.06);
+  gap: 14px;
+  padding: 14px;
+  border-radius: 14px;
+  background: var(--profile-surface-subtle);
+  border: 1px solid var(--profile-border);
 }
 
 .avatar-wrap {
   position: relative;
-  width: 58px;
-  height: 58px;
+  width: 52px;
+  height: 52px;
+  padding: 0;
+  border: none;
+  background: transparent;
   flex-shrink: 0;
   cursor: pointer;
   border-radius: 50%;
-  box-shadow: 
-    0 0 0 2px rgba(139, 154, 110, 0.25),
-    0 4px 14px rgba(0, 0, 0, 0.08);
-  transition: transform 0.25s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.25s ease;
+  box-shadow: 0 0 0 2px var(--profile-accent-soft);
+  transition: box-shadow 0.16s ease, opacity 0.16s ease;
 }
-.avatar-wrap:hover {
-  transform: scale(1.04);
-  box-shadow: 
-    0 0 0 3px #8B9A6E,
-    0 6px 20px rgba(139, 154, 110, 0.35);
+
+.avatar-wrap:hover:not(:disabled) {
+  box-shadow: 0 0 0 3px var(--profile-accent);
+}
+
+.avatar-wrap:disabled {
+  opacity: 0.6;
+  cursor: wait;
 }
 
 .user-avatar-img {
-  width: 58px;
-  height: 58px;
+  width: 52px;
+  height: 52px;
   border-radius: 50%;
   object-fit: cover;
   display: block;
 }
 
 .user-avatar {
-  width: 58px;
-  height: 58px;
+  width: 52px;
+  height: 52px;
   border-radius: 50%;
-  background: linear-gradient(135deg, #8B9A6E 0%, #6E8052 100%);
+  background: var(--profile-accent);
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 22px;
-  font-weight: 800;
-  color: #FAF7F2;
-  letter-spacing: -0.5px;
+  font-size: calc(20px + var(--ui-font-size-adjustment, 0px));
+  font-weight: 700;
+  color: #FFFFFF;
 }
 
 .avatar-hover-overlay {
   position: absolute;
   inset: 0;
   border-radius: 50%;
-  background: rgba(0, 0, 0, 0.45);
-  backdrop-filter: blur(2px);
+  background: rgba(17, 17, 15, 0.48);
   color: #FFFFFF;
   display: flex;
   align-items: center;
   justify-content: center;
   opacity: 0;
-  transition: opacity 0.2s ease;
+  transition: opacity 0.16s ease;
   pointer-events: none;
 }
-.avatar-wrap:hover .avatar-hover-overlay {
+
+.avatar-wrap:hover:not(:disabled) .avatar-hover-overlay,
+.avatar-wrap:focus-visible .avatar-hover-overlay {
   opacity: 1;
 }
 
@@ -1502,22 +1933,18 @@ onMounted(() => {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 4px;
-}
-
-.name-edit-wrap {
-  display: flex;
-  align-items: center;
   gap: 6px;
 }
 
 .user-name {
-  font-size: calc(17px + var(--ui-font-size-adjustment));
-  font-weight: 750;
-  color: var(--text-primary, #1C1C1A);
-  letter-spacing: -0.02em;
   margin: 0;
+  font-size: calc(16px + var(--ui-font-size-adjustment, 0px));
+  font-weight: 600;
+  color: var(--profile-text);
   line-height: 1.25;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .user-badges {
@@ -1525,172 +1952,191 @@ onMounted(() => {
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
-  margin-top: 4px;
 }
 
 .user-streak-pill {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  background: rgba(200, 155, 109, 0.12);
-  border: 0.5px solid rgba(200, 155, 109, 0.3);
-  padding: 3px 9px;
-  border-radius: 9999px;
-  font-size: 11.5px;
-  color: #9E6D38;
+  gap: 4px;
+  background: var(--profile-warn-soft);
+  border: 1px solid var(--profile-warn-ring);
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: calc(11.5px + var(--ui-font-size-adjustment, 0px));
+  color: var(--profile-warn);
   font-weight: 500;
-  transition: all 0.2s ease;
 }
-.user-streak-pill:hover {
-  background: rgba(200, 155, 109, 0.18);
-  border-color: rgba(200, 155, 109, 0.4);
-}
+
 .streak-icon {
-  color: #C89B6D;
-}
-.user-streak-pill strong {
-  color: #875727;
-  font-weight: 750;
-  margin-left: 2px;
+  color: var(--profile-warn);
 }
 
-.device-pill {
-  display: inline-flex;
-  align-items: center;
-  padding: 3px 9px;
-  border-radius: 9999px;
-  font-size: 11.5px;
-  background: rgba(0, 0, 0, 0.04);
-  color: var(--text-secondary, #4A4A45);
-  border: 0.5px solid rgba(0, 0, 0, 0.08);
-}
-
-/* 2.2 核心学习指标 (Study Overview) */
-.study-stats-card {
-  background: var(--color-bg-tertiary, #FAF7F2);
-  border: 0.5px solid var(--border-subtle, rgba(0, 0, 0, 0.08));
-  border-radius: 18px;
-  padding: 16px 18px;
+.left-section-card {
+  background: var(--profile-surface);
+  border: 1px solid var(--profile-border);
+  border-radius: 14px;
+  padding: calc(14px - var(--card-padding-reduction, 0px));
   display: flex;
   flex-direction: column;
-  gap: 14px;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.025);
+  gap: 12px;
 }
 
-.study-stats-header {
+.left-card-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
 }
 
-.study-stats-title {
-  font-size: calc(13.5px + var(--ui-font-size-adjustment));
-  font-weight: 750;
-  color: var(--text-primary, #1C1C1A);
-  letter-spacing: -0.2px;
+.left-card-title {
+  margin: 0;
+  font-size: calc(13.5px + var(--ui-font-size-adjustment, 0px));
+  font-weight: 600;
+  color: var(--profile-text);
+}
+
+.icon-action-btn {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border-radius: 7px;
+  border: 1px solid var(--profile-border);
+  background: transparent;
+  color: var(--profile-text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 0.14s ease, color 0.14s ease, opacity 0.14s ease;
+}
+
+.icon-action-btn:hover:not(:disabled) {
+  background: var(--profile-hover);
+  color: var(--profile-text);
+}
+
+.icon-action-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.is-spinning {
+  animation: profile-spin 0.85s linear infinite;
+}
+
+@keyframes profile-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.inline-error-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: var(--profile-danger-soft);
+  border: 1px solid var(--profile-danger-ring);
+  color: var(--profile-danger);
+  font-size: calc(12px + var(--ui-font-size-adjustment, 0px));
+}
+
+.inline-error-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.inline-retry-btn {
+  padding: 3px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--profile-danger-ring);
+  background: transparent;
+  color: var(--profile-danger);
+  font-size: calc(11.5px + var(--ui-font-size-adjustment, 0px));
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.inline-retry-btn:hover:not(:disabled) {
+  background: var(--profile-danger-soft);
 }
 
 .stats-grid {
   display: grid;
   grid-template-columns: repeat(2, 1fr);
-  gap: 10px;
+  gap: 8px;
 }
 
 .stat-cell {
-  background: var(--color-bg-primary, #F7F2EB);
-  border: 0.5px solid var(--border-subtle, rgba(0, 0, 0, 0.08));
-  border-radius: 14px;
-  padding: 12px 14px;
+  background: var(--profile-surface-subtle);
+  border: 1px solid var(--profile-border);
+  border-radius: 10px;
+  padding: 10px 12px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.02);
-  transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+  gap: 6px;
 }
+
 .stat-cell:last-child:nth-child(odd) {
   grid-column: 1 / -1;
-}
-.stat-cell:hover {
-  transform: translateY(-2px);
-  border-color: rgba(139, 154, 110, 0.35);
-  box-shadow: 0 4px 14px rgba(35, 45, 30, 0.06);
 }
 
 .stat-top {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
 }
 
 .stat-icon-wrap {
-  width: 24px;
-  height: 24px;
-  border-radius: 7px;
-  background: rgba(139, 154, 110, 0.14);
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: var(--profile-accent-soft);
   display: flex;
   align-items: center;
   justify-content: center;
-  color: #637748;
+  color: var(--profile-accent);
   flex-shrink: 0;
 }
+
 .stat-icon {
-  color: #637748;
+  color: var(--profile-accent);
 }
 
 .stat-label {
-  font-size: calc(12px + var(--ui-font-size-adjustment));
-  font-weight: 550;
-  color: var(--text-muted, #7A7A75);
+  font-size: calc(12px + var(--ui-font-size-adjustment, 0px));
+  font-weight: 500;
+  color: var(--profile-text-muted);
 }
 
 .stat-value {
-  font-size: calc(20px + var(--ui-font-size-adjustment));
-  font-weight: 800;
-  color: var(--text-primary, #1C1C1A);
-  line-height: 1;
+  font-size: calc(18px + var(--ui-font-size-adjustment, 0px));
+  font-weight: 700;
+  color: var(--profile-text);
+  line-height: 1.1;
   font-variant-numeric: tabular-nums;
-  letter-spacing: -0.02em;
 }
+
 .stat-value.accent {
-  color: #637748;
-}
-
-/* 2.3 学科知识分布 (Subject Distribution) */
-.subject-dist-card {
-  background: var(--color-bg-tertiary, #FAF7F2);
-  border: 0.5px solid var(--border-subtle, rgba(0, 0, 0, 0.08));
-  border-radius: 18px;
-  padding: 16px 18px;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.025);
-}
-
-.subject-dist-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.subject-dist-title {
-  font-size: 13.5px;
-  font-weight: 750;
-  color: var(--text-primary, #1C1C1A);
-  letter-spacing: -0.2px;
+  color: var(--profile-accent);
 }
 
 .no-data-hint {
-  font-size: 12px;
-  color: var(--text-muted, #7A7A75);
+  font-size: calc(12px + var(--ui-font-size-adjustment, 0px));
+  color: var(--profile-text-muted);
   text-align: center;
-  padding: 14px 0;
+  padding: 10px 0;
 }
 
 .subject-list {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 9px;
 }
 
 .subject-row {
@@ -1707,10 +2153,10 @@ onMounted(() => {
 }
 
 .subject-name {
-  font-size: calc(12px + var(--ui-font-size-adjustment));
-  font-weight: 600;
-  color: var(--text-secondary, #344139);
-  width: 72px;
+  font-size: calc(12px + var(--ui-font-size-adjustment, 0px));
+  font-weight: 500;
+  color: var(--profile-text-secondary);
+  width: 74px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1720,94 +2166,123 @@ onMounted(() => {
 .subject-bar-bg {
   flex: 1;
   height: 6px;
-  background: rgba(0, 0, 0, 0.05);
-  border-radius: 9999px;
+  background: var(--profile-surface-subtle);
+  border-radius: 999px;
   overflow: hidden;
 }
 
 .subject-bar-fill {
   height: 100%;
-  border-radius: 9999px;
-  transition: width 0.5s cubic-bezier(0.16, 1, 0.3, 1);
+  border-radius: 999px;
+  transition: width 0.35s ease;
 }
 
 .subject-count-badge {
-  font-size: 12px;
-  font-weight: 700;
-  color: var(--text-primary, #1C1C1A);
-  min-width: 42px;
+  font-size: calc(12px + var(--ui-font-size-adjustment, 0px));
+  font-weight: 600;
+  color: var(--profile-text);
+  min-width: 40px;
   text-align: right;
   flex-shrink: 0;
   font-variant-numeric: tabular-nums;
 }
 
-/* 2.5 账号与安全凭证管理 (Account & Security) */
-.account-card {
-  --account-danger-text: #AB3734;
-  background: var(--color-bg-tertiary, #FAF7F2);
-  border: 0.5px solid var(--border-subtle, rgba(0, 0, 0, 0.08));
-  border-radius: 18px;
-  padding: calc(16px - var(--card-padding-reduction)) calc(18px - var(--card-padding-reduction));
-  display: flex;
-  flex-direction: column;
-  gap: calc(14px - var(--layout-gap-reduction));
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.025);
-}
-
+/* Account & Security */
 .account-card-title {
   margin: 0;
-  padding-block-end: 12px;
-  border-block-end: 1px solid var(--border-subtle);
-  font-size: var(--font-size-body);
-  font-weight: 750;
-  color: var(--text-primary, #1C1C1A);
-  letter-spacing: -0.2px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--profile-border);
+  font-size: calc(14px + var(--ui-font-size-adjustment, 0px));
+  font-weight: 600;
+  color: var(--profile-text);
+}
+
+.account-section-title {
+  margin: 0;
+  color: var(--profile-text);
+  font-size: calc(12.5px + var(--ui-font-size-adjustment, 0px));
+  font-weight: 600;
+}
+
+.account-sessions,
+.danger-zone {
+  border-top: 1px solid var(--profile-border);
+  padding-top: 12px;
+}
+
+.account-section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.section-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.account-section-title .setting-icon {
+  color: var(--profile-accent);
+}
+
+.account-section-body {
+  margin-left: 22px;
 }
 
 .account-detail {
-  display: grid;
-  grid-template-columns: 5em minmax(0, 1fr) auto;
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
-  min-height: 38px;
-  padding-block: 4px;
-  box-sizing: border-box;
-  font-size: var(--font-size-body-sm);
+  gap: 6px 10px;
+  min-height: 36px;
+  padding-block: 6px;
+  font-size: calc(12.5px + var(--ui-font-size-adjustment, 0px));
 }
 
 .account-detail + .account-detail {
-  border-top: 0.5px solid var(--border-subtle);
+  border-top: 1px solid var(--profile-border);
 }
 
 .cell-label {
+  min-width: 4.8em;
+  flex-shrink: 0;
   font-weight: 600;
-  color: var(--text-secondary);
+  color: var(--profile-text-secondary);
 }
 
-.cell-val {
-  color: var(--text-primary);
+.cell-val,
+.cell-sub {
+  flex: 1 1 80px;
+  min-width: 0;
   overflow-wrap: anywhere;
 }
 
+.cell-val {
+  color: var(--profile-text);
+}
+
 .cell-sub {
-  color: var(--text-muted);
+  color: var(--profile-text-muted);
 }
 
 .mini-avatar {
-  width: 28px;
-  height: 28px;
+  width: 26px;
+  height: 26px;
   border-radius: 50%;
-  background: linear-gradient(135deg, #8B9A6E 0%, #6E8052 100%);
+  background: var(--profile-accent);
   display: flex;
   align-items: center;
   justify-content: center;
   overflow: hidden;
-  font-weight: 750;
-  color: #FAF7F2;
-  font-size: 13px;
-  flex-shrink: 0;
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.08);
+  font-weight: 600;
+  color: #FFFFFF;
+  font-size: 12px;
+  flex: 0 0 26px;
 }
+
 .mini-avatar-img {
   width: 100%;
   height: 100%;
@@ -1817,138 +2292,176 @@ onMounted(() => {
 .cell-actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
+  margin-left: auto;
+}
+
+.account-detail > .cell-btn {
+  margin-left: auto;
 }
 
 .cell-btn {
   padding: 4px 10px;
-  border-radius: 9999px;
-  font-size: var(--font-size-caption);
-  font-weight: 650;
-  border: 0.5px solid var(--border-default);
+  border-radius: 999px;
+  font-size: calc(11.5px + var(--ui-font-size-adjustment, 0px));
+  font-weight: 600;
+  border: 1px solid var(--profile-border-strong);
   background: transparent;
-  color: var(--text-secondary);
+  color: var(--profile-text-secondary);
   cursor: pointer;
   font-family: inherit;
   flex-shrink: 0;
   white-space: nowrap;
-}
-.cell-btn:hover {
-  border-color: var(--border-strong);
-  background: var(--color-bg-primary);
-}
-.cell-btn:disabled {
-  opacity: 0.65;
-  cursor: not-allowed;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
 }
 
-/* ===== 3. RIGHT PANEL: 分项设置控制台 (62%) ===== */
+.cell-btn:hover:not(:disabled) {
+  background: var(--profile-hover);
+  color: var(--profile-text);
+}
+
+.cell-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.cell-btn.danger {
+  border-color: var(--profile-danger-ring);
+  color: var(--profile-danger);
+}
+
+.cell-btn.danger:hover:not(:disabled) {
+  background: var(--profile-danger-soft);
+  border-color: var(--profile-danger);
+}
+
+.session-empty {
+  margin: 4px 0 2px;
+  font-size: calc(12px + var(--ui-font-size-adjustment, 0px));
+  color: var(--profile-text-muted);
+  overflow-wrap: anywhere;
+}
+
+.session-error-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.session-error {
+  color: var(--profile-danger);
+}
+
+.account-operation {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-block: 7px;
+}
+
+.account-operation + .account-operation {
+  border-top: 1px solid var(--profile-border);
+}
+
+.account-operation .row-label,
+.account-operation .row-desc {
+  overflow-wrap: anywhere;
+}
+
+.account-operation .row-label {
+  font-size: calc(12.5px + var(--ui-font-size-adjustment, 0px));
+}
+
+.session-title-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+  min-width: 0;
+}
+
+.session-current-pill {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--profile-accent-soft);
+  border: 1px solid var(--profile-accent-ring);
+  color: var(--profile-accent);
+}
+
+/* ===== Right Workspace ===== */
 .studio-right {
-  flex: 6.2;
+  flex: 1;
   min-width: 0;
   height: 100%;
   overflow-y: auto;
   overflow-x: hidden;
-  scrollbar-width: none;
-  background: var(--color-bg-primary, #F7F2EB);
-  border: 0.5px solid var(--border-subtle, rgba(0, 0, 0, 0.08));
-  border-radius: 20px;
-  box-shadow: 
-    0 10px 30px -4px rgba(35, 45, 30, 0.08), 
-    0 2px 8px -1px rgba(0, 0, 0, 0.04);
-  padding: calc(28px - var(--panel-padding-reduction)) calc(36px - var(--panel-padding-reduction));
-  display: block;
+  padding: calc(24px - var(--panel-padding-reduction, 0px)) calc(32px - var(--panel-padding-reduction, 0px)) 40px;
   box-sizing: border-box;
-  transition: background 0.3s ease, border-color 0.3s ease, box-shadow 0.3s ease;
-}
-.studio-right::-webkit-scrollbar {
-  display: none;
 }
 
-@media (max-width: 1150px) {
-  .studio-left {
-    min-width: 320px;
-    flex: 3.5;
-    padding: calc(16px - var(--card-padding-reduction)) calc(14px - var(--card-padding-reduction));
-  }
-  .studio-right {
-    padding: calc(20px - var(--panel-padding-reduction)) calc(24px - var(--panel-padding-reduction));
-  }
-}
-.studio-right > * {
-  flex-shrink: 0;
-  max-width: 980px;
-  margin-left: auto;
-  margin-right: auto;
-  width: 100%;
+.studio-right-inner {
+  max-width: 840px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: calc(18px - var(--layout-gap-reduction, 0px));
 }
 
-/* 3.1 标头区 (Swiss Editorial Typography) */
 .settings-title {
-  font-size: calc(24px + var(--ui-font-size-adjustment));
-  font-weight: 850;
-  color: var(--text-primary, #1C1C1A);
-  letter-spacing: -0.03em;
-  margin: 0 0 26px;
+  margin: 0;
+  font-size: calc(22px + var(--ui-font-size-adjustment, 0px));
+  font-weight: 700;
+  color: var(--profile-text);
+  letter-spacing: -0.02em;
   line-height: 1.2;
 }
 
-/* 3.2 设置分组 (Settings Groups) */
+/* Settings Groups & Rows */
 .settings-group {
-  flex-shrink: 0;
-  margin-bottom: calc(22px - var(--layout-gap-reduction));
-  background: var(--color-bg-tertiary, #FAF7F2);
-  border: 0.5px solid var(--border-subtle, rgba(0, 0, 0, 0.08));
-  border-radius: 20px;
-  overflow: hidden;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.025);
-  transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
-}
-.settings-group:hover {
-  border-color: rgba(139, 154, 110, 0.28);
-  box-shadow: 0 6px 20px rgba(35, 45, 30, 0.05);
+  background: var(--profile-surface);
+  border: 1px solid var(--profile-border);
+  border-radius: 14px;
+  overflow: visible;
 }
 
 .group-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: calc(16px - var(--card-padding-reduction)) calc(22px - var(--card-padding-reduction));
-  border-bottom: 0.5px solid var(--border-subtle, rgba(0, 0, 0, 0.08));
-  background: rgba(0, 0, 0, 0.012);
-  min-height: 50px;
-  box-sizing: border-box;
+  padding: calc(13px - var(--card-padding-reduction, 0px)) calc(18px - var(--card-padding-reduction, 0px));
+  border-bottom: 1px solid var(--profile-border);
+  background: var(--profile-header-tint);
+  border-radius: 14px 14px 0 0;
 }
 
 .group-title {
-  font-size: calc(14.5px + var(--ui-font-size-adjustment));
-  font-weight: 750;
-  color: var(--text-primary, #1C1C1A);
-  letter-spacing: -0.2px;
   margin: 0;
+  font-size: calc(14px + var(--ui-font-size-adjustment, 0px));
+  font-weight: 600;
+  color: var(--profile-text);
 }
 
 .group-items {
-  padding: 4px 0;
+  padding: 2px 0;
 }
 
-/* 3.3 设置项单行 (Settings Row) */
 .settings-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: calc(15px - var(--card-padding-reduction)) calc(22px - var(--card-padding-reduction));
-  border-bottom: 0.5px solid rgba(0, 0, 0, 0.05);
-  gap: 20px;
-  min-height: 54px;
+  padding: calc(13px - var(--card-padding-reduction, 0px)) calc(18px - var(--card-padding-reduction, 0px));
+  border-bottom: 1px solid var(--profile-border);
+  gap: 16px;
+  min-height: 50px;
   box-sizing: border-box;
-  transition: background 0.2s ease;
 }
+
 .settings-row:last-child {
   border-bottom: none;
-}
-.settings-row:hover {
-  background: rgba(139, 154, 110, 0.035);
 }
 
 .row-info {
@@ -1960,15 +2473,14 @@ onMounted(() => {
 }
 
 .row-label {
-  font-size: calc(13.5px + var(--ui-font-size-adjustment));
-  font-weight: 650;
-  color: var(--text-primary, #1C1C1A);
-  letter-spacing: -0.15px;
+  font-size: calc(13.5px + var(--ui-font-size-adjustment, 0px));
+  font-weight: 550;
+  color: var(--profile-text);
 }
 
 .row-desc {
-  font-size: calc(12px + var(--ui-font-size-adjustment));
-  color: var(--text-muted, #7A7A75);
+  font-size: calc(12px + var(--ui-font-size-adjustment, 0px));
+  color: var(--profile-text-muted);
   line-height: 1.45;
 }
 
@@ -1982,16 +2494,16 @@ onMounted(() => {
   width: 16px;
   height: 16px;
   flex-shrink: 0;
-  color: var(--text-muted);
-  stroke-width: 1.8;
+  color: var(--profile-text-muted);
+  stroke-width: 1.85;
 }
 
 .group-header .setting-icon {
-  color: var(--text-accent);
+  color: var(--profile-accent);
 }
 
 .setting-label-with-icon + .row-desc {
-  margin-inline-start: 24px;
+  margin-left: 24px;
 }
 
 .row-control {
@@ -2002,9 +2514,10 @@ onMounted(() => {
 }
 
 .sync-status-controls {
-  gap: 8px;
+  gap: 10px;
   min-width: 0;
   flex-shrink: 1;
+  flex-wrap: wrap;
 }
 
 .sync-status-controls .status-pill-badge {
@@ -2012,287 +2525,345 @@ onMounted(() => {
   overflow-wrap: anywhere;
 }
 
-/* 3.4 交互控件 (Controls: Toggle, Select, Input, Action Button) */
+/* Toggle Switch */
 .toggle-btn {
-  width: 46px;
-  height: 26px;
-  border-radius: 9999px;
-  background: #D8D8D4;
+  width: 44px;
+  height: 24px;
+  border-radius: 999px;
+  background: var(--profile-track-off);
   border: none;
   cursor: pointer;
   position: relative;
-  transition: background 0.28s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.28s ease;
+  transition: background-color 0.2s ease;
   flex-shrink: 0;
   padding: 0;
-  outline: none;
 }
+
 .toggle-btn.is-on {
-  background: #8B9A6E;
-  box-shadow: 0 2px 10px rgba(139, 154, 110, 0.35);
+  background: var(--profile-accent);
 }
 
 .toggle-knob {
   position: absolute;
   top: 3px;
   left: 3px;
-  width: 20px;
-  height: 20px;
+  width: 18px;
+  height: 18px;
   border-radius: 50%;
   background: #FFFFFF;
-  transition: transform 0.28s cubic-bezier(0.34, 1.56, 0.64, 1);
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.18);
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
 }
+
 .toggle-btn.is-on .toggle-knob {
   transform: translateX(20px);
 }
 
-.settings-select {
-  appearance: none;
-  -webkit-appearance: none;
-  background-color: #FFFFFF;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%237A7A75' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
-  background-repeat: no-repeat !important;
-  background-position: right 10px center !important;
-  background-size: 14px 14px !important;
-  border: 0.5px solid var(--border-default, #E6E6E4);
-  border-radius: 12px;
-  color: var(--text-primary, #1C1C1A);
-  font-family: inherit;
-  font-size: calc(12px + var(--ui-font-size-adjustment));
-  font-weight: 550;
-  padding: 7px 32px 7px 12px;
-  cursor: pointer;
-  outline: none;
-  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.02);
-}
-.settings-select:focus {
-  border-color: #8B9A6E;
-  box-shadow: 0 0 0 3px rgba(139, 154, 110, 0.18);
+/* Custom Language Dropdown */
+.custom-select-wrap {
+  position: relative;
 }
 
-.settings-input {
-  background: #FFFFFF;
-  border: 0.5px solid var(--border-default, #E6E6E4);
-  border-radius: 12px;
-  color: var(--text-primary, #1C1C1A);
+.custom-select-trigger {
+  height: 32px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 132px;
+  padding: 0 10px 0 12px;
+  border-radius: 8px;
+  border: 1px solid var(--profile-border-strong);
+  background: var(--profile-input-bg);
+  color: var(--profile-text);
   font-family: inherit;
-  font-size: calc(12px + var(--ui-font-size-adjustment));
-  padding: 7px 12px;
-  width: 230px;
-  outline: none;
-  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.02);
+  font-size: calc(12.5px + var(--ui-font-size-adjustment, 0px));
+  cursor: pointer;
+  transition: border-color 0.14s ease, background-color 0.14s ease;
 }
+
+.custom-select-trigger:hover {
+  background: var(--profile-hover);
+}
+
+.select-chevron {
+  color: var(--profile-text-muted);
+  transition: transform 0.16s ease;
+}
+
+.select-chevron.is-open {
+  transform: rotate(180deg);
+}
+
+.custom-select-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 60;
+  min-width: 148px;
+  padding: 5px;
+  border-radius: 10px;
+  background: var(--profile-surface);
+  border: 1px solid var(--profile-border-strong);
+  box-shadow: 0 10px 26px rgba(17, 17, 15, 0.14);
+}
+
+html.dark .custom-select-menu {
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
+}
+
+.custom-select-option {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--profile-text);
+  font-family: inherit;
+  font-size: calc(12.5px + var(--ui-font-size-adjustment, 0px));
+  text-align: left;
+  cursor: pointer;
+}
+
+.custom-select-option:hover {
+  background: var(--profile-hover);
+}
+
+.custom-select-option.is-active {
+  color: var(--profile-accent);
+  font-weight: 600;
+}
+
+/* Segmented Controls (Font size & AI Provider) */
+.segmented-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 9px;
+  background: var(--profile-surface-subtle);
+  border: 1px solid var(--profile-border);
+}
+
+.segmented-btn {
+  height: 26px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--profile-text-muted);
+  font-family: inherit;
+  font-size: calc(12px + var(--ui-font-size-adjustment, 0px));
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.segmented-btn:hover:not(:disabled) {
+  color: var(--profile-text);
+}
+
+.segmented-btn.is-active {
+  background: var(--profile-surface);
+  color: var(--profile-accent);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(17, 17, 15, 0.06);
+}
+
+.segmented-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* Inputs & Action Buttons */
+.settings-input {
+  background: var(--profile-input-bg);
+  border: 1px solid var(--profile-border-strong);
+  border-radius: 9px;
+  color: var(--profile-text);
+  font-family: inherit;
+  font-size: calc(12.5px + var(--ui-font-size-adjustment, 0px));
+  padding: 7px 11px;
+  outline: none;
+  box-sizing: border-box;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
 .settings-input:focus {
-  border-color: #8B9A6E;
-  box-shadow: 0 0 0 3px rgba(139, 154, 110, 0.18);
+  border-color: var(--profile-accent);
+  box-shadow: 0 0 0 3px var(--profile-accent-soft);
+}
+
+.settings-input:disabled {
+  opacity: 0.55;
+  cursor: default;
 }
 
 .action-btn {
-  padding: 7px 18px;
-  border-radius: 9999px;
-  font-size: calc(12px + var(--ui-font-size-adjustment));
-  font-weight: 650;
+  height: 32px;
+  padding: 0 14px;
+  border-radius: 8px;
+  font-size: calc(12.5px + var(--ui-font-size-adjustment, 0px));
+  font-weight: 550;
   cursor: pointer;
-  border: 0.5px solid var(--border-default, #E6E6E4);
-  background: #FFFFFF;
-  color: var(--text-secondary, #344139);
+  border: 1px solid var(--profile-border-strong);
+  background: var(--profile-surface);
+  color: var(--profile-text-secondary);
   font-family: inherit;
-  transition: all 0.22s cubic-bezier(0.16, 1, 0.3, 1);
   white-space: nowrap;
   flex-shrink: 0;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.03);
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease, opacity 0.14s ease;
 }
-.action-btn:hover {
-  border-color: #8B9A6E;
-  color: #637748;
-  transform: translateY(-1px);
-  box-shadow: 0 3px 8px rgba(35, 45, 30, 0.06);
+
+.action-btn:hover:not(:disabled) {
+  border-color: var(--profile-accent-ring);
+  background: var(--profile-hover);
+  color: var(--profile-text);
 }
-.action-btn:active {
-  transform: scale(0.97);
+
+.action-btn:disabled {
+  opacity: 0.48;
+  cursor: default;
 }
 
 .action-btn.primary {
-  background: linear-gradient(135deg, #8B9A6E 0%, #6E8052 100%);
+  background: #6B7B5C;
   border-color: transparent;
-  color: #FAF7F2;
-  box-shadow: 0 3px 12px rgba(139, 154, 110, 0.3);
-}
-.action-btn.primary:hover {
-  box-shadow: 0 5px 16px rgba(139, 154, 110, 0.42);
-  transform: translateY(-1.5px);
+  color: #FFFFFF;
 }
 
+.action-btn.primary:hover:not(:disabled) {
+  background: #5D6C50;
+  border-color: transparent;
+  color: #FFFFFF;
+}
+
+/* Status Pill */
 .status-pill-badge {
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  padding: 5px 12px;
-  border-radius: 9999px;
-  background: var(--color-bg-tertiary, #FAF7F2);
-  border: 0.5px solid var(--border-subtle, rgba(0, 0, 0, 0.08));
-  font-size: 12px;
-  color: var(--text-secondary, #344139);
-  font-weight: 600;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.02);
-}
-.status-pill-badge.is-warning {
-  border-color: rgba(212, 168, 126, 0.4);
-  background: rgba(212, 168, 126, 0.08);
-}
-.status-pill-badge.is-warning .status-dot-indicator {
-  background: #C49A6C;
-  box-shadow: 0 0 6px rgba(196, 154, 108, 0.6);
+  padding: 5px 11px;
+  border-radius: 999px;
+  background: var(--profile-surface-subtle);
+  border: 1px solid var(--profile-border);
+  font-size: calc(12px + var(--ui-font-size-adjustment, 0px));
+  color: var(--profile-text-secondary);
+  font-weight: 550;
 }
 
 .status-dot-indicator {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: #8B9A6E;
-  display: inline-block;
-  box-shadow: 0 0 6px rgba(139, 154, 110, 0.6);
+  background: var(--profile-accent);
+  flex-shrink: 0;
 }
 
+.status-pill-badge.is-warning {
+  border-color: var(--profile-warn-ring);
+  background: var(--profile-warn-soft);
+  color: var(--profile-warn);
+}
 
-/* ===== 4. AI 设置与使用额度 (AI Settings) ===== */
+.status-pill-badge.is-warning .status-dot-indicator {
+  background: var(--profile-warn);
+}
+
+.status-pill-badge.is-error {
+  border-color: var(--profile-danger-ring);
+  background: var(--profile-danger-soft);
+  color: var(--profile-danger);
+}
+
+.status-pill-badge.is-error .status-dot-indicator {
+  background: var(--profile-danger);
+}
+
+.status-pill-badge.is-offline {
+  border-color: var(--profile-border-strong);
+  background: var(--profile-surface-subtle);
+  color: var(--profile-text-muted);
+}
+
+.status-pill-badge.is-offline .status-dot-indicator {
+  background: var(--profile-text-muted);
+}
+
+/* ===== AI Settings & Usage ===== */
 .ai-overview-row {
-  border-bottom: 0;
+  border-bottom: none;
 }
 
 .ai-settings-section {
-  padding: 20px 22px;
-  border-top: 0.5px solid var(--border-subtle);
+  padding: 16px 18px;
+  border-top: 1px solid var(--profile-border);
 }
 
 .ai-subheader {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
   margin-bottom: 10px;
 }
 
-.ai-subtitle {
-  font-size: var(--font-size-body-sm);
-}
-
-.ai-section-content {
-  border-inline-start: 1px solid var(--border-subtle);
-  margin-inline-start: 7px;
-  padding-inline-start: 12px;
-}
-
-.ai-settings-section .byok-field-row {
-  padding: 10px 0;
-}
-
-.usage-loading {
-  color: var(--text-muted, #7A7A75);
-  font-size: 13px;
-  padding: 12px 0;
-}
-
-.usage-error {
-  color: #C2413E;
-  font-size: 13px;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 10px 0;
-}
-
-.usage-content {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-
-.usage-card {
-  background: var(--color-bg-primary, #F7F2EB);
-  border: 0.5px solid var(--border-subtle, rgba(0, 0, 0, 0.08));
-  border-radius: 14px;
-  padding: 14px 16px;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.02);
-  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
-}
-.usage-card:hover {
-  border-color: rgba(139, 154, 110, 0.3);
-  box-shadow: 0 4px 12px rgba(35, 45, 30, 0.04);
-}
-
-.usage-card-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 12px;
-}
-
-.usage-plan-name {
-  font-size: 13.5px;
-  font-weight: 750;
-  color: var(--text-primary, #1C1C1A);
-  letter-spacing: -0.2px;
-}
-
-.usage-reset-tag {
-  font-size: 12px;
-  color: var(--text-muted, #7A7A75);
-  background: rgba(0, 0, 0, 0.035);
-  padding: 2px 8px;
-  border-radius: 9999px;
-  font-variant-numeric: tabular-nums;
-}
-
-.usage-grid {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 10px;
-}
-
-.usage-stat-box {
+.ai-subheader-title-wrap {
   display: flex;
   flex-direction: column;
   gap: 3px;
-  background: rgba(255, 255, 255, 0.6);
-  border: 0.5px solid rgba(0, 0, 0, 0.06);
-  border-radius: 10px;
-  padding: 8px 10px;
+  min-width: 0;
 }
 
-.usage-stat-label {
-  font-size: 12px;
-  color: var(--text-muted, #7A7A75);
-  font-weight: 550;
+.ai-subtitle {
+  font-size: calc(13px + var(--ui-font-size-adjustment, 0px));
 }
 
-.usage-stat-val {
-  font-size: 12.5px;
-  font-weight: 700;
-  color: var(--text-primary, #1C1C1A);
-  font-variant-numeric: tabular-nums;
-}
-.usage-stat-val.accent {
-  color: #637748;
+.ai-usage-scope-note {
+  margin-left: 24px;
+  font-size: calc(11.5px + var(--ui-font-size-adjustment, 0px));
+  color: var(--profile-text-muted);
 }
 
-/* ===== 5. AI BYOK 配置区 (BYOK Settings) ===== */
+.ai-section-content {
+  border-left: 1px solid var(--profile-border);
+  margin-left: 7px;
+  padding-left: 14px;
+}
+
+.ai-settings-section .byok-field-row {
+  padding: 9px 0;
+}
+
 .byok-control-wrap {
   display: flex;
   flex-direction: column;
   align-items: flex-end;
   flex: 1;
-  max-width: 380px;
+  max-width: 390px;
+}
+
+.provider-segmented {
+  width: 100%;
+  justify-content: space-between;
+}
+
+.provider-segmented .segmented-btn {
+  flex: 1;
+  text-align: center;
 }
 
 .byok-input {
-  width: 100% !important;
-  max-width: 380px;
+  width: 100%;
+  max-width: 390px;
 }
 
 .byok-model-detect-group {
@@ -2301,60 +2872,61 @@ onMounted(() => {
   gap: 8px;
   width: 100%;
 }
+
 .byok-model-input {
   flex: 1;
+  min-width: 0;
 }
 
 .byok-detect-btn {
-  padding: 7px 14px;
-  font-size: 12px;
-  white-space: nowrap;
-  flex-shrink: 0;
+  padding: 0 12px;
 }
 
 .detected-models-tray {
-  margin-top: 10px;
+  margin-top: 8px;
   width: 100%;
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: 6px;
 }
+
 .tray-label {
-  font-size: 12px;
-  color: var(--text-muted, #7A7A75);
-  font-weight: 550;
+  font-size: calc(11.5px + var(--ui-font-size-adjustment, 0px));
+  color: var(--profile-text-muted);
+  font-weight: 500;
 }
+
 .tray-chips {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
 }
+
 .model-chip {
-  border: 0.5px solid var(--border-default, #E6E6E4);
-  background: #FFFFFF;
-  color: var(--text-secondary, #344139);
-  border-radius: 8px;
+  border: 1px solid var(--profile-border-strong);
+  background: var(--profile-surface);
+  color: var(--profile-text-secondary);
+  border-radius: 7px;
   padding: 4px 10px;
-  font-size: 12px;
-  font-weight: 550;
+  font-size: calc(12px + var(--ui-font-size-adjustment, 0px));
+  font-weight: 500;
   cursor: pointer;
-  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
   font-family: inherit;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.02);
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
 }
+
 .model-chip:hover {
-  border-color: #8B9A6E;
-  color: #637748;
-  background: rgba(139, 154, 110, 0.08);
-  transform: translateY(-1px);
+  border-color: var(--profile-accent);
+  color: var(--profile-accent);
+  background: var(--profile-accent-soft);
 }
+
 .model-chip.is-selected {
-  border-color: #8B9A6E;
-  background: #8B9A6E;
-  color: #FAF7F2;
-  font-weight: 650;
-  box-shadow: 0 2px 6px rgba(139, 154, 110, 0.3);
+  border-color: transparent;
+  background: #6B7B5C;
+  color: #FFFFFF;
+  font-weight: 600;
 }
 
 .byok-action-footer {
@@ -2363,405 +2935,265 @@ onMounted(() => {
   justify-content: space-between;
   flex-wrap: wrap;
   row-gap: 8px;
-  column-gap: 16px;
-  padding-top: 14px;
+  column-gap: 14px;
+  padding-top: 12px;
 }
+
 .byok-tip {
-  font-size: 12px;
-  color: var(--text-muted, #7A7A75);
+  font-size: calc(12px + var(--ui-font-size-adjustment, 0px));
+  color: var(--profile-text-muted);
 }
+
+.byok-tip.is-error {
+  color: var(--profile-danger);
+}
+
 .byok-btn-group {
   display: flex;
   align-items: center;
-  gap: 10px;
-  margin-inline-start: auto;
-}
-
-
-/* ===== 6. 登录设备和数据重置 (Account Security) ===== */
-.account-section-title {
-  margin: 0;
-  color: var(--text-primary);
-  font-size: var(--font-size-label);
-  font-weight: 750;
-}
-
-.account-sessions,
-.danger-zone {
-  border-block-start: 1px solid var(--border-subtle);
-  padding-block-start: 14px;
-}
-
-.account-section-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
   gap: 8px;
-  margin-block-end: 6px;
+  margin-left: auto;
 }
 
-.account-section-title .setting-icon {
-  color: var(--text-accent);
-}
-
-.account-section-body {
-  margin-inline-start: 24px;
-}
-
-.session-empty {
-  margin: 4px 0 2px;
-  font-size: var(--font-size-caption);
-  color: var(--text-muted);
-  overflow-wrap: anywhere;
-}
-.session-error {
-  color: var(--account-danger-text);
-}
-
-.account-operation {
+/* API Key Eye Button */
+.api-key-input-wrapper {
+  position: relative;
+  width: 100%;
+  max-width: 390px;
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding-block: 7px;
 }
 
-.account-operation + .account-operation {
-  border-top: 0.5px solid var(--border-subtle);
+.byok-key-input {
+  padding-right: 36px;
 }
 
-.account-operation .row-label,
-.account-operation .row-desc {
-  overflow-wrap: anywhere;
-}
-
-.account-operation .row-label {
-  font-size: var(--font-size-body-sm);
-}
-
-.session-title-line {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 2px 8px;
-  min-width: 0;
-}
-.session-title-line .row-label {
-  min-width: 0;
-}
-.session-current-pill {
-  font-size: 11px;
-  font-weight: 700;
-  padding: 2px 8px;
-  border-radius: 9999px;
-  background: rgba(139, 154, 110, 0.16);
-  border: 0.5px solid rgba(139, 154, 110, 0.28);
-  color: #637748;
-}
-
-.cell-btn.danger {
-  border-color: color-mix(in srgb, var(--account-danger-text) 28%, transparent);
-  color: var(--account-danger-text);
-}
-
-.cell-btn.danger:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--account-danger-text) 8%, transparent);
-  border-color: var(--account-danger-text);
-}
-
-.cell-btn:focus-visible,
-[aria-labelledby="profile-ai-title"] .toggle-btn:focus-visible {
-  outline: 2px solid var(--text-primary);
-  outline-offset: 2px;
-}
-
-
-/* ===== 8. 深色模式全面适配 (Dark Mode System) ===== */
-html.dark .profile-studio {
-  background: var(--color-bg-secondary, #1B201B);
-}
-
-html.dark .studio-left,
-html.dark .studio-right {
-  background: #1F241F;
-  border-color: rgba(163, 177, 155, 0.16);
-  box-shadow: 
-    0 14px 36px rgba(0, 0, 0, 0.48), 
-    0 2px 10px rgba(0, 0, 0, 0.35);
-}
-
-html.dark .user-profile-card,
-html.dark .study-stats-card,
-html.dark .subject-dist-card,
-html.dark .account-card,
-html.dark .settings-group {
-  background: #242A24;
-  border-color: rgba(163, 177, 155, 0.16);
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
-}
-
-html.dark .settings-group:hover {
-  border-color: rgba(163, 177, 155, 0.3);
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.3);
-}
-
-html.dark .account-card {
-  --account-danger-text: var(--color-danger);
-}
-
-html.dark .stat-cell,
-html.dark .usage-card {
-  background: #1F241F;
-  border-color: rgba(163, 177, 155, 0.14);
-}
-html.dark .stat-cell:hover,
-html.dark .usage-card:hover {
-  border-color: rgba(163, 177, 155, 0.35);
-}
-
-html.dark .usage-stat-box {
-  background: rgba(0, 0, 0, 0.25);
-  border-color: rgba(163, 177, 155, 0.12);
-}
-
-html.dark .settings-title,
-html.dark .user-name,
-html.dark .group-title,
-html.dark .row-label,
-html.dark .stat-value,
-html.dark .subject-dist-title,
-html.dark .subject-count-badge,
-html.dark .account-card-title,
-html.dark .cell-val,
-html.dark .usage-plan-name,
-html.dark .usage-stat-val {
-  color: #FAF7F2;
-}
-
-html.dark .stat-label,
-html.dark .row-desc,
-html.dark .cell-sub,
-html.dark .byok-tip,
-html.dark .tray-label,
-html.dark .usage-stat-label,
-html.dark .usage-reset-tag {
-  color: #9AA096;
-}
-
-html.dark .subject-name {
-  color: #D6D2CA;
-}
-
-html.dark .subject-bar-bg {
-  background: rgba(255, 255, 255, 0.08);
-}
-
-html.dark .settings-select,
-html.dark .settings-input {
-  background-color: #181D18;
-  border-color: rgba(163, 177, 155, 0.22);
-  color: #FAF7F2;
-}
-html.dark .settings-select:focus,
-html.dark .settings-input:focus {
-  border-color: #9AB08F;
-  box-shadow: 0 0 0 3px rgba(154, 176, 143, 0.22);
-}
-
-html.dark .action-btn,
-html.dark .model-chip {
-  background: #1D231D;
-  border-color: rgba(163, 177, 155, 0.22);
-  color: #FAF7F2;
-}
-html.dark .action-btn:hover,
-html.dark .model-chip:hover {
-  border-color: #9AB08F;
-  color: #9AB08F;
-  background: #242A24;
-}
-
-html.dark .status-pill-badge {
-  background: #181D18;
-  border-color: rgba(163, 177, 155, 0.22);
-  color: #FAF7F2;
-}
-
-html.dark .group-header {
-  background: rgba(0, 0, 0, 0.12);
-  border-color: rgba(163, 177, 155, 0.14);
-}
-
-html.dark .settings-row {
-  border-bottom-color: rgba(255, 255, 255, 0.04);
-}
-html.dark .settings-row:hover {
-  background: rgba(255, 255, 255, 0.025);
-}
-
-html.dark .device-pill {
-  background: rgba(255, 255, 255, 0.05);
-  border-color: rgba(163, 177, 155, 0.16);
-  color: #C0C5BD;
-}
-
-html.dark .session-current-pill {
-  color: #9AB08F;
-}
-
-/* ===== 9. 精雕细琢微交互增强体系 (Refinements V2) ===== */
-
-/* 9.2 分组标头分类图标徽章 (Group Icon Badges) */
-.group-title-wrap {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-.group-icon-wrap {
-  width: 32px;
-  height: 32px;
-  border-radius: 9px;
-  background: rgba(139, 154, 110, 0.12);
+.eye-toggle-btn {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 26px;
+  height: 26px;
+  border: none;
+  background: transparent;
+  color: var(--profile-text-muted);
+  cursor: pointer;
+  padding: 0;
+  border-radius: 6px;
   display: flex;
   align-items: center;
   justify-content: center;
-  color: #637748;
-  flex-shrink: 0;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.02);
-  transition: transform 0.25s cubic-bezier(0.16, 1, 0.3, 1);
-}
-.settings-group:hover .group-icon-wrap {
-  transform: scale(1.06);
-  background: rgba(139, 154, 110, 0.18);
-}
-.group-title-texts {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
+  transition: background-color 0.14s ease, color 0.14s ease;
 }
 
-/* 9.3 AI 使用额度进度条与高定胶囊 (AI Usage Progress) */
-.usage-header-left {
+.eye-toggle-btn:hover {
+  color: var(--profile-text);
+  background: var(--profile-hover);
+}
+
+/* AI Usage Cards */
+.usage-inline-error {
+  margin-bottom: 10px;
+}
+
+.usage-loading,
+.usage-empty {
+  color: var(--profile-text-muted);
+  font-size: calc(12.5px + var(--ui-font-size-adjustment, 0px));
+  padding: 10px 0;
+}
+
+.usage-error {
+  color: var(--profile-danger);
+  font-size: calc(12.5px + var(--ui-font-size-adjustment, 0px));
   display: flex;
   align-items: center;
   gap: 10px;
+  padding: 8px 0;
 }
+
+.usage-content {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.usage-card {
+  background: var(--profile-surface-subtle);
+  border: 1px solid var(--profile-border);
+  border-radius: 12px;
+  padding: 12px 14px;
+}
+
+.usage-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  margin-bottom: 10px;
+}
+
+.usage-header-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.usage-plan-name {
+  font-size: calc(13px + var(--ui-font-size-adjustment, 0px));
+  font-weight: 600;
+  color: var(--profile-text);
+}
+
 .usage-percent-badge {
-  font-size: 11px;
-  font-weight: 700;
-  color: #637748;
-  background: rgba(139, 154, 110, 0.14);
-  border: 0.5px solid rgba(139, 154, 110, 0.25);
+  font-size: calc(11px + var(--ui-font-size-adjustment, 0px));
+  font-weight: 600;
+  color: var(--profile-accent);
+  background: var(--profile-accent-soft);
+  border: 1px solid var(--profile-accent-ring);
   padding: 1px 8px;
-  border-radius: 9999px;
+  border-radius: 999px;
   font-variant-numeric: tabular-nums;
-  letter-spacing: -0.2px;
 }
+
 .usage-percent-badge.is-low {
-  color: #C89B6D;
-  background: rgba(200, 155, 109, 0.14);
-  border-color: rgba(200, 155, 109, 0.3);
+  color: var(--profile-warn);
+  background: var(--profile-warn-soft);
+  border-color: var(--profile-warn-ring);
+}
+
+.usage-reset-tag {
+  font-size: calc(11.5px + var(--ui-font-size-adjustment, 0px));
+  color: var(--profile-text-muted);
+  background: var(--profile-surface);
+  border: 1px solid var(--profile-border);
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-variant-numeric: tabular-nums;
 }
 
 .usage-progress-bar-wrap {
   width: 100%;
   height: 6px;
-  background: rgba(0, 0, 0, 0.05);
-  border-radius: 9999px;
+  background: var(--profile-border);
+  border-radius: 999px;
   overflow: hidden;
-  margin-bottom: 12px;
+  margin-bottom: 10px;
 }
+
 .usage-progress-bar-fill {
   height: 100%;
-  border-radius: 9999px;
-  background: linear-gradient(90deg, #8B9A6E 0%, #6E8052 100%);
-  transition: width 0.6s cubic-bezier(0.16, 1, 0.3, 1);
-  box-shadow: 0 0 6px rgba(139, 154, 110, 0.5);
+  border-radius: 999px;
+  background: var(--profile-accent);
+  transition: width 0.4s ease;
 }
+
 .usage-progress-bar-fill.is-low {
-  background: linear-gradient(90deg, #D4A87E 0%, #C49A6C 100%);
-  box-shadow: 0 0 6px rgba(212, 168, 126, 0.5);
+  background: var(--profile-warn);
 }
 
-/* 9.5 API Key 密码框与显隐小眼睛 (Eye Toggle) */
-.api-key-input-wrapper {
-  position: relative;
-  width: 100%;
-  max-width: 380px;
+.usage-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.usage-stat-box {
   display: flex;
-  align-items: center;
-}
-.byok-key-input {
-  padding-right: 36px !important;
-}
-.eye-toggle-btn {
-  position: absolute;
-  right: 8px;
-  top: 50%;
-  transform: translateY(-50%);
-  border: none;
-  background: transparent;
-  color: var(--text-muted, #7A7A75);
-  cursor: pointer;
-  padding: 4px;
-  border-radius: 6px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  transition: all 0.2s ease;
-}
-.eye-toggle-btn:hover {
-  color: var(--text-primary, #1C1C1A);
-  background: rgba(0, 0, 0, 0.05);
+  flex-direction: column;
+  gap: 3px;
+  background: var(--profile-surface);
+  border: 1px solid var(--profile-border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  min-width: 0;
 }
 
-/* 9.6 高定 Select 自定义下拉箭头 */
-.settings-select {
-  appearance: none;
-  -webkit-appearance: none;
-  padding-right: 32px !important;
-  background-color: #FFFFFF;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%237A7A75' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
-  background-repeat: no-repeat !important;
-  background-position: right 12px center !important;
-  background-size: 14px 14px !important;
+.usage-stat-label {
+  font-size: calc(11.5px + var(--ui-font-size-adjustment, 0px));
+  color: var(--profile-text-muted);
 }
 
-/* 9.7 深色模式对应补充 */
-html.dark .group-icon-wrap {
-  background: rgba(139, 154, 110, 0.18);
-  color: #9AB08F;
-}
-html.dark .settings-group:hover .group-icon-wrap {
-  background: rgba(139, 154, 110, 0.28);
-  color: #B8CCAF;
+.usage-stat-val {
+  font-size: calc(12.5px + var(--ui-font-size-adjustment, 0px));
+  font-weight: 600;
+  color: var(--profile-text);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
 }
 
-html.dark .usage-progress-bar-wrap {
-  background: rgba(255, 255, 255, 0.08);
-}
-html.dark .usage-progress-bar-fill {
-  background: linear-gradient(90deg, #9AB08F 0%, #768759 100%);
-}
-html.dark .usage-percent-badge {
-  background: rgba(139, 154, 110, 0.2);
-  border-color: rgba(139, 154, 110, 0.35);
-  color: #9AB08F;
+.usage-stat-val.accent {
+  color: var(--profile-accent);
 }
 
-html.dark .eye-toggle-btn {
-  color: #9AA096;
-}
-html.dark .eye-toggle-btn:hover {
-  color: #FAF7F2;
-  background: rgba(255, 255, 255, 0.08);
+/* Focus rings across all interactive controls */
+.avatar-wrap:focus-visible,
+.icon-action-btn:focus-visible,
+.inline-retry-btn:focus-visible,
+.cell-btn:focus-visible,
+.toggle-btn:focus-visible,
+.custom-select-trigger:focus-visible,
+.custom-select-option:focus-visible,
+.segmented-btn:focus-visible,
+.action-btn:focus-visible,
+.model-chip:focus-visible,
+.eye-toggle-btn:focus-visible {
+  outline: 2px solid var(--profile-accent);
+  outline-offset: 2px;
 }
 
-html.dark .settings-select {
-  background-color: #181D18 !important;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%239AA096' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") !important;
-  background-repeat: no-repeat !important;
-  background-position: right 12px center !important;
-  background-size: 14px 14px !important;
+/* Responsive Narrow Windows */
+@media (max-width: 1080px) {
+  .studio-left {
+    width: 340px;
+    min-width: 300px;
+    padding: 14px 12px;
+  }
+
+  .studio-right {
+    padding: 18px 20px 32px;
+  }
 }
 
+@media (max-width: 860px) {
+  .profile-studio {
+    flex-direction: column;
+    overflow-y: auto;
+  }
+
+  .studio-left {
+    width: 100%;
+    min-width: 0;
+    height: auto;
+    overflow: visible;
+    border-right: none;
+    border-bottom: 1px solid var(--profile-border);
+  }
+
+  .studio-right {
+    height: auto;
+    overflow: visible;
+    padding: 18px 16px 32px;
+  }
+}
+
+@media (max-width: 680px) {
+  .byok-field-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .byok-control-wrap,
+  .byok-input,
+  .api-key-input-wrapper {
+    max-width: none;
+    width: 100%;
+  }
+
+  .usage-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
 </style>

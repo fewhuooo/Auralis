@@ -138,6 +138,7 @@ async function mountAiSettingsForm({
     ${normalizeProvider.replace('export ', '')}
     ${form}
     ;({ customProvider, customBaseUrl, customChatModel, customApiKey, detectingModels, detectedModels,
+        testingConnection, aiSettingsLoadError,
         loadAiSettings, handleSaveAiSettings, handleTestConnection,
         handleDetectModels })
   `, { compilerOptions: { target: ts.ScriptTarget.ES2022 } })
@@ -470,4 +471,230 @@ test('ChangePasswordDialog clears server error on input, toggles password visibi
   assert.match(source, /role="alert"/)
   assert.match(source, /autocomplete="current-password"/)
   assert.match(source, /autocomplete="new-password"/)
+})
+
+test('Profile BYOK form surfaces settings load errors, warns info on empty model lists, and resets testingConnection on switch', async () => {
+  const failedForm = await mountAiSettingsForm({
+    getAiSettings: async () => { throw new Error('network down') },
+  })
+  await failedForm.loading
+  assert.equal(failedForm.aiSettingsLoadError.value, t(profileMessages.aiSettingsLoadFailed))
+
+  let resolveConnection
+  const form = await mountAiSettingsForm({
+    listAiModels: async (provider) => ({ provider, models: [] }),
+    testAiConnection: () => new Promise((resolve) => { resolveConnection = resolve }),
+  })
+  await form.loading
+  await form.handleDetectModels()
+  assert.equal(form.notifications.at(-1).type, 'info')
+  assert.equal(form.notifications.at(-1).title, t(profileMessages.detectionEmpty))
+
+  const probePromise = form.handleTestConnection()
+  assert.equal(form.testingConnection.value, true)
+  form.customProvider.value = compatibleSettings.provider
+  assert.equal(form.testingConnection.value, false, 'switching provider must reset testingConnection synchronously')
+  resolveConnection({ provider: 'DEEPSEEK', reachable: true, chatModel: 'deepseek-chat' })
+  await probePromise
+  assert.equal(form.testingConnection.value, false)
+})
+
+test('Profile isolates dashboard stats failure from local subjects, prioritizes offline sync status, and revokes sessions by id', async () => {
+  const profileSource = await readFile(new URL('../src/views/Profile/index.vue', import.meta.url), 'utf8')
+  const extractErrorSlice = profileSource.slice(
+    profileSource.indexOf('function extractErrorDetail('),
+    profileSource.indexOf('const settingsStore = useSettingsStore()'),
+  )
+  const sessionsSlice = profileSource.slice(
+    profileSource.indexOf('const formatSessionDate ='),
+    profileSource.indexOf('// === BYOK AI Settings ==='),
+  )
+  const statsSyncSlice = profileSource.slice(
+    profileSource.indexOf('const syncStore = useSyncStore()'),
+    profileSource.indexOf('// === Settings ==='),
+  )
+
+  const sessions = ref([
+    { id: 'sess-cur', serverDeviceId: 'dev-1', deviceName: 'Current PC', current: true },
+    { id: 'sess-old-a', serverDeviceId: 'dev-shared', deviceName: 'Laptop A', current: false },
+    { id: 'sess-old-b', serverDeviceId: 'dev-shared', deviceName: 'Laptop B', current: false },
+  ])
+  const sessionsLoading = ref(false)
+  const sessionsError = ref(null)
+  const revokingSessionId = ref(null)
+  const continuousStudyDays = ref(0)
+  const statsError = ref(null)
+  const coreStats = ref([
+    { id: 'blocks', value: '0' },
+    { id: 'tasks', value: '0' },
+    { id: 'focus', value: '0h' },
+    { id: 'pomodoros', value: '0' },
+    { id: 'weekly_new', value: '0' },
+  ])
+  const subjects = ref([])
+  const revokedIds = []
+  const notifications = []
+  const syncStoreMock = {
+    isSyncing: false,
+    lastSyncError: 'TIMEOUT',
+    reviewSyncError: null,
+    resetRequired: false,
+  }
+  const authStoreMock = { loginGeneration: 1, serverDeviceId: 'dev-1' }
+
+  const { outputText } = ts.transpileModule(`
+    ${extractErrorSlice}
+    ${sessionsSlice}
+    ${statsSyncSlice}
+    ;({ isNetworkOnline, syncStatusLevel, syncStatusText, loadStats, handleRevokeSession })
+  `, { compilerOptions: { target: ts.ScriptTarget.ES2022 } })
+
+  const ctrl = runInNewContext(outputText, {
+    ref,
+    computed,
+    t,
+    profileMessages,
+    Error,
+    navigator: { onLine: true },
+    locale: ref('zh-CN'),
+    autoSyncEnabled: ref(true),
+    authStore: authStoreMock,
+    sessions,
+    sessionsLoading,
+    sessionsError,
+    revokingSessionId,
+    continuousStudyDays,
+    statsError,
+    coreStats,
+    subjects,
+    useAuthApi: {
+      listSessions: async () => ({ items: sessions.value }),
+      revokeSession: async (id) => { revokedIds.push(id) },
+    },
+    useSyncStore: () => syncStoreMock,
+    pomodoroStore: { pendingSessions: [] },
+    statsStore: {
+      loadDashboard: async () => { throw new Error('stats server unreachable') },
+      overview: {},
+      weekly: { days: [] },
+    },
+    knowledgeStore: {
+      loadLocalBlocks: async () => {},
+      recentBlocks: [
+        { id: 'kb-1', subjectId: 'sub-math', deletedAt: null },
+        { id: 'kb-2', subjectId: 'sub-math', deletedAt: null },
+      ],
+    },
+    subjectStore: {
+      subjects: [{ id: 'sub-math', name: '高等数学' }],
+      loadSubjects: async () => {},
+    },
+    ElMessageBox: { confirm: async () => 'confirm' },
+    ElNotification: (note) => notifications.push(note),
+  })
+
+  assert.equal(ctrl.syncStatusLevel.value, 'error')
+  ctrl.isNetworkOnline.value = false
+  assert.equal(ctrl.syncStatusLevel.value, 'offline')
+  assert.equal(ctrl.syncStatusText.value, t(profileMessages.offline))
+
+  await ctrl.loadStats()
+  assert.equal(statsError.value, 'stats server unreachable')
+  assert.equal(subjects.value.length, 1, 'local subject distribution must still populate when stats dashboard fails')
+  assert.equal(subjects.value[0].count, 2)
+
+  await ctrl.handleRevokeSession(sessions.value[1])
+  assert.deepEqual(revokedIds, ['sess-old-a'])
+  assert.deepEqual(sessions.value.map(s => s.id), ['sess-cur', 'sess-old-b'], 'revocation must filter by session.id instead of serverDeviceId')
+})
+
+test('Profile language dropdown dismisses on outside click/Escape and modal actions guard loginGeneration across confirmation', async () => {
+  const profileSource = await readFile(new URL('../src/views/Profile/index.vue', import.meta.url), 'utf8')
+  const extractErrorSlice = profileSource.slice(
+    profileSource.indexOf('function extractErrorDetail('),
+    profileSource.indexOf('const settingsStore = useSettingsStore()'),
+  )
+  const dropdownSlice = profileSource.slice(
+    profileSource.indexOf('const showLangMenu = ref('),
+    profileSource.indexOf('function selectLocale('),
+  )
+  const resetDeleteSlice = profileSource.slice(
+    profileSource.indexOf('const isResettingOffline = ref('),
+    profileSource.indexOf('// === AI Usage Guard B Logic ==='),
+  )
+  const pointerSlice = profileSource.slice(
+    profileSource.indexOf('const handleWindowPointerDown ='),
+    profileSource.indexOf('onMounted(async () => {'),
+  )
+
+  const notifications = []
+  const deleteCalls = []
+  const clearSessionCalls = []
+  const resetOfflineCalls = []
+  const insideLangNode = { id: 'lang-menu-option' }
+  const outsideLangNode = { id: 'settings-backdrop' }
+  const authStoreMock = { loginGeneration: 1, isAuthenticated: true, clearSession: () => clearSessionCalls.push(true) }
+
+  const { outputText } = ts.transpileModule(`
+    const localeOptions = [{ value: 'zh-CN', label: '简体中文' }]
+    const locale = ref('zh-CN')
+    const isNetworkOnline = ref(true)
+    ${extractErrorSlice}
+    ${dropdownSlice}
+    ${resetDeleteSlice}
+    ${pointerSlice}
+    ;({ showLangMenu, langDropdownRef, setLangDropdownRef, handleWindowPointerDown, handleWindowKeydown, handleResetOfflineData, handleDeleteAccount })
+  `, { compilerOptions: { target: ts.ScriptTarget.ES2022 } })
+
+  const ctrl = runInNewContext(outputText, {
+    ref,
+    computed,
+    t,
+    profileMessages,
+    Error,
+    navigator: { onLine: true },
+    authStore: authStoreMock,
+    syncStore: { resetOfflineData: async () => { resetOfflineCalls.push(true) } },
+    useAuthApi: {
+      deleteAccount: async (payload) => {
+        deleteCalls.push(payload)
+        return { id: 'del-req-1' }
+      },
+    },
+    router: {
+      push: async () => { throw new Error('Navigation cancelled') },
+    },
+    loadStats: async () => {},
+    ElMessageBox: {
+      confirm: async () => {
+        authStoreMock.loginGeneration = 2
+        return 'confirm'
+      },
+      prompt: async () => ({ value: 'Secret!123' }),
+    },
+    ElNotification: (note) => notifications.push(note),
+    window: { location: { pathname: '/profile', assign() {} } },
+  })
+
+  // Function ref cleanly accepts DOM-like element and ignores null/array non-element inputs
+  ctrl.setLangDropdownRef({ contains: node => node === insideLangNode })
+  ctrl.showLangMenu.value = true
+  ctrl.handleWindowPointerDown({ target: insideLangNode })
+  assert.equal(ctrl.showLangMenu.value, true)
+  ctrl.handleWindowPointerDown({ target: outsideLangNode })
+  assert.equal(ctrl.showLangMenu.value, false)
+
+  ctrl.showLangMenu.value = true
+  ctrl.handleWindowKeydown({ key: 'Escape' })
+  assert.equal(ctrl.showLangMenu.value, false)
+
+  // Stale loginGeneration during ElMessageBox.confirm cancels resetOfflineData
+  await ctrl.handleResetOfflineData()
+  assert.equal(resetOfflineCalls.length, 0)
+
+  // Post-delete navigation rejection does not report accountCloseFailed when deleteAccount already succeeded
+  await ctrl.handleDeleteAccount()
+  assert.equal(deleteCalls.length, 1)
+  assert.equal(clearSessionCalls.length, 1)
+  assert.equal(notifications.at(-1).title, t(profileMessages.accountCloseAccepted))
 })
