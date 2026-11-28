@@ -1,213 +1,549 @@
 import assert from 'node:assert/strict'
+import { registerHooks } from 'node:module'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
+import { createPinia, setActivePinia } from 'pinia'
 import ts from 'typescript'
-import { computed, effectScope, nextTick, reactive, ref, watch } from 'vue'
-import { locale, t } from '../src/i18n.ts'
-import { sourcePhaseLabel } from '../src/utils/documentProcessingStatus.ts'
+import { computed, nextTick, ref, watch } from 'vue'
 
-test('Asset view removes demo tasks and uses real tasks', async () => {
-  const assetSource = await readFile(new URL('../src/views/Asset/index.vue', import.meta.url), 'utf8')
-  const assetTreeRebuilder = assetSource.slice(assetSource.indexOf('function rebuildAssetTree()'), assetSource.indexOf('const loadAssetsFromBackend'))
+const srcRoot = new URL('../src/', import.meta.url)
 
-  assert.doesNotMatch(assetSource, /id:\s*['"`]t-1['"`]/, 'Must not contain hardcoded task t-1')
-  assert.doesNotMatch(assetSource, /id:\s*['"`]t-2['"`]/, 'Must not contain hardcoded task t-2')
-  assert.match(assetSource, /taskStore\.fetchTasks\(\)/, 'Must call taskStore.fetchTasks() to get latest tasks')
-  assert.match(assetSource, /getTasksForAssetGroups/, 'Must partition tasks into unassigned, pending, and completed groups')
-  assert.match(assetSource, /done: isCompletedTask\(task\)/, 'Asset task checkmarks must use the shared canonical/presentation completion rule')
-  assert.match(assetSource, /:disabled="isScheduledCompletionLocked\(selected\.originalData, taskStore\.currentNow\)"/)
-  assert.match(assetSource, /:title="isScheduledCompletionLocked\(selected\.originalData, taskStore\.currentNow\) \? t\(\{\s*'zh-CN': '任务时段已结束，完成状态不可取消'/)
-  assert.match(assetSource, /const previousDone = task\.done[\s\S]*?catch \(err\)[\s\S]*?task\.done = previousDone/, 'A failed status write must restore the tree checkmark')
-  assert.match(assetTreeRebuilder, /rootNodes\.value = newRoots[\s\S]*?findTreeNode\(newRoots, selection\.id\)[\s\S]*?Object\.assign\(selection, refreshed/, 'Selected tasks must refresh after local and sync projections rebuild the tree')
-  assert.match(assetSource, /未排期/, 'Must expose an unassigned task group')
-  assert.match(assetSource, /未完成/, 'Must expose an incomplete task group')
-  assert.match(assetSource, /已完成/, 'Must expose a completed task group')
-  assert.match(assetSource, /useRoute\(\)/, 'Must inspect the focus query when opened from timeline import')
-  assert.match(assetSource, /unassigned-tasks/, 'Must focus the unassigned task group')
-  assert.match(assetSource, /@click="toggleTreeNode\(folder\)"/, 'Task category headers must toggle their source tree node')
-  assert.match(assetSource, /item\.type === 'folder'/, 'Task categories must render as nested folders')
-  assert.match(assetSource, /@click="toggleTreeNode\(item\)"/, 'Nested task category headers must toggle their source node')
-  assert.match(assetSource, /function toggleTreeNode\(node: TreeNode\)/, 'Tree toggling must update the source node, not a filtered clone')
-  assert.match(assetSource, /taskStore\.updateTaskStatus/, 'Must use taskStore.updateTaskStatus to toggle status')
-  assert.doesNotMatch(assetSource, /低负荷|中负荷|高负荷/, 'Task editor must not expose cognitive-load buttons')
-  assert.match(assetSource, /预计用时/, 'Task editor must expose estimated duration')
-  assert.match(assetSource, /durationOptions/, 'Task duration options must be explicit')
-  assert.match(assetSource, /selected\.durationMinutes/, 'Task editor must bind the domain durationMinutes field')
-  assert.match(assetSource, /30/, 'Task duration options must use half-hour increments')
-  assert.match(assetSource, /toDueAtValue/, 'Task editor must serialize date-only deadlines for the Task API')
-  assert.match(assetSource, /taskStore\.updateTaskDetails/, 'Task editor must persist title, due date, notes, and duration')
-})
+function registerTsHooks() {
+  return registerHooks({
+    resolve(specifier, context, nextResolve) {
+      const withExtension = /\.[cm]?[jt]s$/.test(specifier) ? specifier : specifier + '.ts'
+      if (specifier.startsWith('@/')) {
+        return nextResolve(new URL(withExtension.slice(2), srcRoot).href, context)
+      }
+      if (specifier.startsWith('.') && context.parentURL?.startsWith(srcRoot.href)) {
+        return nextResolve(new URL(withExtension, context.parentURL).href, context)
+      }
+      return nextResolve(specifier, context)
+    },
+  })
+}
 
-test('Asset loads local projections without blocking on background refresh', async () => {
-  const assetSource = await readFile(new URL('../src/views/Asset/index.vue', import.meta.url), 'utf8')
-  const assetLoader = assetSource.slice(assetSource.indexOf('const loadAssetsFromBackend'), assetSource.indexOf('// ---- Search Filter'))
+test('useSourceStore.updateSourceFile handles synced updates, local drafts, deleted subjects, and deleteSourceFile', async () => {
+  const loader = registerTsHooks()
+  try {
+    const { useAuthStore } = await import('../src/store/useAuthStore.ts')
+    const { useSubjectStore } = await import('../src/store/useSubjectStore.ts')
+    const { useSourceStore } = await import('../src/store/useSourceStore.ts')
+    const { getLocalRepository, getLocalAssetRepository } = await import('../src/services/localDb.ts')
 
-  assert.match(assetSource, /import \{ ref, computed, onMounted, onUnmounted, watch \} from 'vue'/)
-  assert.match(assetSource, /function rebuildAssetTree\(\): void/)
-  assert.match(assetLoader, /Promise\.allSettled\(/)
-  assert.match(assetLoader, /blockStore\.fetchBlocks\(\)/)
-  assert.doesNotMatch(assetLoader, /blockStore\.loadLocalBlocks\(\)/)
-  assert.match(assetLoader, /isLoadingAssets\.value = false/)
-  assert.doesNotMatch(assetLoader, /await subjectStore\.loadSubjects\(\)[\s\S]*await sourceStore\.loadSources\(\)/)
-  assert.match(assetSource, /watch\(\s*\[\s*\(\) => subjectStore\.subjects/)
-  assert.match(assetSource, /if \(!isLoadingAssets\.value\) rebuildAssetTree\(\)/)
-})
-
-test('Asset refresh preserves the selected file branch and updates its preview metadata', async (t) => {
-  const { view, sourceStore, file, otherFile } = await createAssetFixture(t)
-
-  for (const [groupId, name] of [[file.subjectId, 'Revised algebra notes'], ['all', 'Final algebra notes']]) {
-    view.selectFile(file.id, groupId)
-    assert.equal(view.selectedGroupForGraph.value.id, groupId)
-
-    sourceStore.sources = [{ ...file, name }, otherFile]
-    await nextTick()
-
-    assert.equal(view.selectedGroupForGraph.value.id, groupId)
-    assert.deepEqual(view.selectedGraphAsset.value, { type: 'file', id: file.id })
-    assert.deepEqual(view.selectedPreviewFile.value, {
-      id: file.id,
-      name,
-      assetId: file.assetId,
-      fileType: file.fileType,
+    setActivePinia(createPinia())
+    const auth = useAuthStore()
+    auth.setSession({
+      user: { id: 'asset-source-user', username: 'asset-tester' },
+      tokens: { accessToken: 'access-token', refreshToken: 'refresh-token' },
+      sessionId: 'asset-session',
+      serverDeviceId: 'asset-source-device',
     })
+
+    const repo = await getLocalRepository(auth.user.id, auth.serverDeviceId)
+    const assetRepo = await getLocalAssetRepository(auth.user.id, auth.serverDeviceId)
+    const subjectStore = useSubjectStore()
+    const sourceStore = useSourceStore()
+
+    await repo.upsert('SUBJECT', 'sub-math', {
+      id: 'sub-math',
+      name: '高等数学',
+      icon: 'math',
+      description: '',
+      version: 1,
+    }, { version: 1, syncStatus: 'synced' })
+    await repo.upsert('SUBJECT', 'sub-cs', {
+      id: 'sub-cs',
+      name: '数据结构',
+      icon: 'code',
+      description: '',
+      version: 1,
+    }, { version: 1, syncStatus: 'synced' })
+    await repo.upsert('SUBJECT', 'sub-deleted', {
+      id: 'sub-deleted',
+      name: '已删除学科',
+      icon: 'book',
+      description: '',
+      version: 1,
+    }, { version: 1, syncStatus: 'synced' })
+    await repo.tombstone('SUBJECT', 'sub-deleted', {
+      version: 2,
+      deletedAt: '2026-11-20T00:00:00.000Z',
+      syncStatus: 'synced',
+    })
+
+    await repo.upsert('ASSET', 'asset-synced', {
+      id: 'asset-synced',
+      originalFilename: 'ch1.pdf',
+      mimeType: 'application/pdf',
+      sizeBytes: 2048,
+      sha256: 'hash-synced',
+    }, { version: 1, syncStatus: 'synced' })
+    await repo.upsert('SOURCE', 'src-synced', {
+      id: 'src-synced',
+      subjectId: 'sub-math',
+      type: 'FILE',
+      title: '微积分第一章.pdf',
+      assetId: 'asset-synced',
+      outline: '[]',
+      ingestionStatus: 'READY',
+      ingestionRevision: 'rev-1',
+      version: 3,
+      createdAt: '2026-11-20T08:00:00.000Z',
+      updatedAt: '2026-11-20T08:00:00.000Z',
+    }, { version: 3, syncStatus: 'synced' })
+
+    await subjectStore.loadSubjects()
+    await sourceStore.loadSources()
+
+    // 1. Synced update (rename + move subject) enqueues SOURCE/UPDATE with baseVersion
+    const updatedSynced = await sourceStore.updateSourceFile('src-synced', {
+      title: '数据结构导论.pdf',
+      subjectId: 'sub-cs',
+    })
+    assert.equal(updatedSynced.name, '数据结构导论.pdf')
+    assert.equal(updatedSynced.subjectId, 'sub-cs')
+    assert.equal(sourceStore.sources.find(s => s.id === 'src-synced')?.name, '数据结构导论.pdf')
+    assert.equal(sourceStore.sources.find(s => s.id === 'src-synced')?.subjectId, 'sub-cs')
+
+    const pendingAfterSynced = await repo.listPending('SOURCE')
+    assert.equal(pendingAfterSynced.length, 1)
+    assert.equal(pendingAfterSynced[0].mutationType, 'UPDATE')
+    assert.equal(pendingAfterSynced[0].resourceId, 'src-synced')
+    assert.equal(pendingAfterSynced[0].payload.baseVersion, 3)
+    assert.equal(pendingAfterSynced[0].payload.title, '数据结构导论.pdf')
+    assert.equal(pendingAfterSynced[0].payload.subjectId, 'sub-cs')
+
+    // 2. Deleted target subject is rejected cleanly without mutation
+    await assert.rejects(
+      sourceStore.updateSourceFile('src-synced', { subjectId: 'sub-deleted' }),
+      /RESOURCE_DELETED/,
+    )
+    assert.equal(sourceStore.sources.find(s => s.id === 'src-synced')?.subjectId, 'sub-cs')
+
+    // 3. Draft source update updates source draft & projection without creating premature SOURCE/UPDATE outbox entry
+    await assetRepo.createAssetFile({
+      localAssetId: 'asset-draft',
+      originalName: 'draft.pdf',
+      mimeType: 'application/pdf',
+      sizeBytes: 512,
+      sha256: 'hash-draft',
+      state: 'READY_LOCAL',
+    })
+    await assetRepo.createSourceDraft({
+      localSourceId: 'src-draft',
+      localAssetId: 'asset-draft',
+      subjectId: 'sub-math',
+      title: '草稿原名.pdf',
+      localContentRevision: 'local-rev-1',
+      state: 'DRAFT',
+    })
+    await repo.upsert('SOURCE', 'src-draft', {
+      id: 'src-draft',
+      subjectId: 'sub-math',
+      type: 'FILE',
+      title: '草稿原名.pdf',
+      assetId: 'asset-draft',
+      outline: '[]',
+      ingestionStatus: 'AWAITING_CLIENT',
+      version: 0,
+      createdAt: '2026-11-20T09:00:00.000Z',
+      updatedAt: '2026-11-20T09:00:00.000Z',
+    }, { version: 0, syncStatus: 'pending' })
+    await sourceStore.loadSources()
+
+    const updatedDraft = await sourceStore.updateSourceFile('src-draft', {
+      title: '草稿新名.pdf',
+      subjectId: 'sub-cs',
+    })
+    assert.equal(updatedDraft.name, '草稿新名.pdf')
+    assert.equal(updatedDraft.subjectId, 'sub-cs')
+    const draftAfter = await assetRepo.getSourceDraft('src-draft')
+    assert.equal(draftAfter?.title, '草稿新名.pdf')
+    assert.equal(draftAfter?.subjectId, 'sub-cs')
+    const pendingAfterDraft = await repo.listPending('SOURCE')
+    assert.equal(pendingAfterDraft.some(item => item.resourceId === 'src-draft'), false)
+
+    // 4. deleteSourceFile removes synced source from active list and writes DELETE outbox entry
+    await sourceStore.deleteSourceFile('src-synced')
+    assert.equal(sourceStore.sources.some(s => s.id === 'src-synced' && !s.deletedAt), false)
+    const pendingAfterDelete = await repo.listPending('SOURCE')
+    assert.equal(
+      pendingAfterDelete.some(item => item.resourceId === 'src-synced' && item.mutationType === 'DELETE'),
+      true,
+    )
+  } finally {
+    loader.deregister()
   }
 })
 
-test('Asset clears a removed file preview and can open another node from the remaining graph', async (t) => {
-  const { view, sourceStore, file, otherFile, block } = await createAssetFixture(t)
-  view.selectFile(file.id, file.subjectId)
-  assert.equal(view.selectedPreviewFile.value.id, file.id)
+test('Asset desktop file manager drives selection, preview reactivity, status badges, and 1/N sequential import queue', async () => {
+  const loader = registerTsHooks()
+  try {
+    const { validateUploadFile, getFileExtension, SUPPORTED_UPLOAD_EXTENSIONS } = await import('../src/utils/filePreview.ts')
+    const { sourcePhaseLabel } = await import('../src/utils/documentProcessingStatus.ts')
+    const { isSafeExternalHttpUrl } = await import('../src/utils/externalLink.ts')
 
-  sourceStore.sources = [otherFile]
-  await nextTick()
+    const assetSource = await readFile(new URL('../src/views/Asset/index.vue', import.meta.url), 'utf8')
+    assert.doesNotMatch(assetSource, /KnowledgeGraph/)
+    assert.doesNotMatch(assetSource, /useTaskStore/)
+    assert.doesNotMatch(assetSource, /useKnowledgeStore/)
+    assert.match(assetSource, /DocumentProcessingCenter/)
 
-  assert.equal(view.selected.value, null)
-  assert.equal(view.selectedPreviewFile.value, null)
-  assert.equal(view.selectedGraphAsset.value, null)
-  assert.equal(view.selectedGroupForGraph.value, null)
+    const script = assetSource.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)[1]
+    const ast = ts.createSourceFile('AssetExplorer.ts', script, ts.ScriptTarget.Latest, true)
+    const extracted = ast.statements
+      .filter(statement => !ts.isImportDeclaration(statement) && !ts.isTypeAliasDeclaration(statement) && !ts.isInterfaceDeclaration(statement))
+      .map(statement => statement.getText(ast))
+      .join('\n')
 
-  view.selectFile(otherFile.id, otherFile.subjectId)
-  assert.deepEqual(view.graphSources.value.map(source => source.id), [otherFile.id])
-  assert.deepEqual(view.graphBlocks.value.map(block => block.id), [block.id])
-  view.selectGraphNode({ type: 'block', id: block.id, subjectId: block.subjectId })
-  assert.deepEqual(view.selectedGraphAsset.value, { type: 'block', id: block.id })
-  assert.equal(view.selected.value.content, block.content)
-})
-
-test('Asset updates the open file badge as the server indexes the submitted document', async (t) => {
-  const { view, sourceStore, docProcessingStore, file, otherFile } = await createAssetFixture(t)
-  const currentFile = { ...file, ingestionStatus: 'AWAITING_CLIENT', ingestionRevision: 'current' }
-  sourceStore.sources = [currentFile, otherFile]
-  await nextTick()
-  view.selectFile(file.id, file.subjectId)
-
-  docProcessingStore.jobs = [{ sourceId: file.id, ingestionRevision: 'current', phase: 'READY' }]
-  await nextTick()
-  assert.equal(view.selected.value.status, 'processing')
-  assert.equal(view.selected.value.statusText, '已提交，等待索引')
-
-  for (const [ingestionStatus, status, statusText] of [
-    ['VALIDATING', 'processing', '校验中'],
-    ['INDEXING', 'processing', '构建索引'],
-    ['FAILED', 'failed', '解析失败'],
-    ['READY', 'success', '已就绪'],
-  ]) {
-    sourceStore.sources = [{ ...currentFile, ingestionStatus }, otherFile]
-    await nextTick()
-    assert.equal(view.selected.value.status, status)
-    assert.equal(view.selected.value.statusText, statusText)
-    assert.equal(view.selectedPreviewFile.value.id, file.id)
-  }
-})
-
-test('Asset shows processing only for the current revision and keeps a local draft previewable', async (t) => {
-  const { view, sourceStore, docProcessingStore, file, otherFile } = await createAssetFixture(t)
-  view.selectFile(file.id, 'all')
-  assert.equal(view.selected.value.status, 'processing')
-  assert.equal(view.selected.value.statusText, '等待状态同步')
-
-  docProcessingStore.jobs = [
-    { sourceId: file.id, ingestionRevision: 'old', phase: 'FAILED_LOCAL' },
-    { sourceId: otherFile.id, ingestionRevision: 'current', phase: 'READY' },
-  ]
-  sourceStore.sources = [{ ...file, ingestionStatus: 'AWAITING_CLIENT' }, otherFile]
-  await nextTick()
-  assert.equal(view.selected.value.statusText, '待本机处理')
-  assert.equal(view.selectedPreviewFile.value.assetId, file.assetId)
-
-  sourceStore.sources[0].ingestionRevision = 'current'
-  await nextTick()
-  assert.equal(view.selected.value.statusText, '待本机处理')
-
-  const currentJob = reactive({ sourceId: file.id, ingestionRevision: 'current', phase: 'OCR_RUNNING' })
-  docProcessingStore.jobs.push(currentJob)
-  await nextTick()
-  assert.equal(view.selected.value.statusText, 'OCR 识别中')
-
-  currentJob.phase = 'PAUSED_NETWORK'
-  await nextTick()
-  assert.equal(view.selected.value.statusText, '等待网络')
-
-  sourceStore.sources[0].ingestionStatus = 'READY'
-  await nextTick()
-  assert.equal(view.selected.value.status, 'success')
-  assert.equal(view.selected.value.statusText, '已就绪')
-})
-
-async function createAssetFixture(testContext) {
-  const assetSource = await readFile(new URL('../src/views/Asset/index.vue', import.meta.url), 'utf8')
-  const setup = assetSource.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)[1]
-  const script = ts.createSourceFile('Asset.ts', setup, ts.ScriptTarget.Latest, true)
-  const names = new Set([
-    'showRegisterModal', 'isLoadingAssets', 'rootNodes', 'focusUnassigned', 'selected',
-    'getFileStatus', 'rebuildAssetTree', 'findTreeNode', 'selectItem', 'selectedPreviewFile',
-    'selectedGroupForGraph',
-    'selectedGraphAsset', 'graphSources', 'graphBlocks', 'selectGraphNode',
-  ])
-  const statements = script.statements.filter(statement => {
-    if (ts.isFunctionDeclaration(statement)) return names.has(statement.name?.text)
-    if (ts.isVariableStatement(statement)) {
-      return statement.declarationList.declarations.some(declaration => names.has(declaration.name.getText(script)))
+    const notifications = []
+    const createdCalls = []
+    const routePushes = []
+    const exportClicks = []
+    const exportCreatedUrls = []
+    const exportRevokedUrls = []
+    const exportTimers = []
+    const exportClearedTimers = []
+    const authMock = { loginGeneration: 1 }
+    const assetMock = {
+      upload: async (file, onProgress) => {
+        onProgress?.(50, '上传中')
+        onProgress?.(100, '完成')
+        return { id: `asset-${file.name}`, sizeBytes: file.size || 100 }
+      },
+      resolveLocalFile: async () => null,
+      downloadAssetInfo: async () => ({ url: '', originalName: '' }),
     }
-    if (!ts.isExpressionStatement(statement) || !ts.isCallExpression(statement.expression)) return false
-    return statement.expression.expression.getText(script) === 'watch'
-      && statement.expression.arguments[0]?.getText(script).includes('sourceStore.sources')
-      && statement.expression.arguments[1]?.getText(script).includes('rebuildAssetTree')
-  }).map(statement => statement.getText(script)).join('\n')
-  const { outputText } = ts.transpileModule(`
-    const route = { query: {} }
-    const IconFiles = 'files', IconNotes = 'notes', IconChecklist = 'checklist'
-    const IconArchive = 'archive', IconNote = 'note'
-    const taskGroupFolders = () => []
-    const getSubjectIconComponent = () => 'subject'
-    const getIconForSource = () => 'file'
-    ${statements}
-    rebuildAssetTree()
-    return {
-      selected, selectedPreviewFile, selectedGroupForGraph, selectedGraphAsset,
-      graphSources, graphBlocks, selectGraphNode,
-      selectFile(id, groupId) {
-        const group = rootNodes.value.find(root => root.id === groupId)
-        selectItem(findTreeNode([group], 'f-' + id))
+    const mockFetch = async () => ({ ok: true, blob: async () => new Blob(['cloud-data']) })
+    let timerSeq = 1
+    const mockWindow = {
+      setTimeout(fn, delay) {
+        const id = timerSeq++
+        exportTimers.push({ id, fn, delay })
+        return id
+      },
+      clearTimeout(id) {
+        exportClearedTimers.push(id)
       },
     }
-  `, { compilerOptions: { target: ts.ScriptTarget.ES2022 } })
-  const subject = { id: 'math', name: 'Math' }
-  const file = {
-    id: 'algebra', name: 'Algebra notes', subjectId: subject.id, assetId: 'asset-algebra',
-    fileType: 'pdf', fileSize: 2048,
+    const mockDocument = {
+      body: { appendChild: () => {} },
+      createElement(tag) {
+        assert.equal(tag, 'a')
+        const anchor = {
+          href: '',
+          download: '',
+          rel: '',
+          click() {
+            exportClicks.push({ href: anchor.href, download: anchor.download, rel: anchor.rel })
+          },
+          remove() {},
+        }
+        return anchor
+      },
+    }
+    const mockUrl = {
+      createObjectURL() {
+        const url = `blob:asset-export-${exportCreatedUrls.length + 1}`
+        exportCreatedUrls.push(url)
+        return url
+      },
+      revokeObjectURL(url) {
+        exportRevokedUrls.push(url)
+      },
+    }
+    const mockSubjects = ref([
+      { id: 'sub-1', name: '高等数学', icon: 'math', description: '' },
+      { id: 'sub-2', name: '操作系统', icon: 'computer', description: '' },
+    ])
+    const mockSources = ref([
+      {
+        id: 'file-ready',
+        subjectId: 'sub-1',
+        type: 'PDF',
+        name: '高数上册',
+        fileType: 'pdf',
+        assetId: 'a-1',
+        fileSize: 1024,
+        version: 1,
+        createdAt: '2026-11-20T08:00:00.000Z',
+        updatedAt: '2026-11-20T08:00:00.000Z',
+        deletedAt: null,
+        ingestionStatus: 'READY',
+      },
+      {
+        id: 'file-pending',
+        subjectId: 'sub-1',
+        type: 'PDF',
+        name: '高数习题',
+        fileType: 'pdf',
+        assetId: 'a-2',
+        fileSize: 2048,
+        version: 1,
+        createdAt: '2026-11-20T09:00:00.000Z',
+        updatedAt: '2026-11-20T09:00:00.000Z',
+        deletedAt: null,
+        ingestionStatus: 'PARSING',
+      },
+      {
+        id: 'file-failed',
+        subjectId: 'sub-2',
+        type: 'DOCX',
+        name: '实验指导',
+        fileType: 'docx',
+        assetId: 'a-3',
+        fileSize: 3072,
+        version: 1,
+        createdAt: '2026-11-20T10:00:00.000Z',
+        updatedAt: '2026-11-20T10:00:00.000Z',
+        deletedAt: null,
+        ingestionStatus: 'FAILED',
+      },
+    ])
+
+    const sourceStoreMock = {
+      sources: mockSources.value,
+      loadSources: async () => mockSources.value,
+      createFileSource: async (subjectId, name, assetId, _outline, assetSizeBytes) => {
+        const nextItem = {
+          id: `created-${createdCalls.length + 1}`,
+          subjectId,
+          type: 'PDF',
+          name,
+          fileType: 'pdf',
+          assetId,
+          fileSize: assetSizeBytes ?? 0,
+          version: 1,
+          createdAt: '2026-11-21T00:00:00.000Z',
+          updatedAt: '2026-11-21T00:00:00.000Z',
+          deletedAt: null,
+          ingestionStatus: 'PENDING',
+        }
+        createdCalls.push(nextItem)
+        mockSources.value.push(nextItem)
+        return nextItem.id
+      },
+      updateSourceFile: async (id, patch) => {
+        const target = mockSources.value.find(item => item.id === id)
+        if (!target) throw new Error('not found')
+        if (patch.title) target.name = patch.title
+        if (patch.subjectId) target.subjectId = patch.subjectId
+        return target
+      },
+      deleteSourceFile: async (id) => {
+        const idx = mockSources.value.findIndex(item => item.id === id)
+        if (idx >= 0) mockSources.value.splice(idx, 1)
+      },
+      resumeDocumentProcessing: async () => {},
+      retrySourceProcessing: async () => {},
+    }
+
+    const factory = new Function(
+      'computed',
+      'nextTick',
+      'onMounted',
+      'onUnmounted',
+      'ref',
+      'watch',
+      'useRouter',
+      'useAuthStore',
+      'useSubjectStore',
+      'useSourceStore',
+      'useAssetStore',
+      'useDocumentProcessingStore',
+      'ElNotification',
+      'sourcePhaseLabel',
+      'isSafeExternalHttpUrl',
+      'getFileExtension',
+      'SUPPORTED_UPLOAD_EXTENSIONS',
+      'validateUploadFile',
+      'getSubjectIconComponent',
+      'window',
+      'document',
+      'URL',
+      'fetch',
+      ts.transpile(`
+        ${extracted}
+        return {
+          activeNav,
+          displayedFiles,
+          visibleSubjectFolders,
+          selectedFileIds,
+          previewFile,
+          previewSource,
+          contextMenu,
+          contextMenuRef,
+          showRegisterModal,
+          registerDialogTitle,
+          registerDialogSubmitText,
+          activeImportFile,
+          importDefaultSubjectId,
+          queueStats,
+          getIngestionStateKind,
+          handleFileClick,
+          openFilePreview,
+          closePreviewDrawer,
+          enqueueImportFiles,
+          handleRegisterSubmit,
+          runCtxRename,
+          renameDraft,
+          submitRename,
+          moveFilesToSubject,
+          runCtxRequestDelete,
+          confirmDeleteFiles,
+          runCtxExport,
+          handleWindowScroll,
+          openQueueView,
+          enterSubjectFolder,
+          navigateToAll,
+        }
+      `, { target: ts.ScriptTarget.ES2022 }),
+    )
+
+    const ctrl = factory(
+      computed,
+      nextTick,
+      () => {},
+      () => {},
+      ref,
+      watch,
+      () => ({ push: target => routePushes.push(target) }),
+      () => authMock,
+      () => ({ subjects: mockSubjects.value, loadSubjects: async () => mockSubjects.value }),
+      () => sourceStoreMock,
+      () => assetMock,
+      () => ({
+        jobs: [],
+        pausedDraftSourceIds: [],
+        localOcrProgressBySource: {},
+        refresh: async () => {},
+      }),
+      note => notifications.push(note),
+      sourcePhaseLabel,
+      isSafeExternalHttpUrl,
+      getFileExtension,
+      SUPPORTED_UPLOAD_EXTENSIONS,
+      validateUploadFile,
+      () => 'IconMock',
+      mockWindow,
+      mockDocument,
+      mockUrl,
+      (...args) => currentFetch(...args),
+    )
+    let currentFetch = mockFetch
+
+    // Non-READY ingestion badges
+    assert.equal(ctrl.getIngestionStateKind(mockSources.value[0]), null)
+    assert.equal(ctrl.getIngestionStateKind(mockSources.value[1]), 'processing')
+    assert.equal(ctrl.getIngestionStateKind(mockSources.value[2]), 'failed')
+    assert.deepEqual(ctrl.queueStats.value, { active: 1, failed: 1, total: 2 })
+
+    // Single click selects without opening preview; double-click opens preview drawer
+    ctrl.handleFileClick({ ctrlKey: false, metaKey: false, shiftKey: false }, mockSources.value[0])
+    assert.deepEqual(ctrl.selectedFileIds.value, ['file-ready'])
+    assert.equal(ctrl.previewFile.value, null)
+
+    ctrl.openFilePreview(mockSources.value[0])
+    assert.equal(ctrl.previewFile.value?.name, '高数上册')
+
+    // Reactive rename & move reflect on previewSource/previewFile immediately
+    await ctrl.runCtxRename(mockSources.value[0])
+    ctrl.renameDraft.value = '高等数学精讲'
+    await ctrl.submitRename()
+    assert.equal(ctrl.previewFile.value?.name, '高等数学精讲')
+
+    await ctrl.moveFilesToSubject(['file-ready'], 'sub-2')
+    assert.equal(ctrl.previewSource.value?.subjectId, 'sub-2')
+
+    // Deleting previewed file automatically closes preview drawer
+    ctrl.runCtxRequestDelete([mockSources.value[0]])
+    await ctrl.confirmDeleteFiles()
+    await nextTick()
+    assert.equal(ctrl.previewFile.value, null)
+
+    // Sequential 1 / 2 -> 2 / 2 import queue
+    const file1 = { name: 'lecture1.pdf', size: 1200, type: 'application/pdf' }
+    const file2 = { name: 'slides2.pptx', size: 2400, type: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' }
+    await ctrl.enqueueImportFiles([file1, file2], 'sub-2')
+
+    assert.equal(ctrl.showRegisterModal.value, true)
+    assert.equal(ctrl.importDefaultSubjectId.value, 'sub-2')
+    assert.equal(ctrl.registerDialogTitle.value, '导入文件 (1 / 2)')
+    assert.equal(ctrl.registerDialogSubmitText.value, '确认并继续下一个')
+    assert.equal(ctrl.activeImportFile.value.name, 'lecture1.pdf')
+
+    await ctrl.handleRegisterSubmit({ file: file1, name: '第一讲讲义', subjectId: 'sub-2' })
+    assert.equal(createdCalls.length, 1)
+    assert.equal(ctrl.showRegisterModal.value, true)
+    assert.equal(ctrl.registerDialogTitle.value, '导入文件 (2 / 2)')
+    assert.equal(ctrl.registerDialogSubmitText.value, '确认导入')
+    assert.equal(ctrl.activeImportFile.value.name, 'slides2.pptx')
+
+    await ctrl.handleRegisterSubmit({ file: file2, name: '第二讲课件', subjectId: 'sub-1' })
+    assert.equal(createdCalls.length, 2)
+    assert.equal(ctrl.showRegisterModal.value, false)
+    assert.equal(ctrl.activeImportFile.value, null)
+
+    // Scroll listener ignores scroll inside context menu submenu, closes outside
+    const insideNode = { id: 'submenu-scroller' }
+    const outsideNode = { id: 'grid-scroller' }
+    ctrl.contextMenuRef.value = { contains: node => node === insideNode }
+    ctrl.contextMenu.value = { kind: 'file', x: 10, y: 10, file: mockSources.value[0] }
+    ctrl.handleWindowScroll({ target: insideNode })
+    assert.ok(ctrl.contextMenu.value, 'scrolling inside contextMenu must keep menu open')
+    ctrl.handleWindowScroll({ target: outsideNode })
+    assert.equal(ctrl.contextMenu.value, null)
+
+    // Export falls back to cloud download, isolates failures, defers blob revoke, and enforces loginGeneration fence
+    const cleanedAssets = []
+    assetMock.resolveLocalFile = async (assetId) => {
+      if (assetId === 'a-error') throw new Error('LOCAL_ASSET_HASH_MISMATCH')
+      if (assetId === 'a-cloud' || assetId === 'a-unsafe') return null
+      return {
+        file: new File(['local'], 'local.pdf', { type: 'application/pdf' }),
+        cleanup: () => cleanedAssets.push(assetId),
+      }
+    }
+    assetMock.downloadAssetInfo = async (assetId) => {
+      if (assetId === 'a-unsafe') return { url: 'javascript:alert(1)', originalName: 'bad.pdf' }
+      return { url: 'https://cdn.example.com/cloud.pdf?sig=1', originalName: 'cloud-original.pdf' }
+    }
+    const fetchedUrls = []
+    currentFetch = async (url) => {
+      fetchedUrls.push(url)
+      return { ok: true, blob: async () => new Blob(['cloud-bytes']) }
+    }
+
+    await ctrl.runCtxExport([
+      { id: 's-err', subjectId: 'sub-1', type: 'FILE', name: '损坏文件', fileType: 'pdf', assetId: 'a-error' },
+      { id: 's-unsafe', subjectId: 'sub-1', type: 'FILE', name: '非法链接', fileType: 'pdf', assetId: 'a-unsafe' },
+      { id: 's-cloud', subjectId: 'sub-1', type: 'FILE', name: '云端讲义', fileType: 'pdf', assetId: 'a-cloud' },
+    ])
+
+    assert.deepEqual(fetchedUrls, ['https://cdn.example.com/cloud.pdf?sig=1'])
+    assert.equal(exportClicks.length, 1)
+    assert.equal(exportClicks[0].download, '云端讲义.pdf')
+    assert.equal(exportRevokedUrls.length, 0, 'export blob URL must not be revoked synchronously')
+    assert.equal(notifications.at(-1).title, '部分文件导出失败')
+    exportTimers.forEach(t => t.fn())
+    assert.deepEqual(exportRevokedUrls, [exportClicks[0].href])
+
+    // Mid-export account switch fences further downloads and cleans resolved handle
+    const clicksBeforeStale = exportClicks.length
+    assetMock.resolveLocalFile = async (assetId) => {
+      authMock.loginGeneration = 2
+      return {
+        file: new File(['stale'], 'stale.pdf', { type: 'application/pdf' }),
+        cleanup: () => cleanedAssets.push(`stale:${assetId}`),
+      }
+    }
+    await ctrl.runCtxExport([
+      { id: 's-stale', subjectId: 'sub-1', type: 'FILE', name: '切号前文件', fileType: 'pdf', assetId: 'a-stale' },
+    ])
+    assert.equal(exportClicks.length, clicksBeforeStale)
+    assert.equal(cleanedAssets.includes('stale:a-stale'), true)
+  } finally {
+    loader.deregister()
   }
-  const otherFile = { ...file, id: 'geometry', name: 'Geometry notes', assetId: 'asset-geometry' }
-  const block = { id: 'excerpt', subjectId: subject.id, sourceFileId: file.id, title: 'Excerpt', content: 'Example' }
-  const sourceStore = reactive({ sources: [file, otherFile] })
-  const docProcessingStore = reactive({ jobs: [] })
-  const bindings = {
-    computed, ref, watch, locale, t, sourcePhaseLabel, sourceStore, docProcessingStore,
-    subjectStore: { subjects: [subject] }, blockStore: { recentBlocks: [block] }, taskStore: { allTasks: [] },
-  }
-  const scope = effectScope()
-  testContext.after(() => scope.stop())
-  const view = scope.run(() => new Function(...Object.keys(bindings), outputText)(...Object.values(bindings)))
-  return { view, sourceStore, docProcessingStore, file, otherFile, block }
-}
+})

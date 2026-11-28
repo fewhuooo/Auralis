@@ -17,7 +17,6 @@ const taskStore = await readFile(new URL('../src/store/useTaskStore.ts', import.
 const globalStyles = await readFile(new URL('../src/styles/index.css', import.meta.url), 'utf8')
 const pomodoroRing = await readFile(new URL('../src/components/pomodoro/PomodoroRing.vue', import.meta.url), 'utf8')
 const timerCore = await readFile(new URL('../src/components/pomodoro/TimerCore.vue', import.meta.url), 'utf8')
-const knowledgeGraph = await readFile(new URL('../src/components/subject/KnowledgeGraph.vue', import.meta.url), 'utf8')
 
 test('dashboard drills from default month showcase into past, future, and cross-month days without week-range filtering', async (t) => {
   const pastMonthTask = {
@@ -173,7 +172,6 @@ test('pc typography uses the shared font stack and semantic size tokens', () => 
   assert.match(globalStyles, /--font-size-title:/)
   assert.doesNotMatch(pomodoroRing, /font-family:\s*['"]Inter['"]/) 
   assert.doesNotMatch(timerCore, /font-family:\s*['"](?:Outfit|Plus Jakarta Sans)['"]/) 
-  assert.doesNotMatch(knowledgeGraph, /font-family:\s*['"]JetBrains Mono['"]/) 
 })
 
 test('production default durations are multiples of 30 minutes', () => {

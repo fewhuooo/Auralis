@@ -62,10 +62,7 @@
           </div>
         </div>
 
-        <!-- 4. 文件解析进度中心 (放左边) -->
-        <DocumentProcessingCenter />
-
-        <!-- 5. 账号与安全凭证管理 (Account & Security) -->
+        <!-- 4. 账号与安全凭证管理 (Account & Security) -->
         <section class="account-card" aria-labelledby="profile-account-title">
           <h2 id="profile-account-title" class="account-card-title">{{ t(profileMessages.accountSecurity) }}</h2>
 
@@ -597,7 +594,6 @@ import { usePomodoroStore } from '@/store/usePomodoroStore'
 import { ElNotification, ElMessageBox } from 'element-plus'
 import 'element-plus/theme-chalk/el-notification.css'
 import 'element-plus/theme-chalk/el-message-box.css'
-import DocumentProcessingCenter from '@/components/documentProcessing/DocumentProcessingCenter.vue'
 import ChangePasswordDialog from '@/components/profile/ChangePasswordDialog.vue'
 
 const settingsStore = useSettingsStore()
@@ -1745,24 +1741,6 @@ onMounted(() => {
   font-variant-numeric: tabular-nums;
 }
 
-/* 2.4 Document Processing Center Integration */
-.studio-left :deep(.processing-center) {
-  background: var(--color-bg-tertiary, #FAF7F2);
-  border: 0.5px solid var(--border-subtle, rgba(0, 0, 0, 0.08));
-  border-radius: 18px;
-  padding: 16px 18px;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.025);
-  box-sizing: border-box;
-  max-width: 100%;
-}
-.studio-left :deep(.processing-center h3) {
-  font-size: 13.5px;
-  font-weight: 750;
-}
-.studio-left :deep(.processing-center p) {
-  font-size: 12px;
-}
-
 /* 2.5 账号与安全凭证管理 (Account & Security) */
 .account-card {
   --account-danger-text: #AB3734;
@@ -2515,8 +2493,7 @@ html.dark .user-profile-card,
 html.dark .study-stats-card,
 html.dark .subject-dist-card,
 html.dark .account-card,
-html.dark .settings-group,
-html.dark .studio-left :deep(.processing-center) {
+html.dark .settings-group {
   background: #242A24;
   border-color: rgba(163, 177, 155, 0.16);
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);

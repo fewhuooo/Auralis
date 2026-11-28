@@ -47,49 +47,6 @@ test('TaskCreateDialog integrates Zen date picker with due date support', async 
   assert.match(dialogSrc, /var\(--color-bg-tertiary,\s*#FAF7F2\)/, 'TaskCreateDialog date picker must use warm ivory paper background')
 })
 
-test('Asset task deadline edits display local dates and preserve an unchanged exact instant', async () => {
-  const assetSrc = await readFile(new URL('views/Asset/index.vue', root), 'utf8')
-  const formatSource = assetSrc.slice(assetSrc.indexOf('function formatDateInput('), assetSrc.indexOf('function taskTreeNode('))
-  const saveSource = assetSrc.slice(assetSrc.indexOf('const saveTaskEdit ='), assetSrc.indexOf('const saveBlockEdit ='))
-
-  assert.match(formatSource, /if \(\/\^\\d\{4\}-\\d\{2\}-\\d\{2\}\$\/.test\(value\)\) return value/, 'only a pure date may bypass local timestamp formatting')
-  assert.match(formatSource, /date\.getFullYear\(\)[\s\S]*?date\.getMonth\(\) \+ 1[\s\S]*?date\.getDate\(\)/, 'timestamps must display using the browser local calendar date')
-  assert.match(formatSource, /trimmed === formatDateInput\(originalDueAt\)[\s\S]*?return originalDueAt/, 'an unchanged displayed date must retain its stored instant')
-  assert.match(formatSource, /localDateEndOfDay\(trimmed\)\?\.toISOString\(\)/, 'a changed date must become local end of day')
-  assert.match(formatSource, /dateTouched[\s\S]*?return originalDueAt/, 'same-date user selection must be distinguishable from an untouched date')
-  assert.match(saveSource, /dueAt: toDueAtValue\(task\.due, task\.originalData\.dueAt, task\.dueDateTouched\)/, 'task edits must pass whether the user selected a deadline date')
-  assert.match(assetSrc, /v-model="selected\.due"[\s\S]*?@change="selected\.dueDateTouched = true"/, 'explicit date changes, including clear then reselect, must be recorded')
-
-  const helperJs = ts.transpile(formatSource, { target: ts.ScriptTarget.ES2022 })
-  const localDateEndOfDay = (value) => {
-    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value)
-    if (!match) return undefined
-    const date = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]), 23, 59, 59, 999)
-    return date.getFullYear() === Number(match[1]) && date.getMonth() === Number(match[2]) - 1 && date.getDate() === Number(match[3])
-      ? date
-      : undefined
-  }
-  const { formatDateInput, toDueAtValue } = runInNewContext(`${helperJs}; ({ formatDateInput, toDueAtValue })`, { localDateEndOfDay })
-  const originalDueAt = '2099-10-06T00:00:00.000+08:00'
-  const displayedDate = formatDateInput(originalDueAt)
-  const expectedLocalDate = (() => {
-    const date = new Date(originalDueAt)
-    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
-  })()
-  assert.equal(displayedDate, expectedLocalDate)
-  assert.equal(toDueAtValue(displayedDate, originalDueAt, false), originalDueAt)
-  let dueDateTouched = false
-  const markDueDateChanged = () => { dueDateTouched = true }
-  markDueDateChanged() // Clearing the date marks it as an explicit edit.
-  assert.equal(toDueAtValue('', originalDueAt, dueDateTouched), undefined)
-  markDueDateChanged() // Selecting the same displayed date restores a corrected local deadline.
-  assert.equal(toDueAtValue(displayedDate, originalDueAt, dueDateTouched), localDateEndOfDay(displayedDate).toISOString())
-  const utcMidnight = '2099-10-06T00:00:00.000Z'
-  assert.equal(toDueAtValue(formatDateInput(utcMidnight), utcMidnight, true), localDateEndOfDay(formatDateInput(utcMidnight)).toISOString())
-  const editedDate = '2099-10-07'
-  assert.equal(toDueAtValue(editedDate, originalDueAt, true), localDateEndOfDay(editedDate).toISOString())
-})
-
 test('Dashboard, Timeline and SubjectWorkspace forward dueAt on task creation', async () => {
   const dashboardSrc = await readFile(new URL('views/Dashboard/index.vue', root), 'utf8')
   const timelineSrc = await readFile(new URL('views/Timeline/index.vue', root), 'utf8')
