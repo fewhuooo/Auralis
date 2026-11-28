@@ -154,22 +154,22 @@ function sameIdentity(left: SessionIdentity | null, right: SessionIdentity | nul
 }
 
 function isoDate(value: Date): string {
-  return value.toISOString().slice(0, 10)
+  const year = value.getFullYear()
+  const month = String(value.getMonth() + 1).padStart(2, '0')
+  const day = String(value.getDate()).padStart(2, '0')
+  return `${year}-${month}-${day}`
 }
 
 function currentWeekQuery(): WeeklyStatsQuery {
   const today = new Date()
-  const day = today.getUTCDay() || 7
-  const from = new Date(today)
-  from.setUTCDate(today.getUTCDate() - day + 1)
-  const to = new Date(from)
-  to.setUTCDate(from.getUTCDate() + 6)
+  const day = today.getDay() || 7
+  const from = new Date(today.getFullYear(), today.getMonth(), today.getDate() - day + 1)
+  const to = new Date(from.getFullYear(), from.getMonth(), from.getDate() + 6)
   return { from: isoDate(from), to: isoDate(to) }
 }
 
-export const useStatsStore = defineStore('stats', () => {
-  const authStore = useAuthStore()
-  const overview = ref<PcStatsOverviewModel>({
+function createEmptyOverview(): PcStatsOverviewModel {
+  return {
     activeKnowledgeBlocks: 0,
     activeTasks: 0,
     dueReviews: 0,
@@ -177,7 +177,12 @@ export const useStatsStore = defineStore('stats', () => {
     activeSources: 0,
     focusSeconds: 0,
     focusCompletedCount: 0,
-  })
+  }
+}
+
+export const useStatsStore = defineStore('stats', () => {
+  const authStore = useAuthStore()
+  const overview = ref<PcStatsOverviewModel>(createEmptyOverview())
   const weekly = ref<WeeklyStatsModel>({ days: [] })
   const isLoading = ref(false)
   const lastError = ref<string | null>(null)
@@ -186,11 +191,19 @@ export const useStatsStore = defineStore('stats', () => {
   const subjectStatsError = ref<string | null>(null)
   const isSubjectStatsLoading = computed(() => subjectStatsStatus.value === 'loading')
 
+  let dashboardGeneration = 0
   let subjectStatsGeneration = 0
   let observedIdentity = currentIdentity(authStore)
   let activeSubjectStatsKey: string | null = null
   const subjectStatsCache = new Map<string, CachedSubjectStats>()
   const subjectStatsRequestVersions = new Map<string, number>()
+
+  function clearDashboardStats(): void {
+    overview.value = createEmptyOverview()
+    weekly.value = { days: [] }
+    isLoading.value = false
+    lastError.value = null
+  }
 
   function clearSubjectStats(): void {
     subjectStatsCache.clear()
@@ -206,7 +219,9 @@ export const useStatsStore = defineStore('stats', () => {
     (identity) => {
       if (!sameIdentity(identity, observedIdentity)) {
         observedIdentity = identity
+        dashboardGeneration += 1
         subjectStatsGeneration += 1
+        clearDashboardStats()
         clearSubjectStats()
       }
     },
@@ -225,8 +240,16 @@ export const useStatsStore = defineStore('stats', () => {
     }
   }
 
+  function createDashboardScopeCheck(): () => boolean {
+    const generation = dashboardGeneration
+    const identity = currentIdentity(authStore)
+    return () => dashboardGeneration === generation && sameIdentity(currentIdentity(authStore), identity)
+  }
+
   async function loadOverview(params: StatsQuery = { at: new Date().toISOString() }): Promise<PcStatsOverviewModel> {
+    const isCurrent = createDashboardScopeCheck()
     const view = await useStatsApi.getOverview(params)
+    if (!isCurrent()) return overview.value
     overview.value = {
       ...mapStatsOverviewView(view),
       focusSeconds: view.focusSeconds ?? 0,
@@ -236,7 +259,9 @@ export const useStatsStore = defineStore('stats', () => {
   }
 
   async function loadWeekly(params: WeeklyStatsQuery = currentWeekQuery()): Promise<WeeklyStatsModel> {
+    const isCurrent = createDashboardScopeCheck()
     const view = await useStatsApi.getWeekly(params)
+    if (!isCurrent()) return weekly.value
     weekly.value = {
       days: (view.days ?? []).map((day) => ({
         date: day.date || '',
@@ -252,15 +277,20 @@ export const useStatsStore = defineStore('stats', () => {
   }
 
   async function loadDashboard(): Promise<void> {
+    const isCurrent = createDashboardScopeCheck()
     isLoading.value = true
     lastError.value = null
     try {
       await Promise.all([loadOverview(), loadWeekly()])
     } catch (error) {
-      lastError.value = error instanceof Error ? error.message : '统计数据加载失败'
+      if (isCurrent()) {
+        lastError.value = error instanceof Error ? error.message : '统计数据加载失败'
+      }
       throw error
     } finally {
-      isLoading.value = false
+      if (isCurrent()) {
+        isLoading.value = false
+      }
     }
   }
 

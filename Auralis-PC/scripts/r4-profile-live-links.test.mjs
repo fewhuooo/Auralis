@@ -4,9 +4,10 @@ import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import { t } from '../src/i18n.ts'
 import { profileMessages } from '../src/views/Profile/profileMessages.ts'
+import { validateNewPassword } from '../src/utils/passwordPolicy.ts'
 import { runInNewContext } from 'node:vm'
 import ts from 'typescript'
-import { computed, ref, watch } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 
 test('aiClient defines and exports normalizeProvider, listAiModels, and testAiConnection', async () => {
   const aiClientSource = await readFile(new URL('../src/api/aiClient.ts', import.meta.url), 'utf8')
@@ -422,4 +423,51 @@ test('hasAvatar contract skips avatar fetch when false, queries when true, and s
     /useAuthApi\.resetAvatar\(\)[\s\S]*?authStore\.user\.hasAvatar\s*=\s*false/,
     'Profile must set authStore.user.hasAvatar = false upon avatar reset',
   )
+})
+
+test('ChangePasswordDialog clears server error on input, toggles password visibility, and prevents duplicate submit', async () => {
+  const source = await readFile(new URL('../src/components/profile/ChangePasswordDialog.vue', import.meta.url), 'utf8')
+  const script = source.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)[1]
+  const ast = ts.createSourceFile('ChangePasswordDialog.ts', script, ts.ScriptTarget.Latest, true)
+  const stripped = ast.statements
+    .filter(s => !ts.isImportDeclaration(s) && !ts.isTypeAliasDeclaration(s) && !ts.isInterfaceDeclaration(s))
+    .map(s => s.getText(ast))
+    .join('\n')
+  const propsDeclaration = stripped.match(/const props = withDefaults\([\s\S]*?\n\)/)[0]
+  const emitsDeclaration = stripped.match(/const emit = defineEmits<[\s\S]*?>\(\)/)[0]
+  const normalizedScript = stripped
+    .replace(propsDeclaration, 'const props = mockProps')
+    .replace(emitsDeclaration, 'const emit = (event, payload) => emitted.push({ event, payload })')
+
+  const emitted = []
+  const mockProps = reactive({ modelValue: true, submitting: false, errorMessage: '原密码不正确' })
+  const { outputText } = ts.transpileModule(`
+    ${normalizedScript}
+    ;({ form, showOldPassword, showNewPassword, showConfirmPassword, displayError, clearError, handleClose, handleSubmit })
+  `, { compilerOptions: { target: ts.ScriptTarget.ES2022 } })
+
+  const ctrl = runInNewContext(outputText, {
+    reactive, ref, computed, watch, t, validateNewPassword, mockProps, emitted,
+  })
+
+  assert.equal(ctrl.displayError.value, '原密码不正确')
+  ctrl.form.oldPassword = 'OldPass!123'
+  ctrl.clearError()
+  assert.ok(emitted.some(e => e.event === 'clear-error'))
+  mockProps.errorMessage = ''
+  assert.equal(ctrl.displayError.value, '')
+
+  ctrl.form.newPassword = 'NewPass!456'
+  ctrl.form.confirmPassword = 'NewPass!456'
+  ctrl.handleSubmit()
+  assert.equal(emitted.filter(e => e.event === 'submit').length, 1)
+
+  mockProps.submitting = true
+  ctrl.handleSubmit()
+  ctrl.handleClose()
+  assert.equal(emitted.filter(e => e.event === 'submit').length, 1, 'Enter while submitting must not double-submit')
+  assert.equal(emitted.filter(e => e.event === 'cancel').length, 0, 'Close while submitting must be ignored')
+  assert.match(source, /role="alert"/)
+  assert.match(source, /autocomplete="current-password"/)
+  assert.match(source, /autocomplete="new-password"/)
 })

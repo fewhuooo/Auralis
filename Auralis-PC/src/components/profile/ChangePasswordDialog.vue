@@ -18,48 +18,87 @@
       </div>
 
       <div class="modal-form-group">
-        <label class="modal-form-label">{{ t(messages.currentPassword) }} <span class="required">*</span></label>
-        <input
-          v-model="form.oldPassword"
-          type="password"
-          class="modal-form-input"
-          :placeholder="t(messages.currentPlaceholder)"
-          autofocus
-          @input="clearError"
-        />
+        <label class="modal-form-label" for="pwd-current">{{ t(messages.currentPassword) }} <span class="required">*</span></label>
+        <div class="pwd-input-wrap">
+          <input
+            id="pwd-current"
+            v-model="form.oldPassword"
+            :type="showOldPassword ? 'text' : 'password'"
+            class="modal-form-input"
+            autocomplete="current-password"
+            :placeholder="t(messages.currentPlaceholder)"
+            autofocus
+            @input="clearError"
+          />
+          <button
+            type="button"
+            class="pwd-eye-btn"
+            :aria-label="t(showOldPassword ? messages.hidePassword : messages.showPassword)"
+            @click="showOldPassword = !showOldPassword"
+          >
+            <IconEyeOff v-if="showOldPassword" :size="15" :stroke-width="1.9" />
+            <IconEye v-else :size="15" :stroke-width="1.9" />
+          </button>
+        </div>
       </div>
 
       <div class="modal-form-group">
-        <label class="modal-form-label">{{ t(messages.newPassword) }} <span class="required">*</span></label>
-        <input
-          v-model="form.newPassword"
-          type="password"
-          class="modal-form-input"
-          :placeholder="t(messages.newPlaceholder)"
-          @input="clearError"
-        />
+        <label class="modal-form-label" for="pwd-new">{{ t(messages.newPassword) }} <span class="required">*</span></label>
+        <div class="pwd-input-wrap">
+          <input
+            id="pwd-new"
+            v-model="form.newPassword"
+            :type="showNewPassword ? 'text' : 'password'"
+            class="modal-form-input"
+            autocomplete="new-password"
+            :placeholder="t(messages.newPlaceholder)"
+            @input="clearError"
+          />
+          <button
+            type="button"
+            class="pwd-eye-btn"
+            :aria-label="t(showNewPassword ? messages.hidePassword : messages.showPassword)"
+            @click="showNewPassword = !showNewPassword"
+          >
+            <IconEyeOff v-if="showNewPassword" :size="15" :stroke-width="1.9" />
+            <IconEye v-else :size="15" :stroke-width="1.9" />
+          </button>
+        </div>
       </div>
 
       <div class="modal-form-group">
-        <label class="modal-form-label">{{ t(messages.confirmPassword) }} <span class="required">*</span></label>
-        <input
-          v-model="form.confirmPassword"
-          type="password"
-          class="modal-form-input"
-          :placeholder="t(messages.confirmPlaceholder)"
-          @keydown.enter="handleSubmit"
-          @input="clearError"
-        />
+        <label class="modal-form-label" for="pwd-confirm">{{ t(messages.confirmPassword) }} <span class="required">*</span></label>
+        <div class="pwd-input-wrap">
+          <input
+            id="pwd-confirm"
+            v-model="form.confirmPassword"
+            :type="showConfirmPassword ? 'text' : 'password'"
+            class="modal-form-input"
+            autocomplete="new-password"
+            :placeholder="t(messages.confirmPlaceholder)"
+            @keydown.enter="handleSubmit"
+            @input="clearError"
+          />
+          <button
+            type="button"
+            class="pwd-eye-btn"
+            :aria-label="t(showConfirmPassword ? messages.hidePassword : messages.showPassword)"
+            @click="showConfirmPassword = !showConfirmPassword"
+          >
+            <IconEyeOff v-if="showConfirmPassword" :size="15" :stroke-width="1.9" />
+            <IconEye v-else :size="15" :stroke-width="1.9" />
+          </button>
+        </div>
       </div>
 
-      <div v-if="displayError" class="error-tip">
+      <div v-if="displayError" class="error-tip" role="alert">
         <IconAlertCircle :size="14" :stroke-width="2" />
         <span>{{ displayError }}</span>
       </div>
     </div>
 
     <template #footer>
-      <button type="button" class="modal-btn modal-btn-secondary" @click="handleClose">{{ t(messages.cancel) }}</button>
+      <button type="button" class="modal-btn modal-btn-secondary" :disabled="submitting" @click="handleClose">{{ t(messages.cancel) }}</button>
       <button
         type="button"
         class="modal-btn modal-btn-primary"
@@ -76,7 +115,7 @@
 import { reactive, ref, computed, watch } from 'vue'
 import { t, type Message } from '@/i18n'
 import { validateNewPassword } from '@/utils/passwordPolicy'
-import { IconKey, IconAlertCircle } from '@tabler/icons-vue'
+import { IconKey, IconAlertCircle, IconEye, IconEyeOff } from '@tabler/icons-vue'
 import ModalShell from '@/components/modal/ModalShell.vue'
 
 const messages = {
@@ -98,6 +137,8 @@ const messages = {
   newPlaceholder: { 'zh-CN': '请输入新密码', en: 'Enter a new password', ja: '新しいパスワードを入力' },
   confirmPassword: { 'zh-CN': '确认新密码', en: 'Confirm new password', ja: '新しいパスワードの確認' },
   confirmPlaceholder: { 'zh-CN': '请再次输入新密码核对', en: 'Re-enter the new password', ja: '新しいパスワードを再入力' },
+  showPassword: { 'zh-CN': '显示密码', en: 'Show password', ja: 'パスワードを表示' },
+  hidePassword: { 'zh-CN': '隐藏密码', en: 'Hide password', ja: 'パスワードを非表示' },
   cancel: { 'zh-CN': '取消', en: 'Cancel', ja: 'キャンセル' },
   saving: { 'zh-CN': '保存中...', en: 'Saving…', ja: '保存中…' },
   submit: { 'zh-CN': '确认修改', en: 'Change password', ja: '変更する' },
@@ -122,6 +163,7 @@ const emit = defineEmits<{
   (e: 'update:modelValue', value: boolean): void
   (e: 'submit', payload: { oldPassword: string; newPassword: string }): void
   (e: 'cancel'): void
+  (e: 'clear-error'): void
 }>()
 
 const form = reactive({
@@ -130,6 +172,9 @@ const form = reactive({
   confirmPassword: '',
 })
 
+const showOldPassword = ref(false)
+const showNewPassword = ref(false)
+const showConfirmPassword = ref(false)
 const localError = ref<Message | null>(null)
 
 const displayError = computed(() => {
@@ -138,12 +183,18 @@ const displayError = computed(() => {
 
 const clearError = () => {
   localError.value = null
+  if (props.errorMessage) {
+    emit('clear-error')
+  }
 }
 
 const resetForm = () => {
   form.oldPassword = ''
   form.newPassword = ''
   form.confirmPassword = ''
+  showOldPassword.value = false
+  showNewPassword.value = false
+  showConfirmPassword.value = false
   localError.value = null
 }
 
@@ -157,11 +208,13 @@ watch(
 )
 
 const handleClose = () => {
+  if (props.submitting) return
   emit('update:modelValue', false)
   emit('cancel')
 }
 
 const handleSubmit = () => {
+  if (props.submitting) return
   localError.value = null
   if (!form.oldPassword) {
     localError.value = messages.currentRequired
@@ -201,12 +254,54 @@ const handleSubmit = () => {
 }
 
 html.dark .pwd-title {
-  color: var(--text-primary, #e6dfd8);
+  color: #ECEAE4;
 }
 
 .change-password-form {
   display: flex;
   flex-direction: column;
+}
+
+.pwd-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.pwd-input-wrap .modal-form-input {
+  width: 100%;
+  padding-right: 36px;
+}
+
+.pwd-eye-btn {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 26px;
+  height: 26px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted, #686862);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.pwd-eye-btn:hover {
+  background: rgba(17, 17, 15, 0.06);
+  color: var(--text-primary, #1A1A18);
+}
+
+html.dark .pwd-eye-btn {
+  color: #9B9A93;
+}
+
+html.dark .pwd-eye-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: #ECEAE4;
 }
 
 .security-tip {
@@ -215,8 +310,8 @@ html.dark .pwd-title {
   gap: 10px;
   padding: 12px 16px;
   border-radius: var(--radius-md, 10px);
-  background: var(--modal-accent-subtle, rgba(139, 154, 110, 0.12));
-  color: var(--modal-accent, #8B9A6E);
+  background: rgba(107, 123, 92, 0.12);
+  color: #6B7B5C;
   font-size: 13px;
   font-weight: 500;
   margin-bottom: 20px;
@@ -224,8 +319,8 @@ html.dark .pwd-title {
 }
 
 html.dark .security-tip {
-  background: rgba(163, 177, 155, 0.14);
-  color: #B4C4AA;
+  background: rgba(141, 161, 123, 0.16);
+  color: #8DA17B;
 }
 
 .error-tip {
