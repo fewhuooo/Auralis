@@ -12,17 +12,7 @@
       @mouseleave="handleMouseLeave"
     >
       <div class="brand-icon">
-        <svg width="28" height="28" viewBox="0 0 28 28" fill="none">
-          <rect width="28" height="28" rx="8" fill="url(#brand-grad)" class="brand-rect" />
-          <path d="M7.5 14L11.5 10L16.5 14L20.5 10" stroke="white" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" class="brand-wave-1" />
-          <path d="M7.5 18L11.5 14L16.5 18L20.5 14" stroke="white" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" opacity="0.6" class="brand-wave-2" />
-          <defs>
-            <linearGradient id="brand-grad" x1="0" y1="0" x2="28" y2="28" gradientUnits="userSpaceOnUse">
-              <stop stop-color="#6B7B5C" />
-              <stop offset="1" stop-color="#5B6B4D" />
-            </linearGradient>
-          </defs>
-        </svg>
+        <img :src="brandLogo" alt="Auralis" class="brand-logo-img" draggable="false" />
       </div>
     </div>
 
@@ -251,6 +241,7 @@ import {
   IconSun,
 } from '@tabler/icons-vue'
 import { t } from '@/i18n'
+import brandLogo from '@/assets/auralis-logo.png'
 import { navigationMessages } from './navigationMessages'
 import { useAuthStore } from '@/store/useAuthStore'
 import { useSettingsStore } from '@/store/useSettingsStore'
@@ -467,8 +458,16 @@ onUnmounted(() => {
   transform: scale(0.96);
 }
 
-.brand-rect {
-  transition: all 0.25s ease;
+.brand-logo-img {
+  width: 34px;
+  height: 34px;
+  object-fit: contain;
+  display: block;
+  filter: drop-shadow(0 1px 2px rgba(44, 46, 43, 0.14));
+}
+
+html.dark .brand-logo-img {
+  filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.35));
 }
 
 /* Fixed Primary Navigation (Strictly 5 Items) */

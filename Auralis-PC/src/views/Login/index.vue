@@ -19,7 +19,9 @@
       <!-- Left: Decorative / Brand Area -->
       <div class="brand-side">
         <div class="brand-content">
-          <div class="brand-logo-mark">SC</div>
+          <div class="brand-logo-mark">
+            <img :src="brandLogo" alt="Auralis" class="brand-logo-img" draggable="false" />
+          </div>
           <h1 class="brand-vertical-text">AURALIS</h1>
           <div class="brand-manifesto">
             <p>{{ t(messages.organize) }}</p>
@@ -165,6 +167,7 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { IconMinus, IconSquare, IconSquares, IconX } from '@tabler/icons-vue'
+import brandLogo from '@/assets/auralis-logo.png'
 import { closeWindow, isTauriEnvironment, isWindowMaximized, minimizeWindow, toggleMaximizeWindow } from '@/api/tauri'
 import { t } from '@/i18n'
 import { useAuthStore } from '@/store/useAuthStore'
@@ -499,11 +502,20 @@ function isUsername(value: string): boolean {
 }
 
 .brand-logo-mark {
-  font-size: 20px;
-  font-weight: 900;
-  color: var(--text-primary);
-  margin-bottom: 40px;
-  letter-spacing: 2px;
+  width: 68px;
+  height: 68px;
+  margin-bottom: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.brand-logo-img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+  filter: drop-shadow(0 4px 12px rgba(44, 46, 43, 0.12));
 }
 
 .brand-vertical-text {

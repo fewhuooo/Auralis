@@ -36,30 +36,7 @@
         <span class="emblem-halo"></span>
         <span class="emblem-ring"></span>
         <div class="emblem-badge">
-          <svg width="42" height="42" viewBox="0 0 28 28" fill="none">
-            <rect width="28" height="28" rx="8" fill="url(#startup-brand-grad)" />
-            <path
-              d="M7.5 14L11.5 10L16.5 14L20.5 10"
-              stroke="white"
-              stroke-width="2.1"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-            />
-            <path
-              d="M7.5 18L11.5 14L16.5 18L20.5 14"
-              stroke="white"
-              stroke-width="2.1"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-              opacity="0.62"
-            />
-            <defs>
-              <linearGradient id="startup-brand-grad" x1="0" y1="0" x2="28" y2="28" gradientUnits="userSpaceOnUse">
-                <stop stop-color="#8B9A6E" />
-                <stop offset="1" stop-color="#728456" />
-              </linearGradient>
-            </defs>
-          </svg>
+          <img :src="brandLogo" alt="" class="emblem-logo-img" draggable="false" />
         </div>
       </div>
 
@@ -93,6 +70,7 @@
 
 <script setup lang="ts">
 import { computed } from 'vue'
+import brandLogo from '@/assets/auralis-logo.png'
 import { t } from '@/i18n'
 import { closeWindow, isTauriEnvironment, minimizeWindow } from '@/api/tauri'
 import type { StartupBootstrapStage } from '@/services/startupBootstrap'
@@ -275,14 +253,22 @@ function handleClose(): void {
 .emblem-badge {
   position: relative;
   z-index: 1;
-  width: 58px;
-  height: 58px;
-  border-radius: 17px;
+  width: 64px;
+  height: 64px;
+  border-radius: 18px;
   display: grid;
   place-items: center;
   background: var(--color-bg-elevated);
   border: 1px solid var(--border-subtle);
   box-shadow: 0 12px 32px -8px rgba(114, 132, 86, 0.28);
+}
+
+.emblem-logo-img {
+  width: 48px;
+  height: 48px;
+  object-fit: contain;
+  display: block;
+  filter: drop-shadow(0 1px 2px rgba(44, 46, 43, 0.12));
 }
 
 .startup-copy {
