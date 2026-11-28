@@ -4,7 +4,7 @@ import { ElButton } from 'element-plus'
 import { useAssetStore } from '@/store/useAssetStore'
 import { useAuthStore } from '@/store/useAuthStore'
 import type { SourceFileModel } from '@/services/domainMappers'
-import { isSafeExternalHttpUrl, openSafeExternalUrl } from '@/utils/externalLink'
+import { isSafeExternalHttpUrl } from '@/utils/externalLink'
 import { getPreviewSourceIdentity, resolveFileCapability } from '@/utils/filePreview'
 import FileViewerRenderer from '@/components/preview/FileViewerRenderer.vue'
 import UnsupportedPreview from '@/components/preview/UnsupportedPreview.vue'
@@ -182,19 +182,6 @@ function downloadOriginal(): void {
   emit('download')
 }
 
-function openExternal(): void {
-  const localFile = previewFile.value ?? downloadableFile.value
-  if (localFile) {
-    const objectUrl = URL.createObjectURL(localFile)
-    const opened = window.open(objectUrl, '_blank', 'noopener,noreferrer')
-    if (opened) opened.opener = null
-    scheduleObjectUrlRevoke(objectUrl, 30_000)
-    return
-  }
-  if (!signedUrl.value) return
-  openSafeExternalUrl(signedUrl.value)
-}
-
 function retry(): void {
   if (isLoading.value) return
   void loadPreview()
@@ -286,7 +273,6 @@ defineExpose({
   prevPage: () => runRendererAction(renderer => renderer.prevPage()),
   nextPage: () => runRendererAction(renderer => renderer.nextPage()),
   downloadOriginal,
-  openExternal,
 })
 
 watch(
@@ -312,7 +298,7 @@ watch(
           <ElButton v-if="compact" text size="small" @click="emit('close')">关闭</ElButton>
         </div>
       </div>
-      <div v-if="canDownloadOriginal || errorMessage" class="file-preview-actions">
+      <div v-if="(previewFile && canPreview) || errorMessage" class="file-preview-actions">
         <div v-if="previewFile && canPreview" class="file-preview-tool-group">
           <button type="button" class="preview-mini-btn" title="缩小" @click="runRendererAction(renderer => renderer.zoomOut())">−</button>
           <span class="preview-zoom-pill">{{ zoomLabel }}</span>
@@ -322,10 +308,8 @@ watch(
           <button type="button" class="preview-mini-btn" title="向左旋转" @click="runRendererAction(renderer => renderer.rotateLeft())">↺</button>
           <button type="button" class="preview-mini-btn" title="向右旋转" @click="runRendererAction(renderer => renderer.rotateRight())">↻</button>
         </div>
-        <div class="file-preview-tool-group">
-          <button v-if="canDownloadOriginal" type="button" class="preview-mini-btn preview-text-btn" @click="downloadOriginal">下载</button>
-          <button v-if="canDownloadOriginal" type="button" class="preview-mini-btn preview-text-btn" @click="openExternal">新窗口</button>
-          <button v-if="errorMessage" type="button" class="preview-mini-btn preview-text-btn" @click="retry">重试</button>
+        <div v-if="errorMessage" class="file-preview-tool-group">
+          <button type="button" class="preview-mini-btn preview-text-btn" @click="retry">重试</button>
         </div>
       </div>
     </header>

@@ -198,10 +198,6 @@
                 <IconArrowForwardUp :size="14" :stroke-width="1.9" aria-hidden="true" />
               </button>
             </div>
-            <div class="preview-control-group">
-              <button type="button" class="preview-status-button preview-status-button-wide" :title="t({ 'zh-CN': '下载原文件', en: 'Download original', ja: '原本をダウンロード' })" @click="filePreviewRef?.downloadOriginal()">{{ t({ 'zh-CN': '下载', en: 'Download', ja: 'DL' }) }}</button>
-              <button type="button" class="preview-status-button preview-status-button-wide" :title="t({ 'zh-CN': '在新窗口打开原文件', en: 'Open original in new window', ja: '新しいウィンドウで開く' })" @click="filePreviewRef?.openExternal()">{{ t({ 'zh-CN': '新窗口', en: 'Open', ja: '開く' }) }}</button>
-            </div>
           </div>
           <span class="status-page" v-if="centerView === 'preview'">{{ t(messages.filePreview) }}</span>
         </div>

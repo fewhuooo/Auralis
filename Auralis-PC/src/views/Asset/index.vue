@@ -7,15 +7,6 @@
     @dragleave="handleStageDragLeave"
     @drop.prevent="handleStageDrop"
   >
-    <input
-      ref="fileInputRef"
-      type="file"
-      multiple
-      class="sr-only-input"
-      :accept="SUPPORTED_UPLOAD_EXTENSIONS.join(',')"
-      @change="handleNativeFileSelect"
-    />
-
     <!-- Single-row 52px minimalist topbar -->
     <header class="asset-topbar">
       <div class="topbar-left">
@@ -75,12 +66,35 @@
           </button>
         </label>
 
-        <div v-if="activeNav.kind !== 'queue'" class="sort-group">
-          <select v-model="sortField" class="sort-select" aria-label="排序字段">
-            <option value="updated">最近修改</option>
-            <option value="name">名称</option>
-            <option value="size">文件大小</option>
-          </select>
+        <div v-if="activeNav.kind !== 'queue'" ref="sortDropdownRef" class="sort-group">
+          <div class="sort-dropdown">
+            <button
+              type="button"
+              class="sort-trigger"
+              aria-haspopup="listbox"
+              :aria-expanded="showSortMenu"
+              aria-label="排序字段"
+              @click="showSortMenu = !showSortMenu"
+            >
+              <span>{{ activeSortLabel }}</span>
+              <IconChevronDown :size="13" :stroke-width="2" class="sort-chevron" />
+            </button>
+            <div v-if="showSortMenu" class="sort-menu" role="listbox" aria-label="排序方式">
+              <button
+                v-for="option in SORT_OPTIONS"
+                :key="option.field"
+                type="button"
+                role="option"
+                class="sort-option"
+                :class="{ 'is-active': sortField === option.field }"
+                :aria-selected="sortField === option.field"
+                @click="selectSortField(option.field)"
+              >
+                <span>{{ option.label }}</span>
+                <IconCheck v-if="sortField === option.field" :size="14" :stroke-width="2.2" />
+              </button>
+            </div>
+          </div>
           <button
             type="button"
             class="sort-dir-btn"
@@ -96,7 +110,7 @@
         <button
           type="button"
           class="import-btn"
-          @click="triggerFilePicker()"
+          @click="openImportDialog()"
         >
           <IconPlus :size="15" :stroke-width="2.2" />
           <span>导入</span>
@@ -203,7 +217,7 @@
               <button
                 type="button"
                 class="import-btn"
-                @click="triggerFilePicker()"
+                @click="openImportDialog()"
               >
                 <IconPlus :size="14" :stroke-width="2.2" />
                 <span>导入资料文件</span>
@@ -520,11 +534,13 @@
       :submit-text="registerDialogSubmitText"
       :default-subject-id="importDefaultSubjectId"
       :initial-file="activeImportFile"
+      :allow-multiple="true"
       :is-uploading="isUploading"
       :upload-progress="uploadProgress"
       :upload-stage="uploadStatusText"
       :accepted-extensions="SUPPORTED_UPLOAD_EXTENSIONS"
       @submit="handleRegisterSubmit"
+      @select-multiple="handleDialogSelectMultiple"
       @cancel="handleRegisterCancel"
     />
 
@@ -617,6 +633,8 @@ import {
   IconActivity,
   IconArrowLeft,
   IconArrowUpRight,
+  IconCheck,
+  IconChevronDown,
   IconChevronRight,
   IconDownload,
   IconEdit,
@@ -696,10 +714,17 @@ const dragOverSubjectId = ref<string | null>(null)
 const externalDragDepth = ref(0)
 const isExternalDragOver = ref(false)
 
-const fileInputRef = ref<HTMLInputElement | null>(null)
+const sortDropdownRef = ref<HTMLElement | null>(null)
 const contextMenuRef = ref<HTMLElement | null>(null)
 const renameInputRef = ref<HTMLInputElement | null>(null)
 
+const SORT_OPTIONS: Array<{ field: SortField; label: string }> = [
+  { field: 'updated', label: '最近修改' },
+  { field: 'name', label: '名称' },
+  { field: 'size', label: '文件大小' },
+]
+
+const showSortMenu = ref(false)
 const contextMenu = ref<ContextMenuState | null>(null)
 const showMoveSubmenu = ref(false)
 const submenuFlipLeft = ref(false)
@@ -708,7 +733,6 @@ const submenuFlipLeft = ref(false)
 const importQueue = ref<File[]>([])
 const importIndex = ref(0)
 const importDefaultSubjectId = ref('')
-const pendingPickerSubjectId = ref<string | null>(null)
 const showRegisterModal = ref(false)
 const isUploading = ref(false)
 const uploadProgress = ref(0)
@@ -763,12 +787,58 @@ const fileCountBySubject = computed(() => {
   return counts
 })
 
+const subjectSortStats = computed(() => {
+  const stats = new Map<string, { fileCount: number; totalSizeBytes: number; latestUpdatedMs: number }>()
+  for (const source of activeSources.value) {
+    const prev = stats.get(source.subjectId) || { fileCount: 0, totalSizeBytes: 0, latestUpdatedMs: 0 }
+    const updatedMs = Date.parse(source.updatedAt || source.createdAt || '') || 0
+    stats.set(source.subjectId, {
+      fileCount: prev.fileCount + 1,
+      totalSizeBytes: prev.totalSizeBytes + (source.fileSize ?? 0),
+      latestUpdatedMs: Math.max(prev.latestUpdatedMs, updatedMs),
+    })
+  }
+  return stats
+})
+
+const activeSortLabel = computed(() => {
+  return SORT_OPTIONS.find(option => option.field === sortField.value)?.label || '最近修改'
+})
+
 const pausedDraftIdSet = computed(() => new Set(docStore.pausedDraftSourceIds))
+
+const sourceRevisionMap = computed(() => {
+  const map = new Map<string, string | undefined>()
+  for (const source of activeSources.value) {
+    map.set(source.id, source.ingestionRevision)
+  }
+  return map
+})
+
+const relevantProcessingJobs = computed(() => {
+  return docStore.jobs.filter((job) => {
+    if (job.phase === 'READY' || pausedDraftIdSet.value.has(job.sourceId)) return false
+    const revision = sourceRevisionMap.value.get(job.sourceId)
+    return !revision || !job.ingestionRevision || job.ingestionRevision === revision
+  })
+})
+
+const failedJobSourceIdSet = computed(() => {
+  const ids = new Set<string>()
+  for (const job of relevantProcessingJobs.value) {
+    if (job.phase === 'FAILED_LOCAL' || job.phase === 'FAILED_SERVER') {
+      ids.add(job.sourceId)
+    }
+  }
+  return ids
+})
 
 const activeJobSourceIdSet = computed(() => {
   const ids = new Set<string>()
-  for (const job of docStore.jobs) {
-    if (job.sourceId) ids.add(job.sourceId)
+  for (const job of relevantProcessingJobs.value) {
+    if (job.phase !== 'FAILED_LOCAL' && job.phase !== 'FAILED_SERVER') {
+      ids.add(job.sourceId)
+    }
   }
   return ids
 })
@@ -796,13 +866,17 @@ const currentSubject = computed(() => {
 const visibleSubjectFolders = computed(() => {
   if (activeNav.value.kind !== 'all') return []
   const keyword = searchQuery.value.trim().toLowerCase()
-  if (!keyword) return orderedSubjects.value
-  return orderedSubjects.value.filter(subject => subject.name.toLowerCase().includes(keyword))
+  const filtered = keyword
+    ? orderedSubjects.value.filter(subject => subject.name.toLowerCase().includes(keyword))
+    : [...orderedSubjects.value]
+  return filtered.sort((a, b) => compareSubjects(a, b, sortField.value, sortAscending.value))
 })
 
 const displayedFiles = computed(() => {
   const keyword = searchQuery.value.trim().toLowerCase()
   const nav = activeNav.value
+  if (nav.kind === 'queue') return []
+  if (nav.kind === 'all' && !keyword) return []
 
   const scoped = activeSources.value.filter((source) => {
     if (nav.kind === 'subject' && source.subjectId !== nav.subjectId) return false
@@ -884,6 +958,7 @@ watch(
   () => activeNav.value,
   () => {
     closeContextMenu()
+    showSortMenu.value = false
     selectedFileIds.value = []
     selectedFolderId.value = null
     selectionAnchorId.value = null
@@ -1099,25 +1174,27 @@ async function handleStageDrop(event: DragEvent) {
   await enqueueImportFiles(files)
 }
 
-// Import flow (1 / N sequential queue)
-function triggerFilePicker(preferredSubjectId?: string) {
+// Import flow (direct modal + 1 / N sequential queue)
+function openImportDialog(preferredSubjectId?: string) {
   closeContextMenu()
-  pendingPickerSubjectId.value =
+  showSortMenu.value = false
+  importQueue.value = []
+  importIndex.value = 0
+  uploadProgress.value = 0
+  uploadStatusText.value = ''
+  importDefaultSubjectId.value =
     preferredSubjectId ??
-    (activeNav.value.kind === 'subject' ? activeNav.value.subjectId : null)
-  if (!fileInputRef.value) return
-  fileInputRef.value.value = ''
-  fileInputRef.value.click()
+    (activeNav.value.kind === 'subject' ? activeNav.value.subjectId : '')
+  showRegisterModal.value = true
 }
 
-async function handleNativeFileSelect(event: Event) {
-  const input = event.target as HTMLInputElement
-  const files = input.files ? Array.from(input.files) : []
-  const targetSubjectId = pendingPickerSubjectId.value ?? undefined
-  pendingPickerSubjectId.value = null
-  input.value = ''
-  if (!files.length) return
-  await enqueueImportFiles(files, targetSubjectId)
+async function handleDialogSelectMultiple(payload: { files: File[]; subjectId: string }) {
+  await enqueueImportFiles(payload.files, payload.subjectId || undefined)
+}
+
+function selectSortField(field: SortField) {
+  sortField.value = field
+  showSortMenu.value = false
 }
 
 async function enqueueImportFiles(rawFiles: File[], preferredSubjectId?: string) {
@@ -1166,6 +1243,7 @@ async function handleRegisterSubmit(payload: RegisterSubmitPayload) {
   uploadStatusText.value = '正在准备文件...'
 
   try {
+    validateUploadFile(payload.file)
     const asset = await assetStore.upload(payload.file, (percent, stage) => {
       uploadProgress.value = percent
       if (stage) uploadStatusText.value = stage
@@ -1314,7 +1392,7 @@ function runCtxEnterSubjectWorkspace(subjectId: string) {
 }
 
 function runCtxImportToSubject(subjectId: string) {
-  triggerFilePicker(subjectId)
+  openImportDialog(subjectId)
 }
 
 function triggerBlobDownload(blob: Blob, filename: string) {
@@ -1552,14 +1630,21 @@ async function confirmDeleteFiles() {
 
 // Global keyboard & pointer handlers
 function handleWindowPointerDown(event: MouseEvent) {
-  if (!contextMenu.value) return
   const target = event.target as Node | null
+  if (showSortMenu.value && !(sortDropdownRef.value && target && sortDropdownRef.value.contains(target))) {
+    showSortMenu.value = false
+  }
+  if (!contextMenu.value) return
   if (contextMenuRef.value && target && contextMenuRef.value.contains(target)) return
   closeContextMenu()
 }
 
 function handleWindowKeydown(event: KeyboardEvent) {
   if (event.key === 'Escape') {
+    if (showSortMenu.value) {
+      showSortMenu.value = false
+      return
+    }
     if (contextMenu.value) {
       closeContextMenu()
       return
@@ -1601,16 +1686,23 @@ function handleWindowKeydown(event: KeyboardEvent) {
 
 // Formatting & classification helpers
 function getIngestionStateKind(file: SourceFileModel): 'processing' | 'failed' | null {
-  if (file.ingestionStatus === 'FAILED') return 'failed'
-  if (file.ingestionStatus !== 'READY') return 'processing'
-  if (pausedDraftIdSet.value.has(file.id) || activeJobSourceIdSet.value.has(file.id)) return 'processing'
-  if (docStore.localOcrProgressBySource[file.id]) return 'processing'
+  if (file.ingestionStatus === 'FAILED' || failedJobSourceIdSet.value.has(file.id)) return 'failed'
+  if (
+    pausedDraftIdSet.value.has(file.id) ||
+    activeJobSourceIdSet.value.has(file.id) ||
+    Boolean(docStore.localOcrProgressBySource[file.id])
+  ) {
+    return 'processing'
+  }
+  if (file.type === 'FILE' && Boolean(file.ingestionStatus) && file.ingestionStatus !== 'READY') {
+    return 'processing'
+  }
   return null
 }
 
 function getIngestionTooltip(file: SourceFileModel): string {
   const status = file.ingestionStatus
-  if (status === 'FAILED') return '文档解析失败，右键可重试'
+  if (status === 'FAILED' || failedJobSourceIdSet.value.has(file.id)) return '文档解析失败，右键可重试'
   if (pausedDraftIdSet.value.has(file.id)) return '解析暂停中，可在队列或右键继续'
   return sourcePhaseLabel(status)
 }
@@ -1636,6 +1728,25 @@ function resolveSourceExtension(file: SourceFileModel): string {
   const fromName = getFileExtension(file.name)
   if (fromName) return fromName
   return file.fileType.trim().toLowerCase()
+}
+
+function compareSubjects(a: SubjectModel, b: SubjectModel, field: SortField, ascending: boolean): number {
+  if (field === 'name') {
+    const cmp = a.name.localeCompare(b.name, 'zh-CN')
+    return ascending ? cmp : -cmp
+  }
+  const statsA = subjectSortStats.value.get(a.id)
+  const statsB = subjectSortStats.value.get(b.id)
+  if (field === 'size') {
+    const sizeDiff = (statsA?.totalSizeBytes ?? 0) - (statsB?.totalSizeBytes ?? 0)
+    if (sizeDiff !== 0) return ascending ? sizeDiff : -sizeDiff
+  } else {
+    const updatedDiff = (statsA?.latestUpdatedMs ?? 0) - (statsB?.latestUpdatedMs ?? 0)
+    if (updatedDiff !== 0) return ascending ? updatedDiff : -updatedDiff
+  }
+  const countDiff = (statsA?.fileCount ?? 0) - (statsB?.fileCount ?? 0)
+  if (countDiff !== 0) return ascending ? countDiff : -countDiff
+  return a.name.localeCompare(b.name, 'zh-CN')
 }
 
 function compareFiles(a: SourceFileModel, b: SourceFileModel, field: SortField, ascending: boolean): number {
@@ -1723,15 +1834,6 @@ html.dark .asset-shell {
   --asset-accent: #8DA17B;
   --asset-accent-soft: rgba(141, 161, 123, 0.16);
   --asset-accent-ring: rgba(141, 161, 123, 0.42);
-}
-
-.sr-only-input {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip: rect(0, 0, 0, 0);
-  pointer-events: none;
 }
 
 /* Top bar */
@@ -1886,35 +1988,100 @@ html.dark .asset-shell {
 }
 
 .sort-group {
+  position: relative;
   display: inline-flex;
   align-items: center;
   height: 32px;
   border-radius: 8px;
   background: var(--asset-surface-muted);
   border: 1px solid var(--asset-border);
-  overflow: hidden;
+  overflow: visible;
 }
 
-.sort-select {
+.sort-dropdown {
+  position: relative;
   height: 100%;
+  display: inline-flex;
+  align-items: center;
+}
+
+.sort-trigger {
+  height: 100%;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   border: none;
+  border-radius: 7px 0 0 7px;
   background: transparent;
   color: var(--asset-text);
   font-size: 12.5px;
-  padding: 0 8px 0 10px;
+  padding: 0 9px 0 11px;
   cursor: pointer;
-  outline: none;
+  transition: background-color 0.14s ease;
 }
 
-.sort-select option {
-  background: var(--asset-surface);
+.sort-trigger:hover {
+  background: var(--asset-hover);
+}
+
+.sort-chevron {
+  color: var(--asset-text-muted);
+}
+
+.sort-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 60;
+  min-width: 132px;
+  padding: 5px;
+  border-radius: 10px;
+  background: #FFFFFF;
+  border: 1px solid rgba(17, 17, 15, 0.1);
+  box-shadow: 0 10px 26px rgba(17, 17, 15, 0.12);
+}
+
+html.dark .sort-menu {
+  background: #242320;
+  border-color: rgba(255, 255, 255, 0.12);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
+}
+
+.sort-option {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
   color: var(--asset-text);
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.12s ease;
+}
+
+.sort-option:hover {
+  background: #ECEAE4;
+}
+
+html.dark .sort-option:hover {
+  background: #31302C;
+}
+
+.sort-option.is-active {
+  color: var(--asset-accent);
+  font-weight: 600;
 }
 
 .sort-dir-btn {
   width: 28px;
   height: 100%;
   border: none;
+  border-radius: 0 7px 7px 0;
   border-left: 1px solid var(--asset-border);
   background: transparent;
   color: var(--asset-text-muted);
@@ -2112,6 +2279,11 @@ html.dark .asset-shell {
   position: relative;
   display: flex;
   flex-direction: column;
+  background: #FAF9F6;
+}
+
+html.dark .asset-stage {
+  background: #1C1C1A;
 }
 
 .grid-scroll,
@@ -2130,8 +2302,8 @@ html.dark .asset-shell {
 
 .tile-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(144px, 1fr));
-  gap: 14px;
+  grid-template-columns: repeat(auto-fill, minmax(116px, 126px));
+  gap: 10px 12px;
   align-content: start;
 }
 
@@ -2139,20 +2311,17 @@ html.dark .asset-shell {
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding: 14px 10px 12px;
-  border-radius: 12px;
+  padding: 12px 8px 10px;
+  border-radius: 10px;
   border: 1px solid transparent;
-  background: var(--asset-surface);
-  box-shadow: 0 1px 2px rgba(17, 17, 15, 0.03);
+  background: transparent;
   cursor: pointer;
   outline: none;
-  transition: background-color 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease, opacity 0.14s ease;
+  transition: background-color 0.14s ease, border-color 0.14s ease, opacity 0.14s ease;
 }
 
 .explorer-tile:hover {
-  background: var(--asset-surface);
-  border-color: var(--asset-border);
-  box-shadow: 0 4px 12px rgba(17, 17, 15, 0.05);
+  background: var(--asset-hover);
 }
 
 .explorer-tile.is-selected,

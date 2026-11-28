@@ -254,6 +254,7 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
       },
     }
     const mockSubjects = ref([
+      { id: 'sub-empty', name: '1_空学科', icon: 'book', description: '' },
       { id: 'sub-1', name: '高等数学', icon: 'math', description: '' },
       { id: 'sub-2', name: '操作系统', icon: 'computer', description: '' },
     ])
@@ -261,11 +262,12 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
       {
         id: 'file-ready',
         subjectId: 'sub-1',
-        type: 'PDF',
+        type: 'FILE',
         name: '高数上册',
         fileType: 'pdf',
         assetId: 'a-1',
         fileSize: 1024,
+        ingestionRevision: 'rev-cur',
         version: 1,
         createdAt: '2026-11-20T08:00:00.000Z',
         updatedAt: '2026-11-20T08:00:00.000Z',
@@ -275,7 +277,7 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
       {
         id: 'file-pending',
         subjectId: 'sub-1',
-        type: 'PDF',
+        type: 'FILE',
         name: '高数习题',
         fileType: 'pdf',
         assetId: 'a-2',
@@ -289,7 +291,7 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
       {
         id: 'file-failed',
         subjectId: 'sub-2',
-        type: 'DOCX',
+        type: 'FILE',
         name: '实验指导',
         fileType: 'docx',
         assetId: 'a-3',
@@ -301,6 +303,7 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
         ingestionStatus: 'FAILED',
       },
     ])
+    const mockDocJobs = ref([])
 
     const sourceStoreMock = {
       sources: mockSources.value,
@@ -367,6 +370,10 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
         ${extracted}
         return {
           activeNav,
+          searchQuery,
+          sortField,
+          sortAscending,
+          showSortMenu,
           displayedFiles,
           visibleSubjectFolders,
           selectedFileIds,
@@ -379,13 +386,16 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
           registerDialogSubmitText,
           activeImportFile,
           importDefaultSubjectId,
+          uploadProgress,
           queueStats,
           getIngestionStateKind,
           handleFileClick,
           openFilePreview,
           closePreviewDrawer,
+          openImportDialog,
           enqueueImportFiles,
           handleRegisterSubmit,
+          selectSortField,
           runCtxRename,
           renameDraft,
           submitRename,
@@ -414,7 +424,7 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
       () => sourceStoreMock,
       () => assetMock,
       () => ({
-        jobs: [],
+        get jobs() { return mockDocJobs.value },
         pausedDraftSourceIds: [],
         localOcrProgressBySource: {},
         refresh: async () => {},
@@ -433,11 +443,50 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
     )
     let currentFetch = mockFetch
 
-    // Non-READY ingestion badges
+    // Root shows only folders when search is empty, puts recently updated folders first, and reveals files on search or folder entry
+    assert.deepEqual(ctrl.displayedFiles.value, [])
+    assert.deepEqual(ctrl.visibleSubjectFolders.value.map(s => s.id), ['sub-2', 'sub-1', 'sub-empty'])
+
+    ctrl.searchQuery.value = '高数'
+    assert.deepEqual(ctrl.displayedFiles.value.map(f => f.id), ['file-pending', 'file-ready'])
+    ctrl.searchQuery.value = ''
+
+    ctrl.enterSubjectFolder('sub-1')
+    assert.deepEqual(ctrl.displayedFiles.value.map(f => f.id), ['file-pending', 'file-ready'])
+    ctrl.navigateToAll()
+
+    // Custom sort dropdown updates sortField & closes menu
+    ctrl.showSortMenu.value = true
+    ctrl.selectSortField('name')
+    assert.equal(ctrl.sortField.value, 'name')
+    assert.equal(ctrl.showSortMenu.value, false)
+
+    // Ingestion badges ignore finished READY jobs, stale revisions, and missing ingestionStatus, while surfacing FAILED_LOCAL
+    mockDocJobs.value = [
+      { jobId: 'j-ready', sourceId: 'file-ready', phase: 'READY', ingestionRevision: 'rev-cur' },
+      { jobId: 'j-stale', sourceId: 'file-ready', phase: 'PARSING', ingestionRevision: 'rev-old' },
+    ]
     assert.equal(ctrl.getIngestionStateKind(mockSources.value[0]), null)
+    assert.equal(ctrl.getIngestionStateKind({ id: 'file-nostatus', subjectId: 'sub-1', type: 'FILE', name: 'legacy', fileType: 'pdf' }), null)
     assert.equal(ctrl.getIngestionStateKind(mockSources.value[1]), 'processing')
     assert.equal(ctrl.getIngestionStateKind(mockSources.value[2]), 'failed')
     assert.deepEqual(ctrl.queueStats.value, { active: 1, failed: 1, total: 2 })
+
+    mockDocJobs.value = [
+      { jobId: 'j-fail', sourceId: 'file-ready', phase: 'FAILED_LOCAL', ingestionRevision: 'rev-cur' },
+    ]
+    assert.equal(ctrl.getIngestionStateKind(mockSources.value[0]), 'failed')
+    mockDocJobs.value = []
+
+    // + 导入 opens FileRegisterDialog directly and validates unsupported selections inside handleRegisterSubmit
+    ctrl.openImportDialog('sub-2')
+    assert.equal(ctrl.showRegisterModal.value, true)
+    assert.equal(ctrl.activeImportFile.value, null)
+    assert.equal(ctrl.importDefaultSubjectId.value, 'sub-2')
+    await ctrl.handleRegisterSubmit({ file: { name: 'bad.xlsx', size: 10 }, name: 'bad.xlsx', subjectId: 'sub-2' })
+    assert.equal(ctrl.uploadProgress.value, 0)
+    assert.equal(notifications.at(-1).title, '导入失败')
+    ctrl.showRegisterModal.value = false
 
     // Single click selects without opening preview; double-click opens preview drawer
     ctrl.handleFileClick({ ctrlKey: false, metaKey: false, shiftKey: false }, mockSources.value[0])

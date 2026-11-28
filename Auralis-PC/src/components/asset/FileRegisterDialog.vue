@@ -40,6 +40,7 @@
         ref="fileInputRef"
         type="file"
         style="display: none"
+        :multiple="allowMultiple"
         :accept="acceptedExtensions.join(',')"
         @change="handleFileChange"
       />
@@ -139,6 +140,7 @@ const props = withDefaults(
     subjects?: FileRegisterSubjectItem[]
     defaultSubjectId?: string
     initialFile?: File | null
+    allowMultiple?: boolean
     isUploading?: boolean
     uploadProgress?: number
     uploadStage?: string
@@ -147,6 +149,7 @@ const props = withDefaults(
     acceptedExtensions: () => SUPPORTED_UPLOAD_EXTENSIONS,
     subjects: undefined,
     defaultSubjectId: '',
+    allowMultiple: false,
     isUploading: false,
     uploadProgress: 0,
     uploadStage: '',
@@ -160,6 +163,7 @@ const hintText = computed(() => props.hintText ?? t({ 'zh-CN': '支持 PDF、DOC
 const emit = defineEmits<{
   (e: 'update:modelValue', value: boolean): void
   (e: 'submit', payload: { file: File; name: string; subjectId: string }): void
+  (e: 'select-multiple', payload: { files: File[]; subjectId: string }): void
   (e: 'cancel'): void
 }>()
 
@@ -272,19 +276,27 @@ const triggerFileInput = () => {
 
 const handleFileChange = (e: Event) => {
   const target = e.target as HTMLInputElement
-  const file = target.files?.[0]
+  const files = target.files ? Array.from(target.files) : []
   target.value = ''
-  if (file) {
-    applyFile(file)
+  if (props.allowMultiple && files.length > 1) {
+    emit('select-multiple', { files, subjectId: selectedSubjectId.value })
+    return
+  }
+  if (files[0]) {
+    applyFile(files[0])
   }
 }
 
 const handleFileDrop = (e: DragEvent) => {
   isDragover.value = false
   if (props.isUploading) return
-  const file = e.dataTransfer?.files?.[0]
-  if (file) {
-    applyFile(file)
+  const files = e.dataTransfer?.files ? Array.from(e.dataTransfer.files) : []
+  if (props.allowMultiple && files.length > 1) {
+    emit('select-multiple', { files, subjectId: selectedSubjectId.value })
+    return
+  }
+  if (files[0]) {
+    applyFile(files[0])
   }
 }
 

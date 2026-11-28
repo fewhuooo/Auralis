@@ -12,7 +12,7 @@ import {
   resolveFileCapability,
   validateUploadFile,
 } from '../src/utils/filePreview.ts'
-import { isSafeExternalHttpUrl, openSafeExternalUrl } from '../src/utils/externalLink.ts'
+import { isSafeExternalHttpUrl } from '../src/utils/externalLink.ts'
 import { PreviewRequestGate } from '../src/components/preview/PreviewRequestGate.ts'
 
 test('rejects Excel before upload intent', () => {
@@ -451,8 +451,13 @@ test('Asset view uses FilePreview with assetId and fileType and removes legacy p
   assert.match(assetSource, /fileType/)
 })
 
-test('FilePreview executes downloadOriginal, openExternal, commitPageInput, and cleanupActiveInput behaviorally', () => {
+test('FilePreview executes downloadOriginal, commitPageInput, and cleanupActiveInput behaviorally and omits openExternal chrome', () => {
   const previewSource = fs.readFileSync(path.resolve('src/components/FilePreview.vue'), 'utf8')
+  const workspaceSource = fs.readFileSync(path.resolve('src/views/SubjectWorkspace/index.vue'), 'utf8')
+  assert.doesNotMatch(previewSource, /openExternal/)
+  assert.doesNotMatch(workspaceSource, /filePreviewRef\?\.openExternal/)
+  assert.doesNotMatch(workspaceSource, /filePreviewRef\?\.downloadOriginal/)
+
   const parsed = parse(previewSource)
   const scriptContent = parsed.descriptor.scriptSetup?.content
   assert.ok(scriptContent)
@@ -464,7 +469,6 @@ test('FilePreview executes downloadOriginal, openExternal, commitPageInput, and 
     .join('\n')
 
   const emittedEvents = []
-  const openedWindows = []
   const clickedLinks = []
   const createdUrls = []
   const revokedUrls = []
@@ -474,11 +478,6 @@ test('FilePreview executes downloadOriginal, openExternal, commitPageInput, and 
   let nextTimerId = 1
 
   const mockWindow = {
-    open(url, target, features) {
-      const win = { url, target, features, opener: 'self' }
-      openedWindows.push(win)
-      return win
-    },
     setTimeout(fn, delay) {
       const id = nextTimerId++
       scheduledTimers.push({ id, fn, delay, active: true })
@@ -542,7 +541,6 @@ test('FilePreview executes downloadOriginal, openExternal, commitPageInput, and 
       'useAssetStore',
       'useAuthStore',
       'isSafeExternalHttpUrl',
-      'openSafeExternalUrl',
       'getPreviewSourceIdentity',
       'resolveFileCapability',
       'FileViewerRenderer',
@@ -566,7 +564,6 @@ test('FilePreview executes downloadOriginal, openExternal, commitPageInput, and 
           totalPages,
           pageInput,
           downloadOriginal,
-          openExternal,
           handlePageChange,
           commitPageInput,
           cleanupActiveInput,
@@ -587,7 +584,6 @@ test('FilePreview executes downloadOriginal, openExternal, commitPageInput, and 
       () => ({ downloadAssetInfo: async () => ({}), resolveLocalFile: async () => null }),
       () => ({ user: { id: 'u1' }, serverDeviceId: 'd1' }),
       isSafeExternalHttpUrl,
-      openSafeExternalUrl,
       getPreviewSourceIdentity,
       resolveFileCapability,
       {},
@@ -599,7 +595,7 @@ test('FilePreview executes downloadOriginal, openExternal, commitPageInput, and 
       rendererGoToCalls,
     )
 
-    // 1. Unsupported format stays downloadable when backed by downloadableFile or safe signedUrl
+    // 1. Unsupported format stays downloadable via UnsupportedPreview
     const localZip = { name: 'archive.zip', size: 64, type: 'application/zip' }
     ctrl.originalName.value = 'archive.zip'
     ctrl.downloadableFile.value = localZip
@@ -616,35 +612,24 @@ test('FilePreview executes downloadOriginal, openExternal, commitPageInput, and 
     scheduledTimers[0].fn()
     assert.deepEqual(revokedUrls, [clickedLinks[0].href])
 
-    // 3. Repeated openExternal calls keep earlier blob tabs alive until timers/cleanup run
-    ctrl.openExternal()
-    ctrl.openExternal()
-    assert.equal(openedWindows.length, 2)
-    assert.equal(openedWindows[0].opener, null)
-    assert.equal(openedWindows[1].opener, null)
-    assert.notEqual(openedWindows[0].url, openedWindows[1].url)
-    assert.equal(revokedUrls.length, 1, 'second openExternal must not revoke first open tab URL')
-
+    // 3. cleanupActiveInput cleans pending deferred URLs
+    ctrl.downloadOriginal()
+    assert.equal(revokedUrls.length, 1)
     ctrl.cleanupActiveInput()
-    assert.equal(revokedUrls.length, 3, 'cleanupActiveInput revokes all active external blob URLs')
-    assert.equal(clearedTimers.length >= 2, true)
+    assert.equal(revokedUrls.length, 2)
+    assert.equal(clearedTimers.length >= 1, true)
 
-    // 4. Unsafe signedUrl schemes are blocked for both downloadOriginal and openExternal
+    // 4. Unsafe signedUrl schemes are blocked for downloadOriginal
     ctrl.downloadableFile.value = null
     ctrl.previewFile.value = null
     ctrl.signedUrl.value = 'javascript:alert(1)'
     ctrl.downloadOriginal()
-    ctrl.openExternal()
-    assert.equal(clickedLinks.length, 1)
-    assert.equal(openedWindows.length, 2)
+    assert.equal(clickedLinks.length, 2)
 
     ctrl.signedUrl.value = 'https://cdn.example.com/manual.pdf?sig=ok'
     ctrl.downloadOriginal()
-    ctrl.openExternal()
-    assert.equal(clickedLinks.length, 2)
-    assert.equal(clickedLinks[1].href, 'https://cdn.example.com/manual.pdf?sig=ok')
-    assert.equal(openedWindows.length, 3)
-    assert.equal(openedWindows[2].url, 'https://cdn.example.com/manual.pdf?sig=ok')
+    assert.equal(clickedLinks.length, 3)
+    assert.equal(clickedLinks[2].href, 'https://cdn.example.com/manual.pdf?sig=ok')
 
     // 5. Page jump input clamps bounds and resets invalid text without triggering renderer
     ctrl.handlePageChange(3, 10)
