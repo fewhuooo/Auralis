@@ -313,9 +313,9 @@ const initForm = () => {
 
 watch(
   () => [props.subjectData, props.anchor],
-  () => {
+  (_next, prev) => {
     initForm()
-    if (props.modelValue) {
+    if (prev && props.modelValue) {
       focusNameInput()
     }
   },

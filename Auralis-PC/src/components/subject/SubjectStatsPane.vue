@@ -582,11 +582,32 @@ const currentSubject = computed(() => subjectStore.subjects.find((s) => s.id ===
 const currentSubjectName = computed(() => currentSubject.value?.name || '当前学科')
 
 const statsCache = new Map<string, SubjectStatsModel>()
+const statsCacheVersion = ref(0)
+let statsCacheGeneration = authStore.loginGeneration
 const lastValidStats = ref<SubjectStatsModel | null>(null)
 let lastValidStatsScope: { accountKey: string; loginGeneration: symbol } | null = null
 
 const buildStatsCacheKey = (subjectId: string): string => {
   return `${accountKey()}:${subjectId}:${days.value}:${timeZone}`
+}
+
+const clearStatsCache = (): void => {
+  statsCacheGeneration = authStore.loginGeneration
+  if (statsCache.size === 0) return
+  statsCache.clear()
+  statsCacheVersion.value += 1
+}
+
+const deleteStatsCacheSubject = (subjectId: string): void => {
+  let removed = false
+  for (const dayRange of [7, 30] as const) {
+    if (statsCache.delete(`${accountKey()}:${subjectId}:${dayRange}:${timeZone}`)) {
+      removed = true
+    }
+  }
+  if (removed) {
+    statsCacheVersion.value += 1
+  }
 }
 
 const freshStats = computed(() => subjectStats.value?.subjectId === props.subjectId
@@ -595,13 +616,22 @@ const freshStats = computed(() => subjectStats.value?.subjectId === props.subjec
   ? subjectStats.value
   : null)
 
-const cachedCurrentStats = computed(() => statsCache.get(buildStatsCacheKey(props.subjectId)) ?? null)
+const cachedCurrentStats = computed(() => {
+  void statsCacheVersion.value
+  if (statsCacheGeneration !== authStore.loginGeneration) return null
+  return statsCache.get(buildStatsCacheKey(props.subjectId)) ?? null
+})
 
 watch(
   freshStats,
   (next) => {
     if (!next) return
+    if (statsCacheGeneration !== authStore.loginGeneration) {
+      statsCache.clear()
+      statsCacheGeneration = authStore.loginGeneration
+    }
     statsCache.set(buildStatsCacheKey(props.subjectId), next)
+    statsCacheVersion.value += 1
     lastValidStats.value = next
     lastValidStatsScope = {
       accountKey: accountKey(),
@@ -980,6 +1010,7 @@ async function toggleSubjectTask(task: Task): Promise<void> {
     await taskStore.updateTaskStatus(task.id, nextStatus)
     if (!isComponentMounted || loginGeneration !== authStore.loginGeneration) return
     statsStore.invalidateSubjectStats(targetSubjectId)
+    deleteStatsCacheSubject(targetSubjectId)
     if (props.subjectId === targetSubjectId) {
       void reload().catch(() => undefined)
     }
@@ -1114,7 +1145,7 @@ async function performReload(hydrateCollections = true): Promise<void> {
 }
 
 async function reload(): Promise<void> {
-  statsCache.clear()
+  clearStatsCache()
   await performReload(true)
 }
 
@@ -1126,7 +1157,7 @@ function onLocalReviewUpdated(event: Event): void {
     || detail.userId !== authStore.user?.id
     || detail.deviceId !== authStore.serverDeviceId
     || detail.sessionId !== authStore.sessionId) return
-  statsCache.delete(buildStatsCacheKey(props.subjectId))
+  deleteStatsCacheSubject(props.subjectId)
   statsStore.invalidateSubjectStats(props.subjectId)
   void reload().catch(() => undefined)
 }
@@ -1155,7 +1186,7 @@ watch([
   hoveredDayIndex.value = null
   taskActionError.value = null
   if (nextKey !== prevKey || nextGen !== prevGen) {
-    statsCache.clear()
+    clearStatsCache()
     lastValidStats.value = null
     lastValidStatsScope = null
     collectionState.value = null
@@ -1190,7 +1221,7 @@ onMounted(() => {
       || change.resourceTypes.has('TASK')
       || change.resourceTypes.has('REVIEW_STATE')
     ) {
-      statsCache.clear()
+      clearStatsCache()
       statsStore.invalidateSubjectStats(props.subjectId)
       void reload().catch(() => undefined)
     }
@@ -1417,14 +1448,6 @@ html.dark .subject-stats__notice--error {
   display: flex;
   flex-direction: column;
   gap: 28px;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .subject-stats__bar-seg,
-  .subject-stats__ring-fill,
-  .subject-stats__chart-dot {
-    transition: none;
-  }
 }
 
 .subject-stats__section {
@@ -2331,5 +2354,13 @@ html.dark .subject-stats__file-status.is-failed {
 
 .subject-stats__timeline-link:hover {
   text-decoration: underline;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .subject-stats__bar-seg,
+  .subject-stats__ring-fill,
+  .subject-stats__chart-dot {
+    transition: none;
+  }
 }
 </style>

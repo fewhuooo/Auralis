@@ -988,3 +988,85 @@ test('SubjectStatsPane reuses hydrated collections across in-place subject switc
     taskStore.loadLocalTasks = originalLoadTasks
   }
 })
+
+test('SubjectStatsPane invalidates cachedCurrentStats on projection refresh and clears lastValidStats on switch error', async () => {
+  const { authStore, pinia, statsStore } = fixture('stats-cache-invalidation')
+  const { LocalSubjectStats } = await import('../src/services/localSubjectStats.ts')
+  const subjectA = 'cache-subj-a'
+  const subjectB = 'cache-subj-b'
+  const missingSubject = 'cache-subj-missing'
+  const repository = await seedSubject(authStore.user.id, authStore.serverDeviceId, subjectA)
+  await seedSubject(authStore.user.id, authStore.serverDeviceId, subjectB)
+  await repository.upsert('SOURCE', 'cache-src-a', {
+    id: 'cache-src-a', title: '缓存科目A.pdf', type: 'FILE', subjectId: subjectA, ingestionStatus: 'READY',
+  }, { version: 1, syncStatus: 'synced' })
+  await repository.upsert('SOURCE', 'cache-src-b', {
+    id: 'cache-src-b', title: '缓存科目B.pdf', type: 'FILE', subjectId: subjectB, ingestionStatus: 'READY',
+  }, { version: 1, syncStatus: 'synced' })
+
+  const subjectIdRef = ref(subjectA)
+  const { root } = await mountStatsPane(pinia, subjectIdRef)
+  await waitFor(
+    () => statsStore.subjectStats?.subjectId === subjectA && collectText(root).includes('缓存科目A.pdf'),
+    'subject A did not render',
+  )
+
+  subjectIdRef.value = subjectB
+  await waitFor(
+    () => statsStore.subjectStats?.subjectId === subjectB && collectText(root).includes('缓存科目B.pdf'),
+    'subject B did not render',
+  )
+
+  // Return to subject A so statsCache populates & serves cachedCurrentStats cleanly
+  subjectIdRef.value = subjectA
+  await waitFor(
+    () => statsStore.subjectStats?.subjectId === subjectA && collectText(root).includes('缓存科目A.pdf'),
+    'subject A revisit did not render',
+  )
+
+  const originalCompute = LocalSubjectStats.compute
+  LocalSubjectStats.compute = async () => {
+    throw new Error('local stats recompute failed')
+  }
+  try {
+    // Dispatching a local review update clears cachedCurrentStats + invalidates store stats;
+    // when recompute fails, stats must fall through to the !stats error state rather than serving stale cache
+    window.dispatchEvent(new CustomEvent('auralis-review-local-updated', {
+      detail: {
+        userId: authStore.user.id,
+        deviceId: authStore.serverDeviceId,
+        sessionId: authStore.sessionId,
+        subjectId: subjectA,
+      },
+    }))
+    await waitFor(
+      () => statsStore.subjectStatsStatus === 'error' && collectText(root).includes('local stats recompute failed'),
+      'failed invalidated reload did not surface error UI',
+    )
+    assert.equal(collectText(root).includes('统计刷新失败，当前显示上次成功的数据'), false)
+  } finally {
+    LocalSubjectStats.compute = originalCompute
+  }
+
+  // Restore healthy stats on A, then switch to an uncached missing subject that errors;
+  // lastValidStats from A must clear to !stats rather than displaying A's metrics alongside missing-subject errors
+  window.dispatchEvent(new CustomEvent('auralis-review-local-updated', {
+    detail: {
+      userId: authStore.user.id,
+      deviceId: authStore.serverDeviceId,
+      sessionId: authStore.sessionId,
+      subjectId: subjectA,
+    },
+  }))
+  await waitFor(
+    () => statsStore.subjectStatsStatus === 'success' && statsStore.subjectStats?.subjectId === subjectA,
+    'subject A did not recover',
+  )
+
+  subjectIdRef.value = missingSubject
+  await waitFor(
+    () => statsStore.subjectStatsStatus === 'error' && collectText(root).includes('本地学科资料暂不可用'),
+    'missing subject switch did not transition from lastValidStats to !stats error',
+  )
+  assert.equal(collectText(root).includes('统计刷新失败，当前显示上次成功的数据'), false)
+})

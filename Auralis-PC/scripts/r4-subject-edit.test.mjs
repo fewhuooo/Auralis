@@ -683,6 +683,168 @@ test('SubjectHall toggles the same trigger closed and SubjectCreateModal keeps a
   assert.deepEqual(computePopoverStyle(), { left: '16px', top: '16px' })
 })
 
+test('SubjectCreateModal watchers reset form, update input focus across Create/Edit switches, and preserve version', async () => {
+  const { createRenderer, defineComponent, h, nextTick } = await import('vue')
+  const { compileScript, parse } = await import('@vue/compiler-sfc')
+  const ts = (await import('typescript')).default
+  const vue = await import('vue')
+
+  const fixture = await createFixture()
+  assert.ok(fixture.subject)
+
+  const source = await readFile(new URL('../src/components/subject/SubjectCreateModal.vue', import.meta.url), 'utf8')
+  const { descriptor } = parse(source, { filename: 'SubjectCreateModal.vue' })
+  const compiled = compileScript(descriptor, { id: 'subject-popover-lifecycle', inlineTemplate: false })
+  const javascript = ts.transpileModule(compiled.content, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText
+
+  const moduleStub = { exports: {} }
+  const mockedRequire = (specifier) => {
+    if (specifier === 'vue') return vue
+    if (specifier === '@/i18n') return { t: (map) => map?.['zh-CN'] ?? map?.en ?? '' }
+    if (specifier === 'element-plus') return { ElIcon: defineComponent({ render: () => null }) }
+    if (specifier === '@tabler/icons-vue') return { IconX: defineComponent({ render: () => null }) }
+    if (specifier === '@/utils/subjectIcon') {
+      const iconLeaf = defineComponent({ render: () => null })
+      return {
+        getSubjectIconComponent: () => iconLeaf,
+        subjectIconOptions: [
+          { key: 'book', label: '文学传播', component: iconLeaf },
+          { key: 'math', label: '高等数学', component: iconLeaf },
+        ],
+      }
+    }
+    throw new Error(`Unexpected module request in SubjectCreateModal test: ${specifier}`)
+  }
+  const evaluate = new Function('require', 'module', 'exports', javascript)
+  evaluate(mockedRequire, moduleStub, moduleStub.exports)
+  const SubjectCreateModal = moduleStub.exports.default
+
+  const focusCalls = []
+  let latestSetup = null
+  const originalSetup = SubjectCreateModal.setup
+  SubjectCreateModal.setup = (props, ctx) => {
+    const setupState = originalSetup(props, ctx)
+    latestSetup = setupState
+    return setupState
+  }
+  SubjectCreateModal.render = (_ctx, _cache, props, setupState) => (
+    props.modelValue === false
+      ? null
+      : h('div', { role: 'dialog', 'aria-modal': 'false' }, [
+          h('input', {
+            id: 'subj-name',
+            value: setupState.form.name,
+            ref: (el) => {
+              latestSetup.nameInputRef.value = el
+            },
+          }),
+        ])
+  )
+
+  const makeNode = (type, text = '') => {
+    const node = { type, text, props: {}, children: [], parent: null }
+    if (type === 'input') {
+      node.focus = () => {
+        focusCalls.push(node.props.id ?? 'input')
+      }
+    }
+    return node
+  }
+  const renderer = createRenderer({
+    createElement: (type) => makeNode(type),
+    createText: (text) => makeNode('#text', text),
+    createComment: (text) => makeNode('#comment', text),
+    setText: (node, text) => { node.text = text },
+    setElementText: (node, text) => { node.text = text; node.children = [] },
+    patchProp: (node, key, _prev, value) => { node.props[key] = value },
+    insert: (node, parent, anchor = null) => {
+      if (node.parent) {
+        const prevIdx = node.parent.children.indexOf(node)
+        if (prevIdx >= 0) node.parent.children.splice(prevIdx, 1)
+      }
+      node.parent = parent
+      const idx = anchor ? parent.children.indexOf(anchor) : -1
+      parent.children.splice(idx < 0 ? parent.children.length : idx, 0, node)
+    },
+    remove: (node) => {
+      if (!node.parent) return
+      const idx = node.parent.children.indexOf(node)
+      if (idx >= 0) node.parent.children.splice(idx, 1)
+      node.parent = null
+    },
+    parentNode: (node) => node.parent,
+    nextSibling: (node) => node.parent ? node.parent.children[node.parent.children.indexOf(node) + 1] ?? null : null,
+  })
+
+  const modelValue = ref(true)
+  const saving = ref(false)
+  const subjectData = ref(null)
+  const anchor = ref(null)
+  const emitted = []
+
+  const app = renderer.createApp(defineComponent({
+    setup() {
+      return () => h(SubjectCreateModal, {
+        modelValue: modelValue.value,
+        saving: saving.value,
+        subjectData: subjectData.value,
+        anchor: anchor.value,
+        'onUpdate:modelValue': (val) => { emitted.push(['update:modelValue', val]) },
+        onClose: () => { emitted.push(['close']) },
+        onSave: (payload) => { emitted.push(['save', payload]) },
+      })
+    },
+  }))
+  const root = makeNode('root')
+  app.mount(root)
+  try {
+    // Immediate modelValue=true watcher focuses #subj-name after mount
+    await nextTick()
+    assert.deepEqual(focusCalls, ['subj-name'])
+    assert.equal(latestSetup.form.value.name, '')
+
+    // Direct Create -> Edit switch while open updates form (preserving version) & focuses #subj-name
+    subjectData.value = { ...fixture.subject, version: 3 }
+    anchor.value = { top: 48, left: 1120, right: 1154, bottom: 82, placement: 'below-end' }
+    await nextTick()
+    await nextTick()
+    assert.deepEqual(focusCalls, ['subj-name', 'subj-name'])
+    assert.equal(latestSetup.form.value.name, fixture.subject.name)
+    assert.equal(latestSetup.form.value.version, 3)
+
+    // Saving payload emits real version from form
+    latestSetup.handleSave()
+    assert.equal(emitted.at(-1)[0], 'save')
+    assert.equal(emitted.at(-1)[1].version, 3)
+
+    // Direct Edit -> Create switch while open resets form to clean create defaults & re-focuses
+    subjectData.value = null
+    anchor.value = { top: 32, left: 260, right: 318, bottom: 60, placement: 'right' }
+    await nextTick()
+    await nextTick()
+    assert.deepEqual(focusCalls, ['subj-name', 'subj-name', 'subj-name'])
+    assert.deepEqual({ ...latestSetup.form.value }, {
+      id: '',
+      name: '',
+      description: '',
+      icon: 'book',
+      version: 0,
+    })
+
+    // Closing and reopening focuses #subj-name again
+    modelValue.value = false
+    await nextTick()
+    modelValue.value = true
+    await nextTick()
+    await nextTick()
+    assert.deepEqual(focusCalls, ['subj-name', 'subj-name', 'subj-name', 'subj-name'])
+  } finally {
+    app.unmount()
+  }
+})
+
 
 for (const switchAccount of [false, true]) {
   test(`SubjectHall repository statistics ${switchAccount ? 'discard a late previous account result' : 'count current canonical knowledge records'}`, async (t) => {
