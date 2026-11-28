@@ -1335,7 +1335,9 @@ async function setupDashboard(testContext, storeOverrides) {
   }
 }
 
-test('TimelineEventPopover mode tabs, duration stepper, subject menu, and null dueDate clearing behave cleanly', async (t) => {
+test('TimelineEventPopover mode tabs, duration slider track, subject menu, and null dueDate clearing behave cleanly', async (t) => {
+  assert.doesNotMatch(timelineEventPopover, /duration-preset-chip|duration-stepper|radius-full|9999px/)
+
   const popover = await setupPopover(t, {
     mode: 'create',
     defaultScheduled: true,
@@ -1347,13 +1349,27 @@ test('TimelineEventPopover mode tabs, duration stepper, subject menu, and null d
   popover.vm.setScheduleMode(false)
   assert.equal(popover.vm.form.isScheduled, false)
 
-  popover.vm.adjustDuration(-100)
-  assert.equal(popover.vm.form.durationMinutes, 5)
-  popover.vm.adjustDuration(999)
-  assert.equal(popover.vm.form.durationMinutes, 480)
-  popover.vm.form.durationMinutes = 40
-  popover.vm.adjustDuration(-5)
-  assert.equal(popover.vm.form.durationMinutes, 35)
+  popover.vm.selectDurationStop(0)
+  assert.equal(popover.vm.form.durationMinutes, 15)
+  assert.equal(popover.vm.resolveDurationTrackIndex(15), 0)
+  popover.vm.selectDurationStop(4)
+  assert.equal(popover.vm.form.durationMinutes, 90)
+  popover.vm.selectDurationStop(6)
+  assert.equal(popover.vm.form.durationMinutes, 180)
+  assert.equal(popover.vm.resolveDurationTrackIndex(300), 6)
+
+  const interpolated = popover.vm.resolveDurationTrackIndex(40)
+  assert.ok(interpolated > 1 && interpolated < 2, `Expected 40m track index between 1 and 2, got ${interpolated}`)
+
+  popover.vm.form.durationMinutes = 30
+  popover.vm.handleDurationTrackKeyDown({ key: 'ArrowRight', preventDefault() {} })
+  assert.equal(popover.vm.form.durationMinutes, 45)
+  popover.vm.handleDurationTrackKeyDown({ key: 'ArrowLeft', preventDefault() {} })
+  assert.equal(popover.vm.form.durationMinutes, 30)
+  popover.vm.handleDurationTrackKeyDown({ key: 'End', preventDefault() {} })
+  assert.equal(popover.vm.form.durationMinutes, 180)
+  popover.vm.handleDurationTrackKeyDown({ key: 'Home', preventDefault() {} })
+  assert.equal(popover.vm.form.durationMinutes, 15)
 
   popover.vm.subjectMenuOpen.value = true
   popover.vm.selectSubject('subj-math')

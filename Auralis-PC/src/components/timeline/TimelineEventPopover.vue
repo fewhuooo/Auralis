@@ -9,9 +9,7 @@ import {
   IconClock,
   IconCornerUpLeft,
   IconMapPin,
-  IconMinus,
   IconPlayerPlay,
-  IconPlus,
   IconRotate2,
   IconTrash,
   IconX,
@@ -89,21 +87,32 @@ const emit = defineEmits<{
   (e: 'delete', task: Task): void
 }>()
 
-const POPOVER_WIDTH = 408
-const ESTIMATED_POPOVER_HEIGHT = 492
+const POPOVER_WIDTH = 400
+const ESTIMATED_POPOVER_HEIGHT = 436
 const VIEWPORT_PADDING = 16
 const ANCHOR_GAP = 10
 const POPOVER_DATE_POPPER_SELECTOR = '.timeline-popover-date-popper'
-const UNSCHEDULED_DURATION_PRESETS = [15, 25, 30, 45, 60, 90] as const
+const DURATION_STOPS = [
+  { minutes: 15, label: '15m' },
+  { minutes: 30, label: '30m' },
+  { minutes: 45, label: '45m' },
+  { minutes: 60, label: '1h' },
+  { minutes: 90, label: '1.5h' },
+  { minutes: 120, label: '2h' },
+  { minutes: 180, label: '3h' },
+] as const
 const DEFAULT_UNSCHEDULED_DURATION_MINUTES = 30
 const MIN_DURATION_MINUTES = 5
 const MAX_DURATION_MINUTES = 480
-const DURATION_STEP_MINUTES = 5
+const TRACK_INSET_PX = 3
 
 const popoverRef = ref<HTMLElement | null>(null)
 const titleInputRef = ref<HTMLInputElement | null>(null)
 const subjectSelectRef = ref<HTMLElement | null>(null)
+const sliderTrackRef = ref<HTMLElement | null>(null)
 const subjectMenuOpen = ref(false)
+const isDraggingDuration = ref(false)
+const dragThumbLeftPx = ref<number | null>(null)
 const validationError = ref('')
 const confirmingDelete = ref(false)
 const initialDueDate = ref('')
@@ -179,6 +188,30 @@ const primarySubmitLabel = computed(() => {
   return t({ 'zh-CN': '创建待办', en: 'Create todo', ja: 'タスクを作成' })
 })
 
+const durationThumbLabel = computed(() => {
+  const rawMinutes = Number(form.durationMinutes)
+  const matched = DURATION_STOPS.find((stop) => stop.minutes === rawMinutes)
+  if (matched) return matched.label
+  return formatDurationLabel(clampDurationMinutes(rawMinutes))
+})
+
+const durationThumbStyle = computed(() => {
+  const stopCount = DURATION_STOPS.length
+  const stepPercent = 100 / stopCount
+  if (isDraggingDuration.value && dragThumbLeftPx.value !== null && sliderTrackRef.value) {
+    return {
+      left: `${dragThumbLeftPx.value}px`,
+      width: `calc(${stepPercent}% - ${TRACK_INSET_PX * 2}px)`,
+      transition: 'none',
+    }
+  }
+  const trackIndex = resolveDurationTrackIndex(Number(form.durationMinutes))
+  return {
+    left: `calc(${trackIndex * stepPercent}% + ${TRACK_INSET_PX}px)`,
+    width: `calc(${stepPercent}% - ${TRACK_INSET_PX * 2}px)`,
+  }
+})
+
 function parseClockMinutes(clock: string): number | null {
   const match = /^(\d{2}):(\d{2})$/.exec(clock.trim())
   if (!match) return null
@@ -189,7 +222,7 @@ function parseClockMinutes(clock: string): number | null {
 }
 
 function clampDurationMinutes(value: number): number {
-  if (!Number.isFinite(value)) return DEFAULT_UNSCHEDULED_DURATION_MINUTES
+  if (!Number.isFinite(value) || value <= 0) return DEFAULT_UNSCHEDULED_DURATION_MINUTES
   return Math.min(MAX_DURATION_MINUTES, Math.max(MIN_DURATION_MINUTES, Math.round(value)))
 }
 
@@ -205,12 +238,106 @@ function normalizePickerDate(value: unknown): string {
   return typeof value === 'string' ? value.trim() : ''
 }
 
-function adjustDuration(delta: number): void {
-  const current = Number.isFinite(Number(form.durationMinutes))
-    ? Math.round(Number(form.durationMinutes))
-    : DEFAULT_UNSCHEDULED_DURATION_MINUTES
-  form.durationMinutes = clampDurationMinutes(current + delta)
+function resolveDurationTrackIndex(minutes: number): number {
+  const value = Number.isFinite(minutes) && minutes > 0 ? minutes : DEFAULT_UNSCHEDULED_DURATION_MINUTES
+  const lastIndex = DURATION_STOPS.length - 1
+  if (value <= DURATION_STOPS[0].minutes) return 0
+  if (value >= DURATION_STOPS[lastIndex].minutes) return lastIndex
+
+  for (let i = 0; i < lastIndex; i += 1) {
+    const left = DURATION_STOPS[i].minutes
+    const right = DURATION_STOPS[i + 1].minutes
+    if (value === left) return i
+    if (value < right) {
+      return i + (value - left) / (right - left)
+    }
+  }
+  return lastIndex
+}
+
+function selectDurationStop(index: number): void {
+  const clampedIndex = Math.min(DURATION_STOPS.length - 1, Math.max(0, index))
+  form.durationMinutes = DURATION_STOPS[clampedIndex].minutes
   validationError.value = ''
+}
+
+function resolveStopIndexFromPointer(clientX: number): { index: number; leftPx: number } | null {
+  const trackEl = sliderTrackRef.value
+  if (!trackEl) return null
+  const rect = trackEl.getBoundingClientRect()
+  if (rect.width <= 0) return null
+
+  const stopCount = DURATION_STOPS.length
+  const offsetX = Math.min(rect.width, Math.max(0, clientX - rect.left))
+  const index = Math.min(stopCount - 1, Math.max(0, Math.floor((offsetX / rect.width) * stopCount)))
+  const thumbWidth = rect.width / stopCount - TRACK_INSET_PX * 2
+  const maxLeft = Math.max(TRACK_INSET_PX, rect.width - thumbWidth - TRACK_INSET_PX)
+  const leftPx = Math.min(maxLeft, Math.max(TRACK_INSET_PX, offsetX - thumbWidth / 2))
+  return { index, leftPx }
+}
+
+function handleDurationTrackMouseMove(event: MouseEvent): void {
+  if (!isDraggingDuration.value) return
+  const resolved = resolveStopIndexFromPointer(event.clientX)
+  if (!resolved) return
+  dragThumbLeftPx.value = resolved.leftPx
+  form.durationMinutes = DURATION_STOPS[resolved.index].minutes
+  validationError.value = ''
+}
+
+function stopDurationDrag(): void {
+  if (!isDraggingDuration.value && dragThumbLeftPx.value === null) return
+  isDraggingDuration.value = false
+  dragThumbLeftPx.value = null
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('mousemove', handleDurationTrackMouseMove)
+    window.removeEventListener('mouseup', stopDurationDrag)
+    window.removeEventListener('blur', stopDurationDrag)
+  }
+}
+
+function handleDurationTrackMouseDown(event: MouseEvent): void {
+  if (event.button !== 0) return
+  const resolved = resolveStopIndexFromPointer(event.clientX)
+  if (resolved) {
+    dragThumbLeftPx.value = resolved.leftPx
+    form.durationMinutes = DURATION_STOPS[resolved.index].minutes
+    validationError.value = ''
+  }
+  isDraggingDuration.value = true
+  if (typeof window !== 'undefined') {
+    window.addEventListener('mousemove', handleDurationTrackMouseMove)
+    window.addEventListener('mouseup', stopDurationDrag)
+    window.addEventListener('blur', stopDurationDrag)
+  }
+}
+
+function handleDurationTrackKeyDown(event: KeyboardEvent): void {
+  const lastIndex = DURATION_STOPS.length - 1
+  const currentPos = resolveDurationTrackIndex(Number(form.durationMinutes))
+  const isExactStop = Math.abs(currentPos - Math.round(currentPos)) < 1e-6
+
+  if (event.key === 'ArrowRight' || event.key === 'ArrowUp') {
+    event.preventDefault()
+    const nextIndex = isExactStop ? Math.round(currentPos) + 1 : Math.ceil(currentPos)
+    selectDurationStop(Math.min(lastIndex, nextIndex))
+    return
+  }
+  if (event.key === 'ArrowLeft' || event.key === 'ArrowDown') {
+    event.preventDefault()
+    const prevIndex = isExactStop ? Math.round(currentPos) - 1 : Math.floor(currentPos)
+    selectDurationStop(Math.max(0, prevIndex))
+    return
+  }
+  if (event.key === 'Home') {
+    event.preventDefault()
+    selectDurationStop(0)
+    return
+  }
+  if (event.key === 'End') {
+    event.preventDefault()
+    selectDurationStop(lastIndex)
+  }
 }
 
 function setScheduleMode(scheduled: boolean): void {
@@ -318,6 +445,7 @@ watch(
   ],
   ([visible]) => {
     if (!visible) {
+      stopDurationDrag()
       subjectMenuOpen.value = false
       confirmingDelete.value = false
       return
@@ -335,6 +463,7 @@ watch(
   (scheduled, previous) => {
     if (isHydratingForm || scheduled === previous) return
     if (scheduled) {
+      stopDurationDrag()
       if (!form.scheduledDate) {
         form.scheduledDate = props.prefillDateKey || dateKeyFromLocalDate(props.currentNow ?? new Date())
       }
@@ -431,6 +560,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
 }
 
 onBeforeUnmount(() => {
+  stopDurationDrag()
   if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     document.removeEventListener('mousedown', handleDocumentMouseDown)
     window.removeEventListener('keydown', handleKeyDown)
@@ -604,9 +734,9 @@ function handleDeleteClick(): void {
           :placeholder="t({ 'zh-CN': '输入任务标题...', en: 'Add task or event title...', ja: 'タイトルを入力...' })"
         />
 
-        <div class="schedule-card">
-          <div class="schedule-card-head">
-            <span class="schedule-card-label">
+        <div class="schedule-section">
+          <div class="schedule-section-head">
+            <span class="schedule-section-label">
               <IconClock :size="14" />
               {{
                 form.isScheduled
@@ -614,12 +744,21 @@ function handleDeleteClick(): void {
                   : t({ 'zh-CN': '预计时长', en: 'Estimated duration', ja: '予定時間' })
               }}
             </span>
-            <span v-if="form.isScheduled && scheduledDurationMinutes !== null" class="schedule-summary-pill">
+            <span v-if="form.isScheduled && scheduledDurationMinutes !== null" class="schedule-summary-text">
               {{ formatDurationLabel(scheduledDurationMinutes) }}
             </span>
-            <span v-else-if="!form.isScheduled" class="schedule-summary-pill">
-              {{ form.durationMinutes }} {{ t({ 'zh-CN': '分钟', en: 'min', ja: '分' }) }}
-            </span>
+            <label v-else-if="!form.isScheduled" class="duration-inline-edit">
+              <input
+                v-model.number="form.durationMinutes"
+                type="number"
+                min="5"
+                max="480"
+                step="1"
+                class="duration-number-input"
+                :aria-label="t({ 'zh-CN': '预计时长（分钟）', en: 'Estimated duration in minutes', ja: '予定時間（分）' })"
+              />
+              <span class="duration-unit-label">{{ t({ 'zh-CN': '分钟', en: 'min', ja: '分' }) }}</span>
+            </label>
           </div>
 
           <div v-if="form.isScheduled" class="time-inputs-grid">
@@ -653,54 +792,36 @@ function handleDeleteClick(): void {
             </div>
           </div>
 
-          <div v-else class="unscheduled-duration-block">
-            <div class="duration-presets-grid">
-              <button
-                v-for="preset in UNSCHEDULED_DURATION_PRESETS"
-                :key="preset"
-                type="button"
-                class="duration-preset-chip"
-                :class="{ 'is-active': Number(form.durationMinutes) === preset }"
-                @click="form.durationMinutes = preset"
-              >
-                {{ preset }}m
-              </button>
+          <div
+            v-else
+            ref="sliderTrackRef"
+            class="duration-slider-track"
+            role="slider"
+            tabindex="0"
+            :aria-label="t({ 'zh-CN': '预计时长', en: 'Estimated duration', ja: '予定時間' })"
+            :aria-valuemin="MIN_DURATION_MINUTES"
+            :aria-valuemax="MAX_DURATION_MINUTES"
+            :aria-valuenow="clampDurationMinutes(Number(form.durationMinutes))"
+            @mousedown="handleDurationTrackMouseDown"
+            @keydown="handleDurationTrackKeyDown"
+          >
+            <div
+              class="duration-slider-thumb"
+              :class="{ 'is-dragging': isDraggingDuration }"
+              :style="durationThumbStyle"
+            >
+              <span class="duration-thumb-text">{{ durationThumbLabel }}</span>
             </div>
-            <div class="duration-custom-row">
-              <span class="duration-custom-label">
-                {{ t({ 'zh-CN': '自定义', en: 'Custom', ja: 'カスタム' }) }}
-              </span>
-              <div class="duration-stepper-wrap">
-                <div class="duration-stepper">
-                  <button
-                    type="button"
-                    class="duration-step-btn"
-                    :disabled="Number(form.durationMinutes) <= MIN_DURATION_MINUTES"
-                    :aria-label="t({ 'zh-CN': '减少5分钟', en: 'Decrease 5 minutes', ja: '5分減らす' })"
-                    @click="adjustDuration(-DURATION_STEP_MINUTES)"
-                  >
-                    <IconMinus :size="13" />
-                  </button>
-                  <input
-                    v-model.number="form.durationMinutes"
-                    type="number"
-                    min="5"
-                    max="480"
-                    step="1"
-                    class="duration-number-input"
-                    :aria-label="t({ 'zh-CN': '预计时长（分钟）', en: 'Estimated duration in minutes', ja: '予定時間（分）' })"
-                  />
-                  <button
-                    type="button"
-                    class="duration-step-btn"
-                    :disabled="Number(form.durationMinutes) >= MAX_DURATION_MINUTES"
-                    :aria-label="t({ 'zh-CN': '增加5分钟', en: 'Increase 5 minutes', ja: '5分増やす' })"
-                    @click="adjustDuration(DURATION_STEP_MINUTES)"
-                  >
-                    <IconPlus :size="13" />
-                  </button>
-                </div>
-                <span class="duration-unit-label">{{ t({ 'zh-CN': '分钟', en: 'min', ja: '分' }) }}</span>
+
+            <div class="duration-track-stops">
+              <div
+                v-for="(stop, idx) in DURATION_STOPS"
+                :key="stop.minutes"
+                class="duration-track-stop"
+                :class="{ 'is-active': Number(form.durationMinutes) === stop.minutes }"
+                @click.stop="selectDurationStop(idx)"
+              >
+                <span class="duration-stop-label">{{ stop.label }}</span>
               </div>
             </div>
           </div>
@@ -880,8 +1001,8 @@ function handleDeleteClick(): void {
   overflow-y: auto;
   background: var(--modal-bg, var(--color-bg-card, #FAF7F2));
   border: 1px solid var(--modal-border, var(--border-subtle, #ECE4D7));
-  border-radius: 18px;
-  box-shadow: var(--modal-shadow, 0 24px 48px -12px rgba(45, 38, 30, 0.16), 0 8px 18px -6px rgba(45, 38, 30, 0.08));
+  border-radius: 12px;
+  box-shadow: var(--modal-shadow, 0 20px 42px -12px rgba(45, 38, 30, 0.16), 0 6px 16px -6px rgba(45, 38, 30, 0.08));
   padding: 12px 18px 16px;
   color: var(--text-primary);
   scrollbar-width: thin;
@@ -931,8 +1052,8 @@ function handleDeleteClick(): void {
 .popover-badge {
   display: inline-flex;
   align-items: center;
-  padding: 3px 10px;
-  border-radius: var(--radius-full, 9999px);
+  padding: 3px 8px;
+  border-radius: 6px;
   font-size: 11px;
   font-weight: 600;
   background: rgba(139, 154, 110, 0.14);
@@ -955,9 +1076,9 @@ function handleDeleteClick(): void {
 }
 
 .popover-close-btn {
-  width: 28px;
-  height: 28px;
-  border-radius: var(--radius-full, 9999px);
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
   border: none;
   background: transparent;
   color: var(--text-muted);
@@ -977,7 +1098,7 @@ function handleDeleteClick(): void {
 .popover-form {
   display: flex;
   flex-direction: column;
-  gap: 11px;
+  gap: 12px;
 }
 
 .popover-title-input {
@@ -1003,24 +1124,20 @@ function handleDeleteClick(): void {
   border-bottom-color: var(--color-zen-sage, #8B9A6E);
 }
 
-.schedule-card {
-  background: var(--modal-inset-bg, rgba(242, 236, 226, 0.56));
-  border: 1px solid var(--border-subtle, #ECE4D7);
-  border-radius: 13px;
-  padding: 10px 12px;
+.schedule-section {
   display: flex;
   flex-direction: column;
-  gap: 9px;
+  gap: 8px;
 }
 
-.schedule-card-head {
+.schedule-section-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
 }
 
-.schedule-card-label {
+.schedule-section-label {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -1029,14 +1146,133 @@ function handleDeleteClick(): void {
   color: var(--text-secondary);
 }
 
-.schedule-summary-pill {
-  font-size: 11px;
+.schedule-summary-text {
+  font-size: 12.5px;
   font-weight: 600;
-  padding: 2px 8px;
-  border-radius: var(--radius-full, 9999px);
-  background: rgba(139, 154, 110, 0.14);
   color: var(--color-sage-dark, #76855B);
   font-variant-numeric: tabular-nums;
+}
+
+.duration-inline-edit {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.duration-number-input {
+  width: 44px;
+  border: none;
+  border-bottom: 1px solid transparent;
+  background: transparent;
+  padding: 1px 2px;
+  text-align: right;
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+  outline: none;
+  transition: border-color 0.15s ease;
+  appearance: textfield;
+  -moz-appearance: textfield;
+}
+
+.duration-number-input:hover {
+  border-bottom-color: var(--border-default, #D8CDBB);
+}
+
+.duration-number-input:focus {
+  border-bottom-color: var(--color-zen-sage, #8B9A6E);
+}
+
+.duration-number-input::-webkit-inner-spin-button,
+.duration-number-input::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.duration-unit-label {
+  font-size: 12px;
+  color: var(--text-muted);
+  user-select: none;
+}
+
+.duration-slider-track {
+  position: relative;
+  height: 34px;
+  border-radius: 8px;
+  background: rgba(235, 228, 216, 0.72);
+  border: 1px solid var(--border-subtle, #ECE4D7);
+  user-select: none;
+  cursor: pointer;
+  overflow: hidden;
+  box-sizing: border-box;
+  outline: none;
+  transition: border-color 0.15s ease;
+}
+
+.duration-slider-track:hover,
+.duration-slider-track:focus-visible {
+  border-color: var(--color-zen-sage, #8B9A6E);
+}
+
+.duration-slider-thumb {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  border-radius: 6px;
+  background: var(--color-zen-sage, #8B9A6E);
+  box-shadow: 0 2px 6px rgba(118, 133, 91, 0.28);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: grab;
+  z-index: 2;
+  transition: left 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.duration-slider-thumb.is-dragging {
+  cursor: grabbing;
+}
+
+.duration-thumb-text {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-inverse, #FFFFFF);
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+
+.duration-track-stops {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  z-index: 1;
+}
+
+.duration-track-stop {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  cursor: pointer;
+}
+
+.duration-track-stop.is-active {
+  opacity: 0;
+}
+
+.duration-stop-label {
+  font-size: 11.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+  transition: color 0.14s ease;
+}
+
+.duration-track-stop:hover .duration-stop-label {
+  color: var(--text-primary);
 }
 
 .time-inputs-grid {
@@ -1057,7 +1293,7 @@ function handleDeleteClick(): void {
   min-width: 0;
   box-sizing: border-box;
   height: 36px;
-  border-radius: 10px;
+  border-radius: 8px;
   border: 1px solid var(--border-subtle, #ECE4D7);
   background: var(--color-bg-tertiary, #FAF7F2);
   padding: 0 10px;
@@ -1071,7 +1307,7 @@ function handleDeleteClick(): void {
 
 .time-range-input:focus {
   border-color: var(--color-zen-sage, #8B9A6E);
-  box-shadow: 0 0 0 2px rgba(139, 154, 110, 0.16);
+  box-shadow: 0 0 0 2px rgba(139, 154, 110, 0.15);
 }
 
 .time-range-input:disabled {
@@ -1085,137 +1321,13 @@ function handleDeleteClick(): void {
   user-select: none;
 }
 
-.unscheduled-duration-block {
-  display: flex;
-  flex-direction: column;
-  gap: 9px;
-}
-
-.duration-presets-grid {
-  display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
-  gap: 6px;
-}
-
-.duration-preset-chip {
-  height: 30px;
-  border: 1px solid var(--border-subtle, #ECE4D7);
-  background: var(--color-bg-tertiary, #FAF7F2);
-  color: var(--text-secondary);
-  border-radius: 9px;
-  padding: 0;
-  font-size: 12px;
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
-  cursor: pointer;
-  transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
-}
-
-.duration-preset-chip:hover {
-  border-color: var(--color-zen-sage, #8B9A6E);
-  color: var(--text-primary);
-}
-
-.duration-preset-chip.is-active {
-  background: rgba(139, 154, 110, 0.16);
-  border-color: var(--color-zen-sage, #8B9A6E);
-  color: var(--color-sage-dark, #76855B);
-  font-weight: 600;
-}
-
-.duration-custom-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
-
-.duration-custom-label {
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--text-muted);
-}
-
-.duration-stepper-wrap {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.duration-stepper {
-  display: inline-flex;
-  align-items: center;
-  height: 32px;
-  border-radius: 9px;
-  border: 1px solid var(--border-subtle, #ECE4D7);
-  background: var(--color-bg-tertiary, #FAF7F2);
-  overflow: hidden;
-  transition: border-color 0.15s ease, box-shadow 0.15s ease;
-}
-
-.duration-stepper:focus-within {
-  border-color: var(--color-zen-sage, #8B9A6E);
-  box-shadow: 0 0 0 2px rgba(139, 154, 110, 0.15);
-}
-
-.duration-step-btn {
-  width: 28px;
-  height: 100%;
-  border: none;
-  background: transparent;
-  color: var(--text-secondary);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  transition: background-color 0.14s ease, color 0.14s ease;
-}
-
-.duration-step-btn:hover:not(:disabled) {
-  background: rgba(139, 154, 110, 0.12);
-  color: var(--text-primary);
-}
-
-.duration-step-btn:disabled {
-  opacity: 0.35;
-  cursor: not-allowed;
-}
-
-.duration-number-input {
-  width: 50px;
-  height: 100%;
-  border: none;
-  border-left: 1px solid var(--border-subtle, #ECE4D7);
-  border-right: 1px solid var(--border-subtle, #ECE4D7);
-  background: transparent;
-  text-align: center;
-  font-size: 13px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  color: var(--text-primary);
-  outline: none;
-  appearance: textfield;
-  -moz-appearance: textfield;
-}
-
-.duration-number-input::-webkit-inner-spin-button,
-.duration-number-input::-webkit-outer-spin-button {
-  -webkit-appearance: none;
-  margin: 0;
-}
-
-.duration-unit-label {
-  font-size: 12px;
-  color: var(--text-muted);
-}
-
 .popover-input-shell {
   display: flex;
   align-items: center;
   gap: 8px;
   height: 36px;
   padding: 0 11px;
-  border-radius: 10px;
+  border-radius: 8px;
   border: 1px solid var(--border-subtle, #ECE4D7);
   background: var(--color-bg-tertiary, #FAF7F2);
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
@@ -1223,7 +1335,7 @@ function handleDeleteClick(): void {
 
 .popover-input-shell:focus-within {
   border-color: var(--color-zen-sage, #8B9A6E);
-  box-shadow: 0 0 0 2px rgba(139, 154, 110, 0.16);
+  box-shadow: 0 0 0 2px rgba(139, 154, 110, 0.15);
 }
 
 .popover-input-icon {
@@ -1273,7 +1385,7 @@ function handleDeleteClick(): void {
   width: 100%;
   height: 36px;
   padding: 0 10px 0 11px;
-  border-radius: 10px;
+  border-radius: 8px;
   border: 1px solid var(--border-subtle, #ECE4D7);
   background: var(--color-bg-tertiary, #FAF7F2);
   color: var(--text-primary);
@@ -1295,7 +1407,7 @@ function handleDeleteClick(): void {
 .subject-trigger:focus-visible {
   outline: none;
   border-color: var(--color-zen-sage, #8B9A6E);
-  box-shadow: 0 0 0 2px rgba(139, 154, 110, 0.16);
+  box-shadow: 0 0 0 2px rgba(139, 154, 110, 0.15);
 }
 
 .subject-trigger-text {
@@ -1323,7 +1435,7 @@ function handleDeleteClick(): void {
   max-height: 184px;
   overflow-y: auto;
   padding: 4px;
-  border-radius: 12px;
+  border-radius: 8px;
   border: 1px solid var(--border-subtle, #ECE4D7);
   background: var(--modal-bg, var(--color-bg-card, #FAF7F2));
   box-shadow: 0 14px 28px -8px rgba(45, 38, 30, 0.16);
@@ -1333,7 +1445,7 @@ function handleDeleteClick(): void {
   width: 100%;
   border: none;
   background: transparent;
-  border-radius: 8px;
+  border-radius: 6px;
   padding: 7px 9px;
   font-size: 12.5px;
   color: var(--text-primary);
@@ -1368,7 +1480,7 @@ function handleDeleteClick(): void {
 :deep(.zen-date-picker.popover-date-picker .el-input__wrapper) {
   width: 100%;
   height: 36px;
-  border-radius: 10px;
+  border-radius: 8px;
   background-color: var(--color-bg-tertiary, #FAF7F2);
   box-shadow: 0 0 0 1px var(--border-subtle, #ECE4D7) inset;
   padding: 0 10px;
@@ -1380,7 +1492,7 @@ function handleDeleteClick(): void {
 }
 
 :deep(.zen-date-picker.popover-date-picker .el-input__wrapper.is-focus) {
-  box-shadow: 0 0 0 1.5px var(--color-zen-sage, #8B9A6E) inset, 0 0 0 2px rgba(139, 154, 110, 0.16);
+  box-shadow: 0 0 0 1.5px var(--color-zen-sage, #8B9A6E) inset, 0 0 0 2px rgba(139, 154, 110, 0.15);
 }
 
 :deep(.zen-date-picker.popover-date-picker .el-input__inner) {
@@ -1403,7 +1515,7 @@ function handleDeleteClick(): void {
   box-sizing: border-box;
   border: 1px solid var(--border-subtle, #ECE4D7);
   background: var(--color-bg-tertiary, #FAF7F2);
-  border-radius: 10px;
+  border-radius: 8px;
   padding: 8px 11px;
   font-size: 13px;
   color: var(--text-primary);
@@ -1413,7 +1525,7 @@ function handleDeleteClick(): void {
 
 .popover-control:focus {
   border-color: var(--color-zen-sage, #8B9A6E);
-  box-shadow: 0 0 0 2px rgba(139, 154, 110, 0.16);
+  box-shadow: 0 0 0 2px rgba(139, 154, 110, 0.15);
 }
 
 .popover-notes {
@@ -1455,7 +1567,7 @@ function handleDeleteClick(): void {
   border: 1px solid var(--border-subtle, #ECE4D7);
   background: transparent;
   color: var(--text-secondary);
-  border-radius: var(--radius-full, 9999px);
+  border-radius: 6px;
   padding: 5px 10px;
   font-size: 12px;
   font-weight: 500;
@@ -1513,8 +1625,8 @@ function handleDeleteClick(): void {
 
 .popover-btn {
   height: 34px;
-  border-radius: var(--radius-full, 9999px);
-  padding: 0 18px;
+  border-radius: 8px;
+  padding: 0 16px;
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;
@@ -1562,22 +1674,16 @@ function handleDeleteClick(): void {
   border-bottom-color: rgba(242, 236, 226, 0.12);
 }
 
-:global(html.dark) .schedule-card {
-  background: rgba(255, 255, 255, 0.04);
-  border-color: rgba(242, 236, 226, 0.1);
+:global(html.dark) .duration-slider-track {
+  background: rgba(255, 255, 255, 0.06);
+  border-color: rgba(242, 236, 226, 0.12);
 }
 
 :global(html.dark) .time-range-input,
-:global(html.dark) .duration-preset-chip,
-:global(html.dark) .duration-stepper,
 :global(html.dark) .popover-input-shell,
 :global(html.dark) .subject-trigger,
 :global(html.dark) .popover-control {
   background: rgba(255, 255, 255, 0.05);
-  border-color: rgba(242, 236, 226, 0.12);
-}
-
-:global(html.dark) .duration-number-input {
   border-color: rgba(242, 236, 226, 0.12);
 }
 
@@ -1598,7 +1704,7 @@ function handleDeleteClick(): void {
 
 :global(.timeline-popover-date-popper.el-popper) {
   z-index: 2700 !important;
-  border-radius: 14px;
+  border-radius: 10px;
   border: 1px solid var(--border-subtle, #ECE4D7);
   background: var(--color-bg-tertiary, #FAF7F2);
   box-shadow: 0 18px 36px -10px rgba(45, 38, 30, 0.18);
