@@ -349,6 +349,48 @@ test('a delayed focus-session 401 after account switch cannot retry the outbox r
   }
 })
 
+test('setPomodoroFocusDuration syncs idle focus duration to task duration and locks during active/break states', async () => {
+  const { createPomodoroRuntime, startPomodoro, pausePomodoro, skipPomodoro, setPomodoroFocusDuration } = runtimeModule
+  const idle = createPomodoroRuntime()
+  const task45 = setPomodoroFocusDuration(idle, 45 * 60)
+  assert.equal(task45.durations.focusDurationSeconds, 2700)
+  assert.equal(task45.phaseDurationSeconds, 2700)
+
+  const reverted = setPomodoroFocusDuration(task45, 25 * 60)
+  assert.equal(reverted.durations.focusDurationSeconds, 1500)
+  assert.equal(reverted.phaseDurationSeconds, 1500)
+
+  const running = startPomodoro(task45, { nowMs: 1000, taskId: 't1', clientSessionId: 'focus-sync-run' })
+  assert.equal(setPomodoroFocusDuration(running, 1500), running)
+  const paused = pausePomodoro(running, 5000)
+  assert.equal(setPomodoroFocusDuration(paused, 1500), paused)
+  const breakPhase = skipPomodoro(paused, 6000).runtime
+  assert.equal(setPomodoroFocusDuration(breakPhase, 1500), breakPhase)
+
+  setActivePinia(createPinia())
+  useAuthStore().setSession({
+    user: { id: 'focus-sync-owner', email: 'focus-sync@example.test' },
+    tokens: { accessToken: 'focus-sync-token', refreshToken: 'focus-sync-refresh' },
+    sessionId: 'focus-sync-session',
+    serverDeviceId: 'focus-sync-device',
+  })
+  const store = usePomodoroStore()
+  await store.initialize()
+  assert.equal(await store.setFocusDurationSeconds(45 * 60), true)
+  assert.equal(store.phaseDurationSeconds, 2700)
+
+  setActivePinia(createPinia())
+  useAuthStore().setSession({
+    user: { id: 'focus-sync-owner', email: 'focus-sync@example.test' },
+    tokens: { accessToken: 'focus-sync-token', refreshToken: 'focus-sync-refresh' },
+    sessionId: 'focus-sync-session',
+    serverDeviceId: 'focus-sync-device',
+  })
+  const reloaded = usePomodoroStore()
+  await reloaded.initialize()
+  assert.equal(reloaded.phaseDurationSeconds, 2700)
+})
+
 function createMemoryStorage() {
   const values = new Map()
   return {

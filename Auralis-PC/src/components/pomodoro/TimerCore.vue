@@ -1,125 +1,223 @@
 <template>
   <div class="timer-core">
-    <!-- Time Row -->
-    <div class="time-row">
-      <span class="datetime-text">
-        <span class="datetime-dot"></span>
-        {{ currentDateFormatted }} {{ currentTimeFormatted }}
-      </span>
-    </div>
-
     <div class="center-block">
-      <!-- Timer Ring -->
       <div class="timer-wrapper">
         <PomodoroRing
           :total-seconds="totalSeconds"
           :remaining-seconds="remainingSeconds"
           :is-running="isRunning"
           :color="ringColor"
-          @center-click="$emit('center-click')"
+          :phase-label="phaseLabel"
+          :action-hint="actionHint"
+          @center-click="toggleTimer"
         />
       </div>
 
-      <!-- Phase Status -->
-      <div class="phase-status">
-        <span class="phase-pill" :class="{ 'is-break': isBreakPhase, 'is-active': isRunning }">
-          <span class="phase-beacon"></span>
-          {{ isBreakPhase ? t({ 'zh-CN': '茶歇时刻', en: 'Break time', ja: '休憩中' }) : t({ 'zh-CN': '沉浸专注中', en: 'Focus time', ja: '集中時間' }) }}
-        </span>
-      </div>
-
-      <!-- Progress Dots -->
-      <div class="progress-dots" :title="t({ 'zh-CN': '今日第 {count} 个番茄周期', en: 'Today\'s Pomodoro #{count}', ja: '今日のポモドーロ {count} 回目' }, { count: currentPomodoro })">
-        <div 
-          v-for="i in 4" 
-          :key="i"
-          class="dot"
-          :class="{ 'is-filled': currentPomodoro >= i, 'is-break-filled': currentPomodoro >= i && isBreakPhase }"
-        ></div>
-      </div>
-
-      <!-- Controls -->
       <div class="controls">
-        <button class="ctrl-btn secondary" type="button" @click="resetTimer">{{ t({ 'zh-CN': '重置', en: 'Reset', ja: 'リセット' }) }}</button>
-        <button 
-          class="main-btn" 
-          type="button" 
-          :class="{ 'is-running': isRunning, 'is-break': isBreakPhase }" 
-          @click="toggleTimer"
-          :title="isRunning ? t({ 'zh-CN': '暂停专注', en: 'Pause focus', ja: '集中を一時停止' }) : t({ 'zh-CN': '开始专注', en: 'Start focus', ja: '集中を開始' })"
+        <button
+          class="ctrl-btn secondary"
+          type="button"
+          :disabled="isIdleAtStart || actionPending"
+          @click="resetTimer"
         >
-          <div class="pause-icon" v-if="isRunning"></div>
-          <div class="play-icon" v-else></div>
+          {{ t({ 'zh-CN': '重置', en: 'Reset', ja: 'リセット' }) }}
         </button>
-        <button class="ctrl-btn secondary" type="button" @click="skipPhase">{{ t({ 'zh-CN': '跳过', en: 'Skip', ja: 'スキップ' }) }}</button>
+
+        <button
+          class="main-btn"
+          type="button"
+          :class="{ 'is-running': isRunning, 'is-break': isBreakPhase }"
+          :disabled="actionPending"
+          :title="actionHint"
+          :aria-label="actionHint"
+          @click="toggleTimer"
+        >
+          <IconPlayerPause v-if="isRunning" :size="22" :stroke-width="2" />
+          <IconPlayerPlay v-else :size="22" :stroke-width="2" class="play-icon-shift" />
+        </button>
+
+        <button
+          class="ctrl-btn secondary"
+          type="button"
+          :disabled="actionPending"
+          @click="skipPhase"
+        >
+          {{ skipLabel }}
+        </button>
       </div>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { locale, t } from '@/i18n'
-import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { IconPlayerPause, IconPlayerPlay } from '@tabler/icons-vue'
+import { ElMessageBox, ElNotification } from 'element-plus'
+import { t } from '@/i18n'
 import PomodoroRing from './PomodoroRing.vue'
 import { usePomodoroStore } from '@/store/usePomodoroStore'
-import { ElNotification } from 'element-plus'
 
-const emit = defineEmits(['center-click'])
 const props = defineProps<{ taskId?: string | null }>()
-
 const pomodoroStore = usePomodoroStore()
 
-const now = ref(new Date())
-let clockTimer: ReturnType<typeof setInterval> | null = null
+const actionPending = ref(false)
 let suppressPhaseNotifications = true
-
-const currentTimeFormatted = computed(() => {
-  const h = String(now.value.getHours()).padStart(2, '0')
-  const m = String(now.value.getMinutes()).padStart(2, '0')
-  return `${h}:${m}`
-})
-
-const currentDateFormatted = computed(() =>
-  new Intl.DateTimeFormat(locale.value, { month: 'long', day: 'numeric', weekday: 'short' }).format(now.value),
-)
+let suppressManualTransitionAlert = false
 
 const isRunning = computed(() => pomodoroStore.isRunning)
 const isBreakPhase = computed(() => pomodoroStore.isBreakPhase)
 const currentPomodoro = computed(() => pomodoroStore.currentPomodoro)
 const totalSeconds = computed(() => pomodoroStore.phaseDurationSeconds)
 const remainingSeconds = computed(() => pomodoroStore.remainingSeconds)
+const elapsedBeforeRunMs = computed(() => pomodoroStore.runtime.elapsedBeforeRunMs)
+const hasActiveSession = computed(() => Boolean(pomodoroStore.runtime.activeSession))
+const isIdleAtStart = computed(() =>
+  !isRunning.value && elapsedBeforeRunMs.value === 0 && !hasActiveSession.value,
+)
+const shouldConfirmInterrupt = computed(() =>
+  !isBreakPhase.value && hasActiveSession.value && (isRunning.value || elapsedBeforeRunMs.value > 0),
+)
 
-// Zen Minimalist Palette: Focus = Zen Sage (#8B9A6E), Break = Warm Amber Tea (#C89B6D)
-const ringColor = computed(() => {
-  return isBreakPhase.value ? '#C89B6D' : '#8B9A6E'
+const ringColor = computed(() => (isBreakPhase.value ? '#C89B6D' : '#6B7B5C'))
+
+const phaseLabel = computed(() => {
+  if (isBreakPhase.value) {
+    if (isRunning.value) return t({ 'zh-CN': '休息中', en: 'On break', ja: '休憩中' })
+    if (elapsedBeforeRunMs.value > 0) return t({ 'zh-CN': '休息已暂停', en: 'Break paused', ja: '休憩停止中' })
+    return t({ 'zh-CN': '准备休息', en: 'Ready for break', ja: '休憩準備' })
+  }
+  if (isRunning.value) return t({ 'zh-CN': '专注中', en: 'Focusing', ja: '集中中' })
+  if (elapsedBeforeRunMs.value > 0) return t({ 'zh-CN': '已暂停', en: 'Paused', ja: '一時停止' })
+  return t({ 'zh-CN': '准备专注', en: 'Ready to focus', ja: '集中準備' })
 })
 
-async function runTimerAction(action: () => Promise<void>): Promise<void> {
+const actionHint = computed(() => {
+  if (isRunning.value) {
+    return t({ 'zh-CN': '点击或按空格暂停', en: 'Click or press Space to pause', ja: 'クリックまたはスペースで一時停止' })
+  }
+  if (isBreakPhase.value) {
+    return elapsedBeforeRunMs.value > 0
+      ? t({ 'zh-CN': '点击继续休息', en: 'Resume break', ja: '休憩を再開' })
+      : t({ 'zh-CN': '点击开始休息', en: 'Start break', ja: '休憩を開始' })
+  }
+  return elapsedBeforeRunMs.value > 0
+    ? t({ 'zh-CN': '点击继续专注', en: 'Resume focus', ja: '集中を再開' })
+    : t({ 'zh-CN': '点击或按空格开始专注', en: 'Click or press Space to focus', ja: 'クリックまたはスペースで開始' })
+})
+
+const skipLabel = computed(() =>
+  isBreakPhase.value
+    ? t({ 'zh-CN': '结束休息', en: 'End break', ja: '休憩終了' })
+    : t({ 'zh-CN': '跳过', en: 'Skip', ja: 'スキップ' }),
+)
+
+async function runTimerAction(action: () => Promise<void>, suppressAlert = false): Promise<void> {
+  if (actionPending.value) return
+  actionPending.value = true
+  if (suppressAlert) suppressManualTransitionAlert = true
   try {
     await action()
   } catch (error) {
     console.error('Failed to persist Pomodoro action:', error)
-    ElNotification({ title: t({ 'zh-CN': '专注状态保存失败', en: 'Could not save focus session', ja: '集中セッションを保存できませんでした' }), message: t({ 'zh-CN': '请稍后重试', en: 'Try again later', ja: 'しばらくしてから再試行してください' }), type: 'error', position: 'top-right' })
+    ElNotification({
+      title: t({ 'zh-CN': '专注状态保存失败', en: 'Could not save focus session', ja: '集中セッションを保存できませんでした' }),
+      message: t({ 'zh-CN': '请稍后重试', en: 'Try again later', ja: 'しばらくしてから再試行してください' }),
+      type: 'error',
+      position: 'top-right',
+    })
+  } finally {
+    suppressManualTransitionAlert = false
+    actionPending.value = false
   }
 }
 
-const toggleTimer = () => runTimerAction(() => isRunning.value
-  ? pomodoroStore.pause()
-  : pomodoroStore.start(props.taskId ?? null))
-const resetTimer = () => runTimerAction(() => pomodoroStore.reset())
-const skipPhase = () => runTimerAction(() => pomodoroStore.skip())
+async function confirmInterruptIfNeeded(actionKind: 'reset' | 'skip'): Promise<boolean> {
+  if (!shouldConfirmInterrupt.value) return true
+  const message = actionKind === 'reset'
+    ? t({ 'zh-CN': '当前专注尚未完成，重置将按已专注时长记录为中断并清零计时，确定继续吗？', en: 'Resetting now will log the elapsed time as an interrupted session. Continue?', ja: '現在の集中を中断記録として保存し、タイマーをリセットしますか？' })
+    : t({ 'zh-CN': '当前专注尚未完成，跳过将按已专注时长记录为中断并进入休息阶段，确定继续吗？', en: 'Skipping now will log the elapsed time as an interrupted session and move to break. Continue?', ja: '現在の集中を中断記録として保存し、休憩へ進みますか？' })
+  const title = actionKind === 'reset'
+    ? t({ 'zh-CN': '确认重置计时', en: 'Reset focus timer', ja: 'タイマーをリセット' })
+    : t({ 'zh-CN': '确认跳过本轮专注', en: 'Skip current focus', ja: '集中をスキップ' })
+  try {
+    await ElMessageBox.confirm(message, title, {
+      confirmButtonText: t({ 'zh-CN': '继续', en: 'Continue', ja: '続行' }),
+      cancelButtonText: t({ 'zh-CN': '取消', en: 'Cancel', ja: 'キャンセル' }),
+      type: 'warning',
+    })
+    return true
+  } catch (error) {
+    if (error === 'cancel' || error === 'close') return false
+    return false
+  }
+}
 
-watch(currentPomodoro, (current, previous) => {
-  if (suppressPhaseNotifications || current <= previous) return
-  ElNotification({ title: t({ 'zh-CN': '专注完成！休息一下', en: 'Focus session complete. Take a break.', ja: '集中セッションが完了しました。休憩しましょう。' }), type: 'success', position: 'top-right' })
-}, { flush: 'sync' })
+async function toggleTimer(): Promise<void> {
+  await runTimerAction(() => {
+    if (isRunning.value) return pomodoroStore.pause()
+    if (elapsedBeforeRunMs.value > 0) return pomodoroStore.resume()
+    return pomodoroStore.start(props.taskId ?? null)
+  })
+}
 
-watch(isBreakPhase, (isBreak, wasBreak) => {
-  if (suppressPhaseNotifications || !wasBreak || isBreak) return
-  ElNotification({ title: t({ 'zh-CN': '休息结束，开始专注', en: 'Break over. Time to focus.', ja: '休憩が終わりました。集中を始めましょう。' }), type: 'success', position: 'top-right' })
-}, { flush: 'sync' })
+async function resetTimer(): Promise<void> {
+  if (isIdleAtStart.value || actionPending.value) return
+  if (!(await confirmInterruptIfNeeded('reset'))) return
+  await runTimerAction(() => pomodoroStore.reset(), true)
+}
+
+async function skipPhase(): Promise<void> {
+  if (actionPending.value) return
+  if (!(await confirmInterruptIfNeeded('skip'))) return
+  await runTimerAction(() => pomodoroStore.skip(), true)
+}
+
+function handleGlobalKeyDown(event: KeyboardEvent): void {
+  if (event.code !== 'Space' && event.key !== ' ') return
+  if (event.repeat || event.metaKey || event.ctrlKey || event.altKey) return
+  const target = event.target as HTMLElement | null
+  if (
+    target
+    && (target.closest('input, textarea, select, button, a, [role="button"], [contenteditable="true"]')
+      || target.isContentEditable)
+  ) {
+    return
+  }
+  if (typeof document !== 'undefined' && document.querySelector('.el-message-box')) return
+  event.preventDefault()
+  void toggleTimer()
+}
+
+watch(
+  currentPomodoro,
+  (current, previous) => {
+    if (suppressPhaseNotifications || suppressManualTransitionAlert || current <= previous) return
+    ElNotification({
+      title: t({ 'zh-CN': '本轮专注完成，休息一下吧', en: 'Focus session complete. Take a break.', ja: '集中セッションが完了しました。休憩しましょう。' }),
+      type: 'success',
+      position: 'top-right',
+    })
+  },
+  { flush: 'sync' },
+)
+
+watch(
+  isBreakPhase,
+  (isBreak, wasBreak) => {
+    if (suppressPhaseNotifications || suppressManualTransitionAlert || !wasBreak || isBreak) return
+    ElNotification({
+      title: t({ 'zh-CN': '休息结束，准备开始下一轮专注', en: 'Break over. Ready for the next round.', ja: '休憩が終わりました。次の集中を始めましょう。' }),
+      type: 'success',
+      position: 'top-right',
+    })
+  },
+  { flush: 'sync' },
+)
 
 onMounted(async () => {
+  if (typeof window !== 'undefined') {
+    window.addEventListener('keydown', handleGlobalKeyDown)
+  }
   try {
     await pomodoroStore.initialize()
   } catch (error) {
@@ -127,11 +225,12 @@ onMounted(async () => {
   } finally {
     suppressPhaseNotifications = false
   }
-  clockTimer = setInterval(() => { now.value = new Date() }, 1000)
 })
 
 onUnmounted(() => {
-  if (clockTimer) clearInterval(clockTimer)
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('keydown', handleGlobalKeyDown)
+  }
 })
 </script>
 
@@ -143,38 +242,11 @@ onUnmounted(() => {
   justify-content: center;
   width: 100%;
   height: 100%;
+  min-height: 0;
   position: relative;
   user-select: none;
-}
-
-.time-row {
-  position: absolute;
-  top: 14px;
-  left: 20px;
-}
-.datetime-text {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 13px;
-  color: var(--text-muted, #7A7A75);
-  font-weight: 600;
-  font-family: var(--font-family-base);
-  background: var(--color-bg-tertiary, #FAF7F2);
-  border: 1px solid var(--border-subtle, #E6E6E4);
-  padding: 6px 16px;
-  border-radius: 9999px;
-  box-shadow: 0 2px 6px -1px rgba(0, 0, 0, 0.03);
-  font-variant-numeric: tabular-nums;
-  letter-spacing: 0.2px;
-  transition: all 0.2s ease;
-}
-.datetime-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: #8B9A6E;
-  opacity: 0.8;
+  padding: 16px;
+  box-sizing: border-box;
 }
 
 .center-block {
@@ -182,6 +254,7 @@ onUnmounted(() => {
   flex-direction: column;
   align-items: center;
   justify-content: center;
+  gap: clamp(24px, 3.4vh, 38px);
 }
 
 .timer-wrapper {
@@ -189,204 +262,89 @@ onUnmounted(() => {
   justify-content: center;
 }
 
-.phase-status {
-  text-align: center;
-  margin-top: 18px;
-}
-.phase-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 5px 18px;
-  border-radius: 9999px;
-  font-size: 13px;
-  font-weight: 700;
-  letter-spacing: 0.6px;
-  background: rgba(139, 154, 110, 0.12);
-  color: #556B3D;
-  border: 0.5px solid rgba(139, 154, 110, 0.28);
-  box-shadow: 0 2px 8px rgba(139, 154, 110, 0.08);
-  transition: all 0.35s cubic-bezier(0.16, 1, 0.3, 1);
-}
-.phase-beacon {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: #8B9A6E;
-  transition: all 0.3s ease;
-}
-.phase-pill.is-active .phase-beacon {
-  animation: beacon-pulse 2s ease-in-out infinite;
-  box-shadow: 0 0 6px rgba(139, 154, 110, 0.8);
-}
-@keyframes beacon-pulse {
-  0%, 100% {
-    transform: scale(1);
-    opacity: 0.6;
-  }
-  50% {
-    transform: scale(1.4);
-    opacity: 1;
-  }
-}
-.phase-pill.is-break {
-  background: rgba(200, 155, 109, 0.15);
-  color: #9C7240;
-  border-color: rgba(200, 155, 109, 0.32);
-  box-shadow: 0 2px 8px rgba(200, 155, 109, 0.1);
-}
-.phase-pill.is-break .phase-beacon {
-  background: #C89B6D;
-}
-.phase-pill.is-break.is-active .phase-beacon {
-  box-shadow: 0 0 6px rgba(200, 155, 109, 0.8);
-}
-
-.progress-dots {
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  gap: 10px;
-  margin-top: 14px;
-  padding: 4px 8px;
-}
-.dot {
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
-  background: rgba(139, 154, 110, 0.18);
-  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.06);
-  transition: all 0.35s cubic-bezier(0.16, 1, 0.3, 1);
-}
-.dot.is-filled {
-  background: #8B9A6E;
-  box-shadow: 0 0 10px rgba(139, 154, 110, 0.65), 0 1px 3px rgba(0, 0, 0, 0.08);
-  transform: scale(1.18);
-}
-.dot.is-break-filled {
-  background: #C89B6D;
-  box-shadow: 0 0 10px rgba(200, 155, 109, 0.65), 0 1px 3px rgba(0, 0, 0, 0.08);
-}
-
 .controls {
   display: flex;
   justify-content: center;
   align-items: center;
-  gap: 28px;
-  margin-top: 26px;
+  gap: 22px;
 }
+
 .ctrl-btn {
+  min-width: 84px;
+  height: 38px;
+  padding: 0 18px;
   font-size: 13px;
-  color: var(--text-secondary, #344139);
-  font-weight: 600;
-  padding: 9px 20px;
+  font-weight: 500;
+  color: var(--ink-secondary, #5C5B56);
   border-radius: 9999px;
-  background: var(--color-bg-tertiary, #FAF7F2);
-  border: 0.5px solid var(--border-default, #E6E6E4);
+  background: var(--surface-card, #FFFFFF);
+  border: 1px solid var(--card-border-subtle, #ECEAE4);
+  box-shadow: var(--card-shadow-minimal, 0 1px 3px rgba(0, 0, 0, 0.025));
   cursor: pointer;
-  box-shadow: 0 2px 6px -1px rgba(0, 0, 0, 0.04);
-  transition: all 0.22s cubic-bezier(0.16, 1, 0.3, 1);
-  letter-spacing: 0.3px;
+  transition: border-color 0.16s ease, color 0.16s ease, background-color 0.16s ease, transform 0.14s ease;
+  font-family: inherit;
 }
-.ctrl-btn:hover {
-  background: var(--color-bg-tertiary, #FAF7F2);
-  border-color: #8B9A6E;
-  color: #8B9A6E;
-  transform: translateY(-1.5px);
-  box-shadow: 0 4px 14px rgba(139, 154, 110, 0.18);
+
+.ctrl-btn:hover:not(:disabled) {
+  border-color: var(--olive-accent, #6B7B5C);
+  color: var(--ink-primary, #2C2E2B);
 }
-.ctrl-btn:active {
-  transform: translateY(0.5px) scale(0.96);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
+
+.ctrl-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.ctrl-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
 }
 
 .main-btn {
-  width: 76px;
-  height: 76px;
+  width: 64px;
+  height: 64px;
   border-radius: 50%;
-  background: var(--btn-primary-bg, linear-gradient(135deg, #9EAD80 0%, #8B9A6E 100%));
+  background: var(--olive-solid-bg, #6B7B5C);
+  color: #FFFFFF;
   border: none;
-  display: flex;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
-  box-shadow: 0 8px 24px -2px rgba(139, 154, 110, 0.44), 0 2px 6px rgba(0, 0, 0, 0.04);
-  transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+  box-shadow: 0 4px 14px rgba(107, 123, 92, 0.28);
+  transition: transform 0.18s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.18s ease, box-shadow 0.18s ease;
   cursor: pointer;
-  position: relative;
-  outline: none;
 }
-.main-btn:hover {
-  transform: translateY(-2px) scale(1.05);
-  box-shadow: 0 10px 30px rgba(139, 154, 110, 0.52), 0 3px 8px rgba(0, 0, 0, 0.06);
+
+.main-btn:hover:not(:disabled) {
+  transform: translateY(-1px) scale(1.03);
+  background: var(--olive-solid-hover, #5B6B4D);
+  box-shadow: 0 6px 18px rgba(107, 123, 92, 0.35);
 }
-.main-btn:active {
-  transform: translateY(1px) scale(0.96);
-  box-shadow: 0 4px 14px rgba(139, 154, 110, 0.36);
+
+.main-btn:active:not(:disabled) {
+  transform: scale(0.96);
 }
+
 .main-btn.is-break {
-  background: linear-gradient(135deg, #D6AF83 0%, #C89B6D 100%);
-  box-shadow: 0 8px 24px -2px rgba(200, 155, 109, 0.44), 0 2px 6px rgba(0, 0, 0, 0.04);
-}
-.main-btn.is-break:hover {
-  box-shadow: 0 10px 30px rgba(200, 155, 109, 0.52), 0 3px 8px rgba(0, 0, 0, 0.06);
-}
-
-.play-icon {
-  width: 0;
-  height: 0;
-  border-style: solid;
-  border-width: 12px 0 12px 19px;
-  border-color: transparent transparent transparent #FFFFFF;
-  margin-left: 4px;
-}
-.pause-icon {
-  width: 16px;
-  height: 20px;
-  border-left: 5px solid #FFFFFF;
-  border-right: 5px solid #FFFFFF;
-  border-radius: 1px;
-  box-sizing: border-box;
-}
-
-/* Dark Mode Overrides */
-html.dark .datetime-text {
-  background: #212621;
-  border-color: rgba(163, 177, 155, 0.25);
-  color: #d9d0c7;
-}
-html.dark .ctrl-btn {
-  background: #212621;
-  border-color: rgba(163, 177, 155, 0.25);
-  color: #FAF7F2;
-}
-html.dark .ctrl-btn:hover {
-  background: #293029;
-  border-color: #9AB08F;
-  color: #9AB08F;
-}
-html.dark .main-btn {
-  background: #9AB08F;
-  box-shadow: 0 8px 24px -2px rgba(154, 176, 143, 0.35);
-}
-html.dark .main-btn.is-break {
   background: #C89B6D;
-  box-shadow: 0 8px 24px -2px rgba(200, 155, 109, 0.35);
+  box-shadow: 0 4px 14px rgba(200, 155, 109, 0.28);
 }
-html.dark .dot {
-  background: rgba(163, 177, 155, 0.2);
+
+.main-btn.is-break:hover:not(:disabled) {
+  background: #B98C5E;
+  box-shadow: 0 6px 18px rgba(200, 155, 109, 0.36);
 }
-html.dark .dot.is-filled {
-  background: #9AB08F;
-  box-shadow: 0 0 10px rgba(154, 176, 143, 0.6);
+
+.play-icon-shift {
+  margin-left: 2px;
 }
-html.dark .phase-pill {
-  background: rgba(154, 176, 143, 0.16);
-  color: #b8ccaf;
-  border-color: rgba(154, 176, 143, 0.32);
-}
-html.dark .phase-pill.is-break {
-  background: rgba(200, 155, 109, 0.18);
-  color: #dfba92;
-  border-color: rgba(200, 155, 109, 0.35);
+
+@media (max-width: 960px) {
+  .timer-core {
+    padding: 16px 8px;
+  }
+
+  .center-block {
+    gap: 22px;
+  }
 }
 </style>

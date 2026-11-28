@@ -13,6 +13,7 @@ import {
   remainingSeconds as getRemainingSeconds,
   resetPomodoro,
   resumePomodoro,
+  setPomodoroFocusDuration,
   skipPomodoro,
   startPomodoro,
   tickPomodoro,
@@ -331,6 +332,19 @@ export const usePomodoroStore = defineStore('pomodoro', () => {
     })
   }
 
+  async function setFocusDurationSeconds(seconds: number): Promise<boolean> {
+    await initialize()
+    return await serializeTransition(async () => {
+      if (!repository || activeScopeToken !== (currentScope(authStore)?.token ?? null)) return false
+      const nextRuntime = setPomodoroFocusDuration(runtime.value, seconds)
+      if (nextRuntime === runtime.value) return false
+      await repository.saveRuntime(nextRuntime)
+      runtime.value = nextRuntime
+      clockNow.value = Date.now()
+      return true
+    })
+  }
+
   function focusStatsForLocalDate(date = new Date()): { completedCount: number; focusSeconds: number } {
     const localDay = date.toDateString()
     return localSessions.value.reduce((result, session) => {
@@ -379,6 +393,7 @@ export const usePomodoroStore = defineStore('pomodoro', () => {
     resume,
     skip,
     reset,
+    setFocusDurationSeconds,
     flushPending,
     focusStatsForLocalDate,
     getCurrentElapsedFocusSeconds,

@@ -588,12 +588,19 @@ test('Dashboard sequential drag-and-drop prompts subject confirmation one file a
   assert.equal(page.importFileQueue.value.length, 0)
 })
 
-test('Pomodoro accepts ?taskId for pending tasks and does not override an active running session', (testContext) => {
+test('Pomodoro accepts ?taskId for pending tasks and does not override an active running session', async (testContext) => {
   const scope = effectScope()
   testContext.after(() => scope.stop())
 
   const route = reactive({ path: '/pomodoro', query: { taskId: 'pending-1' }, hash: '' })
   const replaced = []
+  const authStore = reactive({
+    loginGeneration: Symbol('pomodoro-gen-1'),
+  })
+  const subjectStore = reactive({
+    subjects: ref([{ id: 's1', name: '计算机体系结构', icon: 'book', iconKey: 'book', description: '', version: 1, deletedAt: null }]),
+    loadSubjects: async () => {},
+  })
   const taskStore = reactive({
     allTasks: ref([
       { id: 'pending-1', subjectId: 's1', title: '精读论文导论', status: 'pending', durationMinutes: 45, version: 1, deletedAt: null },
@@ -601,11 +608,26 @@ test('Pomodoro accepts ?taskId for pending tasks and does not override an active
     ]),
     loadLocalTasks: async () => {},
     fetchTasks: async () => {},
+    updateTaskStatus: async (id, status) => {
+      taskStore.allTasks = taskStore.allTasks.map((item) => (item.id === id ? { ...item, status } : item))
+    },
   })
+  const syncedFocusDurations = []
   const pomodoroStore = reactive({
-    runtime: ref({ activeSession: null }),
+    runtime: ref({
+      phase: 'focus',
+      elapsedBeforeRunMs: 0,
+      activeSession: null,
+      durations: { focusDurationSeconds: 1500 },
+    }),
+    isReady: ref(true),
+    isRunning: ref(false),
     completedToday: ref(0),
     focusSecondsToday: ref(0),
+    setFocusDurationSeconds: async (seconds) => {
+      syncedFocusDurations.push(seconds)
+      return true
+    },
   })
 
   const setupPomodoro = () => scope.run(() => {
@@ -614,7 +636,7 @@ test('Pomodoro accepts ?taskId for pending tasks and does not override an active
       compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
     })
     const modules = {
-      vue: { computed, defineComponent, nextTick, reactive, ref, watch, onMounted() {} },
+      vue: { computed, defineComponent, nextTick, reactive, ref, watch, onMounted() {}, onUnmounted() {} },
       'vue-router': {
         useRoute: () => route,
         useRouter: () => ({
@@ -626,8 +648,12 @@ test('Pomodoro accepts ?taskId for pending tasks and does not override an active
       },
       '@/i18n': { locale, t },
       '@tabler/icons-vue': {},
+      'element-plus': { ElNotification: () => {} },
       '@/components/pomodoro/TimerCore.vue': {},
+      '@/services/pomodoroSessionRuntime': { DEFAULT_FOCUS_DURATION_SECONDS: 25 * 60 },
+      '@/store/useAuthStore': { useAuthStore: () => authStore },
       '@/store/useTaskStore': { useTaskStore: () => taskStore },
+      '@/store/useSubjectStore': { useSubjectStore: () => subjectStore },
       '@/store/usePomodoroStore': { usePomodoroStore: () => pomodoroStore },
       '@/services/taskViewRules': taskViewRules,
     }
@@ -640,13 +666,44 @@ test('Pomodoro accepts ?taskId for pending tasks and does not override an active
   assert.equal(page.displayedTask.value.id, 'pending-1')
   assert.equal(page.displayedTask.value.isFreeStudy, false)
   assert.equal(page.displayedTask.value.isScheduled, false)
+  assert.equal(page.displayedTask.value.subjectName, '计算机体系结构')
+  assert.equal(syncedFocusDurations.at(-1), 45 * 60)
   assert.equal(replaced.length, 1)
   assert.equal(route.query.taskId, undefined)
 
-  pomodoroStore.runtime = { activeSession: { taskId: 'sched-1', clientSessionId: 'cs-1' } }
-  route.query = { taskId: 'pending-1' }
-  assert.equal(page.applyRequestedTaskFromRoute(), false)
+  page.selectTaskOption('sched-1')
+  await nextTick()
   assert.equal(page.displayedTask.value.id, 'sched-1')
+  assert.equal(syncedFocusDurations.at(-1), 30 * 60)
+
+  await page.markSelectedTaskComplete()
+  await nextTick()
+  assert.equal(taskStore.allTasks.find((item) => item.id === 'sched-1')?.status, 'completed')
+  assert.equal(page.displayedTask.value.id, 'free-study')
+  assert.equal(syncedFocusDurations.at(-1), 25 * 60)
+
+  page.selectTaskOption('pending-1')
+  await nextTick()
+  assert.equal(page.displayedTask.value.id, 'pending-1')
+  assert.equal(syncedFocusDurations.at(-1), 45 * 60)
+
+  authStore.loginGeneration = Symbol('pomodoro-gen-2')
+  await nextTick()
+  assert.equal(page.displayedTask.value.id, 'free-study')
+  assert.equal(syncedFocusDurations.at(-1), 25 * 60)
+
+  const countBeforeActive = syncedFocusDurations.length
+  pomodoroStore.runtime = {
+    phase: 'focus',
+    elapsedBeforeRunMs: 0,
+    activeSession: { taskId: 'pending-1', clientSessionId: 'cs-1' },
+    durations: { focusDurationSeconds: 1500 },
+  }
+  route.query = { taskId: 'sched-1' }
+  assert.equal(page.applyRequestedTaskFromRoute(), false)
+  await nextTick()
+  assert.equal(page.displayedTask.value.id, 'pending-1')
+  assert.equal(syncedFocusDurations.length, countBeforeActive)
 })
 
 test('TaskCreateDialog edit mode preserves untouched exact dueAt and clears on edit', async (testContext) => {

@@ -34,8 +34,10 @@ export interface PomodoroTransition {
   finalizedSession?: FocusSessionEvent
 }
 
+export const DEFAULT_FOCUS_DURATION_SECONDS = 25 * 60
+
 const DEFAULT_DURATIONS: PomodoroDurations = {
-  focusDurationSeconds: 25 * 60,
+  focusDurationSeconds: DEFAULT_FOCUS_DURATION_SECONDS,
   breakDurationSeconds: 5 * 60,
   longBreakDurationSeconds: 15 * 60,
 }
@@ -163,5 +165,29 @@ export function resetPomodoro(runtime: PomodoroRuntimeState, nowMs: number): Pom
       activeSession: null,
     },
     finalizedSession,
+  }
+}
+
+export function setPomodoroFocusDuration(
+  runtime: PomodoroRuntimeState,
+  focusDurationSeconds: number,
+): PomodoroRuntimeState {
+  if (
+    runtime.phase !== 'focus'
+    || runtime.runStartedAtMs !== null
+    || runtime.elapsedBeforeRunMs > 0
+    || runtime.activeSession !== null
+  ) {
+    return runtime
+  }
+  if (!Number.isFinite(focusDurationSeconds)) return runtime
+  const clamped = Math.min(240 * 60, Math.max(60, Math.round(focusDurationSeconds)))
+  if (clamped === runtime.durations.focusDurationSeconds && clamped === runtime.phaseDurationSeconds) {
+    return runtime
+  }
+  return {
+    ...runtime,
+    durations: { ...runtime.durations, focusDurationSeconds: clamped },
+    phaseDurationSeconds: clamped,
   }
 }
