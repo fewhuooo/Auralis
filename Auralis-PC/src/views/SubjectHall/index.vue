@@ -207,17 +207,24 @@
           <!-- 无框编辑式学科顶栏 -->
           <header class="detail-header">
             <div class="detail-header-left">
-              <div class="detail-title-row">
-                <span class="detail-subject-icon" aria-hidden="true">
-                  <ElIcon :size="20">
-                    <component :is="getSubjectIconComponent(selectedSubject.icon)" />
-                  </ElIcon>
-                </span>
-                <h2 class="detail-title">{{ selectedSubject.name }}</h2>
-              </div>
-              <p v-if="selectedSubject.description?.trim()" class="detail-desc">
-                {{ selectedSubject.description.trim() }}
-              </p>
+              <Transition
+                :name="subjectSwitchDirection === 'forward' ? 'subject-header-forward' : 'subject-header-backward'"
+                mode="out-in"
+              >
+                <div :key="selectedSubject.id" class="detail-header-copy">
+                  <div class="detail-title-row">
+                    <span class="detail-subject-icon" aria-hidden="true">
+                      <ElIcon :size="20">
+                        <component :is="getSubjectIconComponent(selectedSubject.icon)" />
+                      </ElIcon>
+                    </span>
+                    <h2 class="detail-title">{{ selectedSubject.name }}</h2>
+                  </div>
+                  <p v-if="selectedSubject.description?.trim()" class="detail-desc">
+                    {{ selectedSubject.description.trim() }}
+                  </p>
+                </div>
+              </Transition>
             </div>
 
             <div class="detail-actions">
@@ -257,7 +264,12 @@
           </header>
 
           <!-- 零资料 / 零知识块新学科轻引导卡 -->
-          <div v-if="isSelectedSubjectEmpty" class="empty-subject-card">
+          <div
+            v-if="isSelectedSubjectEmpty"
+            :key="selectedSubject.id"
+            class="empty-subject-card"
+            :class="subjectSwitchDirection === 'forward' ? 'is-switch-forward' : 'is-switch-backward'"
+          >
             <div class="empty-subject-icon" aria-hidden="true">
               <IconBooks :size="26" :stroke-width="1.6" />
             </div>
@@ -284,6 +296,7 @@
             v-else
             ref="statsPaneRef"
             :subject-id="selectedSubject.id"
+            :switch-direction="subjectSwitchDirection"
             embedded
             @request-import="openFirstImportDialog"
           />
@@ -625,7 +638,18 @@ const isSelectedSubjectEmpty = computed(() => {
   return (subj.fileCount || 0) === 0 && (subj.blockCount || 0) === 0
 })
 
+const subjectSwitchDirection = ref<'forward' | 'backward'>('forward')
+
 const selectSubject = (subjectId: string) => {
+  const prevId = selectedSubjectId.value
+  if (prevId && prevId !== subjectId) {
+    const visible = filteredSubjects.value
+    const prevIndex = visible.findIndex((item) => item.id === prevId)
+    const nextIndex = visible.findIndex((item) => item.id === subjectId)
+    subjectSwitchDirection.value = prevIndex >= 0 && nextIndex >= 0 && nextIndex < prevIndex
+      ? 'backward'
+      : 'forward'
+  }
   selectedSubjectId.value = subjectId
 }
 
@@ -1351,7 +1375,7 @@ html.dark .zen-light-tooltip {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 0 2px;
+  padding: 0;
   flex-shrink: 0;
 }
 
@@ -1480,7 +1504,7 @@ html.dark .search-clear-btn:hover {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 0 2px;
+  padding: 0;
   flex-shrink: 0;
 }
 
@@ -1497,7 +1521,7 @@ html.dark .search-clear-btn:hover {
   background: none;
   border: none;
   border-bottom: 1.5px solid transparent;
-  padding: 3px 1px;
+  padding: 3px 0;
   font-size: 12.5px;
   font-weight: 500;
   color: var(--ink-muted);
@@ -1533,7 +1557,8 @@ html.dark .search-clear-btn:hover {
   align-items: center;
   gap: 4px;
   height: 26px;
-  padding: 0 8px;
+  padding: 0 6px;
+  margin-right: -6px;
   border: 1px solid transparent;
   border-radius: 7px;
   background: transparent;
@@ -1613,11 +1638,13 @@ html.dark .sort-menu {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding-right: 2px;
+  padding-right: 0;
   padding-bottom: 4px;
 }
 
 .subject-card {
+  position: relative;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -1629,7 +1656,21 @@ html.dark .sort-menu {
   cursor: pointer;
   user-select: none;
   flex-shrink: 0;
-  transition: border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease, transform 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.subject-card::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 10px;
+  bottom: 10px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--olive-accent);
+  opacity: 0;
+  transform: scaleY(0.35);
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease;
 }
 
 .subject-card:hover {
@@ -1637,9 +1678,18 @@ html.dark .sort-menu {
   box-shadow: var(--card-shadow-hover);
 }
 
+.subject-card:active {
+  transform: scale(0.992);
+}
+
 .subject-card.is-selected {
   border-color: rgba(107, 123, 92, 0.46);
-  box-shadow: inset 3px 0 0 var(--olive-accent), var(--card-shadow-minimal);
+  box-shadow: var(--card-shadow-minimal);
+}
+
+.subject-card.is-selected::before {
+  opacity: 1;
+  transform: scaleY(1);
 }
 
 html.dark .subject-card.is-selected {
@@ -1683,7 +1733,7 @@ html.dark .subject-card.is-selected {
 .subject-row-right {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 0;
   flex-shrink: 0;
 }
 
@@ -1706,8 +1756,10 @@ html.dark .subject-card.is-selected {
 }
 
 .card-enter-btn {
-  width: 24px;
+  width: 0;
   height: 24px;
+  margin-left: 0;
+  overflow: hidden;
   border: none;
   border-radius: 6px;
   background: transparent;
@@ -1718,12 +1770,16 @@ html.dark .subject-card.is-selected {
   cursor: pointer;
   padding: 0;
   opacity: 0;
-  transition: opacity 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+  pointer-events: none;
+  transition: width 0.18s cubic-bezier(0.22, 1, 0.36, 1), margin-left 0.18s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.15s ease, background-color 0.15s ease, color 0.15s ease;
 }
 
 .subject-card:hover .card-enter-btn,
 .subject-card:focus-within .card-enter-btn {
+  width: 24px;
+  margin-left: 6px;
   opacity: 1;
+  pointer-events: auto;
 }
 
 .card-enter-btn:hover {
@@ -1845,6 +1901,40 @@ html.dark .subject-card.is-selected {
   flex-direction: column;
   gap: 6px;
   min-width: 0;
+}
+
+.detail-header-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.subject-header-forward-enter-active,
+.subject-header-forward-leave-active,
+.subject-header-backward-enter-active,
+.subject-header-backward-leave-active {
+  transition: opacity 0.16s ease, transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.subject-header-forward-enter-from {
+  opacity: 0;
+  transform: translateY(8px);
+}
+
+.subject-header-forward-leave-to {
+  opacity: 0;
+  transform: translateY(-6px);
+}
+
+.subject-header-backward-enter-from {
+  opacity: 0;
+  transform: translateY(-8px);
+}
+
+.subject-header-backward-leave-to {
+  opacity: 0;
+  transform: translateY(6px);
 }
 
 .detail-title-row {
@@ -1982,6 +2072,54 @@ html.dark .detail-icon-btn.is-danger:hover {
   align-items: center;
   text-align: center;
   gap: 10px;
+}
+
+.empty-subject-card.is-switch-forward {
+  animation: hall-stage-enter-forward 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.empty-subject-card.is-switch-backward {
+  animation: hall-stage-enter-backward 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes hall-stage-enter-forward {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes hall-stage-enter-backward {
+  from {
+    opacity: 0;
+    transform: translateY(-10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .subject-card,
+  .subject-card::before,
+  .card-enter-btn,
+  .subject-header-forward-enter-active,
+  .subject-header-forward-leave-active,
+  .subject-header-backward-enter-active,
+  .subject-header-backward-leave-active {
+    transition: opacity 0.12s ease;
+    transform: none;
+  }
+
+  .empty-subject-card.is-switch-forward,
+  .empty-subject-card.is-switch-backward {
+    animation: none;
+  }
 }
 
 .empty-subject-icon {

@@ -25,7 +25,12 @@
         <button type="button" @click="reload">重试</button>
       </div>
       <template v-else-if="stats">
-        <div v-if="reviewSyncError" class="subject-stats__notice" role="status">{{ reviewSyncError }}</div>
+        <div
+          :key="props.subjectId"
+          class="subject-stats__stage"
+          :class="props.switchDirection === 'backward' ? 'is-switch-backward' : 'is-switch-forward'"
+        >
+          <div v-if="reviewSyncError" class="subject-stats__notice" role="status">{{ reviewSyncError }}</div>
         <div v-if="stats?.historyCoverage === 'INCOMPLETE'" class="subject-stats__notice subject-stats__notice--hidden" role="status">
           当前设备历史复习记录未完全同步，趋势图仅统计当前已有记录。
         </div>
@@ -111,7 +116,7 @@
                 >
                   <div class="subject-stats__action-left">
                     <div class="subject-stats__action-icon subject-stats__action-icon--review">
-                      <IconClock :size="15" :stroke-width="1.8" />
+                      <IconRotateClockwise2 :size="16" :stroke-width="1.8" />
                     </div>
                     <div class="subject-stats__action-meta">
                       <div class="subject-stats__action-title-row">
@@ -136,7 +141,7 @@
                 >
                   <div class="subject-stats__action-left">
                     <div class="subject-stats__action-icon subject-stats__action-icon--learn">
-                      <IconBrain :size="15" :stroke-width="1.8" />
+                      <IconBook2 :size="16" :stroke-width="1.75" />
                     </div>
                     <div class="subject-stats__action-meta">
                       <span class="subject-stats__action-title">待学习</span>
@@ -156,7 +161,7 @@
                 >
                   <div class="subject-stats__action-left">
                     <div class="subject-stats__action-icon subject-stats__action-icon--mastered">
-                      <IconCircleCheck :size="15" :stroke-width="1.8" />
+                      <IconRosetteDiscountCheck :size="16" :stroke-width="1.75" />
                     </div>
                     <div class="subject-stats__action-meta">
                       <span class="subject-stats__action-title">已掌握</span>
@@ -490,6 +495,7 @@
             </div>
           </div>
         </section>
+        </div>
       </template>
     </div>
 
@@ -511,9 +517,9 @@ import { storeToRefs } from 'pinia'
 import { useRouter } from 'vue-router'
 import {
   IconBook,
-  IconBrain,
-  IconClock,
-  IconCircleCheck,
+  IconBook2,
+  IconRotateClockwise2,
+  IconRosetteDiscountCheck,
   IconArrowRight,
   IconPlus,
   IconCheck,
@@ -536,8 +542,10 @@ import {
 const props = withDefaults(defineProps<{
   subjectId: string
   embedded?: boolean
+  switchDirection?: 'forward' | 'backward'
 }>(), {
   embedded: false,
+  switchDirection: 'forward',
 })
 
 const emit = defineEmits<{
@@ -1334,6 +1342,57 @@ html.dark .subject-stats__notice--error {
 
 @keyframes stats-spin {
   to { transform: rotate(360deg); }
+}
+
+.subject-stats__stage {
+  display: flex;
+  flex-direction: column;
+  gap: 28px;
+}
+
+.subject-stats__stage.is-switch-forward > .subject-stats__section {
+  animation: subject-stats-enter-forward 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.subject-stats__stage.is-switch-backward > .subject-stats__section {
+  animation: subject-stats-enter-backward 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.subject-stats__stage > .subject-stats__section:nth-child(2) {
+  animation-delay: 0.04s;
+}
+
+.subject-stats__stage > .subject-stats__section:nth-child(3) {
+  animation-delay: 0.08s;
+}
+
+@keyframes subject-stats-enter-forward {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes subject-stats-enter-backward {
+  from {
+    opacity: 0;
+    transform: translateY(-10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .subject-stats__stage.is-switch-forward > .subject-stats__section,
+  .subject-stats__stage.is-switch-backward > .subject-stats__section {
+    animation: none;
+  }
 }
 
 .subject-stats__section {
