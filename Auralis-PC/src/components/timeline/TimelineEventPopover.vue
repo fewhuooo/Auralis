@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
-import { ElDatePicker } from 'element-plus'
 import 'element-plus/theme-chalk/el-date-picker.css'
 import 'element-plus/theme-chalk/el-date-picker-panel.css'
 import {
@@ -188,11 +187,13 @@ const primarySubmitLabel = computed(() => {
   return t({ 'zh-CN': '创建待办', en: 'Create todo', ja: 'タスクを作成' })
 })
 
+const parsedFormDuration = computed(() => parseDurationMinutesInput(form.durationMinutes))
+
 const durationThumbLabel = computed(() => {
-  const rawMinutes = Number(form.durationMinutes)
-  const matched = DURATION_STOPS.find((stop) => stop.minutes === rawMinutes)
+  const rawMinutes = parsedFormDuration.value
+  const matched = rawMinutes !== null ? DURATION_STOPS.find((stop) => stop.minutes === rawMinutes) : undefined
   if (matched) return matched.label
-  return formatDurationLabel(clampDurationMinutes(rawMinutes))
+  return formatDurationLabel(clampDurationMinutes(rawMinutes ?? DEFAULT_UNSCHEDULED_DURATION_MINUTES))
 })
 
 const durationThumbStyle = computed(() => {
@@ -205,7 +206,7 @@ const durationThumbStyle = computed(() => {
       transition: 'none',
     }
   }
-  const trackIndex = resolveDurationTrackIndex(Number(form.durationMinutes))
+  const trackIndex = resolveDurationTrackIndex(parsedFormDuration.value ?? DEFAULT_UNSCHEDULED_DURATION_MINUTES)
   return {
     left: `calc(${trackIndex * stepPercent}% + ${TRACK_INSET_PX}px)`,
     width: `calc(${stepPercent}% - ${TRACK_INSET_PX * 2}px)`,
@@ -219,6 +220,13 @@ function parseClockMinutes(clock: string): number | null {
   const mins = Number(match[2])
   if (hours < 0 || hours > 23 || mins < 0 || mins > 59) return null
   return hours * 60 + mins
+}
+
+function parseDurationMinutesInput(value: unknown): number | null {
+  if (value === null || value === undefined || typeof value === 'boolean') return null
+  if (typeof value === 'string' && value.trim() === '') return null
+  const parsed = typeof value === 'number' ? value : Number(String(value).trim())
+  return Number.isFinite(parsed) ? parsed : null
 }
 
 function clampDurationMinutes(value: number): number {
@@ -255,7 +263,16 @@ function resolveDurationTrackIndex(minutes: number): number {
   return lastIndex
 }
 
+function closePopover(): void {
+  if (props.saving) return
+  stopDurationDrag()
+  subjectMenuOpen.value = false
+  confirmingDelete.value = false
+  emit('update:modelValue', false)
+}
+
 function selectDurationStop(index: number): void {
+  if (props.saving || isScheduleLocked.value) return
   const clampedIndex = Math.min(DURATION_STOPS.length - 1, Math.max(0, index))
   form.durationMinutes = DURATION_STOPS[clampedIndex].minutes
   validationError.value = ''
@@ -277,7 +294,7 @@ function resolveStopIndexFromPointer(clientX: number): { index: number; leftPx: 
 }
 
 function handleDurationTrackMouseMove(event: MouseEvent): void {
-  if (!isDraggingDuration.value) return
+  if (!isDraggingDuration.value || props.saving || isScheduleLocked.value) return
   const resolved = resolveStopIndexFromPointer(event.clientX)
   if (!resolved) return
   dragThumbLeftPx.value = resolved.leftPx
@@ -297,7 +314,7 @@ function stopDurationDrag(): void {
 }
 
 function handleDurationTrackMouseDown(event: MouseEvent): void {
-  if (event.button !== 0) return
+  if (props.saving || isScheduleLocked.value || event.button !== 0) return
   const resolved = resolveStopIndexFromPointer(event.clientX)
   if (resolved) {
     dragThumbLeftPx.value = resolved.leftPx
@@ -313,8 +330,9 @@ function handleDurationTrackMouseDown(event: MouseEvent): void {
 }
 
 function handleDurationTrackKeyDown(event: KeyboardEvent): void {
+  if (props.saving || isScheduleLocked.value) return
   const lastIndex = DURATION_STOPS.length - 1
-  const currentPos = resolveDurationTrackIndex(Number(form.durationMinutes))
+  const currentPos = resolveDurationTrackIndex(parsedFormDuration.value ?? DEFAULT_UNSCHEDULED_DURATION_MINUTES)
   const isExactStop = Math.abs(currentPos - Math.round(currentPos)) < 1e-6
 
   if (event.key === 'ArrowRight' || event.key === 'ArrowUp') {
@@ -341,12 +359,18 @@ function handleDurationTrackKeyDown(event: KeyboardEvent): void {
 }
 
 function setScheduleMode(scheduled: boolean): void {
-  if (isScheduleLocked.value) return
+  if (props.saving || isScheduleLocked.value) return
   form.isScheduled = scheduled
   validationError.value = ''
 }
 
+function toggleSubjectMenu(): void {
+  if (props.saving) return
+  subjectMenuOpen.value = !subjectMenuOpen.value
+}
+
 function selectSubject(subjectId: string): void {
+  if (props.saving) return
   form.subjectId = subjectId
   subjectMenuOpen.value = false
 }
@@ -468,7 +492,13 @@ watch(
         form.scheduledDate = props.prefillDateKey || dateKeyFromLocalDate(props.currentNow ?? new Date())
       }
       const startMin = parseClockMinutes(form.startTime) ?? (props.prefillStartMinutes ?? 9 * 60)
-      const durationMin = clampDurationMinutes(Number(form.durationMinutes))
+      const parsedDuration = parseDurationMinutesInput(form.durationMinutes)
+      const durationMin = parsedDuration !== null
+        && Number.isInteger(parsedDuration)
+        && parsedDuration >= MIN_DURATION_MINUTES
+        && parsedDuration <= MAX_DURATION_MINUTES
+        ? parsedDuration
+        : DEFAULT_UNSCHEDULED_DURATION_MINUTES
       form.endTime = formatMinutesAsClock(Math.min(23 * 60 + 59, startMin + durationMin))
       return
     }
@@ -528,7 +558,7 @@ function handleViewportResize(): void {
 }
 
 function handleDocumentMouseDown(event: MouseEvent): void {
-  if (!props.modelValue || typeof Element === 'undefined') return
+  if (!props.modelValue || props.saving || typeof Element === 'undefined') return
   const target = event.target
   if (!(target instanceof Element)) return
   if (target.closest(POPOVER_DATE_POPPER_SELECTOR)) return
@@ -540,17 +570,16 @@ function handleDocumentMouseDown(event: MouseEvent): void {
     return
   }
 
-  subjectMenuOpen.value = false
-  emit('update:modelValue', false)
+  closePopover()
 }
 
 function handleKeyDown(event: KeyboardEvent): void {
-  if (!props.modelValue || event.key !== 'Escape') return
+  if (!props.modelValue || props.saving || event.key !== 'Escape') return
   if (subjectMenuOpen.value) {
     subjectMenuOpen.value = false
     return
   }
-  emit('update:modelValue', false)
+  closePopover()
 }
 
 if (typeof window !== 'undefined' && typeof document !== 'undefined') {
@@ -569,6 +598,8 @@ onBeforeUnmount(() => {
 })
 
 function handleSubmit(): void {
+  if (props.saving) return
+
   const trimmedTitle = form.title.trim()
   if (!trimmedTitle) {
     validationError.value = t({ 'zh-CN': '请输入任务标题', en: 'Title is required', ja: 'タイトルを入力してください' })
@@ -582,18 +613,27 @@ function handleSubmit(): void {
   }
 
   const snap = initialScheduleSnapshot.value
-  const scheduleChanged = !isEditMode.value
-    || form.isScheduled !== snap.isScheduled
-    || (form.isScheduled
-      ? (form.scheduledDate !== snap.scheduledDate
-        || form.startTime !== snap.startTime
-        || form.endTime !== snap.endTime)
-      : Number(form.durationMinutes) !== snap.durationMinutes)
+  const isLockedEdit = isEditMode.value && Boolean(props.task) && isScheduleLocked.value
+  const scheduleChanged = isLockedEdit
+    ? false
+    : (!isEditMode.value
+      || form.isScheduled !== snap.isScheduled
+      || (form.isScheduled
+        ? (form.scheduledDate !== snap.scheduledDate
+          || form.startTime !== snap.startTime
+          || form.endTime !== snap.endTime)
+        : parseDurationMinutesInput(form.durationMinutes) !== snap.durationMinutes))
 
   let scheduledAt: string | null = null
   let durationMinutes = DEFAULT_UNSCHEDULED_DURATION_MINUTES
 
-  if (form.isScheduled) {
+  if (isLockedEdit && props.task) {
+    scheduledAt = props.task.scheduledAt ?? null
+    const preservedDuration = Number(props.task.durationMinutes)
+    durationMinutes = Number.isFinite(preservedDuration) && preservedDuration > 0
+      ? Math.round(preservedDuration)
+      : (props.task.scheduledAt ? 60 : DEFAULT_UNSCHEDULED_DURATION_MINUTES)
+  } else if (form.isScheduled) {
     const trimmedScheduledDate = normalizePickerDate(form.scheduledDate)
     if (!parseDateKeyToLocalDate(trimmedScheduledDate)) {
       validationError.value = t({ 'zh-CN': '请选择有效的排期日期', en: 'Choose a valid date', ja: '有効な日付を選択してください' })
@@ -612,7 +652,7 @@ function handleSubmit(): void {
       || trimmedScheduledDate !== snap.scheduledDate
       || form.startTime !== snap.startTime
 
-    if (!isScheduleLocked.value && startOrDateChanged && isScheduledAtInPast(candidateIso, props.currentNow ?? new Date())) {
+    if (startOrDateChanged && isScheduledAtInPast(candidateIso, props.currentNow ?? new Date())) {
       validationError.value = t({ 'zh-CN': '不能排期到过去的时间', en: 'Cannot schedule in the past', ja: '過去の時刻には設定できません' })
       return
     }
@@ -620,8 +660,8 @@ function handleSubmit(): void {
     scheduledAt = candidateIso
     durationMinutes = Math.min(MAX_DURATION_MINUTES, Math.max(MIN_DURATION_MINUTES, endMin - startMin))
   } else {
-    const rawDuration = Number(form.durationMinutes)
-    if (!Number.isInteger(rawDuration) || rawDuration < MIN_DURATION_MINUTES || rawDuration > MAX_DURATION_MINUTES) {
+    const rawDuration = parseDurationMinutesInput(form.durationMinutes)
+    if (rawDuration === null || !Number.isInteger(rawDuration) || rawDuration < MIN_DURATION_MINUTES || rawDuration > MAX_DURATION_MINUTES) {
       validationError.value = t({
         'zh-CN': '预计时长需为 5 到 480 分钟的整数',
         en: 'Estimated duration must be an integer between 5 and 480 minutes',
@@ -660,7 +700,7 @@ function handleSubmit(): void {
 }
 
 function handleDeleteClick(): void {
-  if (!props.task) return
+  if (props.saving || !props.task) return
   if (!confirmingDelete.value) {
     confirmingDelete.value = true
     return
@@ -688,6 +728,7 @@ function handleDeleteClick(): void {
             class="mode-tab"
             :class="{ 'is-active': !form.isScheduled }"
             :aria-selected="!form.isScheduled"
+            :disabled="saving"
             @click="setScheduleMode(false)"
           >
             {{ t({ 'zh-CN': '待办任务', en: 'To-do', ja: 'タスク' }) }}
@@ -698,6 +739,7 @@ function handleDeleteClick(): void {
             class="mode-tab"
             :class="{ 'is-active': form.isScheduled }"
             :aria-selected="form.isScheduled"
+            :disabled="saving"
             @click="setScheduleMode(true)"
           >
             {{ t({ 'zh-CN': '排期日程', en: 'Scheduled', ja: '予定' }) }}
@@ -718,8 +760,9 @@ function handleDeleteClick(): void {
         <button
           type="button"
           class="popover-close-btn"
+          :disabled="saving"
           :aria-label="t({ 'zh-CN': '关闭', en: 'Close', ja: '閉じる' })"
-          @click="emit('update:modelValue', false)"
+          @click="closePopover"
         >
           <IconX :size="15" />
         </button>
@@ -731,6 +774,7 @@ function handleDeleteClick(): void {
           v-model="form.title"
           type="text"
           class="popover-title-input"
+          :disabled="saving"
           :placeholder="t({ 'zh-CN': '输入任务标题...', en: 'Add task or event title...', ja: 'タイトルを入力...' })"
         />
 
@@ -755,6 +799,7 @@ function handleDeleteClick(): void {
                 max="480"
                 step="1"
                 class="duration-number-input"
+                :disabled="saving || isScheduleLocked"
                 :aria-label="t({ 'zh-CN': '预计时长（分钟）', en: 'Estimated duration in minutes', ja: '予定時間（分）' })"
               />
               <span class="duration-unit-label">{{ t({ 'zh-CN': '分钟', en: 'min', ja: '分' }) }}</span>
@@ -769,10 +814,10 @@ function handleDeleteClick(): void {
               value-format="YYYY-MM-DD"
               :editable="false"
               :clearable="false"
-              :disabled="isScheduleLocked"
+              :disabled="saving || isScheduleLocked"
               :placeholder="t({ 'zh-CN': '选择日期', en: 'Select date', ja: '日付を選択' })"
               class="zen-date-picker popover-date-picker"
-              popper-class="zen-date-popper timeline-popover-date-popper"
+              popper-class="timeline-popover-date-popper"
               @update:model-value="form.scheduledDate = normalizePickerDate($event)"
             />
             <div class="time-range-row">
@@ -780,14 +825,14 @@ function handleDeleteClick(): void {
                 v-model="form.startTime"
                 type="time"
                 class="time-range-input"
-                :disabled="isScheduleLocked"
+                :disabled="saving || isScheduleLocked"
               />
               <span class="time-arrow" aria-hidden="true">→</span>
               <input
                 v-model="form.endTime"
                 type="time"
                 class="time-range-input"
-                :disabled="isScheduleLocked"
+                :disabled="saving || isScheduleLocked"
               />
             </div>
           </div>
@@ -796,12 +841,14 @@ function handleDeleteClick(): void {
             v-else
             ref="sliderTrackRef"
             class="duration-slider-track"
+            :class="{ 'is-disabled': saving || isScheduleLocked }"
             role="slider"
-            tabindex="0"
+            :tabindex="saving || isScheduleLocked ? -1 : 0"
             :aria-label="t({ 'zh-CN': '预计时长', en: 'Estimated duration', ja: '予定時間' })"
+            :aria-disabled="saving || isScheduleLocked"
             :aria-valuemin="MIN_DURATION_MINUTES"
             :aria-valuemax="MAX_DURATION_MINUTES"
-            :aria-valuenow="clampDurationMinutes(Number(form.durationMinutes))"
+            :aria-valuenow="clampDurationMinutes(parsedFormDuration ?? DEFAULT_UNSCHEDULED_DURATION_MINUTES)"
             @mousedown="handleDurationTrackMouseDown"
             @keydown="handleDurationTrackKeyDown"
           >
@@ -818,7 +865,7 @@ function handleDeleteClick(): void {
                 v-for="(stop, idx) in DURATION_STOPS"
                 :key="stop.minutes"
                 class="duration-track-stop"
-                :class="{ 'is-active': Number(form.durationMinutes) === stop.minutes }"
+                :class="{ 'is-active': parsedFormDuration === stop.minutes }"
                 @click.stop="selectDurationStop(idx)"
               >
                 <span class="duration-stop-label">{{ stop.label }}</span>
@@ -833,6 +880,7 @@ function handleDeleteClick(): void {
             v-model="form.location"
             type="text"
             class="popover-shell-input"
+            :disabled="saving"
             :placeholder="t({ 'zh-CN': '地点（可选，如 图书馆 3F）', en: 'Location (optional, e.g. Library 3F)', ja: '場所（任意、例：図書館 3F）' })"
           />
         </div>
@@ -845,9 +893,10 @@ function handleDeleteClick(): void {
                 type="button"
                 class="subject-trigger"
                 :class="{ 'is-open': subjectMenuOpen, 'is-placeholder': !form.subjectId }"
+                :disabled="saving"
                 aria-haspopup="listbox"
                 :aria-expanded="subjectMenuOpen"
-                @click="subjectMenuOpen = !subjectMenuOpen"
+                @click="toggleSubjectMenu"
               >
                 <span class="subject-trigger-text">{{ selectedSubjectLabel }}</span>
                 <IconChevronDown :size="14" class="subject-trigger-chevron" />
@@ -891,9 +940,10 @@ function handleDeleteClick(): void {
               value-format="YYYY-MM-DD"
               :editable="false"
               :clearable="true"
+              :disabled="saving"
               :placeholder="t({ 'zh-CN': '设置 DDL', en: 'Optional DDL', ja: '任意' })"
               class="zen-date-picker popover-date-picker"
-              popper-class="zen-date-popper timeline-popover-date-popper"
+              popper-class="timeline-popover-date-popper"
               @update:model-value="form.dueDate = normalizePickerDate($event)"
             />
           </div>
@@ -903,6 +953,7 @@ function handleDeleteClick(): void {
           v-model="form.description"
           rows="2"
           class="popover-control popover-notes"
+          :disabled="saving"
           :placeholder="t({ 'zh-CN': '备注或学习要点（可选）', en: 'Notes or study outline (optional)', ja: 'メモ（任意）' })"
         />
 
@@ -914,7 +965,7 @@ function handleDeleteClick(): void {
               v-if="!isCancelled"
               type="button"
               class="quick-action-btn"
-              :disabled="isCompletionLocked"
+              :disabled="saving || isCompletionLocked"
               :title="isCompletionLocked ? t({ 'zh-CN': '已结束且已完成的日程不可撤销完成状态', en: 'Ended completed schedules cannot be reopened', ja: '終了済みの完了予定は取り消せません' }) : undefined"
               @click="emit('toggle-complete', task)"
             >
@@ -931,6 +982,7 @@ function handleDeleteClick(): void {
               v-if="!isCompleted && !isCancelled"
               type="button"
               class="quick-action-btn is-accent"
+              :disabled="saving"
               @click="emit('start-pomodoro', task)"
             >
               <IconPlayerPlay :size="14" />
@@ -941,6 +993,7 @@ function handleDeleteClick(): void {
               v-if="hasExistingSchedule && !isScheduleLocked"
               type="button"
               class="quick-action-btn"
+              :disabled="saving"
               @click="emit('unschedule', task)"
             >
               <IconCornerUpLeft :size="14" />
@@ -952,6 +1005,7 @@ function handleDeleteClick(): void {
             <button
               type="button"
               class="quick-action-btn is-danger"
+              :disabled="saving"
               @click="handleDeleteClick"
             >
               <IconTrash :size="14" />
@@ -965,6 +1019,7 @@ function handleDeleteClick(): void {
               v-if="confirmingDelete"
               type="button"
               class="quick-action-cancel"
+              :disabled="saving"
               @click="confirmingDelete = false"
             >
               {{ t({ 'zh-CN': '取消', en: 'Cancel', ja: '戻る' }) }}
@@ -976,7 +1031,8 @@ function handleDeleteClick(): void {
           <button
             type="button"
             class="popover-btn is-secondary"
-            @click="emit('update:modelValue', false)"
+            :disabled="saving"
+            @click="closePopover"
           >
             {{ t({ 'zh-CN': '取消', en: 'Cancel', ja: 'キャンセル' }) }}
           </button>
@@ -1039,7 +1095,7 @@ function handleDeleteClick(): void {
   border-bottom: 2px solid transparent;
 }
 
-.mode-tab:hover {
+.mode-tab:hover:not(:disabled) {
   color: var(--text-primary);
 }
 
@@ -1047,6 +1103,11 @@ function handleDeleteClick(): void {
   color: var(--text-primary);
   font-weight: 600;
   border-bottom-color: var(--color-zen-sage, #8B9A6E);
+}
+
+.mode-tab:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 .popover-badge {
@@ -1090,9 +1151,14 @@ function handleDeleteClick(): void {
   transition: background-color 0.15s ease, color 0.15s ease;
 }
 
-.popover-close-btn:hover {
+.popover-close-btn:hover:not(:disabled) {
   background: rgba(139, 154, 110, 0.12);
   color: var(--text-primary);
+}
+
+.popover-close-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .popover-form {
@@ -1122,6 +1188,11 @@ function handleDeleteClick(): void {
 
 .popover-title-input:focus {
   border-bottom-color: var(--color-zen-sage, #8B9A6E);
+}
+
+.popover-title-input:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
 }
 
 .schedule-section {
@@ -1176,12 +1247,17 @@ function handleDeleteClick(): void {
   -moz-appearance: textfield;
 }
 
-.duration-number-input:hover {
+.duration-number-input:hover:not(:disabled) {
   border-bottom-color: var(--border-default, #D8CDBB);
 }
 
 .duration-number-input:focus {
   border-bottom-color: var(--color-zen-sage, #8B9A6E);
+}
+
+.duration-number-input:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
 .duration-number-input::-webkit-inner-spin-button,
@@ -1207,12 +1283,17 @@ function handleDeleteClick(): void {
   overflow: hidden;
   box-sizing: border-box;
   outline: none;
-  transition: border-color 0.15s ease;
+  transition: border-color 0.15s ease, opacity 0.15s ease;
 }
 
-.duration-slider-track:hover,
-.duration-slider-track:focus-visible {
+.duration-slider-track:hover:not(.is-disabled),
+.duration-slider-track:focus-visible:not(.is-disabled) {
   border-color: var(--color-zen-sage, #8B9A6E);
+}
+
+.duration-slider-track.is-disabled {
+  opacity: 0.58;
+  cursor: not-allowed;
 }
 
 .duration-slider-thumb {
@@ -1228,6 +1309,10 @@ function handleDeleteClick(): void {
   cursor: grab;
   z-index: 2;
   transition: left 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.duration-slider-track.is-disabled .duration-slider-thumb {
+  cursor: not-allowed;
 }
 
 .duration-slider-thumb.is-dragging {
@@ -1257,6 +1342,10 @@ function handleDeleteClick(): void {
   justify-content: center;
   height: 100%;
   cursor: pointer;
+}
+
+.duration-slider-track.is-disabled .duration-track-stop {
+  cursor: not-allowed;
 }
 
 .duration-track-stop.is-active {
@@ -1357,6 +1446,11 @@ function handleDeleteClick(): void {
   color: var(--text-muted);
 }
 
+.popover-shell-input:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
 .popover-two-col {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
@@ -1408,6 +1502,11 @@ function handleDeleteClick(): void {
   outline: none;
   border-color: var(--color-zen-sage, #8B9A6E);
   box-shadow: 0 0 0 2px rgba(139, 154, 110, 0.15);
+}
+
+.subject-trigger:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
 .subject-trigger-text {
@@ -1528,6 +1627,11 @@ function handleDeleteClick(): void {
   box-shadow: 0 0 0 2px rgba(139, 154, 110, 0.15);
 }
 
+.popover-control:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
 .popover-notes {
   resize: none;
   line-height: 1.45;
@@ -1541,7 +1645,8 @@ function handleDeleteClick(): void {
 .popover-error {
   margin: 0;
   font-size: 12px;
-  color: var(--color-danger, #C25E5E);
+  font-weight: 500;
+  color: #b84242;
 }
 
 .popover-quick-actions {
@@ -1592,14 +1697,14 @@ function handleDeleteClick(): void {
 }
 
 .quick-action-btn.is-danger {
-  color: var(--color-danger, #C25E5E);
-  border-color: rgba(194, 94, 94, 0.28);
+  color: #b84242;
+  border-color: rgba(184, 66, 66, 0.32);
 }
 
 .quick-action-btn.is-danger:hover:not(:disabled) {
-  background: rgba(194, 94, 94, 0.1);
-  border-color: rgba(194, 94, 94, 0.45);
-  color: var(--color-danger, #C25E5E);
+  background: rgba(184, 66, 66, 0.08);
+  border-color: rgba(184, 66, 66, 0.5);
+  color: #9f3232;
 }
 
 .quick-action-cancel {
@@ -1611,8 +1716,13 @@ function handleDeleteClick(): void {
   cursor: pointer;
 }
 
-.quick-action-cancel:hover {
+.quick-action-cancel:hover:not(:disabled) {
   color: var(--text-primary);
+}
+
+.quick-action-cancel:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .popover-footer {
@@ -1639,9 +1749,14 @@ function handleDeleteClick(): void {
   color: var(--text-secondary);
 }
 
-.popover-btn.is-secondary:hover {
+.popover-btn.is-secondary:hover:not(:disabled) {
   background: rgba(139, 154, 110, 0.08);
   color: var(--text-primary);
+}
+
+.popover-btn.is-secondary:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .popover-btn.is-primary {
@@ -1697,6 +1812,21 @@ function handleDeleteClick(): void {
   box-shadow: 0 0 0 1px rgba(242, 236, 226, 0.12) inset;
 }
 
+:global(html.dark) .popover-error,
+:global(html.dark) .quick-action-btn.is-danger {
+  color: #f08a8a;
+}
+
+:global(html.dark) .quick-action-btn.is-danger {
+  border-color: rgba(240, 138, 138, 0.32);
+}
+
+:global(html.dark) .quick-action-btn.is-danger:hover:not(:disabled) {
+  background: rgba(240, 138, 138, 0.12);
+  border-color: rgba(240, 138, 138, 0.5);
+  color: #f7a6a6;
+}
+
 :global(html.dark) .quick-action-btn,
 :global(html.dark) .popover-btn.is-secondary {
   border-color: rgba(242, 236, 226, 0.14);
@@ -1704,45 +1834,131 @@ function handleDeleteClick(): void {
 
 :global(.timeline-popover-date-popper.el-popper) {
   z-index: 2700 !important;
-  border-radius: 10px;
-  border: 1px solid var(--border-subtle, #ECE4D7);
-  background: var(--color-bg-tertiary, #FAF7F2);
-  box-shadow: 0 18px 36px -10px rgba(45, 38, 30, 0.18);
-  color: var(--text-primary);
+  border-radius: 10px !important;
+  border: 1px solid var(--border-subtle, #ECE4D7) !important;
+  background: var(--color-bg-tertiary, #FAF7F2) !important;
+  box-shadow: 0 18px 36px -10px rgba(45, 38, 30, 0.18) !important;
+  color: var(--text-primary, #1C1C1A) !important;
+}
+
+:global(.timeline-popover-date-popper .el-picker-panel) {
+  border: none !important;
+  border-radius: 10px !important;
+  background: var(--color-bg-tertiary, #FAF7F2) !important;
+  color: var(--text-primary, #1C1C1A) !important;
 }
 
 :global(.timeline-popover-date-popper .el-popper__arrow::before) {
-  background: var(--color-bg-tertiary, #FAF7F2);
-  border-color: var(--border-subtle, #ECE4D7);
+  background: var(--color-bg-tertiary, #FAF7F2) !important;
+  border-color: var(--border-subtle, #ECE4D7) !important;
 }
 
-:global(.timeline-popover-date-popper .el-date-picker__header-label),
-:global(.timeline-popover-date-popper .el-picker-panel__icon-btn),
+:global(.timeline-popover-date-popper .el-date-picker__header),
+:global(.timeline-popover-date-popper .el-date-picker__header-label) {
+  color: var(--text-primary, #1C1C1A) !important;
+  font-weight: 600;
+}
+
+:global(.timeline-popover-date-popper .el-picker-panel__icon-btn) {
+  color: var(--color-zen-sage, #8B9A6E) !important;
+}
+
+:global(.timeline-popover-date-popper .el-date-picker__header-label:hover),
+:global(.timeline-popover-date-popper .el-picker-panel__icon-btn:hover) {
+  color: var(--color-sage-dark, #76855B) !important;
+}
+
 :global(.timeline-popover-date-popper .el-date-table th) {
-  color: var(--text-secondary);
+  color: var(--text-muted, #7A7A75) !important;
+  border-bottom: 1px solid rgba(139, 154, 110, 0.15) !important;
 }
 
-:global(.timeline-popover-date-popper .el-date-table td.today .el-date-table-cell__text) {
-  color: var(--color-sage-dark, #76855B);
-  font-weight: 700;
+:global(.timeline-popover-date-popper .el-date-table td.available .el-date-table-cell),
+:global(.timeline-popover-date-popper .el-date-table td.available .el-date-table-cell__text),
+:global(.timeline-popover-date-popper .el-month-table td .cell),
+:global(.timeline-popover-date-popper .el-year-table td .cell) {
+  color: var(--text-primary, #1C1C1A) !important;
+}
+
+:global(.timeline-popover-date-popper .el-date-table td.today .el-date-table-cell__text),
+:global(.timeline-popover-date-popper .el-month-table td.today .cell),
+:global(.timeline-popover-date-popper .el-year-table td.today .cell) {
+  color: var(--color-sage-dark, #76855B) !important;
+  font-weight: 700 !important;
 }
 
 :global(.timeline-popover-date-popper .el-date-table td.current:not(.disabled) .el-date-table-cell__text) {
-  background-color: var(--color-zen-sage, #8B9A6E);
-  color: #FFFFFF;
+  background-color: var(--color-zen-sage, #8B9A6E) !important;
+  color: #FFFFFF !important;
+  border-radius: 6px !important;
 }
 
-:global(.timeline-popover-date-popper .el-date-table td.available:hover) {
-  color: var(--color-sage-dark, #76855B);
+:global(.timeline-popover-date-popper .el-date-table td:hover .el-date-table-cell__text) {
+  background-color: rgba(139, 154, 110, 0.14) !important;
+  border-radius: 6px !important;
 }
 
-:global(html.dark .timeline-popover-date-popper.el-popper) {
-  background: #24211C;
-  border-color: rgba(242, 236, 226, 0.14);
+:global(html.dark .timeline-popover-date-popper),
+:global(html.dark .timeline-popover-date-popper.el-popper),
+:global(html.dark .timeline-popover-date-popper .el-picker-panel) {
+  background: #24211C !important;
+  border-color: rgba(242, 236, 226, 0.14) !important;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5) !important;
+  color: #e6dfd8 !important;
 }
 
 :global(html.dark .timeline-popover-date-popper .el-popper__arrow::before) {
-  background: #24211C;
-  border-color: rgba(242, 236, 226, 0.14);
+  background: #24211C !important;
+  border-color: rgba(242, 236, 226, 0.14) !important;
+}
+
+:global(html.dark .timeline-popover-date-popper .el-date-picker__header-label) {
+  color: #e6dfd8 !important;
+}
+
+:global(html.dark .timeline-popover-date-popper .el-picker-panel__icon-btn) {
+  color: #9E9B95 !important;
+}
+
+:global(html.dark .timeline-popover-date-popper .el-date-picker__header-label:hover),
+:global(html.dark .timeline-popover-date-popper .el-picker-panel__icon-btn:hover) {
+  color: #9AB08F !important;
+}
+
+:global(html.dark .timeline-popover-date-popper .el-date-table th) {
+  color: #8a867e !important;
+  border-color: rgba(255, 255, 255, 0.08) !important;
+}
+
+:global(html.dark .timeline-popover-date-popper .el-date-table td.available .el-date-table-cell),
+:global(html.dark .timeline-popover-date-popper .el-date-table td .el-date-table-cell__text),
+:global(html.dark .timeline-popover-date-popper .el-month-table td .cell),
+:global(html.dark .timeline-popover-date-popper .el-year-table td .cell) {
+  color: #e6dfd8 !important;
+}
+
+:global(html.dark .timeline-popover-date-popper .el-date-table td.prev-month .el-date-table-cell__text),
+:global(html.dark .timeline-popover-date-popper .el-date-table td.next-month .el-date-table-cell__text),
+:global(html.dark .timeline-popover-date-popper .el-date-table td.disabled .el-date-table-cell__text) {
+  color: #6e6a63 !important;
+}
+
+:global(html.dark .timeline-popover-date-popper .el-date-table td.today .el-date-table-cell__text),
+:global(html.dark .timeline-popover-date-popper .el-month-table td.today .cell),
+:global(html.dark .timeline-popover-date-popper .el-year-table td.today .cell) {
+  color: #9AB08F !important;
+}
+
+:global(html.dark .timeline-popover-date-popper .el-date-table td.current:not(.disabled) .el-date-table-cell__text) {
+  background: #9AB08F !important;
+  color: #111411 !important;
+  font-weight: 700 !important;
+}
+
+:global(html.dark .timeline-popover-date-popper .el-date-table td:not(.current):not(.disabled) .el-date-table-cell__text:hover),
+:global(html.dark .timeline-popover-date-popper .el-month-table td:hover .cell),
+:global(html.dark .timeline-popover-date-popper .el-year-table td:hover .cell) {
+  background: rgba(154, 176, 143, 0.2) !important;
+  color: #9AB08F !important;
 }
 </style>

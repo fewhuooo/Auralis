@@ -514,6 +514,7 @@ async function setupTimeline(testContext, storeOverrides) {
     fetchTasks: async () => [],
     ...resolvedOverrides,
   })
+  const authStore = reactive({ loginGeneration: 1 })
   const route = reactive({ path: '/timeline', query: { ...(storeOverrides?.routeQuery ?? {}) } })
   const modules = {
     vue: { computed, defineComponent, nextTick, reactive, ref, watch, onMounted() {}, onBeforeUnmount() {}, onUnmounted() {} },
@@ -526,7 +527,7 @@ async function setupTimeline(testContext, storeOverrides) {
     '@/components/timeline/TimelineMonthView.vue': {},
     '@/components/timeline/TimelineEventPopover.vue': {},
     '@/components/timeline/TimelineDragConfirmModal.vue': {},
-    '@/store/useAuthStore': { useAuthStore: () => reactive({ loginGeneration: 1 }) },
+    '@/store/useAuthStore': { useAuthStore: () => authStore },
     '@/store/useSubjectStore': { useSubjectStore: () => reactive({ subjects: ref([]) }) },
     '@/store/useTaskStore': { useTaskStore: () => store },
     '@/services/taskViewRules': await import('../src/services/taskViewRules.ts'),
@@ -544,10 +545,10 @@ async function setupTimeline(testContext, storeOverrides) {
     const { content } = compileScript(parse(source).descriptor, { id: 'timeline-task-test' })
     return load(content).default.setup(props, { expose() {}, emit })
   })
-  return { page: setup(timeline), notifications, route, setup, mockWindow, windowListeners }
+  return { page: setup(timeline), authStore, notifications, route, setup, mockWindow, windowListeners }
 }
 
-async function setupPopover(testContext, initialProps = {}) {
+async function setupPopover(testContext, initialProps = {}, envOptions = {}) {
   const scope = effectScope()
   testContext.after(() => scope.stop())
   const emitted = []
@@ -555,7 +556,6 @@ async function setupPopover(testContext, initialProps = {}) {
   const taskSchedulePlanner = await import('../src/services/taskSchedulePlanner.ts')
   const modules = {
     vue: { computed, defineComponent, nextTick, onBeforeUnmount() {}, reactive, ref, watch },
-    'element-plus': { ElDatePicker: {} },
     'element-plus/theme-chalk/el-date-picker.css': {},
     'element-plus/theme-chalk/el-date-picker-panel.css': {},
     '@tabler/icons-vue': {},
@@ -568,7 +568,12 @@ async function setupPopover(testContext, initialProps = {}) {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   })
   const exports = {}
-  runInNewContext(outputText, { exports, Error, require: (name) => modules[name] ?? {} })
+  runInNewContext(outputText, {
+    exports,
+    Error,
+    ...(envOptions.dom ?? {}),
+    require: (name) => modules[name] ?? {},
+  })
   const component = exports.default
   const mergedProps = {
     modelValue: true,
@@ -1468,4 +1473,259 @@ test('Timeline popover integration sets defaultScheduled, placement, and blocks 
   await Promise.all([firstToggle, secondToggle])
   assert.equal(page.togglingTaskId.value, null)
   assert.equal(page.popoverVisible.value, false)
+})
+
+test('TimelineEventPopover locks saving/completed states, rejects empty duration cleanly, and handles DOM outside-click & Escape', async (t) => {
+  // 1. saving: true blocks submit, close, delete, mode switches, and slider changes
+  const savingCase = await setupPopover(t, {
+    mode: 'edit',
+    saving: true,
+    task: {
+      id: 'saving-todo-1',
+      title: 'Unsaved task draft',
+      status: 'pending',
+      durationMinutes: 30,
+    },
+    currentNow: new Date(2026, 10, 13, 10, 0),
+  })
+  savingCase.vm.handleSubmit()
+  savingCase.vm.handleDeleteClick()
+  savingCase.vm.setScheduleMode(true)
+  savingCase.vm.selectDurationStop(5)
+  savingCase.vm.closePopover()
+  assert.equal(savingCase.emitted.length, 0)
+  assert.equal(savingCase.vm.confirmingDelete.value, false)
+  assert.equal(savingCase.vm.form.isScheduled, false)
+  assert.equal(savingCase.vm.form.durationMinutes, 30)
+
+  // 2. Completed unscheduled task locks slider/input and keeps scheduleChanged false
+  const completedTodo = await setupPopover(t, {
+    mode: 'edit',
+    task: {
+      id: 'done-todo-1',
+      title: 'Done reading',
+      status: 'completed',
+      durationMinutes: 45,
+    },
+    currentNow: new Date(2026, 10, 13, 10, 0),
+  })
+  completedTodo.vm.selectDurationStop(0)
+  completedTodo.vm.handleDurationTrackKeyDown({ key: 'ArrowRight', preventDefault() {} })
+  assert.equal(completedTodo.vm.form.durationMinutes, 45)
+  completedTodo.vm.form.title = 'Done reading (updated)'
+  completedTodo.vm.handleSubmit()
+  assert.equal(completedTodo.emitted.length, 1)
+  assert.equal(completedTodo.emitted[0].payload.scheduleChanged, false)
+  assert.equal(completedTodo.emitted[0].payload.durationMinutes, 45)
+
+  // 3. Locked midnight/23:59 scheduled tasks still save metadata edits without failing time-range validation
+  const midnightScheduledAt = new Date(2026, 10, 12, 23, 30).toISOString()
+  const completedMidnight = await setupPopover(t, {
+    mode: 'edit',
+    task: {
+      id: 'done-midnight-1',
+      title: 'Late review',
+      status: 'completed',
+      scheduledAt: midnightScheduledAt,
+      durationMinutes: 60,
+    },
+    currentNow: new Date(2026, 10, 13, 10, 0),
+  })
+  completedMidnight.vm.form.title = 'Late review (edited)'
+  completedMidnight.vm.handleSubmit()
+  assert.equal(completedMidnight.emitted.length, 1)
+  assert.equal(completedMidnight.emitted[0].payload.scheduleChanged, false)
+  assert.equal(completedMidnight.emitted[0].payload.scheduledAt, midnightScheduledAt)
+  assert.equal(completedMidnight.emitted[0].payload.durationMinutes, 60)
+
+  const lateMinuteScheduledAt = new Date(2026, 10, 12, 23, 59).toISOString()
+  const completed2359 = await setupPopover(t, {
+    mode: 'edit',
+    task: {
+      id: 'done-2359-1',
+      title: '23:59 slot',
+      status: 'completed',
+      scheduledAt: lateMinuteScheduledAt,
+      durationMinutes: 30,
+    },
+    currentNow: new Date(2026, 10, 13, 10, 0),
+  })
+  completed2359.vm.form.title = '23:59 slot (note)'
+  completed2359.vm.handleSubmit()
+  assert.equal(completed2359.emitted.length, 1)
+  assert.equal(completed2359.emitted[0].payload.scheduledAt, lateMinuteScheduledAt)
+  assert.equal(completed2359.emitted[0].payload.durationMinutes, 30)
+
+  // 4. Empty string duration input falls back cleanly to 30m when toggled to scheduled and rejects invalid unscheduled submit
+  const emptyDur = await setupPopover(t, {
+    mode: 'create',
+    defaultScheduled: false,
+    currentNow: new Date(2026, 10, 13, 10, 0),
+  })
+  emptyDur.vm.form.title = 'Draft task'
+  emptyDur.vm.form.durationMinutes = ''
+  emptyDur.vm.handleSubmit()
+  assert.equal(emptyDur.emitted.length, 0)
+  assert.ok(emptyDur.vm.validationError.value.length > 0)
+  emptyDur.vm.form.startTime = '14:00'
+  emptyDur.vm.form.isScheduled = true
+  assert.equal(emptyDur.vm.form.endTime, '14:30')
+
+  // 5. DOM outside-click, date-popper exclusion, subject menu dismissal, and Escape ordering
+  const docListeners = {}
+  const winListeners = {}
+  class MockElement {
+    constructor(opts = {}) {
+      this.popperMatch = Boolean(opts.popperMatch)
+      this.children = new Set(opts.children ?? [])
+    }
+    closest(selector) {
+      return selector === '.timeline-popover-date-popper' && this.popperMatch ? this : null
+    }
+    contains(target) {
+      return this === target || this.children.has(target)
+    }
+  }
+  const subjectOptionEl = new MockElement()
+  const insideOtherEl = new MockElement()
+  const datePopperEl = new MockElement({ popperMatch: true })
+  const outsideEl = new MockElement()
+  const domCase = await setupPopover(t, {
+    mode: 'create',
+    currentNow: new Date(2026, 10, 13, 10, 0),
+  }, {
+    dom: {
+      Element: MockElement,
+      document: {
+        addEventListener: (name, fn) => { docListeners[name] = fn },
+        removeEventListener: (name) => { delete docListeners[name] },
+      },
+      window: {
+        innerWidth: 1280,
+        innerHeight: 800,
+        addEventListener: (name, fn) => { winListeners[name] = fn },
+        removeEventListener: (name) => { delete winListeners[name] },
+      },
+    },
+  })
+  const subjectBox = new MockElement({ children: [subjectOptionEl] })
+  const popoverBox = new MockElement({ children: [subjectBox, insideOtherEl] })
+  domCase.vm.subjectSelectRef.value = subjectBox
+  domCase.vm.popoverRef.value = popoverBox
+
+  domCase.vm.subjectMenuOpen.value = true
+  docListeners.mousedown({ target: datePopperEl })
+  assert.equal(domCase.emitted.length, 0)
+  assert.equal(domCase.vm.subjectMenuOpen.value, true)
+
+  docListeners.mousedown({ target: insideOtherEl })
+  assert.equal(domCase.vm.subjectMenuOpen.value, false)
+  assert.equal(domCase.emitted.length, 0)
+
+  domCase.vm.subjectMenuOpen.value = true
+  winListeners.keydown({ key: 'Escape' })
+  assert.equal(domCase.vm.subjectMenuOpen.value, false)
+  assert.equal(domCase.emitted.length, 0)
+
+  winListeners.keydown({ key: 'Escape' })
+  assert.deepEqual(domCase.emitted.at(-1), { event: 'update:modelValue', payload: false })
+
+  domCase.props.saving = true
+  docListeners.mousedown({ target: outsideEl })
+  assert.equal(domCase.emitted.length, 1)
+
+  domCase.props.saving = false
+  docListeners.mousedown({ target: outsideEl })
+  assert.equal(domCase.emitted.length, 2)
+
+  // 6. Slider pointer drag updates duration on mousemove and cleans up on mouseup/blur
+  domCase.vm.sliderTrackRef.value = {
+    getBoundingClientRect: () => ({ left: 100, width: 280 }),
+  }
+  domCase.vm.handleDurationTrackMouseDown({ button: 0, clientX: 280 })
+  assert.equal(domCase.vm.isDraggingDuration.value, true)
+  assert.ok(winListeners.mousemove && winListeners.mouseup && winListeners.blur)
+  winListeners.mousemove({ clientX: 375 })
+  assert.equal(domCase.vm.form.durationMinutes, 180)
+  winListeners.mouseup()
+  assert.equal(domCase.vm.isDraggingDuration.value, false)
+  assert.equal(domCase.vm.dragThumbLeftPx.value, null)
+  assert.equal(winListeners.mousemove, undefined)
+
+  domCase.vm.handleDurationTrackMouseDown({ button: 0, clientX: 110 })
+  assert.equal(domCase.vm.isDraggingDuration.value, true)
+  assert.equal(domCase.vm.form.durationMinutes, 15)
+  winListeners.blur()
+  assert.equal(domCase.vm.isDraggingDuration.value, false)
+  assert.equal(winListeners.mouseup, undefined)
+})
+
+test('Timeline loginGeneration fences discard stale completions across save/toggle/unschedule/delete and dedupe deletes', async (t) => {
+  let resolveSave
+  let resolveToggle
+  let resolveUnschedule
+  let resolveDelete
+  const deleteCalls = []
+  const task = {
+    id: 'fence-1',
+    title: 'Stale test task',
+    status: 'scheduled',
+    scheduledAt: new Date(2026, 10, 14, 14, 0).toISOString(),
+    durationMinutes: 60,
+  }
+
+  const { page, authStore, notifications } = await setupTimeline(t, {
+    currentNow: ref(new Date(2026, 10, 13, 10, 0)),
+    allTasks: ref([task]),
+    addTask: () => new Promise((resolve) => { resolveSave = resolve }),
+    updateTaskStatus: () => new Promise((resolve) => { resolveToggle = resolve }),
+    unscheduleTask: () => new Promise((resolve) => { resolveUnschedule = resolve }),
+    deleteTask: (id) => new Promise((resolve) => {
+      deleteCalls.push(id)
+      resolveDelete = resolve
+    }),
+  })
+
+  page.popoverTask.value = task
+  page.popoverVisible.value = true
+  const savePromise = page.handleSavePopover({
+    mode: 'create',
+    title: 'New session task',
+    description: '',
+    subjectId: null,
+    location: null,
+    scheduledAt: null,
+    durationMinutes: 30,
+    dueAt: null,
+    scheduleChanged: true,
+  })
+  authStore.loginGeneration += 1
+  resolveSave()
+  await savePromise
+  assert.equal(page.popoverVisible.value, true)
+  assert.equal(page.isSavingPopover.value, false)
+  assert.equal(notifications.length, 0)
+
+  const togglePromise = page.handleToggleComplete(task)
+  authStore.loginGeneration += 1
+  resolveToggle()
+  await togglePromise
+  assert.equal(page.popoverVisible.value, true)
+  assert.equal(page.togglingTaskId.value, null)
+
+  const unschedulePromise = page.handleUnscheduleTask(task)
+  authStore.loginGeneration += 1
+  resolveUnschedule()
+  await unschedulePromise
+  assert.equal(page.popoverVisible.value, true)
+  assert.equal(page.unschedulingTaskId.value, null)
+
+  const delFirst = page.handleDeleteTask(task)
+  const delDup = page.handleDeleteTask(task)
+  assert.equal(deleteCalls.length, 1)
+  authStore.loginGeneration += 1
+  resolveDelete()
+  await Promise.all([delFirst, delDup])
+  assert.equal(page.popoverVisible.value, true)
+  assert.equal(page.deletingTaskId.value, null)
 })
