@@ -7,6 +7,7 @@ import { compileScript, parse } from 'vue/compiler-sfc'
 import { storeToRefs } from 'pinia'
 import ts from 'typescript'
 import { locale, t } from '../src/i18n.ts'
+import * as localProjectionEvents from '../src/services/localProjectionEvents.ts'
 import * as recentTracker from '../src/services/recentLearningTracker.ts'
 import * as taskSchedulePlanner from '../src/services/taskSchedulePlanner.ts'
 import * as taskViewRules from '../src/services/taskViewRules.ts'
@@ -31,7 +32,14 @@ function createMemoryStorage() {
 
 function setupDashboardHarness(testContext, options = {}) {
   const scope = effectScope()
-  testContext.after(() => scope.stop())
+  const unmountedHandlers = []
+  const triggerUnmounted = () => {
+    for (const fn of unmountedHandlers.splice(0)) fn()
+  }
+  testContext.after(() => {
+    triggerUnmounted()
+    scope.stop()
+  })
 
   const notifications = []
   const confirmCalls = []
@@ -127,8 +135,7 @@ function setupDashboardHarness(testContext, options = {}) {
       onMounted(fn) {
         if (options.runMounted) void fn()
       },
-      onActivated() {},
-      onUnmounted() {},
+      onUnmounted(fn) { unmountedHandlers.push(fn) },
     },
     'vue-router': {
       useRouter: () => ({
@@ -161,6 +168,7 @@ function setupDashboardHarness(testContext, options = {}) {
     '@/services/taskViewRules': taskViewRules,
     '@/services/taskSchedulePlanner': taskSchedulePlanner,
     '@/services/recentLearningTracker': recentTracker,
+    '@/services/localProjectionEvents': localProjectionEvents,
     '@/utils/filePreview': filePreview,
     '@/utils/subjectIcon': { getSubjectIconComponent: () => ({}) },
     '@/components/timeline/TimelineMonthView.vue': {},
@@ -214,6 +222,7 @@ function setupDashboardHarness(testContext, options = {}) {
     uploads,
     createdSources,
     fakeWindow,
+    triggerUnmounted,
   }
 }
 
@@ -1291,4 +1300,109 @@ test('Dashboard editorial presentation hides email handles, splits extensions, a
     withNickname.page.formatTodoDisplayTitle('完成课后习题', '高等数学'),
     '完成课后习题',
   )
+})
+
+test('Dashboard refreshes due reviews on REVIEW_STATE projection change, cleans up on unmount, and locks focus on completed todos', async (testContext) => {
+  let summaryCalls = 0
+  const pendingTodo = { id: 'todo-active', title: '未完成待办', status: 'pending', durationMinutes: 30, version: 1, deletedAt: null }
+  const completedTodo = { id: 'todo-done', title: '已完成待办', status: 'completed', durationMinutes: 30, version: 1, deletedAt: null }
+  const cancelledTodo = { id: 'todo-cancel', title: '已取消待办', status: 'cancelled', durationMinutes: 30, version: 1, deletedAt: null }
+
+  const harness = setupDashboardHarness(testContext, {
+    runMounted: true,
+    subjects: [{ id: 'subj-1', name: '高等数学', description: '', icon: 'book', iconKey: 'book', version: 1, deletedAt: null }],
+    tasks: [pendingTodo, completedTodo, cancelledTodo],
+    loadAllSubjectsDueSummary: async () => {
+      summaryCalls += 1
+      return { 'subj-1': { dueCount: summaryCalls, pendingLearningCount: 1 } }
+    },
+  })
+
+  await nextTick()
+  await Promise.resolve()
+  await nextTick()
+  const callsAfterMount = summaryCalls
+  assert.ok(callsAfterMount >= 1)
+  assert.equal(harness.page.reviewSubjects.value[0]?.dueCount, callsAfterMount)
+
+  // Completed and cancelled todos cannot launch Pomodoro focus (UI disabled + handler guard)
+  assert.match(dashboardSource, /class="task-icon-btn is-focus"[\s\S]*?:disabled="isCompletedTask\(task\)"/)
+  harness.page.startFocusForTask(completedTodo)
+  harness.page.startFocusForTask(cancelledTodo)
+  assert.equal(harness.navigations.length, 0)
+
+  harness.page.startFocusForTask(pendingTodo)
+  assert.deepEqual(plain(harness.navigations.at(-1)), { path: '/pomodoro', query: { taskId: 'todo-active' } })
+
+  // Non-review projection changes do not reload due review summary
+  localProjectionEvents.publishProjectionChange({ resourceTypes: new Set(['TASK']) })
+  await nextTick()
+  await Promise.resolve()
+  assert.equal(summaryCalls, callsAfterMount)
+
+  // Background REVIEW_STATE sync projection refresh reloads Dashboard due reviews
+  localProjectionEvents.publishProjectionChange({ resourceTypes: new Set(['REVIEW_STATE', 'STATS']) })
+  await Promise.resolve()
+  await nextTick()
+  await Promise.resolve()
+  assert.equal(summaryCalls, callsAfterMount + 1)
+  assert.equal(harness.page.reviewSubjects.value[0]?.dueCount, callsAfterMount + 1)
+
+  // Unmounting removes projection subscription
+  harness.triggerUnmounted()
+  localProjectionEvents.publishProjectionChange({ resourceTypes: new Set(['REVIEW_STATE']) })
+  await Promise.resolve()
+  await nextTick()
+  assert.equal(summaryCalls, callsAfterMount + 1)
+})
+
+test('clearRecentLearningHistory removes only the target account scope and refreshes Dashboard continueItems', async (testContext) => {
+  const originalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  const originalCustomEvent = Object.getOwnPropertyDescriptor(globalThis, 'CustomEvent')
+  const memoryStorage = createMemoryStorage()
+  const scopeA = { userId: 'user-1', serverDeviceId: 'device-1' }
+  const scopeB = { userId: 'user-2', serverDeviceId: 'device-2' }
+
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: memoryStorage })
+  const harness = setupDashboardHarness(testContext, {
+    runMounted: true,
+    subjects: [
+      { id: 'subj-1', name: '高等数学', description: '', icon: 'book', iconKey: 'book', version: 1, deletedAt: null },
+    ],
+    sources: [],
+  })
+  Object.defineProperty(globalThis, 'CustomEvent', {
+    configurable: true,
+    value: class {
+      constructor(type, init = {}) {
+        this.type = type
+        this.detail = init.detail
+      }
+    },
+  })
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: harness.fakeWindow })
+
+  testContext.after(() => {
+    if (originalStorage) Object.defineProperty(globalThis, 'localStorage', originalStorage)
+    else delete globalThis.localStorage
+    if (originalWindow) Object.defineProperty(globalThis, 'window', originalWindow)
+    else delete globalThis.window
+    if (originalCustomEvent) Object.defineProperty(globalThis, 'CustomEvent', originalCustomEvent)
+    else delete globalThis.CustomEvent
+  })
+
+  await nextTick()
+  await Promise.resolve()
+
+  recentTracker.recordRecentSubjectVisit(scopeA, 'subj-1')
+  recentTracker.recordRecentSubjectVisit(scopeB, 'subj-other')
+  assert.equal(harness.page.recentEntries.value.length, 1)
+  assert.equal(harness.page.continueItems.value[0]?.subjectId, 'subj-1')
+
+  recentTracker.clearRecentLearningHistory(scopeA)
+  assert.deepEqual(recentTracker.readRecentLearningEntries(scopeA), [])
+  assert.equal(recentTracker.readRecentLearningEntries(scopeB).length, 1)
+  assert.deepEqual(plain(harness.page.recentEntries.value), [])
+  assert.equal(harness.page.continueItems.value.some((item) => item.kind === 'subject' && item.timestampMs > 0), false)
 })

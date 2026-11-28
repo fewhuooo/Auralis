@@ -147,6 +147,23 @@ export function recordRecentFileVisit(scope: RecentLearningScope | null, subject
   })
 }
 
+/** Clears persisted recent learning visits for the specified account and device scope. */
+export function clearRecentLearningHistory(scope: RecentLearningScope | null): void {
+  if (!scope?.userId || !scope.serverDeviceId) return
+  const storage = getStorage()
+  if (!storage) return
+  try {
+    storage.removeItem(storageKeyForScope(scope))
+  } catch {
+    return
+  }
+  if (typeof window !== 'undefined' && typeof CustomEvent !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(RECENT_LEARNING_UPDATED_EVENT, {
+      detail: { userId: scope.userId, serverDeviceId: scope.serverDeviceId },
+    }))
+  }
+}
+
 /**
  * Resolves live Continue Learning cards from recent visits with fallback to the most
  * recently updated files and subjects so deleted items never appear as stale cards.

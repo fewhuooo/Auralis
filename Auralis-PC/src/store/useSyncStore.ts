@@ -22,6 +22,7 @@ import {
 import { classifyClientError, logClientError } from '@/services/clientErrorPolicy.ts'
 import { reconcileOverviewResults, type OverviewSyncSource } from '@/services/overviewResultsSyncService'
 import { subscribeOverviewIntentCreated } from '@/services/overviewSyncWakeup'
+import { clearRecentLearningHistory } from '@/services/recentLearningTracker'
 
 function encodeKeyPart(value: string): string {
   return encodeURIComponent(value).replace(/%/g, '_')
@@ -545,8 +546,12 @@ export const useSyncStore = defineStore('sync', () => {
   }
 
   async function resetOfflineData(): Promise<void> {
+    const recentScope = authStore.user?.id && authStore.serverDeviceId
+      ? { userId: authStore.user.id, serverDeviceId: authStore.serverDeviceId }
+      : null
     const repositoryForSync = await getRepository()
     await repositoryForSync.resetOfflineStorage()
+    clearRecentLearningHistory(recentScope)
     cursor.value = null
     resetRequired.value = true
     publishProjectionChange({ resourceTypes: new Set(['SUBJECT', 'SOURCE', 'KNOWLEDGE_BLOCK', 'TASK', 'REVIEW_STATE']) })

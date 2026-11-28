@@ -2274,3 +2274,65 @@ test('runSyncCycle defers settlement until snapshot succeeds, preserves mid-snap
   assert.equal(finalRow.value.title, 'Snapshot V5 Winner');
   assert.deepEqual(await repository.listUnresolved('TASK'), []);
 });
+
+test('useSyncStore.resetOfflineData clears current scope recent learning history and preserves other scopes', async (t) => {
+  const { createPinia, disposePinia, setActivePinia } = await import('pinia');
+  const { useAuthStore } = await import('../src/store/useAuthStore.ts');
+  const { useSyncStore } = await import('../src/store/useSyncStore.ts');
+  const { readRecentLearningEntries, recordRecentFileVisit, recordRecentSubjectVisit } = await import('../src/services/recentLearningTracker.ts');
+
+  const originalStorageDesc = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const storeMap = new Map();
+  const memoryStorage = {
+    getItem: (key) => storeMap.get(String(key)) ?? null,
+    setItem: (key, value) => storeMap.set(String(key), String(value)),
+    removeItem: (key) => storeMap.delete(String(key)),
+    key: (index) => [...storeMap.keys()][index] ?? null,
+    get length() { return storeMap.size; },
+  };
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: memoryStorage });
+
+  const pinia = createPinia();
+  setActivePinia(pinia);
+  const currentScope = { userId: 'reset-recent-user', serverDeviceId: 'reset-recent-device' };
+  const otherScope = { userId: 'other-recent-user', serverDeviceId: 'reset-recent-device' };
+  const authStore = useAuthStore();
+  authStore.setSession({
+    user: { id: currentScope.userId, email: 'reset-recent@example.test' },
+    tokens: { accessToken: 'test-token', refreshToken: 'test-refresh' },
+    sessionId: 'reset-recent-session',
+    serverDeviceId: currentScope.serverDeviceId,
+  });
+
+  t.mock.method(useSyncApi, 'getSnapshot', async () => ({
+    snapshotCursor: 'reset-snap-1',
+    subjects: [],
+    sources: [],
+    knowledgeBlocks: [],
+    relations: [],
+    tasks: [],
+  }));
+  t.mock.method(useSyncApi, 'pullChanges', async () => ({
+    changes: [],
+    nextCursor: 'reset-snap-1',
+    hasMore: false,
+    resetRequired: false,
+  }));
+
+  try {
+    recordRecentFileVisit(currentScope, 'subj-a', 'src-a');
+    recordRecentSubjectVisit(otherScope, 'subj-b');
+    assert.equal(readRecentLearningEntries(currentScope).length, 1);
+    assert.equal(readRecentLearningEntries(otherScope).length, 1);
+
+    const syncStore = useSyncStore();
+    await syncStore.resetOfflineData();
+
+    assert.deepEqual(readRecentLearningEntries(currentScope), []);
+    assert.equal(readRecentLearningEntries(otherScope).length, 1);
+  } finally {
+    disposePinia(pinia);
+    if (originalStorageDesc) Object.defineProperty(globalThis, 'localStorage', originalStorageDesc);
+    else delete globalThis.localStorage;
+  }
+});

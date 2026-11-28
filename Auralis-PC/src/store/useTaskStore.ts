@@ -700,10 +700,6 @@ export const useTaskStore = defineStore('task', () => {
 
   const completedCount = computed(() => allTasks.value.filter((task) => isCompletedTask(task)).length)
   const pendingCount = computed(() => pendingTasks.value.length)
-  const totalFocusHours = computed(() => {
-    const minutes = allTasks.value.filter((task) => isCompletedTask(task)).reduce((sum, task) => sum + task.durationMinutes, 0)
-    return `${(minutes / 60).toFixed(1)}h`
-  })
 
   if (typeof window !== 'undefined') window.addEventListener('online', () => { void fetchTasks() })
 
@@ -717,7 +713,6 @@ export const useTaskStore = defineStore('task', () => {
     currentNow,
     completedCount,
     pendingCount,
-    totalFocusHours,
     loadLocalTasks,
     fetchTasks,
     setSelectedDay,

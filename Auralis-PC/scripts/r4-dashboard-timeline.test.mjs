@@ -302,7 +302,6 @@ test('isCompletedTask and isCompletedScheduledTask recognize both presentation a
 
 test('task store metrics and offline persistence protect completed tasks from past-schedule assertion', () => {
   assert.match(taskStore, /const completedCount = computed\(\(\) => allTasks\.value\.filter\(\(task\) => isCompletedTask\(task\)\)\.length\)/)
-  assert.match(taskStore, /allTasks\.value\.filter\(\(task\) => isCompletedTask\(task\)\)\.reduce/)
   assert.match(taskStore, /model\.status !== 'CANCELLED' && model\.status !== 'DONE'/)
   assert.match(dashboard, /\.todo-item\.is-completed/)
 })
@@ -725,6 +724,77 @@ test('TimelineEventPopover validates past/invalid times, preserves untouched due
   assert.equal(endedLockedCase.emitted[0].payload.durationMinutes, 45)
 })
 
+test('TimelineEventPopover supports unscheduled duration customization, validation, edit persistence, and schedule toggle sync', async (t) => {
+  // 1. Custom unscheduled duration emits on create and rejects invalid values
+  const createCase = await setupPopover(t, {
+    mode: 'create',
+    defaultScheduled: false,
+    currentNow: new Date(2026, 10, 13, 10, 0),
+  })
+  assert.equal(createCase.vm.form.durationMinutes, 30)
+  createCase.vm.form.title = 'Practice problems'
+
+  for (const invalid of [0, -5, 481, 25.5, Number.NaN]) {
+    createCase.vm.form.durationMinutes = invalid
+    createCase.vm.handleSubmit()
+    assert.equal(createCase.emitted.length, 0)
+    assert.ok(createCase.vm.validationError.value.length > 0)
+  }
+
+  createCase.vm.form.durationMinutes = 45
+  createCase.vm.handleSubmit()
+  assert.equal(createCase.emitted.length, 1)
+  assert.equal(createCase.emitted[0].payload.scheduledAt, null)
+  assert.equal(createCase.emitted[0].payload.durationMinutes, 45)
+  assert.equal(createCase.emitted[0].payload.scheduleChanged, true)
+
+  // 2. Editing an unscheduled task preserves durationMinutes until modified
+  const unscheduledEditTask = {
+    id: 'todo-dur-1',
+    title: 'Read paper',
+    status: 'pending',
+    durationMinutes: 45,
+  }
+  const editCase = await setupPopover(t, {
+    mode: 'edit',
+    task: unscheduledEditTask,
+    defaultScheduled: false,
+    currentNow: new Date(2026, 10, 13, 10, 0),
+  })
+  assert.equal(editCase.vm.form.durationMinutes, 45)
+  editCase.vm.form.title = 'Read paper (notes)'
+  editCase.vm.handleSubmit()
+  assert.equal(editCase.emitted[0].payload.scheduleChanged, false)
+  assert.equal(editCase.emitted[0].payload.durationMinutes, 45)
+
+  editCase.vm.form.durationMinutes = 90
+  editCase.vm.handleSubmit()
+  assert.equal(editCase.emitted[1].payload.scheduleChanged, true)
+  assert.equal(editCase.emitted[1].payload.scheduledAt, null)
+  assert.equal(editCase.emitted[1].payload.durationMinutes, 90)
+
+  // 3. Toggling between scheduled and unscheduled syncs duration without hydration clobbering
+  const toggleCase = await setupPopover(t, {
+    mode: 'edit',
+    task: {
+      id: 'sched-toggle-1',
+      title: 'Deep work',
+      status: 'scheduled',
+      scheduledAt: new Date(2026, 10, 14, 14, 0).toISOString(),
+      durationMinutes: 90,
+    },
+    currentNow: new Date(2026, 10, 13, 10, 0),
+  })
+  assert.equal(toggleCase.vm.form.startTime, '14:00')
+  assert.equal(toggleCase.vm.form.endTime, '15:30')
+  toggleCase.vm.form.isScheduled = false
+  assert.equal(toggleCase.vm.form.durationMinutes, 90)
+
+  toggleCase.vm.form.durationMinutes = 25
+  toggleCase.vm.form.isScheduled = true
+  assert.equal(toggleCase.vm.form.endTime, '14:25')
+})
+
 test('Timeline pointer move, resize-bottom, resize-top, create, and pool unschedule dismiss open popovers and route confirms', async (t) => {
   const scheduleCalls = []
   const updateCalls = []
@@ -1075,7 +1145,7 @@ test('dashboard retains completed unscheduled todos until leaving or switching p
     storeRef.pendingTasks = storeRef.allTasks.filter((item) => !item.deletedAt && !item.scheduledAt && item.status === 'pending')
   }
 
-  const { page, store, authStore, setup, triggerUnmounted, triggerActivated } = await setupDashboard(t, {
+  const { page, store, authStore, setup, triggerUnmounted } = await setupDashboard(t, {
     allTasks: ref([earlyTodo, lateTodo, failingTodo, scheduledTask]),
     pendingTasks: ref([earlyTodo, lateTodo, failingTodo]),
     updateTaskStatus: async (id, status) => {
@@ -1152,13 +1222,7 @@ test('dashboard retains completed unscheduled todos until leaving or switching p
   const remounted = setup(dashboard)
   assert.equal(remounted.filteredPendingTasks.value.some((item) => item.id === 'todo-late'), false)
 
-  // Reset todo-late to pending, complete again, and verify KeepAlive reactivation + login switch both clear
-  applyStatusProjection('todo-late', 'pending')
-  await remounted.toggleTaskCompletion(lateTodo, { currentTarget: { checked: true } })
-  assert.equal(remounted.filteredPendingTasks.value.some((item) => item.id === 'todo-late'), true)
-  triggerActivated()
-  assert.equal(remounted.filteredPendingTasks.value.some((item) => item.id === 'todo-late'), false)
-
+  // Reset todo-late to pending, complete again, and verify login switch clears retained items
   applyStatusProjection('todo-late', 'pending')
   await remounted.toggleTaskCompletion(lateTodo, { currentTarget: { checked: true } })
   assert.equal(remounted.filteredPendingTasks.value.some((item) => item.id === 'todo-late'), true)
@@ -1173,7 +1237,6 @@ async function setupDashboard(testContext, storeOverrides) {
   testContext.after(() => scope.stop())
   const notifications = []
   const unmountedHandlers = []
-  const activatedHandlers = []
   const store = reactive({
     allTasks: ref([]),
     currentNow: new Date('2026-11-13T10:00:00Z'),
@@ -1198,7 +1261,6 @@ async function setupDashboard(testContext, storeOverrides) {
       reactive,
       ref,
       watch,
-      onActivated(fn) { activatedHandlers.push(fn) },
       onMounted() {},
       onUnmounted(fn) { unmountedHandlers.push(fn) },
     },
@@ -1217,6 +1279,7 @@ async function setupDashboard(testContext, storeOverrides) {
     '@/store/useAssetStore': { useAssetStore: () => reactive({ upload: async () => ({ id: 'asset-1', sizeBytes: 100 }) }) },
     '@/services/taskViewRules': taskViewRules,
     '@/services/taskSchedulePlanner': await import('../src/services/taskSchedulePlanner.ts'),
+    '@/services/localProjectionEvents': await import('../src/services/localProjectionEvents.ts'),
     '@/services/recentLearningTracker': {
       RECENT_LEARNING_EVENT: 'auralis-recent-learning-updated',
       readRecentLearningEntries: () => [],
@@ -1252,6 +1315,5 @@ async function setupDashboard(testContext, storeOverrides) {
     notifications,
     setup,
     triggerUnmounted: () => unmountedHandlers.forEach((fn) => fn()),
-    triggerActivated: () => activatedHandlers.forEach((fn) => fn()),
   }
 }

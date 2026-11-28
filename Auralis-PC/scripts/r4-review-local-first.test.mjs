@@ -4485,3 +4485,39 @@ test('SQLite getReviewRecordsByBlockIds and getAllReviewStateSummaries chunk IN 
   assert.equal(counts.select, 4)
   assert.equal(counts.transaction, 0)
 })
+
+test('computeKnowledgeBlockContentHash falls back to pure-JS SHA-256 when crypto.subtle is unavailable', async () => {
+  const { createHash } = await import('node:crypto')
+  const { computeKnowledgeBlockContentHash } = await import('../src/services/localReviewService.ts')
+  const originalCryptoDesc = Object.getOwnPropertyDescriptor(globalThis, 'crypto')
+  const originalSubtle = globalThis.crypto?.subtle
+
+  const inputs = [
+    '',
+    'abc',
+    '你好，Auralis 记忆强化学习块 123',
+    'x'.repeat(200),
+  ]
+  const expected = inputs.map((text) => createHash('sha256').update(text, 'utf8').digest('hex'))
+  assert.equal(expected[1], 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad')
+
+  if (originalSubtle) {
+    for (let i = 0; i < inputs.length; i += 1) {
+      assert.equal(await computeKnowledgeBlockContentHash({ content: inputs[i] }), expected[i])
+    }
+  }
+
+  Object.defineProperty(globalThis, 'crypto', {
+    configurable: true,
+    value: { randomUUID: () => '00000000-0000-4000-8000-000000000000' },
+  })
+  try {
+    for (let i = 0; i < inputs.length; i += 1) {
+      const actual = await computeKnowledgeBlockContentHash({ content: inputs[i] })
+      assert.equal(actual, expected[i], `SHA-256 fallback mismatch for input index ${i}`)
+    }
+  } finally {
+    if (originalCryptoDesc) Object.defineProperty(globalThis, 'crypto', originalCryptoDesc)
+    else delete globalThis.crypto
+  }
+})

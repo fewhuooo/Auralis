@@ -77,11 +77,17 @@ const emit = defineEmits<{
   delete: [task: Task]
 }>()
 
+const UNSCHEDULED_DURATION_PRESETS = [15, 25, 30, 45, 60, 90] as const
+const DEFAULT_UNSCHEDULED_DURATION_MINUTES = 30
+const MIN_DURATION_MINUTES = 5
+const MAX_DURATION_MINUTES = 480
+
 const popoverRef = ref<HTMLElement | null>(null)
 const titleInputRef = ref<HTMLInputElement | null>(null)
 const validationError = ref('')
 const confirmingDelete = ref(false)
 const initialDueDate = ref('')
+let isHydratingForm = false
 const viewportSize = ref({
   width: typeof window !== 'undefined' ? window.innerWidth : 1280,
   height: typeof window !== 'undefined' ? window.innerHeight : 800,
@@ -93,6 +99,7 @@ const form = reactive({
   scheduledDate: '',
   startTime: '09:00',
   endTime: '10:00',
+  durationMinutes: DEFAULT_UNSCHEDULED_DURATION_MINUTES,
   location: '',
   subjectId: '',
   description: '',
@@ -104,11 +111,13 @@ const initialScheduleSnapshot = ref<{
   scheduledDate: string
   startTime: string
   endTime: string
+  durationMinutes: number
 }>({
   isScheduled: true,
   scheduledDate: '',
   startTime: '09:00',
   endTime: '10:00',
+  durationMinutes: DEFAULT_UNSCHEDULED_DURATION_MINUTES,
 })
 
 const isCompleted = computed(() => (props.task ? isCompletedTask(props.task) : false))
@@ -136,86 +145,99 @@ function parseClockMinutes(clock: string): number | null {
 }
 
 function hydrateForm(): void {
-  validationError.value = ''
-  confirmingDelete.value = false
-  const now = props.currentNow ?? new Date()
+  isHydratingForm = true
+  try {
+    validationError.value = ''
+    confirmingDelete.value = false
+    const now = props.currentNow ?? new Date()
 
-  if (props.mode === 'edit' && props.task) {
-    const task = props.task
-    const scheduledDateObj = task.scheduledAt ? new Date(task.scheduledAt) : null
-    const validScheduled = Boolean(scheduledDateObj && !Number.isNaN(scheduledDateObj.getTime()))
-    const duration = Math.max(15, task.durationMinutes || 30)
+    if (props.mode === 'edit' && props.task) {
+      const task = props.task
+      const scheduledDateObj = task.scheduledAt ? new Date(task.scheduledAt) : null
+      const validScheduled = Boolean(scheduledDateObj && !Number.isNaN(scheduledDateObj.getTime()))
+      const duration = task.durationMinutes && task.durationMinutes > 0
+        ? task.durationMinutes
+        : DEFAULT_UNSCHEDULED_DURATION_MINUTES
+      const slotDuration = Math.max(15, duration)
 
-    let scheduledDate = ''
-    let startTime = '09:00'
-    let endTime = '10:00'
+      let scheduledDate = ''
+      let startTime = '09:00'
+      let endTime = '10:00'
 
-    if (validScheduled && scheduledDateObj) {
-      scheduledDate = dateKeyFromLocalDate(scheduledDateObj)
-      const startMins = scheduledDateObj.getHours() * 60 + scheduledDateObj.getMinutes()
-      const endMins = Math.min(23 * 60 + 59, startMins + duration)
-      startTime = formatMinutesAsClock(startMins)
-      endTime = formatMinutesAsClock(endMins)
-    } else {
-      const nextFree = findNextFreeSlot(props.allTasks, duration, now)
+      if (validScheduled && scheduledDateObj) {
+        scheduledDate = dateKeyFromLocalDate(scheduledDateObj)
+        const startMins = scheduledDateObj.getHours() * 60 + scheduledDateObj.getMinutes()
+        const endMins = Math.min(23 * 60 + 59, startMins + duration)
+        startTime = formatMinutesAsClock(startMins)
+        endTime = formatMinutesAsClock(endMins)
+      } else {
+        const nextFree = findNextFreeSlot(props.allTasks, slotDuration, now)
+        const fallbackDate = new Date(nextFree.scheduledAt)
+        scheduledDate = dateKeyFromLocalDate(fallbackDate)
+        const startMins = fallbackDate.getHours() * 60 + fallbackDate.getMinutes()
+        startTime = formatMinutesAsClock(startMins)
+        endTime = formatMinutesAsClock(Math.min(23 * 60 + 59, startMins + Math.max(MIN_DURATION_MINUTES, duration)))
+      }
+
+      form.title = task.title
+      form.isScheduled = validScheduled
+      form.scheduledDate = scheduledDate
+      form.startTime = startTime
+      form.endTime = endTime
+      form.durationMinutes = duration
+      form.location = task.location ?? ''
+      form.subjectId = task.subjectId ?? ''
+      form.description = task.description ?? ''
+      if (task.dueAt) {
+        const dueDateObj = new Date(task.dueAt)
+        form.dueDate = !Number.isNaN(dueDateObj.getTime()) ? dateKeyFromLocalDate(dueDateObj) : ''
+      } else {
+        form.dueDate = ''
+      }
+      initialDueDate.value = form.dueDate
+      initialScheduleSnapshot.value = {
+        isScheduled: validScheduled,
+        scheduledDate,
+        startTime,
+        endTime,
+        durationMinutes: duration,
+      }
+      return
+    }
+
+    let dateKey = props.prefillDateKey
+    let startMins = props.prefillStartMinutes
+    const slotDuration = Math.max(15, props.prefillDurationMinutes ?? 60)
+    const initialDuration = props.prefillDurationMinutes ?? DEFAULT_UNSCHEDULED_DURATION_MINUTES
+
+    if (!dateKey || startMins === undefined) {
+      const nextFree = findNextFreeSlot(props.allTasks, slotDuration, now)
       const fallbackDate = new Date(nextFree.scheduledAt)
-      scheduledDate = dateKeyFromLocalDate(fallbackDate)
-      const startMins = fallbackDate.getHours() * 60 + fallbackDate.getMinutes()
-      startTime = formatMinutesAsClock(startMins)
-      endTime = formatMinutesAsClock(Math.min(23 * 60 + 59, startMins + duration))
+      dateKey = dateKey ?? dateKeyFromLocalDate(fallbackDate)
+      startMins = startMins ?? (fallbackDate.getHours() * 60 + fallbackDate.getMinutes())
     }
 
-    form.title = task.title
-    form.isScheduled = validScheduled
-    form.scheduledDate = scheduledDate
-    form.startTime = startTime
-    form.endTime = endTime
-    form.location = task.location ?? ''
-    form.subjectId = task.subjectId ?? ''
-    form.description = task.description ?? ''
-    if (task.dueAt) {
-      const dueDateObj = new Date(task.dueAt)
-      form.dueDate = !Number.isNaN(dueDateObj.getTime()) ? dateKeyFromLocalDate(dueDateObj) : ''
-    } else {
-      form.dueDate = ''
-    }
-    initialDueDate.value = form.dueDate
+    const endMins = Math.min(23 * 60 + 59, startMins + slotDuration)
+    form.title = ''
+    form.isScheduled = props.defaultScheduled
+    form.scheduledDate = dateKey
+    form.startTime = formatMinutesAsClock(startMins)
+    form.endTime = formatMinutesAsClock(endMins)
+    form.durationMinutes = initialDuration
+    form.location = ''
+    form.subjectId = ''
+    form.description = ''
+    form.dueDate = ''
+    initialDueDate.value = ''
     initialScheduleSnapshot.value = {
-      isScheduled: validScheduled,
-      scheduledDate,
-      startTime,
-      endTime,
+      isScheduled: props.defaultScheduled,
+      scheduledDate: form.scheduledDate,
+      startTime: form.startTime,
+      endTime: form.endTime,
+      durationMinutes: initialDuration,
     }
-    return
-  }
-
-  let dateKey = props.prefillDateKey
-  let startMins = props.prefillStartMinutes
-  const duration = Math.max(15, props.prefillDurationMinutes ?? 60)
-
-  if (!dateKey || startMins === undefined) {
-    const nextFree = findNextFreeSlot(props.allTasks, duration, now)
-    const fallbackDate = new Date(nextFree.scheduledAt)
-    dateKey = dateKey ?? dateKeyFromLocalDate(fallbackDate)
-    startMins = startMins ?? (fallbackDate.getHours() * 60 + fallbackDate.getMinutes())
-  }
-
-  const endMins = Math.min(23 * 60 + 59, startMins + duration)
-  form.title = ''
-  form.isScheduled = props.defaultScheduled
-  form.scheduledDate = dateKey
-  form.startTime = formatMinutesAsClock(startMins)
-  form.endTime = formatMinutesAsClock(endMins)
-  form.location = ''
-  form.subjectId = ''
-  form.description = ''
-  form.dueDate = ''
-  initialDueDate.value = ''
-  initialScheduleSnapshot.value = {
-    isScheduled: props.defaultScheduled,
-    scheduledDate: form.scheduledDate,
-    startTime: form.startTime,
-    endTime: form.endTime,
+  } finally {
+    isHydratingForm = false
   }
 }
 
@@ -232,6 +254,31 @@ watch(
     })
   },
   { immediate: true },
+)
+
+watch(
+  () => form.isScheduled,
+  (scheduled) => {
+    if (isHydratingForm) return
+    const startMins = parseClockMinutes(form.startTime)
+    const endMins = parseClockMinutes(form.endTime)
+    if (scheduled) {
+      const parsedDuration = Number(form.durationMinutes)
+      if (
+        startMins !== null
+        && Number.isInteger(parsedDuration)
+        && parsedDuration >= MIN_DURATION_MINUTES
+        && parsedDuration <= MAX_DURATION_MINUTES
+      ) {
+        form.endTime = formatMinutesAsClock(Math.min(23 * 60 + 59, startMins + parsedDuration))
+      }
+      return
+    }
+    if (startMins !== null && endMins !== null && endMins > startMins) {
+      form.durationMinutes = Math.min(MAX_DURATION_MINUTES, Math.max(MIN_DURATION_MINUTES, endMins - startMins))
+    }
+  },
+  { flush: 'sync' },
 )
 
 const popoverStyle = computed(() => {
@@ -346,10 +393,11 @@ function handleSubmit(): void {
       || form.startTime !== initialScheduleSnapshot.value.startTime
       || form.endTime !== initialScheduleSnapshot.value.endTime
     ))
+    || (!form.isScheduled && Number(form.durationMinutes) !== initialScheduleSnapshot.value.durationMinutes)
   )
 
   let scheduledAt: string | null = props.task?.scheduledAt ?? null
-  let durationMinutes = props.task?.durationMinutes ?? 30
+  let durationMinutes = props.task?.durationMinutes ?? DEFAULT_UNSCHEDULED_DURATION_MINUTES
 
   if (form.isScheduled && (!isScheduleLocked.value && scheduleChanged || props.mode === 'create')) {
     const startMins = parseClockMinutes(form.startTime)
@@ -386,6 +434,18 @@ function handleSubmit(): void {
     durationMinutes = endMins - startMins
   } else if (!form.isScheduled) {
     scheduledAt = null
+    if (!isScheduleLocked.value) {
+      const parsedDuration = Number(form.durationMinutes)
+      if (!Number.isInteger(parsedDuration) || parsedDuration < MIN_DURATION_MINUTES || parsedDuration > MAX_DURATION_MINUTES) {
+        validationError.value = t({
+          'zh-CN': '预计时长需为 5–480 分钟的整数',
+          en: 'Duration must be a whole number between 5 and 480 minutes',
+          ja: '予定時間は5〜480分の整数で入力してください',
+        })
+        return
+      }
+      durationMinutes = parsedDuration
+    }
   }
 
   emit('save', {
@@ -427,8 +487,12 @@ function handleDeleteClick(): void {
       <div class="popover-header">
         <span class="popover-badge">
           {{ mode === 'create'
-            ? t({ 'zh-CN': '新建日程', en: 'New Event', ja: '新規予定' })
-            : t({ 'zh-CN': '编辑日程', en: 'Edit Task', ja: 'タスク編集' }) }}
+            ? (form.isScheduled
+              ? t({ 'zh-CN': '新建日程', en: 'New Event', ja: '新規予定' })
+              : t({ 'zh-CN': '新建待办', en: 'New To-Do', ja: '新規タスク' }))
+            : (form.isScheduled
+              ? t({ 'zh-CN': '编辑日程', en: 'Edit Event', ja: '予定編集' })
+              : t({ 'zh-CN': '编辑待办', en: 'Edit To-Do', ja: 'タスク編集' })) }}
         </span>
         <button type="button" class="popover-close-btn" :disabled="saving" @click="closePopover">
           <IconX :size="15" />
@@ -482,6 +546,35 @@ function handleDeleteClick(): void {
                 :disabled="saving || isScheduleLocked"
               />
             </div>
+          </div>
+
+          <div v-else class="unscheduled-duration-block">
+            <div class="duration-preset-list" role="group" :aria-label="t({ 'zh-CN': '预计时长预设', en: 'Estimated duration presets', ja: '予定時間プリセット' })">
+              <button
+                v-for="preset in UNSCHEDULED_DURATION_PRESETS"
+                :key="preset"
+                type="button"
+                class="duration-preset-chip"
+                :class="{ 'is-active': form.durationMinutes === preset }"
+                :disabled="saving || isScheduleLocked"
+                @click="form.durationMinutes = preset"
+              >
+                {{ preset }}m
+              </button>
+            </div>
+            <label class="duration-custom-row">
+              <span class="duration-custom-label">{{ t({ 'zh-CN': '预计时长', en: 'Duration', ja: '予定時間' }) }}</span>
+              <input
+                v-model.number="form.durationMinutes"
+                type="number"
+                :min="MIN_DURATION_MINUTES"
+                :max="MAX_DURATION_MINUTES"
+                step="5"
+                class="popover-control duration-number-input"
+                :disabled="saving || isScheduleLocked"
+              />
+              <span class="duration-unit">{{ t({ 'zh-CN': '分钟', en: 'min', ja: '分' }) }}</span>
+            </label>
           </div>
 
           <div v-if="isScheduleLocked" class="locked-hint">
@@ -733,6 +826,70 @@ html.dark .popover-badge {
 .time-sep {
   color: var(--text-muted);
   font-size: 12px;
+}
+
+.unscheduled-duration-block {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.duration-preset-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.duration-preset-chip {
+  height: 25px;
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-default);
+  background: var(--color-bg-card);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all var(--transition-fast);
+}
+
+.duration-preset-chip:hover:not(:disabled) {
+  border-color: var(--color-zen-sage);
+  color: var(--text-primary);
+}
+
+.duration-preset-chip.is-active {
+  border-color: var(--color-zen-sage);
+  background: rgba(139, 154, 110, 0.16);
+  color: var(--color-sage-dark);
+  font-weight: 600;
+}
+
+html.dark .duration-preset-chip.is-active {
+  color: var(--color-zen-sage);
+}
+
+.duration-preset-chip:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.duration-custom-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.duration-custom-label,
+.duration-unit {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.duration-number-input {
+  width: 84px;
+  height: 29px;
 }
 
 .popover-control {

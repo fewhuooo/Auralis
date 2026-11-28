@@ -500,7 +500,13 @@
                   <button
                     type="button"
                     class="task-icon-btn is-focus"
-                    :aria-label="t({ 'zh-CN': '立即专注该任务', en: 'Focus on this task', ja: 'このタスクで集中' })"
+                    :disabled="isCompletedTask(task)"
+                    :title="isCompletedTask(task)
+                      ? t({ 'zh-CN': '已完成任务不可专注', en: 'Completed task cannot be focused', ja: '完了済みタスクは集中開始できません' })
+                      : t({ 'zh-CN': '立即专注该任务', en: 'Focus on this task', ja: 'このタスクで集中' })"
+                    :aria-label="isCompletedTask(task)
+                      ? t({ 'zh-CN': '已完成任务不可专注', en: 'Completed task cannot be focused', ja: '完了済みタスクは集中開始できません' })
+                      : t({ 'zh-CN': '立即专注该任务', en: 'Focus on this task', ja: 'このタスクで集中' })"
                     @click.stop="startFocusForTask(task)"
                   >
                     <IconPlayerPlay :size="12" :stroke-width="2.1" />
@@ -587,7 +593,7 @@
 
 <script setup lang="ts">
 import { locale, t } from '@/i18n'
-import { ref, computed, nextTick, onMounted, onUnmounted, onActivated, watch } from 'vue'
+import { ref, computed, nextTick, onMounted, onUnmounted, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import { ElNotification, ElMessageBox } from 'element-plus'
@@ -641,6 +647,7 @@ import {
   type ContinueLearningCard,
   type RecentLearningEntry,
 } from '@/services/recentLearningTracker'
+import { subscribeProjectionChange } from '@/services/localProjectionEvents'
 import { validateUploadFile } from '@/utils/filePreview'
 import TimelineMonthView from '@/components/timeline/TimelineMonthView.vue'
 import TimelineEventPopover, {
@@ -1493,7 +1500,7 @@ const handleAddTask = async (taskData: {
     subjectId: taskData.subjectId ?? undefined,
     location: taskData.location ?? undefined,
     scheduledAt: taskData.scheduledAt ?? undefined,
-    durationMinutes: taskData.durationMinutes || 60,
+    durationMinutes: taskData.durationMinutes ?? 30,
     dueAt: taskData.dueAt,
   })
 }
@@ -1676,7 +1683,7 @@ const handleDeleteTask = async (task: Task) => {
 }
 
 const startFocusForTask = (task: Task) => {
-  if (!task.id) return
+  if (!task.id || isCompletedTask(task) || task.status === 'cancelled') return
   taskPopoverVisible.value = false
   void router.push({ path: '/pomodoro', query: { taskId: task.id } })
 }
@@ -1725,6 +1732,8 @@ watch(
 onUnmounted(() => {
   hideZenTooltip()
   sessionCompletedTaskIds.value.clear()
+  unsubscribeProjectionChange?.()
+  unsubscribeProjectionChange = null
   window.removeEventListener('open-block-detail', handleOpenBlockDetailEvent)
   window.removeEventListener('auralis-review-local-updated', handleLocalReviewUpdated)
   window.removeEventListener(RECENT_LEARNING_EVENT, handleRecentLearningUpdated)
@@ -1852,22 +1861,20 @@ watch(
   },
 )
 
+let unsubscribeProjectionChange: (() => void) | null = null
+
 onMounted(async () => {
   window.addEventListener('open-block-detail', handleOpenBlockDetailEvent)
   window.addEventListener('auralis-review-local-updated', handleLocalReviewUpdated)
   window.addEventListener(RECENT_LEARNING_EVENT, handleRecentLearningUpdated)
+  unsubscribeProjectionChange = subscribeProjectionChange((change) => {
+    if (change.resourceTypes.has('REVIEW_STATE')) {
+      void loadDueReviewsSummary()
+    }
+  })
   resetToToday()
   refreshRecentEntries()
   await hydrateDashboardData()
-})
-
-onActivated(() => {
-  sessionCompletedTaskIds.value.clear()
-  resetToToday()
-  refreshRecentEntries()
-  if (!isHydratingDashboard) {
-    void loadDueReviewsSummary()
-  }
 })
 </script>
 
@@ -3252,22 +3259,22 @@ html.dark .scheduled-task-subject {
   justify-content: center;
 }
 
-.task-icon-btn:hover {
+.task-icon-btn:hover:not(:disabled) {
   color: var(--ink-primary);
   background: var(--surface-subtle);
 }
 
-.task-icon-btn.is-focus:hover {
+.task-icon-btn.is-focus:hover:not(:disabled) {
   color: var(--olive-accent);
   background: var(--color-primary-light);
 }
 
-.task-icon-btn.is-danger:hover {
+.task-icon-btn.is-danger:hover:not(:disabled) {
   color: #DC2626;
   background: rgba(220, 38, 38, 0.08);
 }
 
-html.dark .task-icon-btn.is-danger:hover {
+html.dark .task-icon-btn.is-danger:hover:not(:disabled) {
   color: #F87171;
   background: rgba(239, 68, 68, 0.18);
 }
