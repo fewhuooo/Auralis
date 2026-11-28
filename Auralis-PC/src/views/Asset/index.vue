@@ -444,18 +444,34 @@
                 {{ queueStats.total }}
               </span>
             </div>
-            <button
-              type="button"
-              class="queue-drawer-close"
-              title="收起解析队列"
-              aria-label="关闭文件解析队列"
-              @click="closeQueueDrawer"
-            >
-              <IconX :size="14" :stroke-width="2" />
-            </button>
+            <div class="queue-drawer-actions">
+              <button
+                type="button"
+                class="queue-drawer-icon-btn"
+                title="刷新解析进度"
+                aria-label="刷新解析进度"
+                :disabled="isRefreshingQueue || docStore.loading || !docStore.isRuntimeAvailable"
+                @click="refreshQueueDrawer"
+              >
+                <IconRefresh
+                  :size="14"
+                  :stroke-width="2"
+                  :class="{ 'is-spinning': isRefreshingQueue || docStore.loading }"
+                />
+              </button>
+              <button
+                type="button"
+                class="queue-drawer-icon-btn"
+                title="收起解析队列"
+                aria-label="关闭文件解析队列"
+                @click="closeQueueDrawer"
+              >
+                <IconX :size="14" :stroke-width="2" />
+              </button>
+            </div>
           </header>
           <div class="queue-drawer-body">
-            <DocumentProcessingCenter />
+            <DocumentProcessingCenter hide-header />
           </div>
         </aside>
       </Transition>
@@ -920,6 +936,7 @@ const SORT_OPTIONS: Array<{ field: SortField; label: string }> = [
 const NOTE_TYPE_KEYWORDS = new Set(['md', '.md', 'markdown', '笔记', 'md笔记'])
 
 const isQueueDrawerOpen = ref(false)
+const isRefreshingQueue = ref(false)
 const showSortMenu = ref(false)
 const contextMenu = ref<ContextMenuState | null>(null)
 const showMoveSubmenu = ref(false)
@@ -1223,7 +1240,7 @@ watch(
     selectedFolderId.value = null
     selectionAnchorKey.value = null
   },
-  { deep: true },
+  { deep: true, flush: 'sync' },
 )
 
 onMounted(async () => {
@@ -1279,6 +1296,19 @@ function toggleQueueDrawer() {
 
 function closeQueueDrawer() {
   isQueueDrawerOpen.value = false
+}
+
+async function refreshQueueDrawer() {
+  if (isRefreshingQueue.value) return
+  isRefreshingQueue.value = true
+  try {
+    await Promise.all([
+      docStore.refresh().catch(() => undefined),
+      sourceStore.loadSources().catch(() => undefined),
+    ])
+  } finally {
+    isRefreshingQueue.value = false
+  }
 }
 
 function selectFolderTile(subjectId: string) {
@@ -3235,7 +3265,14 @@ html.dark .queue-floating-drawer {
   font-weight: 600;
 }
 
-.queue-drawer-close {
+.queue-drawer-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.queue-drawer-icon-btn {
   width: 26px;
   height: 26px;
   border-radius: 7px;
@@ -3246,12 +3283,27 @@ html.dark .queue-floating-drawer {
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  transition: background-color 0.14s ease, color 0.14s ease;
+  transition: background-color 0.14s ease, color 0.14s ease, opacity 0.14s ease;
 }
 
-.queue-drawer-close:hover {
+.queue-drawer-icon-btn:hover:not(:disabled) {
   background: var(--asset-hover);
   color: var(--asset-text);
+}
+
+.queue-drawer-icon-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.queue-drawer-icon-btn .is-spinning {
+  animation: queue-spin 0.85s linear infinite;
+}
+
+@keyframes queue-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 .queue-drawer-body {
@@ -3267,16 +3319,6 @@ html.dark .queue-drawer-body :deep(.processing-center) {
   border-radius: 0;
   background: transparent;
   box-shadow: none;
-}
-
-.queue-drawer-body :deep(.processing-center h3) {
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--asset-text-muted);
-}
-
-.queue-drawer-body :deep(.processing-empty) {
-  padding: 18px 0 8px;
 }
 
 .queue-drawer-slide-enter-active,

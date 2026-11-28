@@ -1,6 +1,11 @@
 <template>
-  <section class="processing-center" aria-labelledby="processing-center-title">
-    <div class="processing-center-heading">
+  <section
+    class="processing-center"
+    :class="{ 'is-headless': props.hideHeader }"
+    :aria-labelledby="props.hideHeader ? undefined : 'processing-center-title'"
+    :aria-label="props.hideHeader ? t(messages.title) : undefined"
+  >
+    <div v-if="!props.hideHeader" class="processing-center-heading">
       <h3 id="processing-center-title">{{ t(messages.title) }}</h3>
       <button type="button" class="processing-refresh" :disabled="store.loading || !store.isRuntimeAvailable" @click="refresh">{{ t(messages.refresh) }}</button>
     </div>
@@ -89,6 +94,10 @@ import type { SourceFileModel } from '@/services/domainMappers'
 import { resumeActionErrorMessage } from '@/services/documentProcessing/manualSourceResume'
 import { sourceDetailLabel, sourcePhaseLabel } from '@/utils/documentProcessingStatus'
 import { copyOcrDiagnostics, formatOcrDiagnostics, updateCopyFeedback, type OcrDiagnosticsView } from '@/utils/ocrDiagnostics'
+
+const props = withDefaults(defineProps<{ hideHeader?: boolean }>(), {
+  hideHeader: false,
+})
 
 const messages = {
   title: { 'zh-CN': '文件解析进度', en: 'File processing', ja: 'ファイル処理の進捗' },
@@ -323,7 +332,9 @@ onUnmounted(() => { if (timer) clearInterval(timer) })
 .processing-refresh:hover:not(:disabled), .processing-actions button:hover:not(:disabled) { border-color: rgba(107, 123, 92, 0.35); background: var(--surface-subtle, #F4F3EF); color: #6B7B5C; }
 .processing-refresh:disabled, .processing-actions button:disabled { opacity: 0.45; cursor: not-allowed; }
 .processing-empty { padding: 24px 0 6px; color: var(--ink-muted, #8A8882); font-size: 13px; text-align: center; }
+.processing-center.is-headless .processing-empty { padding: 14px 0 8px; }
 .processing-list { display: grid; grid-template-columns: minmax(0, 1fr); width: 100%; min-width: 0; gap: 10px; margin-top: 14px; }
+.processing-center.is-headless .processing-list { margin-top: 0; }
 .processing-item { box-sizing: border-box; width: 100%; min-width: 0; max-width: 100%; padding: 12px 14px; border-radius: 10px; background: var(--surface-subtle, #F4F3EF); border: 1px solid var(--hairline-divider, #F2F1EC); }
 .processing-item-main, .processing-item-meta { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-width: 0; width: 100%; }
 .processing-item-main strong { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-primary, #2C2E2B); font-size: 13px; font-weight: 600; }

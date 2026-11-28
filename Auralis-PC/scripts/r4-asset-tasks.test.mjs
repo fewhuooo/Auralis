@@ -201,6 +201,8 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
     const notifications = []
     const createdCalls = []
     const routePushes = []
+    let docRefreshCalls = 0
+    let sourceLoadCalls = 0
     const exportClicks = []
     const exportCreatedUrls = []
     const exportRevokedUrls = []
@@ -352,7 +354,10 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
 
     const sourceStoreMock = {
       sources: mockSources.value,
-      loadSources: async () => mockSources.value,
+      loadSources: async () => {
+        sourceLoadCalls += 1
+        return mockSources.value
+      },
       createFileSource: async (subjectId, name, assetId, _outline, assetSizeBytes) => {
         const nextItem = {
           id: `created-${createdCalls.length + 1}`,
@@ -461,10 +466,13 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
           handleWindowPointerDown,
           handleWindowKeydown,
           isQueueDrawerOpen,
+          isRefreshingQueue,
           queueDrawerRef,
           queueTriggerRef,
           toggleQueueDrawer,
           closeQueueDrawer,
+          refreshQueueDrawer,
+          handleWindowScroll,
           showSortMenu,
           enterSubjectFolder,
           navigateToAll,
@@ -491,7 +499,9 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
         get jobs() { return mockDocJobs.value },
         pausedDraftSourceIds: [],
         localOcrProgressBySource: {},
-        refresh: async () => {},
+        refresh: async () => {
+          docRefreshCalls += 1
+        },
       }),
       note => notifications.push(note),
       sourcePhaseLabel,
@@ -736,7 +746,19 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
 
     ctrl.toggleQueueDrawer()
     assert.equal(ctrl.isQueueDrawerOpen.value, true)
+    const docRefreshBefore = docRefreshCalls
+    const sourceLoadBefore = sourceLoadCalls
+    await ctrl.refreshQueueDrawer()
+    assert.equal(docRefreshCalls, docRefreshBefore + 1)
+    assert.equal(sourceLoadCalls, sourceLoadBefore + 1)
+    assert.equal(ctrl.isRefreshingQueue.value, false)
+    assert.equal(ctrl.isQueueDrawerOpen.value, true)
     ctrl.toggleQueueDrawer()
+    assert.equal(ctrl.isQueueDrawerOpen.value, false)
+
+    ctrl.toggleQueueDrawer()
+    assert.equal(ctrl.isQueueDrawerOpen.value, true)
+    ctrl.navigateToAll()
     assert.equal(ctrl.isQueueDrawerOpen.value, false)
   } finally {
     loader.deregister()
