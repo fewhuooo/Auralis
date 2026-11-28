@@ -47,6 +47,7 @@ import {
   isScheduledIntervalEnded,
   isScheduledTaskPast,
 } from '@/services/taskViewRules'
+import { useAuthStore } from '@/store/useAuthStore'
 import { useSubjectStore } from '@/store/useSubjectStore'
 import { useTaskStore, type Task } from '@/store/useTaskStore'
 
@@ -103,6 +104,7 @@ interface DragConfirmState {
 
 const route = useRoute()
 const router = useRouter()
+const authStore = useAuthStore()
 const taskStore = useTaskStore()
 const subjectStore = useSubjectStore()
 const { allTasks, pendingTasks, currentNow, isLoading } = storeToRefs(taskStore)
@@ -144,7 +146,10 @@ const popoverAnchor = ref<PopoverAnchor | null>(null)
 const popoverPrefillDateKey = ref<string | undefined>(undefined)
 const popoverPrefillStartMin = ref<number | undefined>(undefined)
 const popoverPrefillDurationMin = ref<number | undefined>(undefined)
+const popoverDefaultScheduled = ref(true)
 const isSavingPopover = ref(false)
+const togglingTaskId = ref<string | null>(null)
+const deletingTaskId = ref<string | null>(null)
 
 const dragConfirm = ref<DragConfirmState>({
   visible: false,
@@ -378,19 +383,27 @@ function handleMonthDropPending(dateKey: string): void {
   })
 }
 
-function openCreatePopover(prefill?: { dateKey?: string; startMin?: number; durationMin?: number; anchorEl?: HTMLElement | null }): void {
+function openCreatePopover(prefill?: {
+  dateKey?: string
+  startMin?: number
+  durationMin?: number
+  anchorEl?: HTMLElement | null
+  placement?: 'right' | 'left'
+}): void {
   popoverMode.value = 'create'
   popoverTask.value = null
+  popoverDefaultScheduled.value = true
   popoverPrefillDateKey.value = prefill?.dateKey
   popoverPrefillStartMin.value = prefill?.startMin
   popoverPrefillDurationMin.value = prefill?.durationMin
-  popoverAnchor.value = prefill?.anchorEl ? toAnchorRect(prefill.anchorEl, 'right') : null
+  popoverAnchor.value = prefill?.anchorEl ? toAnchorRect(prefill.anchorEl, prefill.placement ?? 'right') : null
   popoverVisible.value = true
 }
 
 function openEditPopover(task: Task, anchorEl?: HTMLElement | null, placement: 'right' | 'left' = 'right'): void {
   popoverMode.value = 'edit'
   popoverTask.value = task
+  popoverDefaultScheduled.value = Boolean(task.scheduledAt)
   popoverPrefillDateKey.value = undefined
   popoverPrefillStartMin.value = undefined
   popoverPrefillDurationMin.value = undefined
@@ -453,6 +466,7 @@ const handleCreateTask = async (taskData: {
 
 async function handleSavePopover(payload: PopoverSavePayload): Promise<void> {
   if (isSavingPopover.value) return
+  const expectedGeneration = authStore.loginGeneration
   isSavingPopover.value = true
   try {
     if (payload.mode === 'create') {
@@ -465,6 +479,7 @@ async function handleSavePopover(payload: PopoverSavePayload): Promise<void> {
         durationMinutes: payload.durationMinutes,
         dueAt: payload.dueAt ?? undefined,
       })
+      if (authStore.loginGeneration !== expectedGeneration) return
       popoverVisible.value = false
       ElNotification({
         type: 'success',
@@ -488,8 +503,10 @@ async function handleSavePopover(payload: PopoverSavePayload): Promise<void> {
           }
         : {}),
     })
+    if (authStore.loginGeneration !== expectedGeneration) return
     popoverVisible.value = false
   } catch (error) {
+    if (authStore.loginGeneration !== expectedGeneration) return
     ElNotification({
       type: 'error',
       title: t({ 'zh-CN': '保存失败', en: 'Save failed', ja: '保存に失敗しました' }),
@@ -501,57 +518,81 @@ async function handleSavePopover(payload: PopoverSavePayload): Promise<void> {
 }
 
 async function handleToggleComplete(task: Task): Promise<void> {
+  if (togglingTaskId.value === task.id) return
+  const expectedGeneration = authStore.loginGeneration
+  togglingTaskId.value = task.id
   const nextStatus = isCompletedTask(task) ? 'pending' : 'completed'
   try {
     await taskStore.updateTaskStatus(task.id, nextStatus)
+    if (authStore.loginGeneration !== expectedGeneration) return
     if (popoverTask.value?.id === task.id) {
       popoverVisible.value = false
     }
   } catch (error) {
+    if (authStore.loginGeneration !== expectedGeneration) return
     ElNotification({
       type: 'error',
       title: t({ 'zh-CN': '状态更新失败', en: 'Status update failed', ja: 'ステータス更新失敗' }),
       message: error instanceof Error ? error.message : String(error),
     })
+  } finally {
+    if (togglingTaskId.value === task.id) {
+      togglingTaskId.value = null
+    }
   }
 }
 
 async function handleUnscheduleTask(task: Task): Promise<void> {
   if (isImmutableTask(task)) return
   if (unschedulingTaskId.value === task.id) return
+  const expectedGeneration = authStore.loginGeneration
   unschedulingTaskId.value = task.id
   try {
     await taskStore.unscheduleTask(task.id)
+    if (authStore.loginGeneration !== expectedGeneration) return
     if (popoverTask.value?.id === task.id) {
       popoverVisible.value = false
     }
   } catch (error) {
+    if (authStore.loginGeneration !== expectedGeneration) return
     ElNotification({
       type: 'error',
       title: t({ 'zh-CN': '移回待办失败', en: 'Unschedule failed', ja: '未配置への移動失敗' }),
       message: error instanceof Error ? error.message : String(error),
     })
   } finally {
-    unschedulingTaskId.value = null
+    if (unschedulingTaskId.value === task.id) {
+      unschedulingTaskId.value = null
+    }
   }
 }
 
 async function handleDeleteTask(task: Task): Promise<void> {
+  if (deletingTaskId.value === task.id) return
+  const expectedGeneration = authStore.loginGeneration
+  deletingTaskId.value = task.id
   try {
     await taskStore.deleteTask(task.id)
+    if (authStore.loginGeneration !== expectedGeneration) return
     if (popoverTask.value?.id === task.id) {
       popoverVisible.value = false
     }
   } catch (error) {
+    if (authStore.loginGeneration !== expectedGeneration) return
     ElNotification({
       type: 'error',
       title: t({ 'zh-CN': '删除失败', en: 'Delete failed', ja: '削除に失敗しました' }),
       message: error instanceof Error ? error.message : String(error),
     })
+  } finally {
+    if (deletingTaskId.value === task.id) {
+      deletingTaskId.value = null
+    }
   }
 }
 
 function handleStartPomodoro(task: Task): void {
+  if (isCompletedTask(task) || task.status === 'cancelled') return
   popoverVisible.value = false
   void router.push({ path: '/pomodoro', query: { taskId: task.id } })
 }
@@ -1159,7 +1200,11 @@ onBeforeUnmount(() => {
             </button>
           </div>
 
-          <button type="button" class="new-event-btn" @click="openCreatePopover()">
+          <button
+            type="button"
+            class="new-event-btn"
+            @click="openCreatePopover({ anchorEl: $event.currentTarget as HTMLElement, placement: 'left' })"
+          >
             <IconPlus :size="15" />
             <span>{{ t({ 'zh-CN': '新建', en: 'New Event', ja: '新規予定' }) }}</span>
           </button>
@@ -1390,6 +1435,7 @@ onBeforeUnmount(() => {
       :prefill-date-key="popoverPrefillDateKey"
       :prefill-start-minutes="popoverPrefillStartMin"
       :prefill-duration-minutes="popoverPrefillDurationMin"
+      :default-scheduled="popoverDefaultScheduled"
       :subjects="subjectOptions"
       :all-tasks="allTasks"
       :current-now="currentNow"

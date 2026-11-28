@@ -526,6 +526,7 @@ async function setupTimeline(testContext, storeOverrides) {
     '@/components/timeline/TimelineMonthView.vue': {},
     '@/components/timeline/TimelineEventPopover.vue': {},
     '@/components/timeline/TimelineDragConfirmModal.vue': {},
+    '@/store/useAuthStore': { useAuthStore: () => reactive({ loginGeneration: 1 }) },
     '@/store/useSubjectStore': { useSubjectStore: () => reactive({ subjects: ref([]) }) },
     '@/store/useTaskStore': { useTaskStore: () => store },
     '@/services/taskViewRules': await import('../src/services/taskViewRules.ts'),
@@ -554,6 +555,9 @@ async function setupPopover(testContext, initialProps = {}) {
   const taskSchedulePlanner = await import('../src/services/taskSchedulePlanner.ts')
   const modules = {
     vue: { computed, defineComponent, nextTick, onBeforeUnmount() {}, reactive, ref, watch },
+    'element-plus': { ElDatePicker: {} },
+    'element-plus/theme-chalk/el-date-picker.css': {},
+    'element-plus/theme-chalk/el-date-picker-panel.css': {},
     '@tabler/icons-vue': {},
     '@/i18n': { locale, t },
     '@/services/taskViewRules': taskViewRules,
@@ -726,8 +730,10 @@ test('TimelineEventPopover validates past/invalid times, preserves untouched due
 
 test('TimelineEventPopover supports unscheduled duration customization, validation, edit persistence, and schedule toggle sync', async (t) => {
   assert.match(timelineEventPopover, /<form class="popover-form" novalidate @submit\.prevent="handleSubmit">/)
-  assert.match(timelineEventPopover, /class="popover-control duration-number-input"/)
-  assert.match(timelineEventPopover, /step="1"[\s\S]*?class="popover-control duration-number-input"/)
+  assert.doesNotMatch(timelineEventPopover, /放入待办池/)
+  assert.match(timelineEventPopover, /class="mode-tabs"/)
+  assert.match(timelineEventPopover, /class="duration-number-input"/)
+  assert.match(timelineEventPopover, /step="1"[\s\S]*?class="duration-number-input"/)
 
   // 1. Custom unscheduled duration emits on create (including non-multiple-of-5) and rejects invalid values
   const createCase = await setupPopover(t, {
@@ -1328,3 +1334,122 @@ async function setupDashboard(testContext, storeOverrides) {
     triggerUnmounted: () => unmountedHandlers.forEach((fn) => fn()),
   }
 }
+
+test('TimelineEventPopover mode tabs, duration stepper, subject menu, and null dueDate clearing behave cleanly', async (t) => {
+  const popover = await setupPopover(t, {
+    mode: 'create',
+    defaultScheduled: true,
+    subjects: [{ id: 'subj-math', name: '高等数学' }],
+    currentNow: new Date(2026, 10, 13, 10, 0),
+  })
+
+  assert.equal(popover.vm.form.isScheduled, true)
+  popover.vm.setScheduleMode(false)
+  assert.equal(popover.vm.form.isScheduled, false)
+
+  popover.vm.adjustDuration(-100)
+  assert.equal(popover.vm.form.durationMinutes, 5)
+  popover.vm.adjustDuration(999)
+  assert.equal(popover.vm.form.durationMinutes, 480)
+  popover.vm.form.durationMinutes = 40
+  popover.vm.adjustDuration(-5)
+  assert.equal(popover.vm.form.durationMinutes, 35)
+
+  popover.vm.subjectMenuOpen.value = true
+  popover.vm.selectSubject('subj-math')
+  assert.equal(popover.vm.form.subjectId, 'subj-math')
+  assert.equal(popover.vm.subjectMenuOpen.value, false)
+
+  popover.vm.setScheduleMode(true)
+  assert.equal(popover.vm.form.isScheduled, true)
+
+  const editClearedDue = await setupPopover(t, {
+    mode: 'edit',
+    task: {
+      id: 'todo-clear-due',
+      title: 'Review formulas',
+      status: 'pending',
+      durationMinutes: 30,
+      dueAt: '2026-11-18T15:59:59.999Z',
+    },
+    currentNow: new Date(2026, 10, 13, 10, 0),
+  })
+  editClearedDue.vm.form.dueDate = null
+  editClearedDue.vm.handleSubmit()
+  assert.equal(editClearedDue.emitted.length, 1)
+  assert.equal(editClearedDue.emitted[0].payload.dueAt, null)
+
+  const lockedCompleted = await setupPopover(t, {
+    mode: 'edit',
+    task: {
+      id: 'completed-lock-1',
+      title: 'Done event',
+      status: 'completed',
+      scheduledAt: new Date(2026, 10, 14, 14, 0).toISOString(),
+      durationMinutes: 60,
+    },
+    currentNow: new Date(2026, 10, 13, 10, 0),
+  })
+  lockedCompleted.vm.setScheduleMode(false)
+  assert.equal(lockedCompleted.vm.form.isScheduled, true)
+})
+
+test('Timeline popover integration sets defaultScheduled, placement, and blocks duplicate/completed actions', async (t) => {
+  let resolveToggle
+  const toggleCalls = []
+  const scheduledTask = {
+    id: 'sched-1',
+    title: 'Active Slot',
+    status: 'scheduled',
+    scheduledAt: new Date(2026, 10, 13, 14, 0).toISOString(),
+    durationMinutes: 60,
+  }
+  const completedTask = {
+    id: 'done-1',
+    title: 'Finished Task',
+    status: 'completed',
+  }
+  const pendingTask = {
+    id: 'todo-1',
+    title: 'Todo Item',
+    status: 'pending',
+  }
+
+  const { page } = await setupTimeline(t, {
+    currentNow: ref(new Date(2026, 10, 13, 10, 0)),
+    allTasks: ref([scheduledTask, completedTask, pendingTask]),
+    pendingTasks: ref([pendingTask]),
+    updateTaskStatus: (taskId, status) => new Promise((resolve) => {
+      toggleCalls.push({ taskId, status })
+      resolveToggle = resolve
+    }),
+  })
+
+  page.openCreatePopover({
+    anchorEl: { getBoundingClientRect: () => ({ top: 40, left: 1000, right: 1080, bottom: 72 }) },
+    placement: 'left',
+  })
+  assert.equal(page.popoverVisible.value, true)
+  assert.equal(page.popoverDefaultScheduled.value, true)
+  assert.equal(page.popoverAnchor.value.placement, 'left')
+
+  page.openEditPopover(pendingTask)
+  assert.equal(page.popoverDefaultScheduled.value, false)
+
+  page.openEditPopover(scheduledTask)
+  assert.equal(page.popoverDefaultScheduled.value, true)
+
+  // Completed/cancelled tasks cannot trigger handleStartPomodoro
+  page.popoverVisible.value = true
+  page.handleStartPomodoro(completedTask)
+  assert.equal(page.popoverVisible.value, true)
+
+  // In-flight handleToggleComplete blocks duplicate clicks until settled
+  const firstToggle = page.handleToggleComplete(scheduledTask)
+  const secondToggle = page.handleToggleComplete(scheduledTask)
+  assert.equal(toggleCalls.length, 1)
+  resolveToggle()
+  await Promise.all([firstToggle, secondToggle])
+  assert.equal(page.togglingTaskId.value, null)
+  assert.equal(page.popoverVisible.value, false)
+})
