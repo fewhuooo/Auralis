@@ -1803,6 +1803,7 @@ onActivated(() => {
   --ink-primary: #2C2E2B;
   --ink-secondary: #5C5B56;
   --ink-muted: #8A8882;
+  --todo-row-hover: #FAF9F7;
 }
 
 html.dark .dashboard-container {
@@ -1824,6 +1825,7 @@ html.dark .dashboard-container {
   --ink-primary: #ECEAE4;
   --ink-secondary: #C4C1B8;
   --ink-muted: #8E8B83;
+  --todo-row-hover: #292826;
 }
 
 /* Custom Subtle Light Tooltip (Viewport-Clamped, Replaces Native Black Title Popups) */
@@ -3118,11 +3120,7 @@ html.dark .task-icon-btn.is-danger:hover {
 }
 
 .todo-item:hover {
-  background: rgba(0, 0, 0, 0.02);
-}
-
-html.dark .todo-item:hover {
-  background: rgba(255, 255, 255, 0.03);
+  background: var(--todo-row-hover);
 }
 
 .todo-item.is-completed {
@@ -3220,9 +3218,9 @@ html.dark .todo-due-badge.is-overdue {
 .todo-item-actions {
   position: absolute;
   right: 0;
-  background: var(--surface-card);
+  background: linear-gradient(to right, transparent 0%, var(--surface-card) 12px);
   border-radius: 6px;
-  padding: 2px 0 2px 6px;
+  padding: 2px 0 2px 14px;
   display: inline-flex;
   align-items: center;
   gap: 2px;
@@ -3230,6 +3228,10 @@ html.dark .todo-due-badge.is-overdue {
   opacity: 0;
   pointer-events: none;
   transition: opacity 0.14s ease;
+}
+
+.todo-item:hover .todo-item-actions {
+  background: linear-gradient(to right, transparent 0%, var(--todo-row-hover) 12px);
 }
 
 .todo-item:hover .todo-item-actions,
@@ -3331,7 +3333,8 @@ html.dark .todo-due-badge.is-overdue {
     pointer-events: auto;
   }
 
-  .todo-item-actions {
+  .todo-item-actions,
+  .todo-item:hover .todo-item-actions {
     position: static;
     background: transparent;
     padding: 0;

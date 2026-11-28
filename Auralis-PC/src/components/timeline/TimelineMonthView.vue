@@ -252,21 +252,6 @@ function handleCellDrop(event: DragEvent, dateKey: string): void {
   grid-template-columns: repeat(7, minmax(0, 1fr));
   overflow-y: auto;
   overflow-x: hidden;
-  scrollbar-width: thin;
-  scrollbar-color: rgba(139, 154, 110, 0.32) transparent;
-}
-
-.month-grid-cells::-webkit-scrollbar {
-  width: 5px;
-}
-
-.month-grid-cells::-webkit-scrollbar-thumb {
-  background: rgba(139, 154, 110, 0.32);
-  border-radius: 999px;
-}
-
-.month-grid-cells::-webkit-scrollbar-track {
-  background: transparent;
 }
 
 .month-day-cell {

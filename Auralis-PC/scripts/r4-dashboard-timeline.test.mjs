@@ -742,8 +742,9 @@ test('Timeline pointer move, resize-bottom, resize-top, create, and pool unsched
     durationMinutes: 60,
   }
 
+  const currentNow = ref(new Date(2026, 10, 13, 12, 0))
   const { page, notifications, mockWindow } = await setupTimeline(t, {
-    currentNow: new Date(2026, 10, 13, 12, 0),
+    currentNow,
     allTasks: ref([activeTask]),
     scheduleTask: async (taskId, scheduledAt, durationMinutes) => {
       scheduleCalls.push({ taskId, scheduledAt, durationMinutes })
@@ -879,6 +880,25 @@ test('Timeline pointer move, resize-bottom, resize-top, create, and pool unsched
   assert.equal(page.popoverPrefillDateKey.value, fridayKey)
   assert.equal(page.popoverPrefillStartMin.value, 16 * 60)
   assert.equal(page.popoverPrefillDurationMin.value, 90)
+  page.popoverVisible.value = false
+
+  // 7. Confirm modal re-checks immutability if task's scheduled interval ends before clicking confirm
+  page.beginCardPointerAction(
+    { button: 0, clientX: colCenterX(fridayIdx), clientY: 14 * 60 + 10, currentTarget: fakeCardEl },
+    'move',
+    eventItem,
+    fridayKey,
+  )
+  mockWindow.dispatchMouse('mousemove', { clientX: colCenterX(fridayIdx + 1), clientY: 16 * 60 })
+  mockWindow.dispatchMouse('mouseup', {})
+  assert.equal(page.dragConfirm.value.visible, true)
+
+  currentNow.value = new Date(2026, 10, 13, 15, 5)
+  await page.handleConfirmScheduleChange()
+  assert.equal(scheduleCalls.length, 1)
+  assert.equal(page.dragConfirm.value.visible, true)
+  assert.equal(Boolean(page.dragConfirm.value.errorMessage), true)
+  page.handleCancelScheduleChange()
 })
 
 test('taskSchedulePlanner provides month grid, single day, date parsing, and date-specific free-slot helpers', async () => {

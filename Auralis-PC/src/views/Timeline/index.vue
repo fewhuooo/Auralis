@@ -281,7 +281,6 @@ function isImmutableTask(task: Task): boolean {
   return (
     isCompletedTask(task)
     || isCancelledTask(task)
-    || isScheduledCompletionLocked(task, currentNow.value)
     || isScheduledIntervalEnded(task, currentNow.value)
   )
 }
@@ -613,6 +612,15 @@ function handleQuickPlacePending(task: Task): void {
 async function handleConfirmScheduleChange(): Promise<void> {
   const state = dragConfirm.value
   if (!state.task || state.saving) return
+  const latestTask = allTasks.value.find((item) => item.id === state.task?.id) ?? state.task
+  if (isImmutableTask(latestTask)) {
+    state.errorMessage = t({
+      'zh-CN': '任务时段已结束或已锁定，无法修改排期',
+      en: 'Task slot has ended or is locked; schedule cannot be changed',
+      ja: '期間終了またはロック済みのため予定を変更できません',
+    })
+    return
+  }
 
   state.saving = true
   state.errorMessage = ''
