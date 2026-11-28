@@ -323,74 +323,6 @@
               </div>
             </div>
 
-            <div class="blocks-filter-bar" role="region" aria-label="知识块筛选与排序">
-              <div class="blocks-filter-group">
-                <select
-                  v-model="blockSourceFilter"
-                  class="blocks-filter-select"
-                  aria-label="按来源筛选"
-                >
-                  <option value="ALL">全部来源</option>
-                  <option v-for="source in blockSourceOptions" :key="source" :value="source">
-                    {{ source }}
-                  </option>
-                </select>
-
-                <select
-                  v-model="blockReviewStateFilter"
-                  class="blocks-filter-select"
-                  aria-label="按掌握状态筛选"
-                  :disabled="!blockReviewStatesLoaded"
-                >
-                  <option value="ALL">全部状态</option>
-                  <option value="learning">待学习</option>
-                  <option value="due">待复习</option>
-                  <option value="reviewing">复习中</option>
-                  <option value="mastered">已掌握</option>
-                </select>
-
-                <select
-                  v-model="blockSortBy"
-                  class="blocks-filter-select"
-                  aria-label="排序方式"
-                >
-                  <option value="newest">最近更新</option>
-                  <option value="title">按标题排序</option>
-                  <option value="source">按来源排序</option>
-                </select>
-              </div>
-
-              <div class="blocks-filter-colors">
-                <button
-                  type="button"
-                  class="blocks-color-all-btn"
-                  :class="{ 'is-active': blockColorFilter === 'ALL' }"
-                  @click="blockColorFilter = 'ALL'"
-                >
-                  全色
-                </button>
-                <button
-                  v-for="color in themeColors"
-                  :key="color.value"
-                  type="button"
-                  class="blocks-color-dot-btn"
-                  :class="{ 'is-active': blockColorFilter === color.value }"
-                  :style="{ backgroundColor: color.value }"
-                  :title="`颜色：${color.name}`"
-                  :aria-label="`筛选颜色：${color.name}`"
-                  @click="blockColorFilter = blockColorFilter === color.value ? 'ALL' : color.value"
-                ></button>
-                <button
-                  v-if="hasActiveBlockFilters"
-                  type="button"
-                  class="blocks-filter-reset-btn"
-                  @click="resetBlockFilters"
-                >
-                  重置筛选
-                </button>
-              </div>
-            </div>
-            
             <div class="blocks-grid" v-if="filteredBlocks.length > 0">
               <div
                 v-for="block in filteredBlocks"
@@ -2168,14 +2100,8 @@ const handleOutlineAi = async () => {
 
 // ===== Knowledge Blocks =====
 type BlockReviewStateTag = 'learning' | 'due' | 'reviewing' | 'mastered'
-type BlockReviewFilter = 'ALL' | BlockReviewStateTag
-type BlockSortOption = 'newest' | 'title' | 'source'
 
 const blockSearchQuery = ref('')
-const blockSourceFilter = ref<string>('ALL')
-const blockColorFilter = ref<string>('ALL')
-const blockReviewStateFilter = ref<BlockReviewFilter>('ALL')
-const blockSortBy = ref<BlockSortOption>('newest')
 
 const subjectBlocks = computed(() => recentBlocks.value.filter(b => b.subjectId === subjectId.value))
 const blockReviewStatesLoaded = computed(() => reviewStore.subjectStatesLoadedBySubjectId[subjectId.value] === true)
@@ -2215,61 +2141,15 @@ const blockReviewStateLabel = (tag: BlockReviewStateTag): string => {
   }
 }
 
-const blockSourceOptions = computed(() => {
-  const seen = new Set<string>()
-  const list: string[] = []
-  for (const block of subjectBlocks.value) {
-    const src = block.source?.trim()
-    if (src && !seen.has(src)) {
-      seen.add(src)
-      list.push(src)
-    }
-  }
-  return list.sort((a, b) => a.localeCompare(b, 'zh-CN'))
-})
-
-const hasActiveBlockFilters = computed(() =>
-  Boolean(blockSearchQuery.value.trim())
-  || blockSourceFilter.value !== 'ALL'
-  || blockColorFilter.value !== 'ALL'
-  || blockReviewStateFilter.value !== 'ALL'
-  || blockSortBy.value !== 'newest',
-)
-
-const resetBlockFilters = () => {
-  blockSearchQuery.value = ''
-  blockSourceFilter.value = 'ALL'
-  blockColorFilter.value = 'ALL'
-  blockReviewStateFilter.value = 'ALL'
-  blockSortBy.value = 'newest'
-}
-
 const filteredBlocks = computed(() => {
   const q = blockSearchQuery.value.trim().toLowerCase()
-  const filtered = subjectBlocks.value.filter((block) => {
-    if (q && !(block.title?.toLowerCase().includes(q)) && !(block.content?.toLowerCase().includes(q))) {
-      return false
-    }
-    if (blockSourceFilter.value !== 'ALL' && (block.source?.trim() || '') !== blockSourceFilter.value) {
-      return false
-    }
-    if (blockColorFilter.value !== 'ALL' && (block.color || '') !== blockColorFilter.value) {
-      return false
-    }
-    if (blockReviewStateFilter.value !== 'ALL' && blockReviewStatesLoaded.value) {
-      if (blockReviewStateById.value[block.id] !== blockReviewStateFilter.value) {
-        return false
-      }
-    }
-    return true
-  })
-
-  if (blockSortBy.value === 'title') {
-    return [...filtered].sort((a, b) => (a.title || '').localeCompare(b.title || '', 'zh-CN'))
-  }
-  if (blockSortBy.value === 'source') {
-    return [...filtered].sort((a, b) => (a.source || '').localeCompare(b.source || '', 'zh-CN'))
-  }
+  const filtered = q
+    ? subjectBlocks.value.filter(
+        (block) =>
+          Boolean(block.title?.toLowerCase().includes(q))
+          || Boolean(block.content?.toLowerCase().includes(q)),
+      )
+    : subjectBlocks.value
   return [...filtered].sort((a, b) => {
     const ta = Date.parse(a.updatedAt || a.createdAt || a.time || '')
     const tb = Date.parse(b.updatedAt || b.createdAt || b.time || '')
@@ -4264,7 +4144,7 @@ watch(() => subjectId.value, () => {
   renamingSessionId.value = null
   renamingSessionTitle.value = ''
   dismissedLockedBannerKey.value = null
-  resetBlockFilters()
+  blockSearchQuery.value = ''
   void noteStore.loadLocalNotes()
 })
 
@@ -7635,96 +7515,6 @@ html.dark .chat-footer-btn {
   color: #ffffff;
 }
 
-.blocks-filter-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 10px;
-  margin-bottom: 18px;
-  flex-shrink: 0;
-}
-
-.blocks-filter-group {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.blocks-filter-select {
-  height: 30px;
-  padding: 0 10px;
-  border-radius: 8px;
-  border: 1px solid var(--card-border-subtle);
-  background: var(--surface-subtle);
-  color: var(--text-primary);
-  font-size: 12px;
-  font-weight: 500;
-  outline: none;
-  cursor: pointer;
-}
-
-.blocks-filter-select:focus {
-  border-color: var(--color-primary-accent, #8B9A6E);
-}
-
-.blocks-filter-select:disabled {
-  opacity: 0.55;
-  cursor: not-allowed;
-}
-
-.blocks-filter-colors {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.blocks-color-all-btn {
-  height: 26px;
-  padding: 0 9px;
-  border-radius: 999px;
-  border: 1px solid var(--border-subtle);
-  background: transparent;
-  color: var(--text-muted);
-  font-size: 11.5px;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.blocks-color-all-btn.is-active {
-  border-color: var(--color-primary-accent, #8B9A6E);
-  background: rgba(139, 154, 110, 0.14);
-  color: var(--color-sage-dark, #5c6b44);
-}
-
-.blocks-color-dot-btn {
-  width: 18px;
-  height: 18px;
-  border-radius: 50%;
-  border: 1.5px solid var(--border-default, rgba(0, 0, 0, 0.14));
-  cursor: pointer;
-  transition: transform 0.14s ease, box-shadow 0.14s ease;
-}
-
-.blocks-color-dot-btn.is-active {
-  transform: scale(1.16);
-  border-color: var(--color-primary-accent, #8B9A6E);
-  box-shadow: 0 0 0 2px rgba(139, 154, 110, 0.25);
-}
-
-.blocks-filter-reset-btn {
-  height: 26px;
-  padding: 0 9px;
-  border-radius: 6px;
-  border: none;
-  background: rgba(139, 154, 110, 0.12);
-  color: var(--color-sage-dark, #5c6b44);
-  font-size: 11.5px;
-  font-weight: 600;
-  cursor: pointer;
-}
-
 .block-review-badge {
   display: inline-flex;
   align-items: center;
@@ -7751,13 +7541,6 @@ html.dark .chat-footer-btn {
   color: var(--color-sage-dark, #4f6038);
 }
 
-html.dark .blocks-filter-select {
-  background: var(--color-bg-secondary, #252422);
-  border-color: rgba(255, 255, 255, 0.1);
-}
-
-html.dark .blocks-color-all-btn.is-active,
-html.dark .blocks-filter-reset-btn,
 html.dark .block-review-badge {
   color: #b8cca9;
 }
