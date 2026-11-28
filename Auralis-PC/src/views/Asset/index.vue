@@ -132,7 +132,7 @@
               <IconFiles :size="16" :stroke-width="1.9" />
               <span class="nav-label">全部文件</span>
             </span>
-            <span class="nav-count">{{ totalFileCount }}</span>
+            <span class="nav-count">{{ totalItemCount }}</span>
           </button>
 
           <div class="sidebar-section-title">学科文件夹</div>
@@ -157,7 +157,7 @@
                 <component :is="getSubjectIconComponent(subject.icon)" :size="16" :stroke-width="1.9" />
                 <span class="nav-label" :title="subject.name">{{ subject.name }}</span>
               </span>
-              <span class="nav-count">{{ fileCountBySubject.get(subject.id) || 0 }}</span>
+              <span class="nav-count">{{ subjectSortStats.get(subject.id)?.totalCount || 0 }}</span>
             </button>
           </div>
         </div>
@@ -196,7 +196,7 @@
         <!-- Medium-Icon Grid Explorer -->
         <div v-else class="grid-scroll" @click.self="handleStageBackgroundClick">
           <div
-            v-if="visibleSubjectFolders.length === 0 && displayedFiles.length === 0"
+            v-if="visibleSubjectFolders.length === 0 && displayedItems.length === 0"
             class="empty-stage"
             @click.self="handleStageBackgroundClick"
           >
@@ -261,32 +261,32 @@
                 </svg>
               </div>
               <div class="tile-title" :title="subject.name">{{ subject.name }}</div>
-              <div class="tile-meta">{{ fileCountBySubject.get(subject.id) || 0 }} 个文件</div>
+              <div class="tile-meta">{{ formatFolderMeta(subject.id) }}</div>
             </div>
 
-            <!-- Source files in medium-icon cards -->
+            <!-- Source files and MD notes in medium-icon cards -->
             <div
-              v-for="file in displayedFiles"
-              :key="file.id"
+              v-for="item in displayedItems"
+              :key="item.key"
               class="explorer-tile file-tile"
               :class="{
-                'is-selected': selectedFileIdSet.has(file.id),
-                'is-previewing': previewSourceId === file.id,
-                'is-dragging': draggingFileIdSet.has(file.id),
+                'is-selected': selectedItemKeySet.has(item.key),
+                'is-previewing': activePreviewKey === item.key,
+                'is-dragging': draggingItemKeySet.has(item.key),
               }"
               tabindex="0"
-              draggable="true"
-              @click.stop="handleFileClick($event, file)"
-              @dblclick.stop="openFilePreview(file)"
-              @contextmenu.prevent.stop="openFileContextMenu($event, file)"
-              @keydown.enter.prevent="openFilePreview(file)"
-              @dragstart="handleFileDragStart($event, file)"
-              @dragend="handleFileDragEnd"
+              :draggable="item.kind === 'file' || item.note.noteKind === 'STANDALONE'"
+              @click.stop="handleItemClick($event, item)"
+              @dblclick.stop="openItemPreview(item)"
+              @contextmenu.prevent.stop="openItemContextMenu($event, item)"
+              @keydown.enter.prevent="openItemPreview(item)"
+              @dragstart="handleItemDragStart($event, item)"
+              @dragend="handleItemDragEnd"
             >
               <div class="tile-glyph-wrap">
                 <svg
                   class="doc-svg"
-                  :class="`tone-${resolveIconTone(file)}`"
+                  :class="item.kind === 'note' ? 'tone-md' : `tone-${resolveIconTone(item.file)}`"
                   viewBox="0 0 56 64"
                   fill="none"
                   aria-hidden="true"
@@ -305,28 +305,30 @@
                     text-anchor="middle"
                     class="doc-ext-label"
                   >
-                    {{ formatExtBadge(file) }}
+                    {{ item.kind === 'note' ? 'MD' : formatExtBadge(item.file) }}
                   </text>
                 </svg>
 
-                <!-- Non-READY status dot/badge only -->
-                <span
-                  v-if="getIngestionStateKind(file) === 'processing'"
-                  class="status-dot is-processing"
-                  :title="getIngestionTooltip(file)"
-                />
-                <span
-                  v-else-if="getIngestionStateKind(file) === 'failed'"
-                  class="status-dot is-failed"
-                  :title="getIngestionTooltip(file)"
-                >
-                  !
-                </span>
+                <!-- Non-READY status dot/badge only for file sources -->
+                <template v-if="item.kind === 'file'">
+                  <span
+                    v-if="getIngestionStateKind(item.file) === 'processing'"
+                    class="status-dot is-processing"
+                    :title="getIngestionTooltip(item.file)"
+                  />
+                  <span
+                    v-else-if="getIngestionStateKind(item.file) === 'failed'"
+                    class="status-dot is-failed"
+                    :title="getIngestionTooltip(item.file)"
+                  >
+                    !
+                  </span>
+                </template>
               </div>
 
-              <div class="tile-title" :title="file.name">{{ file.name }}</div>
-              <div class="tile-meta" :title="formatFileMeta(file)">
-                {{ formatFileMeta(file) }}
+              <div class="tile-title" :title="item.title">{{ item.title }}</div>
+              <div class="tile-meta" :title="formatExplorerItemMeta(item)">
+                {{ formatExplorerItemMeta(item) }}
               </div>
             </div>
           </div>
@@ -351,11 +353,12 @@
       <!-- Right Slide-Over Preview Drawer -->
       <Transition name="drawer-slide">
         <aside
-          v-if="previewFile && previewSource"
+          v-if="(previewFile && previewSource) || previewNote"
           class="preview-drawer"
-          aria-label="文件预览"
+          :aria-label="previewNote ? '笔记预览' : '文件预览'"
         >
           <FilePreview
+            v-if="previewFile && previewSource"
             :file="previewFile"
             :bare="false"
             @close="closePreviewDrawer"
@@ -379,6 +382,43 @@
               </button>
             </template>
           </FilePreview>
+
+          <section v-else-if="previewNote" class="note-preview-panel">
+            <header class="note-preview-header">
+              <div class="note-preview-title-wrap">
+                <span class="note-kind-chip">{{ formatNoteKindLabel(previewNote) }}</span>
+                <h3 class="note-preview-title" :title="previewNote.title">{{ previewNote.title }}</h3>
+              </div>
+              <div class="note-preview-actions">
+                <button
+                  type="button"
+                  class="drawer-workspace-btn"
+                  @click="openNoteInWorkspace(previewNote)"
+                >
+                  <span>在工作区打开 →</span>
+                </button>
+                <button
+                  type="button"
+                  class="drawer-close-btn"
+                  aria-label="关闭预览"
+                  title="关闭预览"
+                  @click="closePreviewDrawer"
+                >
+                  <IconX :size="15" :stroke-width="2.1" />
+                </button>
+              </div>
+            </header>
+            <div class="note-preview-body">
+              <article
+                v-if="previewNote.contentMarkdown.trim()"
+                class="note-markdown-body markdown-body"
+                v-html="renderedPreviewNoteHtml"
+              />
+              <div v-else class="note-preview-empty">
+                暂无笔记正文内容，点击右上角「在工作区打开 →」即可开始撰写。
+              </div>
+            </div>
+          </section>
         </aside>
       </Transition>
     </div>
@@ -404,7 +444,7 @@
             <IconArrowUpRight :size="14" />
             <span>在工作区打开</span>
           </button>
-          <button type="button" class="ctx-item" @click="runCtxExport([contextMenu.file])">
+          <button type="button" class="ctx-item" @click="runCtxExportItems([wrapFileItem(contextMenu.file)])">
             <IconDownload :size="14" />
             <span>导出原文件</span>
           </button>
@@ -430,21 +470,25 @@
               :class="{ 'flip-left': submenuFlipLeft }"
             >
               <button
-                v-for="subject in getMoveTargets([contextMenu.file])"
+                v-for="subject in getMoveTargetsForItems([wrapFileItem(contextMenu.file)])"
                 :key="subject.id"
                 type="button"
                 class="ctx-item"
-                @click="runCtxMoveFiles([contextMenu.file.id], subject.id)"
+                @click="runCtxMoveItems([`file:${contextMenu.file.id}`], subject.id)"
               >
                 <span class="ctx-subject-name">{{ subject.name }}</span>
               </button>
-              <div v-if="getMoveTargets([contextMenu.file]).length === 0" class="ctx-empty">
+              <div v-if="getMoveTargetsForItems([wrapFileItem(contextMenu.file)]).length === 0" class="ctx-empty">
                 暂无其他学科
               </div>
             </div>
           </div>
 
-          <button type="button" class="ctx-item" @click="runCtxRename(contextMenu.file)">
+          <button
+            type="button"
+            class="ctx-item"
+            @click="runCtxRename({ kind: 'file', id: contextMenu.file.id, title: contextMenu.file.name })"
+          >
             <IconEdit :size="14" />
             <span>重命名</span>
           </button>
@@ -453,21 +497,88 @@
             <span>重新解析</span>
           </button>
           <div class="ctx-divider" />
-          <button type="button" class="ctx-item is-danger" @click="runCtxRequestDelete([contextMenu.file])">
+          <button type="button" class="ctx-item is-danger" @click="runCtxRequestDelete([wrapFileItem(contextMenu.file)])">
             <IconTrash :size="14" />
             <span>删除</span>
           </button>
         </template>
 
-        <!-- Batch multi-file menu -->
+        <!-- Single MD note menu -->
+        <template v-else-if="contextMenu.kind === 'note'">
+          <button type="button" class="ctx-item" @click="runCtxPreviewNote(contextMenu.note)">
+            <IconEye :size="14" />
+            <span>打开预览</span>
+          </button>
+          <button type="button" class="ctx-item" @click="runCtxOpenNoteWorkspace(contextMenu.note)">
+            <IconArrowUpRight :size="14" />
+            <span>在工作区打开</span>
+          </button>
+          <button type="button" class="ctx-item" @click="runCtxExportItems([wrapNoteItem(contextMenu.note)])">
+            <IconDownload :size="14" />
+            <span>导出 .md 文件</span>
+          </button>
+
+          <div
+            v-if="contextMenu.note.noteKind === 'STANDALONE'"
+            class="ctx-submenu-anchor"
+            @mouseenter="showMoveSubmenu = true"
+            @mouseleave="showMoveSubmenu = false"
+          >
+            <button
+              type="button"
+              class="ctx-item has-submenu"
+              @click="showMoveSubmenu = !showMoveSubmenu"
+            >
+              <IconFolderSymlink :size="14" />
+              <span>移动到学科</span>
+              <IconChevronRight :size="13" class="ctx-arrow" />
+            </button>
+
+            <div
+              v-if="showMoveSubmenu"
+              class="ctx-submenu"
+              :class="{ 'flip-left': submenuFlipLeft }"
+            >
+              <button
+                v-for="subject in getMoveTargetsForItems([wrapNoteItem(contextMenu.note)])"
+                :key="subject.id"
+                type="button"
+                class="ctx-item"
+                @click="runCtxMoveItems([`note:${contextMenu.note.id}`], subject.id)"
+              >
+                <span class="ctx-subject-name">{{ subject.name }}</span>
+              </button>
+              <div v-if="getMoveTargetsForItems([wrapNoteItem(contextMenu.note)]).length === 0" class="ctx-empty">
+                暂无其他学科
+              </div>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            class="ctx-item"
+            @click="runCtxRename({ kind: 'note', id: contextMenu.note.id, title: contextMenu.note.title })"
+          >
+            <IconEdit :size="14" />
+            <span>重命名</span>
+          </button>
+          <div class="ctx-divider" />
+          <button type="button" class="ctx-item is-danger" @click="runCtxRequestDelete([wrapNoteItem(contextMenu.note)])">
+            <IconTrash :size="14" />
+            <span>删除</span>
+          </button>
+        </template>
+
+        <!-- Batch multi-item menu -->
         <template v-else-if="contextMenu.kind === 'batch'">
-          <div class="ctx-header">已选中 {{ contextMenu.files.length }} 个文件</div>
-          <button type="button" class="ctx-item" @click="runCtxExport(contextMenu.files)">
+          <div class="ctx-header">已选中 {{ contextMenu.items.length }} 项</div>
+          <button type="button" class="ctx-item" @click="runCtxExportItems(contextMenu.items)">
             <IconDownload :size="14" />
             <span>批量导出</span>
           </button>
 
           <div
+            v-if="getMovableItems(contextMenu.items).length > 0"
             class="ctx-submenu-anchor"
             @mouseenter="showMoveSubmenu = true"
             @mouseleave="showMoveSubmenu = false"
@@ -488,22 +599,22 @@
               :class="{ 'flip-left': submenuFlipLeft }"
             >
               <button
-                v-for="subject in getMoveTargets(contextMenu.files)"
+                v-for="subject in getMoveTargetsForItems(getMovableItems(contextMenu.items))"
                 :key="subject.id"
                 type="button"
                 class="ctx-item"
-                @click="runCtxMoveFiles(contextMenu.files.map(item => item.id), subject.id)"
+                @click="runCtxMoveItems(contextMenu.items.map(item => item.key), subject.id)"
               >
                 <span class="ctx-subject-name">{{ subject.name }}</span>
               </button>
-              <div v-if="getMoveTargets(contextMenu.files).length === 0" class="ctx-empty">
+              <div v-if="getMoveTargetsForItems(getMovableItems(contextMenu.items)).length === 0" class="ctx-empty">
                 暂无可移动目标学科
               </div>
             </div>
           </div>
 
           <div class="ctx-divider" />
-          <button type="button" class="ctx-item is-danger" @click="runCtxRequestDelete(contextMenu.files)">
+          <button type="button" class="ctx-item is-danger" @click="runCtxRequestDelete(contextMenu.items)">
             <IconTrash :size="14" />
             <span>批量删除</span>
           </button>
@@ -547,19 +658,21 @@
     <!-- Rename Modal -->
     <ModalShell
       v-model="showRenameModal"
-      title="重命名文件"
+      :title="renameTarget?.kind === 'note' ? '重命名笔记' : '重命名文件'"
       size="sm"
       :prevent-close="isRenaming"
     >
       <form id="asset-rename-form" class="dialog-form" @submit.prevent="submitRename">
-        <label class="dialog-label" for="asset-rename-input">文件名称</label>
+        <label class="dialog-label" for="asset-rename-input">
+          {{ renameTarget?.kind === 'note' ? '笔记标题' : '文件名称' }}
+        </label>
         <input
           id="asset-rename-input"
           ref="renameInputRef"
           v-model="renameDraft"
           type="text"
           class="dialog-input"
-          placeholder="请输入新的文件名称"
+          :placeholder="renameTarget?.kind === 'note' ? '请输入新的笔记标题' : '请输入新的文件名称'"
           :disabled="isRenaming"
           @keydown.enter.prevent="submitRename"
         />
@@ -589,16 +702,19 @@
     <!-- Delete Confirm Modal -->
     <ModalShell
       v-model="showDeleteModal"
-      :title="deleteTargets.length > 1 ? '批量删除文件' : '删除文件'"
+      :title="deleteTargets.length > 1 ? '批量删除项目' : (deleteTargets[0]?.kind === 'note' ? '删除笔记' : '删除文件')"
       size="sm"
       :prevent-close="isDeleting"
     >
       <p class="delete-confirm-copy">
-        <template v-if="deleteTargets.length === 1">
-          确定将「<strong>{{ deleteTargets[0].name }}</strong>」移出资料库吗？该文件关联的文档索引将同步清理。
+        <template v-if="deleteTargets.length === 1 && deleteTargets[0].kind === 'note'">
+          确定将笔记「<strong>{{ deleteTargets[0].title }}</strong>」移出资料库吗？删除后工作区与云端同步记录将一并移除。
+        </template>
+        <template v-else-if="deleteTargets.length === 1">
+          确定将「<strong>{{ deleteTargets[0].title }}</strong>」移出资料库吗？该文件关联的文档索引将同步清理。
         </template>
         <template v-else>
-          确定删除选中的 <strong>{{ deleteTargets.length }}</strong> 个文件吗？相关文档索引将一并移除。
+          确定删除选中的 <strong>{{ deleteTargets.length }}</strong> 个项目吗？关联的文档索引或笔记记录将一并移除。
         </template>
       </p>
       <template #footer>
@@ -615,7 +731,7 @@
             type="button"
             class="danger-btn"
             :disabled="isDeleting"
-            @click="confirmDeleteFiles"
+            @click="confirmDeleteItems"
           >
             {{ isDeleting ? '删除中...' : '确认删除' }}
           </button>
@@ -658,6 +774,7 @@ import ModalShell from '@/components/modal/ModalShell.vue'
 import { useAuthStore } from '@/store/useAuthStore'
 import { useAssetStore } from '@/store/useAssetStore'
 import { useDocumentProcessingStore } from '@/store/useDocumentProcessingStore'
+import { useNoteStore } from '@/store/useNoteStore'
 import { useSourceStore } from '@/store/useSourceStore'
 import { useSubjectStore } from '@/store/useSubjectStore'
 import { sourcePhaseLabel } from '@/utils/documentProcessingStatus'
@@ -667,10 +784,36 @@ import {
   SUPPORTED_UPLOAD_EXTENSIONS,
   validateUploadFile,
 } from '@/utils/filePreview'
+import { renderMarkdown } from '@/utils/markdown'
 import { getSubjectIconComponent } from '@/utils/subjectIcon'
 
 type SourceFileModel = ReturnType<typeof useSourceStore>['sources'][number]
 type SubjectModel = ReturnType<typeof useSubjectStore>['subjects'][number]
+type NoteItemModel = ReturnType<typeof useNoteStore>['notes'][number]
+
+type ExplorerItem =
+  | {
+      kind: 'file'
+      key: string
+      id: string
+      subjectId: string
+      title: string
+      updatedAt?: string
+      createdAt?: string
+      byteSize: number
+      file: SourceFileModel
+    }
+  | {
+      kind: 'note'
+      key: string
+      id: string
+      subjectId: string
+      title: string
+      updatedAt?: string
+      createdAt?: string
+      byteSize: number
+      note: NoteItemModel
+    }
 
 type NavState =
   | { kind: 'all' }
@@ -681,8 +824,18 @@ type SortField = 'updated' | 'name' | 'size'
 
 type ContextMenuState =
   | { kind: 'file'; x: number; y: number; file: SourceFileModel }
-  | { kind: 'batch'; x: number; y: number; files: SourceFileModel[] }
+  | { kind: 'note'; x: number; y: number; note: NoteItemModel }
+  | { kind: 'batch'; x: number; y: number; items: ExplorerItem[] }
   | { kind: 'folder'; x: number; y: number; subject: SubjectModel }
+
+type PreviewTarget =
+  | { kind: 'file'; id: string }
+  | { kind: 'note'; id: string }
+
+type RenameTarget = {
+  kind: 'file' | 'note'
+  id: string
+}
 
 type IconTone = 'pdf' | 'ppt' | 'doc' | 'md' | 'other'
 
@@ -696,6 +849,7 @@ const router = useRouter()
 const authStore = useAuthStore()
 const subjectStore = useSubjectStore()
 const sourceStore = useSourceStore()
+const noteStore = useNoteStore()
 const assetStore = useAssetStore()
 const docStore = useDocumentProcessingStore()
 
@@ -704,12 +858,12 @@ const searchQuery = ref('')
 const sortField = ref<SortField>('updated')
 const sortAscending = ref(false)
 
-const selectedFileIds = ref<string[]>([])
-const selectionAnchorId = ref<string | null>(null)
+const selectedItemKeys = ref<string[]>([])
+const selectionAnchorKey = ref<string | null>(null)
 const selectedFolderId = ref<string | null>(null)
-const previewSourceId = ref<string | null>(null)
+const previewTarget = ref<PreviewTarget | null>(null)
 
-const draggedFileIds = ref<string[]>([])
+const draggedItemKeys = ref<string[]>([])
 const dragOverSubjectId = ref<string | null>(null)
 const externalDragDepth = ref(0)
 const isExternalDragOver = ref(false)
@@ -723,6 +877,8 @@ const SORT_OPTIONS: Array<{ field: SortField; label: string }> = [
   { field: 'name', label: '名称' },
   { field: 'size', label: '文件大小' },
 ]
+
+const NOTE_TYPE_KEYWORDS = new Set(['md', '.md', 'markdown', '笔记', 'md笔记'])
 
 const showSortMenu = ref(false)
 const contextMenu = ref<ContextMenuState | null>(null)
@@ -740,13 +896,13 @@ const uploadStatusText = ref('')
 
 // Rename modal state
 const showRenameModal = ref(false)
-const renameTargetId = ref<string | null>(null)
+const renameTarget = ref<RenameTarget | null>(null)
 const renameDraft = ref('')
 const isRenaming = ref(false)
 
 // Delete confirmation state
 const showDeleteModal = ref(false)
-const deleteTargets = ref<SourceFileModel[]>([])
+const deleteTargets = ref<ExplorerItem[]>([])
 const isDeleting = ref(false)
 
 const isComponentMounted = ref(true)
@@ -769,6 +925,10 @@ const activeSources = computed(() => {
   return sourceStore.sources.filter(item => !item.deletedAt)
 })
 
+const activeNotes = computed(() => {
+  return noteStore.notes.filter(item => !item.deletedAt)
+})
+
 const sourceById = computed(() => {
   const map = new Map<string, SourceFileModel>()
   for (const item of activeSources.value) {
@@ -777,24 +937,37 @@ const sourceById = computed(() => {
   return map
 })
 
-const totalFileCount = computed(() => activeSources.value.length)
-
-const fileCountBySubject = computed(() => {
-  const counts = new Map<string, number>()
-  for (const source of activeSources.value) {
-    counts.set(source.subjectId, (counts.get(source.subjectId) || 0) + 1)
+const noteById = computed(() => {
+  const map = new Map<string, NoteItemModel>()
+  for (const item of activeNotes.value) {
+    map.set(item.id, item)
   }
-  return counts
+  return map
 })
 
+const totalItemCount = computed(() => activeSources.value.length + activeNotes.value.length)
+
 const subjectSortStats = computed(() => {
-  const stats = new Map<string, { fileCount: number; totalSizeBytes: number; latestUpdatedMs: number }>()
+  const stats = new Map<string, { fileCount: number; noteCount: number; totalCount: number; totalSizeBytes: number; latestUpdatedMs: number }>()
   for (const source of activeSources.value) {
-    const prev = stats.get(source.subjectId) || { fileCount: 0, totalSizeBytes: 0, latestUpdatedMs: 0 }
+    const prev = stats.get(source.subjectId) || { fileCount: 0, noteCount: 0, totalCount: 0, totalSizeBytes: 0, latestUpdatedMs: 0 }
     const updatedMs = Date.parse(source.updatedAt || source.createdAt || '') || 0
     stats.set(source.subjectId, {
       fileCount: prev.fileCount + 1,
+      noteCount: prev.noteCount,
+      totalCount: prev.totalCount + 1,
       totalSizeBytes: prev.totalSizeBytes + (source.fileSize ?? 0),
+      latestUpdatedMs: Math.max(prev.latestUpdatedMs, updatedMs),
+    })
+  }
+  for (const note of activeNotes.value) {
+    const prev = stats.get(note.subjectId) || { fileCount: 0, noteCount: 0, totalCount: 0, totalSizeBytes: 0, latestUpdatedMs: 0 }
+    const updatedMs = Date.parse(note.updatedAt || note.createdAt || '') || 0
+    stats.set(note.subjectId, {
+      fileCount: prev.fileCount,
+      noteCount: prev.noteCount + 1,
+      totalCount: prev.totalCount + 1,
+      totalSizeBytes: prev.totalSizeBytes + estimateMarkdownBytes(note.contentMarkdown),
       latestUpdatedMs: Math.max(prev.latestUpdatedMs, updatedMs),
     })
   }
@@ -872,32 +1045,69 @@ const visibleSubjectFolders = computed(() => {
   return filtered.sort((a, b) => compareSubjects(a, b, sortField.value, sortAscending.value))
 })
 
-const displayedFiles = computed(() => {
+const displayedItems = computed<ExplorerItem[]>(() => {
   const keyword = searchQuery.value.trim().toLowerCase()
   const nav = activeNav.value
   if (nav.kind === 'queue') return []
   if (nav.kind === 'all' && !keyword) return []
 
-  const scoped = activeSources.value.filter((source) => {
-    if (nav.kind === 'subject' && source.subjectId !== nav.subjectId) return false
-    if (!keyword) return true
-    const subjectName = subjectMap.value.get(source.subjectId)?.name?.toLowerCase() || ''
-    return (
-      source.name.toLowerCase().includes(keyword) ||
-      source.fileType.toLowerCase().includes(keyword) ||
-      subjectName.includes(keyword)
-    )
-  })
+  const items: ExplorerItem[] = []
 
-  return [...scoped].sort((a, b) => compareFiles(a, b, sortField.value, sortAscending.value))
+  for (const source of activeSources.value) {
+    if (nav.kind === 'subject' && source.subjectId !== nav.subjectId) continue
+    if (keyword) {
+      const subjectName = subjectMap.value.get(source.subjectId)?.name?.toLowerCase() || ''
+      const matches =
+        source.name.toLowerCase().includes(keyword) ||
+        source.fileType.toLowerCase().includes(keyword) ||
+        subjectName.includes(keyword)
+      if (!matches) continue
+    }
+    items.push(wrapFileItem(source))
+  }
+
+  for (const note of activeNotes.value) {
+    if (nav.kind === 'subject' && note.subjectId !== nav.subjectId) continue
+    if (keyword) {
+      const subjectName = subjectMap.value.get(note.subjectId)?.name?.toLowerCase() || ''
+      const kindLabel = formatNoteKindLabel(note).toLowerCase()
+      const matches =
+        note.title.toLowerCase().includes(keyword) ||
+        subjectName.includes(keyword) ||
+        kindLabel.includes(keyword) ||
+        NOTE_TYPE_KEYWORDS.has(keyword)
+      if (!matches) continue
+    }
+    items.push(wrapNoteItem(note))
+  }
+
+  return items.sort((a, b) => compareExplorerItems(a, b, sortField.value, sortAscending.value))
 })
 
-const selectedFileIdSet = computed(() => new Set(selectedFileIds.value))
-const draggingFileIdSet = computed(() => new Set(draggedFileIds.value))
+const itemByKey = computed(() => {
+  const map = new Map<string, ExplorerItem>()
+  for (const source of activeSources.value) {
+    const wrapped = wrapFileItem(source)
+    map.set(wrapped.key, wrapped)
+  }
+  for (const note of activeNotes.value) {
+    const wrapped = wrapNoteItem(note)
+    map.set(wrapped.key, wrapped)
+  }
+  return map
+})
+
+const selectedItemKeySet = computed(() => new Set(selectedItemKeys.value))
+const draggingItemKeySet = computed(() => new Set(draggedItemKeys.value))
+
+const activePreviewKey = computed(() => {
+  if (!previewTarget.value) return null
+  return `${previewTarget.value.kind}:${previewTarget.value.id}`
+})
 
 const previewSource = computed(() => {
-  if (!previewSourceId.value) return null
-  return sourceById.value.get(previewSourceId.value) || null
+  if (previewTarget.value?.kind !== 'file') return null
+  return sourceById.value.get(previewTarget.value.id) || null
 })
 
 const previewFile = computed(() => {
@@ -914,6 +1124,16 @@ const previewFile = computed(() => {
     updatedAt: source.updatedAt,
     fileSize: source.fileSize,
   }
+})
+
+const previewNote = computed(() => {
+  if (previewTarget.value?.kind !== 'note') return null
+  return noteById.value.get(previewTarget.value.id) || null
+})
+
+const renderedPreviewNoteHtml = computed(() => {
+  if (!previewNote.value) return ''
+  return renderMarkdown(previewNote.value.contentMarkdown)
 })
 
 const activeImportFile = computed(() => importQueue.value[importIndex.value] ?? null)
@@ -933,24 +1153,24 @@ const registerDialogSubmitText = computed(() => {
 })
 
 const emptyStateTitle = computed(() => {
-  if (searchQuery.value.trim()) return '没有找到匹配的文件或学科'
-  if (activeNav.value.kind === 'subject') return '该学科下还没有文件'
+  if (searchQuery.value.trim()) return '没有找到匹配的文件、笔记或学科'
+  if (activeNav.value.kind === 'subject') return '该学科下还没有文件或笔记'
   return '资料库还是空的'
 })
 
 const emptyStateHint = computed(() => {
   if (searchQuery.value.trim()) return '试试更换关键词，或清空搜索查看全部内容'
-  return '点击右上角「导入」按钮，或直接将桌面文件拖入此区域'
+  return '点击右上角「导入」上传资料，或在学科工作区创建 MD 笔记'
 })
 
-watch(activeSources, (rows) => {
-  const validIds = new Set(rows.map(item => item.id))
-  selectedFileIds.value = selectedFileIds.value.filter(id => validIds.has(id))
-  if (previewSourceId.value && !validIds.has(previewSourceId.value)) {
-    previewSourceId.value = null
+watch([activeSources, activeNotes], () => {
+  const validKeys = new Set(itemByKey.value.keys())
+  selectedItemKeys.value = selectedItemKeys.value.filter(key => validKeys.has(key))
+  if (activePreviewKey.value && !validKeys.has(activePreviewKey.value)) {
+    previewTarget.value = null
   }
-  if (selectionAnchorId.value && !validIds.has(selectionAnchorId.value)) {
-    selectionAnchorId.value = null
+  if (selectionAnchorKey.value && !validKeys.has(selectionAnchorKey.value)) {
+    selectionAnchorKey.value = null
   }
 })
 
@@ -959,9 +1179,9 @@ watch(
   () => {
     closeContextMenu()
     showSortMenu.value = false
-    selectedFileIds.value = []
+    selectedItemKeys.value = []
     selectedFolderId.value = null
-    selectionAnchorId.value = null
+    selectionAnchorKey.value = null
   },
   { deep: true },
 )
@@ -976,6 +1196,7 @@ onMounted(async () => {
   await Promise.all([
     subjectStore.loadSubjects(),
     sourceStore.loadSources(),
+    noteStore.loadLocalNotes(),
     docStore.refresh(),
   ])
   if (!isComponentMounted.value || authStore.loginGeneration !== mountGeneration) return
@@ -1013,14 +1234,14 @@ function openQueueView() {
 
 function selectFolderTile(subjectId: string) {
   closeContextMenu()
-  selectedFileIds.value = []
-  selectionAnchorId.value = null
+  selectedItemKeys.value = []
+  selectionAnchorKey.value = null
   selectedFolderId.value = subjectId
 }
 
 function clearSelection() {
-  selectedFileIds.value = []
-  selectionAnchorId.value = null
+  selectedItemKeys.value = []
+  selectionAnchorKey.value = null
   selectedFolderId.value = null
 }
 
@@ -1029,51 +1250,69 @@ function handleStageBackgroundClick() {
   clearSelection()
 }
 
-function handleFileClick(event: MouseEvent, file: SourceFileModel) {
+function handleItemClick(event: MouseEvent, item: ExplorerItem) {
   closeContextMenu()
   selectedFolderId.value = null
 
-  if (event.shiftKey && selectionAnchorId.value) {
-    const visibleIds = displayedFiles.value.map(item => item.id)
-    const startIdx = visibleIds.indexOf(selectionAnchorId.value)
-    const endIdx = visibleIds.indexOf(file.id)
+  if (event.shiftKey && selectionAnchorKey.value) {
+    const visibleKeys = displayedItems.value.map(entry => entry.key)
+    const startIdx = visibleKeys.indexOf(selectionAnchorKey.value)
+    const endIdx = visibleKeys.indexOf(item.key)
     if (startIdx >= 0 && endIdx >= 0) {
       const [from, to] = startIdx <= endIdx ? [startIdx, endIdx] : [endIdx, startIdx]
-      const range = visibleIds.slice(from, to + 1)
+      const range = visibleKeys.slice(from, to + 1)
       if (event.ctrlKey || event.metaKey) {
-        const merged = new Set([...selectedFileIds.value, ...range])
-        selectedFileIds.value = Array.from(merged)
+        const merged = new Set([...selectedItemKeys.value, ...range])
+        selectedItemKeys.value = Array.from(merged)
       } else {
-        selectedFileIds.value = range
+        selectedItemKeys.value = range
       }
       return
     }
   }
 
   if (event.ctrlKey || event.metaKey) {
-    if (selectedFileIdSet.value.has(file.id)) {
-      selectedFileIds.value = selectedFileIds.value.filter(id => id !== file.id)
+    if (selectedItemKeySet.value.has(item.key)) {
+      selectedItemKeys.value = selectedItemKeys.value.filter(key => key !== item.key)
     } else {
-      selectedFileIds.value = [...selectedFileIds.value, file.id]
+      selectedItemKeys.value = [...selectedItemKeys.value, item.key]
     }
-    selectionAnchorId.value = file.id
+    selectionAnchorKey.value = item.key
     return
   }
 
-  selectedFileIds.value = [file.id]
-  selectionAnchorId.value = file.id
+  selectedItemKeys.value = [item.key]
+  selectionAnchorKey.value = item.key
+}
+
+function openItemPreview(item: ExplorerItem) {
+  if (item.kind === 'note') {
+    openNotePreview(item.note)
+    return
+  }
+  openFilePreview(item.file)
 }
 
 function openFilePreview(file: SourceFileModel) {
   closeContextMenu()
   selectedFolderId.value = null
-  selectedFileIds.value = [file.id]
-  selectionAnchorId.value = file.id
-  previewSourceId.value = file.id
+  const key = `file:${file.id}`
+  selectedItemKeys.value = [key]
+  selectionAnchorKey.value = key
+  previewTarget.value = { kind: 'file', id: file.id }
+}
+
+function openNotePreview(note: NoteItemModel) {
+  closeContextMenu()
+  selectedFolderId.value = null
+  const key = `note:${note.id}`
+  selectedItemKeys.value = [key]
+  selectionAnchorKey.value = key
+  previewTarget.value = { kind: 'note', id: note.id }
 }
 
 function closePreviewDrawer() {
-  previewSourceId.value = null
+  previewTarget.value = null
 }
 
 function openInWorkspace(file: SourceFileModel) {
@@ -1084,30 +1323,39 @@ function openInWorkspace(file: SourceFileModel) {
   })
 }
 
-// Internal HTML5 drag-to-move
-function handleFileDragStart(event: DragEvent, file: SourceFileModel) {
+function openNoteInWorkspace(note: NoteItemModel) {
   closeContextMenu()
-  const targets = selectedFileIdSet.value.has(file.id)
-    ? [...selectedFileIds.value]
-    : [file.id]
-  if (!selectedFileIdSet.value.has(file.id)) {
-    selectedFileIds.value = [file.id]
-    selectionAnchorId.value = file.id
+  void router.push({
+    path: `/subject/${note.subjectId}`,
+    query: { noteId: note.id },
+  })
+}
+
+// Internal HTML5 drag-to-move
+function handleItemDragStart(event: DragEvent, item: ExplorerItem) {
+  closeContextMenu()
+  if (item.kind === 'note' && item.note.noteKind !== 'STANDALONE') return
+  const targets = selectedItemKeySet.value.has(item.key)
+    ? [...selectedItemKeys.value]
+    : [item.key]
+  if (!selectedItemKeySet.value.has(item.key)) {
+    selectedItemKeys.value = [item.key]
+    selectionAnchorKey.value = item.key
   }
-  draggedFileIds.value = targets
+  draggedItemKeys.value = targets
   if (event.dataTransfer) {
     event.dataTransfer.effectAllowed = 'move'
-    event.dataTransfer.setData('application/x-auralis-source-ids', JSON.stringify(targets))
+    event.dataTransfer.setData('application/x-auralis-explorer-keys', JSON.stringify(targets))
   }
 }
 
-function handleFileDragEnd() {
-  draggedFileIds.value = []
+function handleItemDragEnd() {
+  draggedItemKeys.value = []
   dragOverSubjectId.value = null
 }
 
 function handleSubjectDragOver(event: DragEvent, subjectId: string) {
-  if (!draggedFileIds.value.length) return
+  if (!draggedItemKeys.value.length) return
   if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
   dragOverSubjectId.value = subjectId
 }
@@ -1121,22 +1369,22 @@ function handleSubjectDragLeave(subjectId: string) {
 async function handleDropOnSubject(event: DragEvent, targetSubjectId: string) {
   dragOverSubjectId.value = null
   const droppedExternalFiles = event.dataTransfer?.files ? Array.from(event.dataTransfer.files) : []
-  if (draggedFileIds.value.length === 0 && droppedExternalFiles.length > 0) {
+  if (draggedItemKeys.value.length === 0 && droppedExternalFiles.length > 0) {
     externalDragDepth.value = 0
     isExternalDragOver.value = false
     await enqueueImportFiles(droppedExternalFiles, targetSubjectId)
     return
   }
 
-  const idsToMove = [...draggedFileIds.value]
-  draggedFileIds.value = []
-  if (!idsToMove.length) return
-  await moveFilesToSubject(idsToMove, targetSubjectId)
+  const keysToMove = [...draggedItemKeys.value]
+  draggedItemKeys.value = []
+  if (!keysToMove.length) return
+  await moveItemsToSubject(keysToMove, targetSubjectId)
 }
 
 // External OS file drop onto Asset stage
 function isExternalFileTransfer(event: DragEvent): boolean {
-  if (draggedFileIds.value.length > 0) return false
+  if (draggedItemKeys.value.length > 0) return false
   const types = event.dataTransfer?.types
   if (!types) return false
   return Array.from(types).includes('Files')
@@ -1168,7 +1416,7 @@ function handleStageDragLeave(event: DragEvent) {
 async function handleStageDrop(event: DragEvent) {
   externalDragDepth.value = 0
   isExternalDragOver.value = false
-  if (draggedFileIds.value.length > 0) return
+  if (draggedItemKeys.value.length > 0) return
   const files = event.dataTransfer?.files ? Array.from(event.dataTransfer.files) : []
   if (!files.length) return
   await enqueueImportFiles(files)
@@ -1267,8 +1515,9 @@ async function handleRegisterSubmit(payload: RegisterSubmitPayload) {
     showRegisterModal.value = false
     uploadProgress.value = 0
     uploadStatusText.value = ''
-    selectedFileIds.value = [createdId]
-    selectionAnchorId.value = createdId
+    const createdKey = `file:${createdId}`
+    selectedItemKeys.value = [createdKey]
+    selectionAnchorKey.value = createdKey
 
     void docStore.refresh()
 
@@ -1310,25 +1559,30 @@ function handleRegisterCancel() {
 }
 
 // Context menus
-async function openFileContextMenu(event: MouseEvent, file: SourceFileModel) {
-  if (!selectedFileIdSet.value.has(file.id)) {
-    selectedFileIds.value = [file.id]
-    selectionAnchorId.value = file.id
+async function openItemContextMenu(event: MouseEvent, item: ExplorerItem) {
+  if (!selectedItemKeySet.value.has(item.key)) {
+    selectedItemKeys.value = [item.key]
+    selectionAnchorKey.value = item.key
   }
   selectedFolderId.value = null
   showMoveSubmenu.value = false
 
-  const selectedFiles = displayedFiles.value.filter(item => selectedFileIdSet.value.has(item.id))
-  contextMenu.value = selectedFiles.length > 1
-    ? { kind: 'batch', x: event.clientX, y: event.clientY, files: selectedFiles }
-    : { kind: 'file', x: event.clientX, y: event.clientY, file }
+  const selectedItems = displayedItems.value.filter(entry => selectedItemKeySet.value.has(entry.key))
+  if (selectedItems.length > 1) {
+    contextMenu.value = { kind: 'batch', x: event.clientX, y: event.clientY, items: selectedItems }
+  } else if (item.kind === 'note') {
+    contextMenu.value = { kind: 'note', x: event.clientX, y: event.clientY, note: item.note }
+  } else {
+    contextMenu.value = { kind: 'file', x: event.clientX, y: event.clientY, file: item.file }
+  }
 
   await clampContextMenuPosition(event.clientX, event.clientY)
 }
 
 async function openFolderContextMenu(event: MouseEvent, subject: SubjectModel) {
   selectedFolderId.value = subject.id
-  selectedFileIds.value = []
+  selectedItemKeys.value = []
+  selectionAnchorKey.value = null
   showMoveSubmenu.value = false
   contextMenu.value = { kind: 'folder', x: event.clientX, y: event.clientY, subject }
   await clampContextMenuPosition(event.clientX, event.clientY)
@@ -1364,10 +1618,14 @@ function closeContextMenu() {
   showMoveSubmenu.value = false
 }
 
-function getMoveTargets(files: SourceFileModel[]): SubjectModel[] {
-  const uniqueSubjectIds = new Set(files.map(file => file.subjectId))
+function getMovableItems(items: ExplorerItem[]): ExplorerItem[] {
+  return items.filter(item => item.kind === 'file' || item.note.noteKind === 'STANDALONE')
+}
+
+function getMoveTargetsForItems(items: ExplorerItem[]): SubjectModel[] {
+  const uniqueSubjectIds = new Set(items.map(item => item.subjectId))
   if (uniqueSubjectIds.size === 1) {
-    const currentId = files[0].subjectId
+    const currentId = items[0].subjectId
     return orderedSubjects.value.filter(subject => subject.id !== currentId)
   }
   return orderedSubjects.value
@@ -1377,8 +1635,16 @@ function runCtxPreview(file: SourceFileModel) {
   openFilePreview(file)
 }
 
+function runCtxPreviewNote(note: NoteItemModel) {
+  openNotePreview(note)
+}
+
 function runCtxOpenWorkspace(file: SourceFileModel) {
   openInWorkspace(file)
+}
+
+function runCtxOpenNoteWorkspace(note: NoteItemModel) {
+  openNoteInWorkspace(note)
 }
 
 function runCtxEnterFolder(subjectId: string) {
@@ -1414,15 +1680,24 @@ function triggerBlobDownload(blob: Blob, filename: string) {
   exportRevokeTimers.add(timer)
 }
 
-async function runCtxExport(files: SourceFileModel[]) {
+async function runCtxExportItems(items: ExplorerItem[]) {
   closeContextMenu()
   const exportGeneration = authStore.loginGeneration
   const isExportScopeStale = () => !isComponentMounted.value || authStore.loginGeneration !== exportGeneration
   let exported = 0
   const failedNames: string[] = []
 
-  for (const source of files) {
+  for (const item of items) {
     if (isExportScopeStale()) return
+
+    if (item.kind === 'note') {
+      const mdBlob = new Blob([item.note.contentMarkdown ?? ''], { type: 'text/markdown;charset=utf-8' })
+      triggerBlobDownload(mdBlob, buildNoteExportFilename(item.note))
+      exported += 1
+      continue
+    }
+
+    const source = item.file
     if (!source.assetId) {
       failedNames.push(source.name)
       continue
@@ -1472,61 +1747,90 @@ async function runCtxExport(files: SourceFileModel[]) {
 
   if (failedNames.length > 0) {
     ElNotification({
-      title: exported > 0 ? '部分文件导出失败' : '导出失败',
+      title: exported > 0 ? '部分项目导出失败' : '导出失败',
       message: `未找到「${failedNames[0]}」的本地或云端原文件`,
       type: 'warning',
     })
   } else if (exported > 1) {
     ElNotification({
       title: '批量导出已开始',
-      message: `已触发 ${exported} 个原文件保存`,
+      message: `已触发 ${exported} 个项目保存`,
       type: 'success',
     })
   }
 }
 
-async function runCtxMoveFiles(fileIds: string[], targetSubjectId: string) {
+async function runCtxMoveItems(keys: string[], targetSubjectId: string) {
   closeContextMenu()
-  await moveFilesToSubject(fileIds, targetSubjectId)
+  await moveItemsToSubject(keys, targetSubjectId)
 }
 
-async function moveFilesToSubject(fileIds: string[], targetSubjectId: string) {
+async function moveItemsToSubject(keys: string[], targetSubjectId: string) {
   const targetSubject = subjectMap.value.get(targetSubjectId)
   if (!targetSubject) return
 
-  const candidates = fileIds
-    .map(id => sourceById.value.get(id))
-    .filter((item): item is SourceFileModel => Boolean(item && item.subjectId !== targetSubjectId))
+  let movedFiles = 0
+  let movedNotes = 0
+  let skippedLockedNotes = 0
+  const fileCandidates: SourceFileModel[] = []
+  const noteCandidates: NoteItemModel[] = []
 
-  if (candidates.length === 0) return
+  for (const key of keys) {
+    const item = itemByKey.value.get(key)
+    if (!item || item.subjectId === targetSubjectId) continue
+    if (item.kind === 'file') {
+      fileCandidates.push(item.file)
+    } else if (item.note.noteKind === 'STANDALONE') {
+      noteCandidates.push(item.note)
+    } else {
+      skippedLockedNotes += 1
+    }
+  }
+
+  if (fileCandidates.length === 0 && noteCandidates.length === 0) {
+    if (skippedLockedNotes > 0) {
+      ElNotification({
+        title: 'AI 笔记不可跨学科移动',
+        message: '学科总览和文档伴读笔记固定归属原学科范围',
+        type: 'info',
+      })
+    }
+    return
+  }
 
   const opGeneration = authStore.loginGeneration
-  let movedCount = 0
   try {
-    for (const file of candidates) {
+    for (const file of fileCandidates) {
       if (authStore.loginGeneration !== opGeneration) return
       await sourceStore.updateSourceFile(file.id, { subjectId: targetSubjectId })
-      movedCount += 1
+      movedFiles += 1
+    }
+    for (const note of noteCandidates) {
+      if (authStore.loginGeneration !== opGeneration) return
+      await noteStore.updateNote(note.id, { subjectId: targetSubjectId })
+      movedNotes += 1
     }
     if (!isComponentMounted.value || authStore.loginGeneration !== opGeneration) return
+    const totalMoved = movedFiles + movedNotes
+    const skippedNotice = skippedLockedNotes > 0 ? `（${skippedLockedNotes} 篇 AI 笔记已保留在原学科）` : ''
     ElNotification({
       title: '已移动学科',
-      message: `已将 ${movedCount} 个文件移至「${targetSubject.name}」`,
+      message: `已将 ${totalMoved} 个项目移至「${targetSubject.name}」${skippedNotice}`,
       type: 'success',
     })
   } catch (error) {
     ElNotification({
       title: '移动失败',
-      message: extractErrorMessage(error, '更新文件所属学科失败，请稍后重试'),
+      message: extractErrorMessage(error, '更新所属学科失败，请稍后重试'),
       type: 'error',
     })
   }
 }
 
-async function runCtxRename(file: SourceFileModel) {
+async function runCtxRename(target: { kind: 'file' | 'note'; id: string; title: string }) {
   closeContextMenu()
-  renameTargetId.value = file.id
-  renameDraft.value = file.name
+  renameTarget.value = { kind: target.kind, id: target.id }
+  renameDraft.value = target.title
   showRenameModal.value = true
   await nextTick()
   renameInputRef.value?.focus()
@@ -1534,31 +1838,35 @@ async function runCtxRename(file: SourceFileModel) {
 }
 
 async function submitRename() {
-  const targetId = renameTargetId.value
+  const target = renameTarget.value
   const nextTitle = renameDraft.value.trim()
-  if (!targetId || !nextTitle || isRenaming.value) return
-
-  const current = sourceById.value.get(targetId)
-  if (!current) {
-    showRenameModal.value = false
-    return
-  }
-  if (current.name === nextTitle) {
-    showRenameModal.value = false
-    return
-  }
+  if (!target || !nextTitle || isRenaming.value) return
 
   const renameGeneration = authStore.loginGeneration
   isRenaming.value = true
   try {
-    await sourceStore.updateSourceFile(targetId, { title: nextTitle })
+    if (target.kind === 'file') {
+      const current = sourceById.value.get(target.id)
+      if (!current || current.name === nextTitle) {
+        showRenameModal.value = false
+        return
+      }
+      await sourceStore.updateSourceFile(target.id, { title: nextTitle })
+    } else {
+      const currentNote = noteById.value.get(target.id)
+      if (!currentNote || currentNote.title === nextTitle) {
+        showRenameModal.value = false
+        return
+      }
+      await noteStore.updateNote(target.id, { title: nextTitle })
+    }
     if (!isComponentMounted.value || authStore.loginGeneration !== renameGeneration) return
     showRenameModal.value = false
-    renameTargetId.value = null
+    renameTarget.value = null
   } catch (error) {
     ElNotification({
       title: '重命名失败',
-      message: extractErrorMessage(error, '无法保存文件名称，请稍后重试'),
+      message: extractErrorMessage(error, '无法保存名称，请稍后重试'),
       type: 'error',
     })
   } finally {
@@ -1591,36 +1899,42 @@ async function runCtxReparse(file: SourceFileModel) {
   }
 }
 
-function runCtxRequestDelete(files: SourceFileModel[]) {
+function runCtxRequestDelete(items: ExplorerItem[]) {
   closeContextMenu()
-  if (!files.length) return
-  deleteTargets.value = [...files]
+  if (!items.length) return
+  deleteTargets.value = [...items]
   showDeleteModal.value = true
 }
 
-async function confirmDeleteFiles() {
+async function confirmDeleteItems() {
   if (!deleteTargets.value.length || isDeleting.value) return
   const deleteGeneration = authStore.loginGeneration
   const targets = [...deleteTargets.value]
   isDeleting.value = true
+  let hadFileDeletion = false
   try {
-    for (const file of targets) {
+    for (const item of targets) {
       if (authStore.loginGeneration !== deleteGeneration) return
-      await sourceStore.deleteSourceFile(file.id)
+      if (item.kind === 'file') {
+        await sourceStore.deleteSourceFile(item.id)
+        hadFileDeletion = true
+      } else {
+        await noteStore.deleteNote(item.id)
+      }
     }
     if (!isComponentMounted.value || authStore.loginGeneration !== deleteGeneration) return
     showDeleteModal.value = false
     deleteTargets.value = []
-    void docStore.refresh()
+    if (hadFileDeletion) void docStore.refresh()
     ElNotification({
-      title: targets.length > 1 ? '批量删除成功' : '文件已删除',
-      message: targets.length > 1 ? `已移除 ${targets.length} 个文件` : `已删除 ${targets[0].name}`,
+      title: targets.length > 1 ? '批量删除成功' : '已删除',
+      message: targets.length > 1 ? `已移除 ${targets.length} 个项目` : `已删除 ${targets[0].title}`,
       type: 'success',
     })
   } catch (error) {
     ElNotification({
       title: '删除失败',
-      message: extractErrorMessage(error, '删除文件时出错，请稍后重试'),
+      message: extractErrorMessage(error, '删除项目时出错，请稍后重试'),
       type: 'error',
     })
   } finally {
@@ -1657,7 +1971,7 @@ function handleWindowKeydown(event: KeyboardEvent) {
       showDeleteModal.value = false
       return
     }
-    if (previewSourceId.value) {
+    if (previewTarget.value) {
       closePreviewDrawer()
       return
     }
@@ -1679,8 +1993,8 @@ function handleWindowKeydown(event: KeyboardEvent) {
     }
     event.preventDefault()
     selectedFolderId.value = null
-    selectedFileIds.value = displayedFiles.value.map(item => item.id)
-    selectionAnchorId.value = displayedFiles.value[0]?.id ?? null
+    selectedItemKeys.value = displayedItems.value.map(item => item.key)
+    selectionAnchorKey.value = displayedItems.value[0]?.key ?? null
   }
 }
 
@@ -1744,17 +2058,67 @@ function compareSubjects(a: SubjectModel, b: SubjectModel, field: SortField, asc
     const updatedDiff = (statsA?.latestUpdatedMs ?? 0) - (statsB?.latestUpdatedMs ?? 0)
     if (updatedDiff !== 0) return ascending ? updatedDiff : -updatedDiff
   }
-  const countDiff = (statsA?.fileCount ?? 0) - (statsB?.fileCount ?? 0)
+  const countDiff = (statsA?.totalCount ?? 0) - (statsB?.totalCount ?? 0)
   if (countDiff !== 0) return ascending ? countDiff : -countDiff
   return a.name.localeCompare(b.name, 'zh-CN')
 }
 
-function compareFiles(a: SourceFileModel, b: SourceFileModel, field: SortField, ascending: boolean): number {
+function wrapFileItem(file: SourceFileModel): ExplorerItem {
+  return {
+    kind: 'file',
+    key: `file:${file.id}`,
+    id: file.id,
+    subjectId: file.subjectId,
+    title: file.name,
+    updatedAt: file.updatedAt,
+    createdAt: file.createdAt,
+    byteSize: file.fileSize ?? 0,
+    file,
+  }
+}
+
+function wrapNoteItem(note: NoteItemModel): ExplorerItem {
+  return {
+    kind: 'note',
+    key: `note:${note.id}`,
+    id: note.id,
+    subjectId: note.subjectId,
+    title: note.title,
+    updatedAt: note.updatedAt,
+    createdAt: note.createdAt,
+    byteSize: estimateMarkdownBytes(note.contentMarkdown),
+    note,
+  }
+}
+
+function estimateMarkdownBytes(markdown: string | undefined): number {
+  return new TextEncoder().encode(markdown || '').length
+}
+
+function formatNoteKindLabel(note: NoteItemModel): string {
+  if (note.noteKind === 'SUBJECT_AI') return '学科总览'
+  if (note.noteKind === 'FILE_AI') return '文档笔记'
+  return 'MD 笔记'
+}
+
+function formatFolderMeta(subjectId: string): string {
+  const stats = subjectSortStats.value.get(subjectId)
+  if (!stats || stats.totalCount === 0) return '0 项'
+  if (stats.fileCount > 0 && stats.noteCount > 0) {
+    return `${stats.fileCount} 个文件 · ${stats.noteCount} 篇笔记`
+  }
+  if (stats.noteCount > 0) {
+    return `${stats.noteCount} 篇笔记`
+  }
+  return `${stats.fileCount} 个文件`
+}
+
+function compareExplorerItems(a: ExplorerItem, b: ExplorerItem, field: SortField, ascending: boolean): number {
   let result = 0
   if (field === 'name') {
-    result = a.name.localeCompare(b.name, 'zh-CN')
+    result = a.title.localeCompare(b.title, 'zh-CN')
   } else if (field === 'size') {
-    result = (a.fileSize ?? 0) - (b.fileSize ?? 0)
+    result = a.byteSize - b.byteSize
   } else {
     const timeA = Date.parse(a.updatedAt || a.createdAt || '') || 0
     const timeB = Date.parse(b.updatedAt || b.createdAt || '') || 0
@@ -1763,13 +2127,25 @@ function compareFiles(a: SourceFileModel, b: SourceFileModel, field: SortField, 
   return ascending ? result : -result
 }
 
-function formatFileMeta(file: SourceFileModel): string {
-  const sizeOrDate = file.fileSize ? formatByteSize(file.fileSize) : formatShortDate(file.updatedAt)
+function formatExplorerItemMeta(item: ExplorerItem): string {
+  const sizeOrDate = item.byteSize > 0 ? formatByteSize(item.byteSize) : formatShortDate(item.updatedAt)
   if (activeNav.value.kind === 'all') {
-    const subjectName = subjectMap.value.get(file.subjectId)?.name
-    if (subjectName) return `${subjectName} · ${sizeOrDate}`
+    const subjectName = subjectMap.value.get(item.subjectId)?.name
+    if (subjectName) {
+      return item.kind === 'note'
+        ? `${subjectName} · ${formatNoteKindLabel(item.note)}`
+        : `${subjectName} · ${sizeOrDate}`
+    }
   }
-  return `${formatExtBadge(file)} · ${sizeOrDate}`
+  if (item.kind === 'note') {
+    return `${formatNoteKindLabel(item.note)} · ${sizeOrDate}`
+  }
+  return `${formatExtBadge(item.file)} · ${sizeOrDate}`
+}
+
+function buildNoteExportFilename(note: NoteItemModel): string {
+  const sanitized = (note.title.trim() || '未命名笔记').replace(/[\\/:*?"<>|]/g, '_')
+  return /\.md$/i.test(sanitized) ? sanitized : `${sanitized}.md`
 }
 
 function formatByteSize(bytes: number): string {
@@ -2613,6 +2989,134 @@ html.dark .preview-drawer {
 .drawer-slide-leave-to {
   transform: translateX(24px);
   opacity: 0;
+}
+
+.note-preview-panel {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: var(--asset-surface);
+}
+
+.note-preview-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--asset-border);
+  flex: none;
+}
+
+.note-preview-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.note-kind-chip {
+  flex: none;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--asset-accent-soft);
+  color: var(--asset-accent);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.note-preview-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--asset-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.note-preview-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+.note-preview-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 20px 24px 28px;
+  background: #FAF9F6;
+  user-select: text;
+}
+
+html.dark .note-preview-body {
+  background: #1C1C1A;
+}
+
+.note-markdown-body {
+  font-size: 13.5px;
+  line-height: 1.75;
+  color: var(--asset-text);
+}
+
+.note-markdown-body :deep(h1),
+.note-markdown-body :deep(h2),
+.note-markdown-body :deep(h3),
+.note-markdown-body :deep(h4) {
+  color: var(--asset-text);
+  margin: 1.15em 0 0.45em;
+  line-height: 1.35;
+}
+
+.note-markdown-body :deep(h1:first-child),
+.note-markdown-body :deep(h2:first-child),
+.note-markdown-body :deep(p:first-child) {
+  margin-top: 0;
+}
+
+.note-markdown-body :deep(p),
+.note-markdown-body :deep(ul),
+.note-markdown-body :deep(ol) {
+  margin: 0.6em 0;
+}
+
+.note-markdown-body :deep(ul),
+.note-markdown-body :deep(ol) {
+  padding-left: 20px;
+}
+
+.note-markdown-body :deep(blockquote) {
+  margin: 0.8em 0;
+  padding: 6px 12px;
+  border-left: 3px solid var(--asset-accent);
+  background: var(--asset-accent-soft);
+  border-radius: 0 8px 8px 0;
+  color: var(--asset-text-muted);
+}
+
+.note-markdown-body :deep(pre) {
+  padding: 12px 14px;
+  border-radius: 10px;
+  overflow-x: auto;
+  background: rgba(17, 17, 15, 0.05);
+}
+
+html.dark .note-markdown-body :deep(pre) {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.note-markdown-body :deep(code) {
+  font-size: 0.9em;
+}
+
+.note-preview-empty {
+  padding: 40px 12px;
+  text-align: center;
+  color: var(--asset-text-muted);
+  font-size: 13px;
 }
 
 /* Context Menu */

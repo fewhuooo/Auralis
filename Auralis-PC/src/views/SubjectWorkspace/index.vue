@@ -3954,6 +3954,7 @@ onMounted(async () => {
   isComponentMounted = true
   startProcessingRefresh()
   const mountGen = ++currentSubjectSwitchGen
+  const initialRequestedNoteId = typeof route.query.noteId === 'string' ? route.query.noteId.trim() : ''
   const chatInitialization = startFreshChatSession()
   const id = subjectId.value
   if (id) {
@@ -3964,14 +3965,25 @@ onMounted(async () => {
     })
     await subjectStore.loadSourceFiles(id)
     if (!isComponentMounted || currentSubjectSwitchGen !== mountGen || subjectId.value !== id) return
-    await Promise.all([ensureOverviewRuntime(), blocksPromise])
+    await Promise.all([ensureOverviewRuntime(), blocksPromise, noteStore.loadLocalNotes().catch(() => [])])
     if (!isComponentMounted || currentSubjectSwitchGen !== mountGen || subjectId.value !== id) return
+    const requestedNoteId = (typeof route.query.noteId === 'string' ? route.query.noteId.trim() : '') || initialRequestedNoteId
+    const matchedNote = requestedNoteId
+      ? noteStore.notesForSubject(id).find((item) => item.id === requestedNoteId)
+      : undefined
     if (route.query.view === 'review' || route.query.view === 'stats') {
       centerView.value = route.query.view
       tier2Open.value = false
     } else if (route.query.view === 'blocks') {
       centerView.value = 'blocks'
       tier2Open.value = false
+    } else if (matchedNote) {
+      openNoteInEditor(matchedNote.id)
+      if (route.query.noteId) {
+        const query = { ...route.query }
+        delete query.noteId
+        void router.replace({ query })
+      }
     } else if (activeSourceFiles.value.length > 0) {
       const firstFile = activeSourceFiles.value[0]
       aiReferenceScope.value = 'AUTO'
@@ -3997,6 +4009,7 @@ onMounted(async () => {
 
 watch(subjectId, async (newId) => {
   const switchGen = ++currentSubjectSwitchGen
+  const switchRequestedNoteId = typeof route.query.noteId === 'string' ? route.query.noteId.trim() : ''
   stopAllManualOverviews()
   if (newId) {
     // 立即同步清空草稿与选中文件状态，杜绝异步间隙内新学科携带旧状态
@@ -4027,14 +4040,25 @@ watch(subjectId, async (newId) => {
     await subjectStore.loadSourceFiles(newId)
     if (!isComponentMounted || currentSubjectSwitchGen !== switchGen || subjectId.value !== newId) return
 
-    await Promise.all([ensureOverviewRuntime(), blocksPromise])
+    await Promise.all([ensureOverviewRuntime(), blocksPromise, noteStore.loadLocalNotes().catch(() => [])])
     if (!isComponentMounted || currentSubjectSwitchGen !== switchGen || subjectId.value !== newId) return
+    const requestedNoteId = (typeof route.query.noteId === 'string' ? route.query.noteId.trim() : '') || switchRequestedNoteId
+    const matchedNote = requestedNoteId
+      ? noteStore.notesForSubject(newId).find((item) => item.id === requestedNoteId)
+      : undefined
     if (route.query.view === 'review' || route.query.view === 'stats') {
       centerView.value = route.query.view
       tier2Open.value = false
     } else if (route.query.view === 'blocks') {
       centerView.value = 'blocks'
       tier2Open.value = false
+    } else if (matchedNote) {
+      openNoteInEditor(matchedNote.id)
+      if (route.query.noteId) {
+        const query = { ...route.query }
+        delete query.noteId
+        void router.replace({ query })
+      }
     } else if (activeSourceFiles.value.length > 0) {
       const firstFile = activeSourceFiles.value[0]
       aiReferenceScope.value = 'AUTO'
@@ -4080,6 +4104,22 @@ watch(
     void router.replace({ query })
   },
   { immediate: true },
+)
+
+watch(
+  [() => route.query.noteId, () => noteStore.notes, () => noteStore.isLoading, () => subjectId.value],
+  ([rawNoteId, , notesLoading, currentSubjId]) => {
+    if (!isComponentMounted) return
+    const targetNoteId = typeof rawNoteId === 'string' ? rawNoteId.trim() : ''
+    if (!targetNoteId || !currentSubjId || notesLoading) return
+    const matched = noteStore.notesForSubject(currentSubjId).find((item) => item.id === targetNoteId)
+    if (matched) {
+      openNoteInEditor(matched.id)
+      const query = { ...route.query }
+      delete query.noteId
+      void router.replace({ query })
+    }
+  },
 )
 
 watch(

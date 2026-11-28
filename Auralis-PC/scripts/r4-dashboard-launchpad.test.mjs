@@ -1003,6 +1003,13 @@ test('SubjectWorkspace honors ?sourceId on mount even when activeSourceFiles sta
       },
       sourceStore: { clearActiveSourceFiles() { activeSourceFiles.value = [] } },
       blockStore: { async fetchBlocks() {} },
+      noteStore: {
+        notes: ref([]),
+        isLoading: false,
+        async loadLocalNotes() { return [] },
+        notesForSubject() { return [] },
+      },
+      openNoteInEditor: () => {},
       chatStore: { activeSession: { id: 'chat-1' } },
       ensureOverviewRuntime: async () => {},
       startFreshChatSession: async () => 'chat-1',
@@ -1110,6 +1117,129 @@ test('SubjectWorkspace honors ?sourceId on mount even when activeSourceFiles sta
     if (originalStorage) Object.defineProperty(globalThis, 'localStorage', originalStorage)
     else delete globalThis.localStorage
   }
+})
+
+test('SubjectWorkspace honors ?noteId on mount and in-place switch', async () => {
+  const workspaceSource = await readFile(new URL('../src/views/SubjectWorkspace/index.vue', import.meta.url), 'utf8')
+  const { descriptor } = parse(workspaceSource, { filename: 'SubjectWorkspace/index.vue' })
+  const script = ts.createSourceFile('workspace-note.ts', descriptor.scriptSetup.content, ts.ScriptTarget.Latest, true)
+
+  const filteredSnippet = script.statements
+    .filter((statement) => {
+      if (!ts.isExpressionStatement(statement) || !ts.isCallExpression(statement.expression)) return false
+      const expr = statement.expression
+      const callee = expr.expression.getText(script)
+      if (callee === 'onMounted') return true
+      if (callee === 'watch') {
+        const arg0 = expr.arguments[0]?.getText(script) ?? ''
+        return arg0.includes('route.query.noteId')
+      }
+      return false
+    })
+    .map((statement) => statement.getText(script))
+    .join('\n')
+
+  const fnDeclarations = script.statements
+    .filter((statement) => ts.isVariableStatement(statement)
+      && statement.declarationList.declarations.some((d) => ['openNoteInEditor'].includes(d.name.getText(script))))
+    .map((statement) => statement.getText(script))
+    .join('\n')
+
+  const scope = effectScope()
+  const notes = ref([
+    { id: 'note-1', subjectId: 'subj-1', noteKind: 'STANDALONE', title: '一阶笔记', contentMarkdown: '' },
+    { id: 'note-2', subjectId: 'subj-1', noteKind: 'SUBJECT_AI', title: '总览笔记', contentMarkdown: '' },
+  ])
+  const route = reactive({ params: { id: 'subj-1' }, query: { noteId: 'note-1' } })
+  const router = { replace: async (loc) => { route.query = loc.query } }
+  const activeNoteId = ref(null)
+  const noteScopeContext = ref(null)
+  const centerView = ref('overview')
+  const activeSourceFiles = ref([{ id: 'src-1', subjectId: 'subj-1', name: 'first.pdf', ingestionStatus: 'READY' }])
+  let mountFn = null
+
+  const runtimeScope = {
+    ref,
+    computed,
+    watch: (...args) => scope.run(() => watch(...args)),
+    onMounted: (cb) => { mountFn = cb },
+    route,
+    router,
+    authStore: { user: { id: 'u1' }, serverDeviceId: 'd1', isAuthenticated: true, loginGeneration: Symbol('g') },
+    subjectStore: {
+      setActiveSubject() {},
+      async loadSourceFiles() {},
+    },
+    sourceStore: { clearActiveSourceFiles() {} },
+    blockStore: { async fetchBlocks() {} },
+    noteStore: {
+      notes,
+      isLoading: false,
+      async loadLocalNotes() { return notes.value },
+      notesForSubject(sid) { return notes.value.filter((item) => item.subjectId === sid) },
+      getNoteById(id) { return notes.value.find((item) => item.id === id) ?? null },
+    },
+    chatStore: { activeSession: { id: 'chat-1' } },
+    ensureOverviewRuntime: async () => {},
+    startFreshChatSession: async () => 'chat-1',
+    startProcessingRefresh: () => {},
+    stopAllManualOverviews: () => {},
+    initSubjectOutlineDraft: () => {},
+    initAllFileOutlineDrafts: () => {},
+    closeUnpinnedDrawer: () => {},
+    subjectOutlineDraft: ref(''),
+    subjectOutlineBaseline: ref(''),
+    fileOutlineDrafts: ref({}),
+    fileDraftBaselines: ref({}),
+    fileDraftRevisions: ref({}),
+    fileDraftOutlineGeneratedAt: ref({}),
+    selectedSummaryScope: ref(null),
+    subjectOverviewRecord: ref(null),
+    fileOverviewRecords: ref({}),
+    isSubjectOverviewStale: ref(false),
+    subjectOverviewManualError: ref(null),
+    fileOverviewManualErrors: ref({}),
+    subjectOverviewGenerating: ref(false),
+    generatingFileIds: ref(new Set()),
+    subjectOutlineSave: ref(null),
+    fileOutlineSaves: ref(new Map()),
+    isScopeLocked: ref(false),
+    isOutlineComposer: ref(false),
+    chatSessionInitialization: null,
+    overviewRepository: null,
+    selectedFileId: ref(null),
+    selectedAiSourceIds: ref([]),
+    aiReferenceScope: ref('SUBJECT'),
+    activeNoteId,
+    noteScopeContext,
+    centerView,
+    tier2Open: ref(false),
+    activeSourceFiles,
+    subjectId: computed(() => route.params.id),
+  }
+
+  const strippedBody = ts.transpileModule(`
+    let isComponentMounted = false;
+    let currentSubjectSwitchGen = 0;
+    ${fnDeclarations}
+    ${filteredSnippet.replace(/if\s*\(\s*!isOutlineComposer\.value[\s\S]*?\n\s*\}\s*\)/, '')}
+  `, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText
+
+  new Function(...Object.keys(runtimeScope), strippedBody)(...Object.values(runtimeScope))
+
+  await mountFn()
+  await nextTick()
+  assert.equal(centerView.value, 'note')
+  assert.equal(activeNoteId.value, 'note-1')
+  assert.equal(route.query.noteId, undefined)
+
+  route.query = { noteId: 'note-2' }
+  await nextTick()
+  await nextTick()
+  assert.equal(activeNoteId.value, 'note-2')
+  assert.deepEqual(noteScopeContext.value, { kind: 'subject', id: 'subj-1' })
+  assert.equal(route.query.noteId, undefined)
+  scope.stop()
 })
 
 test('Dashboard editorial presentation hides email handles, splits extensions, and strips duplicate subject prefixes', async (testContext) => {

@@ -315,7 +315,7 @@ export const useNoteStore = defineStore('note', () => {
   async function writeNoteUpdate(
     repo: LocalRepository,
     noteId: string,
-    patch: { title?: string; contentMarkdown?: string; sourceIngestionRevision?: string | null },
+    patch: { title?: string; contentMarkdown?: string; sourceIngestionRevision?: string | null; subjectId?: string },
     generation: symbol,
   ): Promise<NoteItem | null> {
     const authStore = useAuthStore()
@@ -323,6 +323,22 @@ export const useNoteStore = defineStore('note', () => {
     if (!existingRow || existingRow.deletedAt !== null) return null
     const currentModel = dtoFromLocal(existingRow.value)
     if (!currentModel) return null
+
+    const nextSubjectId = patch.subjectId !== undefined ? patch.subjectId.trim() : currentModel.subjectId
+    let nextSourceId = currentModel.sourceId
+    if (nextSubjectId !== currentModel.subjectId) {
+      if (currentModel.noteKind !== 'STANDALONE') {
+        throw new Error('NOTE_SUBJECT_MOVE_UNSUPPORTED')
+      }
+      if (!nextSubjectId) {
+        throw new Error('NOTE_SUBJECT_INVALID')
+      }
+      const targetSubject = await repo.read('SUBJECT', nextSubjectId)
+      if (!targetSubject || targetSubject.deletedAt) {
+        throw new Error('RESOURCE_DELETED')
+      }
+      nextSourceId = undefined
+    }
 
     const nextTitle = patch.title !== undefined
       ? (patch.title.trim() || currentModel.title || '未命名笔记')
@@ -338,12 +354,16 @@ export const useNoteStore = defineStore('note', () => {
       nextTitle === currentModel.title
       && nextContent === currentModel.contentMarkdown
       && nextRevision === currentModel.sourceIngestionRevision
+      && nextSubjectId === currentModel.subjectId
+      && nextSourceId === currentModel.sourceId
     ) {
       return getNoteById(noteId)
     }
 
     const model: NoteModel = {
       ...currentModel,
+      subjectId: nextSubjectId,
+      sourceId: nextSourceId,
       title: nextTitle,
       contentMarkdown: nextContent,
       sourceIngestionRevision: nextRevision,
@@ -503,7 +523,7 @@ export const useNoteStore = defineStore('note', () => {
 
   async function updateNote(
     noteId: string,
-    patch: { title?: string; contentMarkdown?: string; sourceIngestionRevision?: string | null },
+    patch: { title?: string; contentMarkdown?: string; sourceIngestionRevision?: string | null; subjectId?: string },
   ): Promise<NoteItem | null> {
     return withSerializedKey(noteId, async () => {
       const authStore = useAuthStore()

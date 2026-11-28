@@ -254,6 +254,12 @@ test('workspace mounts and switches local files and knowledge blocks while Chat 
       },
     },
     sourceStore: { clearActiveSourceFiles: () => { activeSourceFiles.value = [] } },
+    noteStore: {
+      notes: [],
+      isLoading: false,
+      async loadLocalNotes() { return [] },
+      notesForSubject() { return [] },
+    },
     blockStore: { async fetchBlocks(_subject, id) { knowledgeReads.push(id) } },
     async ensureOverviewRuntime() {},
     startProcessingRefresh() {},

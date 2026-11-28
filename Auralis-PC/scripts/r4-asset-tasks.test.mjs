@@ -183,6 +183,7 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
     const { validateUploadFile, getFileExtension, SUPPORTED_UPLOAD_EXTENSIONS } = await import('../src/utils/filePreview.ts')
     const { sourcePhaseLabel } = await import('../src/utils/documentProcessingStatus.ts')
     const { isSafeExternalHttpUrl } = await import('../src/utils/externalLink.ts')
+    const { renderMarkdown } = await import('../src/utils/markdown.ts')
 
     const assetSource = await readFile(new URL('../src/views/Asset/index.vue', import.meta.url), 'utf8')
     assert.doesNotMatch(assetSource, /KnowledgeGraph/)
@@ -303,7 +304,51 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
         ingestionStatus: 'FAILED',
       },
     ])
+    const mockNotes = ref([
+      {
+        id: 'note-ai-sub1',
+        subjectId: 'sub-1',
+        noteKind: 'SUBJECT_AI',
+        title: '高等数学 · 总览笔记',
+        contentMarkdown: '# 总览\n\n$E=mc^2$',
+        version: 1,
+        createdAt: '2026-11-20T07:00:00.000Z',
+        updatedAt: '2026-11-20T09:30:00.000Z',
+        deletedAt: null,
+      },
+      {
+        id: 'note-std-sub1',
+        subjectId: 'sub-1',
+        noteKind: 'STANDALONE',
+        title: '期中错题整理',
+        contentMarkdown: '## 第一题\n\n注意边界值',
+        version: 1,
+        createdAt: '2026-11-20T07:30:00.000Z',
+        updatedAt: '2026-11-20T08:30:00.000Z',
+        deletedAt: null,
+      },
+    ])
     const mockDocJobs = ref([])
+
+    const noteStoreMock = {
+      notes: mockNotes.value,
+      loadLocalNotes: async () => mockNotes.value,
+      updateNote: async (id, patch) => {
+        const target = mockNotes.value.find(item => item.id === id)
+        if (!target) return null
+        if (patch.subjectId !== undefined) {
+          if (target.noteKind !== 'STANDALONE') throw new Error('NOTE_SUBJECT_MOVE_UNSUPPORTED')
+          target.subjectId = patch.subjectId
+        }
+        if (patch.title !== undefined) target.title = patch.title
+        return target
+      },
+      deleteNote: async (id) => {
+        const idx = mockNotes.value.findIndex(item => item.id === id)
+        if (idx >= 0) mockNotes.value.splice(idx, 1)
+        return true
+      },
+    }
 
     const sourceStoreMock = {
       sources: mockSources.value,
@@ -353,6 +398,7 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
       'useAuthStore',
       'useSubjectStore',
       'useSourceStore',
+      'useNoteStore',
       'useAssetStore',
       'useDocumentProcessingStore',
       'ElNotification',
@@ -361,6 +407,7 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
       'getFileExtension',
       'SUPPORTED_UPLOAD_EXTENSIONS',
       'validateUploadFile',
+      'renderMarkdown',
       'getSubjectIconComponent',
       'window',
       'document',
@@ -374,11 +421,14 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
           sortField,
           sortAscending,
           showSortMenu,
-          displayedFiles,
+          displayedItems,
           visibleSubjectFolders,
-          selectedFileIds,
+          selectedItemKeys,
+          previewTarget,
           previewFile,
           previewSource,
+          previewNote,
+          renderedPreviewNoteHtml,
           contextMenu,
           contextMenuRef,
           showRegisterModal,
@@ -388,9 +438,13 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
           importDefaultSubjectId,
           uploadProgress,
           queueStats,
+          formatFolderMeta,
           getIngestionStateKind,
-          handleFileClick,
+          handleItemClick,
+          openItemPreview,
           openFilePreview,
+          openNotePreview,
+          openNoteInWorkspace,
           closePreviewDrawer,
           openImportDialog,
           enqueueImportFiles,
@@ -399,14 +453,16 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
           runCtxRename,
           renameDraft,
           submitRename,
-          moveFilesToSubject,
+          moveItemsToSubject,
           runCtxRequestDelete,
-          confirmDeleteFiles,
-          runCtxExport,
+          confirmDeleteItems,
+          runCtxExportItems,
           handleWindowScroll,
           openQueueView,
           enterSubjectFolder,
           navigateToAll,
+          wrapFileItem,
+          wrapNoteItem,
         }
       `, { target: ts.ScriptTarget.ES2022 }),
     )
@@ -422,6 +478,7 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
       () => authMock,
       () => ({ subjects: mockSubjects.value, loadSubjects: async () => mockSubjects.value }),
       () => sourceStoreMock,
+      () => noteStoreMock,
       () => assetMock,
       () => ({
         get jobs() { return mockDocJobs.value },
@@ -435,6 +492,7 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
       getFileExtension,
       SUPPORTED_UPLOAD_EXTENSIONS,
       validateUploadFile,
+      renderMarkdown,
       () => 'IconMock',
       mockWindow,
       mockDocument,
@@ -443,16 +501,34 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
     )
     let currentFetch = mockFetch
 
-    // Root shows only folders when search is empty, puts recently updated folders first, and reveals files on search or folder entry
-    assert.deepEqual(ctrl.displayedFiles.value, [])
+    // Root shows only folders when search is empty, puts recently updated folders first, includes notes in folder meta, and surfaces files + notes on search or folder entry
+    assert.deepEqual(ctrl.displayedItems.value, [])
     assert.deepEqual(ctrl.visibleSubjectFolders.value.map(s => s.id), ['sub-2', 'sub-1', 'sub-empty'])
+    assert.equal(ctrl.formatFolderMeta('sub-1'), '2 个文件 · 2 篇笔记')
+    assert.equal(ctrl.formatFolderMeta('sub-2'), '1 个文件')
+    assert.equal(ctrl.formatFolderMeta('sub-empty'), '0 项')
 
     ctrl.searchQuery.value = '高数'
-    assert.deepEqual(ctrl.displayedFiles.value.map(f => f.id), ['file-pending', 'file-ready'])
+    assert.deepEqual(ctrl.displayedItems.value.map(i => i.key), ['file:file-pending', 'file:file-ready'])
+    ctrl.searchQuery.value = '错题'
+    assert.deepEqual(ctrl.displayedItems.value.map(i => i.key), ['note:note-std-sub1'])
+    ctrl.searchQuery.value = 'do'
+    assert.deepEqual(ctrl.displayedItems.value.map(i => i.key), ['file:file-failed'])
+    ctrl.searchQuery.value = 'ma'
+    assert.deepEqual(ctrl.displayedItems.value, [])
+    ctrl.searchQuery.value = 'md'
+    assert.deepEqual(ctrl.displayedItems.value.map(i => i.key), ['note:note-ai-sub1', 'note:note-std-sub1'])
+    ctrl.searchQuery.value = '笔记'
+    assert.deepEqual(ctrl.displayedItems.value.map(i => i.key), ['note:note-ai-sub1', 'note:note-std-sub1'])
     ctrl.searchQuery.value = ''
 
     ctrl.enterSubjectFolder('sub-1')
-    assert.deepEqual(ctrl.displayedFiles.value.map(f => f.id), ['file-pending', 'file-ready'])
+    assert.deepEqual(ctrl.displayedItems.value.map(i => i.key), [
+      'note:note-ai-sub1',
+      'file:file-pending',
+      'note:note-std-sub1',
+      'file:file-ready',
+    ])
     ctrl.navigateToAll()
 
     // Custom sort dropdown updates sortField & closes menu
@@ -489,27 +565,53 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
     ctrl.showRegisterModal.value = false
 
     // Single click selects without opening preview; double-click opens preview drawer
-    ctrl.handleFileClick({ ctrlKey: false, metaKey: false, shiftKey: false }, mockSources.value[0])
-    assert.deepEqual(ctrl.selectedFileIds.value, ['file-ready'])
+    ctrl.handleItemClick({ ctrlKey: false, metaKey: false, shiftKey: false }, ctrl.wrapFileItem(mockSources.value[0]))
+    assert.deepEqual(ctrl.selectedItemKeys.value, ['file:file-ready'])
     assert.equal(ctrl.previewFile.value, null)
 
     ctrl.openFilePreview(mockSources.value[0])
     assert.equal(ctrl.previewFile.value?.name, '高数上册')
 
     // Reactive rename & move reflect on previewSource/previewFile immediately
-    await ctrl.runCtxRename(mockSources.value[0])
+    await ctrl.runCtxRename({ kind: 'file', id: 'file-ready', title: '高数上册' })
     ctrl.renameDraft.value = '高等数学精讲'
     await ctrl.submitRename()
     assert.equal(ctrl.previewFile.value?.name, '高等数学精讲')
 
-    await ctrl.moveFilesToSubject(['file-ready'], 'sub-2')
+    await ctrl.moveItemsToSubject(['file:file-ready'], 'sub-2')
     assert.equal(ctrl.previewSource.value?.subjectId, 'sub-2')
 
     // Deleting previewed file automatically closes preview drawer
-    ctrl.runCtxRequestDelete([mockSources.value[0]])
-    await ctrl.confirmDeleteFiles()
+    ctrl.runCtxRequestDelete([ctrl.wrapFileItem(mockSources.value[0])])
+    await ctrl.confirmDeleteItems()
     await nextTick()
     assert.equal(ctrl.previewFile.value, null)
+
+    // MD note: double-click previews rendered HTML, workspace button deep-links noteId, rename/move/export/delete work
+    ctrl.openItemPreview(ctrl.wrapNoteItem(mockNotes.value[1]))
+    assert.equal(ctrl.previewFile.value, null)
+    assert.equal(ctrl.previewNote.value?.title, '期中错题整理')
+    assert.match(ctrl.renderedPreviewNoteHtml.value, /注意边界值/)
+
+    ctrl.openNoteInWorkspace(ctrl.previewNote.value)
+    assert.deepEqual(routePushes.at(-1), { path: '/subject/sub-1', query: { noteId: 'note-std-sub1' } })
+
+    await ctrl.runCtxRename({ kind: 'note', id: 'note-std-sub1', title: '期中错题整理' })
+    ctrl.renameDraft.value = '期末重点公式'
+    await ctrl.submitRename()
+    assert.equal(ctrl.previewNote.value?.title, '期末重点公式')
+
+    await ctrl.moveItemsToSubject(['note:note-std-sub1', 'note:note-ai-sub1'], 'sub-2')
+    assert.equal(ctrl.previewNote.value?.subjectId, 'sub-2')
+    assert.equal(mockNotes.value.find(n => n.id === 'note-ai-sub1')?.subjectId, 'sub-1')
+
+    await ctrl.runCtxExportItems([ctrl.wrapNoteItem(ctrl.previewNote.value)])
+    assert.equal(exportClicks.at(-1).download, '期末重点公式.md')
+
+    ctrl.runCtxRequestDelete([ctrl.wrapNoteItem(ctrl.previewNote.value)])
+    await ctrl.confirmDeleteItems()
+    await nextTick()
+    assert.equal(ctrl.previewNote.value, null)
 
     // Sequential 1 / 2 -> 2 / 2 import queue
     const file1 = { name: 'lecture1.pdf', size: 1200, type: 'application/pdf' }
@@ -564,19 +666,19 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
       return { ok: true, blob: async () => new Blob(['cloud-bytes']) }
     }
 
-    await ctrl.runCtxExport([
-      { id: 's-err', subjectId: 'sub-1', type: 'FILE', name: '损坏文件', fileType: 'pdf', assetId: 'a-error' },
-      { id: 's-unsafe', subjectId: 'sub-1', type: 'FILE', name: '非法链接', fileType: 'pdf', assetId: 'a-unsafe' },
-      { id: 's-cloud', subjectId: 'sub-1', type: 'FILE', name: '云端讲义', fileType: 'pdf', assetId: 'a-cloud' },
+    await ctrl.runCtxExportItems([
+      ctrl.wrapFileItem({ id: 's-err', subjectId: 'sub-1', type: 'FILE', name: '损坏文件', fileType: 'pdf', assetId: 'a-error' }),
+      ctrl.wrapFileItem({ id: 's-unsafe', subjectId: 'sub-1', type: 'FILE', name: '非法链接', fileType: 'pdf', assetId: 'a-unsafe' }),
+      ctrl.wrapFileItem({ id: 's-cloud', subjectId: 'sub-1', type: 'FILE', name: '云端讲义', fileType: 'pdf', assetId: 'a-cloud' }),
     ])
 
     assert.deepEqual(fetchedUrls, ['https://cdn.example.com/cloud.pdf?sig=1'])
-    assert.equal(exportClicks.length, 1)
-    assert.equal(exportClicks[0].download, '云端讲义.pdf')
-    assert.equal(exportRevokedUrls.length, 0, 'export blob URL must not be revoked synchronously')
-    assert.equal(notifications.at(-1).title, '部分文件导出失败')
+    assert.equal(exportClicks.at(-1).download, '云端讲义.pdf')
+    assert.equal(notifications.at(-1).title, '部分项目导出失败')
+    const revokesBeforeTimeout = exportRevokedUrls.length
     exportTimers.forEach(t => t.fn())
-    assert.deepEqual(exportRevokedUrls, [exportClicks[0].href])
+    assert.equal(exportRevokedUrls.includes(exportClicks.at(-1).href), true)
+    assert.ok(exportRevokedUrls.length > revokesBeforeTimeout)
 
     // Mid-export account switch fences further downloads and cleans resolved handle
     const clicksBeforeStale = exportClicks.length
@@ -587,8 +689,8 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
         cleanup: () => cleanedAssets.push(`stale:${assetId}`),
       }
     }
-    await ctrl.runCtxExport([
-      { id: 's-stale', subjectId: 'sub-1', type: 'FILE', name: '切号前文件', fileType: 'pdf', assetId: 'a-stale' },
+    await ctrl.runCtxExportItems([
+      ctrl.wrapFileItem({ id: 's-stale', subjectId: 'sub-1', type: 'FILE', name: '切号前文件', fileType: 'pdf', assetId: 'a-stale' }),
     ])
     assert.equal(exportClicks.length, clicksBeforeStale)
     assert.equal(cleanedAssets.includes('stale:a-stale'), true)

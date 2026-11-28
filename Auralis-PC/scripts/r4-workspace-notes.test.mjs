@@ -535,3 +535,78 @@ test('useNoteStore captures NOTE version conflicts and resolves via ACCEPT_REMOT
   assert.equal(accepted?.sync_status, 'synced')
   assert.equal(noteStore.noteConflicts[initial.id], undefined)
 })
+
+test('useNoteStore.updateNote moves STANDALONE notes to active subjects, clears stale sourceId, and rejects AI or deleted-subject moves', async () => {
+  const { repository, noteStore } = await createNoteFixture('note-move')
+
+  await repository.upsert('SUBJECT', 'subj-a', {
+    id: 'subj-a',
+    name: '高等数学',
+    icon: 'math',
+    description: '',
+    version: 1,
+  }, { version: 1, syncStatus: 'synced' })
+  await repository.upsert('SUBJECT', 'subj-b', {
+    id: 'subj-b',
+    name: '线性代数',
+    icon: 'math',
+    description: '',
+    version: 1,
+  }, { version: 1, syncStatus: 'synced' })
+  await repository.upsert('SUBJECT', 'subj-deleted', {
+    id: 'subj-deleted',
+    name: '已删除学科',
+    icon: 'book',
+    description: '',
+    version: 1,
+  }, { version: 1, syncStatus: 'synced' })
+  await repository.tombstone('SUBJECT', 'subj-deleted', {
+    version: 2,
+    deletedAt: '2026-11-28T00:00:00.000Z',
+    syncStatus: 'synced',
+  })
+
+  await repository.upsert('NOTE', 'note-standalone', {
+    id: 'note-standalone',
+    subjectId: 'subj-a',
+    sourceId: 'src-old',
+    noteKind: 'STANDALONE',
+    title: '微积分公式整理',
+    contentMarkdown: '# 泰勒展开',
+    version: 2,
+    createdAt: '2026-11-28T01:00:00.000Z',
+    updatedAt: '2026-11-28T01:00:00.000Z',
+  }, { version: 2, syncStatus: 'synced' })
+  await repository.upsert('NOTE', 'note-ai', {
+    id: 'note-ai',
+    subjectId: 'subj-a',
+    noteKind: 'SUBJECT_AI',
+    title: '高等数学 · 总览笔记',
+    contentMarkdown: 'AI 生成总览',
+    version: 1,
+    createdAt: '2026-11-28T01:00:00.000Z',
+    updatedAt: '2026-11-28T01:00:00.000Z',
+  }, { version: 1, syncStatus: 'synced' })
+  await noteStore.loadLocalNotes()
+
+  const moved = await noteStore.updateNote('note-standalone', { subjectId: 'subj-b' })
+  assert.equal(moved?.subjectId, 'subj-b')
+  assert.equal(moved?.sourceId, undefined)
+  assert.equal(noteStore.getNoteById('note-standalone')?.subjectId, 'subj-b')
+
+  const pending = (await repository.listPending('NOTE')).find((item) => item.resourceId === 'note-standalone')
+  assert.ok(pending)
+  assert.equal(pending.mutationType, 'UPDATE')
+  assert.equal(pending.payload.baseVersion, 2)
+  assert.equal(pending.payload.subjectId, 'subj-b')
+  assert.equal(pending.payload.sourceId ?? undefined, undefined)
+
+  await assert.rejects(
+    noteStore.updateNote('note-standalone', { subjectId: 'subj-deleted' }),
+    /RESOURCE_DELETED/,
+  )
+  await assert.rejects(
+    noteStore.updateNote('note-ai', { subjectId: 'subj-b' }),
+    /NOTE_SUBJECT_MOVE_UNSUPPORTED/,
+  )
+})
