@@ -179,6 +179,7 @@
 
   /* ===== 9. Layout Constants ===== */
   --sidebar-width: 68px;
+  --sidebar-expanded-width: 216px;
   --header-height: 64px;
 
   --layout-gap-reduction: 0px;

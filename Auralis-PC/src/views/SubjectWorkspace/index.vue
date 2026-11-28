@@ -16,7 +16,7 @@
     <!-- ===== TIER-2: Expandable / Floating Drawer ===== -->
     <aside
       class="tier2-drawer"
-      :class="{ 'is-open': tier2Open, 'is-pinned': drawerPinned, 'is-resizing': isResizing }"
+      :class="{ 'is-open': tier2Open, 'is-pinned': drawerPinned, 'is-hover-preview': drawerOpenedByHover && !drawerPinned, 'is-resizing': isResizing }"
       :style="drawerPinned && tier2Open ? { width: tier2Width + '%' } : undefined"
       @mouseenter="handleDrawerMouseEnter"
       @mouseleave="handleDrawerMouseLeave"
@@ -4417,10 +4417,10 @@ html.dark .workspace-container {
 .tier2-hover-bridge {
   position: absolute;
   top: 16px;
-  left: 0;
+  left: calc(var(--sidebar-expanded-width) - var(--sidebar-width) - 4px);
   bottom: 20px;
-  width: 24px;
-  z-index: 29;
+  width: 20px;
+  z-index: 58;
   background: transparent;
 }
 
@@ -4434,7 +4434,7 @@ html.dark .workspace-container {
   border: 1px solid var(--card-border-subtle);
   box-shadow: var(--card-shadow-minimal);
   overflow: hidden;
-  transition: width 0.26s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.22s ease, transform 0.22s ease, border-width 0.22s ease;
+  transition: width 0.26s cubic-bezier(0.16, 1, 0.3, 1), left 0.24s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.22s ease, transform 0.22s ease, border-width 0.22s ease;
   box-sizing: border-box;
 }
 
@@ -4448,6 +4448,11 @@ html.dark .workspace-container {
   max-width: calc(100% - 40px);
   z-index: 30;
   box-shadow: 0 14px 36px rgba(0, 0, 0, 0.09), 0 2px 8px rgba(0, 0, 0, 0.04);
+}
+
+.tier2-drawer:not(.is-pinned).is-hover-preview {
+  left: calc(var(--sidebar-expanded-width) - var(--sidebar-width) + 12px);
+  z-index: 55;
 }
 
 .tier2-drawer:not(.is-pinned):not(.is-open) {
