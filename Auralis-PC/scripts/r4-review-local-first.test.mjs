@@ -4235,6 +4235,14 @@ test('SQLite getAllSubjectsDueSummary and getSubjectStates avoid redundant trans
   assert.equal(counts.execute, 0)
   assert.equal(counts.transaction, 0)
 
+  const reviewSummary = await service.getAllSubjectsReviewSummary(userId, deviceId, nowMs)
+  assert.deepEqual(reviewSummary, {
+    'subj-mixed': { dueCount: 2, pendingLearningCount: 2, reviewingCount: 3, masteredCount: 1, totalCount: 6 },
+    'subj-unchanged': { dueCount: 1, pendingLearningCount: 1, reviewingCount: 1, masteredCount: 0, totalCount: 2 },
+    'subj-moved-dest': { dueCount: 1, pendingLearningCount: 0, reviewingCount: 2, masteredCount: 0, totalCount: 2 },
+  })
+  assert.equal(reviewSummary['other-subj'], undefined)
+
   const stateSummaries = await repo.getAllReviewStateSummaries(userId, deviceId)
   assert.equal(stateSummaries.has('kb-other-user'), false)
   assert.equal(stateSummaries.has('kb-u1'), false)
@@ -4367,6 +4375,13 @@ test('localstorage getAllSubjectsDueSummary preserves review counts and owner/de
   })
   assert.equal(summary['ls-subj-2'], undefined)
   assert.equal(summary['ls-foreign-subj'], undefined)
+
+  const fullSummary = await service.getAllSubjectsReviewSummary(userId, deviceId, nowMs)
+  assert.deepEqual(fullSummary, {
+    'ls-subj-1': { dueCount: 2, pendingLearningCount: 2, reviewingCount: 2, masteredCount: 1, totalCount: 5 },
+    'ls-subj-2': { dueCount: 0, pendingLearningCount: 0, reviewingCount: 1, masteredCount: 0, totalCount: 1 },
+  })
+  assert.equal(fullSummary['ls-foreign-subj'], undefined)
 })
 
 test('SQLite getReviewRecordsByBlockIds and getAllReviewStateSummaries chunk IN clauses beyond 400 rows', async () => {

@@ -131,6 +131,12 @@ export interface SubjectDueSummaryCounts {
   pendingLearningCount: number
 }
 
+export interface SubjectReviewSummaryCounts extends SubjectDueSummaryCounts {
+  reviewingCount: number
+  masteredCount: number
+  totalCount: number
+}
+
 export class LocalReviewService {
   private readonly db: LocalSqlDatabase | 'localstorage'
   private readonly repo: ReviewRepository
@@ -371,6 +377,24 @@ export class LocalReviewService {
     deviceId: string,
     nowMs = Date.now(),
   ): Promise<Record<string, SubjectDueSummaryCounts>> {
+    const summary = await this.getAllSubjectsReviewSummary(userId, deviceId, nowMs)
+    const dueSummary: Record<string, SubjectDueSummaryCounts> = {}
+    for (const [subjectId, counts] of Object.entries(summary)) {
+      if (counts.dueCount > 0 || counts.pendingLearningCount > 0) {
+        dueSummary[subjectId] = {
+          dueCount: counts.dueCount,
+          pendingLearningCount: counts.pendingLearningCount,
+        }
+      }
+    }
+    return dueSummary
+  }
+
+  async getAllSubjectsReviewSummary(
+    userId: string,
+    deviceId: string,
+    nowMs = Date.now(),
+  ): Promise<Record<string, SubjectReviewSummaryCounts>> {
     const activeSubjectIds = new Set<string>()
     const activeBlocks: Array<{ id: string; payload: Record<string, unknown> }> = []
     let summaries: Map<string, LocalReviewStateSummary>
@@ -416,11 +440,17 @@ export class LocalReviewService {
       }
     }
 
-    const countsBySubject: Record<string, SubjectDueSummaryCounts> = {}
-    const ensureSubject = (subjectId: string): SubjectDueSummaryCounts => {
+    const countsBySubject: Record<string, SubjectReviewSummaryCounts> = {}
+    const ensureSubject = (subjectId: string): SubjectReviewSummaryCounts => {
       let counts = countsBySubject[subjectId]
       if (!counts) {
-        counts = { dueCount: 0, pendingLearningCount: 0 }
+        counts = {
+          dueCount: 0,
+          pendingLearningCount: 0,
+          reviewingCount: 0,
+          masteredCount: 0,
+          totalCount: 0,
+        }
         countsBySubject[subjectId] = counts
       }
       return counts
@@ -429,25 +459,31 @@ export class LocalReviewService {
     for (const block of activeBlocks) {
       const subjectId = subjectIdOf(block.payload)
       if (!subjectId || !activeSubjectIds.has(subjectId)) continue
+      const target = ensureSubject(subjectId)
+      target.totalCount += 1
 
       const summary = summaries.get(block.id)
       // Unlearned blocks never need a SHA-256 content-hash calculation.
       if (!summary || !summary.state || summary.state.needsLearning) {
-        ensureSubject(subjectId).pendingLearningCount += 1
+        target.pendingLearningCount += 1
         continue
       }
 
       const hash = await computeKnowledgeBlockContentHash(block.payload)
       if (!hash || summary.state.contentHash !== hash) {
-        ensureSubject(subjectId).pendingLearningCount += 1
+        target.pendingLearningCount += 1
         continue
       }
-      if (summary.state.mastered) continue
+      if (summary.state.mastered) {
+        target.masteredCount += 1
+        continue
+      }
 
+      target.reviewingCount += 1
       const hasPendingSelection = summary.subjectId === subjectId && summary.hasValidPendingSelection
       const dueAtMs = Date.parse(summary.state.dueAt ?? '')
       if (hasPendingSelection || (Number.isFinite(dueAtMs) && dueAtMs <= nowMs)) {
-        ensureSubject(subjectId).dueCount += 1
+        target.dueCount += 1
       }
     }
     return countsBySubject

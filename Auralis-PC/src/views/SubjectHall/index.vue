@@ -702,75 +702,34 @@ const loadSubjectMasteryData = async () => {
       return
     }
 
-    const [{ localDb, getLocalRepository }, { ReviewRepository }, { computeKnowledgeBlockContentHash }] = await Promise.all([
+    const [{ localDb, getLocalRepository }, { LocalReviewService }] = await Promise.all([
       import('@/services/localDb'),
-      import('@/services/reviewRepository'),
       import('@/services/localReviewService'),
     ])
     const [db, repo] = await Promise.all([localDb.init(), getLocalRepository(userId, deviceId)])
-    const reviewRepository = new ReviewRepository(db, repo)
-    const [blockRows, summaryMap] = await Promise.all([
-      repo.list<Record<string, unknown>>('KNOWLEDGE_BLOCK', { includeDeleted: false }),
-      reviewRepository.getAllReviewStateSummaries(userId, deviceId),
-    ])
-
-    const subjectStatsMap: Record<string, { pending: number; reviewing: number; mastered: number; due: number; total: number }> = {}
-    for (const subj of list) {
-      subjectStatsMap[subj.id] = { pending: 0, reviewing: 0, mastered: 0, due: 0, total: 0 }
-    }
-
-    const nowMs = Date.now()
-    for (const row of blockRows) {
-      const payload = row.value
-      if (!payload) continue
-      const rawSubjectId = payload.subjectId ?? payload.subject_id
-      const subjId = typeof rawSubjectId === 'string' ? rawSubjectId : ''
-      if (!subjId || !subjectStatsMap[subjId]) continue
-      const target = subjectStatsMap[subjId]
-      target.total += 1
-      const summary = summaryMap.get(row.id)
-      if (!summary || !summary.state || summary.state.needsLearning) {
-        target.pending += 1
-        continue
-      }
-      const hash = await computeKnowledgeBlockContentHash(payload)
-      if (!hash || summary.state.contentHash !== hash) {
-        target.pending += 1
-        continue
-      }
-      if (summary.state.mastered) {
-        target.mastered += 1
-        continue
-      }
-      target.reviewing += 1
-      const hasPendingSelection = summary.subjectId === subjId && summary.hasValidPendingSelection
-      const dueAtMs = Date.parse(summary.state.dueAt ?? '')
-      if (hasPendingSelection || (Number.isFinite(dueAtMs) && dueAtMs <= nowMs)) {
-        target.due += 1
-      }
-    }
+    const summaryMap = await new LocalReviewService(db, repo).getAllSubjectsReviewSummary(userId, deviceId)
 
     const nextMap: Record<string, SubjectMasteryStats> = {}
     for (const subj of list) {
-      const s = subjectStatsMap[subj.id]
-      if (!s || s.total === 0) {
+      const s = summaryMap[subj.id]
+      if (!s || s.totalCount === 0) {
         nextMap[subj.id] = { ...defaultMasteryStats, dueCount: 0 }
         continue
       }
-      const total = s.total
-      const masteredPercent = Math.round((s.mastered / total) * 100)
-      const pendingPct = Math.round((s.pending / total) * 100)
-      const reviewingPct = Math.round(((s.pending + s.reviewing) / total) * 100) - pendingPct
+      const total = s.totalCount
+      const masteredPercent = Math.round((s.masteredCount / total) * 100)
+      const pendingPct = Math.round((s.pendingLearningCount / total) * 100)
+      const reviewingPct = Math.round(((s.pendingLearningCount + s.reviewingCount) / total) * 100) - pendingPct
       const masteredPct = Math.max(0, 100 - pendingPct - reviewingPct)
       nextMap[subj.id] = {
         masteredPercent,
         pendingPct,
         reviewingPct,
         masteredPct,
-        pendingCount: s.pending,
-        reviewingCount: s.reviewing,
-        masteredCount: s.mastered,
-        dueCount: s.due,
+        pendingCount: s.pendingLearningCount,
+        reviewingCount: s.reviewingCount,
+        masteredCount: s.masteredCount,
+        dueCount: s.dueCount,
         total,
       }
     }
