@@ -299,6 +299,76 @@ class SyncServiceTests {
     }
 
     @Test
+    void syncTaskPushRejectsOversizedTextFieldsWithValidationFailedWithoutAbortingBatch() {
+        AuthResult auth = register("sync-task-size");
+        UUID oversizedTitleId = UUID.randomUUID();
+        UUID oversizedDescId = UUID.randomUUID();
+        UUID oversizedSortKeyId = UUID.randomUUID();
+        UUID oversizedLocationId = UUID.randomUUID();
+        UUID validTaskId = UUID.randomUUID();
+
+        var oversizedTitlePayload = objectMapper.createObjectNode()
+                .put("title", "t".repeat(241))
+                .put("status", "TODO")
+                .put("durationMinutes", 30);
+        var oversizedDescPayload = objectMapper.createObjectNode()
+                .put("title", "Valid title for desc check")
+                .put("description", "d".repeat(4001))
+                .put("status", "TODO")
+                .put("durationMinutes", 30);
+        var oversizedSortKeyPayload = objectMapper.createObjectNode()
+                .put("title", "Valid title for sortKey check")
+                .put("sortKey", "k".repeat(129))
+                .put("status", "TODO")
+                .put("durationMinutes", 30);
+        var oversizedLocationPayload = objectMapper.createObjectNode()
+                .put("title", "Valid title for location check")
+                .put("location", "l".repeat(201))
+                .put("status", "TODO")
+                .put("durationMinutes", 30);
+        var validPayload = objectMapper.createObjectNode()
+                .put("title", "Valid task")
+                .put("status", "TODO")
+                .put("durationMinutes", 30);
+
+        var results = syncService.push(auth.user().id(), auth.serverDeviceId(), List.of(
+                new SyncMutation("task-size-title", SyncResourceType.TASK, oversizedTitleId,
+                        SyncMutationType.CREATE, 0, oversizedTitlePayload),
+                new SyncMutation("task-size-desc", SyncResourceType.TASK, oversizedDescId,
+                        SyncMutationType.CREATE, 0, oversizedDescPayload),
+                new SyncMutation("task-size-sort", SyncResourceType.TASK, oversizedSortKeyId,
+                        SyncMutationType.CREATE, 0, oversizedSortKeyPayload),
+                new SyncMutation("task-size-loc", SyncResourceType.TASK, oversizedLocationId,
+                        SyncMutationType.CREATE, 0, oversizedLocationPayload),
+                new SyncMutation("task-size-valid", SyncResourceType.TASK, validTaskId,
+                        SyncMutationType.CREATE, 0, validPayload)));
+
+        assertThat(results).hasSize(5);
+        assertThat(results.subList(0, 4)).allSatisfy(result -> {
+            assertThat(result.decision()).isEqualTo(MutationDecision.REJECTED);
+            assertThat(result.code()).isEqualTo("VALIDATION_FAILED");
+        });
+        assertThat(results.get(4).decision()).isEqualTo(MutationDecision.APPLIED);
+
+        TaskView validTask = taskService.get(auth.user().id(), validTaskId);
+        assertThat(validTask.title()).isEqualTo("Valid task");
+
+        var oversizedUpdatePayload = objectMapper.createObjectNode()
+                .put("title", "u".repeat(241))
+                .put("status", "TODO")
+                .put("durationMinutes", 30);
+        var updateResult = syncService.push(auth.user().id(), auth.serverDeviceId(), List.of(
+                new SyncMutation("task-size-update", SyncResourceType.TASK, validTaskId,
+                        SyncMutationType.UPDATE, validTask.version(), oversizedUpdatePayload))).getFirst();
+
+        assertThat(updateResult.decision()).isEqualTo(MutationDecision.REJECTED);
+        assertThat(updateResult.code()).isEqualTo("VALIDATION_FAILED");
+        TaskView unchanged = taskService.get(auth.user().id(), validTaskId);
+        assertThat(unchanged.title()).isEqualTo("Valid task");
+        assertThat(unchanged.version()).isEqualTo(validTask.version());
+    }
+
+    @Test
     void concurrentReplayOfOneMutationAppliesTheDomainWriteOnce() throws Exception {
         AuthResult auth = register("sync-concurrent-push");
         UUID resourceId = UUID.randomUUID();

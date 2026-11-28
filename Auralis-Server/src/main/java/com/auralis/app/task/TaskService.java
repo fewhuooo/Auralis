@@ -25,7 +25,10 @@ import java.util.UUID;
 @Service
 public class TaskService {
 
+    private static final int MAX_TITLE_LENGTH = 240;
+    private static final int MAX_DESCRIPTION_LENGTH = 4000;
     private static final int MAX_LOCATION_LENGTH = 200;
+    private static final int MAX_SORT_KEY_LENGTH = 128;
 
     private final TaskRepository taskRepository;
     private final CoreResourceInsert resourceInsert;
@@ -242,11 +245,20 @@ public class TaskService {
     }
 
     private void validateTaskCommand(TaskCommand command) {
+        if (command.title() != null && command.title().trim().length() > MAX_TITLE_LENGTH) {
+            throw new DomainException("VALIDATION_FAILED", "title must be at most 240 characters");
+        }
+        if (command.description() != null && command.description().length() > MAX_DESCRIPTION_LENGTH) {
+            throw new DomainException("VALIDATION_FAILED", "description must be at most 4000 characters");
+        }
         if (command.durationMinutes() != null && command.durationMinutes() < 0) {
             throw new DomainException("VALIDATION_FAILED", "durationMinutes cannot be negative");
         }
         if (command.location() != null && command.location().trim().length() > MAX_LOCATION_LENGTH) {
             throw new DomainException("VALIDATION_FAILED", "location must be at most 200 characters");
+        }
+        if (command.sortKey() != null && command.sortKey().length() > MAX_SORT_KEY_LENGTH) {
+            throw new DomainException("VALIDATION_FAILED", "sortKey must be at most 128 characters");
         }
     }
 
