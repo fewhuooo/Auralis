@@ -622,6 +622,57 @@ test('runSyncCycle emits NOTE change on conflict settlement and refreshes remote
   assert.equal(noteStore.noteConflicts[baseNote.id]?.remote.version, 3)
   assert.equal(noteStore.noteConflicts[baseNote.id]?.remote.title, '远端 v3')
   assert.equal(noteStore.getNoteById(baseNote.id)?.sync_status, 'conflict')
+
+  // Subsequent pull delivering a DELETE tombstone refreshes conflict snapshot, blocks KEEP_LOCAL data loss, and allows ACCEPT_REMOTE
+  const deletedAt = '2026-11-30T08:15:00Z'
+  const remoteV4Deleted = { ...baseNote, title: '远端已删 v4', contentMarkdown: '远端正文 v4', version: 4, deletedAt }
+  const deletePullCycle = await runSyncCycle({
+    repository,
+    serverDeviceId: 'dev-note-sync-conflict-pull',
+    api: {
+      async pushChanges() {
+        return { results: [], serverCursor: 'c-3' }
+      },
+      async pullChanges() {
+        return {
+          changes: [{
+            resourceType: 'NOTE',
+            resourceId: baseNote.id,
+            mutationType: 'DELETE',
+            version: 4,
+            deletedAt,
+            payload: remoteV4Deleted,
+          }],
+          nextCursor: 'c-3',
+          hasMore: false,
+          resetRequired: false,
+        }
+      },
+      async getSnapshot() {
+        throw new Error('snapshot not expected')
+      },
+    },
+  })
+
+  assert.equal(deletePullCycle.changedResourceTypes.has('NOTE'), true)
+  await noteStore.loadLocalNotes()
+  assert.equal(noteStore.noteConflicts[baseNote.id]?.remote.version, 4)
+  assert.equal(noteStore.noteConflicts[baseNote.id]?.remote.deletedAt, deletedAt)
+
+  await assert.rejects(
+    noteStore.resolveNoteConflict(baseNote.id, 'KEEP_LOCAL'),
+    /云端笔记已删除/,
+  )
+  assert.equal(noteStore.getNoteById(baseNote.id)?.title, '本机编辑')
+  assert.equal(noteStore.getNoteById(baseNote.id)?.contentMarkdown, '本机正文')
+  assert.equal((await repository.read('NOTE', baseNote.id))?.deletedAt, null)
+  assert.ok(noteStore.noteConflicts[baseNote.id])
+
+  const acceptedDelete = await noteStore.resolveNoteConflict(baseNote.id, 'ACCEPT_REMOTE')
+  assert.equal(acceptedDelete, null)
+  assert.equal(noteStore.getNoteById(baseNote.id), null)
+  assert.equal(noteStore.noteConflicts[baseNote.id], undefined)
+  assert.equal((await repository.read('NOTE', baseNote.id))?.deletedAt, deletedAt)
 })
 
 test('useNoteStore.updateNote moves STANDALONE notes to active subjects, clears stale sourceId, and rejects AI or deleted-subject moves', async () => {

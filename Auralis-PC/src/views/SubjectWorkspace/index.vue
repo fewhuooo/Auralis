@@ -2046,7 +2046,12 @@ const handleResolveNoteConflict = async (payload: { noteId: string; mode: 'ACCEP
     if (!isComponentMounted || subjectId.value !== targetSubjectId || authStore.loginGeneration !== loginGeneration) {
       return
     }
-    if (resolved) activeNoteId.value = resolved.id
+    if (resolved) {
+      activeNoteId.value = resolved.id
+    } else if (activeNoteId.value === payload.noteId) {
+      activeNoteId.value = null
+      noteScopeContext.value = null
+    }
     ElMessage.success(payload.mode === 'ACCEPT_REMOTE' ? '已采用云端笔记版本' : '已保留本机修改并等待同步')
   } catch (error) {
     if (!isComponentMounted || subjectId.value !== targetSubjectId || authStore.loginGeneration !== loginGeneration) {

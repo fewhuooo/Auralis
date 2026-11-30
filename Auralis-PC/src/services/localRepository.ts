@@ -394,10 +394,18 @@ function projectNoteConflictResolution(
 ): LocalEntity<NoteView> {
   const selected = unresolved.find((mutation) => mutation.clientMutationId === input.clientMutationId)
   const remote = asNoteConflictSnapshot(input.remote, input.noteId)
+  const selectedSnapshot = selected && asNoteConflictSnapshot(selected.remoteValue, input.noteId)
   if (!current || current.deletedAt || !selected || selected.remoteVersion === undefined
     || !remote || remote.version < selected.remoteVersion || remote.version < current.version
-    || unresolved.some((mutation) => mutation.resourceType !== 'NOTE' || mutation.mutationType !== 'UPDATE')) {
-    throw new LocalConflictError(current, '笔记状态已变化，请刷新后再处理同步冲突。')
+    || (remote.deletedAt && (input.retryId || selectedSnapshot?.deletedAt !== remote.deletedAt
+      || selectedSnapshot?.version !== remote.version))
+    || unresolved.some((mutation) => !isNoteUpdateConflict(mutation))) {
+    throw new LocalConflictError(
+      current,
+      remote?.deletedAt && input.retryId
+        ? '云端笔记已删除，无法覆盖保留，请采用云端版本或先复制当前内容后新建笔记。'
+        : '笔记状态已变化，请刷新后再处理同步冲突。',
+    )
   }
   const value: NoteView = input.retryId ? {
     ...remote,

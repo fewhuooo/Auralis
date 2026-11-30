@@ -604,13 +604,17 @@ export const useNoteStore = defineStore('note', () => {
         retryId: mode === 'KEEP_LOCAL' ? uuidv7() : undefined,
       })
       if (authStore.loginGeneration !== generation) return null
+      const nextConflicts = { ...noteConflicts.value }
+      delete nextConflicts[noteId]
+      noteConflicts.value = nextConflicts
+      if (resolved.deletedAt !== null) {
+        notes.value = notes.value.filter((item) => item.id !== noteId)
+        return null
+      }
       const model = dtoFromLocal(resolved.value)
       if (!model) return null
       const updated = toNoteItem(model, resolved.syncStatus === 'pending' ? 'pending_update' : 'synced')
       upsertInMemory(updated)
-      const nextConflicts = { ...noteConflicts.value }
-      delete nextConflicts[noteId]
-      noteConflicts.value = nextConflicts
       if (mode === 'KEEP_LOCAL') {
         useSyncStore().requestBackgroundSync('write')
       }
