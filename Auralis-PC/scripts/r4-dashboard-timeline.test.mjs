@@ -460,11 +460,11 @@ test('Timeline move-to-pending uses unscheduling, blocks duplicate clicks and ke
   writes[0].reject(new Error('local schedule failed'))
   await failed
   assert.equal(notifications.at(-1).message, 'local schedule failed')
-  assert.equal(page.unschedulingTaskId.value, null)
+  assert.equal(page.unschedulingTaskIds.value.size, 0)
   const retried = page.handleUnscheduleTask(task)
   writes[1].resolve()
   await retried
-  assert.equal(page.unschedulingTaskId.value, null)
+  assert.equal(page.unschedulingTaskIds.value.size, 0)
 })
 
 function dragEvent() {
@@ -484,6 +484,7 @@ async function setupTimeline(testContext, storeOverrides) {
   testContext.after(() => scope.stop())
   const notifications = []
   const windowListeners = new Map()
+  const beforeUnmountHandlers = []
   const mockWindow = {
     innerWidth: 1280,
     innerHeight: 800,
@@ -494,7 +495,7 @@ async function setupTimeline(testContext, storeOverrides) {
     removeEventListener(type, fn) {
       windowListeners.get(type)?.delete(fn)
     },
-    dispatchMouse(type, event) {
+    dispatchMouse(type, event = {}) {
       for (const fn of [...(windowListeners.get(type) ?? [])]) {
         fn(event)
       }
@@ -517,7 +518,17 @@ async function setupTimeline(testContext, storeOverrides) {
   const authStore = reactive({ loginGeneration: 1 })
   const route = reactive({ path: '/timeline', query: { ...(storeOverrides?.routeQuery ?? {}) } })
   const modules = {
-    vue: { computed, defineComponent, nextTick, reactive, ref, watch, onMounted() {}, onBeforeUnmount() {}, onUnmounted() {} },
+    vue: {
+      computed,
+      defineComponent,
+      nextTick,
+      reactive,
+      ref,
+      watch,
+      onMounted() {},
+      onBeforeUnmount(fn) { beforeUnmountHandlers.push(fn) },
+      onUnmounted() {},
+    },
     'vue-router': { useRouter: () => ({ push: async () => {} }), useRoute: () => route },
     pinia: { storeToRefs },
     '@/i18n': { locale, t },
@@ -545,7 +556,17 @@ async function setupTimeline(testContext, storeOverrides) {
     const { content } = compileScript(parse(source).descriptor, { id: 'timeline-task-test' })
     return load(content).default.setup(props, { expose() {}, emit })
   })
-  return { page: setup(timeline), authStore, notifications, route, setup, mockWindow, windowListeners }
+  return {
+    page: setup(timeline),
+    store,
+    authStore,
+    notifications,
+    route,
+    setup,
+    mockWindow,
+    windowListeners,
+    triggerBeforeUnmount: () => beforeUnmountHandlers.forEach((fn) => fn()),
+  }
 }
 
 async function setupPopover(testContext, initialProps = {}, envOptions = {}) {
@@ -1033,7 +1054,7 @@ test('TimelineMonthView separates readonly showcase clicks from interactive Time
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   })
   const modules = {
-    vue: { computed, defineComponent, ref },
+    vue: { computed, defineComponent, ref, watch },
     '@/i18n': { locale, t },
     '@/services/taskSchedulePlanner': await import('../src/services/taskSchedulePlanner.ts'),
     '@/services/taskViewRules': await import('../src/services/taskViewRules.ts'),
@@ -1469,9 +1490,11 @@ test('Timeline popover integration sets defaultScheduled, placement, and blocks 
   const firstToggle = page.handleToggleComplete(scheduledTask)
   const secondToggle = page.handleToggleComplete(scheduledTask)
   assert.equal(toggleCalls.length, 1)
+  assert.equal(page.isPopoverBusy.value, true)
   resolveToggle()
   await Promise.all([firstToggle, secondToggle])
-  assert.equal(page.togglingTaskId.value, null)
+  assert.equal(page.togglingTaskIds.value.size, 0)
+  assert.equal(page.isPopoverBusy.value, false)
   assert.equal(page.popoverVisible.value, false)
 })
 
@@ -1748,8 +1771,10 @@ test('TimelineEventPopover locks saving/completed states, rejects empty duration
   domCase.props.saving = false
 })
 
-test('Timeline loginGeneration fences discard stale completions across save/toggle/unschedule/delete and dedupe deletes', async (t) => {
+test('Timeline loginGeneration resets transient state, discards stale completions across save/toggle/unschedule/delete/quickAdd/confirm, and dedupes deletes', async (t) => {
   let resolveSave
+  let resolveQuickAdd
+  let resolveConfirm
   let resolveToggle
   let resolveUnschedule
   let resolveDelete
@@ -1761,11 +1786,22 @@ test('Timeline loginGeneration fences discard stale completions across save/togg
     scheduledAt: new Date(2026, 10, 14, 14, 0).toISOString(),
     durationMinutes: 60,
   }
+  const pendingTask = {
+    id: 'fence-pending-1',
+    title: 'Stale confirm task',
+    status: 'pending',
+    durationMinutes: 60,
+  }
 
   const { page, authStore, notifications } = await setupTimeline(t, {
     currentNow: ref(new Date(2026, 10, 13, 10, 0)),
-    allTasks: ref([task]),
-    addTask: () => new Promise((resolve) => { resolveSave = resolve }),
+    allTasks: ref([task, pendingTask]),
+    pendingTasks: ref([pendingTask]),
+    addTask: (payload) => new Promise((resolve) => {
+      if (payload.title === 'Quick old') resolveQuickAdd = resolve
+      else resolveSave = resolve
+    }),
+    scheduleTask: () => new Promise((resolve) => { resolveConfirm = resolve }),
     updateTaskStatus: () => new Promise((resolve) => { resolveToggle = resolve }),
     unscheduleTask: () => new Promise((resolve) => { resolveUnschedule = resolve }),
     deleteTask: (id) => new Promise((resolve) => {
@@ -1774,6 +1810,7 @@ test('Timeline loginGeneration fences discard stale completions across save/togg
     }),
   })
 
+  // 1. Popover save resets synchronously on loginGeneration change and stale settle must NOT close new session popover
   page.popoverTask.value = task
   page.popoverVisible.value = true
   const savePromise = page.handleSavePopover({
@@ -1788,34 +1825,69 @@ test('Timeline loginGeneration fences discard stale completions across save/togg
     scheduleChanged: true,
   })
   authStore.loginGeneration += 1
+  assert.equal(page.popoverVisible.value, false)
+  assert.equal(page.isSavingPopover.value, false)
+  page.popoverVisible.value = true
   resolveSave()
   await savePromise
-  assert.equal(page.popoverVisible.value, true)
-  assert.equal(page.isSavingPopover.value, false)
+  assert.equal(page.popoverVisible.value, true, 'stale save completion must not close newly opened session popover')
   assert.equal(notifications.length, 0)
 
+  // 2. Quick-add fences stale completion against loginGeneration switch
+  page.quickAddTitle.value = 'Quick old'
+  const quickPromise = page.handleQuickAdd()
+  authStore.loginGeneration += 1
+  assert.equal(page.isQuickAdding.value, false)
+  assert.equal(page.quickAddTitle.value, '')
+  page.quickAddTitle.value = 'Quick new session'
+  resolveQuickAdd()
+  await quickPromise
+  assert.equal(page.quickAddTitle.value, 'Quick new session', 'stale quick-add completion must not wipe new session draft')
+
+  // 3. Drag confirm modal resets synchronously on loginGeneration switch and ignores stale confirm
+  page.dragConfirm.value.visible = true
+  page.dragConfirm.value.task = pendingTask
+  page.dragConfirm.value.operation = 'schedule'
+  page.dragConfirm.value.targetScheduledAt = new Date(2026, 10, 14, 11, 0).toISOString()
+  page.dragConfirm.value.targetDurationMinutes = 60
+  const confirmPromise = page.handleConfirmScheduleChange()
+  authStore.loginGeneration += 1
+  assert.equal(page.dragConfirm.value.visible, false)
+  assert.equal(page.dragConfirm.value.saving, false)
+  page.dragConfirm.value.visible = true
+  resolveConfirm()
+  await confirmPromise
+  assert.equal(page.dragConfirm.value.visible, true)
+  page.dragConfirm.value.visible = false
+
+  // 4. Toggle / unschedule / delete fence against loginGeneration and dedupe deletes
+  page.popoverVisible.value = true
   const togglePromise = page.handleToggleComplete(task)
   authStore.loginGeneration += 1
+  assert.equal(page.popoverVisible.value, false)
+  page.popoverVisible.value = true
   resolveToggle()
   await togglePromise
   assert.equal(page.popoverVisible.value, true)
-  assert.equal(page.togglingTaskId.value, null)
+  assert.equal(page.togglingTaskIds.value.size, 0)
 
   const unschedulePromise = page.handleUnscheduleTask(task)
   authStore.loginGeneration += 1
+  page.popoverVisible.value = true
   resolveUnschedule()
   await unschedulePromise
   assert.equal(page.popoverVisible.value, true)
-  assert.equal(page.unschedulingTaskId.value, null)
+  assert.equal(page.unschedulingTaskIds.value.size, 0)
 
   const delFirst = page.handleDeleteTask(task)
   const delDup = page.handleDeleteTask(task)
   assert.equal(deleteCalls.length, 1)
   authStore.loginGeneration += 1
+  page.popoverVisible.value = true
   resolveDelete()
   await Promise.all([delFirst, delDup])
   assert.equal(page.popoverVisible.value, true)
-  assert.equal(page.deletingTaskId.value, null)
+  assert.equal(page.deletingTaskIds.value.size, 0)
 })
 
 test('T-L2 & T-H1 & T-M3 & T-H3: planner formatting/DST slots and popover 24:00, duration validation, live clock, and instant preservation', async (t) => {
@@ -1949,4 +2021,269 @@ test('T-L2 & T-H1 & T-M3 & T-H3: planner formatting/DST slots and popover 24:00,
   clockLag.vm.handleSubmit()
   assert.equal(clockLag.emitted.length, 0)
   assert.ok(clockLag.vm.validationError.value.includes('过去'))
+})
+
+test('T-H4 & T-H5 & T-H7 & T-M1 & T-M2 & T-M4 & T-L1: Timeline pointer cancel, locks/missing check, bounds/durations, dblclick, late-night create, DnD reset, upward create', async (t) => {
+  const scheduleCalls = []
+  const deletedMissingCalls = []
+  const toggleDeferred = new Map()
+  const lateLongTask = {
+    id: 'late-long',
+    title: 'Late 2h Block',
+    status: 'scheduled',
+    scheduledAt: new Date(2026, 10, 14, 23, 0).toISOString(),
+    durationMinutes: 120,
+  }
+  const lateOverflowTask = {
+    id: 'late-overflow',
+    title: '23:50 Overflow',
+    status: 'scheduled',
+    scheduledAt: new Date(2026, 10, 14, 23, 50).toISOString(),
+    durationMinutes: 30,
+  }
+  const microTask = {
+    id: 'micro-10m',
+    title: '10m Warmup',
+    status: 'scheduled',
+    scheduledAt: new Date(2026, 10, 14, 14, 0).toISOString(),
+    durationMinutes: 10,
+  }
+  const pendingDragTask = {
+    id: 'drag-pending-1',
+    title: 'Draggable Pending',
+    status: 'pending',
+    durationMinutes: 30,
+  }
+  const secondTask = {
+    id: 'second-task',
+    title: 'Concurrent Toggle',
+    status: 'scheduled',
+    scheduledAt: new Date(2026, 10, 14, 16, 0).toISOString(),
+    durationMinutes: 30,
+  }
+
+  const currentNow = ref(new Date(2026, 10, 13, 12, 0))
+  const allTasks = ref([lateLongTask, lateOverflowTask, microTask, pendingDragTask, secondTask])
+  const pendingTasks = ref([pendingDragTask])
+  const { page, notifications, mockWindow, windowListeners, triggerBeforeUnmount } = await setupTimeline(t, {
+    currentNow,
+    allTasks,
+    pendingTasks,
+    scheduleTask: async (taskId, scheduledAt, durationMinutes) => {
+      scheduleCalls.push({ taskId, scheduledAt, durationMinutes })
+    },
+    updateTaskStatus: (taskId) => new Promise((resolve) => {
+      toggleDeferred.set(taskId, resolve)
+    }),
+    deleteTask: async (taskId) => {
+      deletedMissingCalls.push(taskId)
+    },
+  })
+
+  const mockContainer = {
+    getBoundingClientRect: () => ({ top: 0, left: 0, width: 700, height: 1440 }),
+    contains: (node) => Boolean(node?.isInsideContainer),
+  }
+  page.columnsContainerRef.value = mockContainer
+  page.pendingPoolRef.value = {
+    getBoundingClientRect: () => ({ top: 0, left: -280, right: -10, bottom: 500 }),
+  }
+
+  const satKey = '2026-11-14'
+  const satIdx = page.weekDays.value.findIndex((d) => d.dateKey === satKey)
+  assert.ok(satIdx >= 0)
+  const satCenterX = satIdx * 100 + 50
+  const sunIdx = page.weekDays.value.findIndex((d) => d.dateKey === '2026-11-15')
+  assert.ok(sunIdx >= 0)
+  const sunCenterX = sunIdx * 100 + 50
+
+  // T-H7: positionedEventsByDay clamps endMin <= 1440 without overflowing 24:00
+  const satCards = page.positionedEventsByDay.value[satKey]
+  const overflowCard = satCards.find((c) => c.id === lateOverflowTask.id)
+  assert.equal(overflowCard.startMin, 23 * 60 + 50)
+  assert.equal(overflowCard.endMin, 1440)
+  assert.equal(overflowCard.endMin <= 1440, true)
+
+  // T-H7: moving 23:00 (120m) task preserves canonical 120m duration instead of truncating to visually-clamped 60m
+  const lateLongCard = satCards.find((c) => c.id === lateLongTask.id)
+  page.beginCardPointerAction(
+    { button: 0, clientX: satCenterX, clientY: 23 * 60 + 5, currentTarget: { getBoundingClientRect: () => ({}) } },
+    'move',
+    lateLongCard,
+    satKey,
+  )
+  mockWindow.dispatchMouse('mousemove', { clientX: sunCenterX, clientY: 23 * 60 + 5, buttons: 1 })
+  assert.equal(page.gridGhost.value?.startMin, 23 * 60)
+  mockWindow.dispatchMouse('mouseup', {})
+  assert.equal(page.dragConfirm.value.visible, true)
+  assert.equal(page.dragConfirm.value.targetDurationMinutes, 120)
+  page.handleCancelScheduleChange()
+
+  // T-H7: moving 10m task preserves 10m duration instead of inflating to 15m
+  const microCard = satCards.find((c) => c.id === microTask.id)
+  page.beginCardPointerAction(
+    { button: 0, clientX: satCenterX, clientY: 14 * 60, currentTarget: { getBoundingClientRect: () => ({}) } },
+    'move',
+    microCard,
+    satKey,
+  )
+  mockWindow.dispatchMouse('mousemove', { clientX: sunCenterX, clientY: 15 * 60, buttons: 1 })
+  mockWindow.dispatchMouse('mouseup', {})
+  assert.equal(page.dragConfirm.value.visible, true)
+  assert.equal(page.dragConfirm.value.targetDurationMinutes, 10)
+  await page.handleConfirmScheduleChange()
+  assert.equal(scheduleCalls.at(-1)?.durationMinutes, 10)
+
+  // T-H4: pointer action cancels cleanly on blur, Escape, and buttons === 0 with full listener detachment
+  for (const interrupt of ['blur', 'escape', 'buttons0']) {
+    page.beginBlankDragCreate({ button: 0, clientX: satCenterX, clientY: 10 * 60, target: { closest: () => null } }, satKey)
+    assert.ok(page.pointerAction.value)
+    assert.equal(windowListeners.get('blur')?.size, 1)
+    assert.equal(windowListeners.get('keydown')?.size, 1)
+    mockWindow.dispatchMouse('mousemove', { clientX: satCenterX, clientY: 11 * 60, buttons: 1 })
+    assert.ok(page.gridGhost.value)
+    if (interrupt === 'blur') mockWindow.dispatchMouse('blur', {})
+    else if (interrupt === 'escape') mockWindow.dispatchMouse('keydown', { key: 'Escape' })
+    else mockWindow.dispatchMouse('mousemove', { clientX: satCenterX, clientY: 11 * 60 + 10, buttons: 0 })
+    assert.equal(page.pointerAction.value, null)
+    assert.equal(page.gridGhost.value, null)
+    assert.equal(windowListeners.get('mousemove')?.size ?? 0, 0)
+    assert.equal(windowListeners.get('mouseup')?.size ?? 0, 0)
+    assert.equal(windowListeners.get('blur')?.size ?? 0, 0)
+    assert.equal(windowListeners.get('keydown')?.size ?? 0, 0)
+  }
+
+  // T-L1: upward blank drag-create from 10:00 to 09:00 creates 09:00-10:00 (60m, not 90m!)
+  page.beginBlankDragCreate({ button: 0, clientX: satCenterX, clientY: 10 * 60, target: { closest: () => null } }, satKey)
+  mockWindow.dispatchMouse('mousemove', { clientX: satCenterX, clientY: 9 * 60, buttons: 1 })
+  assert.equal(page.gridGhost.value?.startMin, 9 * 60)
+  assert.equal(page.gridGhost.value?.endMin, 10 * 60)
+  mockWindow.dispatchMouse('mouseup', {})
+  assert.equal(page.popoverVisible.value, true)
+  assert.equal(page.popoverPrefillStartMin.value, 9 * 60)
+  assert.equal(page.popoverPrefillDurationMin.value, 60)
+  page.popoverVisible.value = false
+
+  // T-M1: handleColumnDblClick ignores double-click originating inside .event-card
+  const fakeCol = { getBoundingClientRect: () => ({ top: 0, left: 0, width: 100, height: 1440 }) }
+  page.handleColumnDblClick(
+    { target: { closest: (sel) => (sel === '.event-card' ? {} : null) }, currentTarget: fakeCol, clientY: 10 * 60 },
+    satKey,
+  )
+  assert.equal(page.popoverVisible.value, false)
+
+  // T-M2: handleMonthCreateDay on today after 23:00 schedules remaining slot, and after 23:45 blocks cleanly
+  currentNow.value = new Date(2026, 10, 13, 23, 10)
+  page.handleMonthCreateDay('2026-11-13')
+  assert.equal(page.popoverVisible.value, true)
+  assert.equal(page.popoverPrefillStartMin.value, 23 * 60 + 15)
+  assert.equal(page.popoverPrefillDurationMin.value, 45)
+  page.popoverVisible.value = false
+
+  const warnCountBefore = notifications.length
+  currentNow.value = new Date(2026, 10, 13, 23, 46)
+  page.handleMonthCreateDay('2026-11-13')
+  assert.equal(page.popoverVisible.value, false)
+  assert.equal(notifications.length, warnCountBefore + 1)
+  assert.equal(notifications.at(-1).type, 'warning')
+  currentNow.value = new Date(2026, 10, 13, 12, 0)
+
+  // T-M4: columns dragleave clears gridGhost only when leaving container, window dragend/pendingTasks change clears drag
+  page.handlePendingDragStart(dragEvent(), pendingDragTask)
+  assert.ok(page.pendingDrag.value)
+  page.handleColumnDragOver({ preventDefault() {}, clientY: 11 * 60, currentTarget: fakeCol }, satKey)
+  assert.ok(page.gridGhost.value)
+  page.handleColumnsDragLeave({ relatedTarget: { isInsideContainer: true } })
+  assert.ok(page.gridGhost.value, 'internal child dragleave must preserve gridGhost')
+  page.handleColumnsDragLeave({ relatedTarget: null })
+  assert.equal(page.gridGhost.value, null)
+  mockWindow.dispatchMouse('dragend', {})
+  assert.equal(page.pendingDrag.value, null)
+
+  page.handlePendingDragStart(dragEvent(), pendingDragTask)
+  pendingTasks.value = []
+  await nextTick()
+  assert.equal(page.pendingDrag.value, null)
+  pendingTasks.value = [pendingDragTask]
+
+  // T-M1 & T-M4 on TimelineMonthView: ignore dblclick inside pill/day-number/more, ignore internal child dragleave, clear on prop null
+  const scope = effectScope()
+  t.after(() => scope.stop())
+  const { content: mvContent } = compileScript(parse(timelineMonthView).descriptor, { id: 'month-view-audit-test' })
+  const { outputText: mvJs } = ts.transpileModule(mvContent, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  })
+  const mvExports = {}
+  const mvModules = {
+    vue: { computed, defineComponent, ref, watch },
+    '@/i18n': { locale, t },
+    '@/services/taskSchedulePlanner': await import('../src/services/taskSchedulePlanner.ts'),
+    '@/services/taskViewRules': await import('../src/services/taskViewRules.ts'),
+  }
+  runInNewContext(mvJs, { exports: mvExports, Error, require: (name) => mvModules[name] ?? {} })
+  const monthEmits = []
+  const monthProps = reactive({
+    anchorDate: new Date(2026, 10, 13, 12, 0),
+    selectedDateKey: '2026-11-13',
+    currentNow: new Date(2026, 10, 13, 12, 0),
+    tasks: [],
+    readonly: false,
+    compact: false,
+    dragPendingTask: pendingDragTask,
+  })
+  const mvVm = scope.run(() => mvExports.default.setup(monthProps, {
+    expose() {},
+    emit: (event, ...args) => monthEmits.push({ event, args }),
+  }))
+
+  mvVm.handleCellDblClick('2026-11-15', { target: { closest: () => ({}) } })
+  assert.equal(monthEmits.length, 0)
+  mvVm.handleCellDblClick('2026-11-15', { target: { closest: () => null } })
+  assert.equal(monthEmits.length, 1)
+
+  const cellHost = { contains: (node) => Boolean(node?.insideCell) }
+  mvVm.handleCellDragOver({ preventDefault() {} }, '2026-11-15')
+  assert.equal(mvVm.dragOverDateKey.value, '2026-11-15')
+  mvVm.handleCellDragLeave({ currentTarget: cellHost, relatedTarget: { insideCell: true } }, '2026-11-15')
+  assert.equal(mvVm.dragOverDateKey.value, '2026-11-15')
+  mvVm.handleCellDragLeave({ currentTarget: cellHost, relatedTarget: null }, '2026-11-15')
+  assert.equal(mvVm.dragOverDateKey.value, null)
+
+  mvVm.handleCellDragOver({ preventDefault() {} }, '2026-11-15')
+  monthProps.dragPendingTask = null
+  await nextTick()
+  assert.equal(mvVm.dragOverDateKey.value, null)
+
+  // T-H5: isPopoverBusy covers toggle/unschedule/delete, concurrent per-task locks don't clobber, missing confirm task errors explicitly
+  page.openEditPopover(lateLongTask)
+  assert.equal(page.popoverVisible.value, true)
+  const t1 = page.handleToggleComplete(lateLongTask)
+  const t2 = page.handleToggleComplete(secondTask)
+  assert.equal(page.isPopoverBusy.value, true)
+  page.shiftAnchor(1)
+  assert.equal(page.popoverVisible.value, true, 'navigation must be ignored while popover is busy')
+  page.openCreatePopover()
+  assert.equal(page.popoverTask.value?.id, lateLongTask.id, 'openCreatePopover must not clobber busy edit popover')
+  toggleDeferred.get(lateLongTask.id)?.()
+  await t1
+  assert.equal(page.togglingTaskIds.value.has(lateLongTask.id), false)
+  assert.equal(page.togglingTaskIds.value.has(secondTask.id), true)
+  toggleDeferred.get(secondTask.id)?.()
+  await t2
+  assert.equal(page.togglingTaskIds.value.size, 0)
+
+  page.dragConfirm.value.visible = true
+  page.dragConfirm.value.task = { id: 'vanished-task', title: 'Vanished', status: 'pending', durationMinutes: 30 }
+  page.dragConfirm.value.operation = 'schedule'
+  page.dragConfirm.value.targetScheduledAt = new Date(2026, 10, 15, 10, 0).toISOString()
+  await page.handleConfirmScheduleChange()
+  assert.ok(page.dragConfirm.value.errorMessage.includes('不存在') || page.dragConfirm.value.errorMessage.includes('deleted'))
+  page.handleCancelScheduleChange()
+
+  // Unmount stops all pointer and drag listeners cleanly
+  page.beginBlankDragCreate({ button: 0, clientX: satCenterX, clientY: 16 * 60, target: { closest: () => null } }, satKey)
+  triggerBeforeUnmount()
+  assert.equal(page.pointerAction.value, null)
+  assert.equal(windowListeners.get('mousemove')?.size ?? 0, 0)
+  assert.equal(windowListeners.get('dragend')?.size ?? 0, 0)
 })

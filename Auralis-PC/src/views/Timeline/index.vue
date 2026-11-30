@@ -129,7 +129,7 @@ watch(
 )
 const quickAddTitle = ref('')
 const isQuickAdding = ref(false)
-const unschedulingTaskId = ref<string | null>(null)
+const unschedulingTaskIds = ref(new Set<string>())
 const pendingPoolRef = ref<HTMLElement | null>(null)
 const gridScrollRef = ref<HTMLElement | null>(null)
 const columnsContainerRef = ref<HTMLElement | null>(null)
@@ -148,8 +148,40 @@ const popoverPrefillStartMin = ref<number | undefined>(undefined)
 const popoverPrefillDurationMin = ref<number | undefined>(undefined)
 const popoverDefaultScheduled = ref(true)
 const isSavingPopover = ref(false)
-const togglingTaskId = ref<string | null>(null)
-const deletingTaskId = ref<string | null>(null)
+const togglingTaskIds = ref(new Set<string>())
+const deletingTaskIds = ref(new Set<string>())
+const isPopoverBusy = computed(() => {
+  if (isSavingPopover.value) return true
+  const taskId = popoverTask.value?.id
+  if (!taskId) return false
+  return (
+    togglingTaskIds.value.has(taskId)
+    || unschedulingTaskIds.value.has(taskId)
+    || deletingTaskIds.value.has(taskId)
+  )
+})
+
+let isUnmounted = false
+let quickAddSeq = 0
+let savePopoverSeq = 0
+let dragConfirmSeq = 0
+let currentNowSyncedAtMs = Date.now()
+
+watch(
+  () => currentNow.value.getTime(),
+  () => {
+    currentNowSyncedAtMs = Date.now()
+  },
+  { flush: 'sync' },
+)
+
+function getLiveNow(): Date {
+  const syncFn = (taskStore as { syncCurrentNow?: () => Date }).syncCurrentNow
+  if (typeof syncFn === 'function') {
+    return syncFn()
+  }
+  return new Date(currentNow.value.getTime() + Math.max(0, Date.now() - currentNowSyncedAtMs))
+}
 
 const dragConfirm = ref<DragConfirmState>({
   visible: false,
@@ -164,6 +196,58 @@ const dragConfirm = ref<DragConfirmState>({
   saving: false,
   errorMessage: '',
 })
+
+function resetTransientState(): void {
+  quickAddSeq += 1
+  savePopoverSeq += 1
+  dragConfirmSeq += 1
+  quickAddTitle.value = ''
+  isQuickAdding.value = false
+  isSavingPopover.value = false
+  togglingTaskIds.value.clear()
+  unschedulingTaskIds.value.clear()
+  deletingTaskIds.value.clear()
+  popoverVisible.value = false
+  popoverTask.value = null
+  popoverAnchor.value = null
+  popoverPrefillDateKey.value = undefined
+  popoverPrefillStartMin.value = undefined
+  popoverPrefillDurationMin.value = undefined
+  cancelPointerAction()
+  clearDragState()
+  dragConfirm.value = {
+    visible: false,
+    actionLabel: '',
+    task: null,
+    operation: 'schedule',
+    targetScheduledAt: null,
+    targetDurationMinutes: 30,
+    beforeSummary: '',
+    afterSummary: '',
+    overlappingTitles: [],
+    saving: false,
+    errorMessage: '',
+  }
+}
+
+watch(
+  () => authStore.loginGeneration,
+  () => {
+    resetTransientState()
+  },
+  { flush: 'sync' },
+)
+
+watch(
+  pendingTasks,
+  (tasks) => {
+    const activeDrag = pendingDrag.value
+    if (!activeDrag) return
+    if (!tasks.some((task) => task.id === activeDrag.task.id && !isImmutableTask(task))) {
+      clearDragState()
+    }
+  },
+)
 
 const hours = Array.from({ length: 24 }, (_, hour) => ({
   hour,
@@ -258,14 +342,14 @@ const positionedEventsByDay = computed(() => {
     const start = new Date(task.scheduledAt)
     if (Number.isNaN(start.getTime())) continue
     const startMin = start.getHours() * 60 + start.getMinutes()
-    const rawDuration = Math.max(15, task.durationMinutes || 30)
+    const rawDuration = Math.max(WEEK_SNAP_MINUTES, task.durationMinutes || 30)
     const endMin = Math.min(WEEK_DAY_END_MINUTES, startMin + rawDuration)
 
     list.push({
       id: task.id,
       task,
       startMin,
-      endMin: Math.max(startMin + 15, endMin),
+      endMin,
       isPast: isScheduledTaskPast(task, currentNow.value),
       isImmutable: isImmutableTask(task),
     })
@@ -282,11 +366,11 @@ function isCancelledTask(task: Task): boolean {
   return task.status === 'cancelled'
 }
 
-function isImmutableTask(task: Task): boolean {
+function isImmutableTask(task: Task, now = currentNow.value): boolean {
   return (
     isCompletedTask(task)
     || isCancelledTask(task)
-    || isScheduledIntervalEnded(task, currentNow.value)
+    || isScheduledIntervalEnded(task, now)
   )
 }
 
@@ -314,13 +398,15 @@ function handleSelectMiniCalendarDate(date: Date): void {
 }
 
 function handleGoToday(): void {
-  selectedAnchorDate.value = new Date(currentNow.value.getTime())
+  const now = getLiveNow()
+  selectedAnchorDate.value = new Date(now.getTime())
   if (viewMode.value !== 'month') {
     void nextTick(() => scrollGridNearCurrentTime())
   }
 }
 
 function shiftAnchor(delta: number): void {
+  if (isPopoverBusy.value) return
   popoverVisible.value = false
   const base = selectedAnchorDate.value
   if (viewMode.value === 'day') {
@@ -335,6 +421,7 @@ function shiftAnchor(delta: number): void {
 }
 
 function setViewMode(mode: 'day' | 'week' | 'month'): void {
+  if (isPopoverBusy.value) return
   popoverVisible.value = false
   viewMode.value = mode
   if (mode !== 'month') {
@@ -350,16 +437,30 @@ function openTimelineDayView(dateKey: string): void {
 }
 
 function handleMonthCreateDay(dateKey: string): void {
-  if (dateKey < todayDateKey.value) {
+  if (isPopoverBusy.value) return
+  const liveNow = getLiveNow()
+  const liveTodayKey = dateKeyFromLocalDate(liveNow)
+  if (dateKey < liveTodayKey) {
     notifyPastTimeBlocked()
     return
   }
-  const startMin = dateKey === todayDateKey.value
-    ? Math.min(23 * 60, Math.ceil((currentMinutesOfDay.value + 1) / WEEK_SNAP_MINUTES) * WEEK_SNAP_MINUTES)
-    : 9 * 60
+  if (dateKey === liveTodayKey) {
+    const liveMinutes = liveNow.getHours() * 60 + liveNow.getMinutes()
+    const nextMin = Math.ceil((liveMinutes + 1) / WEEK_SNAP_MINUTES) * WEEK_SNAP_MINUTES
+    if (nextMin > WEEK_DAY_END_MINUTES - WEEK_SNAP_MINUTES) {
+      notifyPastTimeBlocked()
+      return
+    }
+    openCreatePopover({
+      dateKey,
+      startMin: nextMin,
+      durationMin: Math.min(60, WEEK_DAY_END_MINUTES - nextMin),
+    })
+    return
+  }
   openCreatePopover({
     dateKey,
-    startMin,
+    startMin: 9 * 60,
     durationMin: 60,
   })
 }
@@ -367,9 +468,10 @@ function handleMonthCreateDay(dateKey: string): void {
 function handleMonthDropPending(dateKey: string): void {
   const dragged = pendingDrag.value?.task
   clearDragState()
-  if (!dragged || isImmutableTask(dragged)) return
+  const liveNow = getLiveNow()
+  if (!dragged || isImmutableTask(dragged, liveNow)) return
   const duration = Math.max(WEEK_SNAP_MINUTES, dragged.durationMinutes || 30)
-  const slot = findFirstFreeSlotOnDate(allTasks.value, dateKey, duration, currentNow.value)
+  const slot = findFirstFreeSlotOnDate(allTasks.value, dateKey, duration, liveNow)
   if (!slot) {
     notifyPastTimeBlocked()
     return
@@ -390,6 +492,8 @@ function openCreatePopover(prefill?: {
   anchorEl?: HTMLElement | null
   placement?: 'right' | 'left'
 }): void {
+  if (isPopoverBusy.value) return
+  getLiveNow()
   popoverMode.value = 'create'
   popoverTask.value = null
   popoverDefaultScheduled.value = true
@@ -401,6 +505,8 @@ function openCreatePopover(prefill?: {
 }
 
 function openEditPopover(task: Task, anchorEl?: HTMLElement | null, placement: 'right' | 'left' = 'right'): void {
+  if (isPopoverBusy.value) return
+  getLiveNow()
   popoverMode.value = 'edit'
   popoverTask.value = task
   popoverDefaultScheduled.value = Boolean(task.scheduledAt)
@@ -426,21 +532,27 @@ async function handleQuickAdd(): Promise<void> {
   const title = quickAddTitle.value.trim()
   if (!title || isQuickAdding.value) return
 
+  const expectedGeneration = authStore.loginGeneration
+  const expectedSeq = ++quickAddSeq
   isQuickAdding.value = true
   try {
     await taskStore.addTask({
       title,
       durationMinutes: 30,
     })
+    if (isUnmounted || authStore.loginGeneration !== expectedGeneration || quickAddSeq !== expectedSeq) return
     quickAddTitle.value = ''
   } catch (error) {
+    if (isUnmounted || authStore.loginGeneration !== expectedGeneration || quickAddSeq !== expectedSeq) return
     ElNotification({
       type: 'error',
       title: t({ 'zh-CN': '创建待办失败', en: 'Failed to create task', ja: 'タスク作成に失敗しました' }),
       message: error instanceof Error ? error.message : String(error),
     })
   } finally {
-    isQuickAdding.value = false
+    if (!isUnmounted && quickAddSeq === expectedSeq) {
+      isQuickAdding.value = false
+    }
   }
 }
 
@@ -465,8 +577,9 @@ const handleCreateTask = async (taskData: {
 }
 
 async function handleSavePopover(payload: PopoverSavePayload): Promise<void> {
-  if (isSavingPopover.value) return
+  if (isPopoverBusy.value) return
   const expectedGeneration = authStore.loginGeneration
+  const expectedSeq = ++savePopoverSeq
   isSavingPopover.value = true
   try {
     if (payload.mode === 'create') {
@@ -479,7 +592,7 @@ async function handleSavePopover(payload: PopoverSavePayload): Promise<void> {
         durationMinutes: payload.durationMinutes,
         dueAt: payload.dueAt ?? undefined,
       })
-      if (authStore.loginGeneration !== expectedGeneration) return
+      if (isUnmounted || authStore.loginGeneration !== expectedGeneration || savePopoverSeq !== expectedSeq) return
       popoverVisible.value = false
       ElNotification({
         type: 'success',
@@ -503,96 +616,98 @@ async function handleSavePopover(payload: PopoverSavePayload): Promise<void> {
           }
         : {}),
     })
-    if (authStore.loginGeneration !== expectedGeneration) return
+    if (isUnmounted || authStore.loginGeneration !== expectedGeneration || savePopoverSeq !== expectedSeq) return
     popoverVisible.value = false
   } catch (error) {
-    if (authStore.loginGeneration !== expectedGeneration) return
+    if (isUnmounted || authStore.loginGeneration !== expectedGeneration || savePopoverSeq !== expectedSeq) return
     ElNotification({
       type: 'error',
       title: t({ 'zh-CN': '保存失败', en: 'Save failed', ja: '保存に失敗しました' }),
       message: error instanceof Error ? error.message : String(error),
     })
   } finally {
-    isSavingPopover.value = false
+    if (!isUnmounted && savePopoverSeq === expectedSeq) {
+      isSavingPopover.value = false
+    }
   }
 }
 
 async function handleToggleComplete(task: Task): Promise<void> {
-  if (togglingTaskId.value === task.id) return
+  if (togglingTaskIds.value.has(task.id)) return
   const expectedGeneration = authStore.loginGeneration
-  togglingTaskId.value = task.id
+  togglingTaskIds.value.add(task.id)
   const nextStatus = isCompletedTask(task) ? 'pending' : 'completed'
   try {
     await taskStore.updateTaskStatus(task.id, nextStatus)
-    if (authStore.loginGeneration !== expectedGeneration) return
+    if (isUnmounted || authStore.loginGeneration !== expectedGeneration) return
     if (popoverTask.value?.id === task.id) {
       popoverVisible.value = false
     }
   } catch (error) {
-    if (authStore.loginGeneration !== expectedGeneration) return
+    if (isUnmounted || authStore.loginGeneration !== expectedGeneration) return
     ElNotification({
       type: 'error',
       title: t({ 'zh-CN': '状态更新失败', en: 'Status update failed', ja: 'ステータス更新失敗' }),
       message: error instanceof Error ? error.message : String(error),
     })
   } finally {
-    if (togglingTaskId.value === task.id) {
-      togglingTaskId.value = null
+    if (!isUnmounted && authStore.loginGeneration === expectedGeneration) {
+      togglingTaskIds.value.delete(task.id)
     }
   }
 }
 
 async function handleUnscheduleTask(task: Task): Promise<void> {
-  if (isImmutableTask(task)) return
-  if (unschedulingTaskId.value === task.id) return
+  if (isImmutableTask(task, getLiveNow())) return
+  if (unschedulingTaskIds.value.has(task.id)) return
   const expectedGeneration = authStore.loginGeneration
-  unschedulingTaskId.value = task.id
+  unschedulingTaskIds.value.add(task.id)
   try {
     await taskStore.unscheduleTask(task.id)
-    if (authStore.loginGeneration !== expectedGeneration) return
+    if (isUnmounted || authStore.loginGeneration !== expectedGeneration) return
     if (popoverTask.value?.id === task.id) {
       popoverVisible.value = false
     }
   } catch (error) {
-    if (authStore.loginGeneration !== expectedGeneration) return
+    if (isUnmounted || authStore.loginGeneration !== expectedGeneration) return
     ElNotification({
       type: 'error',
       title: t({ 'zh-CN': '移回待办失败', en: 'Unschedule failed', ja: '未配置への移動失敗' }),
       message: error instanceof Error ? error.message : String(error),
     })
   } finally {
-    if (unschedulingTaskId.value === task.id) {
-      unschedulingTaskId.value = null
+    if (!isUnmounted && authStore.loginGeneration === expectedGeneration) {
+      unschedulingTaskIds.value.delete(task.id)
     }
   }
 }
 
 async function handleDeleteTask(task: Task): Promise<void> {
-  if (deletingTaskId.value === task.id) return
+  if (deletingTaskIds.value.has(task.id)) return
   const expectedGeneration = authStore.loginGeneration
-  deletingTaskId.value = task.id
+  deletingTaskIds.value.add(task.id)
   try {
     await taskStore.deleteTask(task.id)
-    if (authStore.loginGeneration !== expectedGeneration) return
+    if (isUnmounted || authStore.loginGeneration !== expectedGeneration) return
     if (popoverTask.value?.id === task.id) {
       popoverVisible.value = false
     }
   } catch (error) {
-    if (authStore.loginGeneration !== expectedGeneration) return
+    if (isUnmounted || authStore.loginGeneration !== expectedGeneration) return
     ElNotification({
       type: 'error',
       title: t({ 'zh-CN': '删除失败', en: 'Delete failed', ja: '削除に失敗しました' }),
       message: error instanceof Error ? error.message : String(error),
     })
   } finally {
-    if (deletingTaskId.value === task.id) {
-      deletingTaskId.value = null
+    if (!isUnmounted && authStore.loginGeneration === expectedGeneration) {
+      deletingTaskIds.value.delete(task.id)
     }
   }
 }
 
 function handleStartPomodoro(task: Task): void {
-  if (isCompletedTask(task) || task.status === 'cancelled') return
+  if (isPopoverBusy.value || isCompletedTask(task) || task.status === 'cancelled') return
   popoverVisible.value = false
   void router.push({ path: '/pomodoro', query: { taskId: task.id } })
 }
@@ -604,13 +719,14 @@ function openScheduleConfirmModal(input: {
   targetScheduledAt: string | null
   targetDurationMinutes: number
 }): void {
+  if (isPopoverBusy.value) return
   popoverVisible.value = false
   const beforeSummary = input.task.scheduledAt
-    ? formatDateTimeRangeSummary(input.task.scheduledAt, input.task.durationMinutes || 30)
+    ? formatDateTimeRangeSummary(input.task.scheduledAt, input.task.durationMinutes || 30, locale.value)
     : t({ 'zh-CN': '未排期', en: 'Unscheduled', ja: '未配置' })
 
   const afterSummary = input.targetScheduledAt
-    ? formatDateTimeRangeSummary(input.targetScheduledAt, input.targetDurationMinutes)
+    ? formatDateTimeRangeSummary(input.targetScheduledAt, input.targetDurationMinutes, locale.value)
     : t({ 'zh-CN': '移回待办池', en: 'Pending pool', ja: '未配置へ戻す' })
 
   const overlaps = input.targetScheduledAt
@@ -638,9 +754,10 @@ function openScheduleConfirmModal(input: {
 }
 
 function handleQuickPlacePending(task: Task): void {
-  if (isImmutableTask(task)) return
+  const liveNow = getLiveNow()
+  if (isImmutableTask(task, liveNow)) return
   const duration = Math.max(WEEK_SNAP_MINUTES, task.durationMinutes || 30)
-  const slot = findNextFreeSlot(allTasks.value, duration, currentNow.value)
+  const slot = findNextFreeSlot(allTasks.value, duration, liveNow)
   openScheduleConfirmModal({
     task,
     actionLabel: t({ 'zh-CN': '快速排入空闲时段', en: 'Quick-place to free slot', ja: '空き時間に配置' }),
@@ -651,11 +768,20 @@ function handleQuickPlacePending(task: Task): void {
 }
 
 async function handleConfirmScheduleChange(): Promise<void> {
-  const state = dragConfirm.value
-  if (!state.task || state.saving) return
-  const latestTask = allTasks.value.find((item) => item.id === state.task?.id) ?? state.task
-  if (isImmutableTask(latestTask)) {
-    state.errorMessage = t({
+  const initialState = dragConfirm.value
+  const targetTask = initialState.task
+  if (!targetTask || initialState.saving) return
+  const latestTask = allTasks.value.find((item) => item.id === targetTask.id)
+  if (!latestTask || latestTask.deletedAt) {
+    dragConfirm.value.errorMessage = t({
+      'zh-CN': '任务已不存在或已被删除',
+      en: 'Task no longer exists or was deleted',
+      ja: 'タスクは存在しないか削除されています',
+    })
+    return
+  }
+  if (isImmutableTask(latestTask, getLiveNow())) {
+    dragConfirm.value.errorMessage = t({
       'zh-CN': '任务时段已结束或已锁定，无法修改排期',
       en: 'Task slot has ended or is locked; schedule cannot be changed',
       ja: '期間終了またはロック済みのため予定を変更できません',
@@ -663,46 +789,72 @@ async function handleConfirmScheduleChange(): Promise<void> {
     return
   }
 
-  state.saving = true
-  state.errorMessage = ''
+  const expectedGeneration = authStore.loginGeneration
+  const expectedSeq = ++dragConfirmSeq
+  const operation = initialState.operation
+  const targetScheduledAt = initialState.targetScheduledAt
+  const targetDurationMinutes = initialState.targetDurationMinutes
+  const originScheduledAt = targetTask.scheduledAt
+
+  dragConfirm.value.saving = true
+  dragConfirm.value.errorMessage = ''
   try {
-    if (state.operation === 'unschedule') {
-      await taskStore.unscheduleTask(state.task.id)
-    } else if (state.operation === 'resize') {
-      await taskStore.updateTaskDetails(state.task.id, {
-        ...(state.targetScheduledAt && state.targetScheduledAt !== state.task.scheduledAt
-          ? { scheduledAt: state.targetScheduledAt }
+    if (operation === 'unschedule') {
+      await taskStore.unscheduleTask(targetTask.id)
+    } else if (operation === 'resize') {
+      await taskStore.updateTaskDetails(targetTask.id, {
+        ...(targetScheduledAt && targetScheduledAt !== originScheduledAt
+          ? { scheduledAt: targetScheduledAt }
           : {}),
-        durationMinutes: state.targetDurationMinutes,
+        durationMinutes: targetDurationMinutes,
       })
-    } else if (state.targetScheduledAt) {
-      await taskStore.scheduleTask(state.task.id, state.targetScheduledAt, state.targetDurationMinutes)
+    } else if (targetScheduledAt) {
+      await taskStore.scheduleTask(targetTask.id, targetScheduledAt, targetDurationMinutes)
     }
-    state.visible = false
+    if (isUnmounted || authStore.loginGeneration !== expectedGeneration || dragConfirmSeq !== expectedSeq) return
+    dragConfirm.value.visible = false
   } catch (error) {
-    state.errorMessage = error instanceof Error ? error.message : String(error)
+    if (isUnmounted || authStore.loginGeneration !== expectedGeneration || dragConfirmSeq !== expectedSeq) return
+    dragConfirm.value.errorMessage = error instanceof Error ? error.message : String(error)
   } finally {
-    state.saving = false
+    if (!isUnmounted && dragConfirmSeq === expectedSeq) {
+      dragConfirm.value.saving = false
+    }
   }
 }
 
 function handleCancelScheduleChange(): void {
+  if (dragConfirm.value.saving) return
   dragConfirm.value.visible = false
   dragConfirm.value.errorMessage = ''
 }
 
+function attachGlobalDragListeners(): void {
+  if (typeof window === 'undefined') return
+  window.addEventListener('dragend', clearDragState)
+  window.addEventListener('drop', clearDragState)
+}
+
+function detachGlobalDragListeners(): void {
+  if (typeof window === 'undefined') return
+  window.removeEventListener('dragend', clearDragState)
+  window.removeEventListener('drop', clearDragState)
+}
+
 function clearDragState(): void {
+  detachGlobalDragListeners()
   pendingDrag.value = null
   pendingPoolDropHover.value = false
   gridGhost.value = null
 }
 
 function handlePendingDragStart(event: DragEvent, task: Task): void {
-  if (isImmutableTask(task)) {
+  if (isImmutableTask(task, getLiveNow())) {
     event.preventDefault()
     return
   }
   pendingDrag.value = { task }
+  attachGlobalDragListeners()
   if (event.dataTransfer) {
     event.dataTransfer.effectAllowed = 'move'
     event.dataTransfer.setData('application/x-auralis-pending-task', task.id)
@@ -716,9 +868,9 @@ function computeSnappedStartFromEvent(event: DragEvent | MouseEvent, columnEl: H
   return snapMinutes(rawMinutes, WEEK_SNAP_MINUTES, maxStart)
 }
 
-function isCandidateStartInPast(dateKey: string, startMin: number): boolean {
+function isCandidateStartInPast(dateKey: string, startMin: number, now = getLiveNow()): boolean {
   const candidateMs = Date.parse(localIsoFromDateAndMinutes(dateKey, startMin))
-  return Number.isFinite(candidateMs) && candidateMs < currentNow.value.getTime()
+  return Number.isFinite(candidateMs) && candidateMs < now.getTime()
 }
 
 function notifyPastTimeBlocked(): void {
@@ -742,8 +894,17 @@ function handleColumnDragOver(event: DragEvent, dateKey: string): void {
     startMin,
     endMin: Math.min(WEEK_DAY_END_MINUTES, startMin + duration),
     title: dragged.title,
-    isBlocked: isCandidateStartInPast(dateKey, startMin),
+    isBlocked: isCandidateStartInPast(dateKey, startMin, getLiveNow()),
   }
+}
+
+function handleColumnsDragLeave(event: DragEvent): void {
+  if (!pendingDrag.value) return
+  const container = columnsContainerRef.value
+  if (container && event.relatedTarget && container.contains?.(event.relatedTarget as Node)) {
+    return
+  }
+  gridGhost.value = null
 }
 
 function handleColumnDrop(event: DragEvent, dateKey: string): void {
@@ -751,12 +912,13 @@ function handleColumnDrop(event: DragEvent, dateKey: string): void {
   const dragged = pendingDrag.value?.task
   const colEl = event.currentTarget as HTMLElement | null
   clearDragState()
+  const liveNow = getLiveNow()
   if (!dragged || !colEl) return
-  if (isImmutableTask(dragged)) return
+  if (isImmutableTask(dragged, liveNow)) return
 
   const duration = Math.max(WEEK_SNAP_MINUTES, dragged.durationMinutes || 30)
   const startMin = computeSnappedStartFromEvent(event, colEl, duration)
-  if (isCandidateStartInPast(dateKey, startMin)) {
+  if (isCandidateStartInPast(dateKey, startMin, liveNow)) {
     notifyPastTimeBlocked()
     return
   }
@@ -771,10 +933,13 @@ function handleColumnDrop(event: DragEvent, dateKey: string): void {
 }
 
 function handleColumnDblClick(event: MouseEvent, dateKey: string): void {
+  if (isPopoverBusy.value) return
+  const target = event.target as { closest?: (selector: string) => unknown } | null
+  if (target?.closest?.('.event-card')) return
   const colEl = event.currentTarget as HTMLElement | null
   if (!colEl) return
   const startMin = computeSnappedStartFromEvent(event, colEl, 60)
-  if (isCandidateStartInPast(dateKey, startMin)) {
+  if (isCandidateStartInPast(dateKey, startMin, getLiveNow())) {
     notifyPastTimeBlocked()
     return
   }
@@ -809,9 +974,9 @@ function beginCardPointerAction(
   ev: PositionedDayEvent<WeekCardEvent>,
   dateKey: string,
 ): void {
-  if (event.button !== 0) return
+  if (event.button !== 0 || isPopoverBusy.value) return
   const sourceEl = event.currentTarget as HTMLElement
-  if (ev.isImmutable) {
+  if (ev.isImmutable || isImmutableTask(ev.task, getLiveNow())) {
     if (mode === 'move') openEditPopover(ev.task, sourceEl)
     return
   }
@@ -839,9 +1004,9 @@ function beginCardPointerAction(
 }
 
 function beginBlankDragCreate(event: MouseEvent, dateKey: string): void {
-  if (event.button !== 0) return
+  if (event.button !== 0 || isPopoverBusy.value) return
   const target = event.target as HTMLElement | null
-  if (target?.closest('.event-card')) return
+  if (target?.closest?.('.event-card')) return
   popoverVisible.value = false
   const rawMin = resolveMinutesFromPointerY(event.clientY)
   const startMin = snapMinutes(rawMin, WEEK_SNAP_MINUTES, WEEK_DAY_END_MINUTES - WEEK_SNAP_MINUTES)
@@ -861,9 +1026,26 @@ function beginBlankDragCreate(event: MouseEvent, dateKey: string): void {
   attachGlobalPointerListeners()
 }
 
+function cancelPointerAction(): void {
+  detachGlobalPointerListeners()
+  pointerAction.value = null
+  gridGhost.value = null
+  pendingPoolDropHover.value = false
+}
+
+function handleGlobalPointerKeyDown(event: KeyboardEvent): void {
+  if (event.key === 'Escape' && pointerAction.value) {
+    cancelPointerAction()
+  }
+}
+
 function handleGlobalMouseMove(event: MouseEvent): void {
   const action = pointerAction.value
   if (!action) return
+  if (typeof event.buttons === 'number' && (event.buttons & 1) === 0) {
+    cancelPointerAction()
+    return
+  }
 
   const distance = Math.hypot(event.clientX - action.pointerStartX, event.clientY - action.pointerStartY)
   if (!action.hasMoved && distance < 5) return
@@ -873,6 +1055,7 @@ function handleGlobalMouseMove(event: MouseEvent): void {
   }
 
   const rawMin = resolveMinutesFromPointerY(event.clientY)
+  const liveNow = getLiveNow()
 
   if (action.mode === 'move') {
     const poolRect = pendingPoolRef.value?.getBoundingClientRect()
@@ -890,18 +1073,23 @@ function handleGlobalMouseMove(event: MouseEvent): void {
     }
     pendingPoolDropHover.value = false
 
-    const duration = action.originEndMin - action.originStartMin
+    const canonicalDuration = Math.max(1, action.task?.durationMinutes || 30)
+    const visualDuration = Math.max(WEEK_SNAP_MINUTES, canonicalDuration)
+    const dayLimitMaxStart = Math.max(0, WEEK_DAY_END_MINUTES - Math.min(WEEK_DAY_END_MINUTES, visualDuration))
+    const effectiveMaxStart = action.originStartMin > dayLimitMaxStart
+      ? WEEK_DAY_END_MINUTES - WEEK_SNAP_MINUTES
+      : dayLimitMaxStart
     const targetDateKey = resolveDayKeyFromPointerX(event.clientX, action.originDateKey)
-    const snappedStart = snapMinutes(rawMin - action.pointerOffsetMin, WEEK_SNAP_MINUTES, WEEK_DAY_END_MINUTES - duration)
+    const snappedStart = snapMinutes(rawMin - action.pointerOffsetMin, WEEK_SNAP_MINUTES, effectiveMaxStart)
     action.activeDateKey = targetDateKey
     action.previewStartMin = snappedStart
-    action.previewEndMin = snappedStart + duration
+    action.previewEndMin = Math.min(WEEK_DAY_END_MINUTES, snappedStart + visualDuration)
     gridGhost.value = {
       dateKey: targetDateKey,
       startMin: snappedStart,
-      endMin: snappedStart + duration,
+      endMin: action.previewEndMin,
       title: action.task?.title ?? '',
-      isBlocked: isCandidateStartInPast(targetDateKey, snappedStart),
+      isBlocked: isCandidateStartInPast(targetDateKey, snappedStart, liveNow),
     }
     return
   }
@@ -916,7 +1104,7 @@ function handleGlobalMouseMove(event: MouseEvent): void {
       startMin: snappedStart,
       endMin: action.originEndMin,
       title: action.task?.title ?? '',
-      isBlocked: isCandidateStartInPast(action.originDateKey, snappedStart),
+      isBlocked: isCandidateStartInPast(action.originDateKey, snappedStart, liveNow),
     }
     return
   }
@@ -932,7 +1120,7 @@ function handleGlobalMouseMove(event: MouseEvent): void {
       startMin: action.originStartMin,
       endMin: snappedEnd,
       title: action.task?.title ?? '',
-      isBlocked: Number.isFinite(candidateEndMs) && candidateEndMs < currentNow.value.getTime(),
+      isBlocked: Number.isFinite(candidateEndMs) && candidateEndMs < liveNow.getTime(),
     }
     return
   }
@@ -940,7 +1128,9 @@ function handleGlobalMouseMove(event: MouseEvent): void {
   // mode === 'create'
   const snappedCursor = snapMinutes(rawMin, WEEK_SNAP_MINUTES, WEEK_DAY_END_MINUTES)
   const startMin = Math.min(action.originStartMin, snappedCursor)
-  const endMin = Math.max(startMin + 30, Math.max(action.originStartMin + 30, snappedCursor))
+  const endMin = snappedCursor < action.originStartMin
+    ? Math.max(startMin + 30, action.originStartMin)
+    : Math.max(startMin + 30, snappedCursor)
   action.previewStartMin = startMin
   action.previewEndMin = Math.min(WEEK_DAY_END_MINUTES, endMin)
   gridGhost.value = {
@@ -948,7 +1138,7 @@ function handleGlobalMouseMove(event: MouseEvent): void {
     startMin: action.previewStartMin,
     endMin: action.previewEndMin,
     title: t({ 'zh-CN': '新建日程', en: 'New Event', ja: '新規予定' }),
-    isBlocked: isCandidateStartInPast(action.originDateKey, action.previewStartMin),
+    isBlocked: isCandidateStartInPast(action.originDateKey, action.previewStartMin, liveNow),
   }
 }
 
@@ -969,7 +1159,9 @@ function handleGlobalMouseUp(): void {
     return
   }
 
-  if (action.mode === 'move' && dropToPool && action.task && !isImmutableTask(action.task)) {
+  const liveNow = getLiveNow()
+
+  if (action.mode === 'move' && dropToPool && action.task && !isImmutableTask(action.task, liveNow)) {
     openScheduleConfirmModal({
       task: action.task,
       actionLabel: t({ 'zh-CN': '移回未排期列表', en: 'Move to unscheduled', ja: '未配置へ戻す' }),
@@ -981,7 +1173,7 @@ function handleGlobalMouseUp(): void {
   }
 
   if (action.mode === 'create') {
-    if (isCandidateStartInPast(action.originDateKey, action.previewStartMin)) {
+    if (isCandidateStartInPast(action.originDateKey, action.previewStartMin, liveNow)) {
       notifyPastTimeBlocked()
       return
     }
@@ -993,11 +1185,13 @@ function handleGlobalMouseUp(): void {
     return
   }
 
-  if (!action.task || isImmutableTask(action.task)) return
+  if (!action.task || isImmutableTask(action.task, liveNow)) return
 
-  const unchanged = action.activeDateKey === action.originDateKey
-    && action.previewStartMin === action.originStartMin
-    && action.previewEndMin === action.originEndMin
+  const unchanged = action.mode === 'move'
+    ? (action.activeDateKey === action.originDateKey && action.previewStartMin === action.originStartMin)
+    : (action.activeDateKey === action.originDateKey
+      && action.previewStartMin === action.originStartMin
+      && action.previewEndMin === action.originEndMin)
   if (unchanged) return
 
   if (currentGhost?.isBlocked) {
@@ -1005,7 +1199,9 @@ function handleGlobalMouseUp(): void {
     return
   }
 
-  const newDuration = Math.max(WEEK_SNAP_MINUTES, action.previewEndMin - action.previewStartMin)
+  const newDuration = action.mode === 'move'
+    ? Math.max(1, action.task.durationMinutes || 30)
+    : Math.max(WEEK_SNAP_MINUTES, action.previewEndMin - action.previewStartMin)
   const newScheduledAt = localIsoFromDateAndMinutes(action.activeDateKey, action.previewStartMin)
   const isResizeOnly = action.mode === 'resize-bottom'
     || (action.mode === 'resize-top' && action.previewStartMin === action.originStartMin)
@@ -1027,18 +1223,22 @@ function attachGlobalPointerListeners(): void {
   if (typeof window === 'undefined') return
   window.addEventListener('mousemove', handleGlobalMouseMove)
   window.addEventListener('mouseup', handleGlobalMouseUp)
+  window.addEventListener('blur', cancelPointerAction)
+  window.addEventListener('keydown', handleGlobalPointerKeyDown)
 }
 
 function detachGlobalPointerListeners(): void {
   if (typeof window === 'undefined') return
   window.removeEventListener('mousemove', handleGlobalMouseMove)
   window.removeEventListener('mouseup', handleGlobalMouseUp)
+  window.removeEventListener('blur', cancelPointerAction)
+  window.removeEventListener('keydown', handleGlobalPointerKeyDown)
 }
 
 function eventCardStyle(ev: PositionedDayEvent<WeekCardEvent>): Record<string, string> {
   const pxPerMin = WEEK_HOUR_HEIGHT / 60
-  const top = ev.startMin * pxPerMin + 1
   const height = Math.max(24, (ev.endMin - ev.startMin) * pxPerMin - 3)
+  const top = Math.max(0, Math.min(WEEK_DAY_END_MINUTES * pxPerMin - height, ev.startMin * pxPerMin + 1))
   const widthPct = 100 / Math.max(1, ev.colCount)
   const leftPct = ev.colIndex * widthPct
   return {
@@ -1051,8 +1251,8 @@ function eventCardStyle(ev: PositionedDayEvent<WeekCardEvent>): Record<string, s
 
 function ghostBlockStyle(ghost: GridGhost): Record<string, string> {
   const pxPerMin = WEEK_HOUR_HEIGHT / 60
-  const top = ghost.startMin * pxPerMin + 1
   const height = Math.max(24, (ghost.endMin - ghost.startMin) * pxPerMin - 3)
+  const top = Math.max(0, Math.min(WEEK_DAY_END_MINUTES * pxPerMin - height, ghost.startMin * pxPerMin + 1))
   return {
     top: `${top}px`,
     height: `${height}px`,
@@ -1065,7 +1265,9 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
-  detachGlobalPointerListeners()
+  isUnmounted = true
+  cancelPointerAction()
+  clearDragState()
 })
 </script>
 
@@ -1277,6 +1479,7 @@ onBeforeUnmount(() => {
               ref="columnsContainerRef"
               class="week-columns-body"
               :style="{ gridTemplateColumns: `repeat(${visibleGridDays.length}, minmax(0, 1fr))` }"
+              @dragleave="handleColumnsDragLeave"
             >
               <div
                 v-for="day in visibleGridDays"
@@ -1323,6 +1526,7 @@ onBeforeUnmount(() => {
                 :style="eventCardStyle(ev)"
                 :title="`${ev.task.title} (${formatMinutesAsClock(ev.startMin)}–${formatMinutesAsClock(ev.endMin)})`"
                 @mousedown.stop="beginCardPointerAction($event, 'move', ev, day.dateKey)"
+                @dblclick.stop
               >
                 <div
                   v-if="!ev.isImmutable"
@@ -1439,7 +1643,7 @@ onBeforeUnmount(() => {
       :subjects="subjectOptions"
       :all-tasks="allTasks"
       :current-now="currentNow"
-      :saving="isSavingPopover"
+      :saving="isPopoverBusy"
       @save="handleSavePopover"
       @toggle-complete="handleToggleComplete"
       @unschedule="handleUnscheduleTask"

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { locale, t } from '@/i18n'
 import {
   dateKeyFromLocalDate,
@@ -33,6 +33,15 @@ const emit = defineEmits<{
 }>()
 
 const dragOverDateKey = ref<string | null>(null)
+
+watch(
+  () => props.dragPendingTask,
+  (next) => {
+    if (!next) {
+      dragOverDateKey.value = null
+    }
+  },
+)
 
 const weekdayHeaders = computed(() => {
   if (locale.value === 'en') {
@@ -114,8 +123,10 @@ function handleTaskPillClick(task: Task, event: MouseEvent, dateKey: string): vo
   emit('select-task', task, event.currentTarget as HTMLElement | null)
 }
 
-function handleCellDblClick(dateKey: string): void {
+function handleCellDblClick(dateKey: string, event?: MouseEvent): void {
   if (props.readonly) return
+  const target = event?.target as { closest?: (selector: string) => unknown } | null | undefined
+  if (target?.closest?.('.month-event-pill, .month-day-number, .month-more-btn')) return
   emit('create-day', dateKey)
 }
 
@@ -125,10 +136,18 @@ function handleCellDragOver(event: DragEvent, dateKey: string): void {
   dragOverDateKey.value = dateKey
 }
 
-function handleCellDragLeave(dateKey: string): void {
+function handleCellDragLeave(event: DragEvent, dateKey: string): void {
+  const currentEl = event.currentTarget as { contains?: (node: unknown) => boolean } | null
+  if (currentEl && event.relatedTarget && currentEl.contains?.(event.relatedTarget)) return
   if (dragOverDateKey.value === dateKey) {
     dragOverDateKey.value = null
   }
+}
+
+function handleGridDragLeave(event: DragEvent): void {
+  const gridEl = event.currentTarget as { contains?: (node: unknown) => boolean } | null
+  if (gridEl && event.relatedTarget && gridEl.contains?.(event.relatedTarget)) return
+  dragOverDateKey.value = null
 }
 
 function handleCellDrop(event: DragEvent, dateKey: string): void {
@@ -150,6 +169,7 @@ function handleCellDrop(event: DragEvent, dateKey: string): void {
     <div
       class="month-grid-cells"
       :style="{ gridTemplateRows: `repeat(${weekRowCount}, minmax(${minRowHeightPx}px, 1fr))` }"
+      @dragleave="handleGridDragLeave($event)"
     >
       <div
         v-for="cell in cells"
@@ -163,9 +183,9 @@ function handleCellDrop(event: DragEvent, dateKey: string): void {
           'is-drop-blocked': dragOverDateKey === cell.dateKey && cell.dateKey < todayKey,
         }"
         @click="handleCellClick(cell.dateKey)"
-        @dblclick="handleCellDblClick(cell.dateKey)"
+        @dblclick="handleCellDblClick(cell.dateKey, $event)"
         @dragover="handleCellDragOver($event, cell.dateKey)"
-        @dragleave="handleCellDragLeave(cell.dateKey)"
+        @dragleave="handleCellDragLeave($event, cell.dateKey)"
         @drop="handleCellDrop($event, cell.dateKey)"
       >
         <div class="month-cell-head">
@@ -174,6 +194,7 @@ function handleCellDrop(event: DragEvent, dateKey: string): void {
             class="month-day-number"
             :class="{ 'is-today': cell.isToday, 'is-month-start': !compact && cell.dayNum === 1 }"
             @click="handleDayNumberClick(cell.dateKey, $event)"
+            @dblclick.stop
           >
             {{ formatCellDateLabel(cell) }}
           </button>
@@ -192,6 +213,7 @@ function handleCellDrop(event: DragEvent, dateKey: string): void {
             }"
             :title="`${task.title} ${formatPillStartTime(task)}`"
             @click="handleTaskPillClick(task, $event, cell.dateKey)"
+            @dblclick.stop
           >
             <span class="month-pill-title">{{ task.title }}</span>
             <span v-if="!compact" class="month-pill-time">{{ formatPillStartTime(task) }}</span>
@@ -202,6 +224,7 @@ function handleCellDrop(event: DragEvent, dateKey: string): void {
             type="button"
             class="month-more-btn"
             @click.stop="emit('select-day', cell.dateKey)"
+            @dblclick.stop
           >
             {{ compact
               ? `+${hiddenCountForDay(cell.dateKey)}`
