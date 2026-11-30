@@ -2,7 +2,7 @@ import {
   sanitizePomodoroRuntime,
   type FocusSessionEvent,
   type PomodoroRuntimeState,
-} from './pomodoroSessionRuntime'
+} from '@/services/pomodoroSessionRuntime'
 
 export interface FocusSessionStorage {
   getItem(key: string): string | null
