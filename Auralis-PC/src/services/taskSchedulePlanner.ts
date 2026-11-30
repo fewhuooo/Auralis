@@ -6,8 +6,14 @@ export const WEEK_HOUR_HEIGHT = 60
 export const WEEK_SNAP_MINUTES = 15
 export const WEEK_DAY_END_MINUTES = 24 * 60
 
+export type PlannerLocale = 'zh-CN' | 'en' | 'ja'
+
 const WEEKDAY_NAMES_MON_FIRST = ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
-const WEEKDAY_NAMES_SUN_FIRST = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
+const WEEKDAY_NAMES_SUN_FIRST_BY_LOCALE: Record<PlannerLocale, readonly string[]> = {
+  'zh-CN': ['周日', '周一', '周二', '周三', '周四', '周五', '周六'],
+  en: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'],
+  ja: ['日', '月', '火', '水', '木', '金', '土'],
+}
 
 export interface WeekDayInfo {
   dateKey: string
@@ -94,16 +100,33 @@ export function formatMinutesAsClock(totalMinutes: number): string {
   return `${String(hours).padStart(2, '0')}:${String(mins).padStart(2, '0')}`
 }
 
-export function formatDateTimeRangeSummary(startIso: string, durationMinutes: number): string {
+export function formatDateTimeRangeSummary(
+  startIso: string,
+  durationMinutes: number,
+  targetLocale: PlannerLocale = 'zh-CN',
+): string {
   const start = new Date(startIso)
   if (Number.isNaN(start.getTime())) return ''
   const effectiveDuration = Math.max(WEEK_SNAP_MINUTES, durationMinutes || 30)
   const end = new Date(start.getTime() + effectiveDuration * 60_000)
+  const startDateKey = dateKeyFromLocalDate(start)
+  const endDateKey = dateKeyFromLocalDate(end)
   const month = String(start.getMonth() + 1).padStart(2, '0')
   const day = String(start.getDate()).padStart(2, '0')
-  const weekday = WEEKDAY_NAMES_SUN_FIRST[start.getDay()]
+  const weekdays = WEEKDAY_NAMES_SUN_FIRST_BY_LOCALE[targetLocale] ?? WEEKDAY_NAMES_SUN_FIRST_BY_LOCALE['zh-CN']
+  const weekday = weekdays[start.getDay()]
   const startTime = formatMinutesAsClock(start.getHours() * 60 + start.getMinutes())
-  const endTime = formatMinutesAsClock(end.getHours() * 60 + end.getMinutes())
+  const endMinutes = end.getHours() * 60 + end.getMinutes()
+  let endTime = formatMinutesAsClock(endMinutes)
+  if (endDateKey !== startDateKey) {
+    if (endMinutes === 0) {
+      endTime = '24:00'
+    } else {
+      const endMonth = String(end.getMonth() + 1).padStart(2, '0')
+      const endDay = String(end.getDate()).padStart(2, '0')
+      endTime = `${endMonth}/${endDay} ${endTime}`
+    }
+  }
   return `${month}/${day} (${weekday}) ${startTime}–${endTime}`
 }
 
@@ -194,20 +217,28 @@ export function findNextFreeSlot(
   const earliestMs = Math.ceil((now.getTime() + 1) / stepMs) * stepMs
 
   for (let dayOffset = 0; dayOffset < searchDays; dayOffset += 1) {
-    const dayBase = new Date(now.getFullYear(), now.getMonth(), now.getDate() + dayOffset)
-    const dayStartMs = dayBase.getTime()
+    const dayAnchor = new Date(now.getFullYear(), now.getMonth(), now.getDate() + dayOffset, 12, 0, 0, 0)
     const startMin = dayOffset === 0
-      ? Math.max(0, Math.ceil((earliestMs - dayStartMs) / stepMs) * WEEK_SNAP_MINUTES)
+      ? Math.max(0, Math.ceil((now.getHours() * 60 + now.getMinutes() + 1) / WEEK_SNAP_MINUTES) * WEEK_SNAP_MINUTES)
       : 8 * 60
     const maxStartMin = WEEK_DAY_END_MINUTES - effectiveDuration
 
     for (let min = startMin; min <= maxStartMin; min += WEEK_SNAP_MINUTES) {
-      const candidateStart = dayStartMs + min * 60_000
-      if (candidateStart < now.getTime()) continue
+      const candidateStartDate = new Date(
+        dayAnchor.getFullYear(),
+        dayAnchor.getMonth(),
+        dayAnchor.getDate(),
+        Math.floor(min / 60),
+        min % 60,
+        0,
+        0,
+      )
+      const candidateStart = candidateStartDate.getTime()
+      if (candidateStart <= now.getTime()) continue
       const candidateEnd = candidateStart + effectiveDuration * 60_000
       const hasOverlap = occupied.some((interval) => candidateStart < interval.end && interval.start < candidateEnd)
       if (!hasOverlap) {
-        return { scheduledAt: new Date(candidateStart).toISOString(), durationMinutes: effectiveDuration }
+        return { scheduledAt: candidateStartDate.toISOString(), durationMinutes: effectiveDuration }
       }
     }
   }

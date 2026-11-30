@@ -15,6 +15,7 @@ import {
 } from '@tabler/icons-vue'
 import { t } from '@/i18n'
 import {
+  WEEK_DAY_END_MINUTES,
   dateKeyFromLocalDate,
   findNextFreeSlot,
   formatMinutesAsClock,
@@ -94,6 +95,7 @@ const POPOVER_DATE_POPPER_SELECTOR = '.timeline-popover-date-popper'
 const POPOVER_SUBJECT_MENU_SELECTOR = '.timeline-popover-subject-menu'
 const POPOVER_TIME_PANEL_SELECTOR = '.timeline-popover-time-panel'
 const HOUR_OPTIONS = Array.from({ length: 24 }, (_, hour) => String(hour).padStart(2, '0'))
+const END_HOUR_OPTIONS = [...HOUR_OPTIONS, '24']
 const BASE_MINUTE_OPTIONS = [0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55] as const
 const DURATION_STOPS = [
   { minutes: 15, label: '15m' },
@@ -128,6 +130,20 @@ const validationError = ref('')
 const confirmingDelete = ref(false)
 const initialDueDate = ref('')
 let isHydratingForm = false
+let clockSyncedAtMs = Date.now()
+
+watch(
+  () => props.currentNow?.getTime(),
+  () => {
+    clockSyncedAtMs = Date.now()
+  },
+  { flush: 'sync' },
+)
+
+function getEffectiveNow(): Date {
+  if (!props.currentNow) return new Date()
+  return new Date(props.currentNow.getTime() + Math.max(0, Date.now() - clockSyncedAtMs))
+}
 
 const viewportSize = ref({
   width: typeof window !== 'undefined' ? window.innerWidth : 1280,
@@ -181,14 +197,19 @@ const selectedSubjectLabel = computed(() => {
 
 const scheduledDurationMinutes = computed(() => {
   const startMin = parseClockMinutes(form.startTime)
-  const endMin = parseClockMinutes(form.endTime)
+  const endMin = parseClockMinutes(form.endTime, { allowEndOfDay: true })
   if (startMin === null || endMin === null || endMin <= startMin) return null
   return endMin - startMin
 })
 
+const activeHourOptions = computed(() =>
+  activeTimePicker.value === 'end' ? END_HOUR_OPTIONS : HOUR_OPTIONS,
+)
+
 const activeTimeParts = computed(() => {
-  const raw = activeTimePicker.value === 'end' ? form.endTime : form.startTime
-  const parsed = parseClockMinutes(raw)
+  const isEnd = activeTimePicker.value === 'end'
+  const raw = isEnd ? form.endTime : form.startTime
+  const parsed = parseClockMinutes(raw, { allowEndOfDay: isEnd })
   if (parsed === null) return { hour: '09', minute: '00' }
   return {
     hour: String(Math.floor(parsed / 60)).padStart(2, '0'),
@@ -197,6 +218,9 @@ const activeTimeParts = computed(() => {
 })
 
 const activeMinuteOptions = computed(() => {
+  if (activeTimePicker.value === 'end' && activeTimeParts.value.hour === '24') {
+    return ['00']
+  }
   const mins = new Set<number>(BASE_MINUTE_OPTIONS)
   const currentMin = Number(activeTimeParts.value.minute)
   if (Number.isInteger(currentMin) && currentMin >= 0 && currentMin <= 59) {
@@ -246,11 +270,12 @@ const durationThumbStyle = computed(() => {
   }
 })
 
-function parseClockMinutes(clock: string): number | null {
-  const match = /^(\d{2}):(\d{2})$/.exec(clock.trim())
+function parseClockMinutes(clock: string, options: { allowEndOfDay?: boolean } = {}): number | null {
+  const match = /^(\d{1,2}):(\d{2})$/.exec(clock.trim())
   if (!match) return null
   const hours = Number(match[1])
   const mins = Number(match[2])
+  if (options.allowEndOfDay && hours === 24 && mins === 0) return WEEK_DAY_END_MINUTES
   if (hours < 0 || hours > 23 || mins < 0 || mins > 59) return null
   return hours * 60 + mins
 }
@@ -524,7 +549,10 @@ function toggleTimePicker(field: 'start' | 'end'): void {
 function selectTimePart(part: 'hour' | 'minute', value: string): void {
   if (props.saving || isScheduleLocked.value || !activeTimePicker.value) return
   const nextHour = part === 'hour' ? value : activeTimeParts.value.hour
-  const nextMinute = part === 'minute' ? value : activeTimeParts.value.minute
+  let nextMinute = part === 'minute' ? value : activeTimeParts.value.minute
+  if (activeTimePicker.value === 'end' && nextHour === '24') {
+    nextMinute = '00'
+  }
   const nextClock = `${nextHour}:${nextMinute}`
   if (activeTimePicker.value === 'start') {
     form.startTime = nextClock
@@ -535,14 +563,12 @@ function selectTimePart(part: 'hour' | 'minute', value: string): void {
 }
 
 function normalizeTimeField(field: 'start' | 'end'): void {
-  const current = field === 'start' ? form.startTime : form.endTime
-  const match = /^(\d{1,2}):(\d{2})$/.exec(current.trim())
-  if (!match) return
-  const hours = Number(match[1])
-  const mins = Number(match[2])
-  if (hours < 0 || hours > 23 || mins < 0 || mins > 59) return
-  const formatted = `${String(hours).padStart(2, '0')}:${String(mins).padStart(2, '0')}`
-  if (field === 'start') {
+  const isEnd = field === 'end'
+  const current = isEnd ? form.endTime : form.startTime
+  const parsed = parseClockMinutes(current, { allowEndOfDay: isEnd })
+  if (parsed === null) return
+  const formatted = formatMinutesAsClock(parsed)
+  if (!isEnd) {
     form.startTime = formatted
     return
   }
@@ -571,7 +597,7 @@ function hydrateForm(): void {
     confirmingDelete.value = false
     subjectMenuOpen.value = false
     activeTimePicker.value = null
-    const now = props.currentNow ?? new Date()
+    const now = getEffectiveNow()
 
     if (props.mode === 'edit' && props.task) {
       const task = props.task
@@ -593,17 +619,17 @@ function hydrateForm(): void {
         form.isScheduled = true
         form.scheduledDate = dateKeyFromLocalDate(start)
         form.startTime = formatMinutesAsClock(startMin)
-        form.endTime = formatMinutesAsClock(Math.min(23 * 60 + 59, startMin + durMin))
+        form.endTime = formatMinutesAsClock(Math.min(WEEK_DAY_END_MINUTES, startMin + durMin))
         form.durationMinutes = durMin
       } else {
-        const slot = findNextFreeSlot(props.allTasks, DEFAULT_UNSCHEDULED_DURATION_MINUTES, now)
+        const durMin = clampDurationMinutes(Number(task.durationMinutes) || DEFAULT_UNSCHEDULED_DURATION_MINUTES)
+        const slot = findNextFreeSlot(props.allTasks, durMin, now)
         const slotStart = new Date(slot.scheduledAt)
         const slotStartMin = slotStart.getHours() * 60 + slotStart.getMinutes()
-        const durMin = clampDurationMinutes(Number(task.durationMinutes) || DEFAULT_UNSCHEDULED_DURATION_MINUTES)
         form.isScheduled = false
         form.scheduledDate = dateKeyFromLocalDate(slotStart)
         form.startTime = formatMinutesAsClock(slotStartMin)
-        form.endTime = formatMinutesAsClock(Math.min(23 * 60 + 59, slotStartMin + durMin))
+        form.endTime = formatMinutesAsClock(Math.min(WEEK_DAY_END_MINUTES, slotStartMin + durMin))
         form.durationMinutes = durMin
       }
     } else {
@@ -615,14 +641,14 @@ function hydrateForm(): void {
       if (props.prefillDateKey && props.prefillStartMinutes !== undefined) {
         form.scheduledDate = props.prefillDateKey
         form.startTime = formatMinutesAsClock(props.prefillStartMinutes)
-        form.endTime = formatMinutesAsClock(Math.min(23 * 60 + 59, props.prefillStartMinutes + defaultDuration))
+        form.endTime = formatMinutesAsClock(Math.min(WEEK_DAY_END_MINUTES, props.prefillStartMinutes + defaultDuration))
       } else {
         const slot = findNextFreeSlot(props.allTasks, defaultDuration, now)
         const slotStart = new Date(slot.scheduledAt)
         const slotStartMin = slotStart.getHours() * 60 + slotStart.getMinutes()
         form.scheduledDate = props.prefillDateKey || dateKeyFromLocalDate(slotStart)
         form.startTime = formatMinutesAsClock(slotStartMin)
-        form.endTime = formatMinutesAsClock(Math.min(23 * 60 + 59, slotStartMin + defaultDuration))
+        form.endTime = formatMinutesAsClock(Math.min(WEEK_DAY_END_MINUTES, slotStartMin + defaultDuration))
       }
 
       form.title = ''
@@ -680,7 +706,7 @@ watch(
     if (scheduled) {
       stopDurationDrag()
       if (!form.scheduledDate) {
-        form.scheduledDate = props.prefillDateKey || dateKeyFromLocalDate(props.currentNow ?? new Date())
+        form.scheduledDate = props.prefillDateKey || dateKeyFromLocalDate(getEffectiveNow())
       }
       const startMin = parseClockMinutes(form.startTime) ?? (props.prefillStartMinutes ?? 9 * 60)
       const parsedDuration = parseDurationMinutesInput(form.durationMinutes)
@@ -690,11 +716,11 @@ watch(
         && parsedDuration <= MAX_DURATION_MINUTES
         ? parsedDuration
         : DEFAULT_UNSCHEDULED_DURATION_MINUTES
-      form.endTime = formatMinutesAsClock(Math.min(23 * 60 + 59, startMin + durationMin))
+      form.endTime = formatMinutesAsClock(Math.min(WEEK_DAY_END_MINUTES, startMin + durationMin))
       return
     }
     const startMin = parseClockMinutes(form.startTime)
-    const endMin = parseClockMinutes(form.endTime)
+    const endMin = parseClockMinutes(form.endTime, { allowEndOfDay: true })
     activeTimePicker.value = null
     if (startMin !== null && endMin !== null && endMin > startMin) {
       form.durationMinutes = clampDurationMinutes(endMin - startMin)
@@ -820,8 +846,13 @@ function handleSubmit(): void {
     return
   }
 
-  const snap = initialScheduleSnapshot.value
   const isLockedEdit = isEditMode.value && Boolean(props.task) && isScheduleLocked.value
+  if (!isLockedEdit && form.isScheduled) {
+    normalizeTimeField('start')
+    normalizeTimeField('end')
+  }
+
+  const snap = initialScheduleSnapshot.value
   const scheduleChanged = isLockedEdit
     ? false
     : (!isEditMode.value
@@ -832,6 +863,7 @@ function handleSubmit(): void {
           || form.endTime !== snap.endTime)
         : parseDurationMinutesInput(form.durationMinutes) !== snap.durationMinutes))
 
+  const effectiveNow = getEffectiveNow()
   let scheduledAt: string | null = null
   let durationMinutes = DEFAULT_UNSCHEDULED_DURATION_MINUTES
 
@@ -848,25 +880,43 @@ function handleSubmit(): void {
       return
     }
     const startMin = parseClockMinutes(form.startTime)
-    const endMin = parseClockMinutes(form.endTime)
+    const endMin = parseClockMinutes(form.endTime, { allowEndOfDay: true })
     if (startMin === null || endMin === null || endMin <= startMin) {
       validationError.value = t({ 'zh-CN': '结束时间必须晚于开始时间', en: 'End time must be after start time', ja: '終了時刻は開始時刻より後にしてください' })
       return
     }
 
-    const candidateIso = localIsoFromDateAndMinutes(trimmedScheduledDate, startMin)
+    const rawScheduledDuration = endMin - startMin
+    if (scheduleChanged && (rawScheduledDuration < MIN_DURATION_MINUTES || rawScheduledDuration > MAX_DURATION_MINUTES)) {
+      validationError.value = t({
+        'zh-CN': '排期时长需在 5 到 480 分钟之间',
+        en: 'Scheduled duration must be between 5 and 480 minutes',
+        ja: '予定時間は5〜480分の範囲で入力してください',
+      })
+      return
+    }
+
     const startOrDateChanged = !isEditMode.value
       || !snap.isScheduled
       || trimmedScheduledDate !== snap.scheduledDate
       || form.startTime !== snap.startTime
+    const candidateIso = !startOrDateChanged && props.task?.scheduledAt
+      ? props.task.scheduledAt
+      : localIsoFromDateAndMinutes(trimmedScheduledDate, startMin)
 
-    if (startOrDateChanged && isScheduledAtInPast(candidateIso, props.currentNow ?? new Date())) {
+    if (startOrDateChanged && isScheduledAtInPast(candidateIso, effectiveNow)) {
       validationError.value = t({ 'zh-CN': '不能排期到过去的时间', en: 'Cannot schedule in the past', ja: '過去の時刻には設定できません' })
+      return
+    }
+    if (!startOrDateChanged && isScheduledIntervalEnded({ scheduledAt: candidateIso, durationMinutes: rawScheduledDuration }, effectiveNow)) {
+      validationError.value = t({ 'zh-CN': '结束时间不能早于当前时间', en: 'End time cannot be in the past', ja: '終了時刻を現在より前に設定できません' })
       return
     }
 
     scheduledAt = candidateIso
-    durationMinutes = Math.min(MAX_DURATION_MINUTES, Math.max(MIN_DURATION_MINUTES, endMin - startMin))
+    durationMinutes = !scheduleChanged && isEditMode.value && props.task
+      ? Math.round(Number(props.task.durationMinutes) || rawScheduledDuration)
+      : rawScheduledDuration
   } else {
     const rawDuration = parseDurationMinutesInput(form.durationMinutes)
     if (rawDuration === null || !Number.isInteger(rawDuration) || rawDuration < MIN_DURATION_MINUTES || rawDuration > MAX_DURATION_MINUTES) {
@@ -1332,7 +1382,7 @@ function handleDeleteClick(): void {
       <div class="time-panel-columns">
         <div class="time-panel-col">
           <button
-            v-for="hour in HOUR_OPTIONS"
+            v-for="hour in activeHourOptions"
             :key="hour"
             type="button"
             class="time-panel-option"

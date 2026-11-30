@@ -1817,3 +1817,136 @@ test('Timeline loginGeneration fences discard stale completions across save/togg
   assert.equal(page.popoverVisible.value, true)
   assert.equal(page.deletingTaskId.value, null)
 })
+
+test('T-L2 & T-H1 & T-M3 & T-H3: planner formatting/DST slots and popover 24:00, duration validation, live clock, and instant preservation', async (t) => {
+  const planner = await import('../src/services/taskSchedulePlanner.ts')
+
+  // T-L2: formatDateTimeRangeSummary formats midnight as 24:00, multi-day end dates explicitly, and localizes weekday labels
+  const lateThirty = new Date(2026, 10, 14, 23, 30)
+  assert.equal(planner.formatDateTimeRangeSummary(lateThirty.toISOString(), 30, 'zh-CN'), '11/14 (周六) 23:30–24:00')
+  assert.equal(planner.formatDateTimeRangeSummary(lateThirty.toISOString(), 30, 'en'), '11/14 (Sat) 23:30–24:00')
+  assert.equal(planner.formatDateTimeRangeSummary(lateThirty.toISOString(), 90, 'ja'), '11/14 (土) 23:30–11/15 01:00')
+
+  // T-L2: unscheduled task in edit mode searches next free slot with its own durationMinutes (e.g. 90m)
+  const busyMorning = {
+    id: 'busy-90',
+    title: 'Morning block',
+    status: 'scheduled',
+    scheduledAt: new Date(2026, 10, 13, 10, 30).toISOString(),
+    durationMinutes: 30,
+  }
+  const unscheduledLongEdit = await setupPopover(t, {
+    mode: 'edit',
+    task: {
+      id: 'todo-90',
+      title: 'Long reading',
+      status: 'pending',
+      durationMinutes: 90,
+    },
+    allTasks: [busyMorning],
+    currentNow: new Date(2026, 10, 13, 10, 0),
+  })
+  // 10:15-11:45 overlaps 10:30-11:00, so a 90m task must land at 11:00 (not 10:15 via hardcoded 30m!)
+  assert.equal(unscheduledLongEdit.vm.form.startTime, '11:00')
+  assert.equal(unscheduledLongEdit.vm.form.endTime, '12:30')
+
+  // T-H1: extending an in-progress server task preserves non-.000Z scheduledAt verbatim
+  const runningBase = new Date(2026, 10, 13, 9, 30)
+  const runningServerIso = runningBase.toISOString().replace('.000Z', 'Z')
+  const runningEdit = await setupPopover(t, {
+    mode: 'edit',
+    task: {
+      id: 'running-1',
+      title: 'Live session',
+      status: 'learning',
+      scheduledAt: runningServerIso,
+      durationMinutes: 60,
+    },
+    currentNow: new Date(2026, 10, 13, 10, 0),
+  })
+  runningEdit.vm.form.endTime = '11:30'
+  runningEdit.vm.handleSubmit()
+  assert.equal(runningEdit.emitted.length, 1)
+  assert.equal(runningEdit.emitted[0].payload.scheduleChanged, true)
+  assert.equal(runningEdit.emitted[0].payload.scheduledAt, runningServerIso)
+  assert.equal(runningEdit.emitted[0].payload.durationMinutes, 120)
+
+  // T-M3: shortening an in-progress task's endTime into the past is rejected
+  runningEdit.vm.form.endTime = '09:45'
+  runningEdit.vm.handleSubmit()
+  assert.equal(runningEdit.emitted.length, 1)
+  assert.ok(runningEdit.vm.validationError.value.includes('结束时间'))
+
+  // T-M3: late-night 23:00-24:00 & 23:30-24:00 preserve exact 60m/30m, 9:30 normalizes on submit, out-of-range duration rejects
+  const lateSlot = await setupPopover(t, {
+    mode: 'create',
+    prefillDateKey: '2026-11-14',
+    prefillStartMinutes: 23 * 60 + 30,
+    prefillDurationMinutes: 30,
+    currentNow: new Date(2026, 10, 13, 10, 0),
+  })
+  assert.equal(lateSlot.vm.form.startTime, '23:30')
+  assert.equal(lateSlot.vm.form.endTime, '24:00')
+  assert.equal(lateSlot.vm.scheduledDurationMinutes.value, 30)
+  lateSlot.vm.openTimePicker('end')
+  assert.deepEqual([...lateSlot.vm.activeMinuteOptions.value], ['00'])
+  assert.ok(lateSlot.vm.activeHourOptions.value.includes('24'))
+  lateSlot.vm.form.title = 'Night wind-down'
+  lateSlot.vm.handleSubmit()
+  assert.equal(lateSlot.emitted.length, 1)
+  assert.equal(lateSlot.emitted[0].payload.durationMinutes, 30)
+
+  const submitNorm = await setupPopover(t, {
+    mode: 'create',
+    prefillDateKey: '2026-11-14',
+    prefillStartMinutes: 9 * 60,
+    prefillDurationMinutes: 60,
+    currentNow: new Date(2026, 10, 13, 10, 0),
+  })
+  submitNorm.vm.form.title = 'Validation test'
+  submitNorm.vm.form.startTime = '9:30'
+  submitNorm.vm.form.endTime = '9:33'
+  submitNorm.vm.handleSubmit()
+  assert.equal(submitNorm.vm.form.startTime, '09:30')
+  assert.equal(submitNorm.vm.form.endTime, '09:33')
+  assert.equal(submitNorm.emitted.length, 0, '3m scheduled duration must be rejected instead of silently clamped')
+  assert.ok(submitNorm.vm.validationError.value.includes('5'))
+
+  submitNorm.vm.form.endTime = '18:00'
+  submitNorm.vm.handleSubmit()
+  assert.equal(submitNorm.emitted.length, 0, '510m scheduled duration must be rejected instead of silently truncated to 480m')
+  assert.ok(submitNorm.vm.validationError.value.includes('480'))
+
+  submitNorm.vm.form.endTime = '10:45'
+  submitNorm.vm.handleSubmit()
+  assert.equal(submitNorm.emitted.length, 1)
+  assert.equal(submitNorm.emitted[0].payload.durationMinutes, 75)
+
+  // T-H3: wall clock advancing while popover stays open rejects slots that became past
+  const RealDate = Date
+  let nowOffsetMs = 0
+  class FakeClockDate extends RealDate {
+    constructor(...args) {
+      if (args.length === 0) {
+        super(RealDate.now() + nowOffsetMs)
+        return
+      }
+      super(...args)
+    }
+    static now() {
+      return RealDate.now() + nowOffsetMs
+    }
+  }
+  const clockLag = await setupPopover(t, {
+    mode: 'create',
+    prefillDateKey: '2026-11-13',
+    prefillStartMinutes: 10 * 60 + 5,
+    prefillDurationMinutes: 30,
+    currentNow: new RealDate(2026, 10, 13, 10, 0),
+  }, { dom: { Date: FakeClockDate } })
+  clockLag.vm.form.title = 'Edge start'
+  nowOffsetMs = 6 * 60_000
+  clockLag.vm.handleSubmit()
+  assert.equal(clockLag.emitted.length, 0)
+  assert.ok(clockLag.vm.validationError.value.includes('过去'))
+})
