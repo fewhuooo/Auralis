@@ -31,158 +31,164 @@
 
       <!-- Primary Fixed Navigation (Strictly 5 Top-Level Features, Swapped In-Place Inside Workspace) -->
       <nav class="sidebar-primary-nav" :aria-label="t(messages.primaryNav)">
-        <template v-if="isWorkspaceRoute">
-          <button
-            type="button"
-            class="nav-item is-workspace-item"
-            :aria-label="t(messages.wsBack)"
-            @click="navigateTo('/subjects')"
-            @mouseenter="handleWorkspaceTooltipEnter($event, { type: 'nav', item: 'wsBack' })"
-            @mouseleave="handleWorkspaceTooltipLeave"
-          >
-            <span class="nav-icon"><IconArrowLeft :size="18" :stroke-width="1.8" /></span>
-            <span class="ws-nav-label">{{ t(messages.wsBack) }}</span>
-          </button>
+        <Transition :name="navTransitionName">
+          <div v-if="isWorkspaceRoute" key="workspace-nav" class="sidebar-nav-group sidebar-nav-group--workspace">
+            <button
+              type="button"
+              class="nav-item is-workspace-item"
+              :aria-label="t(messages.wsBack)"
+              @click="navigateTo('/subjects')"
+              @mouseenter="handleWorkspaceTooltipEnter($event, { type: 'nav', item: 'wsBack' })"
+              @mouseleave="handleWorkspaceTooltipLeave"
+            >
+              <span class="nav-icon"><IconArrowLeft :size="18" :stroke-width="1.8" /></span>
+              <span class="ws-nav-label">{{ t(messages.wsBack) }}</span>
+            </button>
 
-          <button
-            type="button"
-            class="nav-item is-workspace-item"
-            :class="{ 'is-active': workspaceNavStore.drawerOpen && workspaceNavStore.drawerMode === 'files' }"
-            :aria-label="t(messages.wsMaterials)"
-            @click="handleWorkspaceDrawerClick('files')"
-            @mouseenter="handleWorkspaceDrawerEnter($event, 'files', 'wsMaterials')"
-            @mouseleave="handleWorkspaceDrawerLeave"
-          >
-            <span class="nav-active-indicator"></span>
-            <span class="nav-icon"><IconFileText :size="18" :stroke-width="1.8" /></span>
-            <span class="ws-nav-label">{{ t(messages.wsMaterials) }}</span>
-          </button>
+            <button
+              type="button"
+              class="nav-item is-workspace-item"
+              :class="{ 'is-active': workspaceNavStore.drawerOpen && workspaceNavStore.drawerMode === 'files' }"
+              :aria-label="t(messages.wsMaterials)"
+              @click="handleWorkspaceDrawerClick('files')"
+              @mouseenter="handleWorkspaceDrawerEnter($event, 'files', 'wsMaterials')"
+              @mouseleave="handleWorkspaceDrawerLeave"
+            >
+              <span class="nav-active-indicator"></span>
+              <span class="nav-icon"><IconFileText :size="18" :stroke-width="1.8" /></span>
+              <span class="ws-nav-label">{{ t(messages.wsMaterials) }}</span>
+            </button>
 
-          <button
-            type="button"
-            class="nav-item is-workspace-item"
-            :class="{ 'is-active': (workspaceNavStore.drawerOpen && workspaceNavStore.drawerMode === 'notes') || workspaceNavStore.activeView === 'note' }"
-            :aria-label="t(messages.wsNotes)"
-            @click="handleWorkspaceDrawerClick('notes')"
-            @mouseenter="handleWorkspaceDrawerEnter($event, 'notes', 'wsNotes')"
-            @mouseleave="handleWorkspaceDrawerLeave"
-          >
-            <span class="nav-active-indicator"></span>
-            <span class="nav-icon"><IconNotes :size="18" :stroke-width="1.8" /></span>
-            <span class="ws-nav-label">{{ t(messages.wsNotes) }}</span>
-          </button>
+            <button
+              type="button"
+              class="nav-item is-workspace-item"
+              :class="{ 'is-active': (workspaceNavStore.drawerOpen && workspaceNavStore.drawerMode === 'notes') || workspaceNavStore.activeView === 'note' }"
+              :aria-label="t(messages.wsNotes)"
+              @click="handleWorkspaceDrawerClick('notes')"
+              @mouseenter="handleWorkspaceDrawerEnter($event, 'notes', 'wsNotes')"
+              @mouseleave="handleWorkspaceDrawerLeave"
+            >
+              <span class="nav-active-indicator"></span>
+              <span class="nav-icon"><IconNotes :size="18" :stroke-width="1.8" /></span>
+              <span class="ws-nav-label">{{ t(messages.wsNotes) }}</span>
+            </button>
 
-          <button
-            type="button"
-            class="nav-item is-workspace-item"
-            :class="{ 'is-active': workspaceNavStore.activeView === 'blocks' }"
-            :aria-label="t(messages.wsBlocks)"
-            @click="selectWorkspaceSection('blocks')"
-            @mouseenter="handleWorkspaceTooltipEnter($event, { type: 'nav', item: 'wsBlocks' })"
-            @mouseleave="handleWorkspaceTooltipLeave"
-          >
-            <span class="nav-active-indicator"></span>
-            <span class="nav-icon"><IconLayoutGrid :size="18" :stroke-width="1.8" /></span>
-            <span class="ws-nav-label">{{ t(messages.wsBlocks) }}</span>
-          </button>
+            <button
+              type="button"
+              class="nav-item is-workspace-item"
+              :class="{ 'is-active': workspaceNavStore.activeView === 'blocks' }"
+              :aria-label="t(messages.wsBlocks)"
+              @click="selectWorkspaceSection('blocks')"
+              @mouseenter="handleWorkspaceTooltipEnter($event, { type: 'nav', item: 'wsBlocks' })"
+              @mouseleave="handleWorkspaceTooltipLeave"
+            >
+              <span class="nav-active-indicator"></span>
+              <span class="nav-icon"><IconLayoutGrid :size="18" :stroke-width="1.8" /></span>
+              <span class="ws-nav-label">{{ t(messages.wsBlocks) }}</span>
+            </button>
 
-          <button
-            type="button"
-            class="nav-item is-workspace-item"
-            :class="{ 'is-active': workspaceNavStore.activeView === 'review' }"
-            :aria-label="t(messages.wsReview)"
-            @click="selectWorkspaceSection('review')"
-            @mouseenter="handleWorkspaceTooltipEnter($event, { type: 'nav', item: 'wsReview' })"
-            @mouseleave="handleWorkspaceTooltipLeave"
-          >
-            <span class="nav-active-indicator"></span>
-            <span class="nav-icon"><IconHistory :size="18" :stroke-width="1.8" /></span>
-            <span class="ws-nav-label">{{ t(messages.wsReview) }}</span>
-          </button>
-        </template>
+            <button
+              type="button"
+              class="nav-item is-workspace-item"
+              :class="{ 'is-active': workspaceNavStore.activeView === 'review' }"
+              :aria-label="t(messages.wsReview)"
+              @click="selectWorkspaceSection('review')"
+              @mouseenter="handleWorkspaceTooltipEnter($event, { type: 'nav', item: 'wsReview' })"
+              @mouseleave="handleWorkspaceTooltipLeave"
+            >
+              <span class="nav-active-indicator"></span>
+              <span class="nav-icon"><IconHistory :size="18" :stroke-width="1.8" /></span>
+              <span class="ws-nav-label">{{ t(messages.wsReview) }}</span>
+            </button>
+          </div>
 
-        <template v-else>
-          <!-- Dashboard -->
-          <router-link
-            to="/"
-            class="nav-item"
-            :class="{ 'is-active': route.path === '/' }"
-            :aria-label="t(navigationMessages.home)"
-            @click="collapseNow"
-          >
-            <span class="nav-active-indicator"></span>
-            <span class="nav-icon"><IconLayoutDashboard :size="20" :stroke-width="1.7" /></span>
-            <span class="nav-label">{{ t(navigationMessages.home) }}</span>
-          </router-link>
+          <div v-else key="primary-nav" class="sidebar-nav-group sidebar-nav-group--primary">
+            <span
+              class="primary-active-indicator"
+              :class="{ 'is-visible': activePrimaryNavIndex >= 0 }"
+              :style="primaryIndicatorStyle"
+              aria-hidden="true"
+            ></span>
 
-          <!-- Subject Hall -->
-          <router-link
-            to="/subjects"
-            class="nav-item"
-            :class="{ 'is-active': route.path === '/subjects' || route.path.startsWith('/subject/') }"
-            :aria-label="t(navigationMessages.subjects)"
-            @click="collapseNow"
-          >
-            <span class="nav-active-indicator"></span>
-            <span class="nav-icon"><IconBooks :size="20" :stroke-width="1.7" /></span>
-            <span class="nav-label">{{ t(navigationMessages.subjects) }}</span>
-          </router-link>
+            <!-- Dashboard -->
+            <router-link
+              to="/"
+              class="nav-item"
+              :class="{ 'is-active': route.path === '/' }"
+              :aria-label="t(navigationMessages.home)"
+              @click="collapseNow"
+            >
+              <span class="nav-icon"><IconLayoutDashboard :size="20" :stroke-width="1.7" /></span>
+              <span class="nav-label">{{ t(navigationMessages.home) }}</span>
+            </router-link>
 
-          <!-- Timeline -->
-          <router-link
-            to="/timeline"
-            class="nav-item"
-            :class="{ 'is-active': route.path === '/timeline' }"
-            :aria-label="t(navigationMessages.timeline)"
-            @click="collapseNow"
-          >
-            <span class="nav-active-indicator"></span>
-            <span class="nav-icon"><IconCalendarTime :size="20" :stroke-width="1.7" /></span>
-            <span class="nav-label">{{ t(navigationMessages.timeline) }}</span>
-          </router-link>
+            <!-- Subject Hall -->
+            <router-link
+              to="/subjects"
+              class="nav-item"
+              :class="{ 'is-active': route.path === '/subjects' || route.path.startsWith('/subject/') }"
+              :aria-label="t(navigationMessages.subjects)"
+              @click="collapseNow"
+            >
+              <span class="nav-icon"><IconBooks :size="20" :stroke-width="1.7" /></span>
+              <span class="nav-label">{{ t(navigationMessages.subjects) }}</span>
+            </router-link>
 
-          <!-- Pomodoro -->
-          <router-link
-            to="/pomodoro"
-            class="nav-item"
-            :class="{ 'is-active': route.path === '/pomodoro' }"
-            :aria-label="t(navigationMessages.focus)"
-            @click="collapseNow"
-          >
-            <span class="nav-active-indicator"></span>
-            <span class="nav-icon"><IconStopwatch :size="20" :stroke-width="1.7" /></span>
-            <span class="nav-label">{{ t(navigationMessages.focus) }}</span>
-          </router-link>
+            <!-- Timeline -->
+            <router-link
+              to="/timeline"
+              class="nav-item"
+              :class="{ 'is-active': route.path === '/timeline' }"
+              :aria-label="t(navigationMessages.timeline)"
+              @click="collapseNow"
+            >
+              <span class="nav-icon"><IconCalendarTime :size="20" :stroke-width="1.7" /></span>
+              <span class="nav-label">{{ t(navigationMessages.timeline) }}</span>
+            </router-link>
 
-          <!-- Asset -->
-          <router-link
-            to="/asset"
-            class="nav-item"
-            :class="{ 'is-active': route.path === '/asset' }"
-            :aria-label="t(navigationMessages.assets)"
-            @click="collapseNow"
-          >
-            <span class="nav-active-indicator"></span>
-            <span class="nav-icon"><IconDatabase :size="20" :stroke-width="1.7" /></span>
-            <span class="nav-label">{{ t(navigationMessages.assets) }}</span>
-          </router-link>
-        </template>
+            <!-- Pomodoro -->
+            <router-link
+              to="/pomodoro"
+              class="nav-item"
+              :class="{ 'is-active': route.path === '/pomodoro' }"
+              :aria-label="t(navigationMessages.focus)"
+              @click="collapseNow"
+            >
+              <span class="nav-icon"><IconStopwatch :size="20" :stroke-width="1.7" /></span>
+              <span class="nav-label">{{ t(navigationMessages.focus) }}</span>
+            </router-link>
+
+            <!-- Asset -->
+            <router-link
+              to="/asset"
+              class="nav-item"
+              :class="{ 'is-active': route.path === '/asset' }"
+              :aria-label="t(navigationMessages.assets)"
+              @click="collapseNow"
+            >
+              <span class="nav-icon"><IconDatabase :size="20" :stroke-width="1.7" /></span>
+              <span class="nav-label">{{ t(navigationMessages.assets) }}</span>
+            </router-link>
+          </div>
+        </Transition>
       </nav>
 
       <!-- Footer: Workspace Home + Theme Toggle + Profile (with Sync Status Dot) -->
       <div class="sidebar-footer">
-        <router-link
-          v-if="isWorkspaceRoute"
-          to="/"
-          class="sidebar-action-btn"
-          :aria-label="t(navigationMessages.home)"
-          @click="collapseNow"
-          @mouseenter="handleWorkspaceTooltipEnter($event, { type: 'nav', item: 'home' })"
-          @mouseleave="handleWorkspaceTooltipLeave"
-        >
-          <span class="action-icon"><IconHome :size="18" :stroke-width="1.8" /></span>
-          <span class="footer-label">{{ t(navigationMessages.home) }}</span>
-        </router-link>
+        <Transition name="sidebar-footer-home">
+          <router-link
+            v-if="isWorkspaceRoute"
+            to="/"
+            class="sidebar-action-btn footer-home-btn"
+            :aria-label="t(navigationMessages.home)"
+            @click="collapseNow"
+            @mouseenter="handleWorkspaceTooltipEnter($event, { type: 'nav', item: 'home' })"
+            @mouseleave="handleWorkspaceTooltipLeave"
+          >
+            <span class="action-icon"><IconHome :size="18" :stroke-width="1.8" /></span>
+            <span class="footer-label">{{ t(navigationMessages.home) }}</span>
+          </router-link>
+        </Transition>
 
         <button
           type="button"
@@ -333,6 +339,31 @@ const settingsStore = useSettingsStore()
 const subjectStore = useSubjectStore()
 const workspaceNavStore = useWorkspaceNavStore()
 const isWorkspaceRoute = computed(() => route.name === 'SubjectWorkspace')
+const navTransitionName = computed(() => (isWorkspaceRoute.value ? 'sidebar-nav-in' : 'sidebar-nav-out'))
+
+const PRIMARY_NAV_ITEM_STRIDE = 50
+const PRIMARY_NAV_INDICATOR_OFFSET = 12
+
+const activePrimaryNavIndex = computed(() => {
+  if (route.path === '/') return 0
+  if (route.path === '/subjects' || route.path.startsWith('/subject/')) return 1
+  if (route.path === '/timeline') return 2
+  if (route.path === '/pomodoro') return 3
+  if (route.path === '/asset') return 4
+  return -1
+})
+
+const lastPrimaryNavIndex = ref(Math.max(0, activePrimaryNavIndex.value))
+
+watch(activePrimaryNavIndex, (next) => {
+  if (next >= 0) {
+    lastPrimaryNavIndex.value = next
+  }
+})
+
+const primaryIndicatorStyle = computed(() => ({
+  transform: `translateY(${lastPrimaryNavIndex.value * PRIMARY_NAV_ITEM_STRIDE + PRIMARY_NAV_INDICATOR_OFFSET}px)`,
+}))
 
 const userInitial = computed(() => {
   return authStore.username ? authStore.username.charAt(0).toUpperCase() : 'U'
@@ -603,20 +634,6 @@ onUnmounted(() => {
   box-shadow: 12px 0 36px rgba(28, 30, 26, 0.10), 2px 0 8px rgba(28, 30, 26, 0.04);
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .sidebar,
-  .brand-wordmark,
-  .nav-label,
-  .footer-label,
-  .profile-meta {
-    transition-duration: 0.01ms !important;
-  }
-
-  .sidebar-tooltip-floating {
-    animation: none;
-  }
-}
-
 /* Brand */
 .sidebar-brand {
   height: var(--header-height);
@@ -689,13 +706,89 @@ html.dark .brand-logo-img {
 
 /* Fixed Primary Navigation (Strictly 5 Items) */
 .sidebar-primary-nav {
+  position: relative;
   flex-shrink: 0;
-  padding: 2px 12px 0;
+  padding: 2px 0 0;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.sidebar-nav-group {
   width: 100%;
   display: flex;
   flex-direction: column;
-  gap: 6px;
   box-sizing: border-box;
+}
+
+.sidebar-nav-group--primary {
+  position: relative;
+  padding: 0 12px;
+  gap: 6px;
+  align-items: stretch;
+}
+
+.sidebar-nav-group--workspace {
+  padding: 0;
+  gap: 8px;
+  align-items: center;
+}
+
+.primary-active-indicator {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 3px;
+  height: 20px;
+  border-radius: 0 3px 3px 0;
+  background: #6B7B5C;
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    transform 0.26s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.18s ease;
+}
+
+.primary-active-indicator.is-visible {
+  opacity: 1;
+}
+
+.sidebar-nav-in-enter-active,
+.sidebar-nav-out-enter-active {
+  transition:
+    opacity 0.22s ease,
+    transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.sidebar-nav-in-leave-active,
+.sidebar-nav-out-leave-active {
+  position: absolute;
+  top: 2px;
+  left: 0;
+  right: 0;
+  pointer-events: none;
+  transition:
+    opacity 0.15s ease,
+    transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.sidebar-nav-in-enter-from {
+  opacity: 0;
+  transform: translateX(12px);
+}
+
+.sidebar-nav-in-leave-to {
+  opacity: 0;
+  transform: translateX(-10px);
+}
+
+.sidebar-nav-out-enter-from {
+  opacity: 0;
+  transform: translateX(-12px);
+}
+
+.sidebar-nav-out-leave-to {
+  opacity: 0;
+  transform: translateX(10px);
 }
 
 .nav-item {
@@ -807,12 +900,6 @@ html.dark .brand-logo-img {
   gap: 0;
 }
 
-.sidebar-rail-slot.is-workspace-rail .sidebar-primary-nav {
-  padding: 2px 0 0;
-  align-items: center;
-  gap: 8px;
-}
-
 .nav-item.is-workspace-item {
   width: 52px;
   height: 48px;
@@ -840,9 +927,9 @@ html.dark .brand-logo-img {
 }
 
 .sidebar-rail-slot.is-workspace-rail .sidebar-footer {
+  --footer-gap: 12px;
   padding: 14px 0 18px;
   align-items: center;
-  gap: 12px;
 }
 
 .sidebar-rail-slot.is-workspace-rail .sidebar-action-btn {
@@ -869,16 +956,44 @@ html.dark .brand-logo-img {
 
 /* Footer Section: Workspace Home + Theme Toggle + Profile */
 .sidebar-footer {
+  --footer-gap: 6px;
   margin-top: auto;
   padding: 10px 12px 12px;
   width: 100%;
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  gap: 6px;
+  gap: var(--footer-gap);
   border-top: 1px solid #ECEAE4;
   flex-shrink: 0;
   box-sizing: border-box;
+  transition: padding 0.22s ease, gap 0.22s ease;
+}
+
+.sidebar-footer-home-enter-active,
+.sidebar-footer-home-leave-active {
+  overflow: hidden;
+  transition:
+    max-height 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+    margin-bottom 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.18s ease,
+    transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.sidebar-footer-home-enter-from,
+.sidebar-footer-home-leave-to {
+  max-height: 0;
+  margin-bottom: calc(var(--footer-gap) * -1);
+  opacity: 0;
+  transform: translateY(4px) scale(0.92);
+}
+
+.sidebar-footer-home-enter-to,
+.sidebar-footer-home-leave-from {
+  max-height: 40px;
+  margin-bottom: 0;
+  opacity: 1;
+  transform: translateY(0) scale(1);
 }
 
 .sidebar-action-btn {
@@ -1265,7 +1380,8 @@ html.dark .nav-item.is-active {
   color: #C5D4B7;
 }
 
-html.dark .nav-active-indicator {
+html.dark .nav-active-indicator,
+html.dark .primary-active-indicator {
   background: #8B9A6E;
 }
 
@@ -1361,5 +1477,27 @@ html.dark .tooltip-title {
 
 html.dark .tooltip-desc {
   color: #8E8B83;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sidebar,
+  .brand-wordmark,
+  .nav-label,
+  .footer-label,
+  .profile-meta,
+  .primary-active-indicator,
+  .sidebar-nav-in-enter-active,
+  .sidebar-nav-in-leave-active,
+  .sidebar-nav-out-enter-active,
+  .sidebar-nav-out-leave-active,
+  .sidebar-footer,
+  .sidebar-footer-home-enter-active,
+  .sidebar-footer-home-leave-active {
+    transition: none !important;
+  }
+
+  .sidebar-tooltip-floating {
+    animation: none;
+  }
 }
 </style>

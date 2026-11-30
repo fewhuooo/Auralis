@@ -777,12 +777,37 @@ test('AppSidebar keeps SubjectWorkspace fixed without hover expansion while keep
     sidebarSetup.handleSidebarFocusIn(makeHoverEvent(120, true))
     assert.equal(sidebarSetup.isExpanded.value, true)
 
-    // 2. Switching to SubjectWorkspace collapses sidebar immediately and keeps rail fixed
+    // 1.5. Primary nav active indicator tracks routes and retains offset when fading out on /profile
+    assert.equal(sidebarSetup.activePrimaryNavIndex.value, 1)
+    assert.equal(sidebarSetup.primaryIndicatorStyle.value.transform, 'translateY(62px)')
+    assert.equal(sidebarSetup.navTransitionName.value, 'sidebar-nav-out')
+
+    routeState.name = 'Timeline'
+    routeState.path = '/timeline'
+    routeState.fullPath = '/timeline'
+    await nextTick()
+    assert.equal(sidebarSetup.activePrimaryNavIndex.value, 2)
+    assert.equal(sidebarSetup.primaryIndicatorStyle.value.transform, 'translateY(112px)')
+
+    routeState.name = 'Profile'
+    routeState.path = '/profile'
+    routeState.fullPath = '/profile'
+    await nextTick()
+    assert.equal(sidebarSetup.activePrimaryNavIndex.value, -1)
+    assert.equal(sidebarSetup.primaryIndicatorStyle.value.transform, 'translateY(112px)')
+
+    routeState.name = 'Subjects'
+    routeState.path = '/subjects'
+    routeState.fullPath = '/subjects'
+    await nextTick()
+
+    // 2. Switching to SubjectWorkspace collapses sidebar immediately, plays drill-in nav transition, and keeps rail fixed
     routeState.name = 'SubjectWorkspace'
     routeState.path = '/subject/subj-1'
     routeState.fullPath = '/subject/subj-1'
     await nextTick()
     assert.equal(sidebarSetup.isExpanded.value, false)
+    assert.equal(sidebarSetup.navTransitionName.value, 'sidebar-nav-in')
 
     sidebarSetup.handleSidebarEnter()
     await new Promise((resolve) => setTimeout(resolve, 75))
@@ -822,6 +847,9 @@ test('AppSidebar keeps SubjectWorkspace fixed without hover expansion while keep
     routeState.fullPath = '/'
     await nextTick()
     assert.equal(sidebarSetup.hoverTooltip.value, null)
+    assert.equal(sidebarSetup.navTransitionName.value, 'sidebar-nav-out')
+    assert.equal(sidebarSetup.activePrimaryNavIndex.value, 0)
+    assert.equal(sidebarSetup.primaryIndicatorStyle.value.transform, 'translateY(12px)')
     assert.deepEqual(pushedPaths, [])
   } finally {
     app.unmount()
