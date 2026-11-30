@@ -1,6 +1,6 @@
 # Auralis 当前问题与审查登记
 
-更新时间：2026-11-27
+更新时间：2026-11-30
 
 文档状态：现行风险登记
 
@@ -15,6 +15,13 @@
 [当前状态](Status.md)集中记录近期验证结果；完整过程原文保存在[整理前问题记录](../archive/snapshots/maintenance-2026-11-13/IssuesAndReview.md)，只用于追溯证据。下方保留原风险 ID 与归并去向，便于旧交接定位。
 
 ## 代码问题与自动检查状态
+
+### P1-PC-Note-Artifact-Audit：工作台笔记产物跨账号围栏与 AI 追加基线（2026-11-30 登记，待笔记产物重构处理）
+
+- **跨账号异步围栏缺口（C1，延后随笔记产物重构一并收口）**：
+  - `SubjectWorkspace/index.vue` 中 `syncOverviewRecordsToNotes` 在 `N+1` 次串行 `await noteStore.syncOverviewToInitialNote(...)` 之间未复验 `authStore.loginGeneration` / `userId` / `serverDeviceId` / `subjectId` / `isComponentMounted`，而 `useNoteStore.syncOverviewToInitialNote` 在排队时按当前登录态动态解析本地仓储；此外 `useNoteStore` 多数写入口在 `withSerializedKey` 排队内部才捕获 `loginGeneration`（`applyPendingAiUpdate` 未校验），且 `ensureOverviewRuntime` 缓存的 `overviewRepository` / `overviewGeneration` 缺少按当前 `(userId, serverDeviceId)` 与 `loginGeneration` 清理机制。
+- **AI 笔记 `APPEND` 合并覆盖基线（C4，待评估是否下线该合并能力）**：
+  - `useNoteStore.ts:805` 在 `applyPendingAiUpdate(..., 'APPEND')` 时把拼接后的 `nextContent`（用户手写内容 + AI 新内容）直接写回 `baselines[noteId].baselineMarkdown`，导致下次 `syncOverviewToInitialNote` 比对判定为“未手动编辑（`isUnedited`）”并静默覆写整篇笔记、抹除用户手写内容。当前用户倾向于在后续笔记产物重构时直接取消“追加合并”语义，改为保持 AI 产物与手写笔记边界独立或单向复制。
 
 ### P1-PC-Knowledge-Late-Publish：知识块迟到写入发布（源码修复）
 
