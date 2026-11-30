@@ -610,3 +610,220 @@ test('useNoteStore.updateNote moves STANDALONE notes to active subjects, clears 
     /NOTE_SUBJECT_MOVE_UNSUPPORTED/,
   )
 })
+
+test('AppSidebar keeps SubjectWorkspace fixed without hover expansion while keeping drawer expansion on other routes', async (t) => {
+  const { readFile } = await import('node:fs/promises')
+  const { createRenderer, defineComponent, h, nextTick, reactive } = await import('vue')
+  const vue = await import('vue')
+  const { compileScript, parse } = await import('@vue/compiler-sfc')
+  const ts = (await import('typescript')).default
+
+  setActivePinia(createPinia())
+  const authStore = useAuthStore()
+  authStore.user = { id: 'sidebar-user', email: 'sidebar@example.test', username: 'SidebarUser' }
+  authStore.tokens = { accessToken: 'access', refreshToken: 'refresh' }
+  authStore.authStatus = 'authenticated'
+  authStore.serverDeviceId = 'sidebar-device'
+
+  const windowListeners = new Map()
+  const prevWindow = globalThis.window
+  const prevDocument = globalThis.document
+  globalThis.window = {
+    addEventListener(type, fn) {
+      const set = windowListeners.get(type) ?? new Set()
+      set.add(fn)
+      windowListeners.set(type, set)
+    },
+    removeEventListener(type, fn) {
+      windowListeners.get(type)?.delete(fn)
+    },
+  }
+  globalThis.document = { activeElement: null }
+  t.after(() => {
+    globalThis.window = prevWindow
+    globalThis.document = prevDocument
+  })
+
+  const routeState = reactive({
+    name: 'Subjects',
+    path: '/subjects',
+    fullPath: '/subjects',
+  })
+  const pushedPaths = []
+  const iconStub = defineComponent({ render: () => null })
+
+  const source = await readFile(new URL('../src/components/layout/AppSidebar.vue', import.meta.url), 'utf8')
+  const { descriptor } = parse(source, { filename: 'AppSidebar.vue' })
+  const compiled = compileScript(descriptor, { id: 'app-sidebar-workspace-rail-test', inlineTemplate: false })
+  const javascript = ts.transpileModule(compiled.content, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText
+
+  const moduleStub = { exports: {} }
+  const mockedRequire = (specifier) => {
+    if (specifier === 'vue') return vue
+    if (specifier === 'vue-router') {
+      return {
+        useRoute: () => routeState,
+        useRouter: () => ({ push: async (target) => { pushedPaths.push(target) } }),
+      }
+    }
+    if (specifier === '@tabler/icons-vue') {
+      return new Proxy({}, { get: () => iconStub })
+    }
+    if (specifier === '@/i18n') return { t: (entry) => entry?.['zh-CN'] ?? entry?.en ?? '' }
+    if (specifier === '@/assets/auralis-logo.png') return 'logo.png'
+    if (specifier === './navigationMessages') {
+      return {
+        navigationMessages: {
+          home: { 'zh-CN': '首页', en: 'Home' },
+          subjects: { 'zh-CN': '学科', en: 'Subjects' },
+          timeline: { 'zh-CN': '时间线', en: 'Timeline' },
+          focus: { 'zh-CN': '专注', en: 'Focus' },
+          assets: { 'zh-CN': '资料库', en: 'Assets' },
+          settings: { 'zh-CN': '设置', en: 'Settings' },
+        },
+      }
+    }
+    if (specifier === '@/store/useAuthStore') return { useAuthStore: () => authStore }
+    if (specifier === '@/store/useSettingsStore') {
+      return { useSettingsStore: () => ({ isDark: false, toggleDark: () => {} }) }
+    }
+    if (specifier === '@/store/useSubjectStore') {
+      return { useSubjectStore: () => ({ loadSubjects: async () => [] }) }
+    }
+    if (specifier === '@/store/useWorkspaceNavStore') return { useWorkspaceNavStore }
+    throw new Error(`Unexpected module request in AppSidebar test: ${specifier}`)
+  }
+
+  new Function('require', 'module', 'exports', javascript)(mockedRequire, moduleStub, moduleStub.exports)
+  const AppSidebar = moduleStub.exports.default
+
+  let sidebarSetup = null
+  const originalSetup = AppSidebar.setup
+  AppSidebar.setup = (props, ctx) => {
+    const state = originalSetup(props, ctx)
+    sidebarSetup = state
+    return state
+  }
+  AppSidebar.render = () => null
+
+  const makeNode = (type, text = '') => ({ type, text, props: {}, children: [], parent: null })
+  const renderer = createRenderer({
+    createElement: (type) => makeNode(type),
+    createText: (text) => makeNode('#text', text),
+    createComment: (text) => makeNode('#comment', text),
+    setText: (node, text) => { node.text = text },
+    setElementText: (node, text) => { node.text = text; node.children = [] },
+    patchProp: (node, key, _prev, value) => { node.props[key] = value },
+    insert: (node, parent, anchor = null) => {
+      if (node.parent) {
+        const idx = node.parent.children.indexOf(node)
+        if (idx >= 0) node.parent.children.splice(idx, 1)
+      }
+      node.parent = parent
+      const idx = anchor ? parent.children.indexOf(anchor) : -1
+      parent.children.splice(idx < 0 ? parent.children.length : idx, 0, node)
+    },
+    remove: (node) => {
+      if (!node.parent) return
+      const idx = node.parent.children.indexOf(node)
+      if (idx >= 0) node.parent.children.splice(idx, 1)
+      node.parent = null
+    },
+    parentNode: (node) => node.parent,
+    nextSibling: (node) => node.parent ? node.parent.children[node.parent.children.indexOf(node) + 1] ?? null : null,
+  })
+
+  const app = renderer.createApp(defineComponent({
+    setup() {
+      return () => h(AppSidebar, {
+        connectionProjection: { level: 'ready', message: '已同步', retryable: false },
+      })
+    },
+  }))
+  app.mount(makeNode('root'))
+  try {
+    await nextTick()
+    const navStore = useWorkspaceNavStore()
+    const slotEl = {
+      getBoundingClientRect: () => ({ top: 0, left: 0, width: 68, height: 800 }),
+      contains: () => false,
+    }
+    sidebarSetup.sidebarSlotRef.value = slotEl
+
+    const makeHoverEvent = (top = 120, focusVisible = false) => {
+      const target = {
+        closest: () => slotEl,
+        getBoundingClientRect: () => ({ top, height: 48 }),
+        matches: (selector) => selector === ':focus-visible' && focusVisible,
+      }
+      return { currentTarget: target, target }
+    }
+
+    // 1. Non-workspace route expands on hover & focus-visible, and never sets workspace hoverTooltip
+    assert.equal(sidebarSetup.isExpanded.value, false)
+    sidebarSetup.handleSidebarEnter()
+    await new Promise((resolve) => setTimeout(resolve, 75))
+    assert.equal(sidebarSetup.isExpanded.value, true)
+
+    sidebarSetup.handleWorkspaceTooltipEnter(makeHoverEvent(120), { type: 'nav', item: 'brand' })
+    assert.equal(sidebarSetup.hoverTooltip.value, null)
+
+    sidebarSetup.handleSidebarLeave()
+    await new Promise((resolve) => setTimeout(resolve, 210))
+    assert.equal(sidebarSetup.isExpanded.value, false)
+
+    sidebarSetup.handleSidebarFocusIn(makeHoverEvent(120, true))
+    assert.equal(sidebarSetup.isExpanded.value, true)
+
+    // 2. Switching to SubjectWorkspace collapses sidebar immediately and keeps rail fixed
+    routeState.name = 'SubjectWorkspace'
+    routeState.path = '/subject/subj-1'
+    routeState.fullPath = '/subject/subj-1'
+    await nextTick()
+    assert.equal(sidebarSetup.isExpanded.value, false)
+
+    sidebarSetup.handleSidebarEnter()
+    await new Promise((resolve) => setTimeout(resolve, 75))
+    assert.equal(sidebarSetup.isExpanded.value, false)
+
+    sidebarSetup.handleSidebarFocusIn(makeHoverEvent(120, true))
+    assert.equal(sidebarSetup.isExpanded.value, false)
+
+    // Hovering workspace Materials triggers drawerHoverActive preview WITHOUT expanding sidebar
+    sidebarSetup.handleWorkspaceDrawerEnter(makeHoverEvent(160), 'files', 'wsMaterials')
+    assert.equal(navStore.drawerHoverActive, true)
+    assert.equal(navStore.drawerHoverMode, 'files')
+    assert.equal(sidebarSetup.isExpanded.value, false)
+    assert.equal(sidebarSetup.hoverTooltip.value, null)
+
+    // Pinned drawer shows floating tooltip on wsMaterials hover
+    navStore.togglePin()
+    sidebarSetup.handleWorkspaceDrawerEnter(makeHoverEvent(160), 'files', 'wsMaterials')
+    assert.equal(sidebarSetup.hoverTooltip.value?.title, '材料')
+    assert.equal(sidebarSetup.hoverTop.value, 184)
+
+    // Workspace items show floating tooltip and clear on Escape or route change
+    sidebarSetup.handleWorkspaceTooltipEnter(makeHoverEvent(240), { type: 'nav', item: 'wsBlocks' })
+    assert.equal(sidebarSetup.hoverTooltip.value?.title, '知识块')
+    assert.equal(sidebarSetup.hoverTop.value, 264)
+
+    for (const listener of windowListeners.get('keydown') ?? []) {
+      listener({ key: 'Escape' })
+    }
+    assert.equal(sidebarSetup.hoverTooltip.value, null)
+    assert.equal(navStore.drawerHoverActive, false)
+
+    sidebarSetup.handleWorkspaceTooltipEnter(makeHoverEvent(240), { type: 'nav', item: 'wsReview' })
+    assert.equal(sidebarSetup.hoverTooltip.value?.title, '复习')
+    routeState.name = 'Home'
+    routeState.path = '/'
+    routeState.fullPath = '/'
+    await nextTick()
+    assert.equal(sidebarSetup.hoverTooltip.value, null)
+    assert.deepEqual(pushedPaths, [])
+  } finally {
+    app.unmount()
+  }
+})

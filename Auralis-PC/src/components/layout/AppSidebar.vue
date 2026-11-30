@@ -2,7 +2,7 @@
   <div
     ref="sidebarSlotRef"
     class="sidebar-rail-slot"
-    :class="{ 'is-expanded': isExpanded }"
+    :class="{ 'is-expanded': isExpanded, 'is-workspace-rail': isWorkspaceRoute }"
   >
     <aside
       class="sidebar"
@@ -17,9 +17,11 @@
         role="button"
         tabindex="0"
         :aria-label="t(messages.backHome)"
-        :title="t(messages.backHome)"
+        :title="isWorkspaceRoute ? undefined : t(messages.backHome)"
         @click="navigateTo('/')"
         @keydown.enter="navigateTo('/')"
+        @mouseenter="handleWorkspaceTooltipEnter($event, { type: 'nav', item: 'brand' })"
+        @mouseleave="handleWorkspaceTooltipLeave"
       >
         <div class="brand-icon">
           <img :src="brandLogo" alt="Auralis" class="brand-logo-img" draggable="false" />
@@ -32,70 +34,70 @@
         <template v-if="isWorkspaceRoute">
           <button
             type="button"
-            class="nav-item"
+            class="nav-item is-workspace-item"
             :aria-label="t(messages.wsBack)"
             @click="navigateTo('/subjects')"
+            @mouseenter="handleWorkspaceTooltipEnter($event, { type: 'nav', item: 'wsBack' })"
+            @mouseleave="handleWorkspaceTooltipLeave"
           >
-            <span class="nav-icon"><IconArrowLeft :size="20" :stroke-width="1.75" /></span>
-            <span class="nav-label">{{ t(messages.wsBack) }}</span>
+            <span class="nav-icon"><IconArrowLeft :size="18" :stroke-width="1.8" /></span>
+            <span class="ws-nav-label">{{ t(messages.wsBack) }}</span>
           </button>
 
           <button
             type="button"
-            class="nav-item"
+            class="nav-item is-workspace-item"
             :class="{ 'is-active': workspaceNavStore.drawerOpen && workspaceNavStore.drawerMode === 'files' }"
             :aria-label="t(messages.wsMaterials)"
             @click="handleWorkspaceDrawerClick('files')"
-            @mouseenter="handleWorkspaceDrawerEnter('files')"
+            @mouseenter="handleWorkspaceDrawerEnter($event, 'files', 'wsMaterials')"
             @mouseleave="handleWorkspaceDrawerLeave"
           >
             <span class="nav-active-indicator"></span>
-            <span class="nav-icon"><IconFileText :size="20" :stroke-width="1.75" /></span>
-            <span class="nav-label">{{ t(messages.wsMaterials) }}</span>
-            <span class="nav-trailing-chevron" aria-hidden="true">
-              <IconChevronRight :size="14" :stroke-width="1.8" />
-            </span>
+            <span class="nav-icon"><IconFileText :size="18" :stroke-width="1.8" /></span>
+            <span class="ws-nav-label">{{ t(messages.wsMaterials) }}</span>
           </button>
 
           <button
             type="button"
-            class="nav-item"
+            class="nav-item is-workspace-item"
             :class="{ 'is-active': (workspaceNavStore.drawerOpen && workspaceNavStore.drawerMode === 'notes') || workspaceNavStore.activeView === 'note' }"
             :aria-label="t(messages.wsNotes)"
             @click="handleWorkspaceDrawerClick('notes')"
-            @mouseenter="handleWorkspaceDrawerEnter('notes')"
+            @mouseenter="handleWorkspaceDrawerEnter($event, 'notes', 'wsNotes')"
             @mouseleave="handleWorkspaceDrawerLeave"
           >
             <span class="nav-active-indicator"></span>
-            <span class="nav-icon"><IconNotes :size="20" :stroke-width="1.75" /></span>
-            <span class="nav-label">{{ t(messages.wsNotes) }}</span>
-            <span class="nav-trailing-chevron" aria-hidden="true">
-              <IconChevronRight :size="14" :stroke-width="1.8" />
-            </span>
+            <span class="nav-icon"><IconNotes :size="18" :stroke-width="1.8" /></span>
+            <span class="ws-nav-label">{{ t(messages.wsNotes) }}</span>
           </button>
 
           <button
             type="button"
-            class="nav-item"
+            class="nav-item is-workspace-item"
             :class="{ 'is-active': workspaceNavStore.activeView === 'blocks' }"
             :aria-label="t(messages.wsBlocks)"
             @click="selectWorkspaceSection('blocks')"
+            @mouseenter="handleWorkspaceTooltipEnter($event, { type: 'nav', item: 'wsBlocks' })"
+            @mouseleave="handleWorkspaceTooltipLeave"
           >
             <span class="nav-active-indicator"></span>
-            <span class="nav-icon"><IconLayoutGrid :size="20" :stroke-width="1.75" /></span>
-            <span class="nav-label">{{ t(messages.wsBlocks) }}</span>
+            <span class="nav-icon"><IconLayoutGrid :size="18" :stroke-width="1.8" /></span>
+            <span class="ws-nav-label">{{ t(messages.wsBlocks) }}</span>
           </button>
 
           <button
             type="button"
-            class="nav-item"
+            class="nav-item is-workspace-item"
             :class="{ 'is-active': workspaceNavStore.activeView === 'review' }"
             :aria-label="t(messages.wsReview)"
             @click="selectWorkspaceSection('review')"
+            @mouseenter="handleWorkspaceTooltipEnter($event, { type: 'nav', item: 'wsReview' })"
+            @mouseleave="handleWorkspaceTooltipLeave"
           >
             <span class="nav-active-indicator"></span>
-            <span class="nav-icon"><IconHistory :size="20" :stroke-width="1.75" /></span>
-            <span class="nav-label">{{ t(messages.wsReview) }}</span>
+            <span class="nav-icon"><IconHistory :size="18" :stroke-width="1.8" /></span>
+            <span class="ws-nav-label">{{ t(messages.wsReview) }}</span>
           </button>
         </template>
 
@@ -175,6 +177,8 @@
           class="sidebar-action-btn"
           :aria-label="t(navigationMessages.home)"
           @click="collapseNow"
+          @mouseenter="handleWorkspaceTooltipEnter($event, { type: 'nav', item: 'home' })"
+          @mouseleave="handleWorkspaceTooltipLeave"
         >
           <span class="action-icon"><IconHome :size="18" :stroke-width="1.8" /></span>
           <span class="footer-label">{{ t(navigationMessages.home) }}</span>
@@ -185,6 +189,8 @@
           class="sidebar-action-btn theme-toggle-btn"
           :aria-label="themeAction"
           @click="handleThemeToggle"
+          @mouseenter="handleWorkspaceTooltipEnter($event, { type: 'theme' })"
+          @mouseleave="handleWorkspaceTooltipLeave"
         >
           <span class="action-icon">
             <Transition name="theme-flip" mode="out-in">
@@ -203,6 +209,8 @@
           :aria-label="t(navigationMessages.settings)"
           @click="navigateTo('/profile')"
           @keydown.enter="navigateTo('/profile')"
+          @mouseenter="handleWorkspaceTooltipEnter($event, { type: 'profile' })"
+          @mouseleave="handleWorkspaceTooltipLeave"
         >
           <div class="avatar-slot">
             <div class="avatar-visual">
@@ -213,7 +221,7 @@
                 type="button"
                 class="avatar-sync-badge"
                 :class="`status-${connectionProjection.level}`"
-                :title="syncBadgeTitle"
+                :title="isWorkspaceRoute ? undefined : syncBadgeTitle"
                 :aria-label="syncBadgeTitle"
                 @click.stop="$emit('retrySync')"
               >
@@ -234,6 +242,16 @@
         </div>
       </div>
     </aside>
+
+    <!-- Shared Floating Tooltip (Workspace Fixed Narrow Rail Only) -->
+    <div
+      v-if="isWorkspaceRoute && hoverTooltip"
+      class="sidebar-tooltip-floating"
+      :style="{ top: hoverTop + 'px' }"
+    >
+      <div class="tooltip-title">{{ hoverTooltip.title }}</div>
+      <div v-if="hoverTooltip.description" class="tooltip-desc">{{ hoverTooltip.description }}</div>
+    </div>
   </div>
 </template>
 
@@ -244,7 +262,6 @@ import {
   IconArrowLeft,
   IconBooks,
   IconCalendarTime,
-  IconChevronRight,
   IconDatabase,
   IconFileText,
   IconHistory,
@@ -277,11 +294,35 @@ const messages = {
   switchDark: { 'zh-CN': '切换深色模式', en: 'Switch to dark mode', ja: 'ダークモードに切り替える' },
   lightMode: { 'zh-CN': '浅色模式', en: 'Light mode', ja: 'ライトモード' },
   darkMode: { 'zh-CN': '深色模式', en: 'Dark mode', ja: 'ダークモード' },
+  switchTheme: { 'zh-CN': '点击切换主题界面', en: 'Switch the appearance theme', ja: '外観テーマを切り替える' },
   profile: { 'zh-CN': '个人中心', en: 'Profile', ja: 'プロフィール' },
   avatar: { 'zh-CN': '用户头像', en: 'User avatar', ja: 'ユーザーのアバター' },
   syncNow: { 'zh-CN': '{status}（点击立即同步）', en: '{status} (click to sync now)', ja: '{status}（クリックして今すぐ同期）' },
   retrySync: { 'zh-CN': '{status} (点击重试)', en: '{status} (click to retry)', ja: '{status}（クリックして再試行）' },
 }
+
+const navDescriptions = {
+  brand: { 'zh-CN': '智能学习与知识工作台', en: 'Workspace for learning and knowledge', ja: '学習と知識のワークスペース' },
+  home: { 'zh-CN': '日程与知识总览', en: 'Schedule and knowledge overview', ja: '予定と知識の概要' },
+  wsBack: { 'zh-CN': '返回学科空间列表', en: 'Return to subjects overview', ja: '科目一覧に戻る' },
+  wsMaterials: { 'zh-CN': '展开或收起材料列表抽屉', en: 'Toggle source materials drawer', ja: '資料リストドロワーを開閉' },
+  wsNotes: { 'zh-CN': '展开笔记目录或编写笔记', en: 'Browse and edit subject notes', ja: 'ノート一覧・編集を開く' },
+  wsBlocks: { 'zh-CN': '查看、筛选与整理知识块', en: 'Browse and curate knowledge blocks', ja: '知識ブロックの一覧と整理' },
+  wsReview: { 'zh-CN': '进入学科间隔复习模式', en: 'Start subject spaced review', ja: '科目の間隔復習を開始' },
+}
+
+const workspaceLabelMap = {
+  wsBack: messages.wsBack,
+  wsMaterials: messages.wsMaterials,
+  wsNotes: messages.wsNotes,
+  wsBlocks: messages.wsBlocks,
+  wsReview: messages.wsReview,
+} as const
+
+type HoverTarget =
+  | { type: 'nav'; item: keyof typeof navDescriptions }
+  | { type: 'profile' }
+  | { type: 'theme' }
 
 const route = useRoute()
 const router = useRouter()
@@ -305,12 +346,48 @@ const syncBadgeTitle = computed(() => connectionProjection.retryable
 const sidebarSlotRef = ref<HTMLElement | null>(null)
 const sidebarHovered = ref(false)
 const sidebarFocused = ref(false)
+const hoverState = ref<HoverTarget | null>(null)
+const hoverTop = ref(0)
 let expandTimer: ReturnType<typeof setTimeout> | null = null
 let collapseTimer: ReturnType<typeof setTimeout> | null = null
+let tooltipCloseTimer: ReturnType<typeof setTimeout> | null = null
 
 const isExpanded = computed(
-  () => sidebarHovered.value || sidebarFocused.value || (isWorkspaceRoute.value && workspaceNavStore.drawerHoverActive),
+  () => !isWorkspaceRoute.value && (sidebarHovered.value || sidebarFocused.value),
 )
+
+const hoverTooltip = computed(() => {
+  if (!isWorkspaceRoute.value) return null
+  const target = hoverState.value
+  if (target?.type === 'nav') {
+    if (target.item === 'brand') {
+      return {
+        title: 'Auralis',
+        description: t(navDescriptions.brand),
+      }
+    }
+    const workspaceMsg = target.item in workspaceLabelMap
+      ? workspaceLabelMap[target.item as keyof typeof workspaceLabelMap]
+      : null
+    return {
+      title: workspaceMsg ? t(workspaceMsg) : t(navigationMessages[target.item as keyof typeof navigationMessages]),
+      description: t(navDescriptions[target.item]),
+    }
+  }
+  if (target?.type === 'theme') {
+    return {
+      title: t(settingsStore.isDark ? messages.lightMode : messages.darkMode),
+      description: t(messages.switchTheme),
+    }
+  }
+  if (target?.type === 'profile') {
+    return {
+      title: authStore.username || t(messages.profile),
+      description: syncBadgeTitle.value,
+    }
+  }
+  return null
+})
 
 const clearTimers = () => {
   if (expandTimer) {
@@ -323,8 +400,17 @@ const clearTimers = () => {
   }
 }
 
+const clearTooltipNow = () => {
+  if (tooltipCloseTimer) {
+    clearTimeout(tooltipCloseTimer)
+    tooltipCloseTimer = null
+  }
+  hoverState.value = null
+}
+
 const collapseNow = () => {
   clearTimers()
+  clearTooltipNow()
   sidebarHovered.value = false
   sidebarFocused.value = false
 }
@@ -348,17 +434,49 @@ const handleWorkspaceDrawerClick = (mode: WorkspaceDrawerMode) => {
   collapseNow()
 }
 
-const handleWorkspaceDrawerEnter = (mode: WorkspaceDrawerMode) => {
-  if (workspaceNavStore.drawerPinned) return
+const handleWorkspaceTooltipEnter = (event: MouseEvent, target: HoverTarget) => {
+  if (!isWorkspaceRoute.value) return
+  if (tooltipCloseTimer) {
+    clearTimeout(tooltipCloseTimer)
+    tooltipCloseTimer = null
+  }
+  const element = event.currentTarget as HTMLElement | null
+  const slotEl = sidebarSlotRef.value ?? element?.closest('.sidebar-rail-slot') ?? null
+  if (!element || !slotEl) return
+  const slotRect = slotEl.getBoundingClientRect()
+  const targetRect = element.getBoundingClientRect()
+  hoverTop.value = targetRect.top - slotRect.top + (targetRect.height / 2)
+  hoverState.value = target
+}
+
+const handleWorkspaceTooltipLeave = () => {
+  if (!isWorkspaceRoute.value) return
+  if (tooltipCloseTimer) clearTimeout(tooltipCloseTimer)
+  tooltipCloseTimer = setTimeout(() => {
+    tooltipCloseTimer = null
+    hoverState.value = null
+  }, 100)
+}
+
+const handleWorkspaceDrawerEnter = (event: MouseEvent, mode: WorkspaceDrawerMode, item: 'wsMaterials' | 'wsNotes') => {
+  if (workspaceNavStore.drawerPinned) {
+    handleWorkspaceTooltipEnter(event, { type: 'nav', item })
+    return
+  }
+  clearTooltipNow()
   workspaceNavStore.beginDrawerHover(mode)
 }
 
 const handleWorkspaceDrawerLeave = () => {
-  if (workspaceNavStore.drawerPinned) return
-  workspaceNavStore.scheduleDrawerHoverClose(200)
+  if (workspaceNavStore.drawerPinned) {
+    handleWorkspaceTooltipLeave()
+    return
+  }
+  workspaceNavStore.scheduleDrawerHoverClose(220)
 }
 
 const handleSidebarEnter = () => {
+  if (isWorkspaceRoute.value) return
   if (collapseTimer) {
     clearTimeout(collapseTimer)
     collapseTimer = null
@@ -372,6 +490,7 @@ const handleSidebarEnter = () => {
 }
 
 const handleSidebarLeave = () => {
+  if (isWorkspaceRoute.value) return
   if (expandTimer) {
     clearTimeout(expandTimer)
     expandTimer = null
@@ -384,6 +503,7 @@ const handleSidebarLeave = () => {
 }
 
 const handleSidebarFocusIn = (event: FocusEvent) => {
+  if (isWorkspaceRoute.value) return
   const target = event.target as HTMLElement | null
   if (!target?.matches?.(':focus-visible')) return
   clearTimers()
@@ -391,15 +511,21 @@ const handleSidebarFocusIn = (event: FocusEvent) => {
 }
 
 const handleSidebarFocusOut = (event: FocusEvent) => {
+  if (isWorkspaceRoute.value) return
   const next = event.relatedTarget as Node | null
   if (next && sidebarSlotRef.value?.contains(next)) return
   sidebarFocused.value = false
 }
 
 const handleWindowKeydown = (event: KeyboardEvent) => {
-  if (event.key !== 'Escape' || !isExpanded.value) return
+  if (event.key !== 'Escape') return
+  const wasExpanded = isExpanded.value
+  clearTooltipNow()
+  if (workspaceNavStore.drawerHoverActive) {
+    workspaceNavStore.clearDrawerHover()
+  }
+  if (!wasExpanded) return
   collapseNow()
-  workspaceNavStore.clearDrawerHover()
   const active = document.activeElement as HTMLElement | null
   if (active && sidebarSlotRef.value?.contains(active)) {
     active.blur()
@@ -431,6 +557,7 @@ onUnmounted(() => {
   window.removeEventListener('keydown', handleWindowKeydown)
   window.removeEventListener('blur', handleWindowBlur)
   clearTimers()
+  clearTooltipNow()
   workspaceNavStore.clearDrawerHover()
 })
 </script>
@@ -480,10 +607,13 @@ onUnmounted(() => {
   .sidebar,
   .brand-wordmark,
   .nav-label,
-  .nav-trailing-chevron,
   .footer-label,
   .profile-meta {
     transition-duration: 0.01ms !important;
+  }
+
+  .sidebar-tooltip-floating {
+    animation: none;
   }
 }
 
@@ -656,25 +786,6 @@ html.dark .brand-logo-img {
   font-weight: 600;
 }
 
-.nav-trailing-chevron {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  max-width: 0;
-  margin-right: 0;
-  overflow: hidden;
-  flex-shrink: 0;
-  color: #8A8882;
-  opacity: 0;
-  transform: translateX(-6px);
-  pointer-events: none;
-  transition:
-    opacity 0.16s ease,
-    transform 0.22s cubic-bezier(0.16, 1, 0.3, 1),
-    max-width 0.22s cubic-bezier(0.16, 1, 0.3, 1),
-    margin-right 0.22s cubic-bezier(0.16, 1, 0.3, 1);
-}
-
 .sidebar-rail-slot.is-expanded .brand-wordmark,
 .sidebar-rail-slot.is-expanded .nav-label,
 .sidebar-rail-slot.is-expanded .footer-label,
@@ -683,11 +794,77 @@ html.dark .brand-logo-img {
   transform: translateX(0);
 }
 
-.sidebar-rail-slot.is-expanded .nav-trailing-chevron {
-  max-width: 20px;
-  margin-right: 10px;
-  opacity: 0.72;
-  transform: translateX(0);
+/* Workspace Fixed Narrow Rail Overrides */
+.sidebar-rail-slot.is-workspace-rail .brand-wordmark,
+.sidebar-rail-slot.is-workspace-rail .footer-label,
+.sidebar-rail-slot.is-workspace-rail .profile-meta {
+  display: none;
+}
+
+.sidebar-rail-slot.is-workspace-rail .sidebar-brand {
+  justify-content: center;
+  padding: 0;
+  gap: 0;
+}
+
+.sidebar-rail-slot.is-workspace-rail .sidebar-primary-nav {
+  padding: 2px 0 0;
+  align-items: center;
+  gap: 8px;
+}
+
+.nav-item.is-workspace-item {
+  width: 52px;
+  height: 48px;
+  flex-direction: column;
+  justify-content: center;
+  gap: 3px;
+  padding: 0;
+  margin-bottom: 0;
+}
+
+.nav-item.is-workspace-item .nav-icon {
+  width: auto;
+  height: auto;
+}
+
+.nav-item.is-workspace-item .nav-active-indicator {
+  left: -8px;
+}
+
+.ws-nav-label {
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: -0.01em;
+}
+
+.sidebar-rail-slot.is-workspace-rail .sidebar-footer {
+  padding: 14px 0 18px;
+  align-items: center;
+  gap: 12px;
+}
+
+.sidebar-rail-slot.is-workspace-rail .sidebar-action-btn {
+  width: 34px;
+  height: 34px;
+  justify-content: center;
+}
+
+.sidebar-rail-slot.is-workspace-rail .action-icon {
+  width: auto;
+  height: auto;
+}
+
+.sidebar-rail-slot.is-workspace-rail .sidebar-avatar-entry {
+  width: auto;
+  height: auto;
+  justify-content: center;
+}
+
+.sidebar-rail-slot.is-workspace-rail .avatar-slot {
+  width: auto;
+  height: auto;
 }
 
 /* Footer Section: Workspace Home + Theme Toggle + Profile */
@@ -1017,6 +1194,42 @@ html.dark .brand-logo-img {
   background: #C89B6D;
 }
 
+/* Custom Light Tooltip (Workspace Fixed Narrow Rail Only) */
+.sidebar-tooltip-floating {
+  position: absolute;
+  left: calc(var(--sidebar-width) + 10px);
+  transform: translateY(-50%);
+  background: #FFFFFF;
+  border: 1px solid #ECEAE4;
+  border-radius: 10px;
+  padding: 8px 12px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.08);
+  white-space: nowrap;
+  z-index: 1000;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  text-align: left;
+  pointer-events: none;
+  animation: fade-slide-in 0.16s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes fade-slide-in {
+  from { opacity: 0; transform: translateY(-50%) translateX(-4px); }
+  to { opacity: 1; transform: translateY(-50%) translateX(0); }
+}
+
+.tooltip-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: #2C2E2B;
+}
+
+.tooltip-desc {
+  font-size: 11px;
+  color: #8A8882;
+}
+
 /* Dark Mode Overrides */
 html.dark .sidebar {
   background: #181816;
@@ -1056,7 +1269,6 @@ html.dark .nav-active-indicator {
   background: #8B9A6E;
 }
 
-html.dark .nav-trailing-chevron,
 html.dark .profile-sync-text {
   color: #8E8B83;
 }
@@ -1135,5 +1347,19 @@ html.dark .avatar-sync-badge {
 html.dark .sidebar-rail-slot.is-expanded .avatar-sync-badge {
   background: #22211F;
   box-shadow: 0 0 0 2px #22211F;
+}
+
+html.dark .sidebar-tooltip-floating {
+  background: #2C2B28;
+  border-color: rgba(255, 255, 255, 0.08);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.36);
+}
+
+html.dark .tooltip-title {
+  color: #ECEAE4;
+}
+
+html.dark .tooltip-desc {
+  color: #8E8B83;
 }
 </style>
