@@ -908,7 +908,7 @@ function handleSubmit(): void {
       validationError.value = t({ 'zh-CN': '不能排期到过去的时间', en: 'Cannot schedule in the past', ja: '過去の時刻には設定できません' })
       return
     }
-    if (!startOrDateChanged && isScheduledIntervalEnded({ scheduledAt: candidateIso, durationMinutes: rawScheduledDuration }, effectiveNow)) {
+    if (scheduleChanged && !startOrDateChanged && isScheduledIntervalEnded({ scheduledAt: candidateIso, durationMinutes: rawScheduledDuration }, effectiveNow)) {
       validationError.value = t({ 'zh-CN': '结束时间不能早于当前时间', en: 'End time cannot be in the past', ja: '終了時刻を現在より前に設定できません' })
       return
     }

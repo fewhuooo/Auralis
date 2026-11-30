@@ -2021,6 +2021,58 @@ test('T-L2 & T-H1 & T-M3 & T-H3: planner formatting/DST slots and popover 24:00,
   clockLag.vm.handleSubmit()
   assert.equal(clockLag.emitted.length, 0)
   assert.ok(clockLag.vm.validationError.value.includes('过去'))
+
+  // Reviewer IMPORTANT fix: metadata-only edits must remain allowed when schedule is unchanged on cross-midnight active tasks or sub-minute ended tasks
+  const crossMidnightStart = new RealDate(2026, 10, 14, 23, 0).toISOString()
+  const crossMidnightEdit = await setupPopover(t, {
+    mode: 'edit',
+    task: {
+      id: 'cross-midnight-active',
+      title: 'Overnight study',
+      status: 'scheduled',
+      scheduledAt: crossMidnightStart,
+      durationMinutes: 120,
+    },
+    currentNow: new RealDate(2026, 10, 15, 0, 15),
+  })
+  assert.equal(crossMidnightEdit.vm.isScheduleLocked.value, false)
+  crossMidnightEdit.vm.form.title = 'Overnight study (updated notes)'
+  crossMidnightEdit.vm.form.description = 'Focus notes'
+  crossMidnightEdit.vm.handleSubmit()
+  assert.equal(crossMidnightEdit.emitted.length, 1)
+  assert.equal(crossMidnightEdit.emitted[0].payload.scheduleChanged, false)
+  assert.equal(crossMidnightEdit.emitted[0].payload.scheduledAt, crossMidnightStart)
+  assert.equal(crossMidnightEdit.emitted[0].payload.durationMinutes, 120)
+
+  let tickOffsetMs = 0
+  class TickAdvanceDate extends RealDate {
+    constructor(...args) {
+      if (args.length === 0) {
+        super(RealDate.now() + tickOffsetMs)
+        return
+      }
+      super(...args)
+    }
+    static now() {
+      return RealDate.now() + tickOffsetMs
+    }
+  }
+  const justEndedMetaEdit = await setupPopover(t, {
+    mode: 'edit',
+    task: {
+      id: 'just-ended-meta',
+      title: 'Sub-minute ended',
+      status: 'scheduled',
+      scheduledAt: new RealDate(2026, 10, 13, 10, 0).toISOString(),
+      durationMinutes: 15,
+    },
+    currentNow: new RealDate(2026, 10, 13, 10, 14),
+  }, { dom: { Date: TickAdvanceDate } })
+  tickOffsetMs = 70_000
+  justEndedMetaEdit.vm.form.title = 'Sub-minute ended (title saved)'
+  justEndedMetaEdit.vm.handleSubmit()
+  assert.equal(justEndedMetaEdit.emitted.length, 1)
+  assert.equal(justEndedMetaEdit.emitted[0].payload.scheduleChanged, false)
 })
 
 test('T-H4 & T-H5 & T-H7 & T-M1 & T-M2 & T-M4 & T-L1: Timeline pointer cancel, locks/missing check, bounds/durations, dblclick, late-night create, DnD reset, upward create', async (t) => {
