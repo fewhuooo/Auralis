@@ -199,7 +199,7 @@ test('workspace mounts and switches local files and knowledge blocks while Chat 
   const script = ts.createSourceFile('workspace.ts', descriptor.scriptSetup.content, ts.ScriptTarget.Latest, true)
   const names = new Set([
     'selectFile', 'chatSessionInitialization', 'startFreshChatSession',
-    'isComponentMounted', 'currentSubjectSwitchGen', 'workspaceChatSession', 'canUseWorkspaceChat', 'canSendWorkspaceChat',
+    'isComponentMounted', 'currentSubjectSwitchGen', 'fileSelectionGen', 'workspaceChatSession', 'canUseWorkspaceChat', 'canSendWorkspaceChat',
     'sendChat', 'sendPreset', 'sendSelectionQuestion', 'askSelection', 'clearChat',
   ])
   const lifecycle = script.statements.filter(statement => {
