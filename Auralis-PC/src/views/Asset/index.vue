@@ -1036,7 +1036,16 @@ const activeSortLabel = computed(() => {
   return SORT_OPTIONS.find(option => option.field === sortField.value)?.label || '最近修改'
 })
 
-const pausedDraftIdSet = computed(() => new Set(docStore.pausedDraftSourceIds))
+const pausedDraftIdSet = computed(() => {
+  const ids = new Set<string>()
+  for (const sourceId of docStore.pausedDraftSourceIds) {
+    const source = sourceById.value.get(sourceId)
+    if (source && source.ingestionStatus !== 'READY') {
+      ids.add(sourceId)
+    }
+  }
+  return ids
+})
 
 const sourceRevisionMap = computed(() => {
   const map = new Map<string, string | undefined>()

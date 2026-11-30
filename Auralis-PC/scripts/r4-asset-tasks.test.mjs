@@ -332,6 +332,9 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
       },
     ])
     const mockDocJobs = ref([])
+    const mockPausedDraftSourceIds = ref([])
+    const resumeCalls = []
+    const retryCalls = []
 
     const noteStoreMock = {
       notes: mockNotes.value,
@@ -389,8 +392,8 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
         const idx = mockSources.value.findIndex(item => item.id === id)
         if (idx >= 0) mockSources.value.splice(idx, 1)
       },
-      resumeDocumentProcessing: async () => {},
-      retrySourceProcessing: async () => {},
+      resumeDocumentProcessing: async (id) => { resumeCalls.push(id) },
+      retrySourceProcessing: async (id) => { retryCalls.push(id) },
     }
 
     const factory = new Function(
@@ -462,6 +465,7 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
           submitRename,
           moveItemsToSubject,
           runCtxRequestDelete,
+          runCtxReparse,
           confirmDeleteItems,
           runCtxExportItems,
           handleWindowScroll,
@@ -502,7 +506,7 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
       () => assetMock,
       () => ({
         get jobs() { return mockDocJobs.value },
-        pausedDraftSourceIds: [],
+        get pausedDraftSourceIds() { return mockPausedDraftSourceIds.value },
         localOcrProgressBySource: {},
         refresh: async () => {
           docRefreshCalls += 1
@@ -798,6 +802,16 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
         name: '已就绪文件',
         fileType: 'pdf',
         ingestionStatus: 'READY',
+        ingestionRevision: 'rev-new',
+        deletedAt: null,
+      },
+      {
+        id: 'file-paused-active',
+        subjectId: 'sub-2',
+        type: 'FILE',
+        name: '暂停草稿',
+        fileType: 'pdf',
+        ingestionStatus: 'AWAITING_CLIENT',
         deletedAt: null,
       },
     )
@@ -809,12 +823,29 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
       contentMarkdown: '# Orphan',
       deletedAt: null,
     })
-    assert.equal(ctrl.activeSources.value.length, cleanSourcesCountBefore + 1)
+    assert.equal(ctrl.activeSources.value.length, cleanSourcesCountBefore + 2)
     assert.equal(ctrl.activeNotes.value.length, cleanNotesCountBefore)
     assert.equal(ctrl.totalItemCount.value, ctrl.activeSources.value.length + ctrl.activeNotes.value.length)
     assert.equal(ctrl.activeSources.value.some((item) => item.id === 'file-orphan-sub'), false)
     assert.equal(ctrl.activeSources.value.some((item) => item.id === 'file-dup-srv-alias'), false)
-    assert.equal(ctrl.getIngestionStateKind(mockSources.value.find((item) => item.id === 'file-ready-draft-stale')), null)
+
+    const readyStaleFile = mockSources.value.find((item) => item.id === 'file-ready-draft-stale')
+    const pausedActiveFile = mockSources.value.find((item) => item.id === 'file-paused-active')
+    mockPausedDraftSourceIds.value = ['file-ready-draft-stale', 'file-paused-active', 'file-orphan-sub']
+    assert.equal(ctrl.getIngestionStateKind(readyStaleFile), null)
+    assert.equal(ctrl.getIngestionStateKind(pausedActiveFile), 'processing')
+
+    await ctrl.runCtxReparse(readyStaleFile)
+    await ctrl.runCtxReparse(pausedActiveFile)
+    assert.deepEqual(retryCalls, ['file-ready-draft-stale'])
+    assert.deepEqual(resumeCalls, ['file-paused-active'])
+
+    mockDocJobs.value = [
+      { jobId: 'j-ready-fail', sourceId: 'file-ready-draft-stale', phase: 'FAILED_LOCAL', ingestionRevision: 'rev-new' },
+    ]
+    assert.equal(ctrl.getIngestionStateKind(readyStaleFile), 'failed')
+    mockDocJobs.value = []
+    mockPausedDraftSourceIds.value = []
   } finally {
     loader.deregister()
   }
