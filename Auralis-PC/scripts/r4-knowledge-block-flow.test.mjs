@@ -235,3 +235,124 @@ test('workspace saves one knowledge block per in-flight creation and keeps a fai
   }
 })
 
+test('selectFile mid-flight does not wedge block edit saving lock or abort block conflict resolution', async () => {
+  const root = new URL('../src/', import.meta.url)
+  const workspaceSrc = await readFile(new URL('views/SubjectWorkspace/index.vue', root), 'utf8')
+  const { parse } = await import('@vue/compiler-sfc')
+  const { descriptor } = parse(workspaceSrc, { filename: 'SubjectWorkspace/index.vue' })
+  const ast = ts.createSourceFile('SubjectWorkspaceBlockLock.ts', descriptor.scriptSetup.content, ts.ScriptTarget.Latest, true)
+  const wanted = new Set([
+    'selectFile',
+    'blockDialogVisible',
+    'selectedBlockId',
+    'selectedBlock',
+    'isEditMode',
+    'isCreateMode',
+    'blockEditBaseline',
+    'isSavingBlockEdit',
+    'isResolvingBlockConflict',
+    'blockEditSaveSeq',
+    'blockConflictResolveSeq',
+    'selectedBlockConflict',
+    'blockEditError',
+    'blockEditWarning',
+    'blockDialogMode',
+    'handleSaveBlockFromDialog',
+    'closeBlockDialog',
+    'captureKnowledgeBlockScope',
+    'handleResolveBlockConflict',
+  ])
+  const snippet = ast.statements
+    .filter((statement) => ts.isVariableStatement(statement)
+      && statement.declarationList.declarations.some((decl) => wanted.has(decl.name.getText(ast))))
+    .map((statement) => statement.getText(ast))
+    .join('\n')
+
+  class LocalConflictError extends Error {}
+  const createHarness = new Function(
+    'ref', 'computed', 'watch', 'LocalConflictError', 'blockStore', 'notices',
+    ts.transpileModule(`
+      let isComponentMounted = true
+      let currentSubjectSwitchGen = 1
+      let fileSelectionGen = 0
+      const authStore = { loginGeneration: Symbol('g') }
+      const subjectId = ref('math')
+      const subjectBlocks = ref([{ id: 'kb-1', subjectId: 'math', title: 'Old', content: 'Body', version: 2, color: 'c1', time: 't' }])
+      const activeSourceFiles = ref([
+        { id: 'f1', subjectId: 'math', name: 'File 1', ingestionStatus: 'READY' },
+        { id: 'f2', subjectId: 'math', name: 'File 2', ingestionStatus: 'READY' },
+      ])
+      const selectedFileId = ref('f1')
+      const selectedSummaryScope = ref(null)
+      const centerView = ref('preview')
+      const isScopeLocked = ref(false)
+      const selectedAiSourceIds = ref(['f1'])
+      const aiReferenceScope = ref('AUTO')
+      const chatStore = { activeSession: { id: 'chat-1' } }
+      const chatSessionInitialization = null
+      const startFreshChatSession = async () => {}
+      const activeSubject = ref({ id: 'math', name: 'Math' })
+      const selectedSourceId = computed(() => selectedFileId.value)
+      const createKnowledgeBlock = async () => undefined
+      const ElNotification = (n) => notices.push(n)
+      ${snippet}
+      return {
+        selectFile,
+        selectedFileId,
+        blockDialogVisible,
+        selectedBlockId,
+        blockDialogMode,
+        isSavingBlockEdit,
+        isResolvingBlockConflict,
+        handleSaveBlockFromDialog,
+        handleResolveBlockConflict,
+      }
+    `, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText,
+  )
+
+  let releaseUpdate
+  let releaseResolve
+  const notices = []
+  const blockStore = reactive({
+    knowledgeBlockConflicts: {
+      'kb-1': { blockId: 'kb-1', clientMutationId: 'm1', local: { id: 'kb-1', version: 2 }, remote: { id: 'kb-1', version: 3 } },
+    },
+    async updateBlock() {
+      await new Promise((resolve) => { releaseUpdate = resolve })
+    },
+    async loadLocalBlocks() {},
+    async resolveBlockConflict() {
+      await new Promise((resolve) => { releaseResolve = resolve })
+    },
+  })
+  const h = createHarness(ref, computed, watch, LocalConflictError, blockStore, notices)
+
+  // 1. Open edit mode while clearing conflict snapshot temporarily
+  const savedConflict = blockStore.knowledgeBlockConflicts['kb-1']
+  delete blockStore.knowledgeBlockConflicts['kb-1']
+  h.selectedBlockId.value = 'kb-1'
+  h.blockDialogVisible.value = true
+  h.blockDialogMode.value = 'edit'
+  const saving = h.handleSaveBlockFromDialog({ id: 'kb-1', subject: 'Math', title: 'Updated', content: 'Body2', color: 'c1', source: '' })
+  assert.equal(h.isSavingBlockEdit.value, true)
+  await h.selectFile('f2')
+  assert.equal(h.selectedFileId.value, 'f2')
+  releaseUpdate()
+  await saving
+  assert.equal(h.isSavingBlockEdit.value, false)
+  assert.equal(h.blockDialogVisible.value, false)
+  assert.equal(notices.at(-1)?.title, '已在本机保存，等待同步')
+
+  // 2. Resolving a conflict also survives selectFile mid-flight and resets its lock cleanly
+  blockStore.knowledgeBlockConflicts['kb-1'] = savedConflict
+  h.selectedBlockId.value = 'kb-1'
+  h.blockDialogVisible.value = true
+  const resolving = h.handleResolveBlockConflict('REMOTE')
+  assert.equal(h.isResolvingBlockConflict.value, true)
+  await h.selectFile('f1')
+  releaseResolve()
+  await resolving
+  assert.equal(h.isResolvingBlockConflict.value, false)
+  assert.equal(notices.at(-1)?.title, '已采用云端版本')
+})
+

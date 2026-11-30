@@ -1085,6 +1085,7 @@ test('SubjectWorkspace honors ?sourceId on mount even when activeSourceFiles sta
     const { outputText } = ts.transpileModule(`
       let isComponentMounted = false;
       let currentSubjectSwitchGen = 0;
+      let fileSelectionGen = 0;
       const onMountedHeadEnd = 0;
       ${fnDeclarations}
       ${filteredSnippet}
@@ -1101,6 +1102,7 @@ test('SubjectWorkspace honors ?sourceId on mount even when activeSourceFiles sta
     const strippedBody = ts.transpileModule(`
       let isComponentMounted = false;
       let currentSubjectSwitchGen = 0;
+      let fileSelectionGen = 0;
       ${fnDeclarations}
       ${filteredSnippet.replace(/if\s*\(\s*!isOutlineComposer\.value[\s\S]*?\n\s*\}\s*\)/, '')}
     `, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText
@@ -1230,6 +1232,7 @@ test('SubjectWorkspace honors ?noteId on mount and in-place switch', async () =>
   const strippedBody = ts.transpileModule(`
     let isComponentMounted = false;
     let currentSubjectSwitchGen = 0;
+    let fileSelectionGen = 0;
     ${fnDeclarations}
     ${filteredSnippet.replace(/if\s*\(\s*!isOutlineComposer\.value[\s\S]*?\n\s*\}\s*\)/, '')}
   `, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText

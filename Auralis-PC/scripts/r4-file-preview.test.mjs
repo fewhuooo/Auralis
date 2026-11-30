@@ -315,6 +315,7 @@ test('SubjectWorkspace falls back after local deletion while Overview refresh is
   ], ts.transpileModule(`
     let isComponentMounted = true
     let currentSubjectSwitchGen = 0
+    let fileSelectionGen = 0
     ${statements}
     return handleDeleteFile
   `, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText)

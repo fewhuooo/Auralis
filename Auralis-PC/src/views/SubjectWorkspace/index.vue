@@ -1242,9 +1242,11 @@ const handleStatsOpenSource = async (sourceId: string) => {
   const targetSubjectId = subjectId.value
   const loginGeneration = authStore.loginGeneration
   const switchGen = currentSubjectSwitchGen
+  const selectionGen = fileSelectionGen
   if (!activeSourceFiles.value.some((item) => item.id === sourceId && item.subjectId === targetSubjectId)) {
     await subjectStore.loadSourceFiles(targetSubjectId)
-    if (!isComponentMounted || authStore.loginGeneration !== loginGeneration || currentSubjectSwitchGen !== switchGen || subjectId.value !== targetSubjectId) {
+    if (!isComponentMounted || authStore.loginGeneration !== loginGeneration
+      || currentSubjectSwitchGen !== switchGen || fileSelectionGen !== selectionGen || subjectId.value !== targetSubjectId) {
       return
     }
   }
@@ -1774,7 +1776,7 @@ const selectFile = async (id: string) => {
     centerView.value = 'preview'
     return
   }
-  ++currentSubjectSwitchGen
+  ++fileSelectionGen
   selectedFileId.value = id
   selectedSummaryScope.value = null
   centerView.value = 'preview'
@@ -2215,70 +2217,107 @@ const openRegisterModal = () => {
 const isUploading = ref(false)
 
 const handleRegisterFile = async (data: { file: File; name: string; subjectId: string }) => {
-  droppedFile.value = data.file
-  registerForm.value.name = data.name
-  registerForm.value.subjectId = data.subjectId
+  if (isUploading.value) return
 
-  const targetSubjectId = registerForm.value.subjectId
-  if (!registerForm.value.name.trim() || !targetSubjectId || !droppedFile.value || isUploading.value) {
-    if (!droppedFile.value) ElMessage.warning('请先选择或拖拽文件')
-    else if (!registerForm.value.name.trim()) ElMessage.warning('请输入文件名称')
-    else if (!targetSubjectId) ElMessage.warning('请选择归档学科')
+  const currentFile = data.file
+  const rawName = data.name
+  const targetName = rawName.trim()
+  const targetSubjectId = data.subjectId
+  if (!currentFile || !targetName || !targetSubjectId) {
+    if (!currentFile) ElMessage.warning('请先选择或拖拽文件')
+    else if (!targetName) ElMessage.warning('请输入文件名称')
+    else ElMessage.warning('请选择归档学科')
     return
   }
 
-  const currentFile = droppedFile.value
   try {
     validateUploadFile(currentFile)
   } catch {
     ElMessage.error('文件上传失败，请检查格式和大小')
     return
   }
+
+  const loginGeneration = authStore.loginGeneration
+  const userId = authStore.user?.id
+  const serverDeviceId = authStore.serverDeviceId
+  const isCurrentAuthScope = () => Boolean(
+    userId
+    && serverDeviceId
+    && authStore.isAuthenticated
+    && authStore.loginGeneration === loginGeneration
+    && authStore.user?.id === userId
+    && authStore.serverDeviceId === serverDeviceId,
+  )
+  const isCurrentUiScope = () => isComponentMounted && isCurrentAuthScope()
+  if (!isCurrentUiScope()) return
+
+  droppedFile.value = currentFile
+  registerForm.value.name = rawName
+  registerForm.value.subjectId = targetSubjectId
   isUploading.value = true
   uploadProgress.value = 0
   uploadStage.value = '准备上传'
 
   try {
     const asset = await assetStore.upload(currentFile, (percent, stage) => {
+      if (!isCurrentUiScope()) return
       uploadProgress.value = percent < 100 ? Math.round(percent * 0.7) : 70 // uploadProgress.value = percent
       uploadStage.value = stage
     })
-    uploadProgress.value = 75
-    uploadStage.value = '正在关联学科资料...'
+    if (!isCurrentAuthScope()) return
+    if (isCurrentUiScope()) {
+      uploadProgress.value = 75
+      uploadStage.value = '正在关联学科资料...'
+    }
     const newId = await sourceStore.createFileSource(
       targetSubjectId,
-      registerForm.value.name.trim(),
+      targetName,
       asset.id,
       '[]',
       asset.sizeBytes,
     )
-    
+    if (!isCurrentUiScope()) return
+
     if (targetSubjectId === subjectId.value && !selectedFileId.value) {
       selectedFileId.value = newId
-      centerView.value = 'preview'
+      if (centerView.value === 'overview') {
+        centerView.value = 'preview'
+        if (!isScopeLocked.value) {
+          aiReferenceScope.value = 'AUTO'
+          selectedAiSourceIds.value = [newId]
+        }
+      }
     }
 
     if (targetSubjectId === subjectId.value) {
       uploadProgress.value = 90
       uploadStage.value = '正在刷新资料列表...'
-      await sourceStore.loadLocalSourceFiles(subjectId.value)
+      await sourceStore.loadLocalSourceFiles(targetSubjectId)
+      if (!isCurrentUiScope()) return
     }
 
     uploadProgress.value = 100
     uploadStage.value = '导入完成'
     await new Promise(resolve => setTimeout(resolve, 400))
+    if (!isCurrentUiScope()) return
 
     showRegisterModal.value = false
     registerForm.value = { name: '', filePath: '', fileType: 'PDF', fileSize: 0, subjectId: '' }
     droppedFile.value = null
     ElNotification({ title: '已保存到本地', message: `${currentFile.name} 将在后台同步`, type: 'success', position: 'top-right' })
-  } catch (e: any) {
+  } catch (e: unknown) {
     console.error(e)
-    uploadProgress.value = 0
-    uploadStage.value = ''
-    ElNotification({ title: '录入失败', message: e.message || '文件上传或创建失败，请重试', type: 'error', position: 'top-right' })
+    if (isCurrentUiScope()) {
+      uploadProgress.value = 0
+      uploadStage.value = ''
+      ElNotification({ title: '录入失败', message: e instanceof Error && e.message ? e.message : '文件上传或创建失败，请重试', type: 'error', position: 'top-right' })
+    }
   } finally {
     isUploading.value = false
+    if (!isCurrentUiScope()) {
+      uploadProgress.value = 0
+      uploadStage.value = ''
+    }
   }
 }
 
@@ -2353,6 +2392,8 @@ const isCreateMode = ref(false)
 const blockEditBaseline = ref<KnowledgeBlockModel | null>(null)
 const isSavingBlockEdit = ref(false)
 const isResolvingBlockConflict = ref(false)
+let blockEditSaveSeq = 0
+let blockConflictResolveSeq = 0
 const selectedBlockConflict = computed(() => selectedBlockId.value ? blockStore.knowledgeBlockConflicts[selectedBlockId.value] : undefined)
 const blockEditError = ref('')
 const blockEditWarning = computed(() => {
@@ -2445,6 +2486,7 @@ const handleSaveBlockFromDialog = async (data: {
   const baseline = blockEditBaseline.value
   if (!baseline || data.id !== baseline.id || isSavingBlockEdit.value || blockEditWarning.value) return
   const isCurrent = captureKnowledgeBlockScope()
+  const saveSeq = ++blockEditSaveSeq
   isSavingBlockEdit.value = true
   try {
     await blockStore.updateBlock({
@@ -2469,7 +2511,7 @@ const handleSaveBlockFromDialog = async (data: {
     }
     ElNotification({ title: '保存失败，草稿已保留', type: 'error', position: 'top-right' })
   } finally {
-    if (isCurrent()) isSavingBlockEdit.value = false
+    if (saveSeq === blockEditSaveSeq) isSavingBlockEdit.value = false
   }
 }
 
@@ -2485,6 +2527,8 @@ watch([selectedBlock, blockDialogMode], ([block, mode]) => {
 watch([subjectId, () => authStore.loginGeneration], () => {
   closeBlockDialog()
   selectedBlockId.value = null
+  blockEditSaveSeq += 1
+  blockConflictResolveSeq += 1
   isSavingBlockEdit.value = false
   isResolvingBlockConflict.value = false
 }, { flush: 'sync' })
@@ -2501,6 +2545,7 @@ const handleResolveBlockConflict = async (action: 'REMOTE' | 'RETRY') => {
   const conflict = selectedBlockConflict.value
   if (!conflict || isResolvingBlockConflict.value || isEditMode.value) return
   const isCurrent = captureKnowledgeBlockScope()
+  const resolveSeq = ++blockConflictResolveSeq
   isResolvingBlockConflict.value = true
   try {
     await blockStore.resolveBlockConflict(conflict, action)
@@ -2514,7 +2559,7 @@ const handleResolveBlockConflict = async (action: 'REMOTE' | 'RETRY') => {
     if (!isCurrent()) return
     ElNotification({ title: '未能处理同步冲突', message: error instanceof Error ? error.message : undefined, type: 'warning', position: 'top-right' })
   } finally {
-    if (isCurrent()) isResolvingBlockConflict.value = false
+    if (resolveSeq === blockConflictResolveSeq) isResolvingBlockConflict.value = false
   }
 }
 
@@ -3909,6 +3954,7 @@ const startFreshChatSession = (fallbackTitle = '学科对话', createNew = false
 
 let processingRefreshTimer: ReturnType<typeof setInterval> | null = null
 let currentSubjectSwitchGen = 0
+let fileSelectionGen = 0
 let isComponentMounted = false
 
 const startProcessingRefresh = () => {
@@ -3961,6 +4007,7 @@ onMounted(async () => {
   isComponentMounted = true
   startProcessingRefresh()
   const mountGen = ++currentSubjectSwitchGen
+  const mountFileGen = ++fileSelectionGen
   const initialRequestedNoteId = typeof route.query.noteId === 'string' ? route.query.noteId.trim() : ''
   const chatInitialization = startFreshChatSession()
   const id = subjectId.value
@@ -3991,6 +4038,8 @@ onMounted(async () => {
         delete query.noteId
         void router.replace({ query })
       }
+    } else if (fileSelectionGen !== mountFileGen) {
+      return
     } else if (activeSourceFiles.value.length > 0) {
       const firstFile = activeSourceFiles.value[0]
       aiReferenceScope.value = 'AUTO'
@@ -4002,7 +4051,7 @@ onMounted(async () => {
       selectedAiSourceIds.value = [initialFile.id]
       selectedFileId.value = initialFile.id
       const sessionId = await chatInitialization
-      if (!isComponentMounted || currentSubjectSwitchGen !== mountGen || subjectId.value !== id) return
+      if (!isComponentMounted || currentSubjectSwitchGen !== mountGen || subjectId.value !== id || fileSelectionGen !== mountFileGen) return
       if (!sessionId && !chatStore.activeSession && !chatSessionInitialization) {
         await startFreshChatSession(initialFile.name)
       }
@@ -4016,6 +4065,7 @@ onMounted(async () => {
 
 watch(subjectId, async (newId) => {
   const switchGen = ++currentSubjectSwitchGen
+  const switchFileGen = ++fileSelectionGen
   const switchRequestedNoteId = typeof route.query.noteId === 'string' ? route.query.noteId.trim() : ''
   stopAllManualOverviews()
   if (newId) {
@@ -4066,6 +4116,8 @@ watch(subjectId, async (newId) => {
         delete query.noteId
         void router.replace({ query })
       }
+    } else if (fileSelectionGen !== switchFileGen) {
+      return
     } else if (activeSourceFiles.value.length > 0) {
       const firstFile = activeSourceFiles.value[0]
       aiReferenceScope.value = 'AUTO'
@@ -4077,7 +4129,7 @@ watch(subjectId, async (newId) => {
       selectedAiSourceIds.value = [initialFile.id]
       selectedFileId.value = initialFile.id
       const sessionId = await chatInitialization
-      if (!isComponentMounted || currentSubjectSwitchGen !== switchGen || subjectId.value !== newId) return
+      if (!isComponentMounted || currentSubjectSwitchGen !== switchGen || subjectId.value !== newId || fileSelectionGen !== switchFileGen) return
       if (!sessionId && !chatStore.activeSession && !chatSessionInitialization) {
         await startFreshChatSession(initialFile.name)
       }
@@ -4292,6 +4344,7 @@ onUnmounted(() => {
   isComponentMounted = false
   stopAllManualOverviews()
   currentSubjectSwitchGen++
+  fileSelectionGen++
   stopProcessingRefresh()
   chatStore.abortStream()
 })

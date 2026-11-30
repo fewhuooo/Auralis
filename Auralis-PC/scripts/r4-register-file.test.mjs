@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
+import ts from 'typescript'
+import { parse } from '@vue/compiler-sfc'
+import { ref } from 'vue'
+import { validateUploadFile } from '../src/utils/filePreview.ts'
 
 const sourceSchedulingPolicy = import('../src/utils/sourceSchedulingPolicy.ts')
 
@@ -14,7 +18,7 @@ test('subject file registration validates prerequisites and exposes upload state
   assert.match(source, /finally\s*\{[\s\S]*?isUploading\.value = false/)
   assert.match(source, /const asset = await assetStore\.upload\(currentFile, \(percent, stage\) =>/)
   assert.match(source, /uploadProgress\.value = percent/)
-  assert.match(source, /await sourceStore\.createFileSource\(\s*targetSubjectId,\s*registerForm\.value\.name\.trim\(\),\s*asset\.id,\s*'\[\]',\s*asset\.sizeBytes,\s*\)/)
+  assert.match(source, /await sourceStore\.createFileSource\(\s*targetSubjectId,\s*targetName,\s*asset\.id,\s*'\[\]',\s*asset\.sizeBytes,\s*\)/)
   assert.match(sourceStore, /async function createFileSource\([\s\S]*assetSizeBytes\?: number,?\s*\)/)
   assert.match(sourceStore, /assetSizeBytes: normalizedAssetSizeBytes/)
   assert.match(sourceStore, /function scheduleSync\(\): void/)
@@ -120,7 +124,135 @@ test('file register dialog and callers guard against fake 100% completion and re
   assert.match(dialog, /const isCompleted = computed\(/)
   assert.match(dialog, /isCompleted \? t\(\{\s*'zh-CN': '导入完成'[^\n]+\) :/)
   assert.doesNotMatch(dialog, /ceiling = Math\.max\(rawTarget, 86\)/)
-  assert.match(workspace, /catch \(e: any\) \{[\s\S]*?uploadProgress\.value = 0/)
+  assert.match(workspace, /catch \(e: unknown\) \{[\s\S]*?uploadProgress\.value = 0/)
   assert.match(asset, /catch \(err: any\) \{[\s\S]*?uploadProgress\.value = 0/)
+})
+
+test('SubjectWorkspace handleRegisterFile guards re-entrancy, fences auth transitions, and preserves non-overview views', async () => {
+  const workspaceSource = await readFile(new URL('../src/views/SubjectWorkspace/index.vue', import.meta.url), 'utf8')
+  const { descriptor } = parse(workspaceSource, { filename: 'SubjectWorkspace/index.vue' })
+  const ast = ts.createSourceFile('workspace-register.ts', descriptor.scriptSetup.content, ts.ScriptTarget.Latest, true)
+  const wanted = new Set(['showRegisterModal', 'registerForm', 'droppedFile', 'uploadProgress', 'uploadStage', 'isUploading', 'handleRegisterFile'])
+  const snippet = ast.statements
+    .filter((statement) => ts.isVariableStatement(statement)
+      && statement.declarationList.declarations.some((decl) => wanted.has(decl.name.getText(ast))))
+    .map((statement) => statement.getText(ast))
+    .join('\n')
+
+  const factory = new Function(
+    'ref', 'ElMessage', 'ElNotification', 'validateUploadFile',
+    'authStore', 'assetStore', 'sourceStore', 'subjectId', 'selectedFileId',
+    'centerView', 'isScopeLocked', 'aiReferenceScope', 'selectedAiSourceIds',
+    'getIsComponentMounted',
+    ts.transpileModule(`
+      ${snippet.replace('const isCurrentUiScope = () => isComponentMounted && isCurrentAuthScope()', 'const isCurrentUiScope = () => getIsComponentMounted() && isCurrentAuthScope()')}
+      return { showRegisterModal, registerForm, droppedFile, uploadProgress, uploadStage, isUploading, handleRegisterFile }
+    `, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText,
+  )
+
+  const makeHarness = () => {
+    const authStore = {
+      isAuthenticated: true,
+      user: { id: 'u1' },
+      serverDeviceId: 'd1',
+      loginGeneration: Symbol('g1'),
+    }
+    const createdSources = []
+    const notifications = []
+    const messages = { warning: [], error: [] }
+    let mounted = true
+    let uploadGate = null
+    const assetStore = {
+      async upload(_file, onProgress) {
+        onProgress(50, '上传分片')
+        await new Promise((resolve) => { uploadGate = resolve })
+        onProgress(100, '完成')
+        return { id: 'asset-99', sizeBytes: 2048 }
+      },
+    }
+    const sourceStore = {
+      async createFileSource(sid, name, assetId, tags, bytes) {
+        createdSources.push({ sid, name, assetId, tags, bytes })
+        return 'src-new-1'
+      },
+      async loadLocalSourceFiles() { return [] },
+    }
+    const subjectId = ref('sub-1')
+    const selectedFileId = ref(null)
+    const centerView = ref('note')
+    const isScopeLocked = ref(false)
+    const aiReferenceScope = ref('SUBJECT')
+    const selectedAiSourceIds = ref([])
+
+    const view = factory(
+      ref,
+      { warning: (m) => messages.warning.push(m), error: (m) => messages.error.push(m) },
+      (n) => notifications.push(n),
+      validateUploadFile,
+      authStore,
+      assetStore,
+      sourceStore,
+      subjectId,
+      selectedFileId,
+      centerView,
+      isScopeLocked,
+      aiReferenceScope,
+      selectedAiSourceIds,
+      () => mounted,
+    )
+
+    return {
+      view,
+      authStore,
+      createdSources,
+      notifications,
+      selectedFileId,
+      centerView,
+      aiReferenceScope,
+      selectedAiSourceIds,
+      resolveUpload: () => uploadGate?.(),
+      unmount: () => { mounted = false },
+    }
+  }
+
+  // 1. Concurrent submit is ignored without mutating in-flight name, and non-overview centerView ('note') is preserved
+  const h1 = makeHarness()
+  const pdf1 = { name: 'first.pdf', type: 'application/pdf', size: 1024 }
+  const pdf2 = { name: 'intruder.pdf', type: 'application/pdf', size: 1024 }
+  const firstRun = h1.view.handleRegisterFile({ file: pdf1, name: '第一份资料', subjectId: 'sub-1' })
+  await Promise.resolve()
+  assert.equal(h1.view.isUploading.value, true)
+  await h1.view.handleRegisterFile({ file: pdf2, name: '入侵名称', subjectId: 'sub-2' })
+  assert.equal(h1.view.registerForm.value.name, '第一份资料')
+  assert.equal(h1.view.registerForm.value.subjectId, 'sub-1')
+  h1.resolveUpload()
+  await firstRun
+  assert.equal(h1.createdSources.length, 1)
+  assert.equal(h1.createdSources[0].name, '第一份资料')
+  assert.equal(h1.centerView.value, 'note')
+  assert.equal(h1.selectedFileId.value, 'src-new-1')
+
+  // 2. Uploading on 'overview' auto-switches to 'preview' & updates AUTO AI scope
+  const h2 = makeHarness()
+  h2.centerView.value = 'overview'
+  const overviewRun = h2.view.handleRegisterFile({ file: pdf1, name: '总览触发资料', subjectId: 'sub-1' })
+  await Promise.resolve()
+  h2.resolveUpload()
+  await overviewRun
+  assert.equal(h2.centerView.value, 'preview')
+  assert.equal(h2.aiReferenceScope.value, 'AUTO')
+  assert.deepEqual(h2.selectedAiSourceIds.value, ['src-new-1'])
+
+  // 3. Account switch mid-upload aborts BEFORE createFileSource and leaves zero leakage
+  const h3 = makeHarness()
+  const switchedRun = h3.view.handleRegisterFile({ file: pdf1, name: '旧账号资料', subjectId: 'sub-1' })
+  await Promise.resolve()
+  h3.authStore.loginGeneration = Symbol('account-B')
+  h3.authStore.user = { id: 'u2' }
+  h3.resolveUpload()
+  await switchedRun
+  assert.equal(h3.createdSources.length, 0)
+  assert.equal(h3.notifications.length, 0)
+  assert.equal(h3.view.isUploading.value, false)
 })
 
