@@ -423,10 +423,6 @@
                 <span>待办 {{ stats.overview.todoTaskCount }}</span>
                 <span class="subject-stats__summary-dot">·</span>
                 <span>已完成 {{ stats.overview.doneTaskCount }}</span>
-                <template v-if="stats.overview.cancelledTaskCount > 0">
-                  <span class="subject-stats__summary-dot">·</span>
-                  <span>已取消 {{ stats.overview.cancelledTaskCount }}</span>
-                </template>
               </div>
 
               <div v-if="taskActionError" class="subject-stats__task-error" role="alert">

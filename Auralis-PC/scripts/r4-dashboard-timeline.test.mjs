@@ -2340,3 +2340,53 @@ test('T-H4 & T-H5 & T-H7 & T-M1 & T-M2 & T-M4 & T-L1: Timeline pointer cancel, l
   assert.equal(windowListeners.get('mousemove')?.size ?? 0, 0)
   assert.equal(windowListeners.get('dragend')?.size ?? 0, 0)
 })
+
+test('TimelineMonthView and Timeline exclude cancelled scheduled tasks from calendar buckets', async (t) => {
+  const scope = effectScope()
+  t.after(() => scope.stop())
+  const { content } = compileScript(parse(timelineMonthView).descriptor, { id: 'timeline-month-cancelled-test' })
+  const { outputText } = ts.transpileModule(content, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  })
+  const modules = {
+    vue: { computed, defineComponent, ref, watch },
+    '@/i18n': { locale, t },
+    '@/services/taskSchedulePlanner': await import('../src/services/taskSchedulePlanner.ts'),
+    '@/services/taskViewRules': await import('../src/services/taskViewRules.ts'),
+  }
+  const exports = {}
+  runInNewContext(outputText, { exports, Error, require: (name) => modules[name] ?? {} })
+
+  const activeAt = new Date(2026, 10, 14, 9, 0).toISOString()
+  const doneAt = new Date(2026, 10, 14, 11, 0).toISOString()
+  const cancelledAt = new Date(2026, 10, 14, 13, 0).toISOString()
+  const deletedAt = new Date(2026, 10, 14, 15, 0).toISOString()
+  const tasks = [
+    { id: 'sched-active', title: 'Active', status: 'scheduled', scheduledAt: activeAt, durationMinutes: 30 },
+    { id: 'sched-done', title: 'Done', status: 'completed', scheduledAt: doneAt, durationMinutes: 30 },
+    { id: 'sched-cancelled', title: 'Cancelled', status: 'cancelled', scheduledAt: cancelledAt, durationMinutes: 30 },
+    { id: 'sched-deleted', title: 'Deleted', status: 'scheduled', scheduledAt: deletedAt, durationMinutes: 30, deletedAt: '2026-11-14T00:00:00Z' },
+  ]
+
+  const monthVm = scope.run(() => exports.default.setup({
+    anchorDate: new Date(2026, 10, 13, 12, 0),
+    selectedDateKey: '2026-11-13',
+    currentNow: new Date(2026, 10, 13, 12, 0),
+    tasks,
+    readonly: false,
+    compact: false,
+    dragPendingTask: null,
+  }, { expose() {}, emit() {} }))
+
+  assert.deepEqual([...monthVm.visibleTasksForDay('2026-11-14')].map((x) => x.id), ['sched-active', 'sched-done'])
+
+  const { page } = await setupTimeline(t, {
+    currentNow: new Date(2026, 10, 13, 12, 0),
+    routeQuery: { date: '2026-11-14', view: 'day' },
+    allTasks: ref(tasks),
+  })
+  assert.deepEqual(
+    (page.positionedEventsByDay.value['2026-11-14'] ?? []).map((ev) => ev.id),
+    ['sched-active', 'sched-done'],
+  )
+})

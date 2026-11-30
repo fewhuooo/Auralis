@@ -2003,3 +2003,24 @@ test('Dashboard and Pomodoro share floored focus formatting and Dashboard expose
   pomoStore.focusSecondsToday = 7200
   assert.deepEqual({ ...pomoPage.focusTotalParts.value }, { primary: '2', unit: '小时' })
 })
+
+test('Dashboard todayScheduledSummary and urgentDeadlineCount exclude cancelled/deleted tasks and overdue deadlines', (testContext) => {
+  const now = new Date('2026-11-27T10:00:00Z')
+  const sameDayIso = (hour) => new Date(now.getFullYear(), now.getMonth(), now.getDate(), hour, 0).toISOString()
+  const offsetHoursIso = (hours) => new Date(now.getTime() + hours * 3600_000).toISOString()
+
+  const { page } = setupDashboardHarness(testContext, {
+    tasks: [
+      { id: 't-today-open', title: 'Open Today', status: 'scheduled', scheduledAt: sameDayIso(9), dueAt: offsetHoursIso(12), durationMinutes: 30, version: 1, deletedAt: null },
+      { id: 't-today-done', title: 'Done Today', status: 'completed', scheduledAt: sameDayIso(11), dueAt: offsetHoursIso(6), durationMinutes: 30, version: 1, deletedAt: null },
+      { id: 't-today-cancelled', title: 'Cancelled Today', status: 'cancelled', scheduledAt: sameDayIso(13), dueAt: offsetHoursIso(6), durationMinutes: 30, version: 1, deletedAt: null },
+      { id: 't-today-deleted', title: 'Deleted Today', status: 'scheduled', scheduledAt: sameDayIso(15), dueAt: offsetHoursIso(6), durationMinutes: 30, version: 1, deletedAt: '2026-11-27T01:00:00Z' },
+      { id: 't-pending-soon', title: 'Pending Soon', status: 'pending', dueAt: offsetHoursIso(47), durationMinutes: 30, version: 1, deletedAt: null },
+      { id: 't-pending-later', title: 'Pending Later', status: 'pending', dueAt: offsetHoursIso(49), durationMinutes: 30, version: 1, deletedAt: null },
+      { id: 't-pending-past', title: 'Pending Past Overdue', status: 'pending', dueAt: offsetHoursIso(-2), durationMinutes: 30, version: 1, deletedAt: null },
+    ],
+  })
+
+  assert.deepEqual({ ...page.todayScheduledSummary.value }, { total: 2, completed: 1 })
+  assert.equal(page.urgentDeadlineCount.value, 2)
+})

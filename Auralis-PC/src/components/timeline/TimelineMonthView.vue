@@ -60,7 +60,7 @@ const minRowHeightPx = computed(() => (props.compact ? 64 : 112))
 const tasksByDateKey = computed(() => {
   const buckets = new Map<string, Task[]>()
   for (const task of props.tasks) {
-    if (task.deletedAt || !task.scheduledAt) continue
+    if (task.deletedAt || !task.scheduledAt || task.status === 'cancelled') continue
     const dateKey = timelineDateKey(task.scheduledAt)
     if (!dateKey) continue
     const existing = buckets.get(dateKey)
@@ -208,7 +208,6 @@ function handleCellDrop(event: DragEvent, dateKey: string): void {
             class="month-event-pill"
             :class="{
               'is-completed': isCompletedTask(task),
-              'is-cancelled': task.status === 'cancelled',
               'is-past': isScheduledTaskPast(task, currentNow) && !isCompletedTask(task),
             }"
             :title="`${task.title} ${formatPillStartTime(task)}`"
@@ -464,14 +463,12 @@ html.dark .month-pill-time {
   border-color: var(--border-subtle, var(--hairline-divider));
 }
 
-.month-event-pill.is-past,
-.month-event-pill.is-cancelled {
+.month-event-pill.is-past {
   opacity: 0.72;
 }
 
 .month-event-pill.is-completed .month-pill-title,
-.month-event-pill.is-past .month-pill-title,
-.month-event-pill.is-cancelled .month-pill-title {
+.month-event-pill.is-past .month-pill-title {
   text-decoration: line-through;
 }
 

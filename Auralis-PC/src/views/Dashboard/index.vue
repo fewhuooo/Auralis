@@ -1005,7 +1005,7 @@ const heroCalmGreeting = computed(() => {
 const todayScheduledSummary = computed(() => {
   const todayKey = dateKeyFromLocalDate(taskStore.currentNow)
   const todayTasks = allTasks.value.filter((task) => {
-    if (!task.scheduledAt || task.status === 'cancelled') return false
+    if (task.deletedAt || !task.scheduledAt || task.status === 'cancelled') return false
     return timelineDateKey(task.scheduledAt) === todayKey
   })
   return {
@@ -1018,9 +1018,9 @@ const urgentDeadlineCount = computed(() => {
   const nowMs = taskStore.currentNow.getTime()
   const horizonMs = nowMs + 48 * 3600_000
   return allTasks.value.filter((task) => {
-    if (!task.dueAt || isCompletedTask(task) || task.status === 'cancelled') return false
+    if (task.deletedAt || !task.dueAt || isCompletedTask(task) || task.status === 'cancelled') return false
     const dueMs = parseDueTimestamp(task.dueAt)
-    return Number.isFinite(dueMs) && dueMs <= horizonMs
+    return Number.isFinite(dueMs) && dueMs > nowMs && dueMs <= horizonMs
   }).length
 })
 

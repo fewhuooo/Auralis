@@ -903,7 +903,7 @@ test('SubjectStatsPane excludes cancelled tasks from totalTasks and hides summar
   const mixedText = collectText(mixed.root)
   assert.match(mixedText, /1 \/ 1 已完成/)
   assert.doesNotMatch(mixedText, /1 \/ 2 已完成/)
-  assert.match(mixedText, /已取消 1/)
+  assert.doesNotMatch(mixedText, /已取消/)
 
   const onlyCancelled = await mountStatsPane(pinia, subjectB)
   await waitFor(

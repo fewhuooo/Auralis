@@ -334,7 +334,7 @@ const positionedEventsByDay = computed(() => {
   }
 
   for (const task of allTasks.value) {
-    if (!task.scheduledAt || task.deletedAt) continue
+    if (!task.scheduledAt || task.deletedAt || isCancelledTask(task)) continue
     const dateKey = timelineDateKey(task.scheduledAt)
     const list = dateKey ? buckets.get(dateKey) : undefined
     if (!list) continue
@@ -1517,7 +1517,6 @@ onBeforeUnmount(() => {
                 class="event-card"
                 :class="{
                   'is-completed': isCompletedTask(ev.task),
-                  'is-cancelled': isCancelledTask(ev.task),
                   'is-past': ev.isPast && !isCompletedTask(ev.task),
                   'is-locked': ev.isImmutable,
                   'is-compact': ev.endMin - ev.startMin < 45,
@@ -2242,16 +2241,7 @@ html.dark .week-day-head-cell.is-today .day-head-weekday {
   background: rgba(139, 154, 110, 0.12);
 }
 
-.event-card.is-cancelled {
-  background: var(--border-subtle);
-  border-color: var(--border-default);
-  border-left-color: var(--text-muted);
-  box-shadow: none;
-  opacity: 0.6;
-}
-
 .event-card.is-completed .event-card-title,
-.event-card.is-cancelled .event-card-title,
 .event-card.is-past .event-card-title {
   text-decoration: line-through;
 }
