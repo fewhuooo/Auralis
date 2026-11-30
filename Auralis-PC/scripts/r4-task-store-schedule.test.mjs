@@ -186,10 +186,10 @@ test('task loading immediately recovers ended schedules and isolates per-task wr
   const deleteTaskSource = source.slice(source.indexOf('async function deleteTask('), source.indexOf('const completedCount'))
 
   assert.match(fetchTasksSource, /await recoverOverdueTasks\(\)/, 'loading the task projection must check ended schedules immediately')
-  assert.match(projectionListener, /void loadLocalTasks\(\)\.then\(\(\) => recoverOverdueTasks\(\)\)/, 'sync projection refresh must retry ended tasks immediately instead of waiting for the next minute tick')
+  assert.match(projectionListener, /void loadLocalTasks\(\)\.then\(\(\) => \{[\s\S]*?isCurrentAuthScope\(scope\)[\s\S]*?recoverOverdueTasks\(\)/, 'sync projection refresh must retry ended tasks immediately under current auth scope instead of waiting for the next minute tick')
   assert.match(recoverySource, /try\s*\{[\s\S]*?await updateTaskModel\(model, \{[\s\S]*?rejectIfNonPendingMutation: true[\s\S]*?\}\)[\s\S]*?\}\s*catch(?:\s*\(error\))?\s*\{/, 'a failed task write must not abort the remaining recovery scan')
   assert.match(recoverySource, /withScheduleMutation\(async\s*\(\)\s*=>\s*\{[\s\S]*?repo\.read<TaskView>\('TASK', taskId\)[\s\S]*?const current = findTask\(taskId\)[\s\S]*?localRow\.version !== current\.version[\s\S]*?localModel\.scheduledAt !== current\.scheduledAt[\s\S]*?localModel\.dueAt !== current\.dueAt[\s\S]*?isOverdueTask\(latestTask\)[\s\S]*?updateTaskModel\(model, \{[\s\S]*?rejectIfNonPendingMutation: true/, 'each queued write must match the latest repository version and schedule before conversion')
-  assert.match(recoverySource, /repo\.listUnresolved\('TASK'\)[\s\S]*?const existingMutation = unresolved\.find\(\(mutation\) => mutation\.resourceId === taskId\)[\s\S]*?status !== 'pending'[\s\S]*?return/, 'automatic completion must not add a stale mutation behind inflight, failed, or conflicted task writes')
+  assert.match(recoverySource, /repo\.listUnresolved\('TASK'\)[\s\S]*?const hasNonPendingMutation = unresolved\.some\([\s\S]*?mutation\.resourceId === taskId && mutation\.status !== 'pending'[\s\S]*?if \(hasNonPendingMutation\) return/, 'automatic completion must not add a stale mutation behind inflight, failed, or conflicted task writes')
   assert.match(recoverySource, /catch\s*\(error\)\s*\{[\s\S]*?error instanceof LocalConflictError[\s\S]*?await loadLocalTasks\(\)/, 'a version-fenced write must reload when sync advanced the repository between read and commit')
   assert.match(deleteTaskSource, /return withScheduleMutation\(async\s*\(\)\s*=>\s*\{/, 'task deletion must share the queue so recovery cannot race a delete')
 })
@@ -681,4 +681,266 @@ test('subscribeProjectionChange suppresses rejected overdue tasks across concurr
   assert.equal(pendingAfterBump[0].resourceId, overdueV3.id)
   assert.equal(pendingAfterBump[0].baseVersion, 3)
   assert.equal(pendingAfterBump[0].payload.status, 'DONE')
+})
+
+test('T-C1: auth switch fences queued writes, resets loading/overdue suppression, and skips unauthenticated online refreshes', async () => {
+  const suffix = ++deadlineFixtureNumber
+  const userA = `task-auth-a-${suffix}`
+  const devA = `task-dev-a-${suffix}`
+  const userB = `task-auth-b-${suffix}`
+  const devB = `task-dev-b-${suffix}`
+
+  const origWindow = globalThis.window
+  const origDocument = globalThis.document
+  const windowListeners = new Map()
+  const docListeners = new Map()
+  globalThis.window = {
+    setTimeout: () => 1,
+    clearTimeout: () => undefined,
+    addEventListener(type, fn) {
+      if (!windowListeners.has(type)) windowListeners.set(type, new Set())
+      windowListeners.get(type).add(fn)
+    },
+    removeEventListener(type, fn) { windowListeners.get(type)?.delete(fn) },
+  }
+  globalThis.document = {
+    visibilityState: 'visible',
+    addEventListener(type, fn) {
+      if (!docListeners.has(type)) docListeners.set(type, new Set())
+      docListeners.get(type).add(fn)
+    },
+    removeEventListener(type, fn) { docListeners.get(type)?.delete(fn) },
+  }
+
+  try {
+    const { publishProjectionChange } = await import('../src/services/localProjectionEvents.ts')
+    setActivePinia(createPinia())
+    const authStore = useAuthStore()
+    const syncStore = useSyncStore()
+    let syncReadCount = 0
+    syncStore.requestBackgroundSync = (reason) => {
+      if (reason === 'read') syncReadCount += 1
+    }
+
+    authStore.user = { id: userA, email: `${userA}@example.test` }
+    authStore.tokens = { accessToken: 'tok-a', refreshToken: 'ref-a' }
+    authStore.authStatus = 'authenticated'
+    authStore.serverDeviceId = devA
+
+    const repoA = await getLocalRepository(userA, devA)
+    const repoB = await getLocalRepository(userB, devB)
+    const futureA = deadlineTask('auth-task-a', {
+      status: 'TODO',
+      dueAt: '2099-10-06T18:00:00.000Z',
+      version: 1,
+    })
+    await repoA.upsert('TASK', futureA.id, futureA, { version: 1, syncStatus: 'synced' })
+
+    const onlineBeforeTaskStore = windowListeners.get('online')?.size ?? 0
+    const focusBeforeTaskStore = windowListeners.get('focus')?.size ?? 0
+    const visibilityBeforeTaskStore = docListeners.get('visibilitychange')?.size ?? 0
+    const taskStore = useTaskStore()
+    try {
+      await taskStore.fetchTasks()
+
+      // Seed an overdue suppression entry on Account A before switching to Account B
+      const overdueA = { ...futureA, dueAt: new Date(Date.now() - 60_000).toISOString(), version: 2 }
+      await repoA.upsert('TASK', overdueA.id, overdueA, { version: 2, syncStatus: 'synced' })
+      publishProjectionChange({ resourceTypes: new Set(['TASK']), rejectedTaskIds: new Set([overdueA.id]) })
+      await new Promise((resolve) => setTimeout(resolve, 15))
+
+      // Hold the mutation queue on Account A, then queue addTask + updateTaskDetails before auth switches
+      let releaseHold
+      const origCommitA = repoA.commitMutation.bind(repoA)
+      repoA.commitMutation = async (input) => {
+        await new Promise((resolve) => { releaseHold = resolve })
+        return origCommitA(input)
+      }
+
+      const blockingWrite = taskStore.updateTaskDetails(futureA.id, { title: 'Hold Queue A' })
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      const queuedAdd = taskStore.addTask({ title: 'Stale Create A', durationMinutes: 30 })
+      const queuedEdit = taskStore.updateTaskDetails(futureA.id, { title: 'Stale Edit A' })
+
+      // Simulate logout + switch to Account B synchronously
+      taskStore.isLoading = true
+      authStore.user = { id: userB, email: `${userB}@example.test` }
+      authStore.serverDeviceId = devB
+      authStore.loginGeneration = Symbol('auth-b')
+
+      // loginGeneration sync watcher must immediately clear loading and state
+      assert.equal(taskStore.isLoading, false)
+      assert.equal(taskStore.allTasks.length, 0)
+
+      releaseHold?.()
+      await blockingWrite.catch(() => {})
+      await assert.rejects(() => queuedAdd, /登录状态已切换/)
+      await assert.rejects(() => queuedEdit, /登录状态已切换/)
+
+      // Account B's repository and in-memory store remain untouched by Account A's queued mutations
+      assert.deepEqual(await repoB.listPending('TASK'), [])
+      assert.deepEqual(await repoB.list('TASK', { includeDeleted: false }), [])
+      assert.equal(taskStore.allTasks.length, 0)
+
+      // Online listener does not fetch or error when unauthenticated
+      authStore.authStatus = 'unauthenticated'
+      authStore.user = null
+      authStore.tokens = null
+      authStore.serverDeviceId = null
+      const beforeReads = syncReadCount
+      for (const fn of windowListeners.get('online') ?? []) fn()
+      await new Promise((resolve) => setTimeout(resolve, 15))
+      assert.equal(syncReadCount, beforeReads)
+      assert.equal(taskStore.lastError, null)
+    } finally {
+      taskStore.$dispose()
+      assert.equal(windowListeners.get('online')?.size ?? 0, onlineBeforeTaskStore, 'online listener must be cleaned up onScopeDispose')
+      assert.equal(windowListeners.get('focus')?.size ?? 0, focusBeforeTaskStore, 'focus listener must be cleaned up onScopeDispose')
+      assert.equal(docListeners.get('visibilitychange')?.size ?? 0, visibilityBeforeTaskStore, 'visibilitychange listener must be cleaned up onScopeDispose')
+    }
+  } finally {
+    globalThis.window = origWindow
+    globalThis.document = origDocument
+  }
+})
+
+test('T-H1 & T-H2 & T-H5: instant-equivalent scheduledAt updates duration cleanly, ended slots lock scheduling/unscheduling, and missing tasks error', async () => {
+  const now = Date.now()
+  const runningStartMs = now - 15 * 60_000
+  const runningStartIso = new Date(runningStartMs).toISOString()
+  // Omit millisecond fraction ('.000Z' -> 'Z') to simulate server-formatted ISO string
+  const runningServerFormat = runningStartIso.replace('.000Z', 'Z')
+  const runningTask = deadlineTask('running-task', {
+    status: 'IN_PROGRESS',
+    scheduledAt: runningServerFormat,
+    durationMinutes: 60,
+    version: 3,
+  })
+  const endedUncompletedTask = deadlineTask('ended-uncompleted', {
+    status: 'IN_PROGRESS',
+    scheduledAt: new Date(now - 90 * 60_000).toISOString(),
+    durationMinutes: 30,
+    version: 4,
+  })
+  const fixture = await createTaskStoreFixture([runningTask, endedUncompletedTask])
+  await fixture.taskStore.loadLocalTasks()
+
+  // T-H1: passing an equivalent instant with '.000Z' while extending duration must succeed and preserve original timestamp
+  await fixture.taskStore.updateTaskDetails(runningTask.id, {
+    scheduledAt: runningStartIso,
+    durationMinutes: 90,
+  })
+  const updatedRunning = await fixture.repository.read('TASK', runningTask.id)
+  assert.equal(updatedRunning.value.durationMinutes, 90)
+  assert.equal(updatedRunning.value.scheduledAt, runningServerFormat)
+
+  // T-H1 / T-M3: shortening an in-progress task so its end time falls in the past must reject
+  await assert.rejects(
+    () => fixture.taskStore.updateTaskDetails(runningTask.id, { durationMinutes: 5 }),
+    /结束时间不能早于当前时间/,
+  )
+
+  // T-H2: ended active task rejects scheduleTask, schedule/duration edits, and unscheduleTask
+  const nextFuture = new Date(now + 3 * 60 * 60_000).toISOString()
+  await assert.rejects(
+    () => fixture.taskStore.scheduleTask(endedUncompletedTask.id, nextFuture, 30),
+    /已完成或已锁定的任务不能调整排期/,
+  )
+  await assert.rejects(
+    () => fixture.taskStore.updateTaskDetails(endedUncompletedTask.id, { durationMinutes: 45 }),
+    /已完成或已锁定的任务不能调整排期/,
+  )
+  await assert.rejects(
+    () => fixture.taskStore.unscheduleTask(endedUncompletedTask.id),
+    /已结束或已取消的排期任务不能移回待办/,
+  )
+  // Metadata-only edit and completion on ended active task remain permitted
+  await fixture.taskStore.updateTaskDetails(endedUncompletedTask.id, { title: 'Retrospective note' })
+  assert.equal((await fixture.repository.read('TASK', endedUncompletedTask.id)).value.title, 'Retrospective note')
+  await fixture.taskStore.updateTaskStatus(endedUncompletedTask.id, 'completed')
+  assert.equal((await fixture.repository.read('TASK', endedUncompletedTask.id)).value.status, 'DONE')
+
+  // T-H5: missing task IDs reject explicitly instead of silently no-oping
+  for (const op of [
+    () => fixture.taskStore.updateTaskStatus('missing-id', 'completed'),
+    () => fixture.taskStore.scheduleTask('missing-id', nextFuture, 30),
+    () => fixture.taskStore.updateTaskDetails('missing-id', { title: 'Ghost' }),
+    () => fixture.taskStore.unscheduleTask('missing-id'),
+    () => fixture.taskStore.deleteTask('missing-id'),
+  ]) {
+    await assert.rejects(op, /任务已不存在或已被删除/)
+  }
+})
+
+test('T-H6 & T-M5 & T-L3: monotonic loadSeq prevents stale read overwrite, edits retain createdAt/updatedAt, and pending+conflict skips recovery', async () => {
+  const createdAt = '2026-09-01T08:00:00.000Z'
+  const updatedAt = '2026-09-02T09:00:00.000Z'
+  const baseTask = deadlineTask('seq-task', {
+    status: 'TODO',
+    dueAt: '2099-10-06T18:00:00.000Z',
+    createdAt,
+    updatedAt,
+    version: 2,
+  })
+  const overdueConflictTask = deadlineTask('pending-then-conflict', {
+    status: 'TODO',
+    dueAt: new Date(Date.now() - 120_000).toISOString(),
+    version: 5,
+  })
+  const fixture = await createTaskStoreFixture([baseTask, overdueConflictTask])
+  await fixture.taskStore.loadLocalTasks()
+
+  // Seed unresolved queue where a pending mutation appears BEFORE a conflict mutation for the same task
+  const origListUnresolved = fixture.repository.listUnresolved.bind(fixture.repository)
+  let commitAttemptsOnConflict = 0
+  const origCommit = fixture.repository.commitMutation.bind(fixture.repository)
+  fixture.repository.commitMutation = async (input) => {
+    if (input.resourceId === overdueConflictTask.id) commitAttemptsOnConflict += 1
+    return origCommit(input)
+  }
+  fixture.repository.listUnresolved = async (resourceType) => {
+    const real = await origListUnresolved(resourceType)
+    return [
+      { resourceType: 'TASK', resourceId: overdueConflictTask.id, status: 'pending' },
+      { resourceType: 'TASK', resourceId: overdueConflictTask.id, status: 'conflict' },
+      ...real,
+    ]
+  }
+
+  // Intercept repo.list to stall a concurrent loadLocalTasks() while a new task is created
+  const origList = fixture.repository.list.bind(fixture.repository)
+  let releaseSlowRead
+  let gateSlowRead = true
+  fixture.repository.list = async (...args) => {
+    if (gateSlowRead) {
+      gateSlowRead = false
+      await new Promise((resolve) => { releaseSlowRead = resolve })
+    }
+    return origList(...args)
+  }
+
+  const slowLoad = fixture.taskStore.loadLocalTasks()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+
+  // Local create commits while slow read is in flight
+  const freshId = await fixture.taskStore.addTask({ title: 'Fresh during slow read', durationMinutes: 30 })
+  assert.ok(fixture.taskStore.allTasks.some((t) => t.id === freshId))
+
+  // Restore normal list and release the stale slow read: must NOT wipe freshId from allTasks
+  releaseSlowRead?.()
+  await slowLoad
+  assert.ok(fixture.taskStore.allTasks.some((t) => t.id === freshId), 'stale loadLocalTasks must not overwrite newer local create')
+
+  // T-M5: createdAt/updatedAt remain preserved after local updateTaskDetails
+  await fixture.taskStore.updateTaskDetails(baseTask.id, { title: 'Preserve timestamps' })
+  const projectedBase = fixture.taskStore.allTasks.find((t) => t.id === baseTask.id)
+  const storedBase = await fixture.repository.read('TASK', baseTask.id)
+  assert.equal(projectedBase?.createdAt, createdAt)
+  assert.equal(projectedBase?.updatedAt, updatedAt)
+  assert.equal(storedBase.value.createdAt, createdAt)
+  assert.equal(storedBase.value.updatedAt, updatedAt)
+
+  // T-L3: fetchTasks / recoverOverdueTasks skips overdueConflictTask because a non-pending mutation follows the pending one
+  await fixture.taskStore.fetchTasks()
+  assert.equal(commitAttemptsOnConflict, 0)
 })

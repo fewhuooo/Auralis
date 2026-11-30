@@ -1,4 +1,4 @@
-import { computed, ref, watch } from 'vue'
+import { computed, onScopeDispose, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
 import {
   type TaskCreateRequest,
@@ -13,15 +13,16 @@ import { uuidv7 } from '@/utils/uuid'
 import { useSyncStore } from '@/store/useSyncStore'
 import { useSubjectStore } from '@/store/useSubjectStore'
 import { createStableMutation } from '@/services/offlineWritePolicy'
-import { getTasksForTimeline, isCompletedTask, isSchedulableTask, isScheduledAtInPast, isScheduledCompletionLocked, isOverdueTask, taskStatusToPresentation, parseDueTimestamp, localDateEndOfDay } from '@/services/taskViewRules'
+import { getTasksForTimeline, isCompletedTask, isSchedulableTask, isScheduledAtInPast, isScheduledCompletionLocked, isScheduledIntervalEnded, isOverdueTask, taskStatusToPresentation, parseDueTimestamp, localDateEndOfDay } from '@/services/taskViewRules'
 import {
   timelineDateKey,
   TIMELINE_START_MINUTES,
   TIMELINE_END_MINUTES,
   TIMELINE_SLOT_MINUTES,
-  WEEK_SNAP_MINUTES,
 } from '@/services/taskSchedulePlanner'
 import { subscribeProjectionChange } from '@/services/localProjectionEvents'
+
+const MIN_TASK_DURATION_MINUTES = 5
 
 export const DAY_CODES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const
 export type DayCode = typeof DAY_CODES[number]
@@ -67,9 +68,60 @@ export interface TaskInput {
   location?: string
   sortKey?: string
   version?: number
+  createdAt?: string
+  updatedAt?: string
   completedAt?: string
   subject?: string
   position?: string
+}
+
+interface AuthScopeSnapshot {
+  loginGeneration: symbol
+  userId: string
+  serverDeviceId: string
+}
+
+function tryCaptureAuthScope(): AuthScopeSnapshot | null {
+  const authStore = useAuthStore()
+  if (!authStore.isAuthenticated || !authStore.user?.id || !authStore.serverDeviceId) return null
+  return {
+    loginGeneration: authStore.loginGeneration,
+    userId: authStore.user.id,
+    serverDeviceId: authStore.serverDeviceId,
+  }
+}
+
+function captureAuthScope(): AuthScopeSnapshot {
+  const scope = tryCaptureAuthScope()
+  if (!scope) {
+    throw new Error('Tasks require an authenticated user and device')
+  }
+  return scope
+}
+
+function isCurrentAuthScope(scope: AuthScopeSnapshot): boolean {
+  const authStore = useAuthStore()
+  return authStore.isAuthenticated
+    && authStore.loginGeneration === scope.loginGeneration
+    && authStore.user?.id === scope.userId
+    && authStore.serverDeviceId === scope.serverDeviceId
+}
+
+function parseTimestampMs(value?: string | null): number | null {
+  if (!value) return null
+  const trimmed = value.trim()
+  if (!trimmed) return null
+  const parsed = Date.parse(trimmed)
+  return Number.isFinite(parsed) ? parsed : null
+}
+
+function isSameScheduledInstant(left?: string | null, right?: string | null): boolean {
+  const normalizedLeft = left?.trim() || undefined
+  const normalizedRight = right?.trim() || undefined
+  if (Object.is(normalizedLeft, normalizedRight)) return true
+  const leftMs = parseTimestampMs(normalizedLeft)
+  const rightMs = parseTimestampMs(normalizedRight)
+  return leftMs !== null && rightMs !== null && leftMs === rightMs
 }
 
 export interface TimeSlot {
@@ -145,6 +197,8 @@ function toTaskModel(input: TaskInput): TaskModel {
     location: input.location?.trim() || undefined,
     sortKey: input.sortKey ?? input.position,
     version: input.version ?? 0,
+    ...(input.createdAt !== undefined ? { createdAt: input.createdAt } : {}),
+    ...(input.updatedAt !== undefined ? { updatedAt: input.updatedAt } : {}),
     ...(completedAt !== undefined ? { completedAt } : {}),
     deletedAt: null,
   }
@@ -264,6 +318,7 @@ export const useTaskStore = defineStore('task', () => {
   const timeSlots = ref<TimeSlot[]>(generateTimeSlots())
   const currentNow = ref<Date>(new Date())
   let scheduleMutationQueue: Promise<void> = Promise.resolve()
+  let loadSeq = 0
 
   function withScheduleMutation<T>(operation: () => Promise<T>): Promise<T> {
     const result = scheduleMutationQueue.then(operation, operation)
@@ -310,20 +365,28 @@ export const useTaskStore = defineStore('task', () => {
 
   async function recoverOverdueTasks(): Promise<void> {
     if (!isLoading.value && useAuthStore().isAuthenticated) {
+      const scope = tryCaptureAuthScope()
+      if (!scope) return
       syncOverdueSuppressionScope()
       const endedTaskIds = allTasks.value
         .filter((task) => isOverdueTask(task) && !pendingRejectedOverdueTokens.has(task.id) && !isOverdueSuppressed(task))
         .map((task) => task.id)
       for (const taskId of endedTaskIds) {
+        if (!isCurrentAuthScope(scope)) break
         try {
           await withScheduleMutation(async () => {
-            const repo = await repository()
+            if (!isCurrentAuthScope(scope)) return
+            const repo = await repository(scope)
+            if (!isCurrentAuthScope(scope)) return
             const [localRow, unresolved] = await Promise.all([
               repo.read<TaskView>('TASK', taskId),
               repo.listUnresolved('TASK'),
             ])
-            const existingMutation = unresolved.find((mutation) => mutation.resourceId === taskId)
-            if (existingMutation && existingMutation.status !== 'pending') return
+            if (!isCurrentAuthScope(scope)) return
+            const hasNonPendingMutation = unresolved.some(
+              (mutation) => mutation.resourceId === taskId && mutation.status !== 'pending',
+            )
+            if (hasNonPendingMutation) return
 
             const current = findTask(taskId)
             const localModel = localRow ? dtoFromLocal(localRow.value) : null
@@ -344,9 +407,10 @@ export const useTaskStore = defineStore('task', () => {
               expectedLocalVersion: localRow.version,
               rejectIfNonPendingMutation: true,
               requireActiveResource: true,
-            })
+            }, scope)
           })
         } catch (error) {
+          if (!isCurrentAuthScope(scope)) return
           if (error instanceof LocalConflictError) await loadLocalTasks()
           // Keep scanning so one local persistence failure cannot starve later tasks.
         }
@@ -367,30 +431,57 @@ export const useTaskStore = defineStore('task', () => {
   }
 
   let lastDayCode = getTodayDayCode()
-  if (typeof window !== 'undefined') {
-    window.setInterval(() => {
-      const now = new Date()
-      currentNow.value = now
-      const currentDayCode = getTodayDayCode()
+  let minuteTickTimer: number | null = null
+  let minuteIntervalId: number | null = null
+  let isDisposed = false
 
-      // Auto-switch timeline to today if the day rolls over and we were looking at yesterday
-      if (currentDayCode !== lastDayCode) {
-        if (selectedDay.value === lastDayCode) {
-          selectedDay.value = currentDayCode
-          rebuildSchedule()
-        }
-        lastDayCode = currentDayCode
+  function syncCurrentNow(options: { recoverOverdue?: boolean } = {}): Date {
+    const now = new Date()
+    currentNow.value = now
+    const currentDayCode = getTodayDayCode()
+
+    // Auto-switch timeline to today if the day rolls over and we were looking at yesterday
+    if (currentDayCode !== lastDayCode) {
+      if (selectedDay.value === lastDayCode) {
+        selectedDay.value = currentDayCode
+        rebuildSchedule()
       }
+      lastDayCode = currentDayCode
+    }
 
-      updateCurrentSlot()
+    updateCurrentSlot()
+    if (options.recoverOverdue) {
       void recoverOverdueTasks()
-    }, 60_000)
+    }
+    return now
   }
 
-  async function repository(): Promise<LocalRepository> {
-    const authStore = useAuthStore()
-    if (!authStore.user?.id || !authStore.serverDeviceId) throw new Error('Tasks require an authenticated user and device')
-    return getLocalRepository(authStore.user.id, authStore.serverDeviceId)
+  function scheduleAlignedMinuteTick(): void {
+    if (isDisposed || typeof window === 'undefined') return
+    if (typeof window.setTimeout === 'function' && typeof window.clearTimeout === 'function') {
+      const delayMs = 60_000 - (Date.now() % 60_000) + 50
+      minuteTickTimer = window.setTimeout(() => {
+        minuteTickTimer = null
+        if (isDisposed) return
+        syncCurrentNow({ recoverOverdue: true })
+        scheduleAlignedMinuteTick()
+      }, delayMs)
+      return
+    }
+    if (typeof window.setInterval === 'function') {
+      minuteIntervalId = window.setInterval(() => {
+        syncCurrentNow({ recoverOverdue: true })
+      }, 60_000)
+    }
+  }
+
+  if (typeof window !== 'undefined') {
+    scheduleAlignedMinuteTick()
+  }
+
+  async function repository(scope?: AuthScopeSnapshot): Promise<LocalRepository> {
+    const resolved = scope ?? captureAuthScope()
+    return getLocalRepository(resolved.userId, resolved.serverDeviceId)
   }
 
   function rebuildSchedule(targetDateKey?: string): void {
@@ -435,23 +526,25 @@ export const useTaskStore = defineStore('task', () => {
   }
 
   watch(() => useAuthStore().loginGeneration, () => {
+    loadSeq += 1
     allTasks.value = []
+    isLoading.value = false
     lastError.value = null
+    suppressedOverdueFingerprints.clear()
+    pendingRejectedOverdueTokens.clear()
+    suppressedOverdueScopeKey = ''
     rebuildSchedule()
   }, { flush: 'sync' })
 
   async function loadLocalTasks(): Promise<Task[]> {
-    const authStore = useAuthStore()
-    const generation = authStore.loginGeneration
-    const userId = authStore.user?.id
-    const deviceId = authStore.serverDeviceId
-    const isCurrentScope = (): boolean => authStore.loginGeneration === generation
-      && authStore.user?.id === userId
-      && authStore.serverDeviceId === deviceId
+    const scope = tryCaptureAuthScope()
+    if (!scope) return []
+    const seq = ++loadSeq
     try {
-      const repo = await repository()
+      const repo = await repository(scope)
       const rows = await repo.list<TaskView>('TASK', { includeDeleted: false })
-      if (!isCurrentScope()) return []
+      if (!isCurrentAuthScope(scope)) return []
+      if (seq !== loadSeq) return allTasks.value
       const local = rows.flatMap((row) => {
         const model = dtoFromLocal(row.value)
         if (!model) return []
@@ -465,7 +558,8 @@ export const useTaskStore = defineStore('task', () => {
       rebuildSchedule()
       return local
     } catch (error) {
-      if (!isCurrentScope()) return []
+      if (!isCurrentAuthScope(scope)) return []
+      if (seq !== loadSeq) return allTasks.value
       lastError.value = error instanceof Error ? error.message : '任务本地缓存加载失败'
       rebuildSchedule()
       return allTasks.value
@@ -473,20 +567,28 @@ export const useTaskStore = defineStore('task', () => {
   }
 
   async function fetchTasks(): Promise<Task[]> {
+    const scope = tryCaptureAuthScope()
+    if (!scope) return []
     isLoading.value = true
     lastError.value = null
     try {
       await loadLocalTasks()
+      if (!isCurrentAuthScope(scope)) return []
       isLoading.value = false
       await recoverOverdueTasks()
+      if (!isCurrentAuthScope(scope)) return []
       useSyncStore().requestBackgroundSync('read')
       return allTasks.value
     } finally {
-      isLoading.value = false
+      if (isCurrentAuthScope(scope)) {
+        isLoading.value = false
+      }
     }
   }
 
-  subscribeProjectionChange((change) => {
+  const unsubscribeProjection = subscribeProjectionChange((change) => {
+    const scope = tryCaptureAuthScope()
+    if (!scope) return
     if (change.rejectedTaskIds && change.rejectedTaskIds.size > 0) {
       const eventScopeKey = syncOverdueSuppressionScope()
       const ids = [...change.rejectedTaskIds]
@@ -494,6 +596,7 @@ export const useTaskStore = defineStore('task', () => {
         pendingRejectedOverdueTokens.set(id, (pendingRejectedOverdueTokens.get(id) ?? 0) + 1)
       }
       void loadLocalTasks().then(() => {
+        if (!isCurrentAuthScope(scope)) return
         if (syncOverdueSuppressionScope() === eventScopeKey) {
           for (const id of ids) {
             const rejectedTask = allTasks.value.find((task) => task.id === id)
@@ -508,7 +611,10 @@ export const useTaskStore = defineStore('task', () => {
       return
     }
     if (change.resourceTypes.has('TASK')) {
-      void loadLocalTasks().then(() => recoverOverdueTasks())
+      void loadLocalTasks().then(() => {
+        if (!isCurrentAuthScope(scope)) return
+        return recoverOverdueTasks()
+      })
     }
   })
 
@@ -524,27 +630,30 @@ export const useTaskStore = defineStore('task', () => {
     mutationType: 'CREATE' | 'UPDATE' | 'DELETE',
     payload: Record<string, unknown>,
     options: TaskWritePreconditions = {},
+    scope?: AuthScopeSnapshot,
   ): Promise<Task> {
+    const authScope = scope ?? captureAuthScope()
+    if (!isCurrentAuthScope(authScope)) {
+      throw new Error('登录状态已切换，操作已取消')
+    }
     const assertScheduleMutationAllowed = () => {
       if (mutationType === 'DELETE') return
       const current = findTask(model.id)
-      const getEffectiveTime = (value?: string | null) => {
-        if (!value) return null
-        const parsed = Date.parse(value)
-        return Number.isFinite(parsed) ? parsed : null
-      }
       const scheduleChanged = !current
-        || getEffectiveTime(current.scheduledAt) !== getEffectiveTime(model.scheduledAt)
+        || !isSameScheduledInstant(current.scheduledAt, model.scheduledAt)
         || (current.status === 'cancelled' && model.status !== 'CANCELLED')
       if (scheduleChanged && model.scheduledAt && model.status !== 'CANCELLED' && model.status !== 'DONE') {
-        if (!current || getEffectiveTime(current.scheduledAt) !== getEffectiveTime(model.scheduledAt)) {
+        if (!current || !isSameScheduledInstant(current.scheduledAt, model.scheduledAt)) {
           assertScheduledAtIsNotPast(model.scheduledAt)
         }
       }
     }
     assertScheduleMutationAllowed()
     const task = toPresentationTask(model, mutationType === 'CREATE' ? 'pending_create' : mutationType === 'UPDATE' ? 'pending_update' : 'pending_delete')
-    const repo = await repository()
+    const repo = await repository(authScope)
+    if (!isCurrentAuthScope(authScope)) {
+      throw new Error('登录状态已切换，操作已取消')
+    }
     // Revalidate after repository initialization: another projection refresh may
     // have arrived while the local database was opening.
     assertScheduleMutationAllowed()
@@ -557,20 +666,28 @@ export const useTaskStore = defineStore('task', () => {
       ...options,
       mutation: clientMutation(model.id, mutationType, model.version, payload),
     })
-    replaceInMemory(task)
+    if (!isCurrentAuthScope(authScope)) return task
+    loadSeq += 1
+    if (mutationType !== 'DELETE') {
+      replaceInMemory(task)
+    }
     scheduleSync()
     return task
   }
 
   async function addTask(input: TaskInput): Promise<string> {
+    const scope = captureAuthScope()
     return withScheduleMutation(async () => {
+      if (!isCurrentAuthScope(scope)) {
+        throw new Error('登录状态已切换，操作已取消')
+      }
       const rawDueAt = input.dueAt
       const model = toTaskModel({
         ...input,
         dueAt: normalizeDueAtForUserInput(rawDueAt),
       })
       const payload = createPayload(model)
-      await persistOffline(model, 'CREATE', payload as unknown as Record<string, unknown>)
+      await persistOffline(model, 'CREATE', payload as unknown as Record<string, unknown>, {}, scope)
       return model.id
     })
   }
@@ -578,12 +695,16 @@ export const useTaskStore = defineStore('task', () => {
   async function updateTaskModel(
     model: TaskModel,
     options: TaskWritePreconditions = {},
+    scope?: AuthScopeSnapshot,
   ): Promise<void> {
+    const authScope = scope ?? captureAuthScope()
     const payload = updatePayload(model)
     try {
-      await persistOffline(model, 'UPDATE', payload as unknown as Record<string, unknown>, options)
+      await persistOffline(model, 'UPDATE', payload as unknown as Record<string, unknown>, options, authScope)
     } catch (error) {
-      lastError.value = error instanceof Error ? error.message : '任务本地保存失败'
+      if (isCurrentAuthScope(authScope)) {
+        lastError.value = error instanceof Error ? error.message : '任务本地保存失败'
+      }
       throw error
     }
   }
@@ -593,29 +714,41 @@ export const useTaskStore = defineStore('task', () => {
   }
 
   async function updateTaskStatus(taskId: string, newStatus: TaskPresentationStatus): Promise<void> {
+    const scope = captureAuthScope()
     return withScheduleMutation(async () => {
+      if (!isCurrentAuthScope(scope)) {
+        throw new Error('登录状态已切换，操作已取消')
+      }
       const current = findTask(taskId)
-      if (!current) return
+      if (!current) {
+        throw new Error('任务已不存在或已被删除')
+      }
       if (newStatus !== 'completed' && isScheduledCompletionLocked(current)) {
         throw new Error('已结束的排期任务不能取消完成状态')
       }
       const model = toTaskModel({ ...current, status: newStatus, scheduledAt: current.scheduledAt })
       model.version = current.version
-      await updateTaskModel(model)
+      await updateTaskModel(model, {}, scope)
     })
   }
 
   async function scheduleTask(taskId: string, scheduledAt: string, durationMinutes?: number): Promise<void> {
+    const scope = captureAuthScope()
     return withScheduleMutation(async () => {
+      if (!isCurrentAuthScope(scope)) {
+        throw new Error('登录状态已切换，操作已取消')
+      }
       const current = findTask(taskId)
-      if (!current) return
-      if (isCompletedTask(current) || current.status === 'cancelled' || isScheduledCompletionLocked(current)) {
+      if (!current) {
+        throw new Error('任务已不存在或已被删除')
+      }
+      if (isCompletedTask(current) || current.status === 'cancelled' || isScheduledIntervalEnded(current)) {
         throw new Error('已完成或已锁定的任务不能调整排期')
       }
       assertScheduledAtIsNotPast(scheduledAt)
       const nextDuration = durationMinutes === undefined
         ? current.durationMinutes
-        : Math.max(WEEK_SNAP_MINUTES, Math.round(durationMinutes))
+        : Math.max(MIN_TASK_DURATION_MINUTES, Math.round(durationMinutes))
       const model = toTaskModel({
         ...current,
         scheduledAt,
@@ -623,7 +756,7 @@ export const useTaskStore = defineStore('task', () => {
         status: current.status,
       })
       model.version = current.version
-      await updateTaskModel(model)
+      await updateTaskModel(model, {}, scope)
     })
   }
 
@@ -639,24 +772,35 @@ export const useTaskStore = defineStore('task', () => {
       scheduledAt?: string | null
     },
   ): Promise<void> {
+    const scope = captureAuthScope()
     return withScheduleMutation(async () => {
+      if (!isCurrentAuthScope(scope)) {
+        throw new Error('登录状态已切换，操作已取消')
+      }
       const current = findTask(taskId)
-      if (!current) return
+      if (!current) {
+        throw new Error('任务已不存在或已被删除')
+      }
       const hasDueAtChange = Object.prototype.hasOwnProperty.call(changes, 'dueAt')
         && !Object.is(changes.dueAt, current.dueAt)
       const hasSubjectChange = Object.prototype.hasOwnProperty.call(changes, 'subjectId')
       const hasLocationChange = Object.prototype.hasOwnProperty.call(changes, 'location')
       const hasScheduledAtChange = Object.prototype.hasOwnProperty.call(changes, 'scheduledAt')
-        && !Object.is(changes.scheduledAt, current.scheduledAt)
+        && !isSameScheduledInstant(changes.scheduledAt, current.scheduledAt)
       const nextDuration = changes.durationMinutes ?? current.durationMinutes
       const hasDurationChange = Object.prototype.hasOwnProperty.call(changes, 'durationMinutes')
         && nextDuration !== current.durationMinutes
       if ((hasScheduledAtChange || (current.scheduledAt && hasDurationChange))
-        && (isCompletedTask(current) || current.status === 'cancelled' || isScheduledCompletionLocked(current))) {
+        && (isCompletedTask(current) || current.status === 'cancelled' || isScheduledIntervalEnded(current))) {
         throw new Error('已完成或已锁定的任务不能调整排期')
       }
       if (hasScheduledAtChange && changes.scheduledAt && !isCompletedTask(current) && current.status !== 'cancelled') {
         assertScheduledAtIsNotPast(changes.scheduledAt)
+      }
+      if (!hasScheduledAtChange && current.scheduledAt && hasDurationChange && !isCompletedTask(current) && current.status !== 'cancelled') {
+        if (isScheduledIntervalEnded({ scheduledAt: current.scheduledAt, durationMinutes: nextDuration })) {
+          throw new Error('结束时间不能早于当前时间')
+        }
       }
       const model = toTaskModel({
         ...current,
@@ -670,16 +814,26 @@ export const useTaskStore = defineStore('task', () => {
         status: current.status,
       })
       model.version = current.version
-      await updateTaskModel(model)
+      await updateTaskModel(model, {}, scope)
     })
   }
 
   async function unscheduleTask(taskId: string): Promise<void> {
+    const scope = captureAuthScope()
     return withScheduleMutation(async () => {
+      if (!isCurrentAuthScope(scope)) {
+        throw new Error('登录状态已切换，操作已取消')
+      }
       const current = findTask(taskId)
-      if (!current?.scheduledAt) return
-      if (isCompletedTask(current) || current.status === 'cancelled' || isScheduledCompletionLocked(current)) {
+      if (!current) {
+        throw new Error('任务已不存在或已被删除')
+      }
+      if (!current.scheduledAt) return
+      if (isCompletedTask(current)) {
         throw new Error('已完成的排期任务已固定，不能移回待办')
+      }
+      if (current.status === 'cancelled' || isScheduledIntervalEnded(current)) {
+        throw new Error('已结束或已取消的排期任务不能移回待办')
       }
       const model = toTaskModel({
         ...current,
@@ -687,18 +841,25 @@ export const useTaskStore = defineStore('task', () => {
         status: current.status,
       })
       model.version = current.version
-      await updateTaskModel(model)
+      await updateTaskModel(model, {}, scope)
     })
   }
 
   async function deleteTask(id: string): Promise<void> {
+    const scope = captureAuthScope()
     return withScheduleMutation(async () => {
+      if (!isCurrentAuthScope(scope)) {
+        throw new Error('登录状态已切换，操作已取消')
+      }
       const task = findTask(id)
-      if (!task) return
+      if (!task) {
+        throw new Error('任务已不存在或已被删除')
+      }
       const model = toTaskModel(task)
       model.version = task.version
       model.deletedAt = new Date().toISOString()
-      await persistOffline(model, 'DELETE', { id })
+      await persistOffline(model, 'DELETE', { id }, {}, scope)
+      if (!isCurrentAuthScope(scope)) return
       allTasks.value = allTasks.value.filter((item) => item.id !== id)
       rebuildSchedule()
     })
@@ -709,7 +870,49 @@ export const useTaskStore = defineStore('task', () => {
   const completedCount = computed(() => allTasks.value.filter((task) => isCompletedTask(task)).length)
   const pendingCount = computed(() => pendingTasks.value.length)
 
-  if (typeof window !== 'undefined') window.addEventListener('online', () => { void fetchTasks() })
+  const handleOnline = (): void => {
+    if (useAuthStore().isAuthenticated) {
+      void fetchTasks()
+    }
+  }
+  const handleFocus = (): void => {
+    if (useAuthStore().isAuthenticated) {
+      syncCurrentNow({ recoverOverdue: true })
+    }
+  }
+  const handleVisibilityChange = (): void => {
+    if (typeof document !== 'undefined' && document.visibilityState === 'visible' && useAuthStore().isAuthenticated) {
+      syncCurrentNow({ recoverOverdue: true })
+    }
+  }
+
+  if (typeof window !== 'undefined') {
+    window.addEventListener('online', handleOnline)
+    window.addEventListener('focus', handleFocus)
+  }
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', handleVisibilityChange)
+  }
+
+  onScopeDispose(() => {
+    isDisposed = true
+    if (typeof window !== 'undefined') {
+      if (minuteTickTimer !== null && typeof window.clearTimeout === 'function') {
+        window.clearTimeout(minuteTickTimer)
+      }
+      if (minuteIntervalId !== null && typeof window.clearInterval === 'function') {
+        window.clearInterval(minuteIntervalId)
+      }
+      window.removeEventListener('online', handleOnline)
+      window.removeEventListener('focus', handleFocus)
+    }
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', handleVisibilityChange)
+    }
+    minuteTickTimer = null
+    minuteIntervalId = null
+    unsubscribeProjection()
+  })
 
   return {
     pendingTasks,
@@ -721,6 +924,7 @@ export const useTaskStore = defineStore('task', () => {
     currentNow,
     completedCount,
     pendingCount,
+    syncCurrentNow,
     loadLocalTasks,
     fetchTasks,
     setSelectedDay,
