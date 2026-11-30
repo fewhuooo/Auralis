@@ -30,7 +30,7 @@ public class SubjectStatsQueryRepository {
     }
 
     public TaskCounts taskCounts(UUID userId, UUID subjectId) {
-        return jdbcTemplate.queryForObject("select count(*), "
+        return jdbcTemplate.queryForObject("select coalesce(sum(case when t.status != 'CANCELLED' then 1 else 0 end), 0), "
                         + "coalesce(sum(case when t.status = 'TODO' then 1 else 0 end), 0), "
                         + "coalesce(sum(case when t.status = 'IN_PROGRESS' then 1 else 0 end), 0), "
                         + "coalesce(sum(case when t.status = 'DONE' then 1 else 0 end), 0), "

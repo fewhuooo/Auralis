@@ -21,7 +21,7 @@ public class StatsQueryRepository {
     }
 
     public long activeTasks(UUID userId) {
-        return count("select count(*) from tasks where user_id = ? and deleted_at is null", userId);
+        return count("select count(*) from tasks where user_id = ? and deleted_at is null and status in ('TODO', 'IN_PROGRESS')", userId);
     }
 
     public long activeSources(UUID userId) {
@@ -74,7 +74,7 @@ public class StatsQueryRepository {
     }
 
     public long createdKnowledge(UUID userId, Instant from, Instant to) {
-        return count("select count(*) from knowledge_blocks where user_id = ? and created_at >= ? and created_at < ?",
+        return count("select count(*) from knowledge_blocks where user_id = ? and deleted_at is null and created_at >= ? and created_at < ?",
                 userId, from, to);
     }
 

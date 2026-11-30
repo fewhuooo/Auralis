@@ -115,7 +115,7 @@ class SubjectStatsTests {
         assertThat(overview.path("newLearningCount").intValue()).isEqualTo(2);
         assertThat(overview.path("dueReviewCount").intValue()).isEqualTo(1);
         assertThat(overview.path("scheduledReviewCount").intValue()).isEqualTo(2);
-        assertThat(overview.path("activeTaskCount").intValue()).isEqualTo(6);
+        assertThat(overview.path("activeTaskCount").intValue()).isEqualTo(5);
         assertThat(overview.path("todoTaskCount").intValue()).isEqualTo(2);
         assertThat(overview.path("inProgressTaskCount").intValue()).isEqualTo(1);
         assertThat(overview.path("doneTaskCount").intValue()).isEqualTo(2);
