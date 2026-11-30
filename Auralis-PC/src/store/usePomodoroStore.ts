@@ -1,4 +1,4 @@
-import { computed, ref, watch } from 'vue'
+import { computed, onScopeDispose, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
 import type { SyncRequestScopeTicket } from '@/api/request'
 import { ApiProblemError } from '@/api/httpError'
@@ -21,18 +21,44 @@ import {
 import type { FocusSessionRecord, FocusSessionRepository } from '@/services/focusSessionRepository'
 import { uuidv7 } from '@/utils/uuid'
 
-function currentScope(authStore: ReturnType<typeof useAuthStore>): { token: string; userId: string; deviceId: string; sessionId: string } | null {
+interface PomodoroScope {
+  token: string
+  userId: string
+  deviceId: string
+  sessionId: string
+  loginGeneration: symbol
+}
+
+function currentScope(authStore: ReturnType<typeof useAuthStore>): PomodoroScope | null {
   const userId = authStore.user?.id
   const deviceId = authStore.serverDeviceId
   const sessionId = authStore.sessionId
   if (!authStore.isAuthenticated || !userId || !deviceId || !sessionId) return null
-  return { token: `${userId}\u0000${deviceId}\u0000${sessionId}`, userId, deviceId, sessionId }
+  return {
+    token: `${userId}\u0000${deviceId}\u0000${sessionId}`,
+    userId,
+    deviceId,
+    sessionId,
+    loginGeneration: authStore.loginGeneration,
+  }
+}
+
+function scopesMatch(left: PomodoroScope | null, right: PomodoroScope | null): boolean {
+  if (!left || !right) return left === right
+  return left.token === right.token && left.loginGeneration === right.loginGeneration
 }
 
 interface FocusFlushFlight {
-  scopeToken: string
+  scope: PomodoroScope
   requested: boolean
+  canContinueChecks: Array<() => boolean>
   promise: Promise<number>
+}
+
+interface DetachedPomodoroSnapshot {
+  repository: FocusSessionRepository
+  runtime: PomodoroRuntimeState
+  nowMs: number
 }
 
 export const usePomodoroStore = defineStore('pomodoro', () => {
@@ -45,10 +71,14 @@ export const usePomodoroStore = defineStore('pomodoro', () => {
   const syncRevision = ref(0)
 
   let repository: FocusSessionRepository | null = null
-  let activeScopeToken: string | null = null
+  let activeScope: PomodoroScope | null = null
   let ticker: ReturnType<typeof setInterval> | null = null
-  let initializing: Promise<void> | null = null
+  let minuteTimer: number | null = null
+  let minuteTimerUsesInterval = false
+  let isDisposed = false
+  let initializing: { scope: PomodoroScope; promise: Promise<void> } | null = null
   let scopeQueue: Promise<void> = Promise.resolve()
+  const detachedSnapshots: DetachedPomodoroSnapshot[] = []
   let transitionInProgress = false
   let transitionQueue: Promise<void> = Promise.resolve()
   let flushFlight: FocusFlushFlight | null = null
@@ -61,17 +91,77 @@ export const usePomodoroStore = defineStore('pomodoro', () => {
   const pendingFocusSeconds = computed(() => pendingSessions.value.reduce((sum, session) => sum + session.durationSeconds, 0))
   const pendingCompletedCount = computed(() => pendingSessions.value.filter((session) => session.completed).length)
 
+  function isScopeCurrent(expectedScope: PomodoroScope | null): boolean {
+    return expectedScope !== null
+      && scopesMatch(activeScope, expectedScope)
+      && scopesMatch(currentScope(authStore), expectedScope)
+  }
+
+  function applySessions(sessions: FocusSessionRecord[]): void {
+    localSessions.value = sessions
+    pendingSessions.value = sessions
+      .filter((session) => session.syncStatus === 'pending')
+      .map(({ syncStatus: _syncStatus, ...event }) => event)
+  }
+
   function stopTicker(): void {
     if (ticker) clearInterval(ticker)
     ticker = null
   }
 
   function startTicker(): void {
-    if (ticker || runtime.value.runStartedAtMs === null) return
+    if (isDisposed || ticker || runtime.value.runStartedAtMs === null) return
     ticker = setInterval(() => {
       clockNow.value = Date.now()
       void processTick()
     }, 250)
+  }
+
+  function clearMinuteClock(): void {
+    if (minuteTimer === null) return
+    if (typeof window !== 'undefined') {
+      if (minuteTimerUsesInterval) {
+        if (typeof window.clearInterval === 'function') window.clearInterval(minuteTimer)
+      } else if (typeof window.clearTimeout === 'function') {
+        window.clearTimeout(minuteTimer)
+      }
+    }
+    minuteTimer = null
+    minuteTimerUsesInterval = false
+  }
+
+  function scheduleMinuteClock(): void {
+    clearMinuteClock()
+    if (isDisposed || typeof window === 'undefined') return
+    if (typeof window.setTimeout === 'function' && typeof window.clearTimeout === 'function') {
+      const now = Date.now()
+      const delay = Math.max(1000, 60_000 - (now % 60_000) + 50)
+      minuteTimerUsesInterval = false
+      minuteTimer = window.setTimeout(() => {
+        minuteTimer = null
+        if (isDisposed) return
+        clockNow.value = Date.now()
+        scheduleMinuteClock()
+      }, delay)
+      return
+    }
+    if (typeof window.setInterval === 'function') {
+      minuteTimerUsesInterval = true
+      minuteTimer = window.setInterval(() => {
+        if (!isDisposed) clockNow.value = Date.now()
+      }, 60_000)
+    }
+  }
+
+  function clearLiveState(nowMs = Date.now()): void {
+    stopTicker()
+    repository = null
+    activeScope = null
+    isReady.value = false
+    runtime.value = createPomodoroRuntime()
+    clockNow.value = nowMs
+    pendingSessions.value = []
+    localSessions.value = []
   }
 
   async function serializeTransition<T>(operation: () => Promise<T>): Promise<T> {
@@ -86,44 +176,58 @@ export const usePomodoroStore = defineStore('pomodoro', () => {
     }
   }
 
-  function refreshLocalSessions(): Promise<void> {
-    const scopedRepository = repository
-    const scopeToken = activeScopeToken
-    if (!scopedRepository) return Promise.resolve()
-    return scopedRepository.listSessions().then((sessions) => {
-      if (activeScopeToken !== scopeToken || currentScope(authStore)?.token !== scopeToken) return
-      localSessions.value = sessions
-      pendingSessions.value = sessions
-        .filter((session) => session.syncStatus === 'pending')
-        .map(({ syncStatus: _syncStatus, ...event }) => event)
-    })
+  async function refreshLocalSessions(
+    expectedScope: PomodoroScope | null = activeScope,
+    scopedRepository: FocusSessionRepository | null = repository,
+  ): Promise<void> {
+    if (!scopedRepository || !expectedScope || !isScopeCurrent(expectedScope)) return
+    const sessions = await scopedRepository.listSessions()
+    if (isDisposed || !isScopeCurrent(expectedScope)) return
+    applySessions(sessions)
   }
 
-  async function persistTransition(nextRuntime: PomodoroRuntimeState, finalizedSession?: FocusSessionEvent): Promise<void> {
-    if (!repository) throw new Error('FOCUS_SESSION_REPOSITORY_UNAVAILABLE')
-    if (finalizedSession) await repository.finalize(nextRuntime, finalizedSession)
-    else await repository.saveRuntime(nextRuntime)
+  async function persistTransition(
+    nextRuntime: PomodoroRuntimeState,
+    finalizedSession?: FocusSessionEvent,
+    expectedScope: PomodoroScope | null = activeScope,
+    scopedRepository: FocusSessionRepository | null = repository,
+  ): Promise<boolean> {
+    if (!scopedRepository || !expectedScope || !isScopeCurrent(expectedScope)) {
+      throw new Error('FOCUS_SESSION_REPOSITORY_UNAVAILABLE')
+    }
+    if (finalizedSession) await scopedRepository.finalize(nextRuntime, finalizedSession)
+    else await scopedRepository.saveRuntime(nextRuntime)
+    if (isDisposed || !isScopeCurrent(expectedScope)) return false
+
     runtime.value = nextRuntime
     clockNow.value = Date.now()
-    await refreshLocalSessions()
+    await refreshLocalSessions(expectedScope, scopedRepository)
+    if (isDisposed || !isScopeCurrent(expectedScope)) return false
+
     if (nextRuntime.runStartedAtMs === null) stopTicker()
     else startTicker()
     if (finalizedSession) {
       void import('@/store/useSyncStore').then(({ useSyncStore }) => {
+        if (isDisposed || !isScopeCurrent(expectedScope)) return
         useSyncStore().requestBackgroundSync('write')
       }).catch((error) => console.error('Failed to schedule focus session sync:', error))
     }
+    return true
   }
 
   async function processTick(): Promise<void> {
-    if (transitionInProgress) return
+    if (transitionInProgress || isDisposed) return
     transitionInProgress = true
     try {
       await serializeTransition(async () => {
-        if (!repository || runtime.value.runStartedAtMs === null) return
+        const expectedScope = activeScope
+        const scopedRepository = repository
+        if (!scopedRepository || !expectedScope || !isScopeCurrent(expectedScope) || runtime.value.runStartedAtMs === null) {
+          return
+        }
         const transition = tickPomodoro(runtime.value, Date.now())
         if (transition.runtime === runtime.value) return
-        await persistTransition(transition.runtime, transition.finalizedSession)
+        await persistTransition(transition.runtime, transition.finalizedSession, expectedScope, scopedRepository)
       })
     } catch (error) {
       console.error('Failed to persist Pomodoro phase transition:', error)
@@ -132,67 +236,152 @@ export const usePomodoroStore = defineStore('pomodoro', () => {
     }
   }
 
-  async function loadScope(scope: { token: string; userId: string; deviceId: string } | null): Promise<void> {
-    await serializeTransition(async () => {
-      if (scope?.token === activeScopeToken && isReady.value) return
-      const previousRepository = repository
-      const previousRuntime = runtime.value
-      const nowMs = Date.now()
-      stopTicker()
-      repository = null
-      activeScopeToken = null
-      isReady.value = false
+  function handleClockWake(): void {
+    if (isDisposed) return
+    clockNow.value = Date.now()
+    if (runtime.value.runStartedAtMs !== null) void processTick()
+    scheduleMinuteClock()
+  }
 
-      if (previousRepository && previousRuntime.activeSession) {
-        const naturalFinish = tickPomodoro(previousRuntime, nowMs)
-        const interruption = naturalFinish.finalizedSession
-          ? naturalFinish
-          : resetPomodoro(previousRuntime, nowMs)
-        try {
-          if (interruption.finalizedSession) {
-            await previousRepository.finalize(interruption.runtime, interruption.finalizedSession)
-          } else {
-            await previousRepository.saveRuntime(interruption.runtime)
-          }
-        } catch (error) {
-          console.error('Failed to persist Pomodoro session before account scope change:', error)
-          try {
-            await previousRepository.saveRuntime(pausePomodoro(previousRuntime, nowMs))
-          } catch (pauseError) {
-            console.error('Failed to pause Pomodoro runtime before account scope change:', pauseError)
-          }
+  function handleVisibilityChange(): void {
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+    handleClockWake()
+  }
+
+  async function archiveDetachedRuntime(snapshot: DetachedPomodoroSnapshot): Promise<void> {
+    const { repository: previousRepository, runtime: previousRuntime, nowMs } = snapshot
+    if (previousRuntime.activeSession) {
+      const naturalFinish = tickPomodoro(previousRuntime, nowMs)
+      const interruption = naturalFinish.finalizedSession
+        ? naturalFinish
+        : resetPomodoro(previousRuntime, nowMs)
+      try {
+        if (interruption.finalizedSession) {
+          await previousRepository.finalize(interruption.runtime, interruption.finalizedSession)
+        } else {
+          await previousRepository.saveRuntime(interruption.runtime)
         }
-      } else if (previousRepository && previousRuntime.runStartedAtMs !== null) {
+      } catch (error) {
+        console.error('Failed to persist Pomodoro session before account scope change:', error)
+        if (error instanceof Error && error.message === 'FOCUS_SESSION_ID_CONFLICT') return
         try {
           await previousRepository.saveRuntime(pausePomodoro(previousRuntime, nowMs))
-        } catch (error) {
-          console.error('Failed to pause Pomodoro break before account scope change:', error)
+        } catch (pauseError) {
+          console.error('Failed to pause Pomodoro runtime before account scope change:', pauseError)
         }
       }
+      return
+    }
+    if (previousRuntime.runStartedAtMs !== null) {
+      try {
+        await previousRepository.saveRuntime(pausePomodoro(previousRuntime, nowMs))
+      } catch (error) {
+        console.error('Failed to pause Pomodoro break before account scope change:', error)
+      }
+    }
+  }
 
-      runtime.value = createPomodoroRuntime()
-      clockNow.value = nowMs
-      pendingSessions.value = []
-      localSessions.value = []
-      if (!scope) return
+  async function drainDetachedSnapshots(): Promise<void> {
+    while (detachedSnapshots.length > 0) {
+      const batch = detachedSnapshots.splice(0)
+      for (const snapshot of batch) {
+        await archiveDetachedRuntime(snapshot)
+      }
+    }
+  }
+
+  async function loadScope(scope: PomodoroScope | null): Promise<void> {
+    await serializeTransition(async () => {
+      if (isDisposed) return
+      const nowMs = Date.now()
+      if (
+        repository
+        && !scopesMatch(scope, activeScope)
+        && (runtime.value.activeSession || runtime.value.runStartedAtMs !== null)
+      ) {
+        detachedSnapshots.push({ repository, runtime: runtime.value, nowMs })
+        clearLiveState(nowMs)
+      }
+      await drainDetachedSnapshots()
+      if (isDisposed) return
+      if (scopesMatch(scope, activeScope) && isReady.value) return
+
+      clearLiveState(nowMs)
+      if (!scope || !scopesMatch(scope, currentScope(authStore))) return
 
       const nextRepository = await getFocusSessionRepository(scope.userId, scope.deviceId)
-      if (currentScope(authStore)?.token !== scope.token) return
-      repository = nextRepository
-      activeScopeToken = scope.token
-      runtime.value = (await repository.loadRuntime()) ?? createPomodoroRuntime()
-      await refreshLocalSessions()
-      isReady.value = true
+      if (isDisposed || !scopesMatch(scope, currentScope(authStore))) return
 
-      const restoredTransition = tickPomodoro(runtime.value, Date.now())
-      if (restoredTransition.runtime !== runtime.value) {
-        await persistTransition(restoredTransition.runtime, restoredTransition.finalizedSession)
+      let loadedRuntime: PomodoroRuntimeState | null = null
+      let loadedSessions: FocusSessionRecord[] = []
+      try {
+        ;[loadedRuntime, loadedSessions] = await Promise.all([
+          nextRepository.loadRuntime(),
+          nextRepository.listSessions(),
+        ])
+      } catch (error) {
+        console.error('Failed to restore Pomodoro local state, resetting to defaults:', error)
       }
+      if (isDisposed || !scopesMatch(scope, currentScope(authStore))) return
+
+      repository = nextRepository
+      activeScope = scope
+      const initialRuntime = loadedRuntime ?? createPomodoroRuntime()
+      const restoredTransition = tickPomodoro(initialRuntime, Date.now())
+      if (restoredTransition.runtime !== initialRuntime) {
+        let finalized = false
+        try {
+          if (restoredTransition.finalizedSession) {
+            await nextRepository.finalize(restoredTransition.runtime, restoredTransition.finalizedSession)
+          } else {
+            await nextRepository.saveRuntime(restoredTransition.runtime)
+          }
+          finalized = true
+        } catch (error) {
+          console.error('Failed to persist restored Pomodoro phase transition:', error)
+        }
+        if (isDisposed || !scopesMatch(scope, currentScope(authStore))) {
+          if (repository === nextRepository) {
+            repository = null
+            activeScope = null
+            isReady.value = false
+          }
+          return
+        }
+        if (finalized) {
+          try {
+            loadedSessions = await nextRepository.listSessions()
+          } catch (error) {
+            console.error('Failed to refresh Pomodoro sessions after restore transition:', error)
+          }
+          if (isDisposed || !scopesMatch(scope, currentScope(authStore))) {
+            if (repository === nextRepository) {
+              repository = null
+              activeScope = null
+              isReady.value = false
+            }
+            return
+          }
+          if (restoredTransition.finalizedSession) {
+            void import('@/store/useSyncStore').then(({ useSyncStore }) => {
+              if (isDisposed || !isScopeCurrent(scope)) return
+              useSyncStore().requestBackgroundSync('write')
+            }).catch((error) => console.error('Failed to schedule focus session sync:', error))
+          }
+        }
+        runtime.value = finalized ? restoredTransition.runtime : initialRuntime
+      } else {
+        runtime.value = initialRuntime
+      }
+
+      clockNow.value = Date.now()
+      applySessions(loadedSessions)
+      isReady.value = true
       if (runtime.value.runStartedAtMs !== null) startTicker()
     })
   }
 
-  function queueScopeLoad(scope: { token: string; userId: string; deviceId: string } | null): Promise<void> {
+  function queueScopeLoad(scope: PomodoroScope | null): Promise<void> {
     const queued = scopeQueue.then(() => loadScope(scope), () => loadScope(scope))
     scopeQueue = queued.then(() => undefined, () => undefined)
     return queued
@@ -201,41 +390,65 @@ export const usePomodoroStore = defineStore('pomodoro', () => {
   async function ensureReady(): Promise<void> {
     await scopeQueue
     const scope = currentScope(authStore)
-    if (!isReady.value || activeScopeToken !== (scope?.token ?? null)) await queueScopeLoad(scope)
+    if (!isReady.value || !scopesMatch(activeScope, scope)) await queueScopeLoad(scope)
   }
 
   async function initialize(): Promise<void> {
-    if (isReady.value && activeScopeToken === (currentScope(authStore)?.token ?? null)) return
-    if (!initializing) {
-      initializing = ensureReady().finally(() => { initializing = null })
+    while (!isDisposed) {
+      const targetScope = currentScope(authStore)
+      if (isReady.value && scopesMatch(activeScope, targetScope)) return
+      if (!targetScope) {
+        await scopeQueue
+        const nextScope = currentScope(authStore)
+        if (!nextScope || (isReady.value && scopesMatch(activeScope, nextScope))) return
+        continue
+      }
+      if (!initializing || !scopesMatch(initializing.scope, targetScope)) {
+        const flight = {
+          scope: targetScope,
+          promise: ensureReady().finally(() => {
+            if (initializing === flight) initializing = null
+          }),
+        }
+        initializing = flight
+      }
+      const currentFlight = initializing
+      try {
+        await currentFlight.promise
+      } catch (error) {
+        if (scopesMatch(currentScope(authStore), currentFlight.scope)) throw error
+      }
+      if (scopesMatch(currentScope(authStore), currentFlight.scope)) return
     }
-    await initializing
   }
 
   async function flushPending(canContinue: () => boolean = () => true): Promise<number> {
-    const scopeToken = currentScope(authStore)?.token
-    if (!scopeToken || (typeof navigator !== 'undefined' && navigator.onLine === false)) return 0
+    const expectedScope = currentScope(authStore)
+    if (!expectedScope || (typeof navigator !== 'undefined' && navigator.onLine === false)) return 0
     await initialize()
     const scopedRepository = repository
     const requestScope: SyncRequestScopeTicket = {
       key: Symbol('focus-session-sync-scope'),
-      isCurrent: () => activeScopeToken === scopeToken && currentScope(authStore)?.token === scopeToken,
+      isCurrent: () => !isDisposed && isScopeCurrent(expectedScope),
     }
     if (!scopedRepository || !requestScope.isCurrent()) return 0
-    if (flushFlight?.scopeToken === scopeToken) {
+    if (flushFlight && scopesMatch(flushFlight.scope, expectedScope)) {
+      flushFlight.canContinueChecks.push(canContinue)
       flushFlight.requested = true
       return flushFlight.promise
     }
     const flight: FocusFlushFlight = {
-      scopeToken,
+      scope: expectedScope,
       requested: false,
+      canContinueChecks: [canContinue],
       promise: Promise.resolve().then(async () => {
+        const canFlightContinue = () => flight.canContinueChecks.some((check) => check())
         let sent = 0
         do {
           flight.requested = false
           const sentBeforeBatch = sent
           for (const event of await scopedRepository.listPending()) {
-            if (!requestScope.isCurrent() || !canContinue()) break
+            if (!requestScope.isCurrent() || !canFlightContinue()) break
             try {
               await useFocusSessionApi.create(event, requestScope)
             } catch (error) {
@@ -249,10 +462,10 @@ export const usePomodoroStore = defineStore('pomodoro', () => {
             sent += 1
           }
           if (sent > sentBeforeBatch && requestScope.isCurrent()) {
-            await refreshLocalSessions()
+            await refreshLocalSessions(expectedScope, scopedRepository)
             if (requestScope.isCurrent()) syncRevision.value += sent - sentBeforeBatch
           }
-        } while (flight.requested && requestScope.isCurrent() && canContinue())
+        } while (flight.requested && requestScope.isCurrent() && canFlightContinue())
         return sent
       }).finally(() => {
         if (flushFlight === flight) flushFlight = null
@@ -262,18 +475,24 @@ export const usePomodoroStore = defineStore('pomodoro', () => {
     return flight.promise
   }
 
-  async function start(taskId: string | null = null): Promise<void> {
+  async function start(taskId: string | null = null, options?: { focusDurationSeconds?: number }): Promise<void> {
     await initialize()
     await serializeTransition(async () => {
-      if (!repository || activeScopeToken !== (currentScope(authStore)?.token ?? null)) {
+      const expectedScope = activeScope
+      const scopedRepository = repository
+      if (isDisposed || !scopedRepository || !expectedScope || !isScopeCurrent(expectedScope)) {
         throw new Error('FOCUS_SESSION_SCOPE_CHANGED')
       }
-      const nextRuntime = startPomodoro(runtime.value, {
+      const baseRuntime = typeof options?.focusDurationSeconds === 'number'
+        ? setPomodoroFocusDuration(runtime.value, options.focusDurationSeconds)
+        : runtime.value
+      const nextRuntime = startPomodoro(baseRuntime, {
         nowMs: Date.now(),
         taskId,
         clientSessionId: globalThis.crypto?.randomUUID?.() ?? uuidv7(),
       })
-      await repository.saveRuntime(nextRuntime)
+      await scopedRepository.saveRuntime(nextRuntime)
+      if (isDisposed || !isScopeCurrent(expectedScope)) throw new Error('FOCUS_SESSION_SCOPE_CHANGED')
       runtime.value = nextRuntime
       clockNow.value = Date.now()
       startTicker()
@@ -283,38 +502,48 @@ export const usePomodoroStore = defineStore('pomodoro', () => {
   async function pause(): Promise<void> {
     await initialize()
     await serializeTransition(async () => {
-      if (!repository || activeScopeToken !== (currentScope(authStore)?.token ?? null)) return
+      const expectedScope = activeScope
+      const scopedRepository = repository
+      if (isDisposed || !scopedRepository || !expectedScope || !isScopeCurrent(expectedScope)) return
       const nowMs = Date.now()
       const completed = tickPomodoro(runtime.value, nowMs)
       const transition: PomodoroTransition = completed.runtime === runtime.value
         ? { runtime: pausePomodoro(runtime.value, nowMs) }
         : completed
-      if (transition.runtime !== runtime.value) await persistTransition(transition.runtime, transition.finalizedSession)
+      if (transition.runtime !== runtime.value) {
+        await persistTransition(transition.runtime, transition.finalizedSession, expectedScope, scopedRepository)
+      }
     })
   }
 
   async function resume(): Promise<void> {
     await initialize()
     await serializeTransition(async () => {
-      if (!repository || activeScopeToken !== (currentScope(authStore)?.token ?? null)) return
+      const expectedScope = activeScope
+      const scopedRepository = repository
+      if (isDisposed || !scopedRepository || !expectedScope || !isScopeCurrent(expectedScope)) return
       const nowMs = Date.now()
       const completed = tickPomodoro(runtime.value, nowMs)
       const transition: PomodoroTransition = completed.runtime === runtime.value
         ? { runtime: resumePomodoro(runtime.value, nowMs) }
         : completed
-      if (transition.runtime !== runtime.value) await persistTransition(transition.runtime, transition.finalizedSession)
+      if (transition.runtime !== runtime.value) {
+        await persistTransition(transition.runtime, transition.finalizedSession, expectedScope, scopedRepository)
+      }
     })
   }
 
   async function skip(): Promise<void> {
     await initialize()
     await serializeTransition(async () => {
-      if (!repository || activeScopeToken !== (currentScope(authStore)?.token ?? null)) return
+      const expectedScope = activeScope
+      const scopedRepository = repository
+      if (isDisposed || !scopedRepository || !expectedScope || !isScopeCurrent(expectedScope)) return
       const nowMs = Date.now()
       const naturalFinish = tickPomodoro(runtime.value, nowMs)
       const transition = naturalFinish.runtime !== runtime.value ? naturalFinish : skipPomodoro(runtime.value, nowMs)
       if (transition.runtime !== runtime.value || transition.finalizedSession) {
-        await persistTransition(transition.runtime, transition.finalizedSession)
+        await persistTransition(transition.runtime, transition.finalizedSession, expectedScope, scopedRepository)
       }
     })
   }
@@ -322,12 +551,14 @@ export const usePomodoroStore = defineStore('pomodoro', () => {
   async function reset(): Promise<void> {
     await initialize()
     await serializeTransition(async () => {
-      if (!repository || activeScopeToken !== (currentScope(authStore)?.token ?? null)) return
+      const expectedScope = activeScope
+      const scopedRepository = repository
+      if (isDisposed || !scopedRepository || !expectedScope || !isScopeCurrent(expectedScope)) return
       const nowMs = Date.now()
       const naturalFinish = tickPomodoro(runtime.value, nowMs)
       const transition = naturalFinish.runtime !== runtime.value ? naturalFinish : resetPomodoro(runtime.value, nowMs)
       if (transition.runtime !== runtime.value || transition.finalizedSession) {
-        await persistTransition(transition.runtime, transition.finalizedSession)
+        await persistTransition(transition.runtime, transition.finalizedSession, expectedScope, scopedRepository)
       }
     })
   }
@@ -335,10 +566,13 @@ export const usePomodoroStore = defineStore('pomodoro', () => {
   async function setFocusDurationSeconds(seconds: number): Promise<boolean> {
     await initialize()
     return await serializeTransition(async () => {
-      if (!repository || activeScopeToken !== (currentScope(authStore)?.token ?? null)) return false
+      const expectedScope = activeScope
+      const scopedRepository = repository
+      if (isDisposed || !scopedRepository || !expectedScope || !isScopeCurrent(expectedScope)) return false
       const nextRuntime = setPomodoroFocusDuration(runtime.value, seconds)
       if (nextRuntime === runtime.value) return false
-      await repository.saveRuntime(nextRuntime)
+      await scopedRepository.saveRuntime(nextRuntime)
+      if (isDisposed || !isScopeCurrent(expectedScope)) return false
       runtime.value = nextRuntime
       clockNow.value = Date.now()
       return true
@@ -360,17 +594,38 @@ export const usePomodoroStore = defineStore('pomodoro', () => {
   }
 
   watch(
-    () => currentScope(authStore)?.token ?? null,
-    (token) => {
-      const scope = currentScope(authStore)
-      if ((scope?.token ?? null) !== token) return
-      void queueScopeLoad(scope).catch((error) => console.error('Failed to switch Pomodoro account scope:', error))
+    () => currentScope(authStore),
+    (nextScope, previousScope) => {
+      if (isDisposed || scopesMatch(nextScope, previousScope ?? null)) return
+      const nowMs = Date.now()
+      if (repository && (runtime.value.activeSession || runtime.value.runStartedAtMs !== null)) {
+        detachedSnapshots.push({ repository, runtime: runtime.value, nowMs })
+      }
+      clearLiveState(nowMs)
+      void queueScopeLoad(nextScope).catch((error) => console.error('Failed to switch Pomodoro account scope:', error))
     },
+    { flush: 'sync' },
   )
 
-  if (typeof window !== 'undefined') {
-    setInterval(() => { clockNow.value = Date.now() }, 60_000)
+  scheduleMinuteClock()
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('focus', handleClockWake)
   }
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    document.addEventListener('visibilitychange', handleVisibilityChange)
+  }
+
+  onScopeDispose(() => {
+    isDisposed = true
+    stopTicker()
+    clearMinuteClock()
+    if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+      window.removeEventListener('focus', handleClockWake)
+    }
+    if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+      document.removeEventListener('visibilitychange', handleVisibilityChange)
+    }
+  })
 
   return {
     runtime,

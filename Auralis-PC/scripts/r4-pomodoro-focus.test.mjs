@@ -501,6 +501,313 @@ test('corrupt or structurally invalid local runtime recovers to null and allows 
   }
 })
 
+test('initialize during concurrent account switch finishes with the active account and fences late writes', async (t) => {
+  setActivePinia(createPinia())
+  const authStore = useAuthStore()
+  const userA = 'focus-fence-a'
+  const deviceA = 'focus-fence-dev-a'
+  const userB = 'focus-fence-b'
+  const deviceB = 'focus-fence-dev-b'
+
+  const repoA = await getFocusSessionRepository(userA, deviceA)
+  const repoB = await getFocusSessionRepository(userB, deviceB)
+  await repoA.saveRuntime(runtimeModule.createPomodoroRuntime({ focusDurationSeconds: 45 * 60 }))
+  await repoB.saveRuntime(runtimeModule.createPomodoroRuntime({ focusDurationSeconds: 15 * 60 }))
+
+  const origLoadA = repoA.loadRuntime.bind(repoA)
+  const loadAStarted = createDeferred()
+  const releaseLoadA = createDeferred()
+  repoA.loadRuntime = async () => {
+    loadAStarted.resolve()
+    await releaseLoadA.promise
+    return origLoadA()
+  }
+  t.after(() => {
+    releaseLoadA.resolve()
+    repoA.loadRuntime = origLoadA
+  })
+
+  authStore.setSession({
+    user: { id: userA, email: `${userA}@example.test` },
+    tokens: { accessToken: 'tok-a', refreshToken: 'ref-a' },
+    sessionId: 'sess-a',
+    serverDeviceId: deviceA,
+  })
+  const store = usePomodoroStore()
+  t.after(() => store.$dispose())
+
+  const initAPromise = store.initialize()
+  await waitForSignal(loadAStarted.promise, 'Account A loadRuntime start')
+
+  // Switch synchronously to Account B while Account A's loadRuntime is suspended.
+  authStore.setSession({
+    user: { id: userB, email: `${userB}@example.test` },
+    tokens: { accessToken: 'tok-b', refreshToken: 'ref-b' },
+    sessionId: 'sess-b',
+    serverDeviceId: deviceB,
+  })
+  assert.equal(store.isReady, false)
+  const initBPromise = store.initialize()
+
+  releaseLoadA.resolve()
+  await Promise.all([initAPromise, initBPromise])
+
+  assert.equal(store.isReady, true)
+  assert.equal(store.phaseDurationSeconds, 15 * 60)
+
+  // Now stall Account B's saveRuntime inside setFocusDurationSeconds and log out mid-await.
+  const origSaveB = repoB.saveRuntime.bind(repoB)
+  const saveBStarted = createDeferred()
+  const releaseSaveB = createDeferred()
+  repoB.saveRuntime = async (runtime) => {
+    saveBStarted.resolve()
+    await releaseSaveB.promise
+    return origSaveB(runtime)
+  }
+  t.after(() => {
+    releaseSaveB.resolve()
+    repoB.saveRuntime = origSaveB
+  })
+
+  const durationPromise = store.setFocusDurationSeconds(50 * 60)
+  await waitForSignal(saveBStarted.promise, 'Account B saveRuntime start')
+
+  authStore.clearSession()
+  assert.equal(store.isReady, false)
+  releaseSaveB.resolve()
+  assert.equal(await durationPromise, false)
+  assert.equal(store.isReady, false)
+  assert.equal(store.phaseDurationSeconds, 25 * 60)
+})
+
+test('switching away from a running focus session clears live UI immediately and archives previous account session', async (t) => {
+  setActivePinia(createPinia())
+  const authStore = useAuthStore()
+  const userA = 'focus-archive-a'
+  const deviceA = 'focus-archive-dev-a'
+  const userB = 'focus-archive-b'
+  const deviceB = 'focus-archive-dev-b'
+
+  authStore.setSession({
+    user: { id: userA, email: `${userA}@example.test` },
+    tokens: { accessToken: 'tok-aa', refreshToken: 'ref-aa' },
+    sessionId: 'sess-aa',
+    serverDeviceId: deviceA,
+  })
+  const store = usePomodoroStore()
+  t.after(() => store.$dispose())
+
+  await store.start('task-aa', { focusDurationSeconds: 60 * 60 })
+  store.runtime = { ...store.runtime, runStartedAtMs: Date.now() - 5000 }
+  assert.equal(store.isRunning, true)
+  assert.equal(store.phaseDurationSeconds, 3600)
+
+  authStore.setSession({
+    user: { id: userB, email: `${userB}@example.test` },
+    tokens: { accessToken: 'tok-bb', refreshToken: 'ref-bb' },
+    sessionId: 'sess-bb',
+    serverDeviceId: deviceB,
+  })
+  assert.equal(store.isRunning, false)
+  assert.equal(store.runtime.activeSession, null)
+  assert.equal(store.phaseDurationSeconds, 1500)
+
+  await store.initialize()
+  const repoA = await getFocusSessionRepository(userA, deviceA)
+  const sessionsA = await repoA.listSessions()
+  assert.equal(sessionsA.length, 1)
+  assert.equal(sessionsA[0].taskId, 'task-aa')
+  assert.equal(sessionsA[0].completed, false)
+  assert.equal(store.localSessions.length, 0)
+})
+
+test('start applies optional focusDurationSeconds atomically when idle without mutating active or break durations', async (t) => {
+  setActivePinia(createPinia())
+  useAuthStore().setSession({
+    user: { id: 'focus-atomic-user', email: 'atomic@example.test' },
+    tokens: { accessToken: 'tok-atomic', refreshToken: 'ref-atomic' },
+    sessionId: 'sess-atomic',
+    serverDeviceId: 'dev-atomic',
+  })
+  const store = usePomodoroStore()
+  t.after(() => store.$dispose())
+
+  await store.start('task-60m', { focusDurationSeconds: 60 * 60 })
+  assert.equal(store.isRunning, true)
+  assert.equal(store.phaseDurationSeconds, 3600)
+  assert.equal(store.runtime.activeSession?.taskId, 'task-60m')
+
+  await store.pause()
+  await store.skip()
+  assert.equal(store.isBreakPhase, true)
+  const breakDuration = store.phaseDurationSeconds
+  await store.start(null, { focusDurationSeconds: 30 * 60 })
+  assert.equal(store.phaseDurationSeconds, breakDuration)
+})
+
+test('manual flushPending coalescing into paused background flushPending upgrades continuation', async (t) => {
+  const originalAdapter = activeFocusAdapter
+  t.after(() => { activeFocusAdapter = originalAdapter })
+
+  const firstStarted = createDeferred()
+  const releaseFirst = createDeferred()
+  const uploadedIds = []
+  activeFocusAdapter = async (config) => {
+    if (config.url === '/api/auth/me/avatar') return { data: new Blob([]), status: 200, statusText: 'OK', headers: {}, config }
+    if (config.url === '/api/focus-sessions') {
+      const event = JSON.parse(config.data)
+      uploadedIds.push(event.clientSessionId)
+      if (uploadedIds.length === 1) {
+        firstStarted.resolve()
+        await releaseFirst.promise
+      }
+      return { data: {}, status: 200, statusText: 'OK', headers: {}, config }
+    }
+    return { data: {}, status: 200, statusText: 'OK', headers: {}, config }
+  }
+
+  setActivePinia(createPinia())
+  const userId = 'focus-coalesce-user'
+  const deviceId = 'focus-coalesce-dev'
+  const repo = await getFocusSessionRepository(userId, deviceId)
+  const rt = runtimeModule.createPomodoroRuntime()
+  await repo.finalize(rt, {
+    clientSessionId: '01950000-0000-7000-8000-000000000101',
+    taskId: null,
+    startedAt: '2026-10-01T00:00:00.000Z',
+    endedAt: '2026-10-01T00:01:00.000Z',
+    durationSeconds: 60,
+    completed: false,
+  })
+  await repo.finalize(rt, {
+    clientSessionId: '01950000-0000-7000-8000-000000000102',
+    taskId: null,
+    startedAt: '2026-10-01T00:02:00.000Z',
+    endedAt: '2026-10-01T00:03:00.000Z',
+    durationSeconds: 60,
+    completed: false,
+  })
+
+  useAuthStore().setSession({
+    user: { id: userId, email: `${userId}@example.test` },
+    tokens: { accessToken: 'tok-c', refreshToken: 'ref-c' },
+    sessionId: 'sess-c',
+    serverDeviceId: deviceId,
+  })
+  const store = usePomodoroStore()
+  t.after(() => store.$dispose())
+
+  let backgroundAllowed = true
+  const bgFlush = store.flushPending(() => backgroundAllowed)
+  await waitForSignal(firstStarted.promise, 'first coalesced upload')
+  backgroundAllowed = false
+
+  // Manual flush joins the in-flight batch and overrides cancellation.
+  const manualFlush = store.flushPending(() => true)
+
+  releaseFirst.resolve()
+  const [bgUploaded, manualUploaded] = await Promise.all([bgFlush, manualFlush])
+  assert.equal(bgUploaded, 2)
+  assert.equal(manualUploaded, 2)
+  assert.equal(uploadedIds.length, 2)
+  assert.deepEqual(await repo.listPending(), [])
+})
+
+test('visibility and focus wake process overdue ticks and $dispose cleans up timers and listeners', async (t) => {
+  const prevWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  const prevDocument = Object.getOwnPropertyDescriptor(globalThis, 'document')
+  const windowListeners = new Map()
+  const documentListeners = new Map()
+  const activeTimeouts = new Set()
+  const clearedTimeouts = []
+  let timerSeq = 1
+
+  const fakeWindow = {
+    localStorage: globalThis.localStorage,
+    setTimeout(fn) {
+      const id = timerSeq++
+      activeTimeouts.add(id)
+      return id
+    },
+    clearTimeout(id) {
+      activeTimeouts.delete(id)
+      clearedTimeouts.push(id)
+    },
+    addEventListener(type, fn) {
+      const set = windowListeners.get(type) ?? new Set()
+      set.add(fn)
+      windowListeners.set(type, set)
+    },
+    removeEventListener(type, fn) {
+      windowListeners.get(type)?.delete(fn)
+    },
+    dispatchEvent(event) {
+      for (const fn of windowListeners.get(event.type) ?? []) fn.call(fakeWindow, event)
+      return true
+    },
+  }
+  const fakeDocument = {
+    visibilityState: 'visible',
+    addEventListener(type, fn) {
+      const set = documentListeners.get(type) ?? new Set()
+      set.add(fn)
+      documentListeners.set(type, set)
+    },
+    removeEventListener(type, fn) {
+      documentListeners.get(type)?.delete(fn)
+    },
+    dispatchEvent(event) {
+      for (const fn of documentListeners.get(event.type) ?? []) fn.call(fakeDocument, event)
+      return true
+    },
+  }
+
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: fakeWindow })
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: fakeDocument })
+  t.after(() => {
+    if (prevWindow) Object.defineProperty(globalThis, 'window', prevWindow)
+    else delete globalThis.window
+    if (prevDocument) Object.defineProperty(globalThis, 'document', prevDocument)
+    else delete globalThis.document
+  })
+
+  setActivePinia(createPinia())
+  useAuthStore().setSession({
+    user: { id: 'focus-wake-user', email: 'wake@example.test' },
+    tokens: { accessToken: 'tok-wake', refreshToken: 'ref-wake' },
+    sessionId: 'sess-wake',
+    serverDeviceId: 'dev-wake',
+  })
+
+  const focusBefore = windowListeners.get('focus')?.size ?? 0
+  const visBefore = documentListeners.get('visibilitychange')?.size ?? 0
+  const store = usePomodoroStore()
+
+  assert.equal(windowListeners.get('focus')?.size ?? 0, focusBefore + 1)
+  assert.equal(documentListeners.get('visibilitychange')?.size ?? 0, visBefore + 1)
+  assert.equal(activeTimeouts.size, 1)
+
+  await store.start('task-wake', { focusDurationSeconds: 60 })
+  store.runtime = { ...store.runtime, runStartedAtMs: Date.now() - 120_000 }
+
+  fakeDocument.visibilityState = 'hidden'
+  fakeDocument.dispatchEvent(new Event('visibilitychange'))
+  await Promise.resolve()
+  assert.equal(store.isBreakPhase, false)
+
+  fakeDocument.visibilityState = 'visible'
+  fakeDocument.dispatchEvent(new Event('visibilitychange'))
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(store.isBreakPhase, true)
+  assert.equal(store.currentPomodoro, 1)
+
+  store.$dispose()
+  assert.equal(windowListeners.get('focus')?.size ?? 0, focusBefore)
+  assert.equal(documentListeners.get('visibilitychange')?.size ?? 0, visBefore)
+  assert.equal(activeTimeouts.size, 0)
+  assert.ok(clearedTimeouts.length >= 1)
+})
+
 function createMemoryStorage() {
   const values = new Map()
   return {
