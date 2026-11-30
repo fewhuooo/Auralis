@@ -15,6 +15,7 @@ import * as filePreview from '../src/utils/filePreview.ts'
 
 const dashboardSource = await readFile(new URL('../src/views/Dashboard/index.vue', import.meta.url), 'utf8')
 const pomodoroSource = await readFile(new URL('../src/views/Pomodoro/index.vue', import.meta.url), 'utf8')
+const timerCoreSource = await readFile(new URL('../src/components/pomodoro/TimerCore.vue', import.meta.url), 'utf8')
 const taskDialogSource = await readFile(new URL('../src/components/task/TaskCreateDialog.vue', import.meta.url), 'utf8')
 
 function plain(value) {
@@ -1408,4 +1409,489 @@ test('clearRecentLearningHistory removes only the target account scope and refre
   assert.equal(recentTracker.readRecentLearningEntries(scopeB).length, 1)
   assert.deepEqual(plain(harness.page.recentEntries.value), [])
   assert.equal(harness.page.continueItems.value.some((item) => item.kind === 'subject' && item.timestampMs > 0), false)
+})
+
+test('Pomodoro view includes live focus elapsed, syncs picker clock, recovers stale manual task, waits on cold ?taskId hydration, hides UUID subjects, and fences unmount', async (testContext) => {
+  const scope = effectScope()
+  const mountedHooks = []
+  const unmountedHooks = []
+  testContext.after(() => {
+    for (const fn of unmountedHooks.splice(0)) fn()
+    scope.stop()
+  })
+
+  const createDeferred = () => {
+    let resolve
+    const promise = new Promise((r) => { resolve = r })
+    return { promise, resolve }
+  }
+
+  let fetchDeferred = createDeferred()
+  let loadLocalCalls = 0
+  let fetchCalls = 0
+  let syncNowCalls = 0
+  const notifications = []
+  const replaced = []
+  const syncedDurations = []
+
+  const route = reactive({ path: '/pomodoro', query: { taskId: 'pending-60' }, hash: '' })
+  const authStore = reactive({ loginGeneration: Symbol('pomodoro-gen-init') })
+  const subjectStore = reactive({
+    subjects: ref([]),
+    loadSubjects: async () => {},
+  })
+  const taskStore = reactive({
+    currentNow: ref(new Date('2026-11-28T12:00:00Z')),
+    allTasks: ref([]),
+    syncCurrentNow: () => { syncNowCalls += 1 },
+    loadLocalTasks: async () => { loadLocalCalls += 1 },
+    fetchTasks: async () => {
+      fetchCalls += 1
+      await fetchDeferred.promise
+      taskStore.allTasks = [
+        {
+          id: 'pending-60',
+          subjectId: '11111111-1111-4111-8111-111111111111',
+          subject: '11111111-1111-4111-8111-111111111111',
+          title: '深度学习精读',
+          status: 'pending',
+          durationMinutes: 60,
+          version: 1,
+          deletedAt: null,
+        },
+        {
+          id: 'sched-ongoing',
+          subjectId: '',
+          title: '午间算法练习',
+          status: 'scheduled',
+          scheduledAt: '2026-11-28T11:50:00Z',
+          durationMinutes: 40,
+          version: 1,
+          deletedAt: null,
+        },
+      ]
+    },
+    updateTaskStatus: async () => {},
+  })
+  const pomodoroStore = reactive({
+    runtime: ref({
+      phase: 'focus',
+      elapsedBeforeRunMs: 0,
+      activeSession: null,
+      durations: { focusDurationSeconds: 1500 },
+    }),
+    isReady: ref(true),
+    isRunning: ref(false),
+    completedToday: ref(2),
+    focusSecondsToday: ref(300),
+    getCurrentElapsedFocusSeconds: () => (pomodoroStore.runtime.activeSession ? 45 : 0),
+    setFocusDurationSeconds: async (seconds) => {
+      syncedDurations.push(seconds)
+      return true
+    },
+  })
+
+  const mountPomodoro = () => scope.run(() => {
+    const { content } = compileScript(parse(pomodoroSource).descriptor, { id: 'pomodoro-audit-test' })
+    const { outputText } = ts.transpileModule(content, {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+    })
+    const modules = {
+      vue: {
+        computed,
+        defineComponent,
+        nextTick,
+        reactive,
+        ref,
+        watch,
+        onMounted: (fn) => mountedHooks.push(fn),
+        onUnmounted: (fn) => unmountedHooks.push(fn),
+      },
+      'vue-router': {
+        useRoute: () => route,
+        useRouter: () => ({
+          replace: async (loc) => {
+            replaced.push(loc)
+            route.query = loc.query
+          },
+        }),
+      },
+      '@/i18n': { locale, t },
+      '@tabler/icons-vue': {},
+      'element-plus': { ElNotification: (opts) => notifications.push(opts) },
+      '@/components/pomodoro/TimerCore.vue': {},
+      '@/services/pomodoroSessionRuntime': { DEFAULT_FOCUS_DURATION_SECONDS: 25 * 60 },
+      '@/store/useAuthStore': { useAuthStore: () => authStore },
+      '@/store/useTaskStore': { useTaskStore: () => taskStore },
+      '@/store/useSubjectStore': { useSubjectStore: () => subjectStore },
+      '@/store/usePomodoroStore': { usePomodoroStore: () => pomodoroStore },
+      '@/services/taskViewRules': taskViewRules,
+    }
+    const exports = {}
+    runInNewContext(outputText, { exports, require: (name) => modules[name] ?? {} })
+    return exports.default.setup({}, { expose() {}, emit: assert.fail })
+  })
+
+  const page = mountPomodoro()
+  // Before fetchTasks resolves with empty allTasks, cold ?taskId hydration must NOT clobber duration with 25m.
+  assert.deepEqual(syncedDurations, [])
+
+  const mountRun = Promise.all(mountedHooks.splice(0).map((fn) => fn()))
+  fetchDeferred.resolve()
+  await mountRun
+  await nextTick()
+
+  assert.equal(fetchCalls, 1)
+  assert.equal(loadLocalCalls, 0)
+  assert.ok(syncNowCalls >= 1)
+  assert.equal(page.displayedTask.value.id, 'pending-60')
+  // Raw subjectId UUID fallback is hidden when subjectStore.subjects lacks the subject.
+  assert.equal(page.displayedTask.value.subjectName, '')
+  assert.equal(syncedDurations.at(-1), 60 * 60)
+
+  // Live focusSecondsToday adds getCurrentElapsedFocusSeconds() while session is active, and settles when null.
+  assert.equal(page.focusSecondsToday.value, 300)
+  pomodoroStore.runtime = {
+    phase: 'focus',
+    elapsedBeforeRunMs: 0,
+    activeSession: { taskId: 'pending-60', clientSessionId: 'cs-live' },
+    durations: { focusDurationSeconds: 3600 },
+  }
+  await nextTick()
+  assert.equal(page.focusSecondsToday.value, 345)
+  pomodoroStore.runtime = {
+    phase: 'focus',
+    elapsedBeforeRunMs: 0,
+    activeSession: null,
+    durations: { focusDurationSeconds: 3600 },
+  }
+  await nextTick()
+
+  // Opening task picker invokes syncCurrentNow.
+  const prevSyncCalls = syncNowCalls
+  page.toggleTaskPicker()
+  assert.equal(syncNowCalls, prevSyncCalls + 1)
+  page.closeTaskPicker()
+
+  // Deleting/completing the manually selected task via sync resets manual selection and falls back to resolveDefaultTask().
+  taskStore.allTasks = taskStore.allTasks.filter((item) => item.id !== 'pending-60')
+  await nextTick()
+  assert.equal(page.displayedTask.value.id, 'sched-ongoing')
+
+  // Manual 'free-study' stays sticky even if ongoing task remains available.
+  page.selectTaskOption('free-study')
+  await nextTick()
+  assert.equal(page.displayedTask.value.id, 'free-study')
+
+  // Invalid ?taskId on mounted page triggers info notice and clears query via router.replace.
+  route.query = { taskId: 'missing-task' }
+  const infoMount = []
+  const infoScope = effectScope()
+  infoScope.run(() => {
+    const { content } = compileScript(parse(pomodoroSource).descriptor, { id: 'pomodoro-missing-task-test' })
+    const { outputText } = ts.transpileModule(content, {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+    })
+    const modules = {
+      vue: {
+        computed,
+        defineComponent,
+        nextTick,
+        reactive,
+        ref,
+        watch,
+        onMounted: (fn) => infoMount.push(fn),
+        onUnmounted() {},
+      },
+      'vue-router': {
+        useRoute: () => route,
+        useRouter: () => ({
+          replace: async (loc) => {
+            replaced.push(loc)
+            route.query = loc.query
+          },
+        }),
+      },
+      '@/i18n': { locale, t },
+      '@tabler/icons-vue': {},
+      'element-plus': { ElNotification: (opts) => notifications.push(opts) },
+      '@/components/pomodoro/TimerCore.vue': {},
+      '@/services/pomodoroSessionRuntime': { DEFAULT_FOCUS_DURATION_SECONDS: 25 * 60 },
+      '@/store/useAuthStore': { useAuthStore: () => authStore },
+      '@/store/useTaskStore': { useTaskStore: () => ({ ...taskStore, fetchTasks: async () => {} }) },
+      '@/store/useSubjectStore': { useSubjectStore: () => subjectStore },
+      '@/store/usePomodoroStore': { usePomodoroStore: () => pomodoroStore },
+      '@/services/taskViewRules': taskViewRules,
+    }
+    const exports = {}
+    runInNewContext(outputText, { exports, require: (name) => modules[name] ?? {} })
+    return exports.default.setup({}, { expose() {}, emit: assert.fail })
+  })
+  const noticesBeforeInvalid = notifications.length
+  await Promise.all(infoMount.splice(0).map((fn) => fn()))
+  infoScope.stop()
+  assert.equal(notifications.length, noticesBeforeInvalid + 1)
+  assert.equal(notifications.at(-1)?.type, 'info')
+  assert.equal(route.query.taskId, undefined)
+
+  // Unmounting before fetchTasks resolves suppresses invalid ?taskId notification & router.replace.
+  fetchDeferred = createDeferred()
+  route.query = { taskId: 'nonexistent-task' }
+  const notificationsBefore = notifications.length
+  const replacedBefore = replaced.length
+  const secondScope = effectScope()
+  const mounted2 = []
+  const unmounted2 = []
+  secondScope.run(() => {
+    const { content } = compileScript(parse(pomodoroSource).descriptor, { id: 'pomodoro-unmount-test' })
+    const { outputText } = ts.transpileModule(content, {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+    })
+    const modules = {
+      vue: {
+        computed,
+        defineComponent,
+        nextTick,
+        reactive,
+        ref,
+        watch,
+        onMounted: (fn) => mounted2.push(fn),
+        onUnmounted: (fn) => unmounted2.push(fn),
+      },
+      'vue-router': {
+        useRoute: () => route,
+        useRouter: () => ({ replace: async (loc) => replaced.push(loc) }),
+      },
+      '@/i18n': { locale, t },
+      '@tabler/icons-vue': {},
+      'element-plus': { ElNotification: (opts) => notifications.push(opts) },
+      '@/components/pomodoro/TimerCore.vue': {},
+      '@/services/pomodoroSessionRuntime': { DEFAULT_FOCUS_DURATION_SECONDS: 25 * 60 },
+      '@/store/useAuthStore': { useAuthStore: () => authStore },
+      '@/store/useTaskStore': { useTaskStore: () => ({ ...taskStore, fetchTasks: () => fetchDeferred.promise }) },
+      '@/store/useSubjectStore': { useSubjectStore: () => subjectStore },
+      '@/store/usePomodoroStore': { usePomodoroStore: () => pomodoroStore },
+      '@/services/taskViewRules': taskViewRules,
+    }
+    const exports = {}
+    runInNewContext(outputText, { exports, require: (name) => modules[name] ?? {} })
+    return exports.default.setup({}, { expose() {}, emit: assert.fail })
+  })
+  const pendingMount2 = Promise.all(mounted2.splice(0).map((fn) => fn()))
+  for (const fn of unmounted2.splice(0)) fn()
+  secondScope.stop()
+  fetchDeferred.resolve()
+  await pendingMount2
+  assert.equal(notifications.length, notificationsBefore)
+  assert.equal(replaced.length, replacedBefore)
+})
+
+test('TimerCore guards concurrent confirm, aborts skip/reset if phase changes mid-confirm, suppresses account-switch toasts, forwards duration, and gates Space on modals/pickers', async (testContext) => {
+  const prevWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  const prevDocument = Object.getOwnPropertyDescriptor(globalThis, 'document')
+  const windowListeners = new Map()
+  let activeOverlaySelector = null
+  const fakeWindow = {
+    addEventListener(type, fn) {
+      const set = windowListeners.get(type) ?? new Set()
+      set.add(fn)
+      windowListeners.set(type, set)
+    },
+    removeEventListener(type, fn) {
+      windowListeners.get(type)?.delete(fn)
+    },
+  }
+  const fakeDocument = {
+    querySelector(selector) {
+      if (!activeOverlaySelector) return null
+      return selector.includes(activeOverlaySelector) ? {} : null
+    },
+  }
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: fakeWindow })
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: fakeDocument })
+  testContext.after(() => {
+    if (prevWindow) Object.defineProperty(globalThis, 'window', prevWindow)
+    else delete globalThis.window
+    if (prevDocument) Object.defineProperty(globalThis, 'document', prevDocument)
+    else delete globalThis.document
+  })
+
+  const scope = effectScope()
+  const mountedHooks = []
+  const unmountedHooks = []
+  testContext.after(() => {
+    for (const fn of unmountedHooks.splice(0)) fn()
+    scope.stop()
+  })
+
+  let confirmDeferred
+  let confirmCalls = 0
+  const startCalls = []
+  let pauseCalls = 0
+  let resetCalls = 0
+  let skipCalls = 0
+  const notifications = []
+
+  const authStore = reactive({ loginGeneration: Symbol('timer-gen-1') })
+  const pomodoroStore = reactive({
+    runtime: ref({
+      phase: 'focus',
+      completedInCycle: 0,
+      phaseDurationSeconds: 1500,
+      elapsedBeforeRunMs: 0,
+      runStartedAtMs: null,
+      activeSession: null,
+      durations: { focusDurationSeconds: 1500, breakDurationSeconds: 300, longBreakDurationSeconds: 900 },
+    }),
+    isReady: ref(true),
+    isRunning: ref(false),
+    isBreakPhase: ref(false),
+    currentPomodoro: ref(0),
+    phaseDurationSeconds: ref(1500),
+    remainingSeconds: ref(1500),
+    initialize: async () => {},
+    start: async (taskId, options) => { startCalls.push({ taskId, options }) },
+    pause: async () => { pauseCalls += 1 },
+    resume: async () => {},
+    reset: async () => { resetCalls += 1 },
+    skip: async () => { skipCalls += 1 },
+  })
+  const props = reactive({ taskId: 't-60', targetDurationSeconds: 3600 })
+
+  const core = scope.run(() => {
+    const { content } = compileScript(parse(timerCoreSource).descriptor, { id: 'timer-core-test' })
+    const { outputText } = ts.transpileModule(content, {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+    })
+    const modules = {
+      vue: {
+        computed,
+        defineComponent,
+        ref,
+        watch,
+        onMounted: (fn) => mountedHooks.push(fn),
+        onUnmounted: (fn) => unmountedHooks.push(fn),
+      },
+      '@tabler/icons-vue': { IconPlayerPause: {}, IconPlayerPlay: {} },
+      'element-plus': {
+        ElMessageBox: {
+          confirm: () => {
+            confirmCalls += 1
+            confirmDeferred = createDeferred()
+            return confirmDeferred.promise
+          },
+        },
+        ElNotification: (opts) => notifications.push(opts),
+      },
+      '@/i18n': { t },
+      './PomodoroRing.vue': {},
+      '@/store/useAuthStore': { useAuthStore: () => authStore },
+      '@/store/usePomodoroStore': { usePomodoroStore: () => pomodoroStore },
+    }
+    const createDeferred = () => {
+      let resolve
+      let reject
+      const promise = new Promise((r, rej) => { resolve = r; reject = rej })
+      return { promise, resolve, reject }
+    }
+    const exports = {}
+    runInNewContext(outputText, {
+      exports,
+      require: (name) => modules[name] ?? {},
+      window: fakeWindow,
+      document: fakeDocument,
+    })
+    return exports.default.setup(props, { expose() {}, emit: assert.fail })
+  })
+
+  await Promise.all(mountedHooks.splice(0).map((fn) => fn()))
+  await nextTick()
+  assert.equal(windowListeners.get('keydown')?.size ?? 0, 1)
+
+  // Idle toggleTimer forwards targetDurationSeconds atomically to start().
+  await core.toggleTimer()
+  assert.deepEqual(plain(startCalls), [{ taskId: 't-60', options: { focusDurationSeconds: 3600 } }])
+
+  // Space shortcut ignores events while task picker or modal is open.
+  let prevented = false
+  activeOverlaySelector = '.task-picker-menu'
+  core.handleGlobalKeyDown({
+    code: 'Space',
+    key: ' ',
+    repeat: false,
+    metaKey: false,
+    ctrlKey: false,
+    altKey: false,
+    target: null,
+    preventDefault: () => { prevented = true },
+  })
+  assert.equal(prevented, false)
+  assert.equal(startCalls.length, 1)
+
+  activeOverlaySelector = null
+  core.handleGlobalKeyDown({
+    code: 'Space',
+    key: ' ',
+    repeat: false,
+    metaKey: false,
+    ctrlKey: false,
+    altKey: false,
+    target: null,
+    preventDefault: () => { prevented = true },
+  })
+  assert.equal(prevented, true)
+  await nextTick()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.equal(startCalls.length, 2)
+  assert.equal(core.isBusy.value, false)
+
+  // Concurrent confirm guard + phase change during confirm aborts reset.
+  pomodoroStore.isRunning = true
+  pomodoroStore.runtime = {
+    ...pomodoroStore.runtime,
+    phase: 'focus',
+    runStartedAtMs: 1000,
+    activeSession: { clientSessionId: 's-1', taskId: 't-60', startedAt: '2026-11-28T12:00:00Z' },
+  }
+  await nextTick()
+
+  const resetPromise = core.resetTimer()
+  assert.equal(confirmCalls, 1)
+  assert.equal(core.isBusy.value, true)
+  await core.resetTimer()
+  await core.skipPhase()
+  await core.toggleTimer()
+  assert.equal(confirmCalls, 1)
+  assert.equal(pauseCalls, 0)
+  assert.equal(skipCalls, 0)
+
+  // Simulate focus naturally completing into break before user confirms the stale dialog.
+  pomodoroStore.isRunning = false
+  pomodoroStore.isBreakPhase = true
+  pomodoroStore.currentPomodoro = 1
+  pomodoroStore.runtime = { ...pomodoroStore.runtime, phase: 'break', runStartedAtMs: null, activeSession: null }
+  confirmDeferred.resolve()
+  await resetPromise
+  assert.equal(resetCalls, 0)
+
+  // Account switch suppresses completion / break-over alerts while loading B, while genuine completion afterward alerts.
+  const notificationsBeforeSwitch = notifications.length
+  const initDeferred = (() => {
+    let resolve
+    const promise = new Promise((r) => { resolve = r })
+    return { promise, resolve }
+  })()
+  pomodoroStore.initialize = () => initDeferred.promise
+  pomodoroStore.isReady = false
+  authStore.loginGeneration = Symbol('timer-gen-2')
+  pomodoroStore.currentPomodoro = 4
+  pomodoroStore.isBreakPhase = false
+  pomodoroStore.isReady = true
+  initDeferred.resolve()
+  await nextTick()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.equal(notifications.length, notificationsBeforeSwitch)
+
+  pomodoroStore.currentPomodoro = 5
+  assert.equal(notifications.length, notificationsBeforeSwitch + 1)
 })

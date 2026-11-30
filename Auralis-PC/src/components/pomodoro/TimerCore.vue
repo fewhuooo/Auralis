@@ -17,7 +17,7 @@
         <button
           class="ctrl-btn secondary"
           type="button"
-          :disabled="isIdleAtStart || actionPending"
+          :disabled="isIdleAtStart || isBusy"
           @click="resetTimer"
         >
           {{ t({ 'zh-CN': '重置', en: 'Reset', ja: 'リセット' }) }}
@@ -27,7 +27,7 @@
           class="main-btn"
           type="button"
           :class="{ 'is-running': isRunning, 'is-break': isBreakPhase }"
-          :disabled="actionPending"
+          :disabled="isBusy"
           :title="actionHint"
           :aria-label="actionHint"
           @click="toggleTimer"
@@ -39,7 +39,7 @@
         <button
           class="ctrl-btn secondary"
           type="button"
-          :disabled="actionPending"
+          :disabled="isBusy"
           @click="skipPhase"
         >
           {{ skipLabel }}
@@ -55,14 +55,20 @@ import { IconPlayerPause, IconPlayerPlay } from '@tabler/icons-vue'
 import { ElMessageBox, ElNotification } from 'element-plus'
 import { t } from '@/i18n'
 import PomodoroRing from './PomodoroRing.vue'
+import { useAuthStore } from '@/store/useAuthStore'
 import { usePomodoroStore } from '@/store/usePomodoroStore'
 
-const props = defineProps<{ taskId?: string | null }>()
+const props = defineProps<{ taskId?: string | null; targetDurationSeconds?: number }>()
+const authStore = useAuthStore()
 const pomodoroStore = usePomodoroStore()
 
 const actionPending = ref(false)
+const confirmingInterrupt = ref(false)
+const isBusy = computed(() => actionPending.value || confirmingInterrupt.value)
+let isUnmounted = false
 let suppressPhaseNotifications = true
 let suppressManualTransitionAlert = false
+let lastObservedGeneration = authStore.loginGeneration
 
 const isRunning = computed(() => pomodoroStore.isRunning)
 const isBreakPhase = computed(() => pomodoroStore.isBreakPhase)
@@ -112,12 +118,13 @@ const skipLabel = computed(() =>
 )
 
 async function runTimerAction(action: () => Promise<void>, suppressAlert = false): Promise<void> {
-  if (actionPending.value) return
+  if (isBusy.value || isUnmounted) return
   actionPending.value = true
   if (suppressAlert) suppressManualTransitionAlert = true
   try {
     await action()
   } catch (error) {
+    if (isUnmounted) return
     console.error('Failed to persist Pomodoro action:', error)
     ElNotification({
       title: t({ 'zh-CN': '专注状态保存失败', en: 'Could not save focus session', ja: '集中セッションを保存できませんでした' }),
@@ -133,48 +140,62 @@ async function runTimerAction(action: () => Promise<void>, suppressAlert = false
 
 async function confirmInterruptIfNeeded(actionKind: 'reset' | 'skip'): Promise<boolean> {
   if (!shouldConfirmInterrupt.value) return true
+  if (isBusy.value || isUnmounted) return false
+  const sessionIdBeforeConfirm = pomodoroStore.runtime.activeSession?.clientSessionId ?? null
+  const phaseBeforeConfirm = pomodoroStore.runtime.phase
+  const generationBeforeConfirm = authStore.loginGeneration
   const message = actionKind === 'reset'
     ? t({ 'zh-CN': '当前专注尚未完成，重置将按已专注时长记录为中断并清零计时，确定继续吗？', en: 'Resetting now will log the elapsed time as an interrupted session. Continue?', ja: '現在の集中を中断記録として保存し、タイマーをリセットしますか？' })
     : t({ 'zh-CN': '当前专注尚未完成，跳过将按已专注时长记录为中断并进入休息阶段，确定继续吗？', en: 'Skipping now will log the elapsed time as an interrupted session and move to break. Continue?', ja: '現在の集中を中断記録として保存し、休憩へ進みますか？' })
   const title = actionKind === 'reset'
     ? t({ 'zh-CN': '确认重置计时', en: 'Reset focus timer', ja: 'タイマーをリセット' })
     : t({ 'zh-CN': '确认跳过本轮专注', en: 'Skip current focus', ja: '集中をスキップ' })
+  confirmingInterrupt.value = true
   try {
     await ElMessageBox.confirm(message, title, {
       confirmButtonText: t({ 'zh-CN': '继续', en: 'Continue', ja: '続行' }),
       cancelButtonText: t({ 'zh-CN': '取消', en: 'Cancel', ja: 'キャンセル' }),
       type: 'warning',
     })
-    return true
   } catch (error) {
     if (error === 'cancel' || error === 'close') return false
     return false
+  } finally {
+    confirmingInterrupt.value = false
   }
+  return !isUnmounted
+    && authStore.loginGeneration === generationBeforeConfirm
+    && pomodoroStore.runtime.phase === phaseBeforeConfirm
+    && (pomodoroStore.runtime.activeSession?.clientSessionId ?? null) === sessionIdBeforeConfirm
 }
 
 async function toggleTimer(): Promise<void> {
+  if (isBusy.value) return
   await runTimerAction(() => {
     if (isRunning.value) return pomodoroStore.pause()
     if (elapsedBeforeRunMs.value > 0) return pomodoroStore.resume()
-    return pomodoroStore.start(props.taskId ?? null)
+    const startOptions = props.targetDurationSeconds !== undefined
+      ? { focusDurationSeconds: props.targetDurationSeconds }
+      : undefined
+    return pomodoroStore.start(props.taskId ?? null, startOptions)
   })
 }
 
 async function resetTimer(): Promise<void> {
-  if (isIdleAtStart.value || actionPending.value) return
+  if (isIdleAtStart.value || isBusy.value) return
   if (!(await confirmInterruptIfNeeded('reset'))) return
   await runTimerAction(() => pomodoroStore.reset(), true)
 }
 
 async function skipPhase(): Promise<void> {
-  if (actionPending.value) return
+  if (isBusy.value) return
   if (!(await confirmInterruptIfNeeded('skip'))) return
   await runTimerAction(() => pomodoroStore.skip(), true)
 }
 
 function handleGlobalKeyDown(event: KeyboardEvent): void {
   if (event.code !== 'Space' && event.key !== ' ') return
-  if (event.repeat || event.metaKey || event.ctrlKey || event.altKey) return
+  if (event.repeat || event.metaKey || event.ctrlKey || event.altKey || isBusy.value) return
   const target = event.target as HTMLElement | null
   if (
     target
@@ -183,15 +204,47 @@ function handleGlobalKeyDown(event: KeyboardEvent): void {
   ) {
     return
   }
-  if (typeof document !== 'undefined' && document.querySelector('.el-message-box')) return
+  if (
+    typeof document !== 'undefined'
+    && document.querySelector('.el-message-box, [aria-modal="true"], .el-overlay-dialog, .task-picker-menu')
+  ) {
+    return
+  }
   event.preventDefault()
   void toggleTimer()
 }
 
 watch(
+  () => authStore.loginGeneration,
+  async (targetGeneration) => {
+    lastObservedGeneration = targetGeneration
+    suppressPhaseNotifications = true
+    try {
+      await pomodoroStore.initialize()
+    } catch (error) {
+      console.error('Failed to reload Pomodoro timer for account switch:', error)
+    } finally {
+      if (!isUnmounted && authStore.loginGeneration === targetGeneration) {
+        suppressPhaseNotifications = false
+      }
+    }
+  },
+  { flush: 'sync' },
+)
+
+watch(
   currentPomodoro,
   (current, previous) => {
-    if (suppressPhaseNotifications || suppressManualTransitionAlert || current <= previous) return
+    if (
+      isUnmounted
+      || !pomodoroStore.isReady
+      || authStore.loginGeneration !== lastObservedGeneration
+      || suppressPhaseNotifications
+      || suppressManualTransitionAlert
+      || current <= previous
+    ) {
+      return
+    }
     ElNotification({
       title: t({ 'zh-CN': '本轮专注完成，休息一下吧', en: 'Focus session complete. Take a break.', ja: '集中セッションが完了しました。休憩しましょう。' }),
       type: 'success',
@@ -204,7 +257,17 @@ watch(
 watch(
   isBreakPhase,
   (isBreak, wasBreak) => {
-    if (suppressPhaseNotifications || suppressManualTransitionAlert || !wasBreak || isBreak) return
+    if (
+      isUnmounted
+      || !pomodoroStore.isReady
+      || authStore.loginGeneration !== lastObservedGeneration
+      || suppressPhaseNotifications
+      || suppressManualTransitionAlert
+      || !wasBreak
+      || isBreak
+    ) {
+      return
+    }
     ElNotification({
       title: t({ 'zh-CN': '休息结束，准备开始下一轮专注', en: 'Break over. Ready for the next round.', ja: '休憩が終わりました。次の集中を始めましょう。' }),
       type: 'success',
@@ -215,6 +278,8 @@ watch(
 )
 
 onMounted(async () => {
+  const mountGeneration = authStore.loginGeneration
+  lastObservedGeneration = mountGeneration
   if (typeof window !== 'undefined') {
     window.addEventListener('keydown', handleGlobalKeyDown)
   }
@@ -223,11 +288,14 @@ onMounted(async () => {
   } catch (error) {
     console.error('Failed to restore Pomodoro timer:', error)
   } finally {
-    suppressPhaseNotifications = false
+    if (!isUnmounted && authStore.loginGeneration === mountGeneration) {
+      suppressPhaseNotifications = false
+    }
   }
 })
 
 onUnmounted(() => {
+  isUnmounted = true
   if (typeof window !== 'undefined') {
     window.removeEventListener('keydown', handleGlobalKeyDown)
   }

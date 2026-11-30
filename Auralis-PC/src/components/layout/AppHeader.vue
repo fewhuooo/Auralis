@@ -58,7 +58,7 @@
 
           <!-- 内部内容区：仅保留粗体时间文字 -->
           <div class="pomo-pill-content">
-            <span class="pomo-time-display">{{ formattedRemainingTime }}</span>
+            <span class="pomo-time-display" :class="{ 'is-long-time': isLongPomodoroTime }">{{ formattedRemainingTime }}</span>
           </div>
         </button>
       </Transition>
@@ -135,6 +135,11 @@ const messages = {
     'zh-CN': '番茄钟 · 已暂停 {time} (点击前往专注时钟)',
     en: 'Pomodoro · Paused at {time} (open focus timer)',
     ja: 'ポモドーロ · 一時停止中 {time}（集中タイマーを開く）',
+  },
+  pausedBreakTimer: {
+    'zh-CN': '番茄钟 · 茶歇已暂停 {time} (点击前往专注时钟)',
+    en: 'Pomodoro · Break paused at {time} (open focus timer)',
+    ja: 'ポモドーロ · 休憩一時停止中 {time}（集中タイマーを開く）',
   },
   breakTimer: {
     'zh-CN': '番茄钟 · 茶歇中 {time} (点击前往专注时钟)',
@@ -216,9 +221,13 @@ const formattedRemainingTime = computed(() => {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
 })
 
+const isLongPomodoroTime = computed(() => formattedRemainingTime.value.length > 5)
+
 const pomodoroTooltip = computed(() => {
   const params = { time: formattedRemainingTime.value }
-  if (!pomodoroStore.isRunning) return t(messages.pausedTimer, params)
+  if (!pomodoroStore.isRunning) {
+    return t(pomodoroStore.isBreakPhase ? messages.pausedBreakTimer : messages.pausedTimer, params)
+  }
   return t(pomodoroStore.isBreakPhase ? messages.breakTimer : messages.focusTimer, params)
 })
 
@@ -536,13 +545,19 @@ html.dark .win-btn.win-close:hover {
   user-select: none;
 }
 
+.pomo-time-display.is-long-time {
+  font-size: 12.5px;
+  letter-spacing: -0.03em;
+}
+
 /* 暂停状态微样式 */
 .header-pomodoro-pill.is-paused {
   opacity: 0.82;
 }
 
 .header-pomodoro-pill.is-paused .pomo-progress-path {
-  stroke-dasharray: 4, 3;
+  transition: stroke-dashoffset 0.25s ease, stroke 0.3s ease;
+  opacity: 0.58;
 }
 
 /* 深色模式适配 */

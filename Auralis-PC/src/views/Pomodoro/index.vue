@@ -2,7 +2,10 @@
   <div class="pomodoro-page">
     <div class="main-content">
       <div class="left-column">
-        <TimerCore :task-id="displayedTask.isFreeStudy ? null : displayedTask.id" />
+        <TimerCore
+          :task-id="displayedTask.isFreeStudy ? null : displayedTask.id"
+          :target-duration-seconds="targetFocusDurationSeconds"
+        />
       </div>
 
       <div class="right-column">
@@ -225,6 +228,7 @@ const pickerSearchInputRef = ref<HTMLInputElement | null>(null)
 
 let userManuallySelected = false
 let hydrateGeneration = 0
+let isUnmounted = false
 
 function formatDisplayTaskTitle(title: string, subjectName?: string): string {
   const cleanTitle = title.trim()
@@ -266,7 +270,9 @@ function resolveTaskSubjectName(task?: Task | null): string {
     const found = subjectNameMap.value.get(task.subjectId)
     if (found) return found
   }
-  return task.subject?.trim() || ''
+  const fallback = task.subject?.trim() || ''
+  if (task.subjectId && fallback === task.subjectId) return ''
+  return fallback
 }
 
 function formatScheduledTime(scheduledAt?: string): string {
@@ -377,6 +383,14 @@ const displayedTask = computed<FocusTaskOption>(() => {
   return toTaskOption(task, Boolean(task.scheduledAt))
 })
 
+const requestedRouteTaskId = computed(() =>
+  typeof route.query.taskId === 'string' ? route.query.taskId.trim() : '',
+)
+
+const waitingForRouteTaskHydration = computed(() =>
+  Boolean(requestedRouteTaskId.value && (taskStore.allTasks ?? []).length === 0 && !activeSession.value),
+)
+
 const targetFocusDurationSeconds = computed(() => {
   const task = displayedTask.value
   if (task.isFreeStudy || !task.durationMinutes || task.durationMinutes <= 0) {
@@ -387,6 +401,7 @@ const targetFocusDurationSeconds = computed(() => {
 
 const canSyncFocusDuration = computed(() =>
   pomodoroStore.isReady !== false
+  && !waitingForRouteTaskHydration.value
   && !activeSession.value
   && !pomodoroStore.isRunning
   && pomodoroStore.runtime.phase !== 'break'
@@ -410,7 +425,12 @@ const canCompleteSelectedTask = computed(() =>
 )
 
 const completedToday = computed(() => pomodoroStore.completedToday)
-const focusSecondsToday = computed(() => pomodoroStore.focusSecondsToday)
+const focusSecondsToday = computed(() => {
+  const liveElapsed = typeof pomodoroStore.getCurrentElapsedFocusSeconds === 'function'
+    ? pomodoroStore.getCurrentElapsedFocusSeconds()
+    : 0
+  return pomodoroStore.focusSecondsToday + Math.max(0, liveElapsed)
+})
 
 const focusTotalParts = computed<FocusTotalParts>(() => {
   const totalSeconds = Math.max(0, focusSecondsToday.value)
@@ -448,6 +468,7 @@ function toggleTaskPicker(): void {
     closeTaskPicker()
     return
   }
+  taskStore.syncCurrentNow?.()
   taskPickerOpen.value = true
   void nextTick(() => {
     pickerSearchInputRef.value?.focus()
@@ -472,14 +493,14 @@ function detachPickerListeners(): void {
 }
 
 function clearTaskIdQuery(): void {
-  if (!route.query.taskId) return
+  if (isUnmounted || !route.query.taskId) return
   const query = { ...route.query }
   delete query.taskId
   void router.replace({ path: route.path, query, hash: route.hash })
 }
 
 function applyRequestedTaskFromRoute(): boolean {
-  const requestedTaskId = typeof route.query.taskId === 'string' ? route.query.taskId.trim() : ''
+  const requestedTaskId = requestedRouteTaskId.value
   if (!requestedTaskId || activeSession.value) return false
   const matched = availableTasks.value.find((item) => !item.isFreeStudy && item.id === requestedTaskId)
   if (!matched) return false
@@ -487,6 +508,14 @@ function applyRequestedTaskFromRoute(): boolean {
   currentTaskId.value = matched.id
   clearTaskIdQuery()
   return true
+}
+
+function reconcileStaleManualSelection(): void {
+  if (!userManuallySelected || currentTaskId.value === 'free-study' || activeSession.value) return
+  const stillAvailable = availableTasks.value.some((item) => item.id === currentTaskId.value)
+  if (stillAvailable) return
+  userManuallySelected = false
+  resolveDefaultTask()
 }
 
 function resolveDefaultTask(): void {
@@ -536,7 +565,7 @@ async function markSelectedTaskComplete(): Promise<void> {
   completingTaskId.value = task.id
   try {
     await taskStore.updateTaskStatus(task.id, 'completed')
-    if (generation !== authStore.loginGeneration) return
+    if (isUnmounted || generation !== authStore.loginGeneration) return
     userManuallySelected = false
     closeTaskPicker()
     resolveDefaultTask()
@@ -548,7 +577,7 @@ async function markSelectedTaskComplete(): Promise<void> {
       duration: 2000,
     })
   } catch (error) {
-    if (generation !== authStore.loginGeneration) return
+    if (isUnmounted || generation !== authStore.loginGeneration) return
     ElNotification({
       title: t({ 'zh-CN': '标记完成失败', en: 'Could not complete task', ja: '完了にできませんでした' }),
       message: error instanceof Error ? error.message : String(error),
@@ -556,7 +585,9 @@ async function markSelectedTaskComplete(): Promise<void> {
       position: 'top-right',
     })
   } finally {
-    if (completingTaskId.value === task.id) completingTaskId.value = null
+    if (generation === authStore.loginGeneration && completingTaskId.value === task.id) {
+      completingTaskId.value = null
+    }
   }
 }
 
@@ -564,6 +595,7 @@ watch(
   [() => route.query.taskId, availableTasks],
   () => {
     if (applyRequestedTaskFromRoute()) return
+    reconcileStaleManualSelection()
     if (!userManuallySelected) resolveDefaultTask()
   },
   { immediate: true },
@@ -586,7 +618,11 @@ watch(taskPickerOpen, (isOpen) => {
 })
 
 watch(activeSession, (session) => {
-  if (session) closeTaskPicker()
+  if (session) {
+    closeTaskPicker()
+    return
+  }
+  reconcileStaleManualSelection()
 })
 
 watch(
@@ -605,18 +641,31 @@ onMounted(async () => {
   const generation = authStore.loginGeneration
   const currentHydration = hydrateGeneration
   await Promise.all([
-    taskStore.loadLocalTasks?.() ?? Promise.resolve(),
-    taskStore.fetchTasks?.() ?? Promise.resolve(),
+    taskStore.fetchTasks?.() ?? taskStore.loadLocalTasks?.() ?? Promise.resolve(),
     subjectStore.loadSubjects?.() ?? Promise.resolve(),
   ])
-  if (generation !== authStore.loginGeneration || currentHydration !== hydrateGeneration) return
+  if (isUnmounted || generation !== authStore.loginGeneration || currentHydration !== hydrateGeneration) return
+  taskStore.syncCurrentNow?.()
   if (!applyRequestedTaskFromRoute()) {
     resolveDefaultTask()
-    if (route.query.taskId) clearTaskIdQuery()
+    if (requestedRouteTaskId.value) {
+      ElNotification({
+        title: activeSession.value
+          ? t({ 'zh-CN': '已有专注进行中', en: 'Focus session already active', ja: '進行中の集中セッションがあります' })
+          : t({ 'zh-CN': '指定任务已不可专注', en: 'Task unavailable for focus', ja: '指定タスクは集中対象にできません' }),
+        message: activeSession.value
+          ? t({ 'zh-CN': '当前轮次结束后可切换到新任务', en: 'Switch tasks after the current round finishes', ja: '現在のセッション終了後にタスクを切り替えられます' })
+          : t({ 'zh-CN': '该任务已完成、已逾期或不存在，已为你保留当前专注对象', en: 'The task is completed, overdue, or missing. Keeping current focus target.', ja: '完了・期限切れ・または存在しないため、現在の集中対象を維持します。' }),
+        type: 'info',
+        position: 'top-right',
+      })
+      clearTaskIdQuery()
+    }
   }
 })
 
 onUnmounted(() => {
+  isUnmounted = true
   detachPickerListeners()
 })
 </script>

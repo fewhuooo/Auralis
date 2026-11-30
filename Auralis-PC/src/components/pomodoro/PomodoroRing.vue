@@ -35,7 +35,7 @@
       @keydown.enter.prevent="emit('center-click')"
       @keydown.space.prevent="emit('center-click')"
     >
-      <span class="time-text">{{ formattedTime }}</span>
+      <span class="time-text" :class="{ 'is-long-time': isLongTime }">{{ formattedTime }}</span>
       <span v-if="phaseLabel" class="ring-phase-caption">{{ phaseLabel }}</span>
     </div>
   </div>
@@ -72,6 +72,8 @@ const formattedTime = computed(() => {
   const s = clamped % 60
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
 })
+
+const isLongTime = computed(() => formattedTime.value.length > 5)
 </script>
 
 <style scoped>
@@ -100,10 +102,11 @@ const formattedTime = computed(() => {
 }
 
 .progress-circle {
-  transition: stroke-dashoffset 1s linear, stroke 0.25s ease, filter 0.25s ease;
+  transition: stroke-dashoffset 0.25s ease, stroke 0.25s ease, filter 0.25s ease;
 }
 
 .progress-circle.is-running {
+  transition: stroke-dashoffset 1s linear, stroke 0.25s ease, filter 0.25s ease;
   filter: drop-shadow(0 0 5px rgba(107, 123, 92, 0.3));
 }
 
@@ -137,7 +140,12 @@ const formattedTime = computed(() => {
   line-height: 1;
   font-variant-numeric: tabular-nums;
   font-feature-settings: 'tnum' 1;
-  transition: color 0.25s ease;
+  transition: color 0.25s ease, font-size 0.18s ease;
+}
+
+.time-text.is-long-time {
+  font-size: clamp(48px, min(6.6vh, 4.8vw), 70px);
+  letter-spacing: -1.8px;
 }
 
 .ring-phase-caption {
