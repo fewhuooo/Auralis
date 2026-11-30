@@ -2388,3 +2388,114 @@ test('review-store HMR reloads the page and keeps formal review state and outbox
   assert.ok(futureBlockIds.includes(updatedRound.currentKnowledgeBlockId))
   await new Promise((resolve) => setTimeout(resolve, 650))
 })
+
+test('dashboard renders local block load error with retry when no round is active, and checkUnsyncedBlocks error does not block loadSubjectStates', async () => {
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { onLine: false, locks: nativeLocks } })
+
+  // C8a: loadLocalBlocks rejection with !round must show visible error + retry button (never blank) and recover on click
+  {
+    const { authStore, reviewStore, pinia } = fixture('review-dashboard-local-err-' + Date.now())
+    const subjectId = 'subject-dashboard-local-err-' + Date.now()
+    const blockId = 'kb-dashboard-local-err-' + Date.now()
+    const seeded = await seedLocalReviewSubject(authStore, reviewStore, subjectId, [{
+      id: blockId, version: 1, state: stateView(blockId, new Date(Date.now() - 3600000).toISOString(), 1),
+    }])
+
+    const deferredRead = deferNextKnowledgeBlockRead(seeded.repository)
+    try {
+      const mounted = await mountReviewPane(pinia, subjectId)
+      await waitFor(() => deferredRead.isStarted(), 'dashboard mount should reach local knowledge block read')
+      deferredRead.reject(new Error('本地知识块数据库异常'))
+      await waitFor(() => collectText(mounted.root).includes('本地知识块数据库异常'),
+        'dashboard should surface local block load error instead of a blank view')
+
+      const retryButton = findButton(mounted.root, '重试读取')
+      assert.ok(retryButton)
+      deferredRead.restore()
+      await retryButton.props.onClick()
+      await waitFor(() => reviewStore.isSubjectStatesLoaded(subjectId) && Boolean(findButton(mounted.root, '进入复习')),
+        'clicking retry should recover and load the review dashboard')
+    } finally {
+      deferredRead.release()
+      deferredRead.restore()
+    }
+  }
+
+  // C8b: checkUnsyncedBlocks (listUnresolved) rejection must not skip reviewStore.loadSubjectStates
+  {
+    const { authStore, reviewStore, pinia } = fixture('review-unsynced-err-' + Date.now())
+    const subjectId = 'subject-unsynced-err-' + Date.now()
+    const blockId = 'kb-unsynced-err-' + Date.now()
+    const seeded = await seedLocalReviewSubject(authStore, reviewStore, subjectId, [{
+      id: blockId, version: 1, state: stateView(blockId, new Date(Date.now() - 3600000).toISOString(), 1),
+    }])
+
+    const originalListUnresolved = seeded.repository.listUnresolved
+    let listUnresolvedCalls = 0
+    seeded.repository.listUnresolved = async (...args) => {
+      listUnresolvedCalls += 1
+      if (listUnresolvedCalls === 1) {
+        throw new Error('unresolved lookup failed')
+      }
+      return originalListUnresolved.apply(seeded.repository, args)
+    }
+    try {
+      const mounted = await mountReviewPane(pinia, subjectId)
+      await waitFor(() => reviewStore.isSubjectStatesLoaded(subjectId) && Boolean(findButton(mounted.root, '进入复习')),
+        'review states should still finish loading even when checkUnsyncedBlocks fails')
+      assert.ok(collectText(mounted.root).includes('共 1 个知识块'))
+    } finally {
+      seeded.repository.listUnresolved = originalListUnresolved
+    }
+  }
+})
+
+test('voluntary review skips version-mismatched blocks directly in both store and SubjectReviewPane', async () => {
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { onLine: false, locks: nativeLocks } })
+  const { authStore, reviewStore, pinia } = fixture('review-voluntary-version-skip-' + Date.now())
+  const subjectId = 'subject-voluntary-version-skip-' + Date.now()
+  const matchedId = 'kb-voluntary-matched-' + Date.now()
+  const mismatchedId = 'kb-voluntary-mismatched-' + Date.now()
+  const future = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString()
+
+  const seeded = await seedLocalReviewSubject(authStore, reviewStore, subjectId, [
+    { id: matchedId, version: 1, state: stateView(matchedId, future, 1) },
+    { id: mismatchedId, version: 1, state: stateView(mismatchedId, future, 1) },
+  ])
+  // Bump block version in local repository while review state stays at version 1
+  await seeded.repository.upsert('KNOWLEDGE_BLOCK', mismatchedId, {
+    id: mismatchedId,
+    subjectId,
+    title: mismatchedId,
+    content: 'updated content',
+    version: 2,
+  }, { version: 2, syncStatus: 'synced' })
+
+  await reviewStore.loadSubjectStates(subjectId)
+
+  // Store-level VOLUNTARY round skips version-mismatched block directly
+  const directRound = reviewStore.startLifecycleRound({
+    subjectId,
+    knowledgeBlocks: [
+      { id: matchedId, version: 1 },
+      { id: mismatchedId, version: 2 },
+    ],
+    groupSize: 5,
+    manualMode: 'VOLUNTARY',
+    manualBlockIds: [matchedId, mismatchedId],
+  })
+  assert.deepEqual(directRound.queue, [matchedId])
+  reviewStore.endLifecycleRound(subjectId, true)
+
+  // UI-level VOLUNTARY entry excludes the mismatched block and runs the matched card without locking
+  const { root } = await mountReviewPane(pinia, subjectId)
+  await waitFor(() => reviewStore.isSubjectStatesLoaded(subjectId) && Boolean(findButton(root, '自测复习')),
+    'voluntary review button should enable for matched card')
+  await findButton(root, '自测复习').props.onClick()
+  await settleVue()
+
+  const activeRound = reviewStore.getLifecycleRound(subjectId)
+  assert.deepEqual(activeRound?.queue, [matchedId])
+  assert.equal(activeRound?.currentKnowledgeBlockId, matchedId)
+  assert.equal(findButton(root, '认识')?.props.disabled, false)
+})

@@ -513,7 +513,7 @@ export const useReviewStore = defineStore('review', () => {
     const eligible = [...uniqueBlocks.values()].filter((block) => {
       if (input.manualMode === 'VOLUNTARY') {
         const state = lifecycleStateFor(input.subjectId, block.id)
-        if (!state || state.needsLearning) return false
+        if (!state || state.needsLearning || state.knowledgeBlockVersion !== block.version) return false
         return manualIds.size === 0 || manualIds.has(block.id)
       }
       const state = lifecycleStateFor(input.subjectId, block.id)

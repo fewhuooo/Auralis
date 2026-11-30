@@ -12,9 +12,13 @@
 
     <!-- 规划总览状态提示 -->
     <template v-if="!round">
+      <div v-if="currentLocalBlocksLoadError" class="subject-review__notice subject-review__notice--error" role="alert">
+        <span>无法读取本地知识块：{{ currentLocalBlocksLoadError }}</span>
+        <button type="button" :disabled="isLoading || isLoadingLocalBlocks" @click="refresh">重试读取</button>
+      </div>
       <div v-if="stateError" class="subject-review__notice subject-review__notice--error" role="alert">
         <span>复习状态未完整加载：{{ stateError }}</span>
-        <button type="button" :disabled="isLoading" @click="refresh">重试</button>
+        <button type="button" :disabled="isLoading || isLoadingLocalBlocks" @click="refresh">重试</button>
       </div>
       <div v-if="unsyncedBlocks.length" class="subject-review__notice" role="status">
         <span>{{ unsyncedBlocks.length }} 个本机知识块尚未同步；仍可在本机学习与复习，联网后会继续同步。</span>
@@ -38,7 +42,7 @@
     </template>
 
     <!-- 加载中 -->
-    <div v-if="isLoading && !statesLoaded && !round" class="subject-review__empty" role="status">
+    <div v-if="(isLoading || isLoadingLocalBlocks) && !statesLoaded && !round" class="subject-review__empty" role="status">
       <div class="subject-review__loading-spinner"></div>
       <span>正在加载完整复习状态…</span>
     </div>
@@ -433,7 +437,7 @@
           </div>
 
           <div v-if="currentState?.mastered && round.phase === 'REVIEW_RECALL' && !round.pendingCommand" class="subject-review__reopen-action">
-            <button type="button" class="subject-review__btn-ghost" @click="reopenMasteredBlock">重新学习这块</button>
+            <button type="button" class="subject-review__btn-ghost" :disabled="!canSubmitCurrentBlock" @click="reopenMasteredBlock">重新学习这块</button>
           </div>
 
         </article>
@@ -592,6 +596,7 @@ const groupSize = computed<5 | 10>({
 const localBlocks = ref<KnowledgeBlockModel[]>([])
 const localBlocksLoadedScope = ref<{ subjectId: string; identity: string } | null>(null)
 const localBlocksLoadFailure = ref<{ subjectId: string; identity: string; message: string } | null>(null)
+const isLoadingLocalBlocks = ref(false)
 let localLoadVersion = 0
 const unsyncedIds = ref<string[]>([])
 const syncingPending = ref(false)
@@ -679,7 +684,9 @@ const roundNeedsRestart = computed(() => {
   if (!activeRound) return false
   if (activeRound.pendingError && !activeRound.pendingCommand) return true
   const block = currentBlock.value
-  return !!block && activeRound.knowledgeBlockVersions[block.id] !== block.version
+  if (!block) return false
+  if (activeRound.knowledgeBlockVersions[block.id] !== block.version) return true
+  return Boolean(currentState.value && currentState.value.knowledgeBlockVersion !== block.version)
 })
 const unsyncedBlocks = computed(() => activeBlocks.value.filter((block) => unsyncedIds.value.includes(block.id)))
 const conflictedBlocks = computed(() => {
@@ -744,7 +751,10 @@ const canStartLearning = computed(() => {
 
 const voluntaryReviewBlocks = computed(() => {
   if (!statesLoaded.value) return []
-  return activeBlocks.value.filter((block) => categoryFor(block.id) !== 'pending-learning')
+  return activeBlocks.value.filter((block) => {
+    if (categoryFor(block.id) === 'pending-learning') return false
+    return stateById.value.get(block.id)?.knowledgeBlockVersion === block.version
+  })
 })
 
 const voluntaryCount = computed(() => voluntaryReviewBlocks.value.length)
@@ -877,6 +887,7 @@ async function refresh(): Promise<void> {
     return
   }
 
+  isLoadingLocalBlocks.value = true
   let blocks: KnowledgeBlockModel[]
   try {
     blocks = await loadLocalBlocks(userId, deviceId, subjectId)
@@ -889,6 +900,8 @@ async function refresh(): Promise<void> {
       }
     }
     return
+  } finally {
+    if (isCurrentLoad()) isLoadingLocalBlocks.value = false
   }
   if (!isCurrentLoad()) return
 
@@ -897,15 +910,13 @@ async function refresh(): Promise<void> {
   localBlocks.value = blocks
   reviewStore.reconcileSubjectBlocks(subjectId, blocks.map((block) => block.id))
 
-  try {
-    await checkUnsyncedBlocks(identity, subjectId, version)
-    if (!isCurrentLoad()) return
-    await reviewStore.loadSubjectStates(subjectId)
-    if (!isCurrentLoad()) return
-    await reviewStore.loadSubjectReviewConflicts(subjectId)
-  } catch {
-    // Review-state failures are exposed by the store's scoped status.
-  }
+  await checkUnsyncedBlocks(identity, subjectId, version).catch(() => {
+    if (isCurrentLoad()) unsyncedIds.value = []
+  })
+  if (!isCurrentLoad()) return
+  await reviewStore.loadSubjectStates(subjectId).catch(() => undefined)
+  if (!isCurrentLoad()) return
+  await reviewStore.loadSubjectReviewConflicts(subjectId).catch(() => undefined)
 }
 
 async function adoptCloudProgress(knowledgeBlockId: string): Promise<void> {
@@ -978,7 +989,9 @@ async function startVoluntaryReview(): Promise<void> {
     return
   }
   if (!voluntaryReviewBlocks.value.length) {
-    localActionError.value = '当前学科暂无可供自主抽查复习的知识块。'
+    localActionError.value = activeBlocks.value.some((block) => categoryFor(block.id) !== 'pending-learning')
+      ? '当前已学习知识块版本尚未与复习状态同步，请先同步后再自测。'
+      : '当前学科暂无可供自主抽查复习的知识块。'
     return
   }
   try {
