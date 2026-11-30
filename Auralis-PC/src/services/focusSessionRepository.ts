@@ -1,4 +1,8 @@
-import type { FocusSessionEvent, PomodoroRuntimeState } from './pomodoroSessionRuntime'
+import {
+  sanitizePomodoroRuntime,
+  type FocusSessionEvent,
+  type PomodoroRuntimeState,
+} from './pomodoroSessionRuntime'
 
 export interface FocusSessionStorage {
   getItem(key: string): string | null
@@ -64,10 +68,30 @@ function validateEvent(event: FocusSessionEvent): void {
   if (!event.clientSessionId.trim()) throw new Error('FOCUS_SESSION_ID_REQUIRED')
   if (event.taskId !== null && !event.taskId.trim()) throw new Error('FOCUS_SESSION_TASK_ID_INVALID')
   if (!Number.isInteger(event.durationSeconds) || event.durationSeconds < 0) throw new Error('FOCUS_SESSION_DURATION_INVALID')
-  if (!Number.isFinite(Date.parse(event.startedAt)) || !Number.isFinite(Date.parse(event.endedAt))) {
+  const startedAtMs = Date.parse(event.startedAt)
+  const endedAtMs = Date.parse(event.endedAt)
+  if (!Number.isFinite(startedAtMs) || !Number.isFinite(endedAtMs)) {
     throw new Error('FOCUS_SESSION_TIME_INVALID')
   }
-  if (Date.parse(event.endedAt) < Date.parse(event.startedAt)) throw new Error('FOCUS_SESSION_TIME_RANGE_INVALID')
+  if (endedAtMs < startedAtMs) throw new Error('FOCUS_SESSION_TIME_RANGE_INVALID')
+  if (event.durationSeconds > Math.floor((endedAtMs - startedAtMs) / 1000)) {
+    throw new Error('FOCUS_SESSION_DURATION_EXCEEDS_RANGE')
+  }
+}
+
+function isValidFocusSessionRecord(candidate: unknown): candidate is FocusSessionRecord {
+  if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) return false
+  const record = candidate as Record<string, unknown>
+  if (typeof record.clientSessionId !== 'string' || !record.clientSessionId.trim()) return false
+  if (record.taskId !== null && (typeof record.taskId !== 'string' || !record.taskId.trim())) return false
+  if (typeof record.durationSeconds !== 'number' || !Number.isInteger(record.durationSeconds) || record.durationSeconds < 0) return false
+  if (typeof record.completed !== 'boolean') return false
+  if (record.syncStatus !== 'pending' && record.syncStatus !== 'synced') return false
+  if (typeof record.startedAt !== 'string' || typeof record.endedAt !== 'string') return false
+  const startedAtMs = Date.parse(record.startedAt)
+  const endedAtMs = Date.parse(record.endedAt)
+  if (!Number.isFinite(startedAtMs) || !Number.isFinite(endedAtMs) || endedAtMs < startedAtMs) return false
+  return record.durationSeconds <= Math.floor((endedAtMs - startedAtMs) / 1000)
 }
 
 function eventFromRow(row: FocusOutboxRow): FocusSessionEvent {
@@ -115,11 +139,17 @@ export class FocusSessionRepository {
     const raw = this.storage.getItem(this.browserKey)
     if (!raw) return { runtime: null, sessions: [] }
     try {
-      const snapshot = JSON.parse(raw) as BrowserSnapshot
-      if (!snapshot || !Array.isArray(snapshot.sessions)) throw new Error('invalid snapshot')
-      return { runtime: snapshot.runtime ?? null, sessions: snapshot.sessions }
+      const parsed: unknown = JSON.parse(raw)
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return { runtime: null, sessions: [] }
+      }
+      const snapshot = parsed as { runtime?: unknown; sessions?: unknown }
+      return {
+        runtime: sanitizePomodoroRuntime(snapshot.runtime),
+        sessions: Array.isArray(snapshot.sessions) ? snapshot.sessions.filter(isValidFocusSessionRecord) : [],
+      }
     } catch {
-      throw new Error('FOCUS_SESSION_LOCAL_DATA_INVALID')
+      return { runtime: null, sessions: [] }
     }
   }
 
@@ -136,9 +166,9 @@ export class FocusSessionRepository {
     )
     if (!rows[0]) return null
     try {
-      return JSON.parse(rows[0].state_json) as PomodoroRuntimeState
+      return sanitizePomodoroRuntime(JSON.parse(rows[0].state_json))
     } catch {
-      throw new Error('FOCUS_SESSION_LOCAL_DATA_INVALID')
+      return null
     }
   }
 

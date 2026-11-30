@@ -108,9 +108,16 @@ function eventFor(runtime: PomodoroRuntimeState, nowMs: number, completed: boole
   if (!runtime.activeSession || runtime.phase !== 'focus') return undefined
   const durationSeconds = elapsedFocusSeconds(runtime, nowMs)
   if (durationSeconds <= 0) return undefined
+  const endedAtMs = Math.floor(nowMs)
+  const startedAtMs = Date.parse(runtime.activeSession.startedAt)
+  const maxStartedAtMs = endedAtMs - durationSeconds * 1000
+  const effectiveStartedAtMs = Number.isFinite(startedAtMs)
+    ? Math.floor(Math.min(startedAtMs, maxStartedAtMs))
+    : maxStartedAtMs
   return {
     ...runtime.activeSession,
-    endedAt: new Date(nowMs).toISOString(),
+    startedAt: new Date(effectiveStartedAtMs).toISOString(),
+    endedAt: new Date(endedAtMs).toISOString(),
     durationSeconds,
     completed,
   }
@@ -189,5 +196,86 @@ export function setPomodoroFocusDuration(
     ...runtime,
     durations: { ...runtime.durations, focusDurationSeconds: clamped },
     phaseDurationSeconds: clamped,
+  }
+}
+
+function isRecord(candidate: unknown): candidate is Record<string, unknown> {
+  return Boolean(candidate) && typeof candidate === 'object' && !Array.isArray(candidate)
+}
+
+function isPositiveFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0
+}
+
+function sanitizeActiveSession(candidate: unknown): ActiveFocusSession | null | undefined {
+  if (candidate === null) return null
+  if (!isRecord(candidate)) return undefined
+  if (typeof candidate.clientSessionId !== 'string' || !candidate.clientSessionId.trim()) return undefined
+  if (candidate.taskId !== null && (typeof candidate.taskId !== 'string' || !candidate.taskId.trim())) return undefined
+  if (typeof candidate.startedAt !== 'string' || !Number.isFinite(Date.parse(candidate.startedAt))) return undefined
+  return {
+    clientSessionId: candidate.clientSessionId,
+    taskId: candidate.taskId,
+    startedAt: candidate.startedAt,
+  }
+}
+
+/**
+ * Validates and normalizes persisted timer JSON so corrupt storage never bricks the Pomodoro store.
+ */
+export function sanitizePomodoroRuntime(candidate: unknown): PomodoroRuntimeState | null {
+  if (!isRecord(candidate)) return null
+  if (candidate.phase !== 'focus' && candidate.phase !== 'break') return null
+  if (
+    typeof candidate.completedInCycle !== 'number'
+    || !Number.isInteger(candidate.completedInCycle)
+    || candidate.completedInCycle < 0
+  ) {
+    return null
+  }
+  if (!isRecord(candidate.durations)) return null
+  const { focusDurationSeconds, breakDurationSeconds, longBreakDurationSeconds } = candidate.durations
+  if (
+    !isPositiveFiniteNumber(focusDurationSeconds)
+    || !isPositiveFiniteNumber(breakDurationSeconds)
+    || !isPositiveFiniteNumber(longBreakDurationSeconds)
+  ) {
+    return null
+  }
+  if (!isPositiveFiniteNumber(candidate.phaseDurationSeconds)) return null
+  if (
+    typeof candidate.elapsedBeforeRunMs !== 'number'
+    || !Number.isFinite(candidate.elapsedBeforeRunMs)
+    || candidate.elapsedBeforeRunMs < 0
+  ) {
+    return null
+  }
+  if (
+    candidate.runStartedAtMs !== null
+    && (typeof candidate.runStartedAtMs !== 'number' || !Number.isFinite(candidate.runStartedAtMs))
+  ) {
+    return null
+  }
+  const activeSession = candidate.phase === 'break' ? null : sanitizeActiveSession(candidate.activeSession)
+  if (activeSession === undefined) return null
+  if (
+    candidate.phase === 'focus'
+    && activeSession === null
+    && (candidate.runStartedAtMs !== null || candidate.elapsedBeforeRunMs > 0)
+  ) {
+    return null
+  }
+  return {
+    phase: candidate.phase,
+    completedInCycle: candidate.completedInCycle,
+    phaseDurationSeconds: candidate.phaseDurationSeconds,
+    elapsedBeforeRunMs: Math.min(candidate.phaseDurationSeconds * 1000, candidate.elapsedBeforeRunMs),
+    runStartedAtMs: candidate.runStartedAtMs,
+    activeSession,
+    durations: {
+      focusDurationSeconds,
+      breakDurationSeconds,
+      longBreakDurationSeconds,
+    },
   }
 }

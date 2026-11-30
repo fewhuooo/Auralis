@@ -391,6 +391,116 @@ test('setPomodoroFocusDuration syncs idle focus duration to task duration and lo
   assert.equal(reloaded.phaseDurationSeconds, 2700)
 })
 
+test('backward clock jump clamps focus startedAt so skip, reset, tick, and finalize remain valid', async () => {
+  const { createPomodoroRuntime, startPomodoro, pausePomodoro, resumePomodoro, skipPomodoro, resetPomodoro, tickPomodoro } = runtimeModule
+  const { FocusSessionRepository } = repositoryModule
+
+  let runtime = createPomodoroRuntime({ focusDurationSeconds: 60, breakDurationSeconds: 15, longBreakDurationSeconds: 30 })
+  runtime = startPomodoro(runtime, { nowMs: 1_000_000, taskId: 'task-skew', clientSessionId: '01950000-0000-7000-8000-000000000001' })
+  runtime = pausePomodoro(runtime, 1_025_000)
+
+  const storage = createMemoryStorage()
+  const repo = new FocusSessionRepository('skew-user', 'skew-device', { storage })
+
+  // Large backward NTP jump (> 5 minutes earlier than startedAt) before skipping.
+  const skipped = skipPomodoro(runtime, 600_000)
+  assert.ok(skipped.finalizedSession)
+  assert.equal(skipped.finalizedSession.durationSeconds, 25)
+  assert.equal(Date.parse(skipped.finalizedSession.endedAt), 600_000)
+  assert.equal(Date.parse(skipped.finalizedSession.startedAt), 600_000 - 25_000)
+  await repo.finalize(skipped.runtime, skipped.finalizedSession)
+
+  // Small backward clock skew (5s behind startedAt) before reset.
+  const resetSessionRuntime = {
+    ...runtime,
+    activeSession: { ...runtime.activeSession, clientSessionId: '01950000-0000-7000-8000-000000000002' },
+  }
+  const resetTransition = resetPomodoro(resetSessionRuntime, 995_000)
+  assert.ok(resetTransition.finalizedSession)
+  assert.equal(resetTransition.finalizedSession.durationSeconds, 25)
+  assert.equal(Date.parse(resetTransition.finalizedSession.startedAt), 995_000 - 25_000)
+  await repo.finalize(resetTransition.runtime, resetTransition.finalizedSession)
+
+  // Resuming after backward clock jump and finishing via tickPomodoro also yields a valid elapsed range.
+  const resumedAfterSkew = resumePomodoro({
+    ...runtime,
+    activeSession: { ...runtime.activeSession, clientSessionId: '01950000-0000-7000-8000-000000000003' },
+  }, 500_000)
+  const finished = tickPomodoro(resumedAfterSkew, 535_000)
+  assert.ok(finished.finalizedSession)
+  assert.equal(finished.finalizedSession.completed, true)
+  assert.equal(finished.finalizedSession.durationSeconds, 60)
+  assert.equal(Date.parse(finished.finalizedSession.endedAt) - Date.parse(finished.finalizedSession.startedAt), 60_000)
+  await repo.finalize(finished.runtime, finished.finalizedSession)
+})
+
+test('FocusSessionRepository rejects focus events whose durationSeconds exceeds endedAt - startedAt', async () => {
+  const { FocusSessionRepository } = repositoryModule
+  const repo = new FocusSessionRepository('range-user', 'range-device', { storage: createMemoryStorage() })
+  const runtime = runtimeModule.createPomodoroRuntime()
+  await assert.rejects(
+    repo.finalize(runtime, {
+      clientSessionId: '01950000-0000-7000-8000-000000000004',
+      taskId: null,
+      startedAt: '2026-10-01T00:00:00.000Z',
+      endedAt: '2026-10-01T00:00:10.000Z',
+      durationSeconds: 30,
+      completed: false,
+    }),
+    /FOCUS_SESSION_DURATION_EXCEEDS_RANGE/,
+  )
+})
+
+test('corrupt or structurally invalid local runtime recovers to null and allows overwriting', async () => {
+  const { FocusSessionRepository } = repositoryModule
+  const storage = createMemoryStorage()
+  const key = 'auralis:v1:focus-sessions:corrupt-user:corrupt-device'
+  const repo = new FocusSessionRepository('corrupt-user', 'corrupt-device', { storage })
+
+  storage.setItem(key, '{not-valid-json')
+  assert.equal(await repo.loadRuntime(), null)
+
+  storage.setItem(key, JSON.stringify({
+    runtime: {
+      phase: 'focus',
+      completedInCycle: 0,
+      phaseDurationSeconds: 1500,
+      elapsedBeforeRunMs: 0,
+      runStartedAtMs: 123456,
+      activeSession: null,
+      durations: { focusDurationSeconds: 1500, breakDurationSeconds: 300, longBreakDurationSeconds: 900 },
+    },
+    sessions: [],
+  }))
+  assert.equal(await repo.loadRuntime(), null)
+
+  const fresh = runtimeModule.createPomodoroRuntime()
+  await repo.saveRuntime(fresh)
+  assert.deepEqual(await repo.loadRuntime(), fresh)
+
+  const sqlite = new TemporarySqlite()
+  try {
+    await localSchemaModule.createVersionedLocalSchema(sqlite)
+    const sqlRepo = new FocusSessionRepository('corrupt-user', 'corrupt-device', { sql: sqlite, schemaReady: Promise.resolve() })
+    await sqlite.execute(
+      'INSERT INTO pomodoro_timer_state (user_id, device_id, state_json, updated_at) VALUES ($1, $2, $3, $4)',
+      ['corrupt-user', 'corrupt-device', '{broken-sqlite-json', '2026-10-01T00:00:00.000Z'],
+    )
+    assert.equal(await sqlRepo.loadRuntime(), null)
+
+    await sqlite.execute(
+      'UPDATE pomodoro_timer_state SET state_json = $1 WHERE user_id = $2 AND device_id = $3',
+      [JSON.stringify({ phase: 'invalid-phase' }), 'corrupt-user', 'corrupt-device'],
+    )
+    assert.equal(await sqlRepo.loadRuntime(), null)
+
+    await sqlRepo.saveRuntime(fresh)
+    assert.deepEqual(await sqlRepo.loadRuntime(), fresh)
+  } finally {
+    sqlite.close()
+  }
+})
+
 function createMemoryStorage() {
   const values = new Map()
   return {
