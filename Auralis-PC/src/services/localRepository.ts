@@ -164,6 +164,41 @@ function canCaptureKnowledgeBlockConflict(mutation: LocalMutation, deletedAt: st
     && mutation.mutationType === 'UPDATE' && mutation.status === 'error' && mutation.error === 'RESOURCE_NOT_FOUND')
 }
 
+function isNoteUpdateConflict(mutation: LocalMutation): boolean {
+  return mutation.resourceType === 'NOTE' && mutation.mutationType === 'UPDATE'
+    && ((mutation.status === 'conflict' && mutation.error === 'RESOURCE_VERSION_CONFLICT')
+      || (mutation.status === 'error'
+        && (mutation.error === 'RESOURCE_VERSION_CONFLICT'
+          || ((mutation.error === 'RESOURCE_NOT_FOUND' || mutation.error === 'RESOURCE_DELETED')
+            && Boolean(asNoteConflictSnapshot(mutation.remoteValue, mutation.resourceId)?.deletedAt)))))
+}
+
+function canCaptureNoteConflict(mutation: LocalMutation, deletedAt: string | null): boolean {
+  return isNoteUpdateConflict(mutation) || Boolean(deletedAt && mutation.resourceType === 'NOTE'
+    && mutation.mutationType === 'UPDATE' && mutation.status === 'error'
+    && (mutation.error === 'RESOURCE_NOT_FOUND' || mutation.error === 'RESOURCE_DELETED'))
+}
+
+function conflictSnapshotForResource(
+  resourceType: string,
+  value: unknown,
+  resourceId: string,
+): { version: number; deletedAt?: string | null } | null {
+  if (resourceType === 'KNOWLEDGE_BLOCK') return asKnowledgeBlockConflictSnapshot(value, resourceId)
+  if (resourceType === 'NOTE') return asNoteConflictSnapshot(value, resourceId)
+  return null
+}
+
+function canCaptureResourceConflict(
+  resourceType: string,
+  mutation: LocalMutation,
+  deletedAt: string | null,
+): boolean {
+  if (resourceType === 'KNOWLEDGE_BLOCK') return canCaptureKnowledgeBlockConflict(mutation, deletedAt)
+  if (resourceType === 'NOTE') return canCaptureNoteConflict(mutation, deletedAt)
+  return false
+}
+
 function mutationOrder(left: LocalMutation, right: LocalMutation): number {
   return left.createdAt.localeCompare(right.createdAt) || left.clientMutationId.localeCompare(right.clientMutationId)
 }
@@ -745,10 +780,10 @@ export class LocalRepository {
           [this.userId, resourceType, resourceId],
         )
         if (unresolved.length > 0) {
-          const remote = resourceType === 'KNOWLEDGE_BLOCK' ? asKnowledgeBlockConflictSnapshot(value, resourceId) : null
+          const remote = conflictSnapshotForResource(resourceType, value, resourceId)
           if (!remote || remote.version !== options.version) return false
           const conflicts = unresolved.map(mutationFromRow).filter((mutation) =>
-            canCaptureKnowledgeBlockConflict(mutation, options.deletedAt))
+            canCaptureResourceConflict(resourceType, mutation, options.deletedAt))
           const newer = conflicts.filter((mutation) => remote.version > (mutation.remoteVersion ?? -1))
           for (const mutation of newer) {
             await database.execute(
@@ -784,10 +819,10 @@ export class LocalRepository {
       const unresolved = state.mutations.filter((item) => item.userId === this.userId && item.resourceType === resourceType
         && item.resourceId === resourceId && isUnresolved(item))
       if (unresolved.length > 0) {
-        const remote = resourceType === 'KNOWLEDGE_BLOCK' ? asKnowledgeBlockConflictSnapshot(value, resourceId) : null
+        const remote = conflictSnapshotForResource(resourceType, value, resourceId)
         if (!remote || remote.version !== options.version) return false
         const newer = unresolved.filter((mutation) =>
-          canCaptureKnowledgeBlockConflict(mutation, options.deletedAt) && remote.version > (mutation.remoteVersion ?? -1))
+          canCaptureResourceConflict(resourceType, mutation, options.deletedAt) && remote.version > (mutation.remoteVersion ?? -1))
         if (newer.length === 0) return false
         for (const mutation of newer) {
           mutation.remoteVersion = remote.version

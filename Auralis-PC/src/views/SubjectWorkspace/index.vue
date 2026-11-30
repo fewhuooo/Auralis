@@ -2021,12 +2021,17 @@ const createBlankNoteFromEditor = async () => {
 }
 
 const handleSaveNote = async (payload: { noteId: string; title: string; contentMarkdown: string }) => {
+  const loginGeneration = authStore.loginGeneration
   try {
     await noteStore.updateNote(payload.noteId, {
       title: payload.title,
       contentMarkdown: payload.contentMarkdown,
     })
   } catch (error) {
+    if (error instanceof LocalConflictError) {
+      await noteStore.loadLocalNotes().catch(() => undefined)
+    }
+    if (!isComponentMounted || authStore.loginGeneration !== loginGeneration) return
     ElMessage.error(error instanceof Error ? error.message : '保存笔记失败')
   }
 }

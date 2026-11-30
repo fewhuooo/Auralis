@@ -107,6 +107,7 @@ export async function applyPullPage(
   checkCurrent()
   const protectedResources = new Set<string>()
   const knowledgeBlockConflicts = new Set<string>()
+  const noteConflicts = new Set<string>()
   for (const mutation of unresolved) {
     protectedResources.add(resourceKey(mutation.resourceType, mutation.resourceId))
     if (mutation.resourceType === 'KNOWLEDGE_BLOCK' && mutation.mutationType === 'UPDATE'
@@ -114,12 +115,19 @@ export async function applyPullPage(
         || (mutation.status === 'error' && mutation.error === 'RESOURCE_NOT_FOUND'))) {
       knowledgeBlockConflicts.add(mutation.resourceId)
     }
+    if (mutation.resourceType === 'NOTE' && mutation.mutationType === 'UPDATE'
+      && ((mutation.status === 'conflict' && mutation.error === 'RESOURCE_VERSION_CONFLICT')
+        || (mutation.status === 'error' && (mutation.error === 'RESOURCE_VERSION_CONFLICT'
+          || mutation.error === 'RESOURCE_NOT_FOUND' || mutation.error === 'RESOURCE_DELETED')))) {
+      noteConflicts.add(mutation.resourceId)
+    }
   }
   const changed = new Set<SyncResourceType>()
   for (const change of latestChangesByResource(changes)) {
     checkCurrent()
     if (protectedResources.has(resourceKey(change.resourceType, change.resourceId))
-      && !(change.resourceType === 'KNOWLEDGE_BLOCK' && knowledgeBlockConflicts.has(change.resourceId))) continue
+      && !(change.resourceType === 'KNOWLEDGE_BLOCK' && knowledgeBlockConflicts.has(change.resourceId))
+      && !(change.resourceType === 'NOTE' && noteConflicts.has(change.resourceId))) continue
     const current = await repository.read(change.resourceType, change.resourceId)
     checkCurrent()
     const deletedAt = change.mutationType === 'DELETE'
@@ -290,8 +298,9 @@ export async function runSyncCycle(input: SyncCycleInput): Promise<SyncCycleResu
       ordinarySettled += 1
       if (result.decision === 'APPLIED' || result.resourceType === 'TASK'
         || (result.resourceType === 'SUBJECT' && result.decision === 'REJECTED' && claimedMutation.mutationType !== 'DELETE')
-        || (result.resourceType === 'KNOWLEDGE_BLOCK'
-          && (claimedMutation.mutationType === 'UPDATE' || claimedMutation.mutationType === 'DELETE'))) {
+        || ((result.resourceType === 'KNOWLEDGE_BLOCK' || result.resourceType === 'NOTE')
+          && (claimedMutation.mutationType === 'UPDATE' || claimedMutation.mutationType === 'DELETE'))
+        || (result.resourceType === 'NOTE' && claimedMutation.mutationType === 'CREATE')) {
         changedResourceTypes.add(result.resourceType)
       }
       const rejectedSubjectDelete = claimedMutation.resourceType === 'SUBJECT'

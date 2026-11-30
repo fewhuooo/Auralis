@@ -536,6 +536,94 @@ test('useNoteStore captures NOTE version conflicts and resolves via ACCEPT_REMOT
   assert.equal(noteStore.noteConflicts[initial.id], undefined)
 })
 
+test('runSyncCycle emits NOTE change on conflict settlement and refreshes remote NOTE conflict snapshot on pull', async () => {
+  const { repository, noteStore } = await createNoteFixture('note-sync-conflict-pull')
+  const baseNote = {
+    id: 'n-sync-conf-1',
+    subjectId: 'subj-sync',
+    noteKind: 'STANDALONE',
+    title: '初始标题',
+    contentMarkdown: '初始内容',
+    version: 1,
+    createdAt: '2026-11-30T08:00:00Z',
+    updatedAt: '2026-11-30T08:00:00Z',
+    deletedAt: null,
+  }
+  await repository.upsert('NOTE', baseNote.id, baseNote, { version: 1, syncStatus: 'synced' })
+  await repository.saveCursor('c-0', false)
+  await noteStore.loadLocalNotes()
+  await noteStore.updateNote(baseNote.id, { title: '本机编辑', contentMarkdown: '本机正文' })
+
+  const remoteV2 = { ...baseNote, title: '远端 v2', contentMarkdown: '远端正文 v2', version: 2, updatedAt: '2026-11-30T08:05:00Z' }
+  const firstCycle = await runSyncCycle({
+    repository,
+    serverDeviceId: 'dev-note-sync-conflict-pull',
+    api: {
+      async pushChanges(input) {
+        return {
+          results: input.mutations.map((m) => ({
+            clientMutationId: m.clientMutationId,
+            decision: 'CONFLICT',
+            mutationType: m.mutationType,
+            resourceType: 'NOTE',
+            resourceId: baseNote.id,
+            code: 'RESOURCE_VERSION_CONFLICT',
+            current: remoteV2,
+          })),
+          serverCursor: 'c-1',
+        }
+      },
+      async pullChanges() {
+        return { changes: [], nextCursor: 'c-1', hasMore: false, resetRequired: false }
+      },
+      async getSnapshot() {
+        throw new Error('snapshot not expected')
+      },
+    },
+  })
+
+  assert.equal(firstCycle.changedResourceTypes.has('NOTE'), true)
+  await noteStore.loadLocalNotes()
+  assert.equal(noteStore.noteConflicts[baseNote.id]?.remote.version, 2)
+  assert.equal(noteStore.noteConflicts[baseNote.id]?.remote.title, '远端 v2')
+
+  // Subsequent pull delivering v3 must refresh the conflict snapshot without losing unresolved status
+  const remoteV3 = { ...baseNote, title: '远端 v3', contentMarkdown: '远端正文 v3', version: 3, updatedAt: '2026-11-30T08:10:00Z' }
+  const secondCycle = await runSyncCycle({
+    repository,
+    serverDeviceId: 'dev-note-sync-conflict-pull',
+    api: {
+      async pushChanges() {
+        return { results: [], serverCursor: 'c-2' }
+      },
+      async pullChanges() {
+        return {
+          changes: [{
+            resourceType: 'NOTE',
+            resourceId: baseNote.id,
+            mutationType: 'UPDATE',
+            version: 3,
+            deletedAt: null,
+            payload: remoteV3,
+          }],
+          nextCursor: 'c-2',
+          hasMore: false,
+          resetRequired: false,
+        }
+      },
+      async getSnapshot() {
+        throw new Error('snapshot not expected')
+      },
+    },
+  })
+
+  assert.equal(secondCycle.changedResourceTypes.has('NOTE'), true)
+  await noteStore.loadLocalNotes()
+  assert.equal(noteStore.noteConflicts[baseNote.id]?.remote.version, 3)
+  assert.equal(noteStore.noteConflicts[baseNote.id]?.remote.title, '远端 v3')
+  assert.equal(noteStore.getNoteById(baseNote.id)?.sync_status, 'conflict')
+})
+
 test('useNoteStore.updateNote moves STANDALONE notes to active subjects, clears stale sourceId, and rejects AI or deleted-subject moves', async () => {
   const { repository, noteStore } = await createNoteFixture('note-move')
 
