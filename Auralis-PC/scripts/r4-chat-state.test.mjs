@@ -370,6 +370,8 @@ for (const operation of ['load', 'create']) {
     const response = operation === 'load' ? store.loadMessages('A') : store.startNewSession('new')
     const rejected = assert.rejects(response, { name: 'SyncScopeChangedError' })
     auth.loginGeneration = Symbol('new login')
+    assert.equal(store.activeSessionId, null)
+    store.activeSessionId = 'A'
     store.messages = [{ id: 'current', conversationId: 'A', role: 'USER', content: 'current login', status: 'COMPLETED', parts: [] }]
     pending.resolve(operation === 'load' ? detail('A') : session('new'))
     await rejected
@@ -562,4 +564,95 @@ test('canonical FAILED history keeps server run identity so the interrupted turn
   await store.retryPendingMessage('reply-A')
   assert.equal(requests.length, 2)
   assert.ok(requests[1].endsWith('/api/ai/conversations/A/runs/run-A/attempts'))
+})
+
+test('loginGeneration change synchronously clears chat state and abortStream/unsupported protocol/cross-subject createSession fail cleanly', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { store, auth } = setup()
+  store.sessions = [
+    { ...session('A'), subjectId: 'sub-A' },
+    { ...session('legacy'), subjectId: 'sub-A', chatSupported: false, chatProtocolVersion: 0 },
+  ]
+  store.activeSessionId = 'A'
+  store.activeRun = { conversationId: 'A', runId: 'run-A', requestId: 'req-A', executionActive: true, status: 'RUNNING' }
+  store.isStreaming = true
+  store.streamingContent = 'partial chunk'
+  store.streamingReasoning = 'thinking'
+  store.streamingParts = [{ id: 'p-1', kind: 'text', text: 'partial chunk' }]
+  store.setActivityDraft('comp-1', 'draft-A', 'A')
+  store.setActivityDraft('comp-1', 'draft-B', 'B')
+  assert.equal(store.getActivityDraft('comp-1', 'A'), 'draft-A')
+  assert.equal(store.getActivityDraft('comp-1', 'B'), 'draft-B')
+
+  // Switching to Subject B when createSession fails must NOT resume polling Subject A's old run
+  t.mock.method(request, 'post', async () => { throw new Error('offline') })
+  t.mock.method(request, 'get', async () => { assert.fail('must not poll old subject run on failed new subject creation') })
+  await assert.rejects(store.startNewSession('B chat', 'sub-B'), /offline/)
+  assert.equal(store.isStreaming, false)
+  assert.equal(store.activeRun, null)
+  assert.equal(store.streamingContent, '')
+  t.mock.timers.tick(1500)
+  await nextTurn()
+
+  // Unsupported protocol session must reset streaming/run state cleanly
+  store.isStreaming = true
+  store.streamingContent = 'leftover'
+  store.activeRun = { conversationId: 'A', runId: 'run-A', requestId: 'req-A', executionActive: true, status: 'RUNNING' }
+  await store.loadMessages('legacy')
+  assert.equal(store.isStreaming, false)
+  assert.equal(store.activeRun, null)
+  assert.equal(store.lastErrorCode, 'CHAT_PROTOCOL_UNSUPPORTED')
+
+  // Auth loginGeneration reset must synchronously clear all chat data, drafts, errors and streaming flags
+  store.messages = [{ id: 'm1', conversationId: 'legacy', role: 'USER', status: 'COMPLETED', content: 'hi', parts: [] }]
+  store.isStreaming = true
+  store.streamingContent = 'still streaming'
+  store.activeRun = { conversationId: 'legacy', runId: 'run-2', requestId: 'req-2', executionActive: true, status: 'RUNNING' }
+  auth.loginGeneration = Symbol('account-B')
+  assert.deepEqual(store.sessions, [])
+  assert.equal(store.activeSessionId, null)
+  assert.deepEqual(store.messages, [])
+  assert.equal(store.isStreaming, false)
+  assert.equal(store.streamingContent, '')
+  assert.equal(store.activeRun, null)
+  assert.equal(store.lastError, null)
+  assert.equal(store.lastErrorCode, null)
+  assert.equal(store.getActivityDraft('comp-1', 'A'), undefined)
+  assert.equal(store.getActivityDraft('comp-1', 'B'), undefined)
+})
+
+test('stale loadSessions response resolving after subject switch or new session creation cannot evict activeSession', async (t) => {
+  const { store } = setup()
+  const staleList = deferred()
+  t.mock.method(request, 'get', async (url) => {
+    if (String(url).startsWith('/api/ai/conversations')) {
+      return staleList.promise
+    }
+    return detail('A')
+  })
+  t.mock.method(request, 'post', async () => ({
+    ...session('new-sub-B'),
+    subjectId: 'sub-B',
+    chatScopeState: 'UNBOUND',
+  }))
+
+  const staleLoad = store.loadSessions('sub-A')
+  const createdId = await store.startNewSubjectConversation('sub-B', '新学科对话')
+  assert.equal(createdId, 'new-sub-B')
+  assert.equal(store.activeSession?.id, 'new-sub-B')
+
+  staleList.resolve([{
+    id: 'old-sub-A',
+    title: '旧学科',
+    version: 1,
+    chatProtocolVersion: 1,
+    chatSupported: true,
+    chatScopeState: 'BOUND',
+    chatScope: { subjectId: 'sub-A', retrievalMode: 'SUBJECT', currentSourceId: null, sourceIds: [] },
+  }])
+  await staleLoad
+
+  assert.equal(store.activeSessionId, 'new-sub-B')
+  assert.equal(store.activeSession?.id, 'new-sub-B')
+  assert.equal(store.sessions.some((s) => s.id === 'old-sub-A'), false)
 })

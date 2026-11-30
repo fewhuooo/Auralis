@@ -3505,6 +3505,7 @@ const handleRecoverUnknown = async () => {
 
 const showChatHistoryDrawer = ref(false)
 const isLoadingChatHistory = ref(false)
+let chatHistoryLoadSeq = 0
 const renamingSessionId = ref<string | null>(null)
 const renamingSessionTitle = ref('')
 const dismissedLockedBannerKey = ref<string | null>(null)
@@ -3550,15 +3551,16 @@ const loadSubjectChatHistory = async () => {
   const targetSubjectId = subjectId.value
   const loginGeneration = authStore.loginGeneration
   if (!targetSubjectId) return
+  const seq = ++chatHistoryLoadSeq
   isLoadingChatHistory.value = true
   try {
     await chatStore.loadSessions(targetSubjectId)
   } catch (error) {
-    if (isComponentMounted && subjectId.value === targetSubjectId && authStore.loginGeneration === loginGeneration) {
+    if (isComponentMounted && seq === chatHistoryLoadSeq && subjectId.value === targetSubjectId && authStore.loginGeneration === loginGeneration) {
       ElMessage.error(error instanceof Error ? error.message : '加载历史对话失败')
     }
   } finally {
-    if (isComponentMounted && subjectId.value === targetSubjectId && authStore.loginGeneration === loginGeneration) {
+    if (isComponentMounted && seq === chatHistoryLoadSeq && subjectId.value === targetSubjectId && authStore.loginGeneration === loginGeneration) {
       isLoadingChatHistory.value = false
     }
   }
@@ -4208,6 +4210,8 @@ watch(() => subjectId.value, () => {
     centerView.value = 'overview'
   }
   showChatHistoryDrawer.value = false
+  chatHistoryLoadSeq += 1
+  isLoadingChatHistory.value = false
   renamingSessionId.value = null
   renamingSessionTitle.value = ''
   dismissedLockedBannerKey.value = null

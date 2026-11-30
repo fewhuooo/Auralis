@@ -1,4 +1,4 @@
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { acceptHMRUpdate, defineStore } from 'pinia'
 import {
   cancelChatRun,
@@ -187,6 +187,32 @@ export const useChatStore = defineStore('chat', () => {
   const activityDrafts = ref<Record<string, ChatActivityDraft>>({})
   let activeRetryAbortController: AbortController | null = null
   let conversationGeneration = 0
+  let sessionsLoadGeneration = 0
+
+  function clearStreamingBuffers(): void {
+    isStreaming.value = false
+    streamingContent.value = ''
+    streamingReasoning.value = ''
+    streamingParts.value = []
+    streamingTools.value = []
+    streamingProcessTimeline.value = []
+  }
+
+  function activityDraftKey(componentId: string, sessionId = activeSessionId.value): string {
+    return `${sessionId ?? ''}:${componentId}`
+  }
+
+  watch(() => useAuthStore().loginGeneration, () => {
+    sessionsLoadGeneration += 1
+    abortStream()
+    sessions.value = []
+    activeSessionId.value = null
+    messages.value = []
+    lastError.value = null
+    lastErrorCode.value = null
+    activeRun.value = null
+    activityDrafts.value = {}
+  }, { flush: 'sync' })
 
   const activeSession = computed(() => sessions.value.find((session) => session.id === activeSessionId.value) || null)
   // Both PENDING/FAILED user turns and FAILED/INTERRUPTED assistant replies expose retry entry points
@@ -279,19 +305,22 @@ export const useChatStore = defineStore('chat', () => {
     const auth = useAuthStore()
     const loginGeneration = auth.loginGeneration
     const ownerId = auth.user?.id
-    const prevActive = activeSession.value
+    const loadGen = ++sessionsLoadGeneration
     const views = await listConversations(subjectId)
     if (auth.loginGeneration !== loginGeneration || auth.user?.id !== ownerId) {
       throw new SyncScopeChangedError()
     }
+    if (loadGen !== sessionsLoadGeneration) {
+      return sessions.value
+    }
     const mapped = (views || []).map((view) => mapSession(view, subjectId))
+    const currentActive = activeSession.value
     if (
-      prevActive
-      && prevActive.chatScopeState !== 'BOUND'
-      && (!subjectId || prevActive.subjectId === subjectId)
-      && !mapped.some((item) => item.id === prevActive.id)
+      currentActive
+      && (!subjectId || currentActive.subjectId === subjectId)
+      && !mapped.some((item) => item.id === currentActive.id)
     ) {
-      mapped.unshift(prevActive)
+      mapped.unshift(currentActive)
     }
     sessions.value = mapped
     return sessions.value
@@ -468,7 +497,11 @@ export const useChatStore = defineStore('chat', () => {
   }
 
   async function loadMessages(sessionId: string): Promise<ChatMessage[]> {
+    const previousSessionId = activeSessionId.value
     abortStream()
+    if (previousSessionId !== sessionId) {
+      activeRun.value = null
+    }
     lastError.value = null
     lastErrorCode.value = null
     const session = sessions.value.find((item) => item.id === sessionId)
@@ -478,6 +511,8 @@ export const useChatStore = defineStore('chat', () => {
 
     if (!session.chatSupported || session.chatProtocolVersion !== 1) {
       messages.value = []
+      activeRun.value = null
+      isStreaming.value = false
       lastError.value = '此历史会话不可继续。请开始新会话。'
       lastErrorCode.value = 'CHAT_PROTOCOL_UNSUPPORTED'
       return messages.value
@@ -561,9 +596,22 @@ export const useChatStore = defineStore('chat', () => {
     }).catch((error) => {
       if (isCurrent()) {
         const running = activeRun.value
-        isStreaming.value = Boolean(running?.executionActive && running.status !== 'UNKNOWN')
-        if (running?.executionActive && running.status !== 'UNKNOWN') {
-          void pollRunStatusUntilSettled(running.conversationId, running.runId, activeSessionId.value!)
+        const currentActive = activeSession.value
+        const sameConversationAndSubject = Boolean(
+          running
+          && activeSessionId.value
+          && currentActive
+          && currentActive.remoteId === running.conversationId
+          && (!subjectId || currentActive.subjectId === subjectId)
+        )
+        if (sameConversationAndSubject && running) {
+          isStreaming.value = Boolean(running.executionActive && running.status !== 'UNKNOWN')
+          if (running.executionActive && running.status !== 'UNKNOWN') {
+            void pollRunStatusUntilSettled(running.conversationId, running.runId, activeSessionId.value!)
+          }
+        } else {
+          activeRun.value = null
+          isStreaming.value = false
         }
       }
       throw error
@@ -581,6 +629,7 @@ export const useChatStore = defineStore('chat', () => {
     isStreaming.value = false
     lastError.value = null
     lastErrorCode.value = null
+    sessionsLoadGeneration += 1
     return session.id
   }
 
@@ -590,6 +639,7 @@ export const useChatStore = defineStore('chat', () => {
 
   async function startSubjectConversation(subjectId: string, title = '学科对话'): Promise<string> {
     abortStream()
+    sessionsLoadGeneration += 1
     const isCurrent = conversationGuard()
     const auth = useAuthStore()
     const loginGeneration = auth.loginGeneration
@@ -811,7 +861,7 @@ export const useChatStore = defineStore('chat', () => {
             }
             const compId = String(event.payload.componentId || event.blockId || '')
             if (compId) {
-              clearActivityDraft(compId)
+              clearActivityDraft(compId, targetSessionId)
             }
           }
 
@@ -1283,6 +1333,7 @@ export const useChatStore = defineStore('chat', () => {
       activeRetryAbortController.abort()
       activeRetryAbortController = null
     }
+    clearStreamingBuffers()
   }
 
   function conversationGuard(): () => boolean {
@@ -1295,18 +1346,25 @@ export const useChatStore = defineStore('chat', () => {
       && auth.user?.id === ownerId && activeSessionId.value === sessionId
   }
 
-  function setActivityDraft(componentId: string, draft: ChatActivityDraft): void {
+  function getActivityDraft(componentId: string, sessionId = activeSessionId.value): ChatActivityDraft | undefined {
+    if (!componentId) return undefined
+    return activityDrafts.value[activityDraftKey(componentId, sessionId)]
+  }
+
+  function setActivityDraft(componentId: string, draft: ChatActivityDraft, sessionId = activeSessionId.value): void {
     if (!componentId) return
     activityDrafts.value = {
       ...activityDrafts.value,
-      [componentId]: Array.isArray(draft) ? [...draft] : draft,
+      [activityDraftKey(componentId, sessionId)]: Array.isArray(draft) ? [...draft] : draft,
     }
   }
 
-  function clearActivityDraft(componentId: string): void {
-    if (!componentId || !activityDrafts.value[componentId]) return
+  function clearActivityDraft(componentId: string, sessionId = activeSessionId.value): void {
+    if (!componentId) return
+    const key = activityDraftKey(componentId, sessionId)
+    if (!activityDrafts.value[key]) return
     const next = { ...activityDrafts.value }
-    delete next[componentId]
+    delete next[key]
     activityDrafts.value = next
   }
 
@@ -1318,6 +1376,7 @@ export const useChatStore = defineStore('chat', () => {
     isBoundSession,
     messages,
     activityDrafts,
+    getActivityDraft,
     setActivityDraft,
     clearActivityDraft,
     isStreaming,

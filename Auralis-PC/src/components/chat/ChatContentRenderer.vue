@@ -216,7 +216,7 @@ function getRenderedText(part: Extract<ChatContentPart, { kind: 'text' }>, index
 }
 
 function draftFor(part: Extract<ChatContentPart, { kind: 'block' }>): ChatActivityDraft {
-  const storeDraft = chatStore.activityDrafts[part.componentId]
+  const storeDraft = chatStore.getActivityDraft(part.componentId)
   if (storeDraft !== undefined) {
     return storeDraft
   }
