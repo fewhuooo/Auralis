@@ -1325,3 +1325,24 @@ test('handleSaveSubject fences stale save across loginGeneration switches and UR
     fixture.subjectStore.addSubject = originalAdd
   }
 })
+
+test('SubjectHall isSelectedSubjectEmpty treats subjects with tasks or notes as non-empty', async () => {
+  const { computed } = await import('vue')
+  const selectedSubject = ref(null)
+  const isEmpty = setupCallback(hallScript, 'isSelectedSubjectEmpty', {
+    computed,
+    selectedSubject,
+  })
+
+  selectedSubject.value = { id: 's-empty', fileCount: 0, blockCount: 0, taskCount: 0, noteCount: 0 }
+  assert.equal(isEmpty.value, true)
+
+  selectedSubject.value = { id: 's-task', fileCount: 0, blockCount: 0, taskCount: 1, noteCount: 0 }
+  assert.equal(isEmpty.value, false)
+
+  selectedSubject.value = { id: 's-note', fileCount: 0, blockCount: 0, taskCount: 0, noteCount: 2 }
+  assert.equal(isEmpty.value, false)
+
+  selectedSubject.value = { id: 's-file', fileCount: 1, blockCount: 0, taskCount: 0, noteCount: 0 }
+  assert.equal(isEmpty.value, false)
+})

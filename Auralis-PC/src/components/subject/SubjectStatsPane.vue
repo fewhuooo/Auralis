@@ -55,7 +55,7 @@
                   >
                     {{ currentSubjectName }}
                   </strong>
-                  <span class="subject-stats__subject-meta">知识库 {{ stats.overview.activeKnowledgeBlockCount }} 个知识块 · 资料 {{ sourceTotal }} 份</span>
+                  <span class="subject-stats__subject-meta">知识库 {{ stats.overview.activeKnowledgeBlockCount }} 个知识块 · 资料 {{ displayedMaterialCount }} 份</span>
                 </div>
               </div>
 
@@ -530,7 +530,7 @@ import {
   isOverdueTask,
   isScheduledCompletionLocked,
 } from '@/services/taskViewRules'
-import { computeMasteryDistribution } from '@/utils/statsMetrics'
+import { computeMasteryDistribution, dedupeActiveSubjectSources } from '@/utils/statsMetrics'
 
 const props = withDefaults(defineProps<{
   subjectId: string
@@ -675,7 +675,7 @@ const tasksHydrationError = computed(() => (isCurrentCollectionScope.value ? col
 
 const subjectFiles = computed(() => {
   if (!hasCurrentSourcesScope.value) return []
-  return sourceStore.sources.filter((item) => item.subjectId === props.subjectId && !item.deletedAt)
+  return dedupeActiveSubjectSources(sourceStore.sources, props.subjectId)
 })
 
 const displayedMaterialCount = computed(() => {

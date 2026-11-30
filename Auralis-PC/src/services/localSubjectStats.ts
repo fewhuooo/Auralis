@@ -3,6 +3,7 @@ import type { LocalSqlDatabase } from '@/services/localSchema'
 import type { LocalRepository } from '@/services/localRepository'
 import { ReviewRepository } from '@/services/reviewRepository'
 import { LocalReviewService } from '@/services/localReviewService'
+import { dedupeActiveSubjectSources, normalizeCanonicalSourceType } from '@/utils/statsMetrics'
 
 type LocalValue = Record<string, unknown>
 type DayTotals = {
@@ -57,11 +58,6 @@ function subjectOf(value: LocalValue): string | null {
   return stringValue(value.subjectId ?? value.subject_id)
 }
 
-function sourceKind(value: LocalValue): 'FILE' | 'TEXT' | 'URL' | null {
-  const kind = value.type ?? value.sourceType
-  return kind === 'FILE' || kind === 'TEXT' || kind === 'URL' ? kind : null
-}
-
 function taskStatus(value: LocalValue): 'TODO' | 'IN_PROGRESS' | 'DONE' | 'CANCELLED' | null {
   const status = value.status
   if (status === 'TODO' || status === 'pending' || status === 'scheduled') return 'TODO'
@@ -73,17 +69,6 @@ function taskStatus(value: LocalValue): 'TODO' | 'IN_PROGRESS' | 'DONE' | 'CANCE
 
 function hasValidInstant(value: unknown): value is string {
   return typeof value === 'string' && Number.isFinite(Date.parse(value))
-}
-
-function mergeSourceAliases(value: LocalValue, rowId: string): string[] {
-  return [
-    rowId,
-    stringValue(value.id),
-    stringValue(value.serverSourceId),
-    stringValue(value.server_source_id),
-    stringValue(value.localSourceId),
-    stringValue(value.local_source_id),
-  ].filter((item): item is string => !!item)
 }
 
 export class LocalSubjectStats {
@@ -122,15 +107,25 @@ export class LocalSubjectStats {
     const pendingReviewCommandCount = (await new ReviewRepository(db, repository)
       .getUnresolvedIntents(userId, deviceId, blocks.map(block => block.id))).length
 
-    const seenSourceIds = new Set<string>()
+    const canonicalSources = dedupeActiveSubjectSources(
+      sources.map((source) => {
+        const valueId = stringValue(source.value.id)
+        return {
+          ...source.value,
+          id: source.id,
+          subjectId,
+          deletedAt: source.deletedAt,
+          type: (source.value.type ?? source.value.sourceType) as string | undefined,
+          localSourceId: stringValue(source.value.localSourceId) ?? (valueId && valueId !== source.id ? valueId : undefined),
+        }
+      }),
+      subjectId,
+    )
     let fileSourceCount = 0
     let textSourceCount = 0
     let urlSourceCount = 0
-    for (const source of sources) {
-      const aliases = mergeSourceAliases(source.value, source.id)
-      if (aliases.some(alias => seenSourceIds.has(alias))) continue
-      aliases.forEach(alias => seenSourceIds.add(alias))
-      const type = sourceKind(source.value)
+    for (const source of canonicalSources) {
+      const type = normalizeCanonicalSourceType(source.type)
       if (type === 'FILE') fileSourceCount += 1
       else if (type === 'TEXT') textSourceCount += 1
       else if (type === 'URL') urlSourceCount += 1

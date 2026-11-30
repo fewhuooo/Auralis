@@ -125,7 +125,7 @@
           >
             <span class="nav-row-leading">
               <IconFiles :size="16" :stroke-width="1.9" />
-              <span class="nav-label">全部文件</span>
+              <span class="nav-label">全部资料</span>
             </span>
             <span class="nav-count">{{ totalItemCount }}</span>
           </button>
@@ -839,6 +839,7 @@ import {
   validateUploadFile,
 } from '@/utils/filePreview'
 import { renderMarkdown } from '@/utils/markdown'
+import { dedupeActiveSubjectSources } from '@/utils/statsMetrics'
 import { getSubjectIconComponent } from '@/utils/subjectIcon'
 
 type SourceFileModel = ReturnType<typeof useSourceStore>['sources'][number]
@@ -979,11 +980,11 @@ const subjectMap = computed(() => {
 })
 
 const activeSources = computed(() => {
-  return sourceStore.sources.filter(item => !item.deletedAt)
+  return dedupeActiveSubjectSources(sourceStore.sources).filter(item => subjectMap.value.has(item.subjectId))
 })
 
 const activeNotes = computed(() => {
-  return noteStore.notes.filter(item => !item.deletedAt)
+  return noteStore.notes.filter(item => !item.deletedAt && subjectMap.value.has(item.subjectId))
 })
 
 const sourceById = computed(() => {
@@ -1048,6 +1049,7 @@ const sourceRevisionMap = computed(() => {
 const relevantProcessingJobs = computed(() => {
   return docStore.jobs.filter((job) => {
     if (job.phase === 'READY' || pausedDraftIdSet.value.has(job.sourceId)) return false
+    if (!sourceById.value.has(job.sourceId)) return false
     const revision = sourceRevisionMap.value.get(job.sourceId)
     return !revision || !job.ingestionRevision || job.ingestionRevision === revision
   })
@@ -2090,14 +2092,12 @@ function handleWindowKeydown(event: KeyboardEvent) {
 // Formatting & classification helpers
 function getIngestionStateKind(file: SourceFileModel): 'processing' | 'failed' | null {
   if (file.ingestionStatus === 'FAILED' || failedJobSourceIdSet.value.has(file.id)) return 'failed'
-  if (
+  if (activeJobSourceIdSet.value.has(file.id)) return 'processing'
+  if (file.ingestionStatus !== 'READY' && (
     pausedDraftIdSet.value.has(file.id) ||
-    activeJobSourceIdSet.value.has(file.id) ||
-    Boolean(docStore.localOcrProgressBySource[file.id])
-  ) {
-    return 'processing'
-  }
-  if (file.type === 'FILE' && Boolean(file.ingestionStatus) && file.ingestionStatus !== 'READY') {
+    Boolean(docStore.localOcrProgressBySource[file.id]) ||
+    (file.type === 'FILE' && Boolean(file.ingestionStatus))
+  )) {
     return 'processing'
   }
   return null

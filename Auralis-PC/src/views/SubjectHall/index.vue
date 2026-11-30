@@ -643,7 +643,10 @@ const selectedSubject = computed(() => {
 const isSelectedSubjectEmpty = computed(() => {
   const subj = selectedSubject.value
   if (!subj) return false
-  return (subj.fileCount || 0) === 0 && (subj.blockCount || 0) === 0
+  return (subj.fileCount || 0) === 0
+    && (subj.blockCount || 0) === 0
+    && (subj.taskCount || 0) === 0
+    && (subj.noteCount || 0) === 0
 })
 
 const subjectListRef = ref<HTMLElement | null>(null)

@@ -155,15 +155,30 @@ const phaseMessages: Record<string, Message> = {
 const store = useDocumentProcessingStore()
 const sourceStore = useSourceStore()
 const authStore = useAuthStore()
-const pausedDraftSourceIds = computed(() => store.pausedDraftSourceIds)
-const sourceRevisions = computed(() => new Map(sourceStore.sources.map((source) => [source.id, source.ingestionRevision])))
+const pausedDraftSourceIds = computed(() => {
+  const activeById = new Map(
+    sourceStore.sources
+      .filter((source) => !source.deletedAt)
+      .map((source) => [source.id, source]),
+  )
+  return store.pausedDraftSourceIds.filter((sourceId) => {
+    const source = activeById.get(sourceId)
+    return Boolean(source && source.ingestionStatus !== 'READY')
+  })
+})
+const sourceRevisions = computed(() => new Map(
+  sourceStore.sources
+    .filter((source) => !source.deletedAt)
+    .map((source) => [source.id, source.ingestionRevision]),
+))
 const jobs = computed(() => store.jobs.filter((job) => {
   if (job.phase === 'READY' || pausedDraftSourceIds.value.includes(job.sourceId)) return false
+  if (!sourceRevisions.value.has(job.sourceId)) return false
   const revision = sourceRevisions.value.get(job.sourceId)
-  return !revision || job.ingestionRevision === revision
+  return !revision || !job.ingestionRevision || job.ingestionRevision === revision
 }))
 const serverProcessingSources = computed(() => sourceStore.sources
-  .filter((source) => source.type === 'FILE' && source.ingestionStatus && source.ingestionStatus !== 'READY')
+  .filter((source) => !source.deletedAt && source.type === 'FILE' && source.ingestionStatus && source.ingestionStatus !== 'READY')
   .filter((source) => !jobs.value.some((job) => job.sourceId === source.id) && !pausedDraftSourceIds.value.includes(source.id)))
 const sourceActionErrors = ref<Partial<Record<string, string | Message>>>({})
 const sourceActionResults = ref<Record<string, Message>>({})

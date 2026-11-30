@@ -17,14 +17,24 @@ import { sourceDetailLabel } from '@/utils/documentProcessingStatus'
 const props = defineProps<{ sourceId: string }>()
 const store = useDocumentProcessingStore()
 const sourceStore = useSourceStore()
-const job = computed(() => store.jobs.find((item) => item.sourceId === props.sourceId))
-const source = computed(() => sourceStore.sources.find((item) => item.id === props.sourceId))
-const sourcePhase = computed(() => source.value?.ingestionStatus)
+const source = computed(() => sourceStore.sources.find((item) => item.id === props.sourceId && !item.deletedAt))
+const job = computed(() => {
+  if (!source.value) return undefined
+  const revision = source.value.ingestionRevision
+  return store.jobs.find((item) => item.sourceId === props.sourceId
+    && (!revision || !item.ingestionRevision || item.ingestionRevision === revision))
+})
+const sourcePhase = computed(() => (source.value?.type === 'FILE' ? source.value?.ingestionStatus : undefined))
+const isPausedDraft = computed(() => store.pausedDraftSourceIds.includes(props.sourceId) && sourcePhase.value !== 'READY')
 const visible = computed(() => Boolean(
-  (job.value && job.value.phase !== 'READY')
-  || (sourcePhase.value && sourcePhase.value !== 'READY'),
+  source.value && (
+    isPausedDraft.value
+    || (job.value && job.value.phase !== 'READY')
+    || (sourcePhase.value && sourcePhase.value !== 'READY')
+  ),
 ))
-const failed = computed(() => ['FAILED_LOCAL', 'FAILED_SERVER'].includes(job.value?.phase || '') || sourcePhase.value === 'FAILED')
+const failed = computed(() => Boolean(source.value)
+  && (['FAILED_LOCAL', 'FAILED_SERVER'].includes(job.value?.phase || '') || sourcePhase.value === 'FAILED'))
 const label = computed(() => {
   const phase = job.value?.phase
   if (phase === 'FAILED_LOCAL') return '本地解析失败，请前往个人中心重试'
@@ -34,6 +44,7 @@ const label = computed(() => {
   if (phase === 'UPLOADING' || phase === 'SERVER_INDEXING' || phase === 'SERVER_VALIDATING') return '正在上传并建立索引'
   if (phase === 'PAUSED_NETWORK') return '等待网络恢复'
   if (phase && phase !== 'READY') return '正在解析文件'
+  if (isPausedDraft.value) return '解析暂停中，可前往文件队列继续'
 
   if (sourcePhase.value) {
     const sharedLabel = sourceDetailLabel(sourcePhase.value)

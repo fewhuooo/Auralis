@@ -256,3 +256,36 @@ test('source list changes remove missing or moved selections and retain pending 
   check(['missing'], 'pending', ['pending'], 'AUTO', true)
   check(['missing', 'pending'], null, ['pending'], 'SELECTED_SOURCES', true)
 })
+
+test('aiSourceSelectedCount and readyAiSourceCount count only READY current-subject sources across AUTO, SELECTED_SOURCES, and SUBJECT', async () => {
+  const workspace = await source('src/views/SubjectWorkspace/index.vue')
+  const ready = { id: 'ready-1', subjectId: 'subject-a', ingestionStatus: 'READY', name: 'ready-1.pdf' }
+  const ready2 = { id: 'ready-2', subjectId: 'subject-a', ingestionStatus: 'READY', name: 'ready-2.pdf' }
+  const pending = { id: 'pending-1', subjectId: 'subject-a', ingestionStatus: 'PENDING', name: 'pending-1.pdf' }
+  const foreign = { id: 'foreign-1', subjectId: 'subject-b', ingestionStatus: 'READY', name: 'foreign-1.pdf' }
+  const files = { value: [ready, ready2, pending, foreign] }
+
+  const evalCounts = (scopeValue, currentFile, selectedIds) => {
+    const start = workspace.indexOf('const readyAiSourceCount =')
+    const end = workspace.indexOf('const toggleAiSource =', start)
+    assert.ok(start >= 0 && end > start)
+    const slice = workspace.slice(start, end).replace('(id: string)', '(id)')
+    return new Function(
+      'computed', 'activeSourceFiles', 'subjectId', 'aiReferenceScope', 'selectedFile', 'selectedAiSourceIds',
+      `${slice}\nreturn { readyTotal: readyAiSourceCount.value, selectedCount: aiSourceSelectedCount.value }`,
+    )(
+      (fn) => ({ get value() { return fn() } }),
+      files,
+      { value: 'subject-a' },
+      { value: scopeValue },
+      { value: currentFile },
+      { value: selectedIds },
+    )
+  }
+
+  assert.deepEqual(evalCounts('AUTO', pending, ['pending-1']), { readyTotal: 2, selectedCount: 0 })
+  assert.deepEqual(evalCounts('AUTO', ready, ['ready-1']), { readyTotal: 2, selectedCount: 1 })
+  assert.deepEqual(evalCounts('SELECTED_SOURCES', null, ['ready-1', 'ready-1', 'pending-1', 'foreign-1']), { readyTotal: 2, selectedCount: 1 })
+  assert.deepEqual(evalCounts('SELECTED_SOURCES', ready, ['ready-1', 'ready-2', 'pending-1']), { readyTotal: 2, selectedCount: 2 })
+  assert.deepEqual(evalCounts('SUBJECT', null, []), { readyTotal: 2, selectedCount: 2 })
+})

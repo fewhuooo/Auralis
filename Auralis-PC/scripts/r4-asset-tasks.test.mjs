@@ -184,6 +184,7 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
     const { sourcePhaseLabel } = await import('../src/utils/documentProcessingStatus.ts')
     const { isSafeExternalHttpUrl } = await import('../src/utils/externalLink.ts')
     const { renderMarkdown } = await import('../src/utils/markdown.ts')
+    const { dedupeActiveSubjectSources } = await import('../src/utils/statsMetrics.ts')
 
     const assetSource = await readFile(new URL('../src/views/Asset/index.vue', import.meta.url), 'utf8')
     assert.doesNotMatch(assetSource, /KnowledgeGraph/)
@@ -362,7 +363,7 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
         const nextItem = {
           id: `created-${createdCalls.length + 1}`,
           subjectId,
-          type: 'PDF',
+          type: 'FILE',
           name,
           fileType: 'pdf',
           assetId,
@@ -413,6 +414,7 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
       'SUPPORTED_UPLOAD_EXTENSIONS',
       'validateUploadFile',
       'renderMarkdown',
+      'dedupeActiveSubjectSources',
       'getSubjectIconComponent',
       'window',
       'document',
@@ -476,6 +478,9 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
           showSortMenu,
           enterSubjectFolder,
           navigateToAll,
+          totalItemCount,
+          activeSources,
+          activeNotes,
           wrapFileItem,
           wrapNoteItem,
         }
@@ -510,6 +515,7 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
       SUPPORTED_UPLOAD_EXTENSIONS,
       validateUploadFile,
       renderMarkdown,
+      dedupeActiveSubjectSources,
       () => 'IconMock',
       mockWindow,
       mockDocument,
@@ -760,6 +766,55 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
     assert.equal(ctrl.isQueueDrawerOpen.value, true)
     ctrl.navigateToAll()
     assert.equal(ctrl.isQueueDrawerOpen.value, false)
+
+    // Canonical label, orphan subject exclusion, alias source dedup, and 3-way queue parity
+    assert.match(assetSource, /<span class="nav-label">全部资料<\/span>/)
+    const cleanSourcesCountBefore = ctrl.activeSources.value.length
+    const cleanNotesCountBefore = ctrl.activeNotes.value.length
+    mockSources.value.push(
+      {
+        id: 'file-orphan-sub',
+        subjectId: 'sub-deleted-orphan',
+        type: 'FILE',
+        name: '已删学科文件',
+        fileType: 'pdf',
+        ingestionStatus: 'FAILED',
+        deletedAt: null,
+      },
+      {
+        id: 'file-dup-srv-alias',
+        subjectId: 'sub-2',
+        type: 'FILE',
+        name: '重复别名文件',
+        fileType: 'pdf',
+        ingestionStatus: 'READY',
+        serverSourceId: 'file-pending',
+        deletedAt: null,
+      },
+      {
+        id: 'file-ready-draft-stale',
+        subjectId: 'sub-2',
+        type: 'FILE',
+        name: '已就绪文件',
+        fileType: 'pdf',
+        ingestionStatus: 'READY',
+        deletedAt: null,
+      },
+    )
+    mockNotes.value.push({
+      id: 'note-orphan-sub',
+      subjectId: 'sub-deleted-orphan',
+      noteKind: 'STANDALONE',
+      title: '孤儿笔记',
+      contentMarkdown: '# Orphan',
+      deletedAt: null,
+    })
+    assert.equal(ctrl.activeSources.value.length, cleanSourcesCountBefore + 1)
+    assert.equal(ctrl.activeNotes.value.length, cleanNotesCountBefore)
+    assert.equal(ctrl.totalItemCount.value, ctrl.activeSources.value.length + ctrl.activeNotes.value.length)
+    assert.equal(ctrl.activeSources.value.some((item) => item.id === 'file-orphan-sub'), false)
+    assert.equal(ctrl.activeSources.value.some((item) => item.id === 'file-dup-srv-alias'), false)
+    assert.equal(ctrl.getIngestionStateKind(mockSources.value.find((item) => item.id === 'file-ready-draft-stale')), null)
   } finally {
     loader.deregister()
   }

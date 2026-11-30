@@ -263,6 +263,7 @@ test('workspace mounts and switches local files and knowledge blocks while Chat 
     blockStore: { async fetchBlocks(_subject, id) { knowledgeReads.push(id) } },
     async ensureOverviewRuntime() {},
     startProcessingRefresh() {},
+    startBlockReviewClock() {},
     stopAllManualOverviews() {},
   }
   for (const name of [

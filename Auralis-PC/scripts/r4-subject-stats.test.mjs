@@ -1274,3 +1274,79 @@ test('SubjectStatsPane unifies mastery distribution, uses 复习中 & 今日活�
   assert.deepEqual(routerReplaces.at(-1), { path: `/subject/${subjectId}`, query: { view: 'review', reviewState: 'due' } })
 })
 
+test('useSubjectStore, LocalSubjectStats, and SubjectStatsPane deduplicate alias sources and count non-cancelled tasks/notes identically', async () => {
+  const { authStore, pinia, statsStore } = fixture('stats-source-dedup-user')
+  const { useSubjectStore } = await import('../src/store/useSubjectStore.ts')
+  const subjectStore = useSubjectStore()
+  const subjectId = 'stats-source-dedup-subj'
+  const repository = await seedSubject(authStore.user.id, authStore.serverDeviceId, subjectId)
+
+  await repository.upsert('SOURCE', 'src-local-alias', {
+    id: 'src-local-alias',
+    subjectId,
+    type: 'FILE',
+    title: '高等数学讲义.pdf',
+    ingestionStatus: 'READY',
+    serverSourceId: 'src-srv-alias',
+  }, { version: 1, syncStatus: 'synced' })
+  await repository.upsert('SOURCE', 'src-srv-alias', {
+    id: 'src-srv-alias',
+    subjectId,
+    type: 'FILE',
+    title: '高等数学讲义.pdf',
+    ingestionStatus: 'READY',
+  }, { version: 1, syncStatus: 'synced' })
+  await repository.upsert('SOURCE', 'src-deleted-file', {
+    id: 'src-deleted-file',
+    subjectId,
+    type: 'FILE',
+    title: 'Deleted.pdf',
+    ingestionStatus: 'READY',
+  }, { version: 1, syncStatus: 'synced', deletedAt: '2026-11-30T00:00:00Z' })
+  await repository.upsert('SOURCE', 'src-noncanonical-note', {
+    id: 'src-noncanonical-note',
+    subjectId,
+    type: 'NOTE',
+    title: 'NonCanonical',
+    ingestionStatus: 'READY',
+  }, { version: 1, syncStatus: 'synced' })
+
+  await repository.upsert('TASK', 'task-active-1', {
+    id: 'task-active-1',
+    subjectId,
+    title: 'Active Task',
+    status: 'TODO',
+    durationMinutes: 30,
+  }, { version: 1, syncStatus: 'synced' })
+  await repository.upsert('TASK', 'task-cancelled-1', {
+    id: 'task-cancelled-1',
+    subjectId,
+    title: 'Cancelled Task',
+    status: 'CANCELLED',
+    durationMinutes: 30,
+  }, { version: 1, syncStatus: 'synced' })
+  await repository.upsert('NOTE', 'note-active-1', {
+    id: 'note-active-1',
+    subjectId,
+    title: 'Subject Note',
+    noteKind: 'STANDALONE',
+    contentMarkdown: '# Note',
+  }, { version: 1, syncStatus: 'synced' })
+
+  await subjectStore.loadSubjects()
+  const subjectEntry = subjectStore.subjects.find((item) => item.id === subjectId)
+  assert.ok(subjectEntry)
+  assert.equal(subjectEntry.fileCount, 1)
+  assert.equal(subjectEntry.taskCount, 1)
+  assert.equal(subjectEntry.noteCount, 1)
+
+  const localStats = await statsStore.loadSubjectStats(subjectId, { days: 7, timeZone: 'UTC' })
+  assert.equal(localStats.overview.fileSourceCount, 1)
+
+  const { root } = await mountStatsPane(pinia, subjectId)
+  await waitFor(
+    () => statsStore.subjectStatsStatus === 'success' && collectText(root).includes('资料 1 份'),
+    'SubjectStatsPane hero header must display deduped displayedMaterialCount',
+  )
+})
+

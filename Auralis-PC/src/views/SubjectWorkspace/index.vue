@@ -506,8 +506,8 @@
             <div class="ai-menu-divider"></div>
             <div class="ai-menu-section-header">
               <span>{{ t(messages.linkedFiles) }}</span>
-              <span class="ai-menu-header-count" v-if="selectedAiSourceIds.length > 0 && !isAllAiSourcesSelected">
-                {{ t(messages.selectedReferences, { selected: selectedAiSourceIds.length, total: activeSourceFiles.length }) }}
+              <span class="ai-menu-header-count" v-if="aiSourceSelectedCount > 0 && !isAllAiSourcesSelected">
+                {{ t(messages.selectedReferences, { selected: aiSourceSelectedCount, total: readyAiSourceCount }) }}
               </span>
             </div>
             <div
@@ -2937,6 +2937,10 @@ const isAllAiSourcesSelected = computed(() => {
   return aiReferenceScope.value === 'SUBJECT'
 })
 
+const readyAiSourceCount = computed(() =>
+  activeSourceFiles.value.filter((file) => file.subjectId === subjectId.value && file.ingestionStatus === 'READY').length,
+)
+
 const isAiSourceSelected = (id: string) => {
   const bound = typeof boundScope !== 'undefined' ? boundScope.value : null
   if (bound) {
@@ -2964,15 +2968,30 @@ const aiSourceSelectedCount = computed(() => {
       return activeSourceFiles.value.filter((file) =>
         file.subjectId === subjectId.value && file.ingestionStatus === 'READY').length
     }
-    if (bound.retrievalMode === 'AUTO') return 1
-    return bound.sourceIds?.length || 0
+    if (bound.retrievalMode === 'AUTO') {
+      return bound.currentSourceId && activeSourceFiles.value.some((file) =>
+        file.id === bound.currentSourceId && file.subjectId === subjectId.value && file.ingestionStatus === 'READY')
+        ? 1
+        : 0
+    }
+    return new Set((bound.sourceIds || []).filter((id) =>
+      activeSourceFiles.value.some((file) =>
+        file.id === id && file.subjectId === subjectId.value && file.ingestionStatus === 'READY'))).size
   }
   if (aiReferenceScope.value === 'SUBJECT') {
     return activeSourceFiles.value.filter((file) =>
       file.subjectId === subjectId.value && file.ingestionStatus === 'READY').length
   }
-  if (aiReferenceScope.value === 'AUTO') return 1
-  return selectedAiSourceIds.value.length
+  if (aiReferenceScope.value === 'AUTO') {
+    const currentId = selectedFile.value?.id
+    return currentId && activeSourceFiles.value.some((file) =>
+      file.id === currentId && file.subjectId === subjectId.value && file.ingestionStatus === 'READY')
+      ? 1
+      : 0
+  }
+  return new Set(selectedAiSourceIds.value.filter((id) =>
+    activeSourceFiles.value.some((file) =>
+      file.id === id && file.subjectId === subjectId.value && file.ingestionStatus === 'READY'))).size
 })
 
 const toggleAiSource = (id: string) => {
@@ -3119,22 +3138,26 @@ const aiSourceSummaryText = computed(() => {
       const boundFile = activeSourceFiles.value.find(f => f.id === bound.currentSourceId)
       return boundFile?.name || t(messages.currentFile)
     }
-    const count = bound.sourceIds?.length || 0
-    if (count === 1) {
-      const file = activeSourceFiles.value.find(f => f.id === bound.sourceIds[0])
+    const rawIds = [...new Set(bound.sourceIds || [])]
+    const readyIds = rawIds.filter(id => activeSourceFiles.value.some(f => f.id === id && f.ingestionStatus === 'READY'))
+    const effectiveIds = readyIds.length > 0 ? readyIds : rawIds
+    if (effectiveIds.length === 1) {
+      const file = activeSourceFiles.value.find(f => f.id === effectiveIds[0])
       return file?.name || t(messages.oneReference)
     }
-    return t(messages.referenceCount, { count })
+    return t(messages.referenceCount, { count: effectiveIds.length })
   }
 
   if (aiReferenceScope.value === 'SUBJECT') return t(messages.allMaterials)
   if (aiReferenceScope.value === 'AUTO') return selectedFile.value?.name || t(messages.currentFile)
-  const count = selectedAiSourceIds.value.length
-  if (count === 1) {
-    const file = activeSourceFiles.value.find(f => f.id === selectedAiSourceIds.value[0])
+  const rawIds = [...new Set(selectedAiSourceIds.value)]
+  const readyIds = rawIds.filter(id => activeSourceFiles.value.some(f => f.id === id && f.ingestionStatus === 'READY'))
+  const effectiveIds = readyIds.length > 0 ? readyIds : rawIds
+  if (effectiveIds.length === 1) {
+    const file = activeSourceFiles.value.find(f => f.id === effectiveIds[0])
     return file?.name || t(messages.oneReference)
   }
-  return t(messages.referenceCount, { count })
+  return t(messages.referenceCount, { count: effectiveIds.length })
 })
 
 const aiSourceSummaryTitle = computed(() => {
@@ -3149,16 +3172,18 @@ const aiSourceSummaryTitle = computed(() => {
       const boundFile = activeSourceFiles.value.find(f => f.id === bound.currentSourceId)
       return t(messages.currentReference, { name: boundFile?.name || t(messages.currentFile) })
     }
-    const count = bound.sourceIds?.length || 0
-    if (count === 1) {
-      const file = activeSourceFiles.value.find(f => f.id === bound.sourceIds[0])
+    const rawIds = [...new Set(bound.sourceIds || [])]
+    const readyIds = rawIds.filter(id => activeSourceFiles.value.some(f => f.id === id && f.ingestionStatus === 'READY'))
+    const effectiveIds = readyIds.length > 0 ? readyIds : rawIds
+    if (effectiveIds.length === 1) {
+      const file = activeSourceFiles.value.find(f => f.id === effectiveIds[0])
       return t(messages.currentReference, { name: file?.name || t(messages.oneReference) })
     }
-    const names = (bound.sourceIds || [])
+    const names = effectiveIds
       .map(id => activeSourceFiles.value.find(f => f.id === id)?.name)
       .filter(Boolean)
       .join(locale.value === 'en' ? ', ' : '、')
-    return t(messages.currentReferenceList, { count, names })
+    return t(messages.currentReferenceList, { count: effectiveIds.length, names })
   }
 
   if (aiReferenceScope.value === 'SUBJECT') {
@@ -3167,16 +3192,18 @@ const aiSourceSummaryTitle = computed(() => {
     return t(messages.allReferencesCount, { count })
   }
   if (aiReferenceScope.value === 'AUTO') return t(messages.currentReference, { name: selectedFile.value?.name || t(messages.currentFile) })
-  const count = selectedAiSourceIds.value.length
-  if (count === 1) {
-    const file = activeSourceFiles.value.find(f => f.id === selectedAiSourceIds.value[0])
+  const rawIds = [...new Set(selectedAiSourceIds.value)]
+  const readyIds = rawIds.filter(id => activeSourceFiles.value.some(f => f.id === id && f.ingestionStatus === 'READY'))
+  const effectiveIds = readyIds.length > 0 ? readyIds : rawIds
+  if (effectiveIds.length === 1) {
+    const file = activeSourceFiles.value.find(f => f.id === effectiveIds[0])
     return t(messages.currentReference, { name: file?.name || t(messages.oneReference) })
   }
-  const names = selectedAiSourceIds.value
+  const names = effectiveIds
     .map(id => activeSourceFiles.value.find(f => f.id === id)?.name)
     .filter(Boolean)
     .join(locale.value === 'en' ? ', ' : '、')
-  return t(messages.currentReferenceList, { count, names })
+  return t(messages.currentReferenceList, { count: effectiveIds.length, names })
 })
 
 const isChatComposing = ref(false)

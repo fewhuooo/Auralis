@@ -361,3 +361,52 @@ test('processing center has accessible disclosure and guarded copy action', asyn
   assert.match(center, /catch/)
   assert.match(center, /aria-expanded|summary/)
 })
+
+test('processing center and dot exclude soft-deleted sources and stale jobs while showing paused drafts', async () => {
+  const center = await source('src/components/documentProcessing/DocumentProcessingCenter.vue')
+  const projection = center.slice(center.indexOf('const pausedDraftSourceIds ='), center.indexOf('const sourceActionErrors ='))
+  const sourceStore = {
+    sources: [
+      { id: 'file-deleted', type: 'FILE', ingestionStatus: 'FAILED', ingestionRevision: 'r1', deletedAt: '2026-11-30T00:00:00Z' },
+      { id: 'file-ready-stale-draft', type: 'FILE', ingestionStatus: 'READY', ingestionRevision: 'r2', deletedAt: null },
+      { id: 'file-active-draft', type: 'FILE', ingestionStatus: 'AWAITING_CLIENT', ingestionRevision: 'r1', deletedAt: null },
+      { id: 'file-active-job', type: 'FILE', ingestionStatus: 'INDEXING', ingestionRevision: 'r3', deletedAt: null },
+    ],
+  }
+  const store = {
+    jobs: [
+      { sourceId: 'file-deleted', ingestionRevision: 'r1', phase: 'FAILED_LOCAL' },
+      { sourceId: 'file-active-job', ingestionRevision: 'r2', phase: 'FAILED_LOCAL' },
+      { sourceId: 'file-active-job', ingestionRevision: 'r3', phase: 'OCR_RUNNING' },
+    ],
+    pausedDraftSourceIds: ['file-deleted', 'file-ready-stale-draft', 'file-active-draft'],
+  }
+
+  const centerResult = JSON.parse(runInNewContext(`${projection}
+    JSON.stringify({
+      server: serverProcessingSources.value.map((s) => s.id),
+      jobs: jobs.value.map((j) => j.sourceId + ':' + j.ingestionRevision),
+      drafts: pausedDraftSourceIds.value,
+    })`, { store, sourceStore, computed: (read) => ({ get value() { return read() } }) }))
+
+  assert.deepEqual(centerResult.server, [])
+  assert.deepEqual(centerResult.jobs.map((x) => x.trim()), ['file-active-job:r3'])
+  assert.deepEqual(centerResult.drafts, ['file-active-draft'])
+
+  const dot = await source('src/components/documentProcessing/DocumentProcessingDot.vue')
+  const dotLogic = dot.slice(dot.indexOf('const source ='), dot.indexOf('const label ='))
+  const evalDot = (sourceId) => runInNewContext(`
+    const props = ${JSON.stringify({ sourceId })};
+    ${dotLogic}
+    JSON.stringify({ visible: visible.value, failed: failed.value })
+  `, {
+    store,
+    sourceStore,
+    computed: (read) => ({ get value() { return read() } }),
+  })
+
+  assert.deepEqual(JSON.parse(evalDot('file-deleted')), { visible: false, failed: false })
+  assert.deepEqual(JSON.parse(evalDot('file-ready-stale-draft')), { visible: false, failed: false })
+  assert.deepEqual(JSON.parse(evalDot('file-active-draft')), { visible: true, failed: false })
+  assert.deepEqual(JSON.parse(evalDot('file-active-job')), { visible: true, failed: false })
+})

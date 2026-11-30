@@ -13,6 +13,8 @@ export interface SubjectModel {
   deletedAt: string | null
   blockCount?: number
   fileCount?: number
+  taskCount?: number
+  noteCount?: number
 }
 
 export interface SourceFileModel {
@@ -35,6 +37,8 @@ export interface SourceFileModel {
   createdAt?: string
   updatedAt?: string
   deletedAt: string | null
+  serverSourceId?: string
+  localSourceId?: string
 }
 
 export interface KnowledgeBlockModel {
@@ -109,6 +113,8 @@ export interface NoteModel {
   createdAt?: string
   updatedAt?: string
   deletedAt: string | null
+  serverSourceId?: string
+  localSourceId?: string
 }
 
 export interface ReviewStateModel {
@@ -142,6 +148,10 @@ export interface SubjectDtoLike {
   createdAt?: string
   updatedAt?: string
   deletedAt?: string | null
+  serverSourceId?: string
+  server_source_id?: string
+  localSourceId?: string
+  local_source_id?: string
 }
 
 export interface SourceDtoLike {
@@ -162,6 +172,10 @@ export interface SourceDtoLike {
   createdAt?: string
   updatedAt?: string
   deletedAt?: string | null
+  serverSourceId?: string
+  server_source_id?: string
+  localSourceId?: string
+  local_source_id?: string
 }
 
 export interface KnowledgeBlockDtoLike {
@@ -175,6 +189,10 @@ export interface KnowledgeBlockDtoLike {
   createdAt?: string
   updatedAt?: string
   deletedAt?: string | null
+  serverSourceId?: string
+  server_source_id?: string
+  localSourceId?: string
+  local_source_id?: string
 }
 
 export interface AssetDtoLike {
@@ -219,6 +237,10 @@ export interface NoteDtoLike {
   createdAt?: string
   updatedAt?: string
   deletedAt?: string | null
+  serverSourceId?: string
+  server_source_id?: string
+  localSourceId?: string
+  local_source_id?: string
 }
 
 export interface ReviewStateDtoLike {
@@ -247,7 +269,7 @@ function requiredId(id: string | undefined, resource: string): string {
   return id
 }
 
-export function mapSubjectView(view: SubjectDtoLike, counts: Pick<SubjectModel, 'blockCount' | 'fileCount'> = {}): SubjectModel {
+export function mapSubjectView(view: SubjectDtoLike, counts: Pick<SubjectModel, 'blockCount' | 'fileCount' | 'taskCount' | 'noteCount'> = {}): SubjectModel {
   const iconKey = view.iconKey || 'book'
   return {
     id: requiredId(view.id, 'Subject'),
@@ -272,6 +294,8 @@ function fileTypeForSource(view: SourceDtoLike): string {
 
 export function mapSourceView(view: SourceDtoLike): SourceFileModel {
   const name = view.title || '未命名资料'
+  const serverSourceId = view.serverSourceId || view.server_source_id
+  const localSourceId = view.localSourceId || view.local_source_id
   return {
     id: requiredId(view.id, 'Source'),
     subjectId: view.subjectId || '',
@@ -292,6 +316,8 @@ export function mapSourceView(view: SourceDtoLike): SourceFileModel {
     createdAt: view.createdAt,
     updatedAt: view.updatedAt,
     deletedAt: view.deletedAt ?? null,
+    ...(serverSourceId ? { serverSourceId } : {}),
+    ...(localSourceId ? { localSourceId } : {}),
   }
 }
 
