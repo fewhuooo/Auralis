@@ -1330,6 +1330,7 @@ async function setupDashboard(testContext, storeOverrides) {
       resolveContinueLearningItems: () => [],
     },
     '@/utils/filePreview': filePreview,
+    '@/utils/statsMetrics': await import('../src/utils/statsMetrics.ts'),
     '@/utils/subjectIcon': { getSubjectIconComponent: () => ({}) },
     '@/components/timeline/TimelineMonthView.vue': {},
     '@/components/timeline/TimelineEventPopover.vue': {},

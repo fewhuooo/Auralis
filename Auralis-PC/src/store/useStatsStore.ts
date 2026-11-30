@@ -4,6 +4,7 @@ import { useStatsApi, type StatsQuery, type SubjectStatsQuery, type SubjectStats
 import { SyncScopeChangedError, type SyncRequestScopeTicket } from '@/api/request'
 import { useAuthStore } from '@/store/useAuthStore'
 import { mapStatsOverviewView, type StatsOverviewModel } from '@/services/domainMappers'
+import { detectLocalIanaTimeZone } from '@/utils/statsMetrics'
 
 export interface WeeklyStatsDayModel {
   date: string
@@ -165,7 +166,12 @@ function currentWeekQuery(): WeeklyStatsQuery {
   const day = today.getDay() || 7
   const from = new Date(today.getFullYear(), today.getMonth(), today.getDate() - day + 1)
   const to = new Date(from.getFullYear(), from.getMonth(), from.getDate() + 6)
-  return { from: isoDate(from), to: isoDate(to) }
+  const timeZone = detectLocalIanaTimeZone()
+  return {
+    from: isoDate(from),
+    to: isoDate(to),
+    ...(timeZone ? { timeZone } : {}),
+  }
 }
 
 function createEmptyOverview(): PcStatsOverviewModel {

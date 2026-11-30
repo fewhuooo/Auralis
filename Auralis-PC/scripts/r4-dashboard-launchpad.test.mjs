@@ -12,6 +12,7 @@ import * as recentTracker from '../src/services/recentLearningTracker.ts'
 import * as taskSchedulePlanner from '../src/services/taskSchedulePlanner.ts'
 import * as taskViewRules from '../src/services/taskViewRules.ts'
 import * as filePreview from '../src/utils/filePreview.ts'
+import * as statsMetrics from '../src/utils/statsMetrics.ts'
 
 const dashboardSource = await readFile(new URL('../src/views/Dashboard/index.vue', import.meta.url), 'utf8')
 const pomodoroSource = await readFile(new URL('../src/views/Pomodoro/index.vue', import.meta.url), 'utf8')
@@ -108,6 +109,7 @@ function setupDashboardHarness(testContext, options = {}) {
 
   const pomodoroStore = reactive({
     isRunning: ref(false),
+    isBreakPhase: ref(false),
     focusSecondsToday: ref(1800),
     getCurrentElapsedFocusSeconds: () => 0,
     initialize: async () => {},
@@ -171,6 +173,7 @@ function setupDashboardHarness(testContext, options = {}) {
     '@/services/recentLearningTracker': recentTracker,
     '@/services/localProjectionEvents': localProjectionEvents,
     '@/utils/filePreview': filePreview,
+    '@/utils/statsMetrics': statsMetrics,
     '@/utils/subjectIcon': { getSubjectIconComponent: () => ({}) },
     '@/components/timeline/TimelineMonthView.vue': {},
     '@/components/timeline/TimelineEventPopover.vue': {},
@@ -667,6 +670,7 @@ test('Pomodoro accepts ?taskId for pending tasks and does not override an active
       '@/store/useSubjectStore': { useSubjectStore: () => subjectStore },
       '@/store/usePomodoroStore': { usePomodoroStore: () => pomodoroStore },
       '@/services/taskViewRules': taskViewRules,
+      '@/utils/statsMetrics': statsMetrics,
     }
     const exports = {}
     runInNewContext(outputText, { exports, require: (name) => modules[name] ?? {} })
@@ -816,6 +820,7 @@ test('Pomodoro excludes naturally elapsed scheduled and overdue unscheduled task
       '@/store/useSubjectStore': { useSubjectStore: () => subjectStore },
       '@/store/usePomodoroStore': { usePomodoroStore: () => pomodoroStore },
       '@/services/taskViewRules': taskViewRules,
+      '@/utils/statsMetrics': statsMetrics,
     }
     const exports = {}
     runInNewContext(outputText, { exports, require: (name) => modules[name] ?? {} })
@@ -1526,6 +1531,7 @@ test('Pomodoro view includes live focus elapsed, syncs picker clock, recovers st
       '@/store/useSubjectStore': { useSubjectStore: () => subjectStore },
       '@/store/usePomodoroStore': { usePomodoroStore: () => pomodoroStore },
       '@/services/taskViewRules': taskViewRules,
+      '@/utils/statsMetrics': statsMetrics,
     }
     const exports = {}
     runInNewContext(outputText, { exports, require: (name) => modules[name] ?? {} })
@@ -1622,6 +1628,7 @@ test('Pomodoro view includes live focus elapsed, syncs picker clock, recovers st
       '@/store/useSubjectStore': { useSubjectStore: () => subjectStore },
       '@/store/usePomodoroStore': { usePomodoroStore: () => pomodoroStore },
       '@/services/taskViewRules': taskViewRules,
+      '@/utils/statsMetrics': statsMetrics,
     }
     const exports = {}
     runInNewContext(outputText, { exports, require: (name) => modules[name] ?? {} })
@@ -1672,6 +1679,7 @@ test('Pomodoro view includes live focus elapsed, syncs picker clock, recovers st
       '@/store/useSubjectStore': { useSubjectStore: () => subjectStore },
       '@/store/usePomodoroStore': { usePomodoroStore: () => pomodoroStore },
       '@/services/taskViewRules': taskViewRules,
+      '@/utils/statsMetrics': statsMetrics,
     }
     const exports = {}
     runInNewContext(outputText, { exports, require: (name) => modules[name] ?? {} })
@@ -1787,6 +1795,7 @@ test('TimerCore guards concurrent confirm, aborts skip/reset if phase changes mi
       './PomodoroRing.vue': {},
       '@/store/useAuthStore': { useAuthStore: () => authStore },
       '@/store/usePomodoroStore': { usePomodoroStore: () => pomodoroStore },
+      '@/utils/statsMetrics': statsMetrics,
     }
     const createDeferred = () => {
       let resolve
@@ -1894,4 +1903,103 @@ test('TimerCore guards concurrent confirm, aborts skip/reset if phase changes mi
 
   pomodoroStore.currentPomodoro = 5
   assert.equal(notifications.length, notificationsBeforeSwitch + 1)
+})
+
+test('Dashboard and Pomodoro share floored focus formatting and Dashboard exposes break-phase status', async (testContext) => {
+  const scope = effectScope()
+  const unmountedHooks = []
+  const dash = setupDashboardHarness(testContext)
+  testContext.after(() => {
+    for (const fn of unmountedHooks.splice(0)) fn()
+    scope.stop()
+  })
+
+  dash.pomodoroStore.focusSecondsToday = 0
+  assert.equal(dash.page.todayFocusLabel.value, '0m')
+  dash.pomodoroStore.focusSecondsToday = 45
+  assert.equal(dash.page.todayFocusLabel.value, '<1m')
+  dash.pomodoroStore.focusSecondsToday = 119
+  assert.equal(dash.page.todayFocusLabel.value, '1m')
+  dash.pomodoroStore.focusSecondsToday = 5400
+  assert.equal(dash.page.todayFocusLabel.value, '1h 30m')
+  dash.pomodoroStore.focusSecondsToday = 7200
+  assert.equal(dash.page.todayFocusLabel.value, '2h')
+
+  dash.pomodoroStore.isRunning = true
+  dash.pomodoroStore.isBreakPhase = true
+  assert.equal(dash.page.isPomodoroRunning.value, true)
+  assert.equal(dash.page.isPomodoroBreakRunning.value, true)
+  assert.equal(dash.page.isPomodoroFocusRunning.value, false)
+
+  dash.pomodoroStore.isBreakPhase = false
+  assert.equal(dash.page.isPomodoroBreakRunning.value, false)
+  assert.equal(dash.page.isPomodoroFocusRunning.value, true)
+
+  const pomoStore = reactive({
+    runtime: ref({
+      phase: 'focus',
+      elapsedBeforeRunMs: 0,
+      activeSession: null,
+      durations: { focusDurationSeconds: 1500 },
+    }),
+    isReady: ref(true),
+    isRunning: ref(false),
+    completedToday: ref(0),
+    focusSecondsToday: ref(0),
+    getCurrentElapsedFocusSeconds: () => 0,
+  })
+
+  const pomoPage = scope.run(() => {
+    const { content } = compileScript(parse(pomodoroSource).descriptor, { id: 'pomodoro-focus-parity-test' })
+    const { outputText } = ts.transpileModule(content, {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+    })
+    const route = reactive({ path: '/pomodoro', query: {}, hash: '' })
+    const modules = {
+      vue: {
+        computed,
+        defineComponent,
+        nextTick,
+        reactive,
+        ref,
+        watch,
+        onMounted: () => {},
+        onUnmounted: (fn) => unmountedHooks.push(fn),
+      },
+      'vue-router': {
+        useRoute: () => route,
+        useRouter: () => ({ replace: async () => {} }),
+      },
+      '@/i18n': { locale, t },
+      '@tabler/icons-vue': {},
+      'element-plus': { ElNotification: () => {} },
+      '@/components/pomodoro/TimerCore.vue': {},
+      '@/services/pomodoroSessionRuntime': { DEFAULT_FOCUS_DURATION_SECONDS: 25 * 60 },
+      '@/store/useAuthStore': { useAuthStore: () => ({ loginGeneration: Symbol('gen') }) },
+      '@/store/useTaskStore': { useTaskStore: () => ({ currentNow: new Date('2026-11-30T09:00:00Z'), allTasks: [], syncCurrentNow: () => {}, loadLocalTasks: async () => {}, fetchTasks: async () => [], updateTaskStatus: async () => {} }) },
+      '@/store/useSubjectStore': { useSubjectStore: () => ({ subjects: [], loadSubjects: async () => {} }) },
+      '@/store/usePomodoroStore': { usePomodoroStore: () => pomoStore },
+      '@/services/taskViewRules': taskViewRules,
+      '@/utils/statsMetrics': statsMetrics,
+    }
+    const exports = {}
+    runInNewContext(outputText, { exports, require: (name) => modules[name] ?? {} })
+    return exports.default.setup({}, { expose() {}, emit: assert.fail })
+  })
+
+  pomoStore.focusSecondsToday = 0
+  assert.deepEqual({ ...pomoPage.focusTotalParts.value }, { primary: '0', unit: '分钟' })
+  pomoStore.focusSecondsToday = 45
+  assert.deepEqual({ ...pomoPage.focusTotalParts.value }, { primary: '<1', unit: '分钟' })
+  pomoStore.focusSecondsToday = 119
+  assert.deepEqual({ ...pomoPage.focusTotalParts.value }, { primary: '1', unit: '分钟' })
+  pomoStore.focusSecondsToday = 5400
+  assert.deepEqual({ ...pomoPage.focusTotalParts.value }, {
+    primary: '1',
+    unit: '小时',
+    secondary: '30',
+    secondaryUnit: '分',
+  })
+  pomoStore.focusSecondsToday = 7200
+  assert.deepEqual({ ...pomoPage.focusTotalParts.value }, { primary: '2', unit: '小时' })
 })

@@ -51,9 +51,13 @@
               <span class="zen-summary-urgent">{{ t({ 'zh-CN': '临近截止 {count}', en: '{count} DDL', ja: '期限 {count}' }, { count: urgentDeadlineCount }) }}</span>
             </template>
             <span class="zen-summary-sep" aria-hidden="true">·</span>
-            <span v-if="isPomodoroRunning" class="zen-focus-live">
+            <span v-if="isPomodoroFocusRunning" class="zen-focus-live">
               <span class="live-focus-dot" aria-hidden="true"></span>
               <span>{{ t({ 'zh-CN': '专注中', en: 'Focusing', ja: '集中中' }) }}</span>
+            </span>
+            <span v-else-if="isPomodoroBreakRunning" class="zen-focus-live is-break">
+              <span class="live-focus-dot" aria-hidden="true"></span>
+              <span>{{ t({ 'zh-CN': '休息中', en: 'On break', ja: '休憩中' }) }}</span>
             </span>
             <span v-else class="zen-summary-item">
               <span>{{ t({ 'zh-CN': '专注', en: 'Focus', ja: '集中' }) }}</span>
@@ -82,13 +86,15 @@
             <button
               type="button"
               class="zen-quick-btn"
-              :class="{ 'is-focus-running': isPomodoroRunning }"
+              :class="{ 'is-focus-running': isPomodoroRunning, 'is-break': isPomodoroBreakRunning }"
               @click="router.push('/pomodoro')"
             >
               <span v-if="isPomodoroRunning" class="live-focus-dot" aria-hidden="true"></span>
               <IconPlayerPlay v-else :size="13" :stroke-width="1.9" />
               <span>{{ isPomodoroRunning
-                ? t({ 'zh-CN': '专注中', en: 'Focusing', ja: '集中中' })
+                ? (isPomodoroBreakRunning
+                  ? t({ 'zh-CN': '休息中', en: 'On break', ja: '休憩中' })
+                  : t({ 'zh-CN': '专注中', en: 'Focusing', ja: '集中中' }))
                 : t({ 'zh-CN': '立即专注', en: 'Focus now', ja: '今すぐ集中' }) }}</span>
             </button>
             <button type="button" class="zen-quick-btn" @click="router.push('/asset')">
@@ -649,6 +655,7 @@ import {
 } from '@/services/recentLearningTracker'
 import { subscribeProjectionChange } from '@/services/localProjectionEvents'
 import { validateUploadFile } from '@/utils/filePreview'
+import { formatCompactFocusDuration } from '@/utils/statsMetrics'
 import TimelineMonthView from '@/components/timeline/TimelineMonthView.vue'
 import TimelineEventPopover, {
   type PopoverAnchor,
@@ -1018,16 +1025,15 @@ const urgentDeadlineCount = computed(() => {
 })
 
 const isPomodoroRunning = computed(() => Boolean(pomodoroStore.isRunning))
+const isPomodoroBreakRunning = computed(() => Boolean(pomodoroStore.isRunning && pomodoroStore.isBreakPhase))
+const isPomodoroFocusRunning = computed(() => Boolean(pomodoroStore.isRunning && !pomodoroStore.isBreakPhase))
 
 const todayFocusLabel = computed(() => {
   const persisted = Number(pomodoroStore.focusSecondsToday) || 0
   const activeElapsed = typeof pomodoroStore.getCurrentElapsedFocusSeconds === 'function'
     ? pomodoroStore.getCurrentElapsedFocusSeconds()
     : 0
-  const totalMinutes = Math.floor((persisted + activeElapsed) / 60)
-  if (totalMinutes <= 0) return '0m'
-  if (totalMinutes < 60) return `${totalMinutes}m`
-  return `${(totalMinutes / 60).toFixed(1)}h`
+  return formatCompactFocusDuration(persisted + activeElapsed)
 })
 
 // ===== Today's Due Reviews (Generation-Fenced Local Projection) =====
@@ -2176,12 +2182,21 @@ html.dark .zen-summary-urgent {
   font-weight: 500;
 }
 
+.zen-focus-live.is-break {
+  color: #9C7146;
+}
+
 .live-focus-dot {
   width: 6px;
   height: 6px;
   border-radius: 50%;
   background: var(--olive-accent);
   box-shadow: 0 0 0 3px rgba(107, 123, 92, 0.2);
+}
+
+.is-break .live-focus-dot {
+  background: #C89B6D;
+  box-shadow: 0 0 0 3px rgba(200, 155, 109, 0.22);
 }
 
 .zen-quick-list {

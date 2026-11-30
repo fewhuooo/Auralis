@@ -39,6 +39,7 @@ export interface StatsQuery {
 export interface WeeklyStatsQuery {
   from: string
   to: string
+  timeZone?: string
 }
 
 export interface SubjectStatsQuery {

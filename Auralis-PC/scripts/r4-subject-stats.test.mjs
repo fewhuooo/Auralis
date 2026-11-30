@@ -63,6 +63,13 @@ const { useSourceStore } = await import('../src/store/useSourceStore.ts')
 const { useTaskStore } = await import('../src/store/useTaskStore.ts')
 const { useStatsApi } = await import('../src/api/useStatsApi.ts')
 const request = (await import('../src/api/request.ts')).default
+const {
+  computeMasteryDistribution,
+  dedupeActiveSubjectSources,
+  detectLocalIanaTimeZone,
+  formatCompactFocusDuration,
+  summarizeFocusDuration,
+} = await import('../src/utils/statsMetrics.ts')
 const { localDb, getLocalRepository } = await import('../src/services/localDb.ts')
 const { routerKey, routeLocationKey } = await import('vue-router')
 
@@ -752,6 +759,7 @@ test('useStatsStore fences dashboard overview/weekly against account switch and 
     weeklyQueries[0].from,
     `${expectedMonday.getFullYear()}-${pad(expectedMonday.getMonth() + 1)}-${pad(expectedMonday.getDate())}`,
   )
+  assert.equal(weeklyQueries[0].timeZone, detectLocalIanaTimeZone())
 
   authStore.setSession({
     user: { id: 'stats-dash-b', email: 'stats-dash-b@example.test' },
@@ -1070,3 +1078,67 @@ test('SubjectStatsPane invalidates cachedCurrentStats on projection refresh and 
   )
   assert.equal(collectText(root).includes('统计刷新失败，当前显示上次成功的数据'), false)
 })
+
+test('statsMetrics unifies largest-remainder mastery rounding, floored focus durations, IANA timezone detection, and canonical source deduplication', () => {
+  assert.deepEqual(computeMasteryDistribution(0, 0, 0), {
+    total: 0,
+    pendingPct: 0,
+    reviewingPct: 0,
+    masteredPct: 0,
+  })
+  assert.deepEqual(computeMasteryDistribution(0, 1, 199), {
+    total: 200,
+    pendingPct: 0,
+    reviewingPct: 0,
+    masteredPct: 100,
+  })
+  assert.deepEqual(computeMasteryDistribution(0, 1, 7), {
+    total: 8,
+    pendingPct: 0,
+    reviewingPct: 12,
+    masteredPct: 88,
+  })
+  assert.deepEqual(computeMasteryDistribution(1, 2, 3), {
+    total: 6,
+    pendingPct: 17,
+    reviewingPct: 33,
+    masteredPct: 50,
+  })
+  assert.deepEqual(computeMasteryDistribution(1, 1, 1), {
+    total: 3,
+    pendingPct: 33,
+    reviewingPct: 33,
+    masteredPct: 34,
+  })
+
+  assert.deepEqual(summarizeFocusDuration(0), { kind: 'zero', hours: 0, minutes: 0 })
+  assert.deepEqual(summarizeFocusDuration(59), { kind: 'under_minute', hours: 0, minutes: 0 })
+  assert.deepEqual(summarizeFocusDuration(119), { kind: 'minutes', hours: 0, minutes: 1 })
+  assert.deepEqual(summarizeFocusDuration(3600), { kind: 'hours_only', hours: 1, minutes: 0 })
+  assert.deepEqual(summarizeFocusDuration(5459), { kind: 'hours_minutes', hours: 1, minutes: 30 })
+
+  assert.equal(formatCompactFocusDuration(0), '0m')
+  assert.equal(formatCompactFocusDuration(1), '<1m')
+  assert.equal(formatCompactFocusDuration(59), '<1m')
+  assert.equal(formatCompactFocusDuration(60), '1m')
+  assert.equal(formatCompactFocusDuration(119), '1m')
+  assert.equal(formatCompactFocusDuration(3600), '1h')
+  assert.equal(formatCompactFocusDuration(5400), '1h 30m')
+
+  const tz = detectLocalIanaTimeZone()
+  if (tz !== undefined) {
+    assert.ok(tz.length > 0)
+  }
+
+  const deduped = dedupeActiveSubjectSources([
+    { id: 'src-local-1', subjectId: 'sub-a', type: 'FILE', serverSourceId: 'srv-1' },
+    { id: 'srv-1', subjectId: 'sub-a', type: 'FILE' },
+    { id: 'src-alias-2', subjectId: 'sub-a', type: 'url', local_source_id: 'src-local-1' },
+    { id: 'src-deleted', subjectId: 'sub-a', type: 'FILE', deletedAt: '2026-11-30T00:00:00Z' },
+    { id: 'src-unknown', subjectId: 'sub-a', type: 'NOTE' },
+    { id: 'src-other-sub', subjectId: 'sub-b', type: 'TEXT' },
+    { id: 'src-text-a', subjectId: 'sub-a', type: 'TEXT' },
+  ], 'sub-a')
+  assert.deepEqual(deduped.map((item) => item.id), ['src-local-1', 'src-text-a'])
+})
+

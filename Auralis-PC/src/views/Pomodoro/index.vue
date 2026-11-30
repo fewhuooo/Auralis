@@ -185,6 +185,7 @@ import { ElNotification } from 'element-plus'
 import { locale, t } from '@/i18n'
 import TimerCore from '@/components/pomodoro/TimerCore.vue'
 import { DEFAULT_FOCUS_DURATION_SECONDS } from '@/services/pomodoroSessionRuntime'
+import { summarizeFocusDuration } from '@/utils/statsMetrics'
 import { useAuthStore } from '@/store/useAuthStore'
 import { useTaskStore } from '@/store/useTaskStore'
 import { useSubjectStore } from '@/store/useSubjectStore'
@@ -433,28 +434,24 @@ const focusSecondsToday = computed(() => {
 })
 
 const focusTotalParts = computed<FocusTotalParts>(() => {
-  const totalSeconds = Math.max(0, focusSecondsToday.value)
-  if (totalSeconds === 0) {
-    return { primary: '0', unit: t({ 'zh-CN': '分钟', en: 'min', ja: '分' }) }
-  }
-  if (totalSeconds < 60) {
-    return { primary: '<1', unit: t({ 'zh-CN': '分钟', en: 'min', ja: '分' }) }
-  }
-  const totalMinutes = Math.round(totalSeconds / 60)
-  const hours = Math.floor(totalMinutes / 60)
-  const minutes = totalMinutes % 60
-  if (hours > 0) {
-    if (minutes > 0) {
+  const parts = summarizeFocusDuration(focusSecondsToday.value)
+  switch (parts.kind) {
+    case 'zero':
+      return { primary: '0', unit: t({ 'zh-CN': '分钟', en: 'min', ja: '分' }) }
+    case 'under_minute':
+      return { primary: '<1', unit: t({ 'zh-CN': '分钟', en: 'min', ja: '分' }) }
+    case 'minutes':
+      return { primary: String(parts.minutes), unit: t({ 'zh-CN': '分钟', en: 'min', ja: '分' }) }
+    case 'hours_only':
+      return { primary: String(parts.hours), unit: t({ 'zh-CN': '小时', en: 'h', ja: '時間' }) }
+    case 'hours_minutes':
       return {
-        primary: String(hours),
+        primary: String(parts.hours),
         unit: t({ 'zh-CN': '小时', en: 'h', ja: '時間' }),
-        secondary: String(minutes),
+        secondary: String(parts.minutes),
         secondaryUnit: t({ 'zh-CN': '分', en: 'm', ja: '分' }),
       }
-    }
-    return { primary: String(hours), unit: t({ 'zh-CN': '小时', en: 'h', ja: '時間' }) }
   }
-  return { primary: String(totalMinutes), unit: t({ 'zh-CN': '分钟', en: 'min', ja: '分' }) }
 })
 
 function closeTaskPicker(): void {

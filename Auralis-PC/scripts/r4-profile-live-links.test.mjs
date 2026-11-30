@@ -698,3 +698,147 @@ test('Profile language dropdown dismisses on outside click/Escape and modal acti
   assert.equal(clearSessionCalls.length, 1)
   assert.equal(notifications.at(-1).title, t(profileMessages.accountCloseAccepted))
 })
+
+test('Profile merges pending Pomodoro focus seconds, completed count, and current-week active days across online load and offline fallback', async () => {
+  const profileSource = await readFile(new URL('../src/views/Profile/index.vue', import.meta.url), 'utf8')
+  const extractErrorSlice = profileSource.slice(
+    profileSource.indexOf('function extractErrorDetail('),
+    profileSource.indexOf('const settingsStore = useSettingsStore()'),
+  )
+  const sessionsSlice = profileSource.slice(
+    profileSource.indexOf('const formatSessionDate ='),
+    profileSource.indexOf('// === BYOK AI Settings ==='),
+  )
+  const statsSyncSlice = profileSource.slice(
+    profileSource.indexOf('const syncStore = useSyncStore()'),
+    profileSource.indexOf('// === Settings ==='),
+  )
+
+  const formatLocalDate = (date) => {
+    const year = date.getFullYear()
+    const month = String(date.getMonth() + 1).padStart(2, '0')
+    const day = String(date.getDate()).padStart(2, '0')
+    return `${year}-${month}-${day}`
+  }
+
+  const now = new Date()
+  const weekday = now.getDay() || 7
+  const monday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - weekday + 1)
+  const weekDays = Array.from({ length: 7 }, (_, offset) => {
+    const day = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + offset)
+    return formatLocalDate(day)
+  })
+  const twoWeeksAgo = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 14)
+
+  const createProfileCtrl = ({ shouldRejectStats = false, weeklyDays = [], overview = {}, pomodoroState }) => {
+    const sessions = ref([])
+    const sessionsLoading = ref(false)
+    const sessionsError = ref(null)
+    const revokingSessionId = ref(null)
+    const continuousStudyDays = ref(0)
+    const statsError = ref(null)
+    const coreStats = ref([
+      { id: 'blocks', value: '0' },
+      { id: 'tasks', value: '0' },
+      { id: 'focus', value: '0h' },
+      { id: 'pomodoros', value: '0' },
+      { id: 'weekly_new', value: '0' },
+    ])
+    const subjects = ref([])
+
+    const { outputText } = ts.transpileModule(`
+      ${extractErrorSlice}
+      ${sessionsSlice}
+      ${statsSyncSlice}
+      ;({ loadStats, continuousStudyDays, coreStats, statsError })
+    `, { compilerOptions: { target: ts.ScriptTarget.ES2022 } })
+
+    return runInNewContext(outputText, {
+      ref,
+      computed,
+      t,
+      profileMessages,
+      Error,
+      navigator: { onLine: true },
+      locale: ref('zh-CN'),
+      autoSyncEnabled: ref(true),
+      authStore: { loginGeneration: 1, serverDeviceId: 'dev-1' },
+      sessions,
+      sessionsLoading,
+      sessionsError,
+      revokingSessionId,
+      continuousStudyDays,
+      statsError,
+      coreStats,
+      subjects,
+      useAuthApi: {
+        listSessions: async () => ({ items: [] }),
+        revokeSession: async () => {},
+      },
+      useSyncStore: () => ({ isSyncing: false, lastSyncError: null, reviewSyncError: null, resetRequired: false }),
+      pomodoroStore: pomodoroState,
+      statsStore: {
+        loadDashboard: async () => {
+          if (shouldRejectStats) throw new Error('offline')
+        },
+        overview,
+        weekly: { days: weeklyDays },
+      },
+      knowledgeStore: { loadLocalBlocks: async () => {}, recentBlocks: [] },
+      subjectStore: { subjects: [], loadSubjects: async () => {} },
+      ElMessageBox: { confirm: async () => 'confirm' },
+      ElNotification: () => {},
+    })
+  }
+
+  // 1. Online load: merges pending seconds/completed count, dedupes same-day focus, adds uncovered week day, ignores out-of-week/zero-second pending sessions
+  const onlineCtrl = createProfileCtrl({
+    shouldRejectStats: false,
+    overview: { activeKnowledgeBlocks: 12, activeTasks: 3, focusSeconds: 3600, focusCompletedCount: 2 },
+    weeklyDays: weekDays.map((date, idx) => ({
+      date,
+      focusSeconds: idx === 0 ? 1200 : 0,
+      createdKnowledgeCount: idx === 0 ? 4 : 0,
+    })),
+    pomodoroState: {
+      isReady: true,
+      pendingFocusSeconds: 3600,
+      pendingCompletedCount: 2,
+      pendingSessions: [
+        { durationSeconds: 300, endedAt: `${weekDays[0]}T12:00:00` },
+        { durationSeconds: 1500, endedAt: `${weekDays[1]}T14:00:00` },
+        { durationSeconds: 0, endedAt: `${weekDays[2]}T15:00:00` },
+        { durationSeconds: 1800, endedAt: `${formatLocalDate(twoWeeksAgo)}T10:00:00` },
+      ],
+    },
+  })
+
+  await onlineCtrl.loadStats()
+  assert.equal(onlineCtrl.continuousStudyDays.value, 2)
+  assert.equal(onlineCtrl.coreStats.value[0].value, '12')
+  assert.equal(onlineCtrl.coreStats.value[1].value, '3')
+  assert.equal(onlineCtrl.coreStats.value[2].value, '2.0h')
+  assert.equal(onlineCtrl.coreStats.value[3].value, '4')
+  assert.equal(onlineCtrl.coreStats.value[4].value, '4')
+
+  // 2. Offline fallback: still surfaces ready pending sessions for current local week and ignores prior-week pending sessions
+  const todayKey = formatLocalDate(now)
+  const offlineCtrl = createProfileCtrl({
+    shouldRejectStats: true,
+    pomodoroState: {
+      isReady: true,
+      pendingFocusSeconds: 1800,
+      pendingCompletedCount: 1,
+      pendingSessions: [
+        { durationSeconds: 1200, endedAt: `${todayKey}T09:00:00` },
+        { durationSeconds: 600, endedAt: `${formatLocalDate(twoWeeksAgo)}T09:00:00` },
+      ],
+    },
+  })
+
+  await offlineCtrl.loadStats()
+  assert.equal(offlineCtrl.statsError.value, 'offline')
+  assert.equal(offlineCtrl.continuousStudyDays.value, 1)
+  assert.equal(offlineCtrl.coreStats.value[2].value, '0.5h')
+  assert.equal(offlineCtrl.coreStats.value[3].value, '1')
+})
