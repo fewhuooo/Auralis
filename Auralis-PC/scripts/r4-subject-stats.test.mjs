@@ -1142,3 +1142,135 @@ test('statsMetrics unifies largest-remainder mastery rounding, floored focus dur
   assert.deepEqual(deduped.map((item) => item.id), ['src-local-1', 'src-text-a'])
 })
 
+test('SubjectStatsPane unifies mastery distribution, uses 复习中 & 今日活跃 labels, and emits canonical reviewState deep links', async () => {
+  const { authStore, pinia, statsStore } = fixture('stats-unified-terms-user')
+  const subjectId = 'stats-unified-terms-subject'
+  const repository = await seedSubject(authStore.user.id, authStore.serverDeviceId, subjectId)
+  const { LocalReviewService, computeKnowledgeBlockContentHash } = await import('../src/services/localReviewService.ts')
+  const { publishProjectionChange } = await import('../src/services/localProjectionEvents.ts')
+  const reviewService = new LocalReviewService('localstorage', repository)
+
+  const futureIso = '2099-01-01T00:00:00.000Z'
+  const nowIso = new Date().toISOString()
+
+  const reviewingBlock = { id: 'kb-rev-only', subjectId, title: 'Reviewing Block', content: 'rev-body' }
+  await repository.upsert('KNOWLEDGE_BLOCK', reviewingBlock.id, reviewingBlock, { version: 1, syncStatus: 'synced' })
+  await reviewService.importLifecycleHistory(authStore.user.id, authStore.serverDeviceId, reviewingBlock.id, {
+    knowledgeBlockId: reviewingBlock.id,
+    knowledgeBlockVersion: 1,
+    protocolVersion: 2,
+    state: {
+      knowledgeBlockId: reviewingBlock.id,
+      dueAt: futureIso,
+      version: 2,
+      knowledgeBlockVersion: 1,
+      needsLearning: false,
+      mastered: false,
+      stableSuccessCount: 1,
+      nextReviewStage: 'EARLY_RECALL',
+      lastPracticeAt: nowIso,
+      lastReviewId: 'rev-event-1',
+      pendingReviewId: null,
+      contentHash: await computeKnowledgeBlockContentHash(reviewingBlock),
+    },
+    commands: [{
+      commandId: 'srv-cmd-learn-1',
+      clientCommandId: 'cmd-learn-1',
+      knowledgeBlockId: reviewingBlock.id,
+      action: 'LEARNING_COMPLETED',
+      occurredAt: nowIso,
+      knowledgeBlockVersion: 1,
+      baseVersion: 0,
+    }],
+    effectiveReviews: [{
+      reviewId: 'rev-event-1',
+      knowledgeBlockId: reviewingBlock.id,
+      rating: 'GOOD',
+      effectiveRating: 'GOOD',
+      selectedRating: 'GOOD',
+      resolution: 'CONFIRMED',
+      selectedAt: nowIso,
+      resolvedAt: nowIso,
+    }],
+  })
+
+  for (let idx = 0; idx < 7; idx += 1) {
+    const masteredBlock = { id: `kb-mast-${idx}`, subjectId, title: `Mastered ${idx}`, content: `mast-body-${idx}` }
+    await repository.upsert('KNOWLEDGE_BLOCK', masteredBlock.id, masteredBlock, { version: 1, syncStatus: 'synced' })
+    await reviewService.importLifecycleHistory(authStore.user.id, authStore.serverDeviceId, masteredBlock.id, {
+      knowledgeBlockId: masteredBlock.id,
+      knowledgeBlockVersion: 1,
+      protocolVersion: 2,
+      state: {
+        knowledgeBlockId: masteredBlock.id,
+        dueAt: futureIso,
+        version: 4,
+        knowledgeBlockVersion: 1,
+        needsLearning: false,
+        mastered: true,
+        stableSuccessCount: 3,
+        nextReviewStage: null,
+        lastPracticeAt: nowIso,
+        lastReviewId: `mast-rev-${idx}`,
+        pendingReviewId: null,
+        contentHash: await computeKnowledgeBlockContentHash(masteredBlock),
+      },
+      commands: [],
+      effectiveReviews: [],
+    })
+  }
+
+  const { root, routerReplaces } = await mountStatsPane(pinia, subjectId)
+  await waitFor(
+    () => statsStore.subjectStatsStatus === 'success' && collectText(root).includes('复习中 12%'),
+    'stats pane did not render unified largest-remainder distribution and 复习中 label',
+  )
+  await settleVue()
+
+  const text = collectText(root)
+  assert.match(text, /88\s*%/)
+  assert.match(text, /已掌握 88%/)
+  assert.match(text, /复习中 12%/)
+  assert.doesNotMatch(text, /待复习/)
+  assert.match(text, /今日活跃 2\s+·\s+近 7 天复习 1\s+·\s+完成学习 1/)
+
+  const reviewActionBtn = findNodes(root, (n) => n.type === 'button' && String(n.props?.class ?? '').includes('subject-stats__action-card--review'))[0]
+  const learnActionBtn = findNodes(root, (n) => n.type === 'button' && String(n.props?.class ?? '').includes('subject-stats__action-card--learn'))[0]
+  assert.ok(reviewActionBtn && learnActionBtn)
+
+  reviewActionBtn.props.onClick()
+  assert.deepEqual(routerReplaces.at(-1), { path: `/subject/${subjectId}`, query: { view: 'review', reviewState: 'reviewing' } })
+  learnActionBtn.props.onClick()
+  assert.deepEqual(routerReplaces.at(-1), { path: `/subject/${subjectId}`, query: { view: 'review', reviewState: 'learning' } })
+
+  // Make the reviewing block due and verify the reviewing action card deep-links to 'due'.
+  await reviewService.importLifecycleHistory(authStore.user.id, authStore.serverDeviceId, reviewingBlock.id, {
+    knowledgeBlockId: reviewingBlock.id,
+    knowledgeBlockVersion: 1,
+    protocolVersion: 2,
+    state: {
+      knowledgeBlockId: reviewingBlock.id,
+      dueAt: '2020-01-01T00:00:00.000Z',
+      version: 3,
+      knowledgeBlockVersion: 1,
+      needsLearning: false,
+      mastered: false,
+      stableSuccessCount: 1,
+      nextReviewStage: 'EARLY_RECALL',
+      lastPracticeAt: nowIso,
+      lastReviewId: 'rev-event-1',
+      pendingReviewId: null,
+      contentHash: await computeKnowledgeBlockContentHash(reviewingBlock),
+    },
+    commands: [],
+    effectiveReviews: [],
+  })
+  publishProjectionChange({ resourceTypes: new Set(['REVIEW_STATE']) })
+  await waitFor(
+    () => collectText(root).includes('今日到期 1'),
+    'stats pane did not refresh dueReviewCount after REVIEW_STATE projection change',
+  )
+  reviewActionBtn.props.onClick()
+  assert.deepEqual(routerReplaces.at(-1), { path: `/subject/${subjectId}`, query: { view: 'review', reviewState: 'due' } })
+})
+

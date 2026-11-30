@@ -173,7 +173,7 @@
             <IconFileText :size="14" :stroke-width="1.6" class="status-icon" /> {{ selectedFile.name }}
           </span>
           <span v-else-if="centerView === 'blocks'" class="status-file">
-            <IconNotes :size="14" :stroke-width="1.6" class="status-icon" /> {{ t(messages.blocksCount, { count: filteredBlocks.length }) }}
+            <IconNotes :size="14" :stroke-width="1.6" class="status-icon" /> {{ t(messages.blocksCount, { count: subjectBlocks.length }) }}
           </span>
           <span v-else-if="centerView === 'review'" class="status-file">{{ t(messages.reviewFor, { name: activeSubject?.name ?? '' }) }}</span>
           <span v-else-if="centerView === 'stats'" class="status-file">{{ t(messages.statsFor, { name: activeSubject?.name ?? '' }) }}</span>
@@ -2141,6 +2141,35 @@ const handleOutlineAi = async () => {
 type BlockReviewStateTag = 'learning' | 'due' | 'reviewing' | 'mastered'
 
 const blockSearchQuery = ref('')
+const blockReviewClockNow = ref(Date.now())
+let blockReviewClockTimer: number | null = null
+
+const refreshBlockReviewClock = () => {
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+  blockReviewClockNow.value = Date.now()
+}
+
+const startBlockReviewClock = () => {
+  blockReviewClockNow.value = Date.now()
+  if (typeof window === 'undefined') return
+  if (typeof window.addEventListener === 'function') {
+    window.addEventListener('focus', refreshBlockReviewClock)
+  }
+  if (typeof window.setInterval === 'function' && blockReviewClockTimer === null) {
+    blockReviewClockTimer = window.setInterval(refreshBlockReviewClock, 30_000)
+  }
+}
+
+const stopBlockReviewClock = () => {
+  if (typeof window === 'undefined') return
+  if (typeof window.removeEventListener === 'function') {
+    window.removeEventListener('focus', refreshBlockReviewClock)
+  }
+  if (blockReviewClockTimer !== null && typeof window.clearInterval === 'function') {
+    window.clearInterval(blockReviewClockTimer)
+    blockReviewClockTimer = null
+  }
+}
 
 const subjectBlocks = computed(() => recentBlocks.value.filter(b => b.subjectId === subjectId.value))
 const blockReviewStatesLoaded = computed(() => reviewStore.subjectStatesLoadedBySubjectId[subjectId.value] === true)
@@ -2150,7 +2179,7 @@ const blockReviewStateById = computed<Record<string, BlockReviewStateTag>>(() =>
   const stateMap = new Map(
     (reviewStore.subjectStatesBySubjectId[subjectId.value] ?? []).map((state) => [state.knowledgeBlockId, state]),
   )
-  const nowMs = Date.now()
+  const nowMs = blockReviewClockNow.value
   for (const block of subjectBlocks.value) {
     const state = stateMap.get(block.id)
     if (!state || state.needsLearning) {
@@ -2159,6 +2188,10 @@ const blockReviewStateById = computed<Record<string, BlockReviewStateTag>>(() =>
     }
     if (state.mastered) {
       result[block.id] = 'mastered'
+      continue
+    }
+    if (state.pendingReviewId && state.pendingReviewRating && state.pendingReviewBaseline) {
+      result[block.id] = 'due'
       continue
     }
     const dueAt = Date.parse(state.dueAt ?? '')
@@ -4011,6 +4044,7 @@ onMounted(async () => {
   }
   isComponentMounted = true
   startProcessingRefresh()
+  startBlockReviewClock()
   const mountGen = ++currentSubjectSwitchGen
   const mountFileGen = ++fileSelectionGen
   const initialRequestedNoteId = typeof route.query.noteId === 'string' ? route.query.noteId.trim() : ''
@@ -4351,6 +4385,7 @@ onUnmounted(() => {
   currentSubjectSwitchGen++
   fileSelectionGen++
   stopProcessingRefresh()
+  stopBlockReviewClock()
   chatStore.abortStream()
 })
 </script>

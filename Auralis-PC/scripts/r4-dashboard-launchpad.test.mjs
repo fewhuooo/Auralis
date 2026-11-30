@@ -455,7 +455,7 @@ test('Dashboard due reviews summarize due + learning counts and discard stale lo
   page.openSubjectReview(page.reviewSubjects.value[0])
   assert.deepEqual(plain(navigations.at(-1)), {
     path: '/subject/subj-math',
-    query: { view: 'review', reviewState: 'reviewing' },
+    query: { view: 'review', reviewState: 'due' },
   })
 
   // Stale loginGeneration check: first read stalls on old generation while new generation returns empty
@@ -1029,6 +1029,7 @@ test('SubjectWorkspace honors ?sourceId on mount even when activeSourceFiles sta
       ensureOverviewRuntime: async () => {},
       startFreshChatSession: async () => 'chat-1',
       startProcessingRefresh: () => {},
+      startBlockReviewClock: () => {},
       stopAllManualOverviews: () => {},
       initSubjectOutlineDraft: () => {},
       initAllFileOutlineDrafts: () => {},
@@ -1200,6 +1201,7 @@ test('SubjectWorkspace honors ?noteId on mount and in-place switch', async () =>
     ensureOverviewRuntime: async () => {},
     startFreshChatSession: async () => 'chat-1',
     startProcessingRefresh: () => {},
+    startBlockReviewClock: () => {},
     stopAllManualOverviews: () => {},
     initSubjectOutlineDraft: () => {},
     initAllFileOutlineDrafts: () => {},
@@ -2023,4 +2025,51 @@ test('Dashboard todayScheduledSummary and urgentDeadlineCount exclude cancelled/
 
   assert.deepEqual({ ...page.todayScheduledSummary.value }, { total: 2, completed: 1 })
   assert.equal(page.urgentDeadlineCount.value, 2)
+})
+
+test('Dashboard openSubjectReview uses due/learning deep links and focus event refreshes due summary until unmount', async (testContext) => {
+  let summaryCalls = 0
+  const harness = setupDashboardHarness(testContext, {
+    runMounted: true,
+    subjects: [
+      { id: 'subj-due', name: '高数', icon: 'book', iconKey: 'book', description: '', version: 1, deletedAt: null, blockCount: 2 },
+      { id: 'subj-learn', name: '线性代数', icon: 'book', iconKey: 'book', description: '', version: 1, deletedAt: null, blockCount: 2 },
+    ],
+    loadAllSubjectsDueSummary: async () => {
+      summaryCalls += 1
+      return {
+        'subj-due': { dueCount: 2, pendingLearningCount: 1 },
+        'subj-learn': { dueCount: 0, pendingLearningCount: 2 },
+      }
+    },
+  })
+
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  const callsAfterMount = summaryCalls
+  assert.ok(callsAfterMount >= 1)
+
+  const learnItem = harness.page.reviewSubjects.value.find((item) => item.subjectId === 'subj-learn')
+  assert.ok(learnItem)
+  harness.page.openSubjectReview(learnItem)
+  assert.deepEqual(plain(harness.navigations.at(-1)), {
+    path: '/subject/subj-learn',
+    query: { view: 'review', reviewState: 'learning' },
+  })
+
+  const dueItem = harness.page.reviewSubjects.value.find((item) => item.subjectId === 'subj-due')
+  assert.ok(dueItem)
+  harness.page.openSubjectReview(dueItem)
+  assert.deepEqual(plain(harness.navigations.at(-1)), {
+    path: '/subject/subj-due',
+    query: { view: 'review', reviewState: 'due' },
+  })
+
+  harness.fakeWindow.dispatchEvent({ type: 'focus' })
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  assert.equal(summaryCalls, callsAfterMount + 1)
+
+  harness.triggerUnmounted()
+  harness.fakeWindow.dispatchEvent({ type: 'focus' })
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  assert.equal(summaryCalls, callsAfterMount + 1)
 })

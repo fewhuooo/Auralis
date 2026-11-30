@@ -90,7 +90,7 @@
                   </span>
                   <span class="subject-stats__legend-item">
                     <i class="subject-stats__legend-dot subject-stats__legend-dot--due"></i>
-                    待复习 {{ masteryProportions.reviewingPct }}%
+                    复习中 {{ masteryProportions.reviewingPct }}%
                   </span>
                   <span class="subject-stats__legend-item">
                     <i class="subject-stats__legend-dot subject-stats__legend-dot--mastered"></i>
@@ -103,12 +103,12 @@
             <!-- 右侧：三态扁平发丝线行动行 -->
             <div class="subject-stats__hero-actions">
               <div class="subject-stats__action-list">
-                <!-- 待复习 -->
+                <!-- 复习中 -->
                 <button
                   type="button"
                   class="subject-stats__action-card subject-stats__action-card--review"
                   :class="{ 'subject-stats__action-card--urgent': stats.overview.dueReviewCount > 0 }"
-                  @click="openReviews('reviewing')"
+                  @click="openReviews(stats.overview.dueReviewCount > 0 ? 'due' : 'reviewing')"
                 >
                   <div class="subject-stats__action-left">
                     <div class="subject-stats__action-icon subject-stats__action-icon--review">
@@ -116,7 +116,7 @@
                     </div>
                     <div class="subject-stats__action-meta">
                       <div class="subject-stats__action-title-row">
-                        <span class="subject-stats__action-title">待复习</span>
+                        <span class="subject-stats__action-title">复习中</span>
                         <span v-if="stats.overview.dueReviewCount > 0" class="subject-stats__action-tag subject-stats__action-tag--urgent">
                           今日到期 {{ stats.overview.dueReviewCount }}
                         </span>
@@ -133,7 +133,7 @@
                 <button
                   type="button"
                   class="subject-stats__action-card subject-stats__action-card--learn"
-                  @click="openReviews('pending-learning')"
+                  @click="openReviews('learning')"
                 >
                   <div class="subject-stats__action-left">
                     <div class="subject-stats__action-icon subject-stats__action-icon--learn">
@@ -180,7 +180,7 @@
               <div class="subject-stats__trend-title-row">
                 <h3 id="subject-stats-trend" class="subject-stats__card-title">学习走势</h3>
                 <span class="subject-stats__trend-summary">
-                  今日 {{ todayReviewEvents }} · 近 {{ displayedDaysCount }} 天复习 {{ totals.events }} · 完成学习 {{ totals.learningCompletions }}
+                  今日活跃 {{ todayActivityCount }} · 近 {{ displayedDaysCount }} 天复习 {{ totals.events }} · 完成学习 {{ totals.learningCompletions }}
                 </span>
               </div>
               <div class="subject-stats__range-toggle" role="group" aria-label="统计时间范围">
@@ -530,6 +530,7 @@ import {
   isOverdueTask,
   isScheduledCompletionLocked,
 } from '@/services/taskViewRules'
+import { computeMasteryDistribution } from '@/utils/statsMetrics'
 
 const props = withDefaults(defineProps<{
   subjectId: string
@@ -701,10 +702,13 @@ const subjectTasks = computed(() => {
     })
 })
 
-const masteredPercent = computed(() => {
-  if (!stats.value || stats.value.overview.activeKnowledgeBlockCount === 0) return 0
-  return Math.round((stats.value.overview.masteredCount / stats.value.overview.activeKnowledgeBlockCount) * 100)
+const masteryProportions = computed(() => {
+  if (!stats.value) return { pendingPct: 0, reviewingPct: 0, masteredPct: 0, total: 0 }
+  const { pendingLearningCount, reviewingCount, masteredCount } = stats.value.overview
+  return computeMasteryDistribution(pendingLearningCount, reviewingCount, masteredCount)
 })
+
+const masteredPercent = computed(() => masteryProportions.value.masteredPct)
 
 const prefersReducedMotion = (): boolean => {
   return typeof window !== 'undefined'
@@ -751,23 +755,8 @@ watch(
   },
 )
 
-const masteryProportions = computed(() => {
-  if (!stats.value) return { pendingPct: 0, reviewingPct: 0, masteredPct: 0, total: 0 }
-  const { pendingLearningCount, reviewingCount, activeKnowledgeBlockCount } = stats.value.overview
-  const total = activeKnowledgeBlockCount
-  if (total === 0) return { pendingPct: 0, reviewingPct: 0, masteredPct: 0, total: 0 }
-  const pendingPct = Math.round((pendingLearningCount / total) * 100)
-  const reviewingPct = Math.round(((pendingLearningCount + reviewingCount) / total) * 100) - pendingPct
-  return {
-    pendingPct,
-    reviewingPct,
-    masteredPct: Math.max(0, 100 - pendingPct - reviewingPct),
-    total,
-  }
-})
-
 const masteryBarTooltipText = computed(() =>
-  `待学习 ${masteryProportions.value.pendingPct}% · 待复习 ${masteryProportions.value.reviewingPct}% · 已掌握 ${masteryProportions.value.masteredPct}%`,
+  `待学习 ${masteryProportions.value.pendingPct}% · 复习中 ${masteryProportions.value.reviewingPct}% · 已掌握 ${masteryProportions.value.masteredPct}%`,
 )
 
 const totals = computed(() => (stats.value?.daily ?? []).reduce((result, day) => ({
@@ -782,9 +771,9 @@ const totals = computed(() => (stats.value?.daily ?? []).reduce((result, day) =>
   studiedBlocks: result.studiedBlocks + day.distinctStudiedKnowledgeBlockCount,
 }), { events: 0, activity: 0, blocks: 0, first: 0, subsequent: 0, created: 0, completedTasks: 0, learningCompletions: 0, studiedBlocks: 0 }))
 
-const todayReviewEvents = computed(() => {
+const todayActivityCount = computed(() => {
   if (!stats.value || stats.value.daily.length === 0) return 0
-  return stats.value.daily[stats.value.daily.length - 1]?.nonSkipReviewEventCount ?? 0
+  return dayActivityCount(stats.value.daily[stats.value.daily.length - 1])
 })
 
 const totalTasks = computed(() => {
@@ -1162,7 +1151,7 @@ function accountKey(): string {
   return JSON.stringify([authStore.user?.id ?? null, authStore.serverDeviceId ?? null, authStore.sessionId ?? null])
 }
 
-function openReviews(state: 'pending-learning' | 'reviewing' | 'mastered'): void {
+function openReviews(state: 'learning' | 'due' | 'reviewing' | 'mastered'): void {
   const target = {
     path: `/subject/${encodeURIComponent(props.subjectId)}`,
     query: { view: 'review', reviewState: state },
@@ -1205,10 +1194,25 @@ watch([isSyncing, accountKey], ([syncing, identity], [previousSyncing, previousI
 })
 
 let stopProjectionSubscription: (() => void) | null = null
+let dueRefreshTimer: number | null = null
+
+const refreshStatsOnDueTick = () => {
+  if (!isComponentMounted || !authStore.isAuthenticated) return
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+  clearStatsCache()
+  statsStore.invalidateSubjectStats(props.subjectId)
+  void reload().catch(() => undefined)
+}
 
 onMounted(() => {
   isComponentMounted = true
   window.addEventListener('auralis-review-local-updated', onLocalReviewUpdated)
+  if (typeof window.addEventListener === 'function') {
+    window.addEventListener('focus', refreshStatsOnDueTick)
+  }
+  if (typeof window.setInterval === 'function') {
+    dueRefreshTimer = window.setInterval(refreshStatsOnDueTick, 60_000)
+  }
   stopProjectionSubscription = subscribeProjectionChange((change) => {
     if (!isComponentMounted || !authStore.isAuthenticated) return
     if (
@@ -1225,6 +1229,10 @@ onMounted(() => {
 })
 onUnmounted(() => {
   isComponentMounted = false
+  if (dueRefreshTimer !== null && typeof window !== 'undefined' && typeof window.clearInterval === 'function') {
+    window.clearInterval(dueRefreshTimer)
+    dueRefreshTimer = null
+  }
   if (masteryRafId !== null && typeof cancelAnimationFrame === 'function') {
     cancelAnimationFrame(masteryRafId)
     masteryRafId = null
@@ -1232,6 +1240,9 @@ onUnmounted(() => {
   hideZenTooltip()
   stopProjectionSubscription?.()
   stopProjectionSubscription = null
+  if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+    window.removeEventListener('focus', refreshStatsOnDueTick)
+  }
   window.removeEventListener('auralis-review-local-updated', onLocalReviewUpdated)
 })
 </script>

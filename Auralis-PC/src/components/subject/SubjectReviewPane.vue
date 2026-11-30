@@ -74,9 +74,9 @@
                       <span class="subject-review__legend-dot subject-review__legend-dot--learning"></span>
                       待学习 {{ counts.pendingLearning }}
                     </span>
-                    <span class="subject-review__legend-item" :title="`待复习: ${counts.reviewing} 个 (${distributionPercents.reviewing}%)`">
+                    <span class="subject-review__legend-item" :title="`复习中: ${counts.reviewing} 个 (${distributionPercents.reviewing}%)`">
                       <span class="subject-review__legend-dot subject-review__legend-dot--reviewing"></span>
-                      待复习 {{ counts.reviewing }}
+                      复习中 {{ counts.reviewing }}
                     </span>
                     <span class="subject-review__legend-item" :title="`已掌握: ${counts.mastered} 个 (${distributionPercents.mastered}%)`">
                       <span class="subject-review__legend-dot subject-review__legend-dot--mastered"></span>
@@ -90,7 +90,7 @@
                   :aria-valuenow="counts.mastered"
                   :aria-valuemin="0"
                   :aria-valuemax="totalActiveBlocks"
-                  :title="totalActiveBlocks ? `待学习 ${counts.pendingLearning} · 待复习 ${counts.reviewing} · 已掌握 ${counts.mastered}` : '暂无知识块'"
+                  :title="totalActiveBlocks ? `待学习 ${counts.pendingLearning} · 复习中 ${counts.reviewing} · 已掌握 ${counts.mastered}` : '暂无知识块'"
                 >
                   <template v-if="totalActiveBlocks > 0">
                     <div
@@ -103,7 +103,7 @@
                       v-if="counts.reviewing > 0"
                       class="subject-review__progress-fill subject-review__progress-fill--reviewing"
                       :style="{ width: `${distributionPercents.reviewing}%` }"
-                      :title="`待复习: ${counts.reviewing} 个 (${distributionPercents.reviewing}%)`"
+                      :title="`复习中: ${counts.reviewing} 个 (${distributionPercents.reviewing}%)`"
                     ></div>
                     <div
                       v-if="counts.mastered > 0"
@@ -544,6 +544,7 @@ import { subscribeProjectionChange } from '@/services/localProjectionEvents'
 import { mapKnowledgeBlockView, type KnowledgeBlockModel } from '@/services/domainMappers'
 import { renderMarkdown } from '@/utils/markdown'
 import { sha256Hex } from '@/utils/sha256'
+import { computeMasteryDistribution } from '@/utils/statsMetrics'
 import { IconBook, IconRotate, IconChevronRight, IconArrowLeft, IconEye, IconCircleCheck } from '@tabler/icons-vue'
 
 const props = defineProps<{
@@ -728,6 +729,7 @@ const learningBlocks = computed(() => {
 })
 
 const pendingReviewIds = computed(() => new Set(activeBlocks.value.flatMap((block) => {
+  if (categoryFor(block.id) !== 'reviewing') return []
   const state = stateById.value.get(block.id)
   return state?.pendingReviewId && state.pendingReviewRating && state.pendingReviewBaseline ? [block.id] : []
 })))
@@ -770,10 +772,15 @@ const canStartReview = computed(() => {
 })
 
 
-const progressPct = computed(() => {
-  if (activeBlocks.value.length === 0) return 0
-  return Math.min(100, Math.round((counts.value.mastered / activeBlocks.value.length) * 100))
-})
+const totalActiveBlocks = computed(() => activeBlocks.value.length)
+
+const masteryDistribution = computed(() => computeMasteryDistribution(
+  counts.value.pendingLearning,
+  counts.value.reviewing,
+  counts.value.mastered,
+))
+
+const progressPct = computed(() => masteryDistribution.value.masteredPct)
 
 const ringRadius = 42
 const ringCircumference = 2 * Math.PI * ringRadius
@@ -782,24 +789,11 @@ const ringDashOffset = computed(() => {
   return ringCircumference * (1 - pct / 100)
 })
 
-
-
-const totalActiveBlocks = computed(() => activeBlocks.value.length)
-
-const distributionPercents = computed(() => {
-  const total = totalActiveBlocks.value
-  if (!total) {
-    return { mastered: 0, reviewing: 0, learning: 0 }
-  }
-  const m = (counts.value.mastered / total) * 100
-  const r = (counts.value.reviewing / total) * 100
-  const l = Math.max(0, 100 - m - r)
-  return {
-    mastered: Number(m.toFixed(1)),
-    reviewing: Number(r.toFixed(1)),
-    learning: Number(l.toFixed(1)),
-  }
-})
+const distributionPercents = computed(() => ({
+  mastered: masteryDistribution.value.masteredPct,
+  reviewing: masteryDistribution.value.reviewingPct,
+  learning: masteryDistribution.value.pendingPct,
+}))
 
 
 const roundProgressCurrent = computed(() => {

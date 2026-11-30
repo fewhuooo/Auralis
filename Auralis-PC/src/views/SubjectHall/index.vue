@@ -450,6 +450,7 @@ import {
   type RecentLearningEntry,
 } from '@/services/recentLearningTracker'
 import { validateUploadFile } from '@/utils/filePreview'
+import { computeMasteryDistribution } from '@/utils/statsMetrics'
 import SubjectCreateModal, { type SubjectPopoverAnchor } from '@/components/subject/SubjectCreateModal.vue'
 import SubjectStatsPane from '@/components/subject/SubjectStatsPane.vue'
 import FileRegisterDialog from '@/components/asset/FileRegisterDialog.vue'
@@ -726,7 +727,7 @@ const openSubjectWorkspace = (subjectId: string) => {
 const openSubjectReview = (subjectId: string) => {
   void router.push({
     path: `/subject/${encodeURIComponent(subjectId)}`,
-    query: { view: 'review', reviewState: 'reviewing' },
+    query: { view: 'review', reviewState: 'due' },
   })
 }
 
@@ -807,15 +808,12 @@ const loadSubjectMasteryData = async () => {
         continue
       }
       const total = s.totalCount
-      const masteredPercent = Math.round((s.masteredCount / total) * 100)
-      const pendingPct = Math.round((s.pendingLearningCount / total) * 100)
-      const reviewingPct = Math.round(((s.pendingLearningCount + s.reviewingCount) / total) * 100) - pendingPct
-      const masteredPct = Math.max(0, 100 - pendingPct - reviewingPct)
+      const dist = computeMasteryDistribution(s.pendingLearningCount, s.reviewingCount, s.masteredCount)
       nextMap[subj.id] = {
-        masteredPercent,
-        pendingPct,
-        reviewingPct,
-        masteredPct,
+        masteredPercent: dist.masteredPct,
+        pendingPct: dist.pendingPct,
+        reviewingPct: dist.reviewingPct,
+        masteredPct: dist.masteredPct,
         pendingCount: s.pendingLearningCount,
         reviewingCount: s.reviewingCount,
         masteredCount: s.masteredCount,
@@ -868,10 +866,21 @@ const handleKeydown = (event: KeyboardEvent) => {
 }
 
 let stopProjectionSubscription: (() => void) | null = null
+let dueRefreshTimer: number | null = null
+
+const refreshDueMasteryOnTick = () => {
+  if (disposed || !authStore.isAuthenticated) return
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+  void loadSubjectMasteryData()
+}
 
 onMounted(async () => {
   window.addEventListener('auralis-review-local-updated', handleReviewUpdated)
   window.addEventListener(RECENT_LEARNING_EVENT, handleRecentLearningUpdated)
+  window.addEventListener('focus', refreshDueMasteryOnTick)
+  if (typeof window.setInterval === 'function') {
+    dueRefreshTimer = window.setInterval(refreshDueMasteryOnTick, 60_000)
+  }
   document.addEventListener('click', handleDocumentClick)
   window.addEventListener('keydown', handleKeydown)
   window.addEventListener('resize', syncActiveIndicator)
@@ -893,6 +902,10 @@ onMounted(async () => {
 onUnmounted(() => {
   disposed = true
   masteryGeneration += 1
+  if (dueRefreshTimer !== null && typeof window.clearInterval === 'function') {
+    window.clearInterval(dueRefreshTimer)
+    dueRefreshTimer = null
+  }
   if (indicatorRafId !== null && typeof cancelAnimationFrame === 'function') {
     cancelAnimationFrame(indicatorRafId)
     indicatorRafId = null
@@ -902,6 +915,7 @@ onUnmounted(() => {
   hideZenTooltip()
   stopProjectionSubscription?.()
   stopProjectionSubscription = null
+  window.removeEventListener('focus', refreshDueMasteryOnTick)
   window.removeEventListener('auralis-review-local-updated', handleReviewUpdated)
   window.removeEventListener(RECENT_LEARNING_EVENT, handleRecentLearningUpdated)
   document.removeEventListener('click', handleDocumentClick)

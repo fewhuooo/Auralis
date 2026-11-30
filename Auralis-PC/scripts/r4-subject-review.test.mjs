@@ -2499,3 +2499,70 @@ test('voluntary review skips version-mismatched blocks directly in both store an
   assert.equal(activeRound?.currentKnowledgeBlockId, matchedId)
   assert.equal(findButton(root, '认识')?.props.disabled, false)
 })
+
+test('review pane excludes mastered voluntary pendingReviewId from 待复习 and uses unified integer 复习中 distribution', async () => {
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { onLine: false, locks: nativeLocks } })
+  const { authStore, reviewStore, pinia } = fixture('review-mastered-voluntary-exclusion-user')
+  const subjectId = `subject-mastered-exclusion-${Date.now()}`
+  const futureMastered = new Date(Date.now() + 96 * 60 * 60 * 1000).toISOString()
+  const futureReviewing = new Date(Date.now() + 48 * 60 * 60 * 1000).toISOString()
+  const nowIso = new Date().toISOString()
+
+  const seedBlocks = [
+    {
+      id: `kb-rev-${Date.now()}`,
+      version: 1,
+      title: 'Future Reviewing',
+      state: stateView(`kb-rev-${Date.now()}`, futureReviewing, 1),
+    },
+    ...Array.from({ length: 7 }, (_, idx) => {
+      const id = `kb-mast-${idx}-${Date.now()}`
+      return {
+        id,
+        version: 1,
+        title: `Mastered ${idx}`,
+        state: stateView(id, futureMastered, 3, {
+          mastered: true,
+          stableSuccessCount: 3,
+          nextReviewStage: null,
+          pendingReviewId: idx === 0 ? 'vol-pending-1' : null,
+        }),
+        effectiveReviews: idx === 0
+          ? [{
+              reviewId: 'vol-pending-1',
+              knowledgeBlockId: id,
+              rating: null,
+              selectedRating: 'GOOD',
+              resolution: null,
+              schedulingBaseline: {
+                dueAt: futureMastered,
+                stableSuccessCount: 3,
+                nextReviewStage: null,
+                needsLearning: false,
+                mastered: true,
+              },
+              selectedAt: nowIso,
+              resolvedAt: null,
+            }]
+          : [],
+      }
+    }),
+  ]
+
+  await seedLocalReviewSubject(authStore, reviewStore, subjectId, seedBlocks)
+
+  const { root } = await mountReviewPane(pinia, subjectId)
+  await waitFor(() => reviewStore.isSubjectStatesLoaded(subjectId) && Boolean(findButton(root, '进入复习')),
+    'review pane should finish loading subject states')
+  await settleVue()
+
+  const text = collectText(root)
+  const collectTitles = (node) => [String(node.props?.title ?? ''), ...node.children.flatMap(collectTitles)].filter(Boolean)
+  const titles = collectTitles(root).join(' | ')
+  assert.match(text, /待复习\s+·\s+0\s+个/, 'mastered voluntary pendingReviewId must never enter 待复习')
+  assert.equal(findButton(root, '进入复习')?.props.disabled, true)
+  assert.match(text, /复习中\s+1/)
+  assert.match(text, /88\s*%/)
+  assert.match(titles, /复习中:\s*1\s*个\s*\(12%\)/)
+  assert.match(titles, /已掌握:\s*7\s*个\s*\(88%\)/)
+})

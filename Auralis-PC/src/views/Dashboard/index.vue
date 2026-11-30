@@ -1117,7 +1117,7 @@ const getReviewDueBarPercent = (
 }
 
 const openSubjectReview = (item: SubjectReviewSummaryItem) => {
-  const reviewState = item.dueCount > 0 ? 'reviewing' : 'pending-learning'
+  const reviewState = item.dueCount > 0 ? 'due' : 'learning'
   void router.push({
     path: `/subject/${encodeURIComponent(item.subjectId)}`,
     query: { view: 'review', reviewState },
@@ -1736,10 +1736,18 @@ watch(
 )
 
 onUnmounted(() => {
+  isDashboardMounted = false
+  if (dueReviewRefreshTimer !== null && typeof window.clearInterval === 'function') {
+    window.clearInterval(dueReviewRefreshTimer)
+    dueReviewRefreshTimer = null
+  }
   hideZenTooltip()
   sessionCompletedTaskIds.value.clear()
   unsubscribeProjectionChange?.()
   unsubscribeProjectionChange = null
+  if (typeof window.removeEventListener === 'function') {
+    window.removeEventListener('focus', handleWindowFocusDueRefresh)
+  }
   window.removeEventListener('open-block-detail', handleOpenBlockDetailEvent)
   window.removeEventListener('auralis-review-local-updated', handleLocalReviewUpdated)
   window.removeEventListener(RECENT_LEARNING_EVENT, handleRecentLearningUpdated)
@@ -1868,11 +1876,26 @@ watch(
 )
 
 let unsubscribeProjectionChange: (() => void) | null = null
+let dueReviewRefreshTimer: number | null = null
+let isDashboardMounted = false
+
+const handleWindowFocusDueRefresh = () => {
+  if (!isDashboardMounted || !authStore.isAuthenticated) return
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+  void loadDueReviewsSummary()
+}
 
 onMounted(async () => {
+  isDashboardMounted = true
   window.addEventListener('open-block-detail', handleOpenBlockDetailEvent)
   window.addEventListener('auralis-review-local-updated', handleLocalReviewUpdated)
   window.addEventListener(RECENT_LEARNING_EVENT, handleRecentLearningUpdated)
+  if (typeof window.addEventListener === 'function') {
+    window.addEventListener('focus', handleWindowFocusDueRefresh)
+  }
+  if (typeof window.setInterval === 'function') {
+    dueReviewRefreshTimer = window.setInterval(handleWindowFocusDueRefresh, 60_000)
+  }
   unsubscribeProjectionChange = subscribeProjectionChange((change) => {
     if (change.resourceTypes.has('REVIEW_STATE')) {
       void loadDueReviewsSummary()

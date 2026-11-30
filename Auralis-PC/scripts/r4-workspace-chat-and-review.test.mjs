@@ -814,3 +814,79 @@ test('WorkspaceKnowledgeBlockDialog prompts dirty confirmation only once via Mod
   assert.equal(dialogOpen, false)
   void dialogRoot
 })
+
+test('SubjectWorkspace blockReviewStateById marks unconfirmed pendingReview as due and transitions future-due blocks reactively on clock tick', async () => {
+  const { computed, effectScope, ref } = await import('vue')
+  const { readFile } = await import('node:fs/promises')
+  const ts = (await import('typescript')).default
+
+  const workspaceSource = await readFile(new URL('../src/views/SubjectWorkspace/index.vue', import.meta.url), 'utf8')
+  const sliceStart = workspaceSource.indexOf('const blockSearchQuery =')
+  const sliceEnd = workspaceSource.indexOf('const blockReviewStateLabel =', sliceStart)
+  assert.ok(sliceStart >= 0 && sliceEnd > sliceStart, 'SubjectWorkspace review badge computeds must exist')
+
+  const strippedSlice = workspaceSource
+    .slice(sliceStart, sliceEnd)
+    .replaceAll('type BlockReviewStateTag = \'learning\' | \'due\' | \'reviewing\' | \'mastered\'', '')
+    .replaceAll('<Record<string, BlockReviewStateTag>>', '')
+  const { outputText } = ts.transpileModule(`
+    ${strippedSlice}
+    return { blockReviewClockNow, blockReviewStateById }
+  `, { compilerOptions: { target: ts.ScriptTarget.ES2022 } })
+
+  const baseNow = Date.parse('2026-11-30T10:00:00.000Z')
+  const subjectId = ref('sub-ws-1')
+  const recentBlocks = ref([
+    { id: 'kb-learning', subjectId: 'sub-ws-1' },
+    { id: 'kb-mastered', subjectId: 'sub-ws-1' },
+    { id: 'kb-pending-due', subjectId: 'sub-ws-1' },
+    { id: 'kb-future-reviewing', subjectId: 'sub-ws-1' },
+  ])
+  const reviewStore = {
+    subjectStatesLoadedBySubjectId: { 'sub-ws-1': true },
+    subjectStatesBySubjectId: {
+      'sub-ws-1': [
+        { knowledgeBlockId: 'kb-learning', needsLearning: true, mastered: false, dueAt: null },
+        { knowledgeBlockId: 'kb-mastered', needsLearning: false, mastered: true, dueAt: '2026-12-10T10:00:00.000Z' },
+        {
+          knowledgeBlockId: 'kb-pending-due',
+          needsLearning: false,
+          mastered: false,
+          dueAt: '2026-12-10T10:00:00.000Z',
+          pendingReviewId: 'rev-pending-1',
+          pendingReviewRating: 'GOOD',
+          pendingReviewBaseline: { step: 1 },
+        },
+        {
+          knowledgeBlockId: 'kb-future-reviewing',
+          needsLearning: false,
+          mastered: false,
+          dueAt: '2026-11-30T10:01:00.000Z',
+          pendingReviewId: null,
+        },
+      ],
+    },
+  }
+
+  const scope = effectScope()
+  try {
+    const state = scope.run(() => new Function('ref', 'computed', 'recentBlocks', 'subjectId', 'reviewStore', 'Date', `
+      return (function() {
+        ${outputText}
+      })()
+    `)(ref, computed, recentBlocks, subjectId, reviewStore, Date))
+
+    state.blockReviewClockNow.value = baseNow
+    assert.deepEqual({ ...state.blockReviewStateById.value }, {
+      'kb-learning': 'learning',
+      'kb-mastered': 'mastered',
+      'kb-pending-due': 'due',
+      'kb-future-reviewing': 'reviewing',
+    })
+
+    state.blockReviewClockNow.value = Date.parse('2026-11-30T10:01:00.000Z')
+    assert.equal(state.blockReviewStateById.value['kb-future-reviewing'], 'due')
+  } finally {
+    scope.stop()
+  }
+})
