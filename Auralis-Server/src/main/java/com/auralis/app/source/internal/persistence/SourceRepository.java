@@ -78,8 +78,6 @@ public interface SourceRepository extends JpaRepository<SourceEntity, UUID> {
             @Param("id") UUID id,
             Pageable pageable);
 
-    List<SourceEntity> findAllByUserIdOrderByUpdatedAtDescIdAsc(UUID userId);
-
     List<SourceEntity> findByUserIdOrderByIdAsc(UUID userId, Pageable pageable);
 
     List<SourceEntity> findByUserIdAndIdGreaterThanOrderByIdAsc(UUID userId, UUID id, Pageable pageable);

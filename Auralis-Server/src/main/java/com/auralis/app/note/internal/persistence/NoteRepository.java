@@ -8,7 +8,6 @@ import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
-import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -51,40 +50,6 @@ public interface NoteRepository extends JpaRepository<NoteEntity, UUID> {
             + "and note.subjectId = :subjectId and note.deletedAt is null order by note.id asc")
     List<NoteEntity> findAllForUpdateByUserIdAndSubjectIdAndDeletedAtIsNullOrderByIdAsc(
             @Param("userId") UUID userId, @Param("subjectId") UUID subjectId);
-
-    List<NoteEntity> findAllByUserIdAndDeletedAtIsNullOrderByUpdatedAtDescIdAsc(UUID userId, Pageable pageable);
-
-    @Query("""
-            select note from NoteEntity note
-            where note.userId = :userId and note.deletedAt is null
-              and (note.updatedAt < :updatedAt
-                or (note.updatedAt = :updatedAt and note.id > :id))
-            order by note.updatedAt desc, note.id asc
-            """)
-    List<NoteEntity> findPageAfter(
-            @Param("userId") UUID userId,
-            @Param("updatedAt") Instant updatedAt,
-            @Param("id") UUID id,
-            Pageable pageable);
-
-    List<NoteEntity> findAllByUserIdAndSubjectIdAndDeletedAtIsNullOrderByUpdatedAtDescIdAsc(
-            UUID userId, UUID subjectId, Pageable pageable);
-
-    @Query("""
-            select note from NoteEntity note
-            where note.userId = :userId and note.subjectId = :subjectId and note.deletedAt is null
-              and (note.updatedAt < :updatedAt
-                or (note.updatedAt = :updatedAt and note.id > :id))
-            order by note.updatedAt desc, note.id asc
-            """)
-    List<NoteEntity> findSubjectPageAfter(
-            @Param("userId") UUID userId,
-            @Param("subjectId") UUID subjectId,
-            @Param("updatedAt") Instant updatedAt,
-            @Param("id") UUID id,
-            Pageable pageable);
-
-    List<NoteEntity> findAllByUserIdOrderByUpdatedAtDescIdAsc(UUID userId);
 
     List<NoteEntity> findByUserIdOrderByIdAsc(UUID userId, Pageable pageable);
 

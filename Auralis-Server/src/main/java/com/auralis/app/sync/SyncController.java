@@ -47,11 +47,6 @@ public class SyncController {
                 page.nextCursor().encode(), page.hasMore(), page.resetRequired());
     }
 
-    @GetMapping("/snapshot")
-    public SyncDtos.SnapshotResponse snapshot(@AuthenticationPrincipal AuthenticatedUser principal) {
-        return syncService.snapshot(principal.userId());
-    }
-
     @GetMapping("/snapshot/pages")
     public SyncDtos.SnapshotPageResponse snapshotPages(
             @AuthenticationPrincipal AuthenticatedUser principal,

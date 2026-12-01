@@ -26,7 +26,6 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
@@ -88,8 +87,12 @@ class SourceAssetRelationControllerTests {
 
     @Test
     void newBusinessRoutesRequireAnAccessToken() throws Exception {
-        mockMvc.perform(get("/api/sources")).andExpect(status().isUnauthorized());
-        mockMvc.perform(get("/api/relations")).andExpect(status().isUnauthorized());
+        java.util.UUID randomId = java.util.UUID.randomUUID();
+        mockMvc.perform(get("/api/sources/{id}", randomId)).andExpect(status().isUnauthorized());
+        mockMvc.perform(post("/api/sources/{id}/reingest", randomId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"baseVersion\":0}"))
+                .andExpect(status().isUnauthorized());
         mockMvc.perform(post("/api/assets/upload-intents")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"baseVersion\":0,\"clientImportId\":\"00000000-0000-0000-0000-000000000001\",\"originalName\":\"notes.md\","
@@ -113,15 +116,13 @@ class SourceAssetRelationControllerTests {
     }
 
     @Test
-    void sourceAssetAndRelationControllersReturnDirectDtosAndListEnvelopes() throws Exception {
+    void sourceAssetAndRelationSyncLifecycleAndSourceGetWorkEndToEnd() throws Exception {
         JsonNode registered = register("owner@example.com", "owner-device");
         String token = bearer(registered.path("tokens").path("accessToken").asText());
-        String subjectId = json(mockMvc.perform(post("/api/subjects")
-                        .header(HttpHeaders.AUTHORIZATION, token)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"baseVersion\":0,\"name\":\"Source Subject\",\"sortKey\":\"001\"}"))
-                .andExpect(status().isCreated())
-                .andReturn()).path("id").asText();
+        String serverDeviceId = registered.path("serverDeviceId").asText();
+        java.util.UUID subjectId = java.util.UUID.randomUUID();
+        java.util.UUID sourceId = java.util.UUID.randomUUID();
+        java.util.UUID relationId = java.util.UUID.randomUUID();
 
         JsonNode intent = json(mockMvc.perform(post("/api/assets/upload-intents")
                         .header(HttpHeaders.AUTHORIZATION, token)
@@ -139,74 +140,90 @@ class SourceAssetRelationControllerTests {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value("UPLOAD_VALIDATION_FAILED"));
 
-        JsonNode source = json(mockMvc.perform(post("/api/sources")
+        mockMvc.perform(post("/api/sync/push")
                         .header(HttpHeaders.AUTHORIZATION, token)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"baseVersion\":0,\"subjectId\":\"" + subjectId
-                                + "\",\"type\":\"TEXT\",\"title\":\"Study note\","
-                                + "\"rawText\":\"A source note\"}"))
-                .andExpect(status().isCreated())
-                .andExpect(header().string(HttpHeaders.LOCATION,
-                        org.hamcrest.Matchers.startsWith("/api/sources/")))
+                        .content("""
+                                {"serverDeviceId":"%s","mutations":[
+                                  {"clientMutationId":"mut-sub","resourceType":"SUBJECT","resourceId":"%s","mutationType":"CREATE","baseVersion":0,"payload":{"name":"Source Subject","sortKey":"001"}},
+                                  {"clientMutationId":"mut-src","resourceType":"SOURCE","resourceId":"%s","mutationType":"CREATE","baseVersion":0,"payload":{"subjectId":"%s","type":"TEXT","title":"Study note","rawText":"A source note"}},
+                                  {"clientMutationId":"mut-rel","resourceType":"RELATION","resourceId":"%s","mutationType":"CREATE","baseVersion":0,"payload":{"sourceType":"SUBJECT","sourceId":"%s","targetType":"SOURCE","targetId":"%s","type":"REFERENCES"}}
+                                ]}
+                                """.formatted(serverDeviceId, subjectId, sourceId, subjectId, relationId, subjectId, sourceId)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.results[0].decision").value("APPLIED"))
+                .andExpect(jsonPath("$.results[1].decision").value("APPLIED"))
+                .andExpect(jsonPath("$.results[2].decision").value("APPLIED"));
+
+        JsonNode source = json(mockMvc.perform(get("/api/sources/{id}", sourceId)
+                        .header(HttpHeaders.AUTHORIZATION, token))
+                .andExpect(status().isOk())
                 .andExpect(jsonPath("$.ingestionStatus").value("PENDING"))
                 .andExpect(jsonPath("$.ingestionRevision").isNotEmpty())
                 .andReturn());
-        String sourceId = source.path("id").asText();
 
-        mockMvc.perform(post("/api/relations")
+        mockMvc.perform(get("/api/sync/snapshot/pages")
                         .header(HttpHeaders.AUTHORIZATION, token)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"baseVersion\":0,\"sourceType\":\"SUBJECT\","
-                                + "\"sourceId\":\"" + subjectId + "\",\"targetType\":\"SOURCE\","
-                                + "\"targetId\":\"" + sourceId + "\",\"type\":\"REFERENCES\"}"))
-                .andExpect(status().isCreated())
-                .andExpect(jsonPath("$.type").value("REFERENCES"));
-
-        mockMvc.perform(get("/api/sources")
-                        .header(HttpHeaders.AUTHORIZATION, token))
+                        .param("resourceType", "SOURCE"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.items.length()").value(1))
                 .andExpect(jsonPath("$.hasMore").value(false));
-        mockMvc.perform(get("/api/relations")
-                        .header(HttpHeaders.AUTHORIZATION, token))
+        mockMvc.perform(get("/api/sync/snapshot/pages")
+                        .header(HttpHeaders.AUTHORIZATION, token)
+                        .param("resourceType", "RELATION"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.items.length()").value(1));
+                .andExpect(jsonPath("$.items.length()").value(1))
+                .andExpect(jsonPath("$.items[0].type").value("REFERENCES"));
 
         String revision = source.path("ingestionRevision").asText();
+        String sourceIdText = sourceId.toString();
         IngestionJobEntity staleJob = ingestionJobRepository.findAll().stream()
-                .filter(job -> sourceId.equals(job.getSourceId().toString()))
+                .filter(job -> sourceIdText.equals(job.getSourceId().toString()))
                 .findFirst()
                 .orElseThrow();
         staleJob.markFailed(java.time.Instant.now(), "INGESTION_FAILED", "simulated terminal job while deleted");
         ingestionJobRepository.saveAndFlush(staleJob);
 
-        mockMvc.perform(delete("/api/sources/{id}", sourceId)
+        mockMvc.perform(post("/api/sync/push")
                         .header(HttpHeaders.AUTHORIZATION, token)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"baseVersion\":" + source.path("version").asLong() + "}"))
-                .andExpect(status().isNoContent());
-        long deletedVersion = sourceRepository.findById(java.util.UUID.fromString(sourceId))
+                        .content("""
+                                {"serverDeviceId":"%s","mutations":[
+                                  {"clientMutationId":"mut-src-del","resourceType":"SOURCE","resourceId":"%s","mutationType":"DELETE","baseVersion":%d}
+                                ]}
+                                """.formatted(serverDeviceId, sourceId, source.path("version").asLong())))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.results[0].decision").value("APPLIED"));
+        long deletedVersion = sourceRepository.findById(sourceId)
                 .orElseThrow().getVersion();
-        mockMvc.perform(post("/api/sources/{id}/restore", sourceId)
+        mockMvc.perform(post("/api/sync/push")
                         .header(HttpHeaders.AUTHORIZATION, token)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"baseVersion\":" + deletedVersion + "}"))
+                        .content("""
+                                {"serverDeviceId":"%s","mutations":[
+                                  {"clientMutationId":"mut-src-res","resourceType":"SOURCE","resourceId":"%s","mutationType":"RESTORE","baseVersion":%d}
+                                ]}
+                                """.formatted(serverDeviceId, sourceId, deletedVersion)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.results[0].decision").value("APPLIED"));
+        mockMvc.perform(get("/api/sources/{id}", sourceId)
+                        .header(HttpHeaders.AUTHORIZATION, token))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.ingestionStatus").value("PENDING"))
                 .andExpect(jsonPath("$.ingestionRevision").value(revision));
 
         assertThat(ingestionJobRepository.findAll().stream()
-                .filter(job -> sourceId.equals(job.getSourceId().toString()))
+                .filter(job -> sourceIdText.equals(job.getSourceId().toString()))
                 .filter(IngestionJobEntity::isActive)
                 .filter(job -> revision.equals(job.getIngestionRevision().toString())))
                 .hasSize(1);
         assertThat(ingestionJobRepository.findAll().stream()
-                .filter(job -> sourceId.equals(job.getSourceId().toString()))
+                .filter(job -> sourceIdText.equals(job.getSourceId().toString()))
                 .filter(IngestionJobEntity::isActive)
                 .filter(job -> revision.equals(job.getIngestionRevision().toString()))
                 .findFirst().orElseThrow().getId())
                 .isNotEqualTo(staleJob.getId());
-        assertThat(sourceId).isNotBlank();
+        assertThat(sourceIdText).isNotBlank();
     }
 
     private JsonNode register(String username, String clientDeviceKey) throws Exception {

@@ -7,8 +7,6 @@ import com.auralis.app.shared.domain.ResourceChangedEvent;
 import com.auralis.app.shared.domain.ResourceDeletedEvent;
 import com.auralis.app.shared.domain.ResourceType;
 import com.auralis.app.shared.error.DomainException;
-import com.auralis.app.shared.pagination.CursorCodec;
-import com.auralis.app.shared.pagination.CursorPage;
 import com.auralis.app.source.SourceService;
 import com.auralis.app.subject.SubjectLockCoordinator;
 import org.springframework.context.ApplicationEventPublisher;
@@ -74,41 +72,6 @@ public class NoteService {
                 noteId, userId, subjectId, sourceId, kind, title, contentMarkdown, command.sourceIngestionRevision())));
         publishChange(userId, result, "CREATE");
         return result;
-    }
-
-    @Transactional(readOnly = true)
-    public CursorPage<NoteView> list(UUID userId, UUID subjectId, String encodedCursor, int requestedLimit) {
-        int limit = pageLimit(requestedLimit);
-        String expectedSortKey = subjectId == null ? "" : subjectId.toString();
-        CursorCodec.Cursor cursor = encodedCursor == null || encodedCursor.isBlank()
-                ? null
-                : CursorCodec.decode("notes", encodedCursor);
-        if (cursor != null && !expectedSortKey.equals(cursor.sortKey())) {
-            throw new DomainException("VALIDATION_FAILED", "Cursor is invalid");
-        }
-        var rows = subjectId == null
-                ? (cursor == null
-                        ? noteRepository.findAllByUserIdAndDeletedAtIsNullOrderByUpdatedAtDescIdAsc(
-                                userId, PageRequest.of(0, limit + 1))
-                        : noteRepository.findPageAfter(
-                                userId, cursor.updatedAt(), cursor.id(), PageRequest.of(0, limit + 1)))
-                : (cursor == null
-                        ? noteRepository.findAllByUserIdAndSubjectIdAndDeletedAtIsNullOrderByUpdatedAtDescIdAsc(
-                                userId, subjectId, PageRequest.of(0, limit + 1))
-                        : noteRepository.findSubjectPageAfter(
-                                userId, subjectId, cursor.updatedAt(), cursor.id(), PageRequest.of(0, limit + 1)));
-        boolean hasMore = rows.size() > limit;
-        var page = hasMore ? rows.subList(0, limit) : rows;
-        String nextCursor = hasMore
-                ? CursorCodec.encode("notes", expectedSortKey, page.getLast().getUpdatedAt(), page.getLast().getId())
-                : null;
-        return new CursorPage<>(page.stream().map(this::view).toList(), nextCursor, hasMore);
-    }
-
-    @Transactional(readOnly = true)
-    public List<NoteView> listIncludingDeleted(UUID userId) {
-        return noteRepository.findAllByUserIdOrderByUpdatedAtDescIdAsc(userId)
-                .stream().map(this::view).toList();
     }
 
     @Transactional(readOnly = true)
@@ -303,12 +266,5 @@ public class NoteService {
     private void publishChange(UUID userId, NoteView view, String mutationType) {
         eventPublisher.publishEvent(new ResourceChangedEvent(
                 userId, ResourceType.NOTE, view.id(), mutationType, view.version(), view.deletedAt(), view));
-    }
-
-    private int pageLimit(int requestedLimit) {
-        if (requestedLimit < 1 || requestedLimit > 200) {
-            throw new DomainException("VALIDATION_FAILED", "limit must be between 1 and 200");
-        }
-        return requestedLimit;
     }
 }

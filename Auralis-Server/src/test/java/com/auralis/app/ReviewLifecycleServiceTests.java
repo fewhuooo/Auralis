@@ -83,14 +83,13 @@ class ReviewLifecycleServiceTests {
         assertThat(state.path("nextReviewStage").asText()).isEqualTo("CROSS_DAY");
         assertThat(Duration.between(Instant.parse(response.path("occurredAt").asText()),
                 Instant.parse(state.path("dueAt").asText()))).isEqualTo(Duration.ofDays(3));
-        JsonNode stats = subjectStats(owner, subjectId);
-        JsonNode today = day(stats, Instant.now());
-        assertThat(today.path("learningCompletionCount").longValue()).isEqualTo(1);
-        assertThat(today.path("distinctStudiedKnowledgeBlockCount").longValue()).isEqualTo(1);
+        assertThat(jdbcTemplate.queryForObject(
+                "select count(*) from review_lifecycle_commands where user_id = ? and knowledge_block_id = ? and action = 'LEARNING_COMPLETED'",
+                Long.class, owner.userId(), block.id())).isEqualTo(1L);
 
-        JsonNode states = subjectStates(owner, subjectId);
-        assertThat(states.path("items").size()).isEqualTo(1);
-        assertThat(Instant.parse(states.path("items").get(0).path("dueAt").asText()))
+        JsonNode changes = lifecycleChanges(owner);
+        assertThat(changes.path("items").size()).isEqualTo(1);
+        assertThat(Instant.parse(changes.path("items").get(0).path("history").path("state").path("dueAt").asText()))
                 .isEqualTo(Instant.parse(state.path("dueAt").asText()));
     }
 
@@ -218,9 +217,10 @@ class ReviewLifecycleServiceTests {
                 .isAfter(studiedAt);
         assertThat(stateCreatedAt).isBetween(receiptWindowStart, receiptWindowEnd)
                 .isAfter(studiedAt);
-        JsonNode stats = subjectStats(owner, subjectId);
-        assertThat(day(stats, studiedAt).path("learningCompletionCount").longValue()).isEqualTo(1);
-        assertThat(day(stats, Instant.now()).path("learningCompletionCount").longValue()).isZero();
+        Instant commandOccurredAt = jdbcTemplate.queryForObject("select occurred_at from review_lifecycle_commands "
+                        + "where user_id = ? and client_command_id = ?", java.sql.Timestamp.class,
+                owner.userId(), commandId).toInstant();
+        assertThat(commandOccurredAt).isEqualTo(studiedAt);
     }
 
     @Test
@@ -701,9 +701,9 @@ class ReviewLifecycleServiceTests {
         assertThat(attempt.path("state").path("stableSuccessCount").intValue()).isZero();
         assertThat(attempt.path("effectiveReview").path("effectiveRating").isNull()).isTrue();
 
-        JsonNode beforeConfirm = subjectStats(owner, subjectId);
-        assertThat(beforeConfirm.path("ratingCounts").path("goodCount").longValue()).isZero();
-        assertThat(day(beforeConfirm, Instant.now()).path("nonSkipReviewEventCount").longValue()).isZero();
+        JsonNode beforeConfirmHistory = history(owner, block.id());
+        assertThat(beforeConfirmHistory.path("effectiveReviews").get(0).path("resolution").isNull()).isTrue();
+        assertThat(beforeConfirmHistory.path("effectiveReviews").get(0).path("resolvedAt").isNull()).isTrue();
 
         JsonNode confirmed = postCommand(owner, "/api/reviews/lifecycle/attempts/" + reviewId + "/confirmations",
                 resolution(UUID.randomUUID(), block.id(), block.version(),
@@ -720,14 +720,10 @@ class ReviewLifecycleServiceTests {
         assertThat(Instant.parse(corrected.path("state").path("dueAt").asText())
                 .isAfter(Instant.now().plus(9, ChronoUnit.MINUTES))).isTrue();
 
-        JsonNode stats = subjectStats(owner, subjectId);
-        assertThat(stats.path("ratingCounts").path("goodCount").longValue()).isZero();
-        assertThat(stats.path("ratingCounts").path("againCount").longValue()).isEqualTo(1);
-        JsonNode today = day(stats, Instant.now());
-        assertThat(today.path("nonSkipReviewEventCount").longValue()).isEqualTo(1);
-        assertThat(today.path("distinctReviewedKnowledgeBlockCount").longValue()).isEqualTo(1);
         JsonNode history = history(owner, block.id());
         assertThat(history.path("effectiveReviews").size()).isEqualTo(1);
+        assertThat(history.path("effectiveReviews").get(0).path("effectiveRating").asText()).isEqualTo("AGAIN");
+        assertThat(history.path("effectiveReviews").get(0).path("resolvedAt").isNull()).isFalse();
         assertThat(history.path("effectiveReviews").get(0).path("resolution").asText())
                 .isEqualTo("CORRECTED_AGAIN");
         assertThat(history.path("commands").size()).isEqualTo(4);
@@ -766,9 +762,9 @@ class ReviewLifecycleServiceTests {
                 resolution(UUID.randomUUID(), block.id(), block.version(),
                         completed.path("state").path("version").longValue(), block.content()));
         assertThat(reopened.path("state").path("needsLearning").booleanValue()).isTrue();
-        JsonNode stats = subjectStats(owner, subjectId);
-        assertThat(stats.path("ratingCounts").path("againCount").longValue()).isEqualTo(1);
-        assertThat(day(stats, Instant.now()).path("nonSkipReviewEventCount").longValue()).isEqualTo(1);
+        JsonNode history = history(owner, block.id());
+        assertThat(history.path("effectiveReviews").size()).isEqualTo(1);
+        assertThat(history.path("effectiveReviews").get(0).path("effectiveRating").asText()).isEqualTo("AGAIN");
     }
 
     @Test
@@ -801,8 +797,8 @@ class ReviewLifecycleServiceTests {
         assertThat(afterContent.path("mastered").booleanValue()).isFalse();
         assertThat(afterContent.path("stableSuccessCount").intValue()).isZero();
         assertThat(afterContent.path("lastReviewId").isNull()).isTrue();
-        JsonNode states = subjectStates(owner, subjectId);
-        assertThat(states.path("items").get(0).path("needsLearning").booleanValue()).isTrue();
+        JsonNode changes = lifecycleChanges(owner);
+        assertThat(changes.path("items").get(0).path("history").path("state").path("needsLearning").booleanValue()).isTrue();
     }
 
     @Test
@@ -897,12 +893,9 @@ class ReviewLifecycleServiceTests {
                         attempt.path("state").path("version").longValue(), block.content()));
         assertThat(graduated.path("state").path("mastered").booleanValue()).isTrue();
         assertThat(graduated.path("state").path("nextReviewStage").isNull()).isTrue();
-        JsonNode states = subjectStates(owner, subjectId);
-        assertThat(states.path("items").get(0).path("mastered").booleanValue()).isTrue();
-        JsonNode stats = subjectStats(owner, subjectId);
-        assertThat(stats.path("overview").path("masteredCount").longValue()).isEqualTo(1);
-        assertThat(stats.path("overview").path("reviewingCount").longValue()).isZero();
-        assertThat(stats.path("overview").path("pendingLearningCount").longValue()).isZero();
+        JsonNode changes = lifecycleChanges(owner);
+        assertThat(changes.path("items").get(0).path("history").path("state").path("mastered").booleanValue()).isTrue();
+        assertThat(changes.path("items").get(0).path("history").path("state").path("needsLearning").booleanValue()).isFalse();
     }
 
     private JsonNode postCommand(Owner owner, String path, String json) throws Exception {
@@ -928,31 +921,14 @@ class ReviewLifecycleServiceTests {
         return objectMapper.readTree(content);
     }
 
-    private JsonNode subjectStats(Owner owner, UUID subjectId) throws Exception {
-        String content = mockMvc.perform(get("/api/stats/subjects/{subjectId}", subjectId)
+    private JsonNode lifecycleChanges(Owner owner) throws Exception {
+        String content = mockMvc.perform(get("/api/reviews/lifecycle/changes")
                         .header("Authorization", owner.authorization())
-                        .param("days", "7")
-                        .param("timeZone", "UTC"))
+                        .param("afterSeq", "0")
+                        .param("limit", "100"))
                 .andExpect(status().isOk())
                 .andReturn().getResponse().getContentAsString();
         return objectMapper.readTree(content);
-    }
-
-    private JsonNode subjectStates(Owner owner, UUID subjectId) throws Exception {
-        String content = mockMvc.perform(get("/api/reviews/states")
-                        .header("Authorization", owner.authorization())
-                        .param("subjectId", subjectId.toString()))
-                .andExpect(status().isOk())
-                .andReturn().getResponse().getContentAsString();
-        return objectMapper.readTree(content);
-    }
-
-    private JsonNode day(JsonNode stats, Instant instant) {
-        String date = instant.atZone(java.time.ZoneOffset.UTC).toLocalDate().toString();
-        for (JsonNode item : stats.path("daily")) {
-            if (date.equals(item.path("date").asText())) return item;
-        }
-        throw new AssertionError("Missing stats day " + date);
     }
 
     private ReviewLifecycleDtos.LearningCompletionRequest learningCompletion(

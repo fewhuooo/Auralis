@@ -67,21 +67,36 @@ class FocusSessionControllerTests {
                         .content(body.replace("\"durationSeconds\":1200", "\"durationSeconds\":1199")))
                 .andExpect(status().isConflict());
 
-        Instant completedAt = Instant.parse(endedAt.toString());
-        var overview = mockMvc.perform(get("/api/stats/overview").header(HttpHeaders.AUTHORIZATION, token))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.focusSeconds").value(1200))
-                .andExpect(jsonPath("$.focusCompletedCount").value(1)).andReturn();
-        assertThat(overview.getResponse().getContentAsString()).contains("focusSeconds");
+        var firstPage = mockMvc.perform(get("/api/focus-sessions")
+                        .header(HttpHeaders.AUTHORIZATION, token)
+                        .param("afterSeq", "0")
+                        .param("limit", "50"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items.length()").value(1))
+                .andExpect(jsonPath("$.items[0].userSeq").value(1))
+                .andExpect(jsonPath("$.items[0].durationSeconds").value(1200))
+                .andExpect(jsonPath("$.items[0].completed").value(true))
+                .andReturn();
+        assertThat(firstPage.getResponse().getContentAsString()).contains("durationSeconds");
 
+        Instant completedAt = Instant.parse(endedAt.toString());
         String interruptedBody = "{\"clientSessionId\":\"" + UUID.randomUUID() + "\",\"taskId\":null"
                 + ",\"startedAt\":\"" + completedAt.minusSeconds(300) + "\",\"endedAt\":\"" + completedAt
                 + "\",\"durationSeconds\":180,\"completed\":false}";
         mockMvc.perform(post("/api/focus-sessions").header(HttpHeaders.AUTHORIZATION, token)
                         .contentType(MediaType.APPLICATION_JSON).content(interruptedBody))
                 .andExpect(status().isOk());
-        mockMvc.perform(get("/api/stats/overview").header(HttpHeaders.AUTHORIZATION, token))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.focusSeconds").value(1380))
-                .andExpect(jsonPath("$.focusCompletedCount").value(1));
+        mockMvc.perform(get("/api/focus-sessions")
+                        .header(HttpHeaders.AUTHORIZATION, token)
+                        .param("afterSeq", "0")
+                        .param("limit", "50"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items.length()").value(2))
+                .andExpect(jsonPath("$.items[0].completed").value(true))
+                .andExpect(jsonPath("$.items[0].durationSeconds").value(1200))
+                .andExpect(jsonPath("$.items[1].completed").value(false))
+                .andExpect(jsonPath("$.items[1].durationSeconds").value(180))
+                .andExpect(jsonPath("$.items[1].userSeq").value(2));
     }
 
     @Test

@@ -54,8 +54,6 @@ public interface RelationRepository extends JpaRepository<RelationEntity, UUID> 
             @Param("id") UUID id,
             Pageable pageable);
 
-    List<RelationEntity> findAllByUserIdOrderByUpdatedAtDescIdAsc(UUID userId);
-
     List<RelationEntity> findByUserIdOrderByIdAsc(UUID userId, Pageable pageable);
 
     List<RelationEntity> findByUserIdAndIdGreaterThanOrderByIdAsc(UUID userId, UUID id, Pageable pageable);

@@ -74,18 +74,6 @@ public class SyncService {
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
-    public SyncDtos.SnapshotResponse snapshot(UUID userId) {
-        return new SyncDtos.SnapshotResponse(
-                changeLogService.latestCursor(userId).encode(),
-                subjectService.listIncludingDeleted(userId),
-                sourceService.listIncludingDeleted(userId),
-                knowledgeBlockService.listIncludingDeleted(userId),
-                taskService.listIncludingDeleted(userId),
-                relationService.listIncludingDeleted(userId),
-                noteService.listIncludingDeleted(userId));
-    }
-
-    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public SyncDtos.SnapshotPageResponse snapshotPage(
             UUID userId, SyncResourceType resourceType, String encodedCursor, int requestedLimit) {
         if (resourceType == null) {

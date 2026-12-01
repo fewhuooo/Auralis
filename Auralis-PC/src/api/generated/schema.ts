@@ -4,70 +4,6 @@
  */
 
 export interface paths {
-    "/api/tasks/{id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["get"];
-        put: operations["update"];
-        post?: never;
-        delete: operations["delete"];
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/subjects/{id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["get_1"];
-        put: operations["update_1"];
-        post?: never;
-        delete: operations["delete_1"];
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/sources/{id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["get_2"];
-        put: operations["update_2"];
-        post?: never;
-        delete: operations["delete_2"];
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/relations/{id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["get_3"];
-        put: operations["update_3"];
-        post?: never;
-        delete: operations["delete_3"];
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/overview-results/subjects/{subjectId}": {
         parameters: {
             query?: never;
@@ -95,38 +31,6 @@ export interface paths {
         put: operations["putSource"];
         post?: never;
         delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/notes/{id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["get_4"];
-        put: operations["update_4"];
-        post?: never;
-        delete: operations["delete_4"];
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/knowledge-blocks/{id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["get_5"];
-        put: operations["update_5"];
-        post?: never;
-        delete: operations["delete_5"];
         options?: never;
         head?: never;
         patch?: never;
@@ -180,38 +84,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/tasks": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["list"];
-        put?: never;
-        post: operations["create"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/tasks/{id}/restore": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post: operations["restore"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/sync/push": {
         parameters: {
             query?: never;
@@ -222,54 +94,6 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["push"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/subjects": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["list_1"];
-        put?: never;
-        post: operations["create_1"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/subjects/{id}/restore": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post: operations["restore_1"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/sources": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["list_2"];
-        put?: never;
-        post: operations["create_2"];
         delete?: never;
         options?: never;
         head?: never;
@@ -302,22 +126,6 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["createUploadIntent"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/sources/{id}/restore": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post: operations["restore_2"];
         delete?: never;
         options?: never;
         head?: never;
@@ -420,38 +228,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/relations": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["list_3"];
-        put?: never;
-        post: operations["create_3"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/relations/{id}/restore": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post: operations["restore_3"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/realtime/ticket": {
         parameters: {
             query?: never;
@@ -484,70 +260,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/notes": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["list_4"];
-        put?: never;
-        post: operations["create_4"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/notes/{id}/restore": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post: operations["restore_4"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/knowledge-blocks": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["list_5"];
-        put?: never;
-        post: operations["create_5"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/knowledge-blocks/{id}/restore": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post: operations["restore_5"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/focus-sessions": {
         parameters: {
             query?: never;
@@ -555,9 +267,9 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        get: operations["list"];
         put?: never;
-        post: operations["create_6"];
+        post: operations["create"];
         delete?: never;
         options?: never;
         head?: never;
@@ -924,14 +636,14 @@ export interface paths {
         patch: operations["renameConversation"];
         trace?: never;
     };
-    "/api/sync/snapshot": {
+    "/api/sync/snapshot/pages": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        get: operations["snapshot"];
+        get: operations["snapshotPages"];
         put?: never;
         post?: never;
         delete?: never;
@@ -956,78 +668,14 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/stats/weekly": {
+    "/api/sources/{id}": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        get: operations["weekly"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/stats/subjects/{subjectId}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["subject"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/stats/overview": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["overview"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/reviews/states": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["states"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/reviews/queue": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["queue"];
+        get: operations["get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1044,6 +692,38 @@ export interface paths {
             cookie?: never;
         };
         get: operations["lifecycleHistory"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/reviews/lifecycle/changes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["lifecycleChanges"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/knowledge-blocks/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_1"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1152,96 +832,6 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
-        UpdateRequest: {
-            /** Format: int64 */
-            baseVersion: number;
-            /** Format: uuid */
-            subjectId?: string;
-            title: string;
-            description?: string;
-            /** @enum {string} */
-            status?: "TODO" | "IN_PROGRESS" | "DONE" | "CANCELLED";
-            /** Format: date-time */
-            scheduledAt?: string;
-            /** Format: date-time */
-            dueAt?: string;
-            /** Format: int32 */
-            durationMinutes?: number;
-            location?: string;
-            sortKey?: string;
-        };
-        Response: {
-            /** Format: uuid */
-            id?: string;
-            /** Format: uuid */
-            subjectId?: string;
-            title?: string;
-            description?: string;
-            /** @enum {string} */
-            status?: "TODO" | "IN_PROGRESS" | "DONE" | "CANCELLED";
-            /** Format: date-time */
-            scheduledAt?: string;
-            /** Format: date-time */
-            dueAt?: string;
-            /** Format: int32 */
-            durationMinutes?: number;
-            location?: string;
-            sortKey?: string;
-            /** Format: int64 */
-            version?: number;
-            /** Format: date-time */
-            createdAt?: string;
-            /** Format: date-time */
-            updatedAt?: string;
-            /** Format: date-time */
-            completedAt?: string;
-            /** Format: date-time */
-            deletedAt?: string;
-        };
-        SourceUpdateRequest: {
-            /** Format: int64 */
-            baseVersion: number;
-            /** Format: uuid */
-            subjectId: string;
-            /** @enum {string} */
-            type: "FILE" | "TEXT" | "URL";
-            title: string;
-            /** Format: uuid */
-            assetId?: string;
-            originUrl?: string;
-            rawText?: string;
-            outline?: string;
-        };
-        SourceResponse: {
-            /** Format: uuid */
-            id?: string;
-            /** Format: uuid */
-            subjectId?: string;
-            /** @enum {string} */
-            type?: "FILE" | "TEXT" | "URL";
-            title?: string;
-            /** Format: uuid */
-            assetId?: string;
-            originUrl?: string;
-            rawText?: string;
-            outline?: string;
-            /** @enum {string} */
-            ingestionStatus?: "AWAITING_CLIENT" | "VALIDATING" | "PENDING" | "PARSING" | "INDEXING" | "READY" | "FAILED";
-            /** Format: uuid */
-            readonly ingestionRevision?: string;
-            safeErrorCode?: string;
-            safeErrorDetail?: string;
-            /** Format: int64 */
-            assetSizeBytes?: number;
-            /** Format: int64 */
-            version?: number;
-            /** Format: date-time */
-            createdAt?: string;
-            /** Format: date-time */
-            updatedAt?: string;
-            /** Format: date-time */
-            deletedAt?: string;
-        };
         OverviewResponse: {
             /** Format: int32 */
             schemaVersion: number;
@@ -1327,42 +917,6 @@ export interface components {
             /** Format: uuid */
             ingestionRevision?: string;
         };
-        NoteUpdateRequest: {
-            /** Format: int64 */
-            baseVersion: number;
-            /** Format: uuid */
-            subjectId: string;
-            /** Format: uuid */
-            sourceId?: string;
-            /** @enum {string} */
-            noteKind: "FILE_AI" | "SUBJECT_AI" | "STANDALONE";
-            title: string;
-            contentMarkdown: string;
-            /** Format: uuid */
-            sourceIngestionRevision?: string;
-        };
-        NoteResponse: {
-            /** Format: uuid */
-            id?: string;
-            /** Format: uuid */
-            subjectId?: string;
-            /** Format: uuid */
-            sourceId?: string;
-            /** @enum {string} */
-            noteKind?: "FILE_AI" | "SUBJECT_AI" | "STANDALONE";
-            title?: string;
-            contentMarkdown?: string;
-            /** Format: uuid */
-            sourceIngestionRevision?: string;
-            /** Format: int64 */
-            version?: number;
-            /** Format: date-time */
-            createdAt?: string;
-            /** Format: date-time */
-            updatedAt?: string;
-            /** Format: date-time */
-            deletedAt?: string;
-        };
         PasswordChangeRequest: {
             /** Format: int64 */
             baseVersion: number;
@@ -1401,28 +955,6 @@ export interface components {
             hasApiKey?: boolean;
             /** Format: date-time */
             updatedAt?: string;
-        };
-        CreateRequest: {
-            /** Format: int64 */
-            baseVersion: number;
-            /** Format: uuid */
-            subjectId?: string;
-            title: string;
-            description?: string;
-            /** @enum {string} */
-            status?: "TODO" | "IN_PROGRESS" | "DONE" | "CANCELLED";
-            /** Format: date-time */
-            scheduledAt?: string;
-            /** Format: date-time */
-            dueAt?: string;
-            /** Format: int32 */
-            durationMinutes?: number;
-            location?: string;
-            sortKey?: string;
-        };
-        VersionRequest: {
-            /** Format: int64 */
-            baseVersion: number;
         };
         MutationRequest: {
             clientMutationId: string;
@@ -1463,20 +995,6 @@ export interface components {
         PushResponse: {
             results?: components["schemas"]["MutationResponse"][];
             serverCursor?: string;
-        };
-        SourceCreateRequest: {
-            /** Format: int64 */
-            baseVersion: number;
-            /** Format: uuid */
-            subjectId: string;
-            /** @enum {string} */
-            type: "FILE" | "TEXT" | "URL";
-            title: string;
-            /** Format: uuid */
-            assetId?: string;
-            originUrl?: string;
-            rawText?: string;
-            outline?: string;
         };
         ParsedDocumentCompleteResponse: {
             /** Format: uuid */
@@ -1538,6 +1056,36 @@ export interface components {
         SourceVersionRequest: {
             /** Format: int64 */
             baseVersion: number;
+        };
+        SourceResponse: {
+            /** Format: uuid */
+            id?: string;
+            /** Format: uuid */
+            subjectId?: string;
+            /** @enum {string} */
+            type?: "FILE" | "TEXT" | "URL";
+            title?: string;
+            /** Format: uuid */
+            assetId?: string;
+            originUrl?: string;
+            rawText?: string;
+            outline?: string;
+            /** @enum {string} */
+            ingestionStatus?: "AWAITING_CLIENT" | "VALIDATING" | "PENDING" | "PARSING" | "INDEXING" | "READY" | "FAILED";
+            /** Format: uuid */
+            readonly ingestionRevision?: string;
+            safeErrorCode?: string;
+            safeErrorDetail?: string;
+            /** Format: int64 */
+            assetSizeBytes?: number;
+            /** Format: int64 */
+            version?: number;
+            /** Format: date-time */
+            createdAt?: string;
+            /** Format: date-time */
+            updatedAt?: string;
+            /** Format: date-time */
+            deletedAt?: string;
         };
         LearningReopenRequest: {
             /** Format: uuid */
@@ -1717,24 +1265,6 @@ export interface components {
         OverviewSubjectStatusesResponse: {
             items: components["schemas"]["Item"][];
         };
-        NoteCreateRequest: {
-            /** Format: int64 */
-            baseVersion: number;
-            /** Format: uuid */
-            subjectId: string;
-            /** Format: uuid */
-            sourceId?: string;
-            /** @enum {string} */
-            noteKind: "FILE_AI" | "SUBJECT_AI" | "STANDALONE";
-            title: string;
-            contentMarkdown: string;
-            /** Format: uuid */
-            sourceIngestionRevision?: string;
-        };
-        NoteVersionRequest: {
-            /** Format: int64 */
-            baseVersion: number;
-        };
         FocusSessionCommand: {
             /** Format: uuid */
             clientSessionId: string;
@@ -1751,6 +1281,8 @@ export interface components {
         FocusSessionView: {
             /** Format: uuid */
             id?: string;
+            /** Format: int64 */
+            userSeq?: number;
             /** Format: uuid */
             clientSessionId?: string;
             /** Format: uuid */
@@ -1978,27 +1510,27 @@ export interface components {
             empty?: boolean;
             null?: boolean;
             float?: boolean;
+            object?: boolean;
             container?: boolean;
             missingNode?: boolean;
-            object?: boolean;
             floatingPointNumber?: boolean;
+            bigInteger?: boolean;
+            valueNode?: boolean;
+            integralNumber?: boolean;
+            /** @enum {string} */
+            nodeType?: "ARRAY" | "BINARY" | "BOOLEAN" | "MISSING" | "NULL" | "NUMBER" | "OBJECT" | "POJO" | "STRING";
+            bigDecimal?: boolean;
+            binary?: boolean;
+            /** @deprecated */
+            textual?: boolean;
             short?: boolean;
             int?: boolean;
             string?: boolean;
             number?: boolean;
-            double?: boolean;
             pojo?: boolean;
             long?: boolean;
             boolean?: boolean;
-            /** @deprecated */
-            textual?: boolean;
-            binary?: boolean;
-            /** @enum {string} */
-            nodeType?: "ARRAY" | "BINARY" | "BOOLEAN" | "MISSING" | "NULL" | "NUMBER" | "OBJECT" | "POJO" | "STRING";
-            integralNumber?: boolean;
-            valueNode?: boolean;
-            bigDecimal?: boolean;
-            bigInteger?: boolean;
+            double?: boolean;
             embeddedValue?: boolean;
         };
         ReadingContext: {
@@ -2150,19 +1682,14 @@ export interface components {
             /** Format: int64 */
             baseVersion?: number;
         };
-        ListResponse: {
-            items?: components["schemas"]["Response"][];
-            nextCursor?: string;
+        SnapshotPageResponse: {
+            latestCursor?: string;
+            /** @enum {string} */
+            resourceType?: "SUBJECT" | "SOURCE" | "KNOWLEDGE_BLOCK" | "TASK" | "RELATION" | "NOTE";
+            /** @description Page of resource views for resourceType. */
+            items?: unknown[];
+            nextCursor?: string | null;
             hasMore?: boolean;
-        };
-        SnapshotResponse: {
-            snapshotCursor?: string;
-            subjects?: unknown[];
-            sources?: unknown[];
-            knowledgeBlocks?: unknown[];
-            tasks?: unknown[];
-            relations?: unknown[];
-            notes?: unknown[];
         };
         ChangeResponse: {
             cursor?: string;
@@ -2188,127 +1715,6 @@ export interface components {
             nextCursor?: string;
             hasMore?: boolean;
             resetRequired?: boolean;
-        };
-        Day: {
-            /** Format: date */
-            date?: string;
-            /** Format: int64 */
-            reviewedCount?: number;
-            /** Format: int64 */
-            studySeconds?: number;
-            /** Format: int64 */
-            completedTaskCount?: number;
-            /** Format: int64 */
-            createdKnowledgeCount?: number;
-            /** Format: int64 */
-            focusSeconds?: number;
-            /** Format: int64 */
-            focusCompletedCount?: number;
-        };
-        WeeklyStatsView: {
-            days?: components["schemas"]["Day"][];
-        };
-        Daily: {
-            /** Format: date */
-            date?: string;
-            /** Format: int64 */
-            nonSkipReviewEventCount?: number;
-            /** Format: int64 */
-            distinctReviewedKnowledgeBlockCount?: number;
-            /** Format: int64 */
-            firstLearningKnowledgeBlockCount?: number;
-            /** Format: int64 */
-            subsequentReviewKnowledgeBlockCount?: number;
-            /** Format: int64 */
-            createdKnowledgeBlockCount?: number;
-            /** Format: int64 */
-            completedTaskCount?: number;
-            /** Format: int64 */
-            learningCompletionCount?: number;
-            /** Format: int64 */
-            distinctStudiedKnowledgeBlockCount?: number;
-        };
-        Overview: {
-            /** Format: int64 */
-            fileSourceCount?: number;
-            /** Format: int64 */
-            textSourceCount?: number;
-            /** Format: int64 */
-            urlSourceCount?: number;
-            /** Format: int64 */
-            activeKnowledgeBlockCount?: number;
-            /** Format: int64 */
-            activeTaskCount?: number;
-            /** Format: int64 */
-            todoTaskCount?: number;
-            /** Format: int64 */
-            inProgressTaskCount?: number;
-            /** Format: int64 */
-            doneTaskCount?: number;
-            /** Format: int64 */
-            cancelledTaskCount?: number;
-            /** Format: int64 */
-            newLearningCount?: number;
-            /** Format: int64 */
-            dueReviewCount?: number;
-            /** Format: int64 */
-            scheduledReviewCount?: number;
-            /** Format: int64 */
-            pendingLearningCount?: number;
-            /** Format: int64 */
-            reviewingCount?: number;
-            /** Format: int64 */
-            masteredCount?: number;
-        };
-        RatingCounts: {
-            /** Format: int64 */
-            againCount?: number;
-            /** Format: int64 */
-            hardCount?: number;
-            /** Format: int64 */
-            goodCount?: number;
-            /** Format: int64 */
-            easyCount?: number;
-        };
-        SubjectStatsView: {
-            /** Format: uuid */
-            subjectId?: string;
-            /** Format: date-time */
-            generatedAt?: string;
-            timeZone?: string;
-            /** Format: date */
-            from?: string;
-            /** Format: date */
-            to?: string;
-            overview?: components["schemas"]["Overview"];
-            daily?: components["schemas"]["Daily"][];
-            ratingCounts?: components["schemas"]["RatingCounts"];
-        };
-        StatsOverviewView: {
-            /** Format: int64 */
-            activeKnowledgeBlocks?: number;
-            /** Format: int64 */
-            activeTasks?: number;
-            /** Format: int64 */
-            dueReviews?: number;
-            /** Format: int64 */
-            completedReviewEvents?: number;
-            /** Format: int64 */
-            activeSources?: number;
-            /** Format: int64 */
-            focusSeconds?: number;
-            /** Format: int64 */
-            focusCompletedCount?: number;
-        };
-        SourceListResponse: {
-            items?: components["schemas"]["SourceResponse"][];
-            nextCursor?: string;
-            hasMore?: boolean;
-        };
-        CursorPageReviewStateView: {
-            items?: components["schemas"]["ReviewStateView"][];
-            nextCursor?: string;
-            hasMore?: boolean;
         };
         CommandHistory: {
             /** Format: uuid */
@@ -2341,9 +1747,40 @@ export interface components {
             commands?: components["schemas"]["CommandHistory"][];
             effectiveReviews?: components["schemas"]["EffectiveReview"][];
         };
-        NoteListResponse: {
-            items?: components["schemas"]["NoteResponse"][];
-            nextCursor?: string;
+        LifecycleChangeItem: {
+            /** Format: int64 */
+            seq?: number;
+            history?: components["schemas"]["LifecycleHistory"];
+        };
+        LifecycleChangesResponse: {
+            items?: components["schemas"]["LifecycleChangeItem"][];
+            /** Format: int64 */
+            nextSeq?: number;
+            hasMore?: boolean;
+        };
+        KnowledgeBlockResponse: {
+            /** Format: uuid */
+            id?: string;
+            /** Format: uuid */
+            subjectId?: string;
+            /** Format: uuid */
+            sourceId?: string;
+            title?: string;
+            content?: string;
+            colorOverride?: string;
+            /** Format: int64 */
+            version?: number;
+            /** Format: date-time */
+            createdAt?: string;
+            /** Format: date-time */
+            updatedAt?: string;
+            /** Format: date-time */
+            deletedAt?: string;
+        };
+        FocusSessionPage: {
+            items?: components["schemas"]["FocusSessionView"][];
+            /** Format: int64 */
+            nextSeq?: number;
             hasMore?: boolean;
         };
         SessionListResponse: {
@@ -2428,294 +1865,6 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
-    get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "*/*": components["schemas"]["Response"];
-                };
-            };
-        };
-    };
-    update: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["UpdateRequest"];
-            };
-        };
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "*/*": components["schemas"]["Response"];
-                };
-            };
-        };
-    };
-    delete: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["VersionRequest"];
-            };
-        };
-        responses: {
-            /** @description No Content */
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-        };
-    };
-    get_1: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "*/*": components["schemas"]["Response"];
-                };
-            };
-        };
-    };
-    update_1: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["UpdateRequest"];
-            };
-        };
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "*/*": components["schemas"]["Response"];
-                };
-            };
-        };
-    };
-    delete_1: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["VersionRequest"];
-            };
-        };
-        responses: {
-            /** @description No Content */
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-        };
-    };
-    get_2: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "*/*": components["schemas"]["SourceResponse"];
-                };
-            };
-        };
-    };
-    update_2: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["SourceUpdateRequest"];
-            };
-        };
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "*/*": components["schemas"]["SourceResponse"];
-                };
-            };
-        };
-    };
-    delete_2: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["SourceVersionRequest"];
-            };
-        };
-        responses: {
-            /** @description No Content */
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-        };
-    };
-    get_3: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "*/*": components["schemas"]["Response"];
-                };
-            };
-        };
-    };
-    update_3: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["UpdateRequest"];
-            };
-        };
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "*/*": components["schemas"]["Response"];
-                };
-            };
-        };
-    };
-    delete_3: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["VersionRequest"];
-            };
-        };
-        responses: {
-            /** @description No Content */
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-        };
-    };
     getSubject: {
         parameters: {
             query?: never;
@@ -2811,150 +1960,6 @@ export interface operations {
                 content: {
                     "*/*": components["schemas"]["OverviewResultView"];
                 };
-            };
-        };
-    };
-    get_4: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "*/*": components["schemas"]["NoteResponse"];
-                };
-            };
-        };
-    };
-    update_4: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["NoteUpdateRequest"];
-            };
-        };
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "*/*": components["schemas"]["NoteResponse"];
-                };
-            };
-        };
-    };
-    delete_4: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["NoteVersionRequest"];
-            };
-        };
-        responses: {
-            /** @description No Content */
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-        };
-    };
-    get_5: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "*/*": components["schemas"]["Response"];
-                };
-            };
-        };
-    };
-    update_5: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["UpdateRequest"];
-            };
-        };
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "*/*": components["schemas"]["Response"];
-                };
-            };
-        };
-    };
-    delete_5: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["VersionRequest"];
-            };
-        };
-        responses: {
-            /** @description No Content */
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
             };
         };
     };
@@ -3092,79 +2097,6 @@ export interface operations {
             };
         };
     };
-    list: {
-        parameters: {
-            query?: {
-                cursor?: string;
-                limit?: number;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "*/*": components["schemas"]["ListResponse"];
-                };
-            };
-        };
-    };
-    create: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["CreateRequest"];
-            };
-        };
-        responses: {
-            /** @description Created */
-            201: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "*/*": components["schemas"]["Response"];
-                };
-            };
-        };
-    };
-    restore: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["VersionRequest"];
-            };
-        };
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "*/*": components["schemas"]["Response"];
-                };
-            };
-        };
-    };
     push: {
         parameters: {
             query?: never;
@@ -3185,127 +2117,6 @@ export interface operations {
                 };
                 content: {
                     "*/*": components["schemas"]["PushResponse"];
-                };
-            };
-        };
-    };
-    list_1: {
-        parameters: {
-            query?: {
-                cursor?: string;
-                limit?: number;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "*/*": components["schemas"]["ListResponse"];
-                };
-            };
-        };
-    };
-    create_1: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["CreateRequest"];
-            };
-        };
-        responses: {
-            /** @description Created */
-            201: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "*/*": components["schemas"]["Response"];
-                };
-            };
-        };
-    };
-    restore_1: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["VersionRequest"];
-            };
-        };
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "*/*": components["schemas"]["Response"];
-                };
-            };
-        };
-    };
-    list_2: {
-        parameters: {
-            query?: {
-                subjectId?: string;
-                cursor?: string;
-                limit?: number;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "*/*": components["schemas"]["SourceListResponse"];
-                };
-            };
-        };
-    };
-    create_2: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["SourceCreateRequest"];
-            };
-        };
-        responses: {
-            /** @description Created */
-            201: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "*/*": components["schemas"]["SourceResponse"];
                 };
             };
         };
@@ -3373,32 +2184,6 @@ export interface operations {
                 };
                 content: {
                     "*/*": components["schemas"]["ApiProblemDetails"];
-                };
-            };
-        };
-    };
-    restore_2: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["SourceVersionRequest"];
-            };
-        };
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "*/*": components["schemas"]["SourceResponse"];
                 };
             };
         };
@@ -3553,79 +2338,6 @@ export interface operations {
             };
         };
     };
-    list_3: {
-        parameters: {
-            query?: {
-                cursor?: string;
-                limit?: number;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "*/*": components["schemas"]["ListResponse"];
-                };
-            };
-        };
-    };
-    create_3: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["CreateRequest"];
-            };
-        };
-        responses: {
-            /** @description Created */
-            201: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "*/*": components["schemas"]["Response"];
-                };
-            };
-        };
-    };
-    restore_3: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["VersionRequest"];
-            };
-        };
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "*/*": components["schemas"]["Response"];
-                };
-            };
-        };
-    };
     issue: {
         parameters: {
             query?: never;
@@ -3670,11 +2382,10 @@ export interface operations {
             };
         };
     };
-    list_4: {
+    list: {
         parameters: {
             query?: {
-                subjectId?: string;
-                cursor?: string;
+                afterSeq?: number;
                 limit?: number;
             };
             header?: never;
@@ -3689,135 +2400,12 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "*/*": components["schemas"]["NoteListResponse"];
+                    "*/*": components["schemas"]["FocusSessionPage"];
                 };
             };
         };
     };
-    create_4: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["NoteCreateRequest"];
-            };
-        };
-        responses: {
-            /** @description Created */
-            201: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "*/*": components["schemas"]["NoteResponse"];
-                };
-            };
-        };
-    };
-    restore_4: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["NoteVersionRequest"];
-            };
-        };
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "*/*": components["schemas"]["NoteResponse"];
-                };
-            };
-        };
-    };
-    list_5: {
-        parameters: {
-            query?: {
-                cursor?: string;
-                limit?: number;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "*/*": components["schemas"]["ListResponse"];
-                };
-            };
-        };
-    };
-    create_5: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["CreateRequest"];
-            };
-        };
-        responses: {
-            /** @description Created */
-            201: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "*/*": components["schemas"]["Response"];
-                };
-            };
-        };
-    };
-    restore_5: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["VersionRequest"];
-            };
-        };
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "*/*": components["schemas"]["Response"];
-                };
-            };
-        };
-    };
-    create_6: {
+    create: {
         parameters: {
             query?: never;
             header?: never;
@@ -4468,9 +3056,13 @@ export interface operations {
             };
         };
     };
-    snapshot: {
+    snapshotPages: {
         parameters: {
-            query?: never;
+            query: {
+                resourceType: "SUBJECT" | "SOURCE" | "KNOWLEDGE_BLOCK" | "TASK" | "RELATION" | "NOTE";
+                cursor?: string;
+                limit?: number;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -4483,7 +3075,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "*/*": components["schemas"]["SnapshotResponse"];
+                    "*/*": components["schemas"]["SnapshotPageResponse"];
                 };
             };
         };
@@ -4511,39 +3103,12 @@ export interface operations {
             };
         };
     };
-    weekly: {
+    get: {
         parameters: {
-            query: {
-                from: string;
-                to: string;
-                timeZone?: string;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "*/*": components["schemas"]["WeeklyStatsView"];
-                };
-            };
-        };
-    };
-    subject: {
-        parameters: {
-            query: {
-                days?: number;
-                timeZone: string;
-            };
+            query?: never;
             header?: never;
             path: {
-                subjectId: string;
+                id: string;
             };
             cookie?: never;
         };
@@ -4555,78 +3120,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "*/*": components["schemas"]["SubjectStatsView"];
-                };
-            };
-        };
-    };
-    overview: {
-        parameters: {
-            query?: {
-                at?: string;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "*/*": components["schemas"]["StatsOverviewView"];
-                };
-            };
-        };
-    };
-    states: {
-        parameters: {
-            query: {
-                subjectId: string;
-                cursor?: string;
-                limit?: number;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "*/*": components["schemas"]["CursorPageReviewStateView"];
-                };
-            };
-        };
-    };
-    queue: {
-        parameters: {
-            query: {
-                at: string;
-                subjectId?: string;
-                cursor?: string;
-                limit?: number;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "*/*": components["schemas"]["CursorPageReviewStateView"];
+                    "*/*": components["schemas"]["SourceResponse"];
                 };
             };
         };
@@ -4649,6 +3143,51 @@ export interface operations {
                 };
                 content: {
                     "*/*": components["schemas"]["LifecycleHistory"];
+                };
+            };
+        };
+    };
+    lifecycleChanges: {
+        parameters: {
+            query?: {
+                afterSeq?: number;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": components["schemas"]["LifecycleChangesResponse"];
+                };
+            };
+        };
+    };
+    get_1: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": components["schemas"]["KnowledgeBlockResponse"];
                 };
             };
         };

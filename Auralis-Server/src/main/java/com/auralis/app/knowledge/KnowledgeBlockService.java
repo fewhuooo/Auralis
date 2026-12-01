@@ -87,12 +87,6 @@ public class KnowledgeBlockService {
     }
 
     @Transactional(readOnly = true)
-    public List<KnowledgeBlockView> listIncludingDeleted(UUID userId) {
-        return knowledgeBlockRepository.findAllByUserIdOrderByUpdatedAtDescIdAsc(userId)
-                .stream().map(this::view).toList();
-    }
-
-    @Transactional(readOnly = true)
     public List<KnowledgeBlockView> listSnapshotPage(UUID userId, UUID lastId, int limit) {
         var pageRequest = PageRequest.of(0, Math.max(1, limit));
         var rows = lastId == null

@@ -75,8 +75,25 @@ class OpenApiArtifactTests {
         assertThat(document.at("/components/schemas/RegisterRequest/required").toString())
                 .contains("email", "emailCode");
         assertThat(document.at("/components/schemas/RegisterRequest/properties/displayName").isMissingNode()).isTrue();
-        assertThat(document.at("/paths/~1api~1subjects/post/responses/201").isObject()).isTrue();
-        assertThat(document.at("/paths/~1api~1tasks~1{id}/delete/responses/204").isObject()).isTrue();
+        assertThat(document.at("/paths/~1api~1assets~1upload-intents/post/responses/201").isObject()).isTrue();
+        assertThat(document.at("/paths/~1api~1sync~1snapshot~1pages/get/responses/200").isObject()).isTrue();
+        assertThat(document.at("/paths/~1api~1focus-sessions/get/responses/200").isObject()).isTrue();
+        assertThat(document.at("/paths/~1api~1focus-sessions/post/responses/200").isObject()).isTrue();
+        assertThat(document.at("/paths/~1api~1reviews~1lifecycle~1changes/get/responses/200").isObject()).isTrue();
+        assertThat(document.at("/paths/~1api~1reviews~1lifecycle~1history/get/responses/200").isObject()).isTrue();
+        assertThat(document.at("/paths/~1api~1sources~1{id}/get/responses/200").isObject()).isTrue();
+        assertThat(document.at("/paths/~1api~1sources~1{id}~1reingest/post/responses/200").isObject()).isTrue();
+        assertThat(document.at("/paths/~1api~1knowledge-blocks~1{id}/get/responses/200").isObject()).isTrue();
+        assertThat(document.at("/components/schemas/KnowledgeBlockResponse").isObject()).isTrue();
+        for (String removedPath : new String[]{
+                "/api/stats/overview", "/api/stats/weekly", "/api/stats/subjects/{subjectId}",
+                "/api/sync/snapshot",
+                "/api/subjects", "/api/tasks", "/api/notes", "/api/relations",
+                "/api/reviews/states", "/api/reviews/queue"}) {
+            assertThat(document.at("/paths/" + removedPath.replace("/", "~1")).isMissingNode())
+                    .as("Removed route should not be exposed in OpenAPI: %s", removedPath)
+                    .isTrue();
+        }
     }
 
     @Test
@@ -188,15 +205,6 @@ class OpenApiArtifactTests {
                 .isEqualTo("[\"CREATE\",\"UPDATE\",\"DELETE\",\"RESTORE\"]");
         assertThat(document.at("/components/schemas/ChangeResponse/properties/mutationType/enum").toString())
                 .isEqualTo("[\"CREATE\",\"UPDATE\",\"DELETE\",\"RESTORE\"]");
-
-        JsonNode createTask = document.at("/components/schemas/CreateRequest");
-        JsonNode updateTask = document.at("/components/schemas/UpdateRequest");
-        JsonNode responseTask = document.at("/components/schemas/Response");
-        assertThat(createTask.at("/required").toString()).doesNotContain("subjectId");
-        assertThat(updateTask.at("/required").toString()).doesNotContain("subjectId");
-        assertThat(createTask.at("/properties/location").isObject()).isTrue();
-        assertThat(updateTask.at("/properties/location").isObject()).isTrue();
-        assertThat(responseTask.at("/properties/location").isObject()).isTrue();
     }
 
     @Test
@@ -366,19 +374,13 @@ class OpenApiArtifactTests {
     }
 
     @Test
-    void documentsTaskSchemasWithoutCognitiveLoad() throws Exception {
+    void omitsDeletedLegacyCoreCrudSchemas() throws Exception {
         JsonNode document = openApiDocument();
-        assertThat(document.at("/components/schemas/TaskView/properties/cognitiveLoad").isMissingNode()).isTrue();
-        assertThat(document.at("/components/schemas/TaskCreateRequest/properties/cognitiveLoad").isMissingNode()).isTrue();
-        assertThat(document.at("/components/schemas/TaskUpdateRequest/properties/cognitiveLoad").isMissingNode()).isTrue();
-    }
-
-    @Test
-    void documentsTaskColorRemoval() throws Exception {
-        JsonNode document = openApiDocument();
-        assertThat(document.at("/components/schemas/Response/properties/colorOverride").isMissingNode()).isTrue();
-        assertThat(document.at("/components/schemas/CreateRequest/properties/colorOverride").isMissingNode()).isTrue();
-        assertThat(document.at("/components/schemas/UpdateRequest/properties/colorOverride").isMissingNode()).isTrue();
+        assertThat(document.at("/components/schemas/TaskView").isMissingNode()).isTrue();
+        assertThat(document.at("/components/schemas/TaskCreateRequest").isMissingNode()).isTrue();
+        assertThat(document.at("/components/schemas/TaskUpdateRequest").isMissingNode()).isTrue();
+        assertThat(document.at("/components/schemas/CreateRequest").isMissingNode()).isTrue();
+        assertThat(document.at("/components/schemas/UpdateRequest").isMissingNode()).isTrue();
     }
 
     private JsonNode openApiDocument() throws Exception {

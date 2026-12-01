@@ -87,12 +87,6 @@ public class TaskService {
     }
 
     @Transactional(readOnly = true)
-    public List<TaskView> listIncludingDeleted(UUID userId) {
-        return taskRepository.findAllByUserIdOrderByUpdatedAtDescIdAsc(userId)
-                .stream().map(this::view).toList();
-    }
-
-    @Transactional(readOnly = true)
     public List<TaskView> listSnapshotPage(UUID userId, UUID lastId, int limit) {
         var pageRequest = PageRequest.of(0, Math.max(1, limit));
         var rows = lastId == null

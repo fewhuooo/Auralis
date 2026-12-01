@@ -49,8 +49,6 @@ public interface TaskRepository extends JpaRepository<TaskEntity, UUID> {
             @Param("id") UUID id,
             Pageable pageable);
 
-    List<TaskEntity> findAllByUserIdOrderByUpdatedAtDescIdAsc(UUID userId);
-
     List<TaskEntity> findByUserIdOrderByIdAsc(UUID userId, Pageable pageable);
 
     List<TaskEntity> findByUserIdAndIdGreaterThanOrderByIdAsc(UUID userId, UUID id, Pageable pageable);

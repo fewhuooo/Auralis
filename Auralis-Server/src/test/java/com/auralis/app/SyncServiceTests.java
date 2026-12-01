@@ -441,12 +441,12 @@ class SyncServiceTests {
         syncRetentionService.purgeExpired();
 
         ChangeLogPage page = syncService.pull(auth.user().id(), null, 10);
-        var snapshot = syncService.snapshot(auth.user().id());
+        var snapshotPage = syncService.snapshotPage(auth.user().id(), SyncResourceType.SUBJECT, null, 100);
 
         assertThat(page.resetRequired()).isTrue();
         assertThat(page.changes()).isEmpty();
-        assertThat(snapshot.snapshotCursor()).isEqualTo(changeLogService.latestCursor(auth.user().id()).encode());
-        assertThat(snapshot.subjects()).anySatisfy(subject -> {
+        assertThat(snapshotPage.latestCursor()).isEqualTo(changeLogService.latestCursor(auth.user().id()).encode());
+        assertThat(snapshotPage.items()).anySatisfy(subject -> {
             var view = (com.auralis.app.subject.SubjectView) subject;
             assertThat(view.id()).isEqualTo(subjectId);
             assertThat(view.deletedAt()).isNotNull();
@@ -564,15 +564,15 @@ class SyncServiceTests {
     }
 
     @Test
-    void snapshotContainsDeletedResourceTombstones() {
+    void snapshotPageContainsDeletedResourceTombstones() {
         AuthResult auth = register("sync-snapshot");
         UUID subjectId = subjectService.create(auth.user().id(), new SubjectCommand(
                 "To delete", null, null, "001")).id();
         subjectService.delete(auth.user().id(), subjectId, 0);
 
-        var snapshot = syncService.snapshot(auth.user().id());
+        var snapshotPage = syncService.snapshotPage(auth.user().id(), SyncResourceType.SUBJECT, null, 100);
 
-        assertThat(snapshot.subjects()).anySatisfy(subject -> {
+        assertThat(snapshotPage.items()).anySatisfy(subject -> {
             var view = (com.auralis.app.subject.SubjectView) subject;
             assertThat(view.id()).isEqualTo(subjectId);
             assertThat(view.deletedAt()).isNotNull();

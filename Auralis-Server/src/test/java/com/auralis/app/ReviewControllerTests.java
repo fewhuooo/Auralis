@@ -28,9 +28,11 @@ class ReviewControllerTests {
         assertThat(routePatterns).doesNotContain(
                 "/api/reviews/due",
                 "/api/reviews/events",
-                "/api/reviews/history");
-        assertThat(routePatterns).contains(
+                "/api/reviews/history",
                 "/api/reviews/states",
-                "/api/reviews/lifecycle/history");
+                "/api/reviews/queue");
+        assertThat(routePatterns).contains(
+                "/api/reviews/lifecycle/history",
+                "/api/reviews/lifecycle/changes");
     }
 }

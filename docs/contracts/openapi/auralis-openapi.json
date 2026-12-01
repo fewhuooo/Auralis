@@ -10,402 +10,6 @@
     "description" : "Generated server url"
   } ],
   "paths" : {
-    "/api/tasks/{id}" : {
-      "get" : {
-        "tags" : [ "task-controller" ],
-        "operationId" : "get",
-        "parameters" : [ {
-          "name" : "id",
-          "in" : "path",
-          "required" : true,
-          "schema" : {
-            "type" : "string",
-            "format" : "uuid"
-          }
-        } ],
-        "responses" : {
-          "200" : {
-            "description" : "OK",
-            "content" : {
-              "*/*" : {
-                "schema" : {
-                  "$ref" : "#/components/schemas/Response"
-                }
-              }
-            }
-          }
-        },
-        "security" : [ {
-          "bearerAuth" : [ ]
-        } ]
-      },
-      "put" : {
-        "tags" : [ "task-controller" ],
-        "operationId" : "update",
-        "parameters" : [ {
-          "name" : "id",
-          "in" : "path",
-          "required" : true,
-          "schema" : {
-            "type" : "string",
-            "format" : "uuid"
-          }
-        } ],
-        "requestBody" : {
-          "content" : {
-            "application/json" : {
-              "schema" : {
-                "$ref" : "#/components/schemas/UpdateRequest"
-              }
-            }
-          },
-          "required" : true
-        },
-        "responses" : {
-          "200" : {
-            "description" : "OK",
-            "content" : {
-              "*/*" : {
-                "schema" : {
-                  "$ref" : "#/components/schemas/Response"
-                }
-              }
-            }
-          }
-        },
-        "security" : [ {
-          "bearerAuth" : [ ]
-        } ]
-      },
-      "delete" : {
-        "tags" : [ "task-controller" ],
-        "operationId" : "delete",
-        "parameters" : [ {
-          "name" : "id",
-          "in" : "path",
-          "required" : true,
-          "schema" : {
-            "type" : "string",
-            "format" : "uuid"
-          }
-        } ],
-        "requestBody" : {
-          "content" : {
-            "application/json" : {
-              "schema" : {
-                "$ref" : "#/components/schemas/VersionRequest"
-              }
-            }
-          },
-          "required" : true
-        },
-        "responses" : {
-          "204" : {
-            "description" : "No Content"
-          }
-        },
-        "security" : [ {
-          "bearerAuth" : [ ]
-        } ]
-      }
-    },
-    "/api/subjects/{id}" : {
-      "get" : {
-        "tags" : [ "subject-controller" ],
-        "operationId" : "get_1",
-        "parameters" : [ {
-          "name" : "id",
-          "in" : "path",
-          "required" : true,
-          "schema" : {
-            "type" : "string",
-            "format" : "uuid"
-          }
-        } ],
-        "responses" : {
-          "200" : {
-            "description" : "OK",
-            "content" : {
-              "*/*" : {
-                "schema" : {
-                  "$ref" : "#/components/schemas/Response"
-                }
-              }
-            }
-          }
-        },
-        "security" : [ {
-          "bearerAuth" : [ ]
-        } ]
-      },
-      "put" : {
-        "tags" : [ "subject-controller" ],
-        "operationId" : "update_1",
-        "parameters" : [ {
-          "name" : "id",
-          "in" : "path",
-          "required" : true,
-          "schema" : {
-            "type" : "string",
-            "format" : "uuid"
-          }
-        } ],
-        "requestBody" : {
-          "content" : {
-            "application/json" : {
-              "schema" : {
-                "$ref" : "#/components/schemas/UpdateRequest"
-              }
-            }
-          },
-          "required" : true
-        },
-        "responses" : {
-          "200" : {
-            "description" : "OK",
-            "content" : {
-              "*/*" : {
-                "schema" : {
-                  "$ref" : "#/components/schemas/Response"
-                }
-              }
-            }
-          }
-        },
-        "security" : [ {
-          "bearerAuth" : [ ]
-        } ]
-      },
-      "delete" : {
-        "tags" : [ "subject-controller" ],
-        "operationId" : "delete_1",
-        "parameters" : [ {
-          "name" : "id",
-          "in" : "path",
-          "required" : true,
-          "schema" : {
-            "type" : "string",
-            "format" : "uuid"
-          }
-        } ],
-        "requestBody" : {
-          "content" : {
-            "application/json" : {
-              "schema" : {
-                "$ref" : "#/components/schemas/VersionRequest"
-              }
-            }
-          },
-          "required" : true
-        },
-        "responses" : {
-          "204" : {
-            "description" : "No Content"
-          }
-        },
-        "security" : [ {
-          "bearerAuth" : [ ]
-        } ]
-      }
-    },
-    "/api/sources/{id}" : {
-      "get" : {
-        "tags" : [ "source-controller" ],
-        "operationId" : "get_2",
-        "parameters" : [ {
-          "name" : "id",
-          "in" : "path",
-          "required" : true,
-          "schema" : {
-            "type" : "string",
-            "format" : "uuid"
-          }
-        } ],
-        "responses" : {
-          "200" : {
-            "description" : "OK",
-            "content" : {
-              "*/*" : {
-                "schema" : {
-                  "$ref" : "#/components/schemas/SourceResponse"
-                }
-              }
-            }
-          }
-        },
-        "security" : [ {
-          "bearerAuth" : [ ]
-        } ]
-      },
-      "put" : {
-        "tags" : [ "source-controller" ],
-        "operationId" : "update_2",
-        "parameters" : [ {
-          "name" : "id",
-          "in" : "path",
-          "required" : true,
-          "schema" : {
-            "type" : "string",
-            "format" : "uuid"
-          }
-        } ],
-        "requestBody" : {
-          "content" : {
-            "application/json" : {
-              "schema" : {
-                "$ref" : "#/components/schemas/SourceUpdateRequest"
-              }
-            }
-          },
-          "required" : true
-        },
-        "responses" : {
-          "200" : {
-            "description" : "OK",
-            "content" : {
-              "*/*" : {
-                "schema" : {
-                  "$ref" : "#/components/schemas/SourceResponse"
-                }
-              }
-            }
-          }
-        },
-        "security" : [ {
-          "bearerAuth" : [ ]
-        } ]
-      },
-      "delete" : {
-        "tags" : [ "source-controller" ],
-        "operationId" : "delete_2",
-        "parameters" : [ {
-          "name" : "id",
-          "in" : "path",
-          "required" : true,
-          "schema" : {
-            "type" : "string",
-            "format" : "uuid"
-          }
-        } ],
-        "requestBody" : {
-          "content" : {
-            "application/json" : {
-              "schema" : {
-                "$ref" : "#/components/schemas/SourceVersionRequest"
-              }
-            }
-          },
-          "required" : true
-        },
-        "responses" : {
-          "204" : {
-            "description" : "No Content"
-          }
-        },
-        "security" : [ {
-          "bearerAuth" : [ ]
-        } ]
-      }
-    },
-    "/api/relations/{id}" : {
-      "get" : {
-        "tags" : [ "relation-controller" ],
-        "operationId" : "get_3",
-        "parameters" : [ {
-          "name" : "id",
-          "in" : "path",
-          "required" : true,
-          "schema" : {
-            "type" : "string",
-            "format" : "uuid"
-          }
-        } ],
-        "responses" : {
-          "200" : {
-            "description" : "OK",
-            "content" : {
-              "*/*" : {
-                "schema" : {
-                  "$ref" : "#/components/schemas/Response"
-                }
-              }
-            }
-          }
-        },
-        "security" : [ {
-          "bearerAuth" : [ ]
-        } ]
-      },
-      "put" : {
-        "tags" : [ "relation-controller" ],
-        "operationId" : "update_3",
-        "parameters" : [ {
-          "name" : "id",
-          "in" : "path",
-          "required" : true,
-          "schema" : {
-            "type" : "string",
-            "format" : "uuid"
-          }
-        } ],
-        "requestBody" : {
-          "content" : {
-            "application/json" : {
-              "schema" : {
-                "$ref" : "#/components/schemas/UpdateRequest"
-              }
-            }
-          },
-          "required" : true
-        },
-        "responses" : {
-          "200" : {
-            "description" : "OK",
-            "content" : {
-              "*/*" : {
-                "schema" : {
-                  "$ref" : "#/components/schemas/Response"
-                }
-              }
-            }
-          }
-        },
-        "security" : [ {
-          "bearerAuth" : [ ]
-        } ]
-      },
-      "delete" : {
-        "tags" : [ "relation-controller" ],
-        "operationId" : "delete_3",
-        "parameters" : [ {
-          "name" : "id",
-          "in" : "path",
-          "required" : true,
-          "schema" : {
-            "type" : "string",
-            "format" : "uuid"
-          }
-        } ],
-        "requestBody" : {
-          "content" : {
-            "application/json" : {
-              "schema" : {
-                "$ref" : "#/components/schemas/VersionRequest"
-              }
-            }
-          },
-          "required" : true
-        },
-        "responses" : {
-          "204" : {
-            "description" : "No Content"
-          }
-        },
-        "security" : [ {
-          "bearerAuth" : [ ]
-        } ]
-      }
-    },
     "/api/overview-results/subjects/{subjectId}" : {
       "get" : {
         "tags" : [ "overview-result-controller" ],
@@ -543,204 +147,6 @@
                 }
               }
             }
-          }
-        },
-        "security" : [ {
-          "bearerAuth" : [ ]
-        } ]
-      }
-    },
-    "/api/notes/{id}" : {
-      "get" : {
-        "tags" : [ "note-controller" ],
-        "operationId" : "get_4",
-        "parameters" : [ {
-          "name" : "id",
-          "in" : "path",
-          "required" : true,
-          "schema" : {
-            "type" : "string",
-            "format" : "uuid"
-          }
-        } ],
-        "responses" : {
-          "200" : {
-            "description" : "OK",
-            "content" : {
-              "*/*" : {
-                "schema" : {
-                  "$ref" : "#/components/schemas/NoteResponse"
-                }
-              }
-            }
-          }
-        },
-        "security" : [ {
-          "bearerAuth" : [ ]
-        } ]
-      },
-      "put" : {
-        "tags" : [ "note-controller" ],
-        "operationId" : "update_4",
-        "parameters" : [ {
-          "name" : "id",
-          "in" : "path",
-          "required" : true,
-          "schema" : {
-            "type" : "string",
-            "format" : "uuid"
-          }
-        } ],
-        "requestBody" : {
-          "content" : {
-            "application/json" : {
-              "schema" : {
-                "$ref" : "#/components/schemas/NoteUpdateRequest"
-              }
-            }
-          },
-          "required" : true
-        },
-        "responses" : {
-          "200" : {
-            "description" : "OK",
-            "content" : {
-              "*/*" : {
-                "schema" : {
-                  "$ref" : "#/components/schemas/NoteResponse"
-                }
-              }
-            }
-          }
-        },
-        "security" : [ {
-          "bearerAuth" : [ ]
-        } ]
-      },
-      "delete" : {
-        "tags" : [ "note-controller" ],
-        "operationId" : "delete_4",
-        "parameters" : [ {
-          "name" : "id",
-          "in" : "path",
-          "required" : true,
-          "schema" : {
-            "type" : "string",
-            "format" : "uuid"
-          }
-        } ],
-        "requestBody" : {
-          "content" : {
-            "application/json" : {
-              "schema" : {
-                "$ref" : "#/components/schemas/NoteVersionRequest"
-              }
-            }
-          },
-          "required" : true
-        },
-        "responses" : {
-          "204" : {
-            "description" : "No Content"
-          }
-        },
-        "security" : [ {
-          "bearerAuth" : [ ]
-        } ]
-      }
-    },
-    "/api/knowledge-blocks/{id}" : {
-      "get" : {
-        "tags" : [ "knowledge-block-controller" ],
-        "operationId" : "get_5",
-        "parameters" : [ {
-          "name" : "id",
-          "in" : "path",
-          "required" : true,
-          "schema" : {
-            "type" : "string",
-            "format" : "uuid"
-          }
-        } ],
-        "responses" : {
-          "200" : {
-            "description" : "OK",
-            "content" : {
-              "*/*" : {
-                "schema" : {
-                  "$ref" : "#/components/schemas/Response"
-                }
-              }
-            }
-          }
-        },
-        "security" : [ {
-          "bearerAuth" : [ ]
-        } ]
-      },
-      "put" : {
-        "tags" : [ "knowledge-block-controller" ],
-        "operationId" : "update_5",
-        "parameters" : [ {
-          "name" : "id",
-          "in" : "path",
-          "required" : true,
-          "schema" : {
-            "type" : "string",
-            "format" : "uuid"
-          }
-        } ],
-        "requestBody" : {
-          "content" : {
-            "application/json" : {
-              "schema" : {
-                "$ref" : "#/components/schemas/UpdateRequest"
-              }
-            }
-          },
-          "required" : true
-        },
-        "responses" : {
-          "200" : {
-            "description" : "OK",
-            "content" : {
-              "*/*" : {
-                "schema" : {
-                  "$ref" : "#/components/schemas/Response"
-                }
-              }
-            }
-          }
-        },
-        "security" : [ {
-          "bearerAuth" : [ ]
-        } ]
-      },
-      "delete" : {
-        "tags" : [ "knowledge-block-controller" ],
-        "operationId" : "delete_5",
-        "parameters" : [ {
-          "name" : "id",
-          "in" : "path",
-          "required" : true,
-          "schema" : {
-            "type" : "string",
-            "format" : "uuid"
-          }
-        } ],
-        "requestBody" : {
-          "content" : {
-            "application/json" : {
-              "schema" : {
-                "$ref" : "#/components/schemas/VersionRequest"
-              }
-            }
-          },
-          "required" : true
-        },
-        "responses" : {
-          "204" : {
-            "description" : "No Content"
           }
         },
         "security" : [ {
@@ -904,115 +310,6 @@
         } ]
       }
     },
-    "/api/tasks" : {
-      "get" : {
-        "tags" : [ "task-controller" ],
-        "operationId" : "list",
-        "parameters" : [ {
-          "name" : "cursor",
-          "in" : "query",
-          "required" : false,
-          "schema" : {
-            "type" : "string"
-          }
-        }, {
-          "name" : "limit",
-          "in" : "query",
-          "required" : false,
-          "schema" : {
-            "type" : "integer",
-            "format" : "int32",
-            "default" : 100,
-            "maximum" : 200,
-            "minimum" : 1
-          }
-        } ],
-        "responses" : {
-          "200" : {
-            "description" : "OK",
-            "content" : {
-              "*/*" : {
-                "schema" : {
-                  "$ref" : "#/components/schemas/ListResponse"
-                }
-              }
-            }
-          }
-        },
-        "security" : [ {
-          "bearerAuth" : [ ]
-        } ]
-      },
-      "post" : {
-        "tags" : [ "task-controller" ],
-        "operationId" : "create",
-        "requestBody" : {
-          "content" : {
-            "application/json" : {
-              "schema" : {
-                "$ref" : "#/components/schemas/CreateRequest"
-              }
-            }
-          },
-          "required" : true
-        },
-        "responses" : {
-          "201" : {
-            "description" : "Created",
-            "content" : {
-              "*/*" : {
-                "schema" : {
-                  "$ref" : "#/components/schemas/Response"
-                }
-              }
-            }
-          }
-        },
-        "security" : [ {
-          "bearerAuth" : [ ]
-        } ]
-      }
-    },
-    "/api/tasks/{id}/restore" : {
-      "post" : {
-        "tags" : [ "task-controller" ],
-        "operationId" : "restore",
-        "parameters" : [ {
-          "name" : "id",
-          "in" : "path",
-          "required" : true,
-          "schema" : {
-            "type" : "string",
-            "format" : "uuid"
-          }
-        } ],
-        "requestBody" : {
-          "content" : {
-            "application/json" : {
-              "schema" : {
-                "$ref" : "#/components/schemas/VersionRequest"
-              }
-            }
-          },
-          "required" : true
-        },
-        "responses" : {
-          "200" : {
-            "description" : "OK",
-            "content" : {
-              "*/*" : {
-                "schema" : {
-                  "$ref" : "#/components/schemas/Response"
-                }
-              }
-            }
-          }
-        },
-        "security" : [ {
-          "bearerAuth" : [ ]
-        } ]
-      }
-    },
     "/api/sync/push" : {
       "post" : {
         "tags" : [ "sync-controller" ],
@@ -1034,192 +331,6 @@
               "*/*" : {
                 "schema" : {
                   "$ref" : "#/components/schemas/PushResponse"
-                }
-              }
-            }
-          }
-        },
-        "security" : [ {
-          "bearerAuth" : [ ]
-        } ]
-      }
-    },
-    "/api/subjects" : {
-      "get" : {
-        "tags" : [ "subject-controller" ],
-        "operationId" : "list_1",
-        "parameters" : [ {
-          "name" : "cursor",
-          "in" : "query",
-          "required" : false,
-          "schema" : {
-            "type" : "string"
-          }
-        }, {
-          "name" : "limit",
-          "in" : "query",
-          "required" : false,
-          "schema" : {
-            "type" : "integer",
-            "format" : "int32",
-            "default" : 100,
-            "maximum" : 200,
-            "minimum" : 1
-          }
-        } ],
-        "responses" : {
-          "200" : {
-            "description" : "OK",
-            "content" : {
-              "*/*" : {
-                "schema" : {
-                  "$ref" : "#/components/schemas/ListResponse"
-                }
-              }
-            }
-          }
-        },
-        "security" : [ {
-          "bearerAuth" : [ ]
-        } ]
-      },
-      "post" : {
-        "tags" : [ "subject-controller" ],
-        "operationId" : "create_1",
-        "requestBody" : {
-          "content" : {
-            "application/json" : {
-              "schema" : {
-                "$ref" : "#/components/schemas/CreateRequest"
-              }
-            }
-          },
-          "required" : true
-        },
-        "responses" : {
-          "201" : {
-            "description" : "Created",
-            "content" : {
-              "*/*" : {
-                "schema" : {
-                  "$ref" : "#/components/schemas/Response"
-                }
-              }
-            }
-          }
-        },
-        "security" : [ {
-          "bearerAuth" : [ ]
-        } ]
-      }
-    },
-    "/api/subjects/{id}/restore" : {
-      "post" : {
-        "tags" : [ "subject-controller" ],
-        "operationId" : "restore_1",
-        "parameters" : [ {
-          "name" : "id",
-          "in" : "path",
-          "required" : true,
-          "schema" : {
-            "type" : "string",
-            "format" : "uuid"
-          }
-        } ],
-        "requestBody" : {
-          "content" : {
-            "application/json" : {
-              "schema" : {
-                "$ref" : "#/components/schemas/VersionRequest"
-              }
-            }
-          },
-          "required" : true
-        },
-        "responses" : {
-          "200" : {
-            "description" : "OK",
-            "content" : {
-              "*/*" : {
-                "schema" : {
-                  "$ref" : "#/components/schemas/Response"
-                }
-              }
-            }
-          }
-        },
-        "security" : [ {
-          "bearerAuth" : [ ]
-        } ]
-      }
-    },
-    "/api/sources" : {
-      "get" : {
-        "tags" : [ "source-controller" ],
-        "operationId" : "list_2",
-        "parameters" : [ {
-          "name" : "subjectId",
-          "in" : "query",
-          "required" : false,
-          "schema" : {
-            "type" : "string",
-            "format" : "uuid"
-          }
-        }, {
-          "name" : "cursor",
-          "in" : "query",
-          "required" : false,
-          "schema" : {
-            "type" : "string"
-          }
-        }, {
-          "name" : "limit",
-          "in" : "query",
-          "required" : false,
-          "schema" : {
-            "type" : "integer",
-            "format" : "int32",
-            "default" : 100,
-            "maximum" : 200,
-            "minimum" : 1
-          }
-        } ],
-        "responses" : {
-          "200" : {
-            "description" : "OK",
-            "content" : {
-              "*/*" : {
-                "schema" : {
-                  "$ref" : "#/components/schemas/SourceListResponse"
-                }
-              }
-            }
-          }
-        },
-        "security" : [ {
-          "bearerAuth" : [ ]
-        } ]
-      },
-      "post" : {
-        "tags" : [ "source-controller" ],
-        "operationId" : "create_2",
-        "requestBody" : {
-          "content" : {
-            "application/json" : {
-              "schema" : {
-                "$ref" : "#/components/schemas/SourceCreateRequest"
-              }
-            }
-          },
-          "required" : true
-        },
-        "responses" : {
-          "201" : {
-            "description" : "Created",
-            "content" : {
-              "*/*" : {
-                "schema" : {
-                  "$ref" : "#/components/schemas/SourceResponse"
                 }
               }
             }
@@ -1318,46 +429,6 @@
               "*/*" : {
                 "schema" : {
                   "$ref" : "#/components/schemas/ParsedDocumentUploadIntentResponse"
-                }
-              }
-            }
-          }
-        },
-        "security" : [ {
-          "bearerAuth" : [ ]
-        } ]
-      }
-    },
-    "/api/sources/{id}/restore" : {
-      "post" : {
-        "tags" : [ "source-controller" ],
-        "operationId" : "restore_2",
-        "parameters" : [ {
-          "name" : "id",
-          "in" : "path",
-          "required" : true,
-          "schema" : {
-            "type" : "string",
-            "format" : "uuid"
-          }
-        } ],
-        "requestBody" : {
-          "content" : {
-            "application/json" : {
-              "schema" : {
-                "$ref" : "#/components/schemas/SourceVersionRequest"
-              }
-            }
-          },
-          "required" : true
-        },
-        "responses" : {
-          "200" : {
-            "description" : "OK",
-            "content" : {
-              "*/*" : {
-                "schema" : {
-                  "$ref" : "#/components/schemas/SourceResponse"
                 }
               }
             }
@@ -1581,115 +652,6 @@
         } ]
       }
     },
-    "/api/relations" : {
-      "get" : {
-        "tags" : [ "relation-controller" ],
-        "operationId" : "list_3",
-        "parameters" : [ {
-          "name" : "cursor",
-          "in" : "query",
-          "required" : false,
-          "schema" : {
-            "type" : "string"
-          }
-        }, {
-          "name" : "limit",
-          "in" : "query",
-          "required" : false,
-          "schema" : {
-            "type" : "integer",
-            "format" : "int32",
-            "default" : 100,
-            "maximum" : 200,
-            "minimum" : 1
-          }
-        } ],
-        "responses" : {
-          "200" : {
-            "description" : "OK",
-            "content" : {
-              "*/*" : {
-                "schema" : {
-                  "$ref" : "#/components/schemas/ListResponse"
-                }
-              }
-            }
-          }
-        },
-        "security" : [ {
-          "bearerAuth" : [ ]
-        } ]
-      },
-      "post" : {
-        "tags" : [ "relation-controller" ],
-        "operationId" : "create_3",
-        "requestBody" : {
-          "content" : {
-            "application/json" : {
-              "schema" : {
-                "$ref" : "#/components/schemas/CreateRequest"
-              }
-            }
-          },
-          "required" : true
-        },
-        "responses" : {
-          "201" : {
-            "description" : "Created",
-            "content" : {
-              "*/*" : {
-                "schema" : {
-                  "$ref" : "#/components/schemas/Response"
-                }
-              }
-            }
-          }
-        },
-        "security" : [ {
-          "bearerAuth" : [ ]
-        } ]
-      }
-    },
-    "/api/relations/{id}/restore" : {
-      "post" : {
-        "tags" : [ "relation-controller" ],
-        "operationId" : "restore_3",
-        "parameters" : [ {
-          "name" : "id",
-          "in" : "path",
-          "required" : true,
-          "schema" : {
-            "type" : "string",
-            "format" : "uuid"
-          }
-        } ],
-        "requestBody" : {
-          "content" : {
-            "application/json" : {
-              "schema" : {
-                "$ref" : "#/components/schemas/VersionRequest"
-              }
-            }
-          },
-          "required" : true
-        },
-        "responses" : {
-          "200" : {
-            "description" : "OK",
-            "content" : {
-              "*/*" : {
-                "schema" : {
-                  "$ref" : "#/components/schemas/Response"
-                }
-              }
-            }
-          }
-        },
-        "security" : [ {
-          "bearerAuth" : [ ]
-        } ]
-      }
-    },
     "/api/realtime/ticket" : {
       "post" : {
         "tags" : [ "realtime-controller" ],
@@ -1742,236 +704,51 @@
         } ]
       }
     },
-    "/api/notes" : {
-      "get" : {
-        "tags" : [ "note-controller" ],
-        "operationId" : "list_4",
-        "parameters" : [ {
-          "name" : "subjectId",
-          "in" : "query",
-          "required" : false,
-          "schema" : {
-            "type" : "string",
-            "format" : "uuid"
-          }
-        }, {
-          "name" : "cursor",
-          "in" : "query",
-          "required" : false,
-          "schema" : {
-            "type" : "string"
-          }
-        }, {
-          "name" : "limit",
-          "in" : "query",
-          "required" : false,
-          "schema" : {
-            "type" : "integer",
-            "format" : "int32",
-            "default" : 100,
-            "maximum" : 200,
-            "minimum" : 1
-          }
-        } ],
-        "responses" : {
-          "200" : {
-            "description" : "OK",
-            "content" : {
-              "*/*" : {
-                "schema" : {
-                  "$ref" : "#/components/schemas/NoteListResponse"
-                }
-              }
-            }
-          }
-        },
-        "security" : [ {
-          "bearerAuth" : [ ]
-        } ]
-      },
-      "post" : {
-        "tags" : [ "note-controller" ],
-        "operationId" : "create_4",
-        "requestBody" : {
-          "content" : {
-            "application/json" : {
-              "schema" : {
-                "$ref" : "#/components/schemas/NoteCreateRequest"
-              }
-            }
-          },
-          "required" : true
-        },
-        "responses" : {
-          "201" : {
-            "description" : "Created",
-            "content" : {
-              "*/*" : {
-                "schema" : {
-                  "$ref" : "#/components/schemas/NoteResponse"
-                }
-              }
-            }
-          }
-        },
-        "security" : [ {
-          "bearerAuth" : [ ]
-        } ]
-      }
-    },
-    "/api/notes/{id}/restore" : {
-      "post" : {
-        "tags" : [ "note-controller" ],
-        "operationId" : "restore_4",
-        "parameters" : [ {
-          "name" : "id",
-          "in" : "path",
-          "required" : true,
-          "schema" : {
-            "type" : "string",
-            "format" : "uuid"
-          }
-        } ],
-        "requestBody" : {
-          "content" : {
-            "application/json" : {
-              "schema" : {
-                "$ref" : "#/components/schemas/NoteVersionRequest"
-              }
-            }
-          },
-          "required" : true
-        },
-        "responses" : {
-          "200" : {
-            "description" : "OK",
-            "content" : {
-              "*/*" : {
-                "schema" : {
-                  "$ref" : "#/components/schemas/NoteResponse"
-                }
-              }
-            }
-          }
-        },
-        "security" : [ {
-          "bearerAuth" : [ ]
-        } ]
-      }
-    },
-    "/api/knowledge-blocks" : {
-      "get" : {
-        "tags" : [ "knowledge-block-controller" ],
-        "operationId" : "list_5",
-        "parameters" : [ {
-          "name" : "cursor",
-          "in" : "query",
-          "required" : false,
-          "schema" : {
-            "type" : "string"
-          }
-        }, {
-          "name" : "limit",
-          "in" : "query",
-          "required" : false,
-          "schema" : {
-            "type" : "integer",
-            "format" : "int32",
-            "default" : 100,
-            "maximum" : 200,
-            "minimum" : 1
-          }
-        } ],
-        "responses" : {
-          "200" : {
-            "description" : "OK",
-            "content" : {
-              "*/*" : {
-                "schema" : {
-                  "$ref" : "#/components/schemas/ListResponse"
-                }
-              }
-            }
-          }
-        },
-        "security" : [ {
-          "bearerAuth" : [ ]
-        } ]
-      },
-      "post" : {
-        "tags" : [ "knowledge-block-controller" ],
-        "operationId" : "create_5",
-        "requestBody" : {
-          "content" : {
-            "application/json" : {
-              "schema" : {
-                "$ref" : "#/components/schemas/CreateRequest"
-              }
-            }
-          },
-          "required" : true
-        },
-        "responses" : {
-          "201" : {
-            "description" : "Created",
-            "content" : {
-              "*/*" : {
-                "schema" : {
-                  "$ref" : "#/components/schemas/Response"
-                }
-              }
-            }
-          }
-        },
-        "security" : [ {
-          "bearerAuth" : [ ]
-        } ]
-      }
-    },
-    "/api/knowledge-blocks/{id}/restore" : {
-      "post" : {
-        "tags" : [ "knowledge-block-controller" ],
-        "operationId" : "restore_5",
-        "parameters" : [ {
-          "name" : "id",
-          "in" : "path",
-          "required" : true,
-          "schema" : {
-            "type" : "string",
-            "format" : "uuid"
-          }
-        } ],
-        "requestBody" : {
-          "content" : {
-            "application/json" : {
-              "schema" : {
-                "$ref" : "#/components/schemas/VersionRequest"
-              }
-            }
-          },
-          "required" : true
-        },
-        "responses" : {
-          "200" : {
-            "description" : "OK",
-            "content" : {
-              "*/*" : {
-                "schema" : {
-                  "$ref" : "#/components/schemas/Response"
-                }
-              }
-            }
-          }
-        },
-        "security" : [ {
-          "bearerAuth" : [ ]
-        } ]
-      }
-    },
     "/api/focus-sessions" : {
+      "get" : {
+        "tags" : [ "focus-session-controller" ],
+        "operationId" : "list",
+        "parameters" : [ {
+          "name" : "afterSeq",
+          "in" : "query",
+          "required" : false,
+          "schema" : {
+            "type" : "integer",
+            "format" : "int64",
+            "default" : 0,
+            "minimum" : 0
+          }
+        }, {
+          "name" : "limit",
+          "in" : "query",
+          "required" : false,
+          "schema" : {
+            "type" : "integer",
+            "format" : "int32",
+            "default" : 200,
+            "maximum" : 500,
+            "minimum" : 1
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/FocusSessionPage"
+                }
+              }
+            }
+          }
+        },
+        "security" : [ {
+          "bearerAuth" : [ ]
+        } ]
+      },
       "post" : {
         "tags" : [ "focus-session-controller" ],
-        "operationId" : "create_6",
+        "operationId" : "create",
         "requestBody" : {
           "content" : {
             "application/json" : {
@@ -2835,17 +1612,44 @@
         } ]
       }
     },
-    "/api/sync/snapshot" : {
+    "/api/sync/snapshot/pages" : {
       "get" : {
         "tags" : [ "sync-controller" ],
-        "operationId" : "snapshot",
+        "operationId" : "snapshotPages",
+        "parameters" : [ {
+          "name" : "resourceType",
+          "in" : "query",
+          "required" : true,
+          "schema" : {
+            "type" : "string",
+            "enum" : [ "SUBJECT", "SOURCE", "KNOWLEDGE_BLOCK", "TASK", "RELATION", "NOTE" ]
+          }
+        }, {
+          "name" : "cursor",
+          "in" : "query",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "name" : "limit",
+          "in" : "query",
+          "required" : false,
+          "schema" : {
+            "type" : "integer",
+            "format" : "int32",
+            "default" : 500,
+            "maximum" : 500,
+            "minimum" : 1
+          }
+        } ],
         "responses" : {
           "200" : {
             "description" : "OK",
             "content" : {
               "*/*" : {
                 "schema" : {
-                  "$ref" : "#/components/schemas/SnapshotResponse"
+                  "$ref" : "#/components/schemas/SnapshotPageResponse"
                 }
               }
             }
@@ -2896,79 +1700,18 @@
         } ]
       }
     },
-    "/api/stats/weekly" : {
+    "/api/sources/{id}" : {
       "get" : {
-        "tags" : [ "stats-controller" ],
-        "operationId" : "weekly",
+        "tags" : [ "source-controller" ],
+        "operationId" : "get",
         "parameters" : [ {
-          "name" : "from",
-          "in" : "query",
-          "required" : true,
-          "schema" : {
-            "type" : "string",
-            "format" : "date"
-          }
-        }, {
-          "name" : "to",
-          "in" : "query",
-          "required" : true,
-          "schema" : {
-            "type" : "string",
-            "format" : "date"
-          }
-        }, {
-          "name" : "timeZone",
-          "in" : "query",
-          "required" : false,
-          "schema" : {
-            "type" : "string"
-          }
-        } ],
-        "responses" : {
-          "200" : {
-            "description" : "OK",
-            "content" : {
-              "*/*" : {
-                "schema" : {
-                  "$ref" : "#/components/schemas/WeeklyStatsView"
-                }
-              }
-            }
-          }
-        },
-        "security" : [ {
-          "bearerAuth" : [ ]
-        } ]
-      }
-    },
-    "/api/stats/subjects/{subjectId}" : {
-      "get" : {
-        "tags" : [ "stats-controller" ],
-        "operationId" : "subject",
-        "parameters" : [ {
-          "name" : "subjectId",
+          "name" : "id",
           "in" : "path",
           "required" : true,
           "schema" : {
             "type" : "string",
             "format" : "uuid"
           }
-        }, {
-          "name" : "days",
-          "in" : "query",
-          "required" : false,
-          "schema" : {
-            "type" : "integer",
-            "format" : "int32",
-            "default" : 7
-          }
-        }, {
-          "name" : "timeZone",
-          "in" : "query",
-          "required" : true,
-          "schema" : {
-            "type" : "string"
-          }
         } ],
         "responses" : {
           "200" : {
@@ -2976,141 +1719,7 @@
             "content" : {
               "*/*" : {
                 "schema" : {
-                  "$ref" : "#/components/schemas/SubjectStatsView"
-                }
-              }
-            }
-          }
-        },
-        "security" : [ {
-          "bearerAuth" : [ ]
-        } ]
-      }
-    },
-    "/api/stats/overview" : {
-      "get" : {
-        "tags" : [ "stats-controller" ],
-        "operationId" : "overview",
-        "parameters" : [ {
-          "name" : "at",
-          "in" : "query",
-          "required" : false,
-          "schema" : {
-            "type" : "string",
-            "format" : "date-time"
-          }
-        } ],
-        "responses" : {
-          "200" : {
-            "description" : "OK",
-            "content" : {
-              "*/*" : {
-                "schema" : {
-                  "$ref" : "#/components/schemas/StatsOverviewView"
-                }
-              }
-            }
-          }
-        },
-        "security" : [ {
-          "bearerAuth" : [ ]
-        } ]
-      }
-    },
-    "/api/reviews/states" : {
-      "get" : {
-        "tags" : [ "review-controller" ],
-        "operationId" : "states",
-        "parameters" : [ {
-          "name" : "subjectId",
-          "in" : "query",
-          "required" : true,
-          "schema" : {
-            "type" : "string",
-            "format" : "uuid"
-          }
-        }, {
-          "name" : "cursor",
-          "in" : "query",
-          "required" : false,
-          "schema" : {
-            "type" : "string"
-          }
-        }, {
-          "name" : "limit",
-          "in" : "query",
-          "required" : false,
-          "schema" : {
-            "type" : "integer",
-            "format" : "int32",
-            "default" : 50,
-            "maximum" : 200,
-            "minimum" : 1
-          }
-        } ],
-        "responses" : {
-          "200" : {
-            "description" : "OK",
-            "content" : {
-              "*/*" : {
-                "schema" : {
-                  "$ref" : "#/components/schemas/CursorPageReviewStateView"
-                }
-              }
-            }
-          }
-        },
-        "security" : [ {
-          "bearerAuth" : [ ]
-        } ]
-      }
-    },
-    "/api/reviews/queue" : {
-      "get" : {
-        "tags" : [ "review-controller" ],
-        "operationId" : "queue",
-        "parameters" : [ {
-          "name" : "at",
-          "in" : "query",
-          "required" : true,
-          "schema" : {
-            "type" : "string",
-            "format" : "date-time"
-          }
-        }, {
-          "name" : "subjectId",
-          "in" : "query",
-          "required" : false,
-          "schema" : {
-            "type" : "string",
-            "format" : "uuid"
-          }
-        }, {
-          "name" : "cursor",
-          "in" : "query",
-          "required" : false,
-          "schema" : {
-            "type" : "string"
-          }
-        }, {
-          "name" : "limit",
-          "in" : "query",
-          "required" : false,
-          "schema" : {
-            "type" : "integer",
-            "format" : "int32",
-            "default" : 50,
-            "maximum" : 200,
-            "minimum" : 1
-          }
-        } ],
-        "responses" : {
-          "200" : {
-            "description" : "OK",
-            "content" : {
-              "*/*" : {
-                "schema" : {
-                  "$ref" : "#/components/schemas/CursorPageReviewStateView"
+                  "$ref" : "#/components/schemas/SourceResponse"
                 }
               }
             }
@@ -3141,6 +1750,79 @@
               "*/*" : {
                 "schema" : {
                   "$ref" : "#/components/schemas/LifecycleHistory"
+                }
+              }
+            }
+          }
+        },
+        "security" : [ {
+          "bearerAuth" : [ ]
+        } ]
+      }
+    },
+    "/api/reviews/lifecycle/changes" : {
+      "get" : {
+        "tags" : [ "review-controller" ],
+        "operationId" : "lifecycleChanges",
+        "parameters" : [ {
+          "name" : "afterSeq",
+          "in" : "query",
+          "required" : false,
+          "schema" : {
+            "type" : "integer",
+            "format" : "int64",
+            "default" : 0,
+            "minimum" : 0
+          }
+        }, {
+          "name" : "limit",
+          "in" : "query",
+          "required" : false,
+          "schema" : {
+            "type" : "integer",
+            "format" : "int32",
+            "default" : 50,
+            "maximum" : 100,
+            "minimum" : 1
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/LifecycleChangesResponse"
+                }
+              }
+            }
+          }
+        },
+        "security" : [ {
+          "bearerAuth" : [ ]
+        } ]
+      }
+    },
+    "/api/knowledge-blocks/{id}" : {
+      "get" : {
+        "tags" : [ "knowledge-block-controller" ],
+        "operationId" : "get_1",
+        "parameters" : [ {
+          "name" : "id",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string",
+            "format" : "uuid"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/KnowledgeBlockResponse"
                 }
               }
             }
@@ -3301,223 +1983,6 @@
   },
   "components" : {
     "schemas" : {
-      "UpdateRequest" : {
-        "type" : "object",
-        "properties" : {
-          "baseVersion" : {
-            "type" : "integer",
-            "format" : "int64"
-          },
-          "subjectId" : {
-            "type" : "string",
-            "format" : "uuid"
-          },
-          "title" : {
-            "type" : "string",
-            "maxLength" : 240,
-            "minLength" : 0
-          },
-          "description" : {
-            "type" : "string",
-            "maxLength" : 4000,
-            "minLength" : 0
-          },
-          "status" : {
-            "type" : "string",
-            "enum" : [ "TODO", "IN_PROGRESS", "DONE", "CANCELLED" ]
-          },
-          "scheduledAt" : {
-            "type" : "string",
-            "format" : "date-time"
-          },
-          "dueAt" : {
-            "type" : "string",
-            "format" : "date-time"
-          },
-          "durationMinutes" : {
-            "type" : "integer",
-            "format" : "int32"
-          },
-          "location" : {
-            "type" : "string",
-            "maxLength" : 200,
-            "minLength" : 0
-          },
-          "sortKey" : {
-            "type" : "string",
-            "maxLength" : 128,
-            "minLength" : 0
-          }
-        },
-        "required" : [ "baseVersion", "title" ]
-      },
-      "Response" : {
-        "type" : "object",
-        "properties" : {
-          "id" : {
-            "type" : "string",
-            "format" : "uuid"
-          },
-          "subjectId" : {
-            "type" : "string",
-            "format" : "uuid"
-          },
-          "title" : {
-            "type" : "string"
-          },
-          "description" : {
-            "type" : "string"
-          },
-          "status" : {
-            "type" : "string",
-            "enum" : [ "TODO", "IN_PROGRESS", "DONE", "CANCELLED" ]
-          },
-          "scheduledAt" : {
-            "type" : "string",
-            "format" : "date-time"
-          },
-          "dueAt" : {
-            "type" : "string",
-            "format" : "date-time"
-          },
-          "durationMinutes" : {
-            "type" : "integer",
-            "format" : "int32"
-          },
-          "location" : {
-            "type" : "string"
-          },
-          "sortKey" : {
-            "type" : "string"
-          },
-          "version" : {
-            "type" : "integer",
-            "format" : "int64"
-          },
-          "createdAt" : {
-            "type" : "string",
-            "format" : "date-time"
-          },
-          "updatedAt" : {
-            "type" : "string",
-            "format" : "date-time"
-          },
-          "completedAt" : {
-            "type" : "string",
-            "format" : "date-time"
-          },
-          "deletedAt" : {
-            "type" : "string",
-            "format" : "date-time"
-          }
-        }
-      },
-      "SourceUpdateRequest" : {
-        "type" : "object",
-        "properties" : {
-          "baseVersion" : {
-            "type" : "integer",
-            "format" : "int64"
-          },
-          "subjectId" : {
-            "type" : "string",
-            "format" : "uuid"
-          },
-          "type" : {
-            "type" : "string",
-            "enum" : [ "FILE", "TEXT", "URL" ]
-          },
-          "title" : {
-            "type" : "string",
-            "maxLength" : 240,
-            "minLength" : 0
-          },
-          "assetId" : {
-            "type" : "string",
-            "format" : "uuid"
-          },
-          "originUrl" : {
-            "type" : "string",
-            "maxLength" : 2048,
-            "minLength" : 0
-          },
-          "rawText" : {
-            "type" : "string"
-          },
-          "outline" : {
-            "type" : "string"
-          }
-        },
-        "required" : [ "baseVersion", "subjectId", "title", "type" ]
-      },
-      "SourceResponse" : {
-        "type" : "object",
-        "properties" : {
-          "id" : {
-            "type" : "string",
-            "format" : "uuid"
-          },
-          "subjectId" : {
-            "type" : "string",
-            "format" : "uuid"
-          },
-          "type" : {
-            "type" : "string",
-            "enum" : [ "FILE", "TEXT", "URL" ]
-          },
-          "title" : {
-            "type" : "string"
-          },
-          "assetId" : {
-            "type" : "string",
-            "format" : "uuid"
-          },
-          "originUrl" : {
-            "type" : "string"
-          },
-          "rawText" : {
-            "type" : "string"
-          },
-          "outline" : {
-            "type" : "string"
-          },
-          "ingestionStatus" : {
-            "type" : "string",
-            "enum" : [ "AWAITING_CLIENT", "VALIDATING", "PENDING", "PARSING", "INDEXING", "READY", "FAILED" ]
-          },
-          "ingestionRevision" : {
-            "type" : "string",
-            "format" : "uuid",
-            "readOnly" : true
-          },
-          "safeErrorCode" : {
-            "type" : "string"
-          },
-          "safeErrorDetail" : {
-            "type" : "string"
-          },
-          "assetSizeBytes" : {
-            "type" : "integer",
-            "format" : "int64"
-          },
-          "version" : {
-            "type" : "integer",
-            "format" : "int64"
-          },
-          "createdAt" : {
-            "type" : "string",
-            "format" : "date-time"
-          },
-          "updatedAt" : {
-            "type" : "string",
-            "format" : "date-time"
-          },
-          "deletedAt" : {
-            "type" : "string",
-            "format" : "date-time"
-          }
-        }
-      },
       "OverviewResponse" : {
         "type" : "object",
         "properties" : {
@@ -3741,87 +2206,6 @@
           }
         }
       },
-      "NoteUpdateRequest" : {
-        "type" : "object",
-        "properties" : {
-          "baseVersion" : {
-            "type" : "integer",
-            "format" : "int64"
-          },
-          "subjectId" : {
-            "type" : "string",
-            "format" : "uuid"
-          },
-          "sourceId" : {
-            "type" : "string",
-            "format" : "uuid"
-          },
-          "noteKind" : {
-            "type" : "string",
-            "enum" : [ "FILE_AI", "SUBJECT_AI", "STANDALONE" ]
-          },
-          "title" : {
-            "type" : "string",
-            "maxLength" : 240,
-            "minLength" : 0
-          },
-          "contentMarkdown" : {
-            "type" : "string"
-          },
-          "sourceIngestionRevision" : {
-            "type" : "string",
-            "format" : "uuid"
-          }
-        },
-        "required" : [ "baseVersion", "contentMarkdown", "noteKind", "subjectId", "title" ]
-      },
-      "NoteResponse" : {
-        "type" : "object",
-        "properties" : {
-          "id" : {
-            "type" : "string",
-            "format" : "uuid"
-          },
-          "subjectId" : {
-            "type" : "string",
-            "format" : "uuid"
-          },
-          "sourceId" : {
-            "type" : "string",
-            "format" : "uuid"
-          },
-          "noteKind" : {
-            "type" : "string",
-            "enum" : [ "FILE_AI", "SUBJECT_AI", "STANDALONE" ]
-          },
-          "title" : {
-            "type" : "string"
-          },
-          "contentMarkdown" : {
-            "type" : "string"
-          },
-          "sourceIngestionRevision" : {
-            "type" : "string",
-            "format" : "uuid"
-          },
-          "version" : {
-            "type" : "integer",
-            "format" : "int64"
-          },
-          "createdAt" : {
-            "type" : "string",
-            "format" : "date-time"
-          },
-          "updatedAt" : {
-            "type" : "string",
-            "format" : "date-time"
-          },
-          "deletedAt" : {
-            "type" : "string",
-            "format" : "date-time"
-          }
-        }
-      },
       "PasswordChangeRequest" : {
         "type" : "object",
         "properties" : {
@@ -3932,66 +2316,6 @@
           }
         }
       },
-      "CreateRequest" : {
-        "type" : "object",
-        "properties" : {
-          "baseVersion" : {
-            "type" : "integer",
-            "format" : "int64"
-          },
-          "subjectId" : {
-            "type" : "string",
-            "format" : "uuid"
-          },
-          "title" : {
-            "type" : "string",
-            "maxLength" : 240,
-            "minLength" : 0
-          },
-          "description" : {
-            "type" : "string",
-            "maxLength" : 4000,
-            "minLength" : 0
-          },
-          "status" : {
-            "type" : "string",
-            "enum" : [ "TODO", "IN_PROGRESS", "DONE", "CANCELLED" ]
-          },
-          "scheduledAt" : {
-            "type" : "string",
-            "format" : "date-time"
-          },
-          "dueAt" : {
-            "type" : "string",
-            "format" : "date-time"
-          },
-          "durationMinutes" : {
-            "type" : "integer",
-            "format" : "int32"
-          },
-          "location" : {
-            "type" : "string",
-            "maxLength" : 200,
-            "minLength" : 0
-          },
-          "sortKey" : {
-            "type" : "string",
-            "maxLength" : 128,
-            "minLength" : 0
-          }
-        },
-        "required" : [ "baseVersion", "title" ]
-      },
-      "VersionRequest" : {
-        "type" : "object",
-        "properties" : {
-          "baseVersion" : {
-            "type" : "integer",
-            "format" : "int64"
-          }
-        },
-        "required" : [ "baseVersion" ]
-      },
       "MutationRequest" : {
         "type" : "object",
         "properties" : {
@@ -4091,44 +2415,6 @@
             "type" : "string"
           }
         }
-      },
-      "SourceCreateRequest" : {
-        "type" : "object",
-        "properties" : {
-          "baseVersion" : {
-            "type" : "integer",
-            "format" : "int64"
-          },
-          "subjectId" : {
-            "type" : "string",
-            "format" : "uuid"
-          },
-          "type" : {
-            "type" : "string",
-            "enum" : [ "FILE", "TEXT", "URL" ]
-          },
-          "title" : {
-            "type" : "string",
-            "maxLength" : 240,
-            "minLength" : 0
-          },
-          "assetId" : {
-            "type" : "string",
-            "format" : "uuid"
-          },
-          "originUrl" : {
-            "type" : "string",
-            "maxLength" : 2048,
-            "minLength" : 0
-          },
-          "rawText" : {
-            "type" : "string"
-          },
-          "outline" : {
-            "type" : "string"
-          }
-        },
-        "required" : [ "baseVersion", "subjectId", "title", "type" ]
       },
       "ParsedDocumentCompleteResponse" : {
         "type" : "object",
@@ -4288,6 +2574,74 @@
           }
         },
         "required" : [ "baseVersion" ]
+      },
+      "SourceResponse" : {
+        "type" : "object",
+        "properties" : {
+          "id" : {
+            "type" : "string",
+            "format" : "uuid"
+          },
+          "subjectId" : {
+            "type" : "string",
+            "format" : "uuid"
+          },
+          "type" : {
+            "type" : "string",
+            "enum" : [ "FILE", "TEXT", "URL" ]
+          },
+          "title" : {
+            "type" : "string"
+          },
+          "assetId" : {
+            "type" : "string",
+            "format" : "uuid"
+          },
+          "originUrl" : {
+            "type" : "string"
+          },
+          "rawText" : {
+            "type" : "string"
+          },
+          "outline" : {
+            "type" : "string"
+          },
+          "ingestionStatus" : {
+            "type" : "string",
+            "enum" : [ "AWAITING_CLIENT", "VALIDATING", "PENDING", "PARSING", "INDEXING", "READY", "FAILED" ]
+          },
+          "ingestionRevision" : {
+            "type" : "string",
+            "format" : "uuid",
+            "readOnly" : true
+          },
+          "safeErrorCode" : {
+            "type" : "string"
+          },
+          "safeErrorDetail" : {
+            "type" : "string"
+          },
+          "assetSizeBytes" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "version" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "createdAt" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "updatedAt" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "deletedAt" : {
+            "type" : "string",
+            "format" : "date-time"
+          }
+        }
       },
       "LearningReopenRequest" : {
         "type" : "object",
@@ -4706,50 +3060,6 @@
         },
         "required" : [ "items" ]
       },
-      "NoteCreateRequest" : {
-        "type" : "object",
-        "properties" : {
-          "baseVersion" : {
-            "type" : "integer",
-            "format" : "int64"
-          },
-          "subjectId" : {
-            "type" : "string",
-            "format" : "uuid"
-          },
-          "sourceId" : {
-            "type" : "string",
-            "format" : "uuid"
-          },
-          "noteKind" : {
-            "type" : "string",
-            "enum" : [ "FILE_AI", "SUBJECT_AI", "STANDALONE" ]
-          },
-          "title" : {
-            "type" : "string",
-            "maxLength" : 240,
-            "minLength" : 0
-          },
-          "contentMarkdown" : {
-            "type" : "string"
-          },
-          "sourceIngestionRevision" : {
-            "type" : "string",
-            "format" : "uuid"
-          }
-        },
-        "required" : [ "baseVersion", "contentMarkdown", "noteKind", "subjectId", "title" ]
-      },
-      "NoteVersionRequest" : {
-        "type" : "object",
-        "properties" : {
-          "baseVersion" : {
-            "type" : "integer",
-            "format" : "int64"
-          }
-        },
-        "required" : [ "baseVersion" ]
-      },
       "FocusSessionCommand" : {
         "type" : "object",
         "properties" : {
@@ -4787,6 +3097,10 @@
           "id" : {
             "type" : "string",
             "format" : "uuid"
+          },
+          "userSeq" : {
+            "type" : "integer",
+            "format" : "int64"
           },
           "clientSessionId" : {
             "type" : "string",
@@ -5369,17 +3683,40 @@
           "float" : {
             "type" : "boolean"
           },
+          "object" : {
+            "type" : "boolean"
+          },
           "container" : {
             "type" : "boolean"
           },
           "missingNode" : {
             "type" : "boolean"
           },
-          "object" : {
-            "type" : "boolean"
-          },
           "floatingPointNumber" : {
             "type" : "boolean"
+          },
+          "bigInteger" : {
+            "type" : "boolean"
+          },
+          "valueNode" : {
+            "type" : "boolean"
+          },
+          "integralNumber" : {
+            "type" : "boolean"
+          },
+          "nodeType" : {
+            "type" : "string",
+            "enum" : [ "ARRAY", "BINARY", "BOOLEAN", "MISSING", "NULL", "NUMBER", "OBJECT", "POJO", "STRING" ]
+          },
+          "bigDecimal" : {
+            "type" : "boolean"
+          },
+          "binary" : {
+            "type" : "boolean"
+          },
+          "textual" : {
+            "type" : "boolean",
+            "deprecated" : true
           },
           "short" : {
             "type" : "boolean"
@@ -5393,9 +3730,6 @@
           "number" : {
             "type" : "boolean"
           },
-          "double" : {
-            "type" : "boolean"
-          },
           "pojo" : {
             "type" : "boolean"
           },
@@ -5405,27 +3739,7 @@
           "boolean" : {
             "type" : "boolean"
           },
-          "textual" : {
-            "type" : "boolean",
-            "deprecated" : true
-          },
-          "binary" : {
-            "type" : "boolean"
-          },
-          "nodeType" : {
-            "type" : "string",
-            "enum" : [ "ARRAY", "BINARY", "BOOLEAN", "MISSING", "NULL", "NUMBER", "OBJECT", "POJO", "STRING" ]
-          },
-          "integralNumber" : {
-            "type" : "boolean"
-          },
-          "valueNode" : {
-            "type" : "boolean"
-          },
-          "bigDecimal" : {
-            "type" : "boolean"
-          },
-          "bigInteger" : {
+          "double" : {
             "type" : "boolean"
           },
           "embeddedValue" : {
@@ -5811,52 +4125,26 @@
         },
         "required" : [ "title" ]
       },
-      "ListResponse" : {
+      "SnapshotPageResponse" : {
         "type" : "object",
         "properties" : {
+          "latestCursor" : {
+            "type" : "string"
+          },
+          "resourceType" : {
+            "type" : "string",
+            "enum" : [ "SUBJECT", "SOURCE", "KNOWLEDGE_BLOCK", "TASK", "RELATION", "NOTE" ]
+          },
           "items" : {
             "type" : "array",
-            "items" : {
-              "$ref" : "#/components/schemas/Response"
-            }
+            "description" : "Page of resource views for resourceType.",
+            "items" : { }
           },
           "nextCursor" : {
-            "type" : "string"
+            "type" : [ "string", "null" ]
           },
           "hasMore" : {
             "type" : "boolean"
-          }
-        }
-      },
-      "SnapshotResponse" : {
-        "type" : "object",
-        "properties" : {
-          "snapshotCursor" : {
-            "type" : "string"
-          },
-          "subjects" : {
-            "type" : "array",
-            "items" : { }
-          },
-          "sources" : {
-            "type" : "array",
-            "items" : { }
-          },
-          "knowledgeBlocks" : {
-            "type" : "array",
-            "items" : { }
-          },
-          "tasks" : {
-            "type" : "array",
-            "items" : { }
-          },
-          "relations" : {
-            "type" : "array",
-            "items" : { }
-          },
-          "notes" : {
-            "type" : "array",
-            "items" : { }
           }
         }
       },
@@ -5913,280 +4201,6 @@
             "type" : "boolean"
           },
           "resetRequired" : {
-            "type" : "boolean"
-          }
-        }
-      },
-      "Day" : {
-        "type" : "object",
-        "properties" : {
-          "date" : {
-            "type" : "string",
-            "format" : "date"
-          },
-          "reviewedCount" : {
-            "type" : "integer",
-            "format" : "int64"
-          },
-          "studySeconds" : {
-            "type" : "integer",
-            "format" : "int64"
-          },
-          "completedTaskCount" : {
-            "type" : "integer",
-            "format" : "int64"
-          },
-          "createdKnowledgeCount" : {
-            "type" : "integer",
-            "format" : "int64"
-          },
-          "focusSeconds" : {
-            "type" : "integer",
-            "format" : "int64"
-          },
-          "focusCompletedCount" : {
-            "type" : "integer",
-            "format" : "int64"
-          }
-        }
-      },
-      "WeeklyStatsView" : {
-        "type" : "object",
-        "properties" : {
-          "days" : {
-            "type" : "array",
-            "items" : {
-              "$ref" : "#/components/schemas/Day"
-            }
-          }
-        }
-      },
-      "Daily" : {
-        "type" : "object",
-        "properties" : {
-          "date" : {
-            "type" : "string",
-            "format" : "date"
-          },
-          "nonSkipReviewEventCount" : {
-            "type" : "integer",
-            "format" : "int64"
-          },
-          "distinctReviewedKnowledgeBlockCount" : {
-            "type" : "integer",
-            "format" : "int64"
-          },
-          "firstLearningKnowledgeBlockCount" : {
-            "type" : "integer",
-            "format" : "int64"
-          },
-          "subsequentReviewKnowledgeBlockCount" : {
-            "type" : "integer",
-            "format" : "int64"
-          },
-          "createdKnowledgeBlockCount" : {
-            "type" : "integer",
-            "format" : "int64"
-          },
-          "completedTaskCount" : {
-            "type" : "integer",
-            "format" : "int64"
-          },
-          "learningCompletionCount" : {
-            "type" : "integer",
-            "format" : "int64"
-          },
-          "distinctStudiedKnowledgeBlockCount" : {
-            "type" : "integer",
-            "format" : "int64"
-          }
-        }
-      },
-      "Overview" : {
-        "type" : "object",
-        "properties" : {
-          "fileSourceCount" : {
-            "type" : "integer",
-            "format" : "int64"
-          },
-          "textSourceCount" : {
-            "type" : "integer",
-            "format" : "int64"
-          },
-          "urlSourceCount" : {
-            "type" : "integer",
-            "format" : "int64"
-          },
-          "activeKnowledgeBlockCount" : {
-            "type" : "integer",
-            "format" : "int64"
-          },
-          "activeTaskCount" : {
-            "type" : "integer",
-            "format" : "int64"
-          },
-          "todoTaskCount" : {
-            "type" : "integer",
-            "format" : "int64"
-          },
-          "inProgressTaskCount" : {
-            "type" : "integer",
-            "format" : "int64"
-          },
-          "doneTaskCount" : {
-            "type" : "integer",
-            "format" : "int64"
-          },
-          "cancelledTaskCount" : {
-            "type" : "integer",
-            "format" : "int64"
-          },
-          "newLearningCount" : {
-            "type" : "integer",
-            "format" : "int64"
-          },
-          "dueReviewCount" : {
-            "type" : "integer",
-            "format" : "int64"
-          },
-          "scheduledReviewCount" : {
-            "type" : "integer",
-            "format" : "int64"
-          },
-          "pendingLearningCount" : {
-            "type" : "integer",
-            "format" : "int64"
-          },
-          "reviewingCount" : {
-            "type" : "integer",
-            "format" : "int64"
-          },
-          "masteredCount" : {
-            "type" : "integer",
-            "format" : "int64"
-          }
-        }
-      },
-      "RatingCounts" : {
-        "type" : "object",
-        "properties" : {
-          "againCount" : {
-            "type" : "integer",
-            "format" : "int64"
-          },
-          "hardCount" : {
-            "type" : "integer",
-            "format" : "int64"
-          },
-          "goodCount" : {
-            "type" : "integer",
-            "format" : "int64"
-          },
-          "easyCount" : {
-            "type" : "integer",
-            "format" : "int64"
-          }
-        }
-      },
-      "SubjectStatsView" : {
-        "type" : "object",
-        "properties" : {
-          "subjectId" : {
-            "type" : "string",
-            "format" : "uuid"
-          },
-          "generatedAt" : {
-            "type" : "string",
-            "format" : "date-time"
-          },
-          "timeZone" : {
-            "type" : "string"
-          },
-          "from" : {
-            "type" : "string",
-            "format" : "date"
-          },
-          "to" : {
-            "type" : "string",
-            "format" : "date"
-          },
-          "overview" : {
-            "$ref" : "#/components/schemas/Overview"
-          },
-          "daily" : {
-            "type" : "array",
-            "items" : {
-              "$ref" : "#/components/schemas/Daily"
-            }
-          },
-          "ratingCounts" : {
-            "$ref" : "#/components/schemas/RatingCounts"
-          }
-        }
-      },
-      "StatsOverviewView" : {
-        "type" : "object",
-        "properties" : {
-          "activeKnowledgeBlocks" : {
-            "type" : "integer",
-            "format" : "int64"
-          },
-          "activeTasks" : {
-            "type" : "integer",
-            "format" : "int64"
-          },
-          "dueReviews" : {
-            "type" : "integer",
-            "format" : "int64"
-          },
-          "completedReviewEvents" : {
-            "type" : "integer",
-            "format" : "int64"
-          },
-          "activeSources" : {
-            "type" : "integer",
-            "format" : "int64"
-          },
-          "focusSeconds" : {
-            "type" : "integer",
-            "format" : "int64"
-          },
-          "focusCompletedCount" : {
-            "type" : "integer",
-            "format" : "int64"
-          }
-        }
-      },
-      "SourceListResponse" : {
-        "type" : "object",
-        "properties" : {
-          "items" : {
-            "type" : "array",
-            "items" : {
-              "$ref" : "#/components/schemas/SourceResponse"
-            }
-          },
-          "nextCursor" : {
-            "type" : "string"
-          },
-          "hasMore" : {
-            "type" : "boolean"
-          }
-        }
-      },
-      "CursorPageReviewStateView" : {
-        "type" : "object",
-        "properties" : {
-          "items" : {
-            "type" : "array",
-            "items" : {
-              "$ref" : "#/components/schemas/ReviewStateView"
-            }
-          },
-          "nextCursor" : {
-            "type" : "string"
-          },
-          "hasMore" : {
             "type" : "boolean"
           }
         }
@@ -6265,17 +4279,90 @@
           }
         }
       },
-      "NoteListResponse" : {
+      "LifecycleChangeItem" : {
+        "type" : "object",
+        "properties" : {
+          "seq" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "history" : {
+            "$ref" : "#/components/schemas/LifecycleHistory"
+          }
+        }
+      },
+      "LifecycleChangesResponse" : {
         "type" : "object",
         "properties" : {
           "items" : {
             "type" : "array",
             "items" : {
-              "$ref" : "#/components/schemas/NoteResponse"
+              "$ref" : "#/components/schemas/LifecycleChangeItem"
             }
           },
-          "nextCursor" : {
+          "nextSeq" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "hasMore" : {
+            "type" : "boolean"
+          }
+        }
+      },
+      "KnowledgeBlockResponse" : {
+        "type" : "object",
+        "properties" : {
+          "id" : {
+            "type" : "string",
+            "format" : "uuid"
+          },
+          "subjectId" : {
+            "type" : "string",
+            "format" : "uuid"
+          },
+          "sourceId" : {
+            "type" : "string",
+            "format" : "uuid"
+          },
+          "title" : {
             "type" : "string"
+          },
+          "content" : {
+            "type" : "string"
+          },
+          "colorOverride" : {
+            "type" : "string"
+          },
+          "version" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "createdAt" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "updatedAt" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "deletedAt" : {
+            "type" : "string",
+            "format" : "date-time"
+          }
+        }
+      },
+      "FocusSessionPage" : {
+        "type" : "object",
+        "properties" : {
+          "items" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/FocusSessionView"
+            }
+          },
+          "nextSeq" : {
+            "type" : "integer",
+            "format" : "int64"
           },
           "hasMore" : {
             "type" : "boolean"

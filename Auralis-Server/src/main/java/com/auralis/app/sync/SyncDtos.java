@@ -96,34 +96,6 @@ public final class SyncDtos {
         }
     }
 
-    public record SnapshotResponse(
-            String snapshotCursor,
-            List<?> subjects,
-            List<?> sources,
-            List<?> knowledgeBlocks,
-            List<?> tasks,
-            List<?> relations,
-            List<?> notes) {
-        public SnapshotResponse(
-                String snapshotCursor,
-                List<?> subjects,
-                List<?> sources,
-                List<?> knowledgeBlocks,
-                List<?> tasks,
-                List<?> relations) {
-            this(snapshotCursor, subjects, sources, knowledgeBlocks, tasks, relations, List.of());
-        }
-
-        public SnapshotResponse {
-            subjects = subjects == null ? List.of() : List.copyOf(subjects);
-            sources = sources == null ? List.of() : List.copyOf(sources);
-            knowledgeBlocks = knowledgeBlocks == null ? List.of() : List.copyOf(knowledgeBlocks);
-            tasks = tasks == null ? List.of() : List.copyOf(tasks);
-            relations = relations == null ? List.of() : List.copyOf(relations);
-            notes = notes == null ? List.of() : List.copyOf(notes);
-        }
-    }
-
     public record SnapshotPageResponse(
             String latestCursor,
             SyncResourceType resourceType,
