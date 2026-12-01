@@ -451,7 +451,7 @@ import {
   type RecentLearningEntry,
 } from '@/services/recentLearningTracker'
 import { validateUploadFile } from '@/utils/filePreview'
-import { computeMasteryDistribution } from '@/utils/statsMetrics'
+import { computeMasteryDistribution, dedupeActiveSubjectSources } from '@/utils/statsMetrics'
 import SubjectCreateModal, { type SubjectPopoverAnchor } from '@/components/subject/SubjectCreateModal.vue'
 import SubjectStatsPane from '@/components/subject/SubjectStatsPane.vue'
 import FileRegisterDialog from '@/components/asset/FileRegisterDialog.vue'
@@ -1037,10 +1037,31 @@ const collectDeleteImpactCounts = async (
     const raw = row.value.subjectId ?? row.value.subject_id
     return raw === subjectId
   }
+  const canonicalSources = dedupeActiveSubjectSources(
+    sourceRows
+      .filter((row) => !row.deletedAt && row.value)
+      .map((row) => {
+        const value = row.value
+        const rawSubjectId = value.subjectId ?? value.subject_id
+        return {
+          ...value,
+          id: typeof value.id === 'string' && value.id.trim() ? value.id : '',
+          subjectId: typeof rawSubjectId === 'string' ? rawSubjectId : undefined,
+          deletedAt: row.deletedAt,
+          type: (value.type ?? value.sourceType) as string | undefined,
+        }
+      }),
+    subjectId,
+  )
+  const activeTaskRows = taskRows.filter((row) => {
+    if (!matchesSubject(row)) return false
+    const status = String(row.value.status ?? '').toUpperCase()
+    return status !== 'CANCELLED'
+  })
   return {
-    fileCount: sourceRows.filter(matchesSubject).length,
+    fileCount: canonicalSources.length,
     blockCount: blockRows.filter(matchesSubject).length,
-    taskCount: taskRows.filter(matchesSubject).length,
+    taskCount: activeTaskRows.length,
     noteCount: noteRows.filter(matchesSubject).length,
   }
 }

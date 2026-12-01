@@ -62,6 +62,7 @@ import { useSyncStore } from '@/store/useSyncStore'
 import { useChatStore } from '@/store/useChatStore'
 import { useTaskStore } from '@/store/useTaskStore'
 import { useSubjectStore } from '@/store/useSubjectStore'
+import { useSourceStore } from '@/store/useSourceStore'
 import { useKnowledgeStore } from '@/store/useKnowledgeStore'
 import { useNoteStore } from '@/store/useNoteStore'
 import { usePomodoroStore } from '@/store/usePomodoroStore'
@@ -85,6 +86,7 @@ const elementLocale = computed(() => elementLocales[locale.value])
 const authStore = useAuthStore()
 const taskStore = useTaskStore()
 const subjectStore = useSubjectStore()
+const sourceStore = useSourceStore()
 const knowledgeStore = useKnowledgeStore()
 const noteStore = useNoteStore()
 const pomodoroStore = usePomodoroStore()
@@ -111,9 +113,10 @@ const connectionProjection = computed<ConnectionProjection>(() => projectConnect
 const hydrateStartupData = async (): Promise<void> => {
   const results = await Promise.allSettled([
     subjectStore.loadSubjects(),
+    sourceStore.loadSources(),
     knowledgeStore.fetchBlocks(),
     taskStore.fetchTasks(),
-    noteStore.loadLocalNotes(),
+    noteStore.fetchNotes(),
     pomodoroStore.initialize(),
   ])
   for (const result of results) {

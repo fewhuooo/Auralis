@@ -2129,3 +2129,58 @@ test('a queued A upload that returns 401 after B login cannot refresh or retry w
     releaseLocalAssetSyncQueue(userB, deviceB)
   }
 });
+
+test('useSourceStore dedupes alias sources in readLocal and keeps activeSourceFiles empty without an activeSubjectId', async () => {
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  const authStore = useAuthStore()
+  authStore.user = { id: 'user-source-scope', email: 'source-scope@example.test' }
+  authStore.serverDeviceId = 'device-source-scope'
+  const syncStore = useSyncStore()
+  const originalBackgroundSync = syncStore.requestBackgroundSync
+  syncStore.requestBackgroundSync = () => {}
+
+  try {
+    const { localDb, getLocalRepository } = await import('../src/services/localDb.ts')
+    await localDb.init()
+    const repo = await getLocalRepository(authStore.user.id, authStore.serverDeviceId)
+    await repo.upsert('SOURCE', 'src-local-alias', {
+      id: 'src-local-alias',
+      subjectId: 'subj-a',
+      type: 'FILE',
+      title: 'Notes.pdf',
+      ingestionStatus: 'READY',
+      serverSourceId: 'src-srv-alias',
+    }, { version: 1, syncStatus: 'synced' })
+    await repo.upsert('SOURCE', 'src-srv-alias', {
+      id: 'src-srv-alias',
+      subjectId: 'subj-a',
+      type: 'FILE',
+      title: 'Notes.pdf',
+      ingestionStatus: 'READY',
+    }, { version: 1, syncStatus: 'synced' })
+    await repo.upsert('SOURCE', 'src-subj-b', {
+      id: 'src-subj-b',
+      subjectId: 'subj-b',
+      type: 'TEXT',
+      title: 'Other Subject Text',
+      ingestionStatus: 'READY',
+    }, { version: 1, syncStatus: 'synced' })
+
+    const sourceStore = useSourceStore()
+    const loaded = await sourceStore.loadSources()
+    assert.equal(loaded.length, 2, 'alias pair should deduplicate while keeping sources across subjects')
+    assert.deepEqual(sourceStore.activeSourceFiles, [], 'activeSourceFiles must remain empty when no subject is focused')
+
+    const subjectSources = await sourceStore.loadLocalSourceFiles('subj-a')
+    assert.equal(subjectSources.length, 1)
+    assert.equal(sourceStore.activeSourceFiles.length, 1)
+    assert.equal(sourceStore.activeSourceFiles[0].subjectId, 'subj-a')
+
+    sourceStore.clearActiveSourceFiles()
+    await sourceStore.loadSources()
+    assert.deepEqual(sourceStore.activeSourceFiles, [], 'loadSources after clearActiveSourceFiles must keep activeSourceFiles empty')
+  } finally {
+    syncStore.requestBackgroundSync = originalBackgroundSync
+  }
+});

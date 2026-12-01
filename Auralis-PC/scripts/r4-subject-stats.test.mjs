@@ -1332,3 +1332,78 @@ test('useSubjectStore, LocalSubjectStats, and SubjectStatsPane deduplicate alias
   )
 })
 
+test('useStatsStore populates local offline fallback overview and weekly counts when dashboard API fails', async () => {
+  const { authStore, statsStore } = fixture('stats-offline-fallback')
+  const subjectId = 'stats-offline-subj'
+  const repository = await seedSubject(authStore.user.id, authStore.serverDeviceId, subjectId)
+  const nowIso = new Date().toISOString()
+  const staleIso = new Date(Date.now() - 35 * 24 * 60 * 60 * 1000).toISOString()
+
+  await repository.upsert('KNOWLEDGE_BLOCK', 'kb-week-1', {
+    id: 'kb-week-1',
+    subjectId,
+    title: 'Week Block',
+    contentMarkdown: 'body',
+    createdAt: nowIso,
+  }, { version: 1, syncStatus: 'synced' })
+  await repository.upsert('KNOWLEDGE_BLOCK', 'kb-old-1', {
+    id: 'kb-old-1',
+    subjectId,
+    title: 'Old Block',
+    contentMarkdown: 'body',
+    createdAt: staleIso,
+  }, { version: 1, syncStatus: 'synced' })
+  await repository.upsert('KNOWLEDGE_BLOCK', 'kb-deleted', {
+    id: 'kb-deleted',
+    subjectId,
+    title: 'Deleted Block',
+    contentMarkdown: 'body',
+    createdAt: nowIso,
+  }, { version: 1, syncStatus: 'synced', deletedAt: nowIso })
+
+  await repository.upsert('TASK', 'task-todo', { id: 'task-todo', subjectId, title: 'Todo', status: 'TODO' }, { version: 1, syncStatus: 'synced' })
+  await repository.upsert('TASK', 'task-prog', { id: 'task-prog', subjectId, title: 'Prog', status: 'IN_PROGRESS' }, { version: 1, syncStatus: 'synced' })
+  await repository.upsert('TASK', 'task-done', { id: 'task-done', subjectId, title: 'Done', status: 'DONE' }, { version: 1, syncStatus: 'synced' })
+  await repository.upsert('TASK', 'task-cancelled', { id: 'task-cancelled', subjectId, title: 'Cancelled', status: 'CANCELLED' }, { version: 1, syncStatus: 'synced' })
+
+  await repository.upsert('SOURCE', 'src-local-alias', {
+    id: 'src-local-alias',
+    subjectId,
+    type: 'FILE',
+    title: 'Offline Source',
+    serverSourceId: 'src-srv-alias',
+  }, { version: 1, syncStatus: 'synced' })
+  await repository.upsert('SOURCE', 'src-srv-alias', {
+    id: 'src-srv-alias',
+    subjectId,
+    type: 'FILE',
+    title: 'Offline Source',
+  }, { version: 1, syncStatus: 'synced' })
+  await repository.upsert('SOURCE', 'src-noncanonical', {
+    id: 'src-noncanonical',
+    subjectId,
+    type: 'NOTE',
+    title: 'NonCanonical',
+  }, { version: 1, syncStatus: 'synced' })
+
+  useStatsApi.getOverview = async () => {
+    throw new Error('network offline')
+  }
+  useStatsApi.getWeekly = async () => {
+    throw new Error('network offline')
+  }
+
+  await assert.rejects(() => statsStore.loadDashboard(), /network offline/)
+  assert.equal(statsStore.lastError, 'network offline')
+  assert.equal(statsStore.isLoading, false)
+  assert.equal(statsStore.overview.activeKnowledgeBlocks, 2)
+  assert.equal(statsStore.overview.activeTasks, 3)
+  assert.equal(statsStore.overview.activeSources, 1)
+  assert.equal(statsStore.weekly.days.length, 7)
+  assert.equal(
+    statsStore.weekly.days.reduce((sum, day) => sum + day.createdKnowledgeCount, 0),
+    1,
+    'only current local week active knowledge blocks should contribute to weekly createdKnowledgeCount',
+  )
+})
+

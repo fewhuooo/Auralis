@@ -933,6 +933,7 @@ export const useTaskStore = defineStore('task', () => {
     syncCurrentNow,
     loadLocalTasks,
     fetchTasks,
+    recoverOverdueTasks,
     setSelectedDay,
     addTask,
     scheduleTask,

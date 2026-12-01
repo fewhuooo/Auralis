@@ -30,6 +30,20 @@ interface LocalOcrProgressIdentity {
   progress: LocalOcrPageProgress
 }
 
+const activeDotSources = new Map<symbol, boolean>()
+let sharedDotPollTimer: ReturnType<typeof setInterval> | null = null
+let sharedDotPollTicks = 0
+let sharedDotPollInFlight = false
+
+function stopSharedDotPolling(): void {
+  if (sharedDotPollTimer !== null) {
+    clearInterval(sharedDotPollTimer)
+    sharedDotPollTimer = null
+  }
+  sharedDotPollTicks = 0
+  sharedDotPollInFlight = false
+}
+
 export const useDocumentProcessingStore = defineStore('document-processing', {
   state: () => ({
     jobs: [] as DocumentProcessingJob[],
@@ -52,6 +66,10 @@ export const useDocumentProcessingStore = defineStore('document-processing', {
   actions: {
     attachRunner(runner: DocumentJobRunner | null): void {
       this.runner = runner
+      if (!runner) {
+        activeDotSources.clear()
+        stopSharedDotPolling()
+      }
     },
     attachScheduler(scheduler: DocumentSourceScheduler | null): void {
       this.scheduler = scheduler
@@ -213,6 +231,38 @@ export const useDocumentProcessingStore = defineStore('document-processing', {
     async cancel(jobId: string): Promise<void> {
       if (!this.runner) throw new Error('DOCUMENT_JOB_RUNNER_UNAVAILABLE')
       await this.runner.cancel(jobId)
+    },
+    setProcessingDotActive(dotKey: symbol, active: boolean, needsSourceReload = false): void {
+      if (active) {
+        activeDotSources.set(dotKey, needsSourceReload)
+      } else {
+        activeDotSources.delete(dotKey)
+      }
+      if (activeDotSources.size === 0) {
+        stopSharedDotPolling()
+        return
+      }
+      if (sharedDotPollTimer === null) {
+        sharedDotPollTimer = setInterval(async () => {
+          if (!this.runner || activeDotSources.size === 0) {
+            stopSharedDotPolling()
+            return
+          }
+          if (sharedDotPollInFlight) return
+          sharedDotPollInFlight = true
+          try {
+            sharedDotPollTicks += 1
+            await this.refresh().catch(() => undefined)
+            const hasServerActive = Array.from(activeDotSources.values()).some(Boolean)
+            if (hasServerActive && sharedDotPollTicks % 2 === 0) {
+              const { useSourceStore } = await import('@/store/useSourceStore')
+              await useSourceStore().loadSources().catch(() => undefined)
+            }
+          } finally {
+            sharedDotPollInFlight = false
+          }
+        }, 2500)
+      }
     },
   },
 })

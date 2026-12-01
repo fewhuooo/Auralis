@@ -54,44 +54,26 @@ const label = computed(() => {
   return '正在解析文件'
 })
 
-let pollTimer: ReturnType<typeof setInterval> | null = null
+const dotInstanceKey = Symbol('document-processing-dot')
 
-const startPollingIfNeeded = () => {
-  if (visible.value && !failed.value) {
-    if (!pollTimer) {
-      pollTimer = setInterval(async () => {
-        if (!visible.value || failed.value) {
-          if (pollTimer) {
-            clearInterval(pollTimer)
-            pollTimer = null
-          }
-          return
-        }
-        await store.refresh().catch(() => undefined)
-        if (sourcePhase.value && sourcePhase.value !== 'READY') {
-          await sourceStore.loadSources().catch(() => undefined)
-        }
-      }, 2500)
-    }
-  } else if (pollTimer) {
-    clearInterval(pollTimer)
-    pollTimer = null
-  }
+const syncPolling = () => {
+  store.setProcessingDotActive(
+    dotInstanceKey,
+    visible.value && !failed.value,
+    Boolean(sourcePhase.value && sourcePhase.value !== 'READY'),
+  )
 }
 
-watch([visible, failed], () => {
-  startPollingIfNeeded()
+watch([visible, failed, sourcePhase], () => {
+  syncPolling()
 })
 
 onMounted(() => {
-  startPollingIfNeeded()
+  syncPolling()
 })
 
 onUnmounted(() => {
-  if (pollTimer) {
-    clearInterval(pollTimer)
-    pollTimer = null
-  }
+  store.setProcessingDotActive(dotInstanceKey, false, false)
 })
 </script>
 

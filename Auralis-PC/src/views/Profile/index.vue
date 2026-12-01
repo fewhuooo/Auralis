@@ -910,17 +910,11 @@ const handleAvatarFileSelected = async (event: Event) => {
     return
   }
 
-  const requestedUserId = authStore.user?.id
+  const generation = authStore.loginGeneration
   isAvatarBusy.value = true
   try {
-    await useAuthApi.uploadAvatar(file)
-    if (requestedUserId && authStore.user?.id === requestedUserId) {
-      if (authStore.user) {
-        authStore.user.hasAvatar = true
-      }
-      await authStore.setAvatarFromBlob(file, requestedUserId)
-      void authStore.loadAvatar()
-    }
+    await authStore.uploadAvatar(file)
+    if (authStore.loginGeneration !== generation) return
     ElNotification({
       title: t(profileMessages.avatarUpdated),
       message: t(profileMessages.avatarSynced),
@@ -928,6 +922,7 @@ const handleAvatarFileSelected = async (event: Event) => {
       duration: 2500,
     })
   } catch (err: unknown) {
+    if (authStore.loginGeneration !== generation) return
     ElNotification({
       title: t(profileMessages.avatarUploadFailed),
       message: extractErrorDetail(err, t(profileMessages.avatarUploadRetry)),
@@ -943,7 +938,6 @@ const handleAvatarFileSelected = async (event: Event) => {
 const resetAvatar = async () => {
   if (isAvatarBusy.value) return
   const generation = authStore.loginGeneration
-  const requestedUserId = authStore.user?.id
   try {
     await ElMessageBox.confirm(t(profileMessages.confirmResetAvatar), t(profileMessages.resetAvatar), {
       confirmButtonText: t(profileMessages.reset),
@@ -957,13 +951,7 @@ const resetAvatar = async () => {
 
   isAvatarBusy.value = true
   try {
-    await useAuthApi.resetAvatar()
-    if (requestedUserId && authStore.user?.id === requestedUserId && authStore.loginGeneration === generation) {
-      if (authStore.user) {
-        authStore.user.hasAvatar = false
-      }
-      await authStore.clearAvatar(requestedUserId)
-    }
+    await authStore.resetAvatar()
     if (authStore.loginGeneration !== generation) return
     ElNotification({
       title: t(profileMessages.avatarReset),
@@ -1447,9 +1435,7 @@ const loadStats = async () => {
   } catch (error: unknown) {
     if (generation !== authStore.loginGeneration) return
     statsError.value = extractErrorDetail(error, t(profileMessages.statsLoadFailed))
-    if (pomodoroStore.isReady && (pomodoroStore.pendingSessions?.length ?? 0) > 0) {
-      applyDashboardCoreStats()
-    }
+    applyDashboardCoreStats()
   }
   await localDistributionPromise
 }

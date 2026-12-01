@@ -23,7 +23,7 @@ register(`data:text/javascript;base64,${Buffer.from(loaderCode).toString('base64
 
 const ts = await import('typescript')
 const { createPinia, setActivePinia } = await import('pinia')
-const { computeMasteryDistribution } = await import('../src/utils/statsMetrics.ts')
+const { computeMasteryDistribution, dedupeActiveSubjectSources } = await import('../src/utils/statsMetrics.ts')
 const { ref } = await import('vue')
 const { t } = await import('../src/i18n.ts')
 const { useSubjectStore } = await import('../src/store/useSubjectStore.ts')
@@ -1042,7 +1042,8 @@ test('SubjectHall delete impact summary isolates active linked sources, blocks, 
   const otherSubjectId = 'other-subject-impact'
   const deletedAt = '2026-09-02T00:00:00.000Z'
 
-  await fixture.repo.upsert('SOURCE', 'src-target-1', { id: 'src-target-1', subjectId: fixture.subjectId }, { version: 1, syncStatus: 'synced' })
+  await fixture.repo.upsert('SOURCE', 'src-target-1', { id: 'src-target-1', subjectId: fixture.subjectId, type: 'FILE', serverSourceId: 'src-srv-alias' }, { version: 1, syncStatus: 'synced' })
+  await fixture.repo.upsert('SOURCE', 'src-srv-alias', { id: 'src-srv-alias', subjectId: fixture.subjectId, type: 'FILE' }, { version: 1, syncStatus: 'synced' })
   await fixture.repo.upsert('SOURCE', 'src-target-2', { id: 'src-target-2', subject_id: fixture.subjectId }, { version: 1, syncStatus: 'synced' })
   await fixture.repo.upsert('SOURCE', 'src-target-deleted', { id: 'src-target-deleted', subjectId: fixture.subjectId }, { version: 1, deletedAt, syncStatus: 'synced' })
   await fixture.repo.upsert('SOURCE', 'src-other', { id: 'src-other', subjectId: otherSubjectId }, { version: 1, syncStatus: 'synced' })
@@ -1054,6 +1055,7 @@ test('SubjectHall delete impact summary isolates active linked sources, blocks, 
   await fixture.repo.upsert('KNOWLEDGE_BLOCK', 'kb-other', { id: 'kb-other', subjectId: otherSubjectId }, { version: 1, syncStatus: 'synced' })
 
   await fixture.repo.upsert('TASK', 'task-target-1', { id: 'task-target-1', subjectId: fixture.subjectId }, { version: 1, syncStatus: 'synced' })
+  await fixture.repo.upsert('TASK', 'task-target-cancelled', { id: 'task-target-cancelled', subjectId: fixture.subjectId, status: 'CANCELLED' }, { version: 1, syncStatus: 'synced' })
   await fixture.repo.upsert('TASK', 'task-target-deleted', { id: 'task-target-deleted', subjectId: fixture.subjectId }, { version: 1, deletedAt, syncStatus: 'synced' })
   await fixture.repo.upsert('TASK', 'task-other-1', { id: 'task-other-1', subjectId: otherSubjectId }, { version: 1, syncStatus: 'synced' })
   await fixture.repo.upsert('TASK', 'task-other-2', { id: 'task-other-2', subjectId: otherSubjectId }, { version: 1, syncStatus: 'synced' })
@@ -1063,7 +1065,7 @@ test('SubjectHall delete impact summary isolates active linked sources, blocks, 
   await fixture.repo.upsert('NOTE', 'note-target-deleted', { id: 'note-target-deleted', subjectId: fixture.subjectId }, { version: 1, deletedAt, syncStatus: 'synced' })
   await fixture.repo.upsert('NOTE', 'note-other', { id: 'note-other', subjectId: otherSubjectId }, { version: 1, syncStatus: 'synced' })
 
-  const collectDeleteImpactCounts = setupCallback(hallScript, 'collectDeleteImpactCounts', {})
+  const collectDeleteImpactCounts = setupCallback(hallScript, 'collectDeleteImpactCounts', { dedupeActiveSubjectSources })
   const impact = await collectDeleteImpactCounts(fixture.repo, fixture.subjectId)
   assert.deepEqual(impact, { fileCount: 2, blockCount: 3, taskCount: 1, noteCount: 2 })
 })

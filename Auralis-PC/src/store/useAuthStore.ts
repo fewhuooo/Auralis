@@ -326,6 +326,29 @@ export const useAuthStore = defineStore(
       await deleteAvatarCache(expectedUserId)
     }
 
+    async function uploadAvatar(file: File): Promise<void> {
+      const generation = loginGeneration.value
+      const requestedUserId = user.value?.id
+      await useAuthApi.uploadAvatar(file)
+      if (loginGeneration.value !== generation || !requestedUserId || user.value?.id !== requestedUserId) {
+        return
+      }
+      user.value.hasAvatar = true
+      await setAvatarFromBlob(file, requestedUserId)
+      void loadAvatar()
+    }
+
+    async function resetAvatar(): Promise<void> {
+      const generation = loginGeneration.value
+      const requestedUserId = user.value?.id
+      await useAuthApi.resetAvatar()
+      if (loginGeneration.value !== generation || !requestedUserId || user.value?.id !== requestedUserId) {
+        return
+      }
+      user.value.hasAvatar = false
+      await clearAvatar(requestedUserId)
+    }
+
     return {
       user,
       credentials,
@@ -354,6 +377,8 @@ export const useAuthStore = defineStore(
       loadAvatar,
       setAvatarFromBlob,
       clearAvatar,
+      uploadAvatar,
+      resetAvatar,
     }
   },
   {

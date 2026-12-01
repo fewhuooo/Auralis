@@ -33,10 +33,10 @@ test('Profile connects real identity endpoints for avatar and password change', 
     readFile(new URL('../src/components/profile/ChangePasswordDialog.vue', import.meta.url), 'utf8'),
   ])
 
-  // Avatar: real endpoints, no localStorage for avatar data
-  assert.match(profileSource, /useAuthApi\.getAvatarBlob\(\)/, 'Must fetch avatar blob from server')
-  assert.match(profileSource, /useAuthApi\.uploadAvatar\(file\)/, 'Must upload avatar to server')
-  assert.match(profileSource, /useAuthApi\.resetAvatar\(\)/, 'Must reset avatar on server')
+  // Avatar: store encapsulates server upload/reset/fetch and never uses localStorage for avatar data
+  assert.match(profileSource, /useAuthApi\.getAvatarBlob\(\)/, 'Must document store avatar blob sync')
+  assert.match(profileSource, /authStore\.uploadAvatar\(file\)/, 'Must delegate avatar upload to authStore')
+  assert.match(profileSource, /authStore\.resetAvatar\(\)/, 'Must delegate avatar reset to authStore')
   assert.doesNotMatch(profileSource, /localStorage\.(getItem|setItem)\(['"]auralis_user_avatar['"]/, 'Must not store avatar in localStorage')
 
   assert.match(profileSource, /const accountName = computed\(\(\) => authStore\.username/, 'Profile displays the login username')
@@ -413,16 +413,26 @@ test('hasAvatar contract skips avatar fetch when false, queries when true, and s
     'fetchMe must clear avatar when me.hasAvatar is false and trigger loadAvatar when true',
   )
 
-  // Profile/index.vue syncs hasAvatar on upload and reset
+  // Profile delegates upload/reset to useAuthStore and useAuthStore syncs hasAvatar via API
   assert.match(
     profileSource,
-    /useAuthApi\.uploadAvatar\(file\)[\s\S]*?authStore\.user\.hasAvatar\s*=\s*true/,
-    'Profile must set authStore.user.hasAvatar = true upon avatar upload',
+    /authStore\.uploadAvatar\(file\)/,
+    'Profile must call authStore.uploadAvatar(file)',
   )
   assert.match(
     profileSource,
-    /useAuthApi\.resetAvatar\(\)[\s\S]*?authStore\.user\.hasAvatar\s*=\s*false/,
-    'Profile must set authStore.user.hasAvatar = false upon avatar reset',
+    /authStore\.resetAvatar\(\)/,
+    'Profile must call authStore.resetAvatar()',
+  )
+  assert.match(
+    storeSource,
+    /async\s+function\s+uploadAvatar[\s\S]*?useAuthApi\.uploadAvatar\(file\)[\s\S]*?user\.value\.hasAvatar\s*=\s*true/,
+    'useAuthStore.uploadAvatar must call useAuthApi.uploadAvatar and set user.value.hasAvatar = true',
+  )
+  assert.match(
+    storeSource,
+    /async\s+function\s+resetAvatar[\s\S]*?useAuthApi\.resetAvatar\(\)[\s\S]*?user\.value\.hasAvatar\s*=\s*false/,
+    'useAuthStore.resetAvatar must call useAuthApi.resetAvatar and set user.value.hasAvatar = false',
   )
 })
 

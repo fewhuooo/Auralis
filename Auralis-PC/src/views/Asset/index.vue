@@ -832,7 +832,6 @@ import { useNoteStore } from '@/store/useNoteStore'
 import { useSourceStore } from '@/store/useSourceStore'
 import { useSubjectStore } from '@/store/useSubjectStore'
 import { sourcePhaseLabel } from '@/utils/documentProcessingStatus'
-import { isSafeExternalHttpUrl } from '@/utils/externalLink'
 import {
   getFileExtension,
   SUPPORTED_UPLOAD_EXTENSIONS,
@@ -1794,39 +1793,19 @@ async function runCtxExportItems(items: ExplorerItem[]) {
     }
 
     try {
-      const resolved = await assetStore.resolveLocalFile(source.assetId, {
+      const resolved = await assetStore.resolveSourceInput(source.assetId, {
         allowCloudFallbackOnCorruption: true,
       })
       if (isExportScopeStale()) {
-        resolved?.cleanup()
+        resolved.cleanup()
         return
       }
-      if (resolved) {
-        try {
-          triggerBlobDownload(resolved.file, buildDownloadFilename(source, resolved.file.name))
-          exported += 1
-        } finally {
-          resolved.cleanup()
-        }
-        continue
+      try {
+        triggerBlobDownload(resolved.file, buildDownloadFilename(source, resolved.file.name))
+        exported += 1
+      } finally {
+        resolved.cleanup()
       }
-
-      const download = await assetStore.downloadAssetInfo(source.assetId)
-      if (isExportScopeStale()) return
-      const safeUrl = isSafeExternalHttpUrl(download.url)
-      if (!safeUrl) {
-        failedNames.push(source.name)
-        continue
-      }
-
-      const response = await fetch(safeUrl)
-      if (isExportScopeStale()) return
-      if (!response.ok) throw new Error(`HTTP ${response.status}`)
-
-      const blob = await response.blob()
-      if (isExportScopeStale()) return
-      triggerBlobDownload(blob, buildDownloadFilename(source, download.originalName))
-      exported += 1
     } catch {
       if (isExportScopeStale()) return
       failedNames.push(source.name)

@@ -8,6 +8,7 @@ import { validateUploadFile } from '@/utils/filePreview'
 import { uuidv7 } from '@/utils/uuid'
 import { getOrCreateLocalAssetService } from '@/services/localAssetService'
 import type { LocalAssetFileReadResult } from '@/services/localAssetService'
+import { isSafeExternalHttpUrl } from '@/utils/externalLink'
 import { useSyncStore } from '@/store/useSyncStore'
 
 export interface PendingAssetUpload {
@@ -193,18 +194,31 @@ export const useAssetStore = defineStore('asset', () => {
     return local
   }
 
-  async function resolveSourceInput(assetId: string): Promise<AssetInput> {
+  async function resolveSourceInput(
+    assetId: string,
+    options?: { allowCloudFallbackOnCorruption?: boolean; signal?: AbortSignal },
+  ): Promise<AssetInput> {
     const owner = requireOwner()
-    const local = await resolveLocalFile(assetId)
+    const local = await resolveLocalFile(assetId, {
+      allowCloudFallbackOnCorruption: options?.allowCloudFallbackOnCorruption,
+    })
     assertOwner(owner)
     if (local) return local
 
     const { url, originalName, mimeType } = await downloadAssetInfo(assetId, owner)
     assertOwner(owner)
-    const response = await fetch(url).catch(() => { throw new Error('NETWORK_OFFLINE') })
+    const safeUrl = isSafeExternalHttpUrl(url)
+    if (!safeUrl) throw new Error('ASSET_UNSAFE_DOWNLOAD_URL')
+    const response = await fetch(safeUrl, { signal: options?.signal }).catch((error: unknown) => {
+      if (error instanceof Error && error.name === 'AbortError') throw error
+      throw new Error('NETWORK_OFFLINE')
+    })
     assertOwner(owner)
     if (!response.ok) throw new Error(`ASSET_DOWNLOAD_FAILED_${response.status}`)
-    const blob = await response.blob().catch(() => { throw new Error('NETWORK_OFFLINE') })
+    const blob = await response.blob().catch((error: unknown) => {
+      if (error instanceof Error && error.name === 'AbortError') throw error
+      throw new Error('NETWORK_OFFLINE')
+    })
     assertOwner(owner)
     return {
       file: new File([blob], originalName, { type: mimeType }),

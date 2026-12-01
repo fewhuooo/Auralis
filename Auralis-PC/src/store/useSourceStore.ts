@@ -9,6 +9,7 @@ import { withLocalAssetLifecycleLock } from '@/services/localAssetLifecycleLock'
 import type { LocalRepository } from '@/services/localRepository'
 import { getOrCreateLocalSourceDraftService } from '@/services/localSourceDraftService'
 import { mapSourceView, sortSources, type SourceFileModel } from '@/services/domainMappers'
+import { dedupeActiveSubjectSources } from '@/utils/statsMetrics'
 import { uuidv7 } from '@/utils/uuid'
 import { useSyncStore } from '@/store/useSyncStore'
 import { createStableMutation } from '@/services/offlineWritePolicy'
@@ -78,10 +79,11 @@ export const useSourceStore = defineStore('source', () => {
   async function readLocal(subjectId?: string): Promise<SourceFileModel[]> {
     const repo = await repository()
     const rows = await repo.list<SourceView>('SOURCE', { includeDeleted: false })
-    return sortSources(rows
+    const mapped = sortSources(rows
       .map((row) => asSourceDto(row.value))
       .filter((value): value is SourceView => value !== null && (!subjectId || value.subjectId === subjectId))
       .map(mapSourceView))
+    return dedupeActiveSubjectSources(mapped, subjectId)
   }
 
   async function reactivateRestoredOverviewScopes(models: SourceFileModel[]): Promise<void> {
@@ -138,7 +140,7 @@ export const useSourceStore = defineStore('source', () => {
     if (focusId) {
       activeSourceFiles.value = sorted.filter((source) => source.subjectId === focusId)
     } else {
-      activeSourceFiles.value = sorted
+      activeSourceFiles.value = []
     }
   }
 

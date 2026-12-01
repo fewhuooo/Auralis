@@ -222,6 +222,9 @@ export const useNoteStore = defineStore('note', () => {
     return current
   }
 
+  let noteLoadSeq = 0
+  let loadRequestSeq = 0
+
   async function resolveScope(): Promise<{ repo: LocalRepository; userId: string; serverDeviceId: string }> {
     const authStore = useAuthStore()
     if (!authStore.user?.id || !authStore.serverDeviceId) {
@@ -301,6 +304,7 @@ export const useNoteStore = defineStore('note', () => {
       })
       if (authStore.loginGeneration !== generation) return toNoteItem(model, 'synced')
       const created = toNoteItem(model, 'pending_create')
+      noteLoadSeq += 1
       upsertInMemory(created)
       publishProjectionChange({ resourceTypes: new Set(['NOTE']), origin: 'note', subjectId: model.subjectId })
       useSyncStore().requestBackgroundSync('write')
@@ -387,6 +391,7 @@ export const useNoteStore = defineStore('note', () => {
       })
       if (authStore.loginGeneration !== generation) return null
       const updated = toNoteItem(model, 'pending_update')
+      noteLoadSeq += 1
       upsertInMemory(updated)
       publishProjectionChange({
         resourceTypes: new Set(['NOTE']),
@@ -404,6 +409,8 @@ export const useNoteStore = defineStore('note', () => {
   }
 
   watch(() => useAuthStore().loginGeneration, () => {
+    noteLoadSeq += 1
+    loadRequestSeq += 1
     notes.value = []
     pendingAiUpdates.value = {}
     noteConflicts.value = {}
@@ -429,10 +436,15 @@ export const useNoteStore = defineStore('note', () => {
       && authStore.serverDeviceId === serverDeviceId
 
     if (!userId || !serverDeviceId) {
+      noteLoadSeq += 1
+      loadRequestSeq += 1
       notes.value = []
       noteConflicts.value = {}
+      isLoading.value = false
       return []
     }
+    const reqSeq = ++loadRequestSeq
+    const seq = ++noteLoadSeq
     isLoading.value = true
     try {
       const repo = await getLocalRepository(userId, serverDeviceId)
@@ -441,6 +453,7 @@ export const useNoteStore = defineStore('note', () => {
         repo.listUnresolved('NOTE'),
       ])
       if (!isCurrentScope()) return []
+      if (seq !== noteLoadSeq) return notes.value
 
       const rowsById = new Map(rows.map((row) => [row.id, row]))
       const pendingTypes = new Map(unresolved.map((m) => [m.resourceId, m.mutationType as 'CREATE' | 'UPDATE' | 'DELETE']))
@@ -479,11 +492,22 @@ export const useNoteStore = defineStore('note', () => {
       return sorted
     } catch (error) {
       if (!isCurrentScope()) return []
+      if (seq !== noteLoadSeq) return notes.value
       lastError.value = error instanceof Error ? error.message : '笔记本地缓存加载失败'
       return notes.value
     } finally {
-      if (isCurrentScope()) isLoading.value = false
+      if (isCurrentScope() && reqSeq === loadRequestSeq) isLoading.value = false
     }
+  }
+
+  async function fetchNotes(): Promise<NoteItem[]> {
+    const authStore = useAuthStore()
+    const generation = authStore.loginGeneration
+    const local = await loadLocalNotes()
+    if (authStore.loginGeneration === generation && authStore.isAuthenticated) {
+      useSyncStore().requestBackgroundSync('read')
+    }
+    return local
   }
 
   function notesForSubject(subjectId: string): NoteItem[] {
@@ -614,6 +638,7 @@ export const useNoteStore = defineStore('note', () => {
       const nextConflicts = { ...noteConflicts.value }
       delete nextConflicts[noteId]
       noteConflicts.value = nextConflicts
+      noteLoadSeq += 1
       if (resolved.deletedAt !== null) {
         notes.value = notes.value.filter((item) => item.id !== noteId)
         publishProjectionChange({ resourceTypes: new Set(['NOTE']), origin: 'note' })
@@ -660,6 +685,7 @@ export const useNoteStore = defineStore('note', () => {
       })
       if (authStore.loginGeneration !== generation) return true
 
+      noteLoadSeq += 1
       notes.value = notes.value.filter((item) => item.id !== noteId)
       const nextPending = { ...pendingAiUpdates.value }
       delete nextPending[noteId]
@@ -858,6 +884,7 @@ export const useNoteStore = defineStore('note', () => {
     isSaving,
     lastError,
     loadLocalNotes,
+    fetchNotes,
     notesForSubject,
     getNoteById,
     getSubjectAiNote,

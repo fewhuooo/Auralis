@@ -1051,7 +1051,12 @@ async function hydrateLocalCollections(): Promise<void> {
   try {
     const [sourcesResult, tasksResult] = await Promise.allSettled([
       sourceStore.refreshLocalProjection({ userId, serverDeviceId: deviceId }),
-      taskStore.loadLocalTasks(),
+      (async () => {
+        await taskStore.loadLocalTasks()
+        if (typeof taskStore.recoverOverdueTasks === 'function') {
+          await taskStore.recoverOverdueTasks()
+        }
+      })(),
     ])
     if (!isComponentMounted || accountKey() !== targetKey || authStore.loginGeneration !== targetGeneration) {
       return
