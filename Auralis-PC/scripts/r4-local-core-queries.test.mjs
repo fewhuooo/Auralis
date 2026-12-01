@@ -1,0 +1,494 @@
+import assert from 'node:assert/strict'
+import { register } from 'node:module'
+import { test } from 'node:test'
+
+const srcRootUrl = new URL('../src/', import.meta.url).href
+const loaderCode = `
+export async function resolve(specifier, context, nextResolve) {
+  if (specifier.startsWith('@/')) {
+    const subPath = specifier.slice(2)
+    const withExt = subPath.endsWith('.ts') ? subPath : subPath + '.ts'
+    return nextResolve(new URL(withExt, '${srcRootUrl}').href, context)
+  }
+  if ((specifier.startsWith('./') || specifier.startsWith('../'))
+    && context.parentURL && !/\\.(?:ts|js|mjs|json)$/.test(specifier)) {
+    return nextResolve(new URL(specifier + '.ts', context.parentURL).href, context)
+  }
+  return nextResolve(specifier, context)
+}
+`
+register(`data:text/javascript;base64,${Buffer.from(loaderCode).toString('base64')}`, import.meta.url)
+
+const { createRawTestSqlite, createTestSqlDatabase } = await import('./helpers/sqliteTestAdapter.mjs')
+const {
+  LocalQueryService,
+  LOCAL_CORE_SCHEMA_VERSION,
+  computeKnowledgeBlockContentHashSync,
+  computeSubjectInputFingerprintSync,
+  createStructuredLocalSchema,
+} = await import('../../packages/local-core/src/index.ts')
+const { LocalRepository } = await import('../src/services/localRepository.ts')
+const { ReviewRepository } = await import('../src/services/reviewRepository.ts')
+const { FocusSessionRepository } = await import('../src/services/focusSessionRepository.ts')
+const { LocalSubjectStats } = await import('../src/services/localSubjectStats.ts')
+
+test('v14 database upgrades to v15 structured schema while preserving overview cache and migration history', async () => {
+  const sqlite = createRawTestSqlite()
+  try {
+    await sqlite.execute('CREATE TABLE local_schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)')
+    await sqlite.execute('INSERT INTO local_schema_migrations (version, applied_at) VALUES ($1, $2)', [14, '2026-10-01T00:00:00.000Z'])
+    await sqlite.execute(
+      `CREATE TABLE sync_metadata (
+        user_id TEXT NOT NULL, device_id TEXT NOT NULL, cursor TEXT, reset_required INTEGER NOT NULL DEFAULT 0, schema_version INTEGER NOT NULL DEFAULT 14,
+        PRIMARY KEY (user_id, device_id)
+      )`,
+    )
+    await sqlite.execute("INSERT INTO sync_metadata VALUES ('user-1', 'dev-1', 'cur-old', 0, 14)")
+    await sqlite.execute(
+      `CREATE TABLE local_resource_records (
+        user_id TEXT NOT NULL, resource_type TEXT NOT NULL, resource_id TEXT NOT NULL,
+        version INTEGER NOT NULL DEFAULT 0, deleted_at TEXT, sync_status TEXT NOT NULL DEFAULT 'synced', payload TEXT NOT NULL,
+        PRIMARY KEY (user_id, resource_type, resource_id)
+      )`,
+    )
+    await sqlite.execute(
+      `CREATE TABLE local_review_records (
+        user_id TEXT NOT NULL, device_id TEXT NOT NULL, knowledge_block_id TEXT NOT NULL, subject_id TEXT NOT NULL,
+        local_revision INTEGER NOT NULL DEFAULT 0, server_knowledge_block_version INTEGER NOT NULL DEFAULT 0, content_hash TEXT NOT NULL,
+        state_json TEXT NOT NULL, history_json TEXT, is_presence_marker INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL,
+        PRIMARY KEY (user_id, device_id, knowledge_block_id)
+      )`,
+    )
+    await sqlite.execute(
+      `CREATE TABLE pomodoro_focus_sessions (
+        user_id TEXT NOT NULL, device_id TEXT NOT NULL, client_session_id TEXT NOT NULL,
+        task_id TEXT, started_at TEXT NOT NULL, ended_at TEXT NOT NULL, duration_seconds INTEGER NOT NULL,
+        completed INTEGER NOT NULL, sync_status TEXT NOT NULL, created_at TEXT NOT NULL, synced_at TEXT,
+        PRIMARY KEY (user_id, device_id, client_session_id)
+      )`,
+    )
+    await sqlite.execute(
+      `CREATE TABLE ai_overview_cache (
+        user_id TEXT NOT NULL, device_id TEXT NOT NULL, scope_type TEXT NOT NULL, scope_id TEXT NOT NULL, revision_key TEXT NOT NULL,
+        schema_version INTEGER NOT NULL DEFAULT 2, title TEXT NOT NULL, outline_markdown TEXT, summary_markdown TEXT,
+        outline_generated_at TEXT, summary_generated_at TEXT, input_fingerprint TEXT, status TEXT NOT NULL, error_code TEXT,
+        error_detail TEXT, updated_at TEXT NOT NULL,
+        PRIMARY KEY (user_id, device_id, scope_type, scope_id, revision_key)
+      )`,
+    )
+    await sqlite.execute(
+      `INSERT INTO ai_overview_cache VALUES ('user-1', 'dev-1', 'SUBJECT', 'sub-1', 'subject-v1', 2, 'Keep Overview', 'out', 'sum', NULL, NULL, 'fp-1', 'READY', NULL, NULL, '2026-10-01T00:00:00.000Z')`,
+    )
+
+    await createStructuredLocalSchema(sqlite)
+
+    const tables = new Set(
+      sqlite.raw.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((row) => row.name),
+    )
+    assert.equal(tables.has('local_resource_records'), false)
+    assert.equal(tables.has('local_review_records'), false)
+    assert.equal(tables.has('pomodoro_focus_sessions'), false)
+    for (const expectedTable of [
+      'subjects',
+      'sources',
+      'knowledge_blocks',
+      'tasks',
+      'notes',
+      'relations',
+      'assets',
+      'review_states',
+      'review_lifecycle_reviews',
+      'review_lifecycle_commands',
+      'focus_sessions',
+      'sync_metadata',
+    ]) {
+      assert.ok(tables.has(expectedTable), `Expected v15 structured table ${expectedTable}`)
+    }
+    const syncCols = sqlite.raw.prepare('PRAGMA table_info(sync_metadata)').all().map((row) => row.name)
+    assert.ok(syncCols.includes('focus_sync_seq'))
+    assert.ok(syncCols.includes('review_sync_seq'))
+    assert.equal(sqlite.raw.prepare('SELECT count(*) AS count FROM sync_metadata').get().count, 0)
+    assert.equal(sqlite.raw.prepare('SELECT title FROM ai_overview_cache WHERE scope_id = ?').get('sub-1')?.title, 'Keep Overview')
+    const versions = sqlite.raw.prepare('SELECT version FROM local_schema_migrations ORDER BY version').all().map((row) => row.version)
+    assert.deepEqual(versions, [14, LOCAL_CORE_SCHEMA_VERSION])
+  } finally {
+    sqlite.close()
+  }
+})
+
+test('LocalQueryService classifies 4 mutually exclusive review states with offset dueAt, drift, and cross-subject guard', async () => {
+  const sqlite = await createTestSqlDatabase()
+  try {
+    const userId = 'q-user'
+    const deviceId = 'q-dev'
+    const repo = new LocalRepository(userId, deviceId, { sql: sqlite, now: () => '2026-10-08T00:00:00.000Z' })
+    const reviewRepo = new ReviewRepository(sqlite)
+    const query = new LocalQueryService(sqlite)
+
+    await repo.upsert('SUBJECT', 'sub-a', { id: 'sub-a', name: 'Math', createdAt: '2026-10-01T00:00:00.000Z', updatedAt: '2026-10-01T00:00:00.000Z' }, { version: 1 })
+    await repo.upsert('SUBJECT', 'sub-deleted', { id: 'sub-deleted', name: 'Old' }, { version: 1, deletedAt: '2026-10-02T00:00:00.000Z' })
+
+    const makeBlock = async (id, subjectId, content, deletedAt = null) => {
+      await repo.upsert(
+        'KNOWLEDGE_BLOCK',
+        id,
+        { id, subjectId, title: id, content, createdAt: '2026-10-08T01:00:00.000Z', updatedAt: '2026-10-08T01:00:00.000Z' },
+        { version: 1, deletedAt },
+      )
+    }
+
+    await makeBlock('kb-unlearned', 'sub-a', 'never studied')
+    await makeBlock('kb-drifted', 'sub-a', 'updated content')
+    await makeBlock('kb-due-offset', 'sub-a', 'due via offset')
+    await makeBlock('kb-due-pending', 'sub-a', 'due via pending selection')
+    await makeBlock('kb-scheduled-cross', 'sub-a', 'moved cross-subject')
+    await makeBlock('kb-mastered', 'sub-a', 'mastered content')
+    await makeBlock('kb-deleted', 'sub-a', 'deleted', '2026-10-08T01:00:00.000Z')
+    await makeBlock('kb-orphan', 'sub-deleted', 'under deleted subject')
+
+    const nowMs = Date.parse('2026-10-08T03:00:00.000Z')
+    const saveState = async (kbId, recordSubjectId, hash, overrides = {}, effectiveReviews = []) => {
+      await reviewRepo.saveReviewRecord(sqlite, userId, deviceId, {
+        knowledgeBlockId: kbId,
+        subjectId: recordSubjectId,
+        localRevision: 1,
+        serverKnowledgeBlockVersion: 1,
+        contentHash: hash,
+        state: {
+          knowledgeBlockId: kbId,
+          dueAt: '2026-10-08T10:00:00+08:00',
+          version: 1,
+          knowledgeBlockVersion: 1,
+          needsLearning: false,
+          mastered: false,
+          stableSuccessCount: 1,
+          nextReviewStage: 'CROSS_DAY',
+          lastPracticeAt: '2026-10-07T00:00:00.000Z',
+          lastReviewId: null,
+          pendingReviewId: null,
+          contentHash: hash,
+          ...overrides,
+        },
+        history: [],
+        effectiveReviews,
+        historyImported: true,
+        canonicalAnchor: null,
+        isPresenceMarker: false,
+        updatedAt: '2026-10-08T01:00:00.000Z',
+      })
+    }
+
+    await saveState('kb-drifted', 'sub-a', computeKnowledgeBlockContentHashSync({ content: 'stale content' }))
+    await saveState('kb-due-offset', 'sub-a', computeKnowledgeBlockContentHashSync({ content: 'due via offset' }))
+    await saveState(
+      'kb-due-pending',
+      'sub-a',
+      computeKnowledgeBlockContentHashSync({ content: 'due via pending selection' }),
+      { dueAt: '2026-12-01T00:00:00.000Z', pendingReviewId: 'rev-1' },
+      [{
+        reviewId: 'rev-1',
+        selectedRating: 'GOOD',
+        effectiveRating: null,
+        selectedAt: '2026-10-08T02:00:00.000Z',
+        resolvedAt: null,
+        resolution: null,
+        schedulingBaseline: {
+          dueAt: '2026-10-08T02:00:00.000Z',
+          mastered: false,
+          intervalSeconds: 3600,
+          nextReviewStage: 'CROSS_DAY',
+          stableSuccessCount: 1,
+          needsLearning: false,
+        },
+      }],
+    )
+    // Stale pending selection from another subject MUST NOT count as due when dueAt is in the future
+    await saveState(
+      'kb-scheduled-cross',
+      'sub-old',
+      computeKnowledgeBlockContentHashSync({ content: 'moved cross-subject' }),
+      { dueAt: '2026-12-01T00:00:00.000Z', pendingReviewId: 'rev-old' },
+      [{
+        reviewId: 'rev-old',
+        selectedRating: 'GOOD',
+        effectiveRating: null,
+        selectedAt: '2026-10-08T02:00:00.000Z',
+        resolvedAt: null,
+        resolution: null,
+        schedulingBaseline: {
+          dueAt: '2026-10-08T02:00:00.000Z',
+          mastered: false,
+          intervalSeconds: 3600,
+          nextReviewStage: 'CROSS_DAY',
+          stableSuccessCount: 1,
+          needsLearning: false,
+        },
+      }],
+    )
+    await saveState('kb-mastered', 'sub-a', computeKnowledgeBlockContentHashSync({ content: 'mastered content' }), {
+      mastered: true,
+      stableSuccessCount: 3,
+      dueAt: '2026-10-01T00:00:00.000Z',
+    })
+
+    const summary = await query.getAllSubjectsReviewSummary(userId, deviceId, nowMs)
+    assert.deepEqual(summary['sub-a'], {
+      dueCount: 2,
+      pendingLearningCount: 2,
+      reviewingCount: 3,
+      masteredCount: 1,
+      totalCount: 6,
+    })
+    assert.equal(summary['sub-deleted'], undefined)
+
+    const dueOnly = await query.getAllSubjectsDueSummary(userId, deviceId, nowMs)
+    assert.deepEqual(dueOnly['sub-a'], { dueCount: 2, pendingLearningCount: 2 })
+  } finally {
+    sqlite.close()
+  }
+})
+
+test('LocalQueryService.getSubjectStats and LocalSubjectStats.compute agree on sources, tasks, and review stats', async () => {
+  const sqlite = await createTestSqlDatabase()
+  try {
+    const userId = 'stats-user'
+    const deviceId = 'stats-dev'
+    const repo = new LocalRepository(userId, deviceId, { sql: sqlite })
+    const reviewRepo = new ReviewRepository(sqlite)
+    const query = new LocalQueryService(sqlite)
+
+    await repo.upsert('SUBJECT', 'sub-1', { id: 'sub-1', name: 'Physics' }, { version: 1 })
+    await repo.upsert('SOURCE', 'src-local-1', { id: 'src-local-1', subjectId: 'sub-1', type: 'FILE', title: 'Ch1', localSourceId: 'local-1' }, { version: 1 })
+    await repo.upsert('SOURCE', 'src-server-alias', { id: 'src-server-alias', subjectId: 'sub-1', type: 'FILE', title: 'Ch1', localSourceId: 'local-1' }, { version: 1 })
+    await repo.upsert('SOURCE', 'src-url', { id: 'src-url', subjectId: 'sub-1', type: 'URL', title: 'Docs' }, { version: 1 })
+    await repo.upsert('KNOWLEDGE_BLOCK', 'kb-1', { id: 'kb-1', subjectId: 'sub-1', title: 'Kinematics', content: 'v = dx/dt', createdAt: new Date().toISOString() }, { version: 1 })
+    await repo.upsert('TASK', 'task-done', { id: 'task-done', subjectId: 'sub-1', title: 'Solved', status: 'completed', completedAt: new Date().toISOString() }, { version: 1 })
+    await repo.upsert('TASK', 'task-todo', { id: 'task-todo', subjectId: 'sub-1', title: 'Pending', status: 'pending' }, { version: 1 })
+    await repo.upsert('TASK', 'task-cancelled', { id: 'task-cancelled', subjectId: 'sub-1', title: 'Drop', status: 'CANCELLED' }, { version: 1 })
+
+    const nowIso = new Date().toISOString()
+    await reviewRepo.saveReviewRecord(sqlite, userId, deviceId, {
+      knowledgeBlockId: 'kb-1',
+      subjectId: 'sub-1',
+      localRevision: 1,
+      serverKnowledgeBlockVersion: 1,
+      contentHash: computeKnowledgeBlockContentHashSync({ content: 'v = dx/dt' }),
+      state: {
+        knowledgeBlockId: 'kb-1',
+        dueAt: '2099-01-01T00:00:00.000Z',
+        version: 1,
+        knowledgeBlockVersion: 1,
+        needsLearning: false,
+        mastered: false,
+        stableSuccessCount: 1,
+        nextReviewStage: 'CROSS_DAY',
+        lastPracticeAt: nowIso,
+        lastReviewId: 'rev-1',
+        pendingReviewId: null,
+        contentHash: computeKnowledgeBlockContentHashSync({ content: 'v = dx/dt' }),
+      },
+      history: [{
+        commandId: 'cmd-1',
+        clientCommandId: 'cc-1',
+        action: 'LEARNING_COMPLETED',
+        occurredAt: nowIso,
+        baseVersion: 0,
+        knowledgeBlockVersion: 1,
+      }],
+      effectiveReviews: [{
+        reviewId: 'rev-1',
+        selectedRating: 'GOOD',
+        effectiveRating: 'EASY',
+        selectedAt: nowIso,
+        resolvedAt: nowIso,
+        resolution: 'USER_CONFIRMED',
+      }],
+      historyImported: true,
+      canonicalAnchor: null,
+      isPresenceMarker: false,
+      updatedAt: nowIso,
+    })
+
+    const fromService = await query.getSubjectStats(userId, deviceId, 'sub-1', 7, 'Asia/Shanghai')
+    const fromFacade = await LocalSubjectStats.compute(sqlite, userId, deviceId, 'sub-1', 7, 'Asia/Shanghai', repo)
+
+    assert.equal(fromService.overview.fileSourceCount, 1)
+    assert.equal(fromService.overview.urlSourceCount, 1)
+    assert.equal(fromService.overview.todoTaskCount, 1)
+    assert.equal(fromService.overview.doneTaskCount, 1)
+    assert.equal(fromService.overview.cancelledTaskCount, 1)
+    assert.equal(fromService.overview.activeTaskCount, 2)
+    assert.equal(fromService.overview.reviewingCount, 1)
+    assert.equal(fromService.ratingCounts.easyCount, 1)
+    assert.equal(fromService.historyCoverage, 'COMPLETE')
+    assert.deepEqual(fromFacade.overview, fromService.overview)
+    assert.deepEqual(fromFacade.ratingCounts, fromService.ratingCounts)
+    assert.equal(fromFacade.daily.length, 7)
+  } finally {
+    sqlite.close()
+  }
+})
+
+test('Option A getTodayFocusStats aggregates multi-device sessions in IANA timeZone plus active local timer', async () => {
+  const sqlite = await createTestSqlDatabase()
+  try {
+    const userId = 'focus-user'
+    const deviceId = 'pc-device'
+    const focusRepo = new FocusSessionRepository(userId, deviceId, { sql: sqlite, now: () => '2026-10-08T16:30:00.000Z' })
+    const query = new LocalQueryService(sqlite)
+    const runtime = {
+      phase: 'focus',
+      completedInCycle: 0,
+      phaseDurationSeconds: 1500,
+      elapsedBeforeRunMs: 15_000,
+      runStartedAtMs: Date.parse('2026-10-08T17:59:00.000Z'),
+      activeSession: { clientSessionId: 'active-1', taskId: null, startedAt: '2026-10-08T17:58:00.000Z' },
+      durations: { focusDurationSeconds: 1500, breakDurationSeconds: 300, longBreakDurationSeconds: 900 },
+    }
+
+    // 2026-10-08T15:30:00Z = 2026-10-09 00:30:00 in Asia/Tokyo (same Tokyo day)
+    await focusRepo.finalize(runtime, {
+      clientSessionId: 'local-1',
+      taskId: null,
+      startedAt: '2026-10-08T15:25:00.000Z',
+      endedAt: '2026-10-08T15:30:00.000Z',
+      durationSeconds: 120,
+      completed: true,
+    })
+    // Incomplete session still counts completedSeconds, not completedCount
+    await focusRepo.finalize(runtime, {
+      clientSessionId: 'local-2',
+      taskId: null,
+      startedAt: '2026-10-08T15:40:00.000Z',
+      endedAt: '2026-10-08T15:41:00.000Z',
+      durationSeconds: 45,
+      completed: false,
+    })
+    // Previous Tokyo day (2026-10-08T14:59:00Z = 2026-10-08 23:59:00 JST) must be excluded
+    await focusRepo.upsertFromServer([
+      {
+        id: 'srv-yesterday',
+        userSeq: 1,
+        clientSessionId: 'mobile-old',
+        taskId: null,
+        startedAt: '2026-10-08T14:50:00.000Z',
+        endedAt: '2026-10-08T14:59:00.000Z',
+        durationSeconds: 500,
+        completed: true,
+      },
+      {
+        id: 'srv-today',
+        userSeq: 2,
+        clientSessionId: 'mobile-today',
+        taskId: null,
+        startedAt: '2026-10-08T16:00:00.000Z',
+        endedAt: '2026-10-08T16:10:00.000Z',
+        durationSeconds: 300,
+        completed: true,
+      },
+    ])
+    const otherFocusRepo = new FocusSessionRepository('other-user', 'other-dev', { sql: sqlite })
+    await otherFocusRepo.finalize(runtime, {
+      clientSessionId: 'other-sess',
+      taskId: null,
+      startedAt: '2026-10-08T16:00:00.000Z',
+      endedAt: '2026-10-08T16:15:00.000Z',
+      durationSeconds: 900,
+      completed: true,
+    })
+
+    // Query at 2026-10-08T18:00:00Z (= 2026-10-09 03:00 JST); running timer elapsed = 15s + 60s = 75s
+    const stats = await query.getTodayFocusStats(userId, deviceId, 'Asia/Tokyo', {
+      nowMs: Date.parse('2026-10-08T18:00:00.000Z'),
+    })
+    assert.deepEqual(stats, {
+      date: '2026-10-09',
+      timeZone: 'Asia/Tokyo',
+      completedCount: 2,
+      completedSeconds: 465,
+      activeRunningSeconds: 75,
+      totalSeconds: 540,
+    })
+  } finally {
+    sqlite.close()
+  }
+})
+
+test('getDashboardSummary, searchLocal, and getSubjectOverviewStaleness work on structured tables', async () => {
+  const sqlite = await createTestSqlDatabase()
+  try {
+    const userId = 'dash-user'
+    const deviceId = 'dash-dev'
+    const repo = new LocalRepository(userId, deviceId, { sql: sqlite })
+    const query = new LocalQueryService(sqlite)
+
+    await repo.upsert('SUBJECT', 'sub-1', { id: 'sub-1', name: '100% Algebra', updatedAt: '2026-10-08T01:00:00.000Z' }, { version: 1 })
+    await repo.upsert('NOTE', 'note-1', { id: 'note-1', subjectId: 'sub-1', title: 'Matrix_Notes', content: 'eigenvalue', updatedAt: '2026-10-08T02:00:00.000Z' }, { version: 1 })
+    await repo.upsert('SOURCE', 'src-1', {
+      id: 'src-1',
+      subjectId: 'sub-1',
+      type: 'FILE',
+      title: 'Book.pdf',
+      ingestionStatus: 'READY',
+      ingestionRevision: 'rev-1',
+      updatedAt: '2026-10-08T02:00:00.000Z',
+    }, { version: 1 })
+
+    const literalSearch = await query.searchLocal(userId, { query: '100%' })
+    assert.deepEqual(literalSearch.items.map((item) => item.id), ['sub-1'])
+
+    const underscoreSearch = await query.searchLocal(userId, { query: 'Matrix_Notes', subjectId: 'sub-1' })
+    assert.deepEqual(underscoreSearch.items.map((item) => item.id), ['note-1'])
+
+    // 1. Not yet generated
+    await sqlite.execute(
+      `INSERT INTO ai_overview_cache
+        (user_id, device_id, scope_type, scope_id, revision_key, schema_version, title, outline_markdown, summary_markdown, status, updated_at)
+       VALUES ($1, $2, 'FILE', 'src-1', 'rev-1', 2, 'Book', '# Outline', 'Summary', 'READY', '2026-10-08T02:00:00.000Z')`,
+      [userId, deviceId],
+    )
+    const beforeSubjectCache = await query.getSubjectOverviewStaleness(userId, deviceId, 'sub-1')
+    assert.equal(beforeSubjectCache.isStale, false)
+    assert.equal(beforeSubjectCache.reason, 'NOT_GENERATED')
+
+    // 2. Matching fingerprint -> CURRENT
+    const expectedFp = computeSubjectInputFingerprintSync([{
+      sourceId: 'src-1',
+      ingestionRevision: 'rev-1',
+      outlineMarkdown: '# Outline',
+      summaryMarkdown: 'Summary',
+    }])
+    await sqlite.execute(
+      `INSERT INTO ai_overview_cache
+        (user_id, device_id, scope_type, scope_id, revision_key, schema_version, title, outline_markdown, summary_markdown, input_fingerprint, status, updated_at)
+       VALUES ($1, $2, 'SUBJECT', 'sub-1', 'subject-v1', 2, '100% Algebra', '# Out', 'Sum', $3, 'READY', '2026-10-08T02:00:00.000Z')`,
+      [userId, deviceId, expectedFp],
+    )
+    const currentStatus = await query.getSubjectOverviewStaleness(userId, deviceId, 'sub-1')
+    assert.equal(currentStatus.isStale, false)
+    assert.equal(currentStatus.reason, 'CURRENT')
+
+    // 3. File re-ingested to rev-2 without updated subject cache -> MANIFEST_CHANGED
+    await repo.upsert('SOURCE', 'src-1', {
+      id: 'src-1',
+      subjectId: 'sub-1',
+      type: 'FILE',
+      title: 'Book.pdf',
+      ingestionStatus: 'READY',
+      ingestionRevision: 'rev-2',
+    }, { version: 2 })
+    const staleStatus = await query.getSubjectOverviewStaleness(userId, deviceId, 'sub-1')
+    assert.equal(staleStatus.isStale, true)
+    assert.equal(staleStatus.reason, 'MANIFEST_CHANGED')
+
+    // 4. Dashboard summary returns coherent counts
+    const dashboard = await query.getDashboardSummary(userId, deviceId, {
+      timeZone: 'UTC',
+      nowMs: Date.parse('2026-10-08T12:00:00.000Z'),
+    })
+    assert.equal(dashboard.overview.activeSources, 1)
+    assert.equal(dashboard.weekly.days.length, 7)
+  } finally {
+    sqlite.close()
+  }
+})

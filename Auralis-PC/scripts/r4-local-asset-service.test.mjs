@@ -403,33 +403,33 @@ test('last-reference deletion preserves the managed file until every Source tomb
     const sourcePayload = JSON.stringify({ id: 'source-1', assetId: handle.localAssetId })
     const sourcePayload2 = JSON.stringify({ id: 'source-2', assetId: handle.localAssetId })
     await sqlite.execute(
-      `INSERT INTO local_resource_records (user_id, resource_type, resource_id, version, deleted_at, sync_status, payload)
-       VALUES (?, 'SOURCE', ?, 0, NULL, 'synced', ?)`,
-      ['user-refs', 'source-1', sourcePayload],
+      `INSERT INTO sources (user_id, source_id, asset_id, version, deleted_at, sync_status, payload)
+       VALUES (?, ?, ?, 0, NULL, 'synced', ?)`,
+      ['user-refs', 'source-1', handle.localAssetId, sourcePayload],
     )
     await sqlite.execute(
-      `INSERT INTO local_resource_records (user_id, resource_type, resource_id, version, deleted_at, sync_status, payload)
-       VALUES (?, 'SOURCE', ?, 0, NULL, 'synced', ?)`,
-      ['user-refs', 'source-2', sourcePayload2],
+      `INSERT INTO sources (user_id, source_id, asset_id, version, deleted_at, sync_status, payload)
+       VALUES (?, ?, ?, 0, NULL, 'synced', ?)`,
+      ['user-refs', 'source-2', handle.localAssetId, sourcePayload2],
     )
 
     await assert.rejects(() => service.deleteUnreferencedAsset(handle.localAssetId), /ASSET_HAS_ACTIVE_REFERENCES/)
     assert.ok(await service.resolveLocalAsset({ localAssetId: handle.localAssetId }))
 
     await sqlite.execute(
-      `UPDATE local_resource_records SET deleted_at = ?, sync_status = 'pending' WHERE user_id = ? AND resource_type = 'SOURCE' AND resource_id = ?`,
+      `UPDATE sources SET deleted_at = ?, sync_status = 'pending' WHERE user_id = ? AND source_id = ?`,
       [new Date().toISOString(), 'user-refs', 'source-1'],
     )
     await assert.rejects(() => service.deleteUnreferencedAsset(handle.localAssetId), /ASSET_HAS_ACTIVE_REFERENCES/)
 
     await sqlite.execute(
-      `UPDATE local_resource_records SET sync_status = 'synced' WHERE user_id = ? AND resource_type = 'SOURCE' AND resource_id = ?`,
+      `UPDATE sources SET sync_status = 'synced' WHERE user_id = ? AND source_id = ?`,
       ['user-refs', 'source-1'],
     )
     await assert.rejects(() => service.deleteUnreferencedAsset(handle.localAssetId), /ASSET_HAS_ACTIVE_REFERENCES/)
 
     await sqlite.execute(
-      `UPDATE local_resource_records SET deleted_at = ?, sync_status = 'synced' WHERE user_id = ? AND resource_type = 'SOURCE' AND resource_id = ?`,
+      `UPDATE sources SET deleted_at = ?, sync_status = 'synced' WHERE user_id = ? AND source_id = ?`,
       [new Date().toISOString(), 'user-refs', 'source-2'],
     )
     const result = await service.deleteUnreferencedAsset(handle.localAssetId)

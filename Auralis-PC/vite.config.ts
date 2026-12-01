@@ -41,6 +41,7 @@ export default defineConfig(({ mode }) => {
   resolve: {
     alias: {
       '@': fileURLToPath(new URL('./src', import.meta.url)),
+      '@auralis/local-core': fileURLToPath(new URL('../packages/local-core/src/index.ts', import.meta.url)),
       // File Viewer renderers import the package root. Resolve that edge to
       // JSZip's self-contained browser bundle so Vite never follows the
       // Node/readable-stream branch. This is an alias, not a stream polyfill.

@@ -977,15 +977,16 @@ test('SubjectHall batch summary computes due counts and resets stale content has
     id: 'hall-stale-hash', subjectId: fixture.subjectId, content: 'modified-body',
   }, { version: 1, syncStatus: 'synced' })
 
+  const { LocalQueryService } = await import('../src/services/localCore.ts')
   const originalGetSubjectRecords = ReviewRepository.prototype.getSubjectRecords
-  const originalGetAllSummaries = ReviewRepository.prototype.getAllReviewStateSummaries
+  const originalGetAllSummaries = LocalQueryService.prototype.getAllSubjectsReviewSummary
   let subjectRecordsCalls = 0
   let batchSummaryCalls = 0
   ReviewRepository.prototype.getSubjectRecords = async function (...args) {
     subjectRecordsCalls += 1
     return originalGetSubjectRecords.apply(this, args)
   }
-  ReviewRepository.prototype.getAllReviewStateSummaries = async function (...args) {
+  LocalQueryService.prototype.getAllSubjectsReviewSummary = async function (...args) {
     batchSummaryCalls += 1
     return originalGetAllSummaries.apply(this, args)
   }
@@ -1027,7 +1028,7 @@ test('SubjectHall batch summary computes due counts and resets stale content has
     assert.equal(stats.masteredPercent, 25)
   } finally {
     ReviewRepository.prototype.getSubjectRecords = originalGetSubjectRecords
-    ReviewRepository.prototype.getAllReviewStateSummaries = originalGetAllSummaries
+    LocalQueryService.prototype.getAllSubjectsReviewSummary = originalGetAllSummaries
   }
 })
 

@@ -3,7 +3,11 @@ import {
   type FocusSessionEvent,
   type PomodoroRuntimeState,
 } from '@/services/pomodoroSessionRuntime'
-import { createVersionedLocalSchema, type LocalSqlDatabase } from '@/services/localSchema'
+import {
+  normalizeIsoTimestamp,
+  type FocusSessionRecord as SharedFocusSessionRecord,
+} from '@/services/localCore'
+import { createVersionedLocalSchema, LOCAL_SCHEMA_VERSION, type LocalSqlDatabase } from '@/services/localSchema'
 
 export type FocusSessionSqlDatabase = LocalSqlDatabase
 
@@ -17,21 +21,42 @@ export interface FocusSessionRecord extends FocusSessionEvent {
   syncStatus: 'pending' | 'synced'
 }
 
+export interface RemoteFocusSessionItem {
+  id?: string
+  userSeq?: number | null
+  clientSessionId: string
+  taskId?: string | null
+  startedAt: string
+  endedAt: string
+  durationSeconds: number
+  completed: boolean
+  createdAt?: string
+}
+
 interface FocusOutboxRow {
   client_session_id: string
+  origin_device_id: string
+  server_id: string | null
+  user_seq: number | null
   task_id: string | null
   started_at: string
   ended_at: string
   duration_seconds: number
   completed: number | boolean
   sync_status: 'pending' | 'synced'
+  created_at: string
+  synced_at: string | null
 }
 
 function sameEvent(left: FocusSessionEvent, right: FocusSessionEvent): boolean {
+  const leftStart = normalizeIsoTimestamp(left.startedAt) ?? left.startedAt
+  const rightStart = normalizeIsoTimestamp(right.startedAt) ?? right.startedAt
+  const leftEnd = normalizeIsoTimestamp(left.endedAt) ?? left.endedAt
+  const rightEnd = normalizeIsoTimestamp(right.endedAt) ?? right.endedAt
   return left.clientSessionId === right.clientSessionId
     && left.taskId === right.taskId
-    && left.startedAt === right.startedAt
-    && left.endedAt === right.endedAt
+    && leftStart === rightStart
+    && leftEnd === rightEnd
     && left.durationSeconds === right.durationSeconds
     && left.completed === right.completed
 }
@@ -116,20 +141,23 @@ export class FocusSessionRepository {
   async finalize(runtime: PomodoroRuntimeState, event: FocusSessionEvent): Promise<void> {
     validateEvent(event)
     await this.ensureSql()
+    const startedAt = normalizeIsoTimestamp(event.startedAt) ?? event.startedAt
+    const endedAt = normalizeIsoTimestamp(event.endedAt) ?? event.endedAt
     const persist = async (database: FocusSessionSqlDatabase) => {
       const rows = await database.select<FocusOutboxRow>(
-        `SELECT client_session_id, task_id, started_at, ended_at, duration_seconds, completed
-         FROM pomodoro_focus_sessions WHERE user_id = $1 AND device_id = $2 AND client_session_id = $3`,
-        [this.userId, this.serverDeviceId, event.clientSessionId],
+        `SELECT client_session_id, origin_device_id, server_id, user_seq, task_id, started_at, ended_at,
+                duration_seconds, completed, sync_status, created_at, synced_at
+         FROM focus_sessions WHERE user_id = $1 AND client_session_id = $2`,
+        [this.userId, event.clientSessionId],
       )
       if (rows[0] && !sameEvent(eventFromRow(rows[0]), event)) throw new Error('FOCUS_SESSION_ID_CONFLICT')
       if (!rows[0]) {
         await database.execute(
-          `INSERT INTO pomodoro_focus_sessions
-            (user_id, device_id, client_session_id, task_id, started_at, ended_at, duration_seconds, completed, sync_status, created_at)
+          `INSERT INTO focus_sessions
+            (user_id, client_session_id, origin_device_id, task_id, started_at, ended_at, duration_seconds, completed, sync_status, created_at)
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'pending', $9)`,
-          [this.userId, this.serverDeviceId, event.clientSessionId, event.taskId, event.startedAt,
-            event.endedAt, event.durationSeconds, event.completed ? 1 : 0, this.now()],
+          [this.userId, event.clientSessionId, this.serverDeviceId, event.taskId, startedAt,
+            endedAt, event.durationSeconds, event.completed ? 1 : 0, this.now()],
         )
       }
       await database.execute(
@@ -146,8 +174,11 @@ export class FocusSessionRepository {
   async listPending(): Promise<FocusSessionEvent[]> {
     await this.ensureSql()
     const rows = await this.sql.select<FocusOutboxRow>(
-      `SELECT client_session_id, task_id, started_at, ended_at, duration_seconds, completed, sync_status
-       FROM pomodoro_focus_sessions WHERE user_id = $1 AND device_id = $2 AND sync_status = 'pending' ORDER BY created_at, client_session_id`,
+      `SELECT client_session_id, origin_device_id, server_id, user_seq, task_id, started_at, ended_at,
+              duration_seconds, completed, sync_status, created_at, synced_at
+       FROM focus_sessions
+       WHERE user_id = $1 AND origin_device_id = $2 AND sync_status = 'pending'
+       ORDER BY created_at, client_session_id`,
       [this.userId, this.serverDeviceId],
     )
     return rows.map(eventFromRow)
@@ -156,19 +187,115 @@ export class FocusSessionRepository {
   async listSessions(): Promise<FocusSessionRecord[]> {
     await this.ensureSql()
     const rows = await this.sql.select<FocusOutboxRow>(
-      `SELECT client_session_id, task_id, started_at, ended_at, duration_seconds, completed, sync_status
-       FROM pomodoro_focus_sessions WHERE user_id = $1 AND device_id = $2 ORDER BY ended_at, client_session_id`,
+      `SELECT client_session_id, origin_device_id, server_id, user_seq, task_id, started_at, ended_at,
+              duration_seconds, completed, sync_status, created_at, synced_at
+       FROM focus_sessions
+       WHERE user_id = $1 AND origin_device_id = $2
+       ORDER BY ended_at, client_session_id`,
       [this.userId, this.serverDeviceId],
     )
     return rows.map((row) => ({ ...eventFromRow(row), syncStatus: row.sync_status }))
   }
 
+  async listAllAccountSessions(): Promise<SharedFocusSessionRecord[]> {
+    await this.ensureSql()
+    const rows = await this.sql.select<FocusOutboxRow>(
+      `SELECT client_session_id, origin_device_id, server_id, user_seq, task_id, started_at, ended_at,
+              duration_seconds, completed, sync_status, created_at, synced_at
+       FROM focus_sessions
+       WHERE user_id = $1
+       ORDER BY ended_at, client_session_id`,
+      [this.userId],
+    )
+    return rows.map((row) => ({
+      userId: this.userId,
+      clientSessionId: row.client_session_id,
+      originDeviceId: row.origin_device_id,
+      serverId: row.server_id ?? null,
+      userSeq: row.user_seq == null ? null : Number(row.user_seq),
+      taskId: row.task_id ?? null,
+      startedAt: row.started_at,
+      endedAt: row.ended_at,
+      durationSeconds: Number(row.duration_seconds),
+      completed: Boolean(row.completed),
+      syncStatus: row.sync_status,
+      createdAt: row.created_at,
+      syncedAt: row.synced_at ?? null,
+    }))
+  }
+
+  async upsertFromServer(items: readonly RemoteFocusSessionItem[]): Promise<void> {
+    if (items.length === 0) return
+    await this.ensureSql()
+    const persist = async (database: FocusSessionSqlDatabase) => {
+      const nowIso = this.now()
+      for (const item of items) {
+        const startedAt = normalizeIsoTimestamp(item.startedAt) ?? item.startedAt
+        const endedAt = normalizeIsoTimestamp(item.endedAt) ?? item.endedAt
+        const createdAt = normalizeIsoTimestamp(item.createdAt) ?? item.createdAt ?? nowIso
+        await database.execute(
+          `INSERT INTO focus_sessions
+            (user_id, client_session_id, origin_device_id, server_id, user_seq, task_id,
+             started_at, ended_at, duration_seconds, completed, sync_status, created_at, synced_at)
+           VALUES ($1, $2, 'remote', $3, $4, $5, $6, $7, $8, $9, 'synced', $10, $11)
+           ON CONFLICT (user_id, client_session_id) DO UPDATE SET
+             server_id = COALESCE(excluded.server_id, focus_sessions.server_id),
+             user_seq = COALESCE(excluded.user_seq, focus_sessions.user_seq),
+             task_id = excluded.task_id,
+             started_at = excluded.started_at,
+             ended_at = excluded.ended_at,
+             duration_seconds = excluded.duration_seconds,
+             completed = excluded.completed,
+             sync_status = 'synced',
+             synced_at = COALESCE(focus_sessions.synced_at, excluded.synced_at)`,
+          [
+            this.userId,
+            item.clientSessionId,
+            item.id ?? null,
+            item.userSeq ?? null,
+            item.taskId ?? null,
+            startedAt,
+            endedAt,
+            item.durationSeconds,
+            item.completed ? 1 : 0,
+            createdAt,
+            nowIso,
+          ],
+        )
+      }
+    }
+    if (this.sql.transaction) await this.sql.transaction(persist)
+    else await persist(this.sql)
+  }
+
   async acknowledge(clientSessionId: string): Promise<void> {
     await this.ensureSql()
     await this.sql.execute(
-      `UPDATE pomodoro_focus_sessions SET sync_status = 'synced', synced_at = $1
-       WHERE user_id = $2 AND device_id = $3 AND client_session_id = $4`,
+      `UPDATE focus_sessions SET sync_status = 'synced', synced_at = $1
+       WHERE user_id = $2 AND origin_device_id = $3 AND client_session_id = $4`,
       [this.now(), this.userId, this.serverDeviceId, clientSessionId],
+    )
+  }
+
+  async getFocusSyncSeq(): Promise<number | null> {
+    await this.ensureSql()
+    const rows = await this.sql.select<{ focus_sync_seq: number | null }>(
+      'SELECT focus_sync_seq FROM sync_metadata WHERE user_id = $1 AND device_id = $2',
+      [this.userId, this.serverDeviceId],
+    )
+    const raw = rows[0]?.focus_sync_seq
+    return raw == null ? null : Number(raw)
+  }
+
+  async saveFocusSyncSeq(seq: number): Promise<void> {
+    await this.ensureSql()
+    await this.sql.execute(
+      `INSERT INTO sync_metadata (user_id, device_id, focus_sync_seq, reset_required, schema_version)
+       VALUES ($1, $2, $3, 0, $4)
+       ON CONFLICT (user_id, device_id) DO UPDATE SET
+         focus_sync_seq = excluded.focus_sync_seq,
+         schema_version = excluded.schema_version`,
+      [this.userId, this.serverDeviceId, seq, LOCAL_SCHEMA_VERSION],
     )
   }
 }

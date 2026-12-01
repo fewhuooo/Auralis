@@ -232,8 +232,8 @@ test('source reference counting detects drafts, local resource records, and muta
     // The persisted SOURCE row for the same logical Source must not add a
     // second reference while a draft is being handed off.
     await sqlite.execute(
-      'INSERT INTO local_resource_records (user_id, resource_type, resource_id, version, deleted_at, payload) VALUES ($1, $2, $3, $4, $5, $6)',
-      ['user-a', 'SOURCE', 'draft-1', 1, null, JSON.stringify({ id: 'draft-1', localAssetId: 'asset-1' })]
+      'INSERT INTO sources (user_id, source_id, asset_id, local_asset_id, version, deleted_at, payload) VALUES ($1, $2, $3, $4, $5, $6, $7)',
+      ['user-a', 'draft-1', null, 'asset-1', 1, null, JSON.stringify({ id: 'draft-1', localAssetId: 'asset-1' })]
     )
     assert.equal(await repo.countActiveSourceReferences('asset-1'), 1)
 
@@ -241,24 +241,24 @@ test('source reference counting detects drafts, local resource records, and muta
     await repo.deleteSourceDraft('draft-1')
     assert.equal(await repo.countActiveSourceReferences('asset-1'), 1)
     assert.equal(await repo.hasActiveSourceReferences('asset-1'), true)
-    await sqlite.execute("UPDATE local_resource_records SET deleted_at = '2026-09-16T00:00:00.000Z', sync_status = 'synced' WHERE resource_id = 'draft-1'")
+    await sqlite.execute("UPDATE sources SET deleted_at = '2026-09-16T00:00:00.000Z', sync_status = 'synced' WHERE source_id = 'draft-1'")
     assert.equal(await repo.countActiveSourceReferences('asset-1'), 0)
     assert.equal(await repo.hasActiveSourceReferences('asset-1'), false)
 
     // 2. Map server asset ID
     await repo.mapServerAssetId('asset-1', 'server-asset-1')
 
-    // Add active SOURCE in local_resource_records with assetId = 'server-asset-1'
+    // Add active SOURCE in structured sources table with assetId = 'server-asset-1'
     await sqlite.execute(
-      'INSERT INTO local_resource_records (user_id, resource_type, resource_id, version, deleted_at, payload) VALUES ($1, $2, $3, $4, $5, $6)',
-      ['user-a', 'SOURCE', 'source-rec-1', 1, null, JSON.stringify({ id: 'source-rec-1', assetId: 'server-asset-1' })]
+      'INSERT INTO sources (user_id, source_id, asset_id, local_asset_id, version, deleted_at, payload) VALUES ($1, $2, $3, $4, $5, $6, $7)',
+      ['user-a', 'source-rec-1', 'server-asset-1', null, 1, null, JSON.stringify({ id: 'source-rec-1', assetId: 'server-asset-1' })]
     )
     assert.equal(await repo.countActiveSourceReferences('asset-1'), 1)
     assert.equal(await repo.hasActiveSourceReferences('asset-1'), true)
 
     // Soft delete that record -> reference count drops to 0
     await sqlite.execute(
-      "UPDATE local_resource_records SET deleted_at = '2026-09-16T00:00:00.000Z' WHERE resource_id = 'source-rec-1'"
+      "UPDATE sources SET deleted_at = '2026-09-16T00:00:00.000Z' WHERE source_id = 'source-rec-1'"
     )
     assert.equal(await repo.countActiveSourceReferences('asset-1'), 0)
     assert.equal(await repo.hasActiveSourceReferences('asset-1'), false)

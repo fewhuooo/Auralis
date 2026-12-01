@@ -1,5 +1,75 @@
-import type { LocalSqlDatabase, LocalReviewRecordRow, LocalReviewIntentRow } from '@/services/localSchema'
-import type { LifecycleStateView, LifecycleAction, LifecycleHistoryCommandView, EffectiveReviewView } from '@/api/useReviewApi'
+import { normalizeIsoTimestamp } from '@/services/localCore'
+import { LOCAL_SCHEMA_VERSION, type LocalSqlDatabase, type LocalReviewIntentRow } from '@/services/localSchema'
+import type { LifecycleStateView, LifecycleAction, LifecycleRating, LifecycleHistoryCommandView, EffectiveReviewView } from '@/api/useReviewApi'
+
+interface ReviewStateRow {
+  user_id: string
+  device_id: string
+  knowledge_block_id: string
+  subject_id: string
+  local_revision: number
+  server_knowledge_block_version: number
+  content_hash: string
+  state_version: number
+  knowledge_block_version: number
+  last_review_id: string | null
+  pending_review_id: string | null
+  pending_has_valid_selection: number
+  due_at: string | null
+  state_due_at: string | null
+  interval_seconds: number
+  next_review_stage: string | null
+  stable_success_count: number
+  last_practice_at: string | null
+  mastered: number
+  needs_learning: number
+  state_content_hash: string | null
+  canonical_version: number | null
+  state_extra_json: string | null
+  history_imported: number
+  is_presence_marker: number
+  has_state: number
+  canonical_anchor_json: string | null
+  state_updated_at: string | null
+  updated_at: string
+}
+
+interface ReviewLifecycleReviewRow {
+  user_id: string
+  device_id: string
+  knowledge_block_id: string
+  review_id: string
+  knowledge_block_version: number
+  content_hash: string | null
+  selected_rating: string | null
+  selected_at: string
+  effective_rating: string | null
+  resolution: string | null
+  scheduling_baseline_json: string | null
+  resolved_at: string | null
+  is_pending: number
+  extra_json: string | null
+  sort_order: number
+}
+
+interface ReviewLifecycleCommandRow {
+  user_id: string
+  device_id: string
+  knowledge_block_id: string
+  command_id: string
+  client_command_id: string
+  action: string
+  occurred_at: string
+  base_version: number
+  knowledge_block_version: number
+  review_id: string | null
+  rating: string | null
+  duration_seconds: number | null
+  base_updated_at: string | null
+  content_hash: string | null
+  extra_json: string | null
+  sort_order: number
+}
 
 export interface LocalReviewCanonicalAnchor {
   knowledgeBlockVersion: number
@@ -59,11 +129,175 @@ function validateState(value: unknown, knowledgeBlockId: string): void {
   }
 }
 
-function parseState(raw: string | null, knowledgeBlockId: string): LifecycleStateView | null {
-  if (raw === null) invalidLocalReviewData(`missing state payload for ${knowledgeBlockId}`)
-  const state = JSON.parse(raw)
-  validateState(state, knowledgeBlockId)
-  return state as LifecycleStateView | null
+const STATE_KNOWN_KEYS = new Set([
+  'knowledgeBlockId',
+  'version',
+  'knowledgeBlockVersion',
+  'dueAt',
+  'needsLearning',
+  'mastered',
+  'stableSuccessCount',
+  'nextReviewStage',
+  'lastPracticeAt',
+  'lastReviewId',
+  'pendingReviewId',
+  'contentHash',
+  'canonicalVersion',
+  'updatedAt',
+])
+
+const REVIEW_KNOWN_KEYS = new Set([
+  'reviewId',
+  'knowledgeBlockVersion',
+  'contentHash',
+  'selectedRating',
+  'selectedAt',
+  'effectiveRating',
+  'resolution',
+  'schedulingBaseline',
+  'resolvedAt',
+])
+
+const COMMAND_KNOWN_KEYS = new Set([
+  'commandId',
+  'clientCommandId',
+  'action',
+  'occurredAt',
+  'baseVersion',
+  'knowledgeBlockVersion',
+  'reviewId',
+  'rating',
+  'durationSeconds',
+  'baseUpdatedAt',
+  'contentHash',
+])
+
+function pickExtraJson(source: object, knownKeys: ReadonlySet<string>): string | null {
+  const extra: Record<string, unknown> = {}
+  let hasExtra = false
+  for (const [key, value] of Object.entries(source)) {
+    if (knownKeys.has(key) || value === undefined) continue
+    extra[key] = value
+    hasExtra = true
+  }
+  return hasExtra ? JSON.stringify(extra) : null
+}
+
+function parseExtraJson(raw: string | null, detail: string): Record<string, unknown> {
+  if (raw === null) return {}
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    invalidLocalReviewData(detail)
+  }
+  if (!isObject(parsed)) invalidLocalReviewData(detail)
+  return parsed
+}
+
+function mapStateFromRow(row: ReviewStateRow): LifecycleStateView | null {
+  if (Number(row.has_state) === 0) return null
+  const extra = parseExtraJson(row.state_extra_json, `invalid state extra payload for ${row.knowledge_block_id}`)
+  const candidate: Record<string, unknown> = {
+    ...extra,
+    knowledgeBlockId: row.knowledge_block_id,
+    version: Number(row.state_version),
+    knowledgeBlockVersion: Number(row.knowledge_block_version),
+    dueAt: row.state_due_at ?? row.due_at,
+    needsLearning: row.needs_learning === 1,
+    mastered: row.mastered === 1,
+    stableSuccessCount: Number(row.stable_success_count),
+    nextReviewStage: row.next_review_stage ?? null,
+    lastPracticeAt: row.last_practice_at ?? null,
+    lastReviewId: row.last_review_id ?? null,
+    pendingReviewId: row.pending_review_id ?? null,
+    contentHash: row.state_content_hash ?? null,
+    ...(row.state_updated_at !== null ? { updatedAt: row.state_updated_at } : {}),
+    ...(row.canonical_version != null ? { canonicalVersion: Number(row.canonical_version) } : {}),
+  }
+  validateState(candidate, row.knowledge_block_id)
+  return candidate as unknown as LifecycleStateView
+}
+
+function mapCanonicalAnchorFromRow(row: ReviewStateRow): LocalReviewCanonicalAnchor | null {
+  if (row.canonical_anchor_json === null) return null
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(row.canonical_anchor_json)
+  } catch {
+    invalidLocalReviewData(`invalid canonical anchor JSON for ${row.knowledge_block_id}`)
+  }
+  validateCanonicalAnchor(parsed, row.knowledge_block_id)
+  return parsed as LocalReviewCanonicalAnchor
+}
+
+function mapReviewFromRow(row: ReviewLifecycleReviewRow): EffectiveReviewView {
+  if (typeof row.review_id !== 'string' || !row.review_id || !isInstant(row.selected_at)) {
+    invalidLocalReviewData('invalid SQL effective review history')
+  }
+  if (row.resolved_at !== null && !isInstant(row.resolved_at)) {
+    invalidLocalReviewData('invalid SQL effective review resolvedAt')
+  }
+  const extra = parseExtraJson(row.extra_json, `invalid review extra payload for ${row.review_id}`)
+  const omitKeys = new Set(Array.isArray(extra.__omitKeys) ? extra.__omitKeys.map(String) : [])
+  delete extra.__omitKeys
+  let schedulingBaseline: unknown
+  if (row.scheduling_baseline_json !== null) {
+    try {
+      schedulingBaseline = JSON.parse(row.scheduling_baseline_json)
+    } catch {
+      invalidLocalReviewData(`invalid scheduling baseline for ${row.review_id}`)
+    }
+  }
+  const candidate: Record<string, unknown> = {
+    ...extra,
+    reviewId: row.review_id,
+    selectedRating: row.selected_rating,
+    selectedAt: row.selected_at,
+  }
+  if (!omitKeys.has('effectiveRating')) candidate.effectiveRating = row.effective_rating ?? null
+  if (!omitKeys.has('resolvedAt')) candidate.resolvedAt = row.resolved_at ?? null
+  if (!omitKeys.has('resolution')) candidate.resolution = row.resolution ?? null
+  if (!omitKeys.has('knowledgeBlockVersion')) candidate.knowledgeBlockVersion = Number(row.knowledge_block_version)
+  if (!omitKeys.has('contentHash')) candidate.contentHash = row.content_hash ?? null
+  if (!omitKeys.has('schedulingBaseline') && row.scheduling_baseline_json !== null) {
+    candidate.schedulingBaseline = schedulingBaseline
+  }
+  return candidate as unknown as EffectiveReviewView
+}
+
+function mapCommandFromRow(row: ReviewLifecycleCommandRow): LifecycleHistoryCommandView {
+  if (typeof row.command_id !== 'string' || !row.command_id
+    || typeof row.client_command_id !== 'string' || !row.client_command_id
+    || !['LEARNING_COMPLETED', 'REVIEW_SELECTED', 'REVIEW_CONFIRMED', 'REVIEW_CORRECTED', 'LEARNING_REOPENED'].includes(String(row.action))
+    || !isInstant(row.occurred_at)
+    || !isSafeVersion(row.base_version)
+    || !isSafeVersion(row.knowledge_block_version)) {
+    invalidLocalReviewData('invalid SQL command history')
+  }
+  const extra = parseExtraJson(row.extra_json, `invalid command extra payload for ${row.client_command_id}`)
+  const nullKeys = new Set(Array.isArray(extra.__nullKeys) ? extra.__nullKeys.map(String) : [])
+  delete extra.__nullKeys
+  const command: Record<string, unknown> = {
+    ...extra,
+    commandId: row.command_id,
+    clientCommandId: row.client_command_id,
+    action: row.action as LifecycleAction,
+    occurredAt: row.occurred_at,
+    baseVersion: Number(row.base_version),
+    knowledgeBlockVersion: Number(row.knowledge_block_version),
+  }
+  if (row.review_id !== null) command.reviewId = row.review_id
+  else if (nullKeys.has('reviewId')) command.reviewId = null
+  if (row.rating !== null) command.rating = row.rating as LifecycleRating
+  else if (nullKeys.has('rating')) command.rating = null
+  if (row.duration_seconds !== null) command.durationSeconds = Number(row.duration_seconds)
+  else if (nullKeys.has('durationSeconds')) command.durationSeconds = null
+  if (row.base_updated_at !== null) command.baseUpdatedAt = row.base_updated_at
+  else if (nullKeys.has('baseUpdatedAt')) command.baseUpdatedAt = null
+  if (row.content_hash !== null) command.contentHash = row.content_hash
+  else if (nullKeys.has('contentHash')) command.contentHash = null
+  return command as unknown as LifecycleHistoryCommandView
 }
 
 export function parseLocalReviewIntentRow(row: LocalReviewIntentRow): LocalReviewIntent {
@@ -181,26 +415,24 @@ function compareIntentOrder(left: LocalReviewIntent, right: LocalReviewIntent): 
     || left.clientCommandId.localeCompare(right.clientCommandId)
 }
 
-function parseHistory(raw: string | null, knowledgeBlockId: string): { commands: LifecycleHistoryCommandView[]; effectiveReviews: EffectiveReviewView[]; historyImported: boolean; canonicalAnchor: LocalReviewCanonicalAnchor | null } {
-  if (!raw) invalidLocalReviewData('missing review history payload')
-  const value = JSON.parse(raw)
-  if (!isObject(value) || !Array.isArray(value.commands) || !Array.isArray(value.effectiveReviews)
-    || typeof value.historyImported !== 'boolean'
-    || !Object.prototype.hasOwnProperty.call(value, 'canonicalAnchor')) invalidLocalReviewData('invalid review history payload')
-  validateCanonicalAnchor(value.canonicalAnchor, knowledgeBlockId)
-  for (const command of value.commands) {
-    if (!isObject(command) || typeof command.clientCommandId !== 'string' || !command.clientCommandId
-      || !isInstant(command.occurredAt)) invalidLocalReviewData('invalid SQL command history')
-  }
-  for (const review of value.effectiveReviews) {
-    if (!isObject(review) || typeof review.reviewId !== 'string' || !review.reviewId
-      || !isInstant(review.selectedAt)) invalidLocalReviewData('invalid SQL effective review history')
-  }
+function assembleReviewRecord(
+  row: ReviewStateRow,
+  effectiveReviews: EffectiveReviewView[],
+  commands: LifecycleHistoryCommandView[],
+): LocalReviewRecord {
   return {
-    commands: value.commands as LifecycleHistoryCommandView[],
-    effectiveReviews: value.effectiveReviews as EffectiveReviewView[],
-    historyImported: value.historyImported,
-    canonicalAnchor: value.canonicalAnchor as LocalReviewCanonicalAnchor | null,
+    knowledgeBlockId: row.knowledge_block_id,
+    subjectId: row.subject_id,
+    localRevision: Number(row.local_revision),
+    serverKnowledgeBlockVersion: Number(row.server_knowledge_block_version),
+    contentHash: row.content_hash,
+    state: mapStateFromRow(row),
+    history: commands,
+    effectiveReviews,
+    historyImported: Number(row.history_imported) === 1,
+    canonicalAnchor: mapCanonicalAnchorFromRow(row),
+    isPresenceMarker: Number(row.is_presence_marker) === 1,
+    updatedAt: row.updated_at,
   }
 }
 
@@ -247,30 +479,59 @@ export class ReviewRepository {
     this.db = db
   }
 
-  private mapReviewRecordRow(row: LocalReviewRecordRow): LocalReviewRecord {
-    const parsedHistory = parseHistory(row.history_json, row.knowledge_block_id)
-    return {
-      knowledgeBlockId: row.knowledge_block_id,
-      subjectId: row.subject_id,
-      localRevision: row.local_revision,
-      serverKnowledgeBlockVersion: row.server_knowledge_block_version,
-      contentHash: row.content_hash,
-      state: parseState(row.state_json, row.knowledge_block_id),
-      history: parsedHistory.commands,
-      effectiveReviews: parsedHistory.effectiveReviews,
-      historyImported: parsedHistory.historyImported,
-      canonicalAnchor: parsedHistory.canonicalAnchor,
-      isPresenceMarker: row.is_presence_marker === 1,
-      updatedAt: row.updated_at,
+  private async assembleRecordsFromStateRows(
+    tx: LocalSqlDatabase,
+    userId: string,
+    deviceId: string,
+    stateRows: readonly ReviewStateRow[],
+  ): Promise<LocalReviewRecord[]> {
+    if (stateRows.length === 0) return []
+    const reviewsByKb = new Map<string, EffectiveReviewView[]>()
+    const commandsByKb = new Map<string, LifecycleHistoryCommandView[]>()
+    const kbIds = [...new Set(stateRows.map((row) => row.knowledge_block_id))]
+    const chunkSize = 400
+    for (let index = 0; index < kbIds.length; index += chunkSize) {
+      const chunk = kbIds.slice(index, index + chunkSize)
+      const placeholders = chunk.map(() => '?').join(', ')
+      const [reviewRows, commandRows] = await Promise.all([
+        tx.select<ReviewLifecycleReviewRow>(
+          `SELECT * FROM review_lifecycle_reviews
+           WHERE user_id = ? AND device_id = ? AND knowledge_block_id IN (${placeholders})
+           ORDER BY sort_order ASC, review_id ASC`,
+          [userId, deviceId, ...chunk],
+        ),
+        tx.select<ReviewLifecycleCommandRow>(
+          `SELECT * FROM review_lifecycle_commands
+           WHERE user_id = ? AND device_id = ? AND knowledge_block_id IN (${placeholders})
+           ORDER BY sort_order ASC, client_command_id ASC`,
+          [userId, deviceId, ...chunk],
+        ),
+      ])
+      for (const row of reviewRows) {
+        const list = reviewsByKb.get(row.knowledge_block_id) ?? []
+        list.push(mapReviewFromRow(row))
+        reviewsByKb.set(row.knowledge_block_id, list)
+      }
+      for (const row of commandRows) {
+        const list = commandsByKb.get(row.knowledge_block_id) ?? []
+        list.push(mapCommandFromRow(row))
+        commandsByKb.set(row.knowledge_block_id, list)
+      }
     }
+    return stateRows.map((row) => assembleReviewRecord(
+      row,
+      reviewsByKb.get(row.knowledge_block_id) ?? [],
+      commandsByKb.get(row.knowledge_block_id) ?? [],
+    ))
   }
 
   async getReviewRecord(userId: string, deviceId: string, knowledgeBlockId: string): Promise<LocalReviewRecord | null> {
-    const rows = await this.db.select<LocalReviewRecordRow>(
-      `SELECT * FROM local_review_records WHERE user_id = ? AND device_id = ? AND knowledge_block_id = ?`,
-      [userId, deviceId, knowledgeBlockId]
+    const rows = await this.db.select<ReviewStateRow>(
+      'SELECT * FROM review_states WHERE user_id = ? AND device_id = ? AND knowledge_block_id = ?',
+      [userId, deviceId, knowledgeBlockId],
     )
-    return rows.length > 0 ? this.mapReviewRecordRow(rows[0]) : null
+    const records = await this.assembleRecordsFromStateRows(this.db, userId, deviceId, rows)
+    return records[0] ?? null
   }
 
   async getReviewRecordsByBlockIds(
@@ -286,12 +547,13 @@ export class ReviewRepository {
     for (let index = 0; index < uniqueIds.length; index += chunkSize) {
       const chunk = uniqueIds.slice(index, index + chunkSize)
       const placeholders = chunk.map(() => '?').join(', ')
-      const rows = await this.db.select<LocalReviewRecordRow>(
-        `SELECT * FROM local_review_records WHERE user_id = ? AND device_id = ? AND knowledge_block_id IN (${placeholders})`,
+      const rows = await this.db.select<ReviewStateRow>(
+        `SELECT * FROM review_states WHERE user_id = ? AND device_id = ? AND knowledge_block_id IN (${placeholders})`,
         [userId, deviceId, ...chunk],
       )
-      for (const row of rows) {
-        result.set(row.knowledge_block_id, this.mapReviewRecordRow(row))
+      const records = await this.assembleRecordsFromStateRows(this.db, userId, deviceId, rows)
+      for (const record of records) {
+        result.set(record.knowledgeBlockId, record)
       }
     }
     return result
@@ -302,57 +564,32 @@ export class ReviewRepository {
     deviceId: string,
   ): Promise<Map<string, LocalReviewStateSummary>> {
     const summaries = new Map<string, LocalReviewStateSummary>()
-    type SummaryRow = Pick<LocalReviewRecordRow, 'knowledge_block_id' | 'subject_id' | 'content_hash' | 'state_json'>
-    const rows = await this.db.select<SummaryRow>(
-      `SELECT knowledge_block_id, subject_id, content_hash, state_json
-       FROM local_review_records
-       WHERE user_id = ? AND device_id = ?`,
+    const rows = await this.db.select<ReviewStateRow>(
+      'SELECT * FROM review_states WHERE user_id = ? AND device_id = ?',
       [userId, deviceId],
     )
-    const pendingIds: string[] = []
     for (const row of rows) {
-      const state = parseState(row.state_json, row.knowledge_block_id)
+      const state = mapStateFromRow(row)
       summaries.set(row.knowledge_block_id, {
         knowledgeBlockId: row.knowledge_block_id,
         subjectId: row.subject_id,
         contentHash: row.content_hash,
         state,
-        hasValidPendingSelection: false,
+        hasValidPendingSelection: Boolean(
+          state && !state.needsLearning && !state.mastered && state.pendingReviewId
+          && Number(row.pending_has_valid_selection) === 1,
+        ),
       })
-      if (state && !state.needsLearning && !state.mastered && state.pendingReviewId) {
-        pendingIds.push(row.knowledge_block_id)
-      }
-    }
-
-    if (pendingIds.length > 0) {
-      const chunkSize = 400
-      for (let index = 0; index < pendingIds.length; index += chunkSize) {
-        const chunk = pendingIds.slice(index, index + chunkSize)
-        const placeholders = chunk.map(() => '?').join(', ')
-        const historyRows = await this.db.select<Pick<LocalReviewRecordRow, 'knowledge_block_id' | 'history_json'>>(
-          `SELECT knowledge_block_id, history_json
-           FROM local_review_records
-           WHERE user_id = ? AND device_id = ? AND knowledge_block_id IN (${placeholders})`,
-          [userId, deviceId, ...chunk],
-        )
-        for (const row of historyRows) {
-          const entry = summaries.get(row.knowledge_block_id)
-          if (!entry?.state?.pendingReviewId) continue
-          const parsedHistory = parseHistory(row.history_json, row.knowledge_block_id)
-          const pending = parsedHistory.effectiveReviews.find((item) => item.reviewId === entry.state?.pendingReviewId) ?? null
-          entry.hasValidPendingSelection = Boolean(pending?.selectedRating && pending?.schedulingBaseline)
-        }
-      }
     }
     return summaries
   }
 
   async getSubjectRecords(userId: string, deviceId: string, subjectId: string): Promise<LocalReviewRecord[]> {
-    const rows = await this.db.select<LocalReviewRecordRow>(
-      `SELECT * FROM local_review_records WHERE user_id = ? AND device_id = ? AND subject_id = ?`,
-      [userId, deviceId, subjectId]
+    const rows = await this.db.select<ReviewStateRow>(
+      'SELECT * FROM review_states WHERE user_id = ? AND device_id = ? AND subject_id = ?',
+      [userId, deviceId, subjectId],
     )
-    return rows.map((row) => this.mapReviewRecordRow(row))
+    return this.assembleRecordsFromStateRows(this.db, userId, deviceId, rows)
   }
 
   async getPendingIntents(userId: string, deviceId: string, knowledgeBlockId: string): Promise<LocalReviewIntent[]> {
@@ -393,18 +630,38 @@ export class ReviewRepository {
 
   async getKbResource(tx: LocalSqlDatabase, userId: string, kbId: string) {
     const rows = await tx.select<any>(
-      `SELECT version, deleted_at, payload FROM local_resource_records WHERE user_id = ? AND resource_type = 'KNOWLEDGE_BLOCK' AND resource_id = ?`,
-      [userId, kbId]
+      'SELECT version, deleted_at, payload FROM knowledge_blocks WHERE user_id = ? AND knowledge_block_id = ?',
+      [userId, kbId],
     )
     return rows[0] || null
   }
 
   async getSubjectResource(tx: LocalSqlDatabase, userId: string, subjectId: string) {
     const rows = await tx.select<any>(
-      `SELECT version, deleted_at FROM local_resource_records WHERE user_id = ? AND resource_type = 'SUBJECT' AND resource_id = ?`,
-      [userId, subjectId]
+      'SELECT version, deleted_at FROM subjects WHERE user_id = ? AND subject_id = ?',
+      [userId, subjectId],
     )
     return rows[0] || null
+  }
+
+  async getReviewSyncSeq(userId: string, deviceId: string): Promise<number | null> {
+    const rows = await this.db.select<{ review_sync_seq: number | null }>(
+      'SELECT review_sync_seq FROM sync_metadata WHERE user_id = ? AND device_id = ?',
+      [userId, deviceId],
+    )
+    const raw = rows[0]?.review_sync_seq
+    return raw == null ? null : Number(raw)
+  }
+
+  async saveReviewSyncSeq(userId: string, deviceId: string, seq: number): Promise<void> {
+    await this.db.execute(
+      `INSERT INTO sync_metadata (user_id, device_id, review_sync_seq, reset_required, schema_version)
+       VALUES (?, ?, ?, 0, ?)
+       ON CONFLICT(user_id, device_id) DO UPDATE SET
+         review_sync_seq = excluded.review_sync_seq,
+         schema_version = excluded.schema_version`,
+      [userId, deviceId, seq, LOCAL_SCHEMA_VERSION],
+    )
   }
 
   async hasUnresolvedCoreMutation(
@@ -469,11 +726,12 @@ export class ReviewRepository {
     operation: (tx: LocalSqlDatabase, currentRecord: LocalReviewRecord | null, kbResource: any, subjectResource: any) => Promise<T>,
   ): Promise<T> {
       // Note: for transaction isolation, we must re-read inside the transaction.
-      const rows = await tx.select<LocalReviewRecordRow>(
-        `SELECT * FROM local_review_records WHERE user_id = ? AND device_id = ? AND knowledge_block_id = ?`,
-        [userId, deviceId, kbId]
+      const rows = await tx.select<ReviewStateRow>(
+        'SELECT * FROM review_states WHERE user_id = ? AND device_id = ? AND knowledge_block_id = ?',
+        [userId, deviceId, kbId],
       )
-      const currentRecord = rows.length > 0 ? this.mapReviewRecordRow(rows[0]) : null
+      const records = await this.assembleRecordsFromStateRows(tx, userId, deviceId, rows)
+      const currentRecord = records[0] ?? null
 
       const kbResource = await this.getKbResource(tx, userId, kbId)
       let subjectResource = null
@@ -490,28 +748,184 @@ export class ReviewRepository {
 
   async saveReviewRecord(tx: LocalSqlDatabase, userId: string, deviceId: string, record: LocalReviewRecord) {
     validateRecord(record)
+    const state = record.state
+    const stateRecord = state ? (state as unknown as Record<string, unknown>) : null
+    const pendingReview = state?.pendingReviewId
+      ? record.effectiveReviews.find((item) => item.reviewId === state.pendingReviewId) ?? null
+      : null
+    const pendingBaseline = (pendingReview as (EffectiveReviewView & { schedulingBaseline?: unknown }) | null)?.schedulingBaseline
+    const pendingHasValidSelection = Boolean(pendingReview?.selectedRating && pendingBaseline)
+    const normalizedDueAt = state ? (normalizeIsoTimestamp(state.dueAt) ?? state.dueAt) : null
+    const stateExtraJson = stateRecord ? pickExtraJson(stateRecord, STATE_KNOWN_KEYS) : null
+    const canonicalAnchorJson = record.canonicalAnchor ? JSON.stringify(record.canonicalAnchor) : null
+    const intervalSeconds = typeof stateRecord?.intervalSeconds === 'number' && Number.isFinite(stateRecord.intervalSeconds)
+      ? Math.max(0, Math.floor(stateRecord.intervalSeconds))
+      : 0
+    const stateUpdatedAt = typeof stateRecord?.updatedAt === 'string' ? stateRecord.updatedAt : null
+
     await tx.execute(
-      `INSERT INTO local_review_records (
+      `INSERT INTO review_states (
         user_id, device_id, knowledge_block_id, subject_id,
         local_revision, server_knowledge_block_version, content_hash,
-        state_json, history_json, is_presence_marker, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        state_version, knowledge_block_version, last_review_id, pending_review_id,
+        pending_has_valid_selection, due_at, state_due_at, interval_seconds,
+        next_review_stage, stable_success_count, last_practice_at,
+        mastered, needs_learning, state_content_hash, canonical_version,
+        state_extra_json, history_imported, is_presence_marker, has_state,
+        canonical_anchor_json, state_updated_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(user_id, device_id, knowledge_block_id) DO UPDATE SET
         subject_id = excluded.subject_id,
         local_revision = excluded.local_revision,
         server_knowledge_block_version = excluded.server_knowledge_block_version,
         content_hash = excluded.content_hash,
-        state_json = excluded.state_json,
-        history_json = excluded.history_json,
+        state_version = excluded.state_version,
+        knowledge_block_version = excluded.knowledge_block_version,
+        last_review_id = excluded.last_review_id,
+        pending_review_id = excluded.pending_review_id,
+        pending_has_valid_selection = excluded.pending_has_valid_selection,
+        due_at = excluded.due_at,
+        state_due_at = excluded.state_due_at,
+        interval_seconds = excluded.interval_seconds,
+        next_review_stage = excluded.next_review_stage,
+        stable_success_count = excluded.stable_success_count,
+        last_practice_at = excluded.last_practice_at,
+        mastered = excluded.mastered,
+        needs_learning = excluded.needs_learning,
+        state_content_hash = excluded.state_content_hash,
+        canonical_version = excluded.canonical_version,
+        state_extra_json = excluded.state_extra_json,
+        history_imported = excluded.history_imported,
         is_presence_marker = excluded.is_presence_marker,
+        has_state = excluded.has_state,
+        canonical_anchor_json = excluded.canonical_anchor_json,
+        state_updated_at = excluded.state_updated_at,
         updated_at = excluded.updated_at`,
       [
-        userId, deviceId, record.knowledgeBlockId, record.subjectId,
-        record.localRevision, record.serverKnowledgeBlockVersion, record.contentHash,
-        JSON.stringify(record.state), JSON.stringify({ knowledgeBlockId: record.knowledgeBlockId, commands: record.history ?? [], effectiveReviews: record.effectiveReviews ?? [], historyImported: record.historyImported === true, canonicalAnchor: record.canonicalAnchor }),
-        record.isPresenceMarker ? 1 : 0, record.updatedAt
-      ]
+        userId,
+        deviceId,
+        record.knowledgeBlockId,
+        record.subjectId,
+        record.localRevision,
+        record.serverKnowledgeBlockVersion,
+        record.contentHash,
+        state?.version ?? 0,
+        state?.knowledgeBlockVersion ?? 0,
+        state?.lastReviewId ?? null,
+        state?.pendingReviewId ?? null,
+        pendingHasValidSelection ? 1 : 0,
+        normalizedDueAt,
+        state?.dueAt ?? null,
+        intervalSeconds,
+        state?.nextReviewStage ?? null,
+        state?.stableSuccessCount ?? 0,
+        state?.lastPracticeAt ?? null,
+        state?.mastered ? 1 : 0,
+        state ? (state.needsLearning ? 1 : 0) : 1,
+        state?.contentHash ?? null,
+        stateRecord && isSafeVersion(stateRecord.canonicalVersion) ? Number(stateRecord.canonicalVersion) : null,
+        stateExtraJson,
+        record.historyImported ? 1 : 0,
+        record.isPresenceMarker ? 1 : 0,
+        state ? 1 : 0,
+        canonicalAnchorJson,
+        stateUpdatedAt,
+        record.updatedAt,
+      ],
     )
+
+    await tx.execute(
+      'DELETE FROM review_lifecycle_reviews WHERE user_id = ? AND device_id = ? AND knowledge_block_id = ?',
+      [userId, deviceId, record.knowledgeBlockId],
+    )
+    const reviewNullableKeys = [
+      'effectiveRating',
+      'resolvedAt',
+      'resolution',
+      'knowledgeBlockVersion',
+      'contentHash',
+      'schedulingBaseline',
+    ] as const
+    for (let index = 0; index < (record.effectiveReviews?.length ?? 0); index += 1) {
+      const review = record.effectiveReviews[index] as EffectiveReviewView & Record<string, unknown>
+      const extraObject: Record<string, unknown> = {}
+      const rawExtra = pickExtraJson(review, REVIEW_KNOWN_KEYS)
+      if (rawExtra) Object.assign(extraObject, JSON.parse(rawExtra) as Record<string, unknown>)
+      const omitKeys = reviewNullableKeys.filter(
+        (key) => !Object.prototype.hasOwnProperty.call(review, key) || review[key] === undefined,
+      )
+      if (omitKeys.length > 0) extraObject.__omitKeys = omitKeys
+      const reviewExtraJson = Object.keys(extraObject).length > 0 ? JSON.stringify(extraObject) : null
+      await tx.execute(
+        `INSERT INTO review_lifecycle_reviews (
+          user_id, device_id, knowledge_block_id, review_id,
+          knowledge_block_version, content_hash, selected_rating, selected_at,
+          effective_rating, resolution, scheduling_baseline_json, resolved_at,
+          is_pending, extra_json, sort_order
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          userId,
+          deviceId,
+          record.knowledgeBlockId,
+          review.reviewId,
+          typeof review.knowledgeBlockVersion === 'number' ? review.knowledgeBlockVersion : 0,
+          typeof review.contentHash === 'string' ? review.contentHash : null,
+          review.selectedRating ?? null,
+          review.selectedAt,
+          review.effectiveRating ?? null,
+          review.resolution ?? null,
+          review.schedulingBaseline !== undefined ? JSON.stringify(review.schedulingBaseline) : null,
+          review.resolvedAt ?? null,
+          review.pending === true ? 1 : 0,
+          reviewExtraJson,
+          index,
+        ],
+      )
+    }
+
+    await tx.execute(
+      'DELETE FROM review_lifecycle_commands WHERE user_id = ? AND device_id = ? AND knowledge_block_id = ?',
+      [userId, deviceId, record.knowledgeBlockId],
+    )
+    const commandNullKeys = ['reviewId', 'rating', 'durationSeconds', 'baseUpdatedAt', 'contentHash'] as const
+    const commands = record.history ?? []
+    for (let index = 0; index < commands.length; index += 1) {
+      const command = commands[index] as LifecycleHistoryCommandView & Record<string, unknown>
+      const commandExtraObject: Record<string, unknown> = {}
+      const rawCommandExtra = pickExtraJson(command, COMMAND_KNOWN_KEYS)
+      if (rawCommandExtra) Object.assign(commandExtraObject, JSON.parse(rawCommandExtra) as Record<string, unknown>)
+      const nullKeys = commandNullKeys.filter(
+        (key) => Object.prototype.hasOwnProperty.call(command, key) && command[key] === null,
+      )
+      if (nullKeys.length > 0) commandExtraObject.__nullKeys = nullKeys
+      const commandExtraJson = Object.keys(commandExtraObject).length > 0 ? JSON.stringify(commandExtraObject) : null
+      await tx.execute(
+        `INSERT INTO review_lifecycle_commands (
+          user_id, device_id, knowledge_block_id, command_id, client_command_id,
+          action, occurred_at, base_version, knowledge_block_version,
+          review_id, rating, duration_seconds, base_updated_at, content_hash,
+          extra_json, sort_order
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          userId,
+          deviceId,
+          record.knowledgeBlockId,
+          command.commandId,
+          command.clientCommandId,
+          command.action,
+          command.occurredAt,
+          command.baseVersion,
+          command.knowledgeBlockVersion,
+          typeof command.reviewId === 'string' ? command.reviewId : null,
+          typeof command.rating === 'string' ? command.rating : null,
+          typeof command.durationSeconds === 'number' ? command.durationSeconds : null,
+          typeof command.baseUpdatedAt === 'string' ? command.baseUpdatedAt : null,
+          typeof command.contentHash === 'string' ? command.contentHash : null,
+          commandExtraJson,
+          index,
+        ],
+      )
+    }
   }
 
   async saveReviewCommit(

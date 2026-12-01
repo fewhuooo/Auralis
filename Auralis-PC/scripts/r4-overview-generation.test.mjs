@@ -2014,15 +2014,24 @@ test('newer subject generation aborts previous in-flight subject generation', as
 test('runtime stop and cancelAll aborts active file and subject generation', async () => {
   const repository = new FakeOverviewRepository()
   const abortedSignals = []
+  let startedCount = 0
+  let markBothStarted = null
+  const bothStarted = new Promise((resolve) => { markBothStarted = resolve })
+  const notifyStarted = () => {
+    startedCount += 1
+    if (startedCount === 2) markBothStarted?.()
+  }
   const service = new OverviewGenerationService({
     api: {
       async generateSourceOverview(_req, context) {
         context.signal?.addEventListener('abort', () => abortedSignals.push('file'))
+        notifyStarted()
         await new Promise(() => {})
         return response('ALL')
       },
       async generateSubjectOverview(_req, context) {
         context.signal?.addEventListener('abort', () => abortedSignals.push('subject'))
+        notifyStarted()
         await new Promise(() => {})
         return response('ALL')
       },
@@ -2043,7 +2052,7 @@ test('runtime stop and cancelAll aborts active file and subject generation', asy
 
   const filePromise = service.regenerateFileOverview('source-1', 'ALL')
   const subjectPromise = service.regenerateSubjectOverview('subject-1', 'ALL')
-  await new Promise((resolve) => setImmediate(resolve))
+  await bothStarted
 
   service.cancelAll()
 

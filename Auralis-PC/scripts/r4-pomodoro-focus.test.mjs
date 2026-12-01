@@ -161,12 +161,12 @@ test('SQLite scope isolation cannot alias distinct owner identifiers', async () 
 })
 
 test('SQLite schema reserves durable timer and focus outbox tables', async () => {
-  const schema = await readFile(new URL('../src/services/localSchema.ts', import.meta.url), 'utf8')
-  const version = Number(schema.match(/LOCAL_SCHEMA_VERSION\s*=\s*(\d+)/)?.[1])
-  assert.ok(version >= 10, 'focus schema must be included in a monotonic local migration')
+  const schema = await readFile(new URL('../../packages/local-core/src/schema.ts', import.meta.url), 'utf8')
+  const version = Number(schema.match(/LOCAL_CORE_SCHEMA_VERSION\s*=\s*(\d+)/)?.[1])
+  assert.ok(version >= 15, 'focus schema must be included in structured schema v15+')
   assert.match(schema, /CREATE TABLE IF NOT EXISTS pomodoro_timer_state/)
-  assert.match(schema, /CREATE TABLE IF NOT EXISTS pomodoro_focus_sessions/)
-  assert.match(schema, /PRIMARY KEY \(user_id, device_id, client_session_id\)/)
+  assert.match(schema, /CREATE TABLE IF NOT EXISTS focus_sessions/)
+  assert.match(schema, /PRIMARY KEY \(user_id, client_session_id\)/)
 })
 
 test('current SQLite schema supports durable focus finalization, reopening and acknowledgement', async () => {

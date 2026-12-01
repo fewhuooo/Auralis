@@ -54,7 +54,7 @@ test('LocalSourceDraftService: createDraft writes projection and draft, never wr
 
     // Verify local Source projection exists
     const projection = await localRepo.read('SOURCE', localSourceId)
-    assert.ok(projection, 'Projection must exist in local_resource_records')
+    assert.ok(projection, 'Projection must exist in structured sources table')
     assert.equal(projection.value.title, 'Math Lecture 1')
     assert.equal(projection.value.assetId, localAssetId)
     assert.equal(projection.syncStatus, 'pending')

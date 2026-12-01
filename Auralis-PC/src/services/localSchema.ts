@@ -1,41 +1,30 @@
-import type { LocalEntity, LocalMutation, LocalMutationStatus, LocalSyncStatus } from '@/types/api'
-import { DOCUMENT_JOB_PHASES, type DocumentJobPhase, type DocumentProcessingJob, type OcrCheckpointDiagnostic } from '@/types/documentProcessing'
+import type { LocalMutation, LocalMutationStatus } from '@/types/api'
+import type { DocumentJobPhase, DocumentProcessingJob, OcrCheckpointDiagnostic } from '@/types/documentProcessing'
 import type { DocumentCacheReceipt, LocalCacheReceipt } from '@/api/tauri'
 import { DOCUMENT_PAYLOAD_FORMAT, isDocumentCacheReceiptV1, isLocalCacheReceiptV1, MAX_PACKAGE_METADATA_CHARS } from '@/api/tauri'
-import {
-  LOCAL_ASSET_STATES,
-  LOCAL_ASSET_SYNC_PHASES,
-  LOCAL_SOURCE_DRAFT_STATES,
-  type LocalAssetFile,
-  type LocalAssetState,
-  type LocalAssetSyncJob,
-  type LocalAssetSyncPhase,
-  type LocalSourceDraft,
-  type LocalSourceDraftState,
+import type {
+  LocalAssetFile,
+  LocalAssetState,
+  LocalAssetSyncJob,
+  LocalAssetSyncPhase,
+  LocalSourceDraft,
+  LocalSourceDraftState,
 } from '@/types/localAsset'
-import {
-  LOCAL_PARSED_DOCUMENT_PHASES,
-  type LocalParsedDocumentPhase,
-  type LocalParsedDocumentRecord,
+import type {
+  LocalParsedDocumentPhase,
+  LocalParsedDocumentRecord,
 } from '@/types/localParsedDocument'
+import {
+  LOCAL_CORE_SCHEMA_SQL,
+  LOCAL_CORE_SCHEMA_VERSION,
+  createStructuredLocalSchema,
+  type LocalSqlDatabase,
+} from '@/services/localCore'
 
-export const LOCAL_SCHEMA_VERSION = 14
-
-export interface LocalSqlDatabase {
-  execute(sql: string, bindValues?: unknown[]): Promise<unknown>
-  select<T>(sql: string, bindValues?: unknown[]): Promise<T[]>
-  transaction?<T>(operation: (transaction: LocalSqlDatabase) => Promise<T>): Promise<T>
-}
-
-export interface LocalResourceRow {
-  user_id: string
-  resource_type: string
-  resource_id: string
-  version: number
-  deleted_at: string | null
-  sync_status: LocalSyncStatus
-  payload: string
-}
+export const LOCAL_SCHEMA_VERSION = LOCAL_CORE_SCHEMA_VERSION
+export const VERSIONED_LOCAL_SCHEMA_SQL = LOCAL_CORE_SCHEMA_SQL
+export const createVersionedLocalSchema = createStructuredLocalSchema
+export type { LocalSqlDatabase }
 
 export interface LocalMutationRow {
   client_mutation_id: string
@@ -147,20 +136,6 @@ export interface LocalParsedDocumentRow {
   updated_at: string
 }
 
-export interface LocalReviewRecordRow {
-  user_id: string
-  device_id: string
-  knowledge_block_id: string
-  subject_id: string
-  local_revision: number
-  server_knowledge_block_version: number
-  content_hash: string
-  state_json: string
-  history_json: string | null
-  is_presence_marker: number
-  updated_at: string
-}
-
 export interface LocalReviewIntentRow {
   client_command_id: string
   user_id: string
@@ -173,266 +148,6 @@ export interface LocalReviewIntentRow {
   created_at: string
   prepared: number
   preparation_json: string
-}
-
-/**
- * These statements are deliberately resource-generic. The repository keeps
- * DTO shape in JSON while enforcing the fields needed for isolation and sync
- * conflict handling in SQLite columns.
- */
-export const VERSIONED_LOCAL_SCHEMA_SQL = [
-  `CREATE TABLE IF NOT EXISTS local_schema_migrations (
-    version INTEGER PRIMARY KEY,
-    applied_at TEXT NOT NULL
-  )`,
-  `CREATE TABLE IF NOT EXISTS sync_metadata (
-    user_id TEXT NOT NULL,
-    device_id TEXT NOT NULL,
-    cursor TEXT,
-    reset_required INTEGER NOT NULL DEFAULT 0,
-    schema_version INTEGER NOT NULL DEFAULT ${LOCAL_SCHEMA_VERSION},
-    PRIMARY KEY (user_id, device_id)
-  )`,
-  `CREATE TABLE IF NOT EXISTS local_resource_records (
-    user_id TEXT NOT NULL,
-    resource_type TEXT NOT NULL,
-    resource_id TEXT NOT NULL,
-    version INTEGER NOT NULL DEFAULT 0,
-    deleted_at TEXT,
-    sync_status TEXT NOT NULL DEFAULT 'synced',
-    payload TEXT NOT NULL,
-    PRIMARY KEY (user_id, resource_type, resource_id)
-  )`,
-  `CREATE INDEX IF NOT EXISTS idx_local_resource_records_user_type
-    ON local_resource_records (user_id, resource_type, deleted_at)`,
-  `CREATE TABLE IF NOT EXISTS local_mutations (
-    client_mutation_id TEXT NOT NULL,
-    user_id TEXT NOT NULL,
-    resource_type TEXT NOT NULL,
-    resource_id TEXT NOT NULL,
-    mutation_type TEXT NOT NULL,
-    base_version INTEGER NOT NULL DEFAULT 0,
-    payload TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'pending',
-    created_at TEXT NOT NULL,
-    error TEXT,
-    in_flight_at TEXT,
-    remote_payload TEXT,
-    remote_version INTEGER,
-    PRIMARY KEY (user_id, client_mutation_id)
-  )`,
-  `CREATE INDEX IF NOT EXISTS idx_local_mutations_user_status
-    ON local_mutations (user_id, status, created_at)`,
-  `CREATE TABLE IF NOT EXISTS document_processing_jobs (
-    job_id TEXT PRIMARY KEY,
-    user_id TEXT NOT NULL,
-    device_id TEXT NOT NULL,
-    source_id TEXT NOT NULL,
-    ingestion_revision TEXT NOT NULL CHECK (length(trim(ingestion_revision)) > 0),
-    phase TEXT NOT NULL CHECK (phase IN (${DOCUMENT_JOB_PHASES.map((phase) => `'${phase}'`).join(', ')})),
-    attempt INTEGER NOT NULL DEFAULT 0 CHECK (attempt >= 0),
-    checkpoint_page INTEGER NOT NULL DEFAULT 0 CHECK (checkpoint_page >= 0),
-    checkpoint_ordinal INTEGER NOT NULL DEFAULT 0 CHECK (checkpoint_ordinal >= 0),
-    checkpoint_json TEXT,
-    payload_cache_id TEXT,
-    payload_receipt_json TEXT,
-    error_code TEXT,
-    error_detail TEXT,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    UNIQUE (user_id, device_id, source_id, ingestion_revision)
-  )`,
-  `CREATE INDEX IF NOT EXISTS idx_document_jobs_user_device_phase
-    ON document_processing_jobs (user_id, device_id, phase, updated_at)`,
-  `CREATE TABLE IF NOT EXISTS ai_overview_cache (
-    user_id TEXT NOT NULL, device_id TEXT NOT NULL,
-    scope_type TEXT NOT NULL CHECK (scope_type IN ('FILE', 'SUBJECT')),
-    scope_id TEXT NOT NULL, revision_key TEXT NOT NULL CHECK (length(trim(revision_key)) > 0),
-    schema_version INTEGER NOT NULL DEFAULT 2 CHECK (schema_version = 2), title TEXT NOT NULL,
-    outline_markdown TEXT, summary_markdown TEXT, outline_generated_at TEXT, summary_generated_at TEXT,
-    input_fingerprint TEXT, status TEXT NOT NULL CHECK (status IN ('READY', 'FAILED')),
-    error_code TEXT, error_detail TEXT, updated_at TEXT NOT NULL,
-    CHECK ((scope_type = 'SUBJECT' AND revision_key = 'subject-v1') OR (scope_type = 'FILE' AND revision_key <> 'subject-v1')),
-    PRIMARY KEY (user_id, device_id, scope_type, scope_id, revision_key)
-  )`,
-  `CREATE INDEX IF NOT EXISTS idx_ai_overview_cache_scope
-    ON ai_overview_cache (user_id, device_id, scope_type, scope_id, updated_at)`,
-  `CREATE TABLE IF NOT EXISTS pomodoro_timer_state (
-    user_id TEXT NOT NULL,
-    device_id TEXT NOT NULL,
-    state_json TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    PRIMARY KEY (user_id, device_id)
-  )`,
-  `CREATE TABLE IF NOT EXISTS pomodoro_focus_sessions (
-    user_id TEXT NOT NULL,
-    device_id TEXT NOT NULL,
-    client_session_id TEXT NOT NULL,
-    task_id TEXT,
-    started_at TEXT NOT NULL,
-    ended_at TEXT NOT NULL,
-    duration_seconds INTEGER NOT NULL CHECK (duration_seconds >= 0),
-    completed INTEGER NOT NULL CHECK (completed IN (0, 1)),
-    sync_status TEXT NOT NULL CHECK (sync_status IN ('pending', 'synced')),
-    created_at TEXT NOT NULL,
-    synced_at TEXT,
-    PRIMARY KEY (user_id, device_id, client_session_id)
-  )`,
-  `CREATE INDEX IF NOT EXISTS idx_pomodoro_focus_sessions_pending
-    ON pomodoro_focus_sessions (user_id, device_id, sync_status, created_at, client_session_id)`,
-  `CREATE TABLE IF NOT EXISTS overview_sync_states (
-    user_id TEXT NOT NULL, device_id TEXT NOT NULL,
-    scope_type TEXT NOT NULL CHECK (scope_type IN ('FILE', 'SUBJECT')),
-    scope_id TEXT NOT NULL, revision_key TEXT NOT NULL,
-    state_json TEXT NOT NULL, updated_at TEXT NOT NULL,
-    PRIMARY KEY (user_id, device_id, scope_type, scope_id, revision_key)
-  )`,
-  `CREATE TABLE IF NOT EXISTS overview_sync_outbox (
-    user_id TEXT NOT NULL, device_id TEXT NOT NULL,
-    client_write_id TEXT NOT NULL, scope_type TEXT NOT NULL CHECK (scope_type IN ('FILE', 'SUBJECT')),
-    scope_id TEXT NOT NULL, revision_key TEXT NOT NULL,
-    state TEXT NOT NULL CHECK (state IN ('PREPARED', 'PENDING', 'INFLIGHT', 'CONFLICT', 'ERROR', 'STALE')),
-    intent_json TEXT NOT NULL, request_json TEXT,
-    error_code TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
-    PRIMARY KEY (user_id, device_id, client_write_id)
-  )`,
-  `CREATE INDEX IF NOT EXISTS idx_overview_sync_outbox_scope
-    ON overview_sync_outbox (user_id, device_id, state, scope_type, scope_id, created_at, client_write_id)`,
-  `CREATE TABLE IF NOT EXISTS local_review_records (
-    user_id TEXT NOT NULL,
-    device_id TEXT NOT NULL,
-    knowledge_block_id TEXT NOT NULL,
-    subject_id TEXT NOT NULL,
-    local_revision INTEGER NOT NULL DEFAULT 0,
-    server_knowledge_block_version INTEGER NOT NULL DEFAULT 0,
-    content_hash TEXT NOT NULL,
-    state_json TEXT NOT NULL,
-    history_json TEXT,
-    is_presence_marker INTEGER NOT NULL DEFAULT 0,
-    updated_at TEXT NOT NULL,
-    PRIMARY KEY (user_id, device_id, knowledge_block_id)
-  )`,
-  `CREATE INDEX IF NOT EXISTS idx_local_review_records_subject
-    ON local_review_records (user_id, device_id, subject_id, updated_at)`,
-  `CREATE TABLE IF NOT EXISTS local_review_intents (
-    client_command_id TEXT NOT NULL,
-    user_id TEXT NOT NULL,
-    device_id TEXT NOT NULL,
-    knowledge_block_id TEXT NOT NULL,
-    action TEXT NOT NULL,
-    occurred_at TEXT NOT NULL,
-    payload_json TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'pending',
-    created_at TEXT NOT NULL,
-    prepared INTEGER NOT NULL DEFAULT 1 CHECK (prepared IN (0, 1)),
-    preparation_json TEXT NOT NULL DEFAULT '{}',
-    PRIMARY KEY (user_id, device_id, client_command_id)
-  )`,
-  `CREATE INDEX IF NOT EXISTS idx_local_review_intents_kb
-    ON local_review_intents (user_id, device_id, knowledge_block_id, created_at, status)`,
-  `CREATE TABLE IF NOT EXISTS local_asset_files (
-    user_id TEXT NOT NULL,
-    device_id TEXT NOT NULL,
-    local_asset_id TEXT NOT NULL,
-    server_asset_id TEXT,
-    relative_path TEXT NOT NULL,
-    original_name TEXT NOT NULL,
-    mime_type TEXT NOT NULL,
-    size_bytes INTEGER NOT NULL CHECK (size_bytes >= 0),
-    sha256 TEXT NOT NULL CHECK (length(sha256) = 64),
-    state TEXT NOT NULL CHECK (state IN (${LOCAL_ASSET_STATES.map((s) => `'${s}'`).join(', ')})),
-    created_at TEXT NOT NULL,
-    verified_at TEXT NOT NULL,
-    last_accessed_at TEXT NOT NULL,
-    deleted_at TEXT,
-    PRIMARY KEY (user_id, device_id, local_asset_id)
-  )`,
-  `CREATE UNIQUE INDEX IF NOT EXISTS idx_local_asset_files_server_asset
-    ON local_asset_files (user_id, device_id, server_asset_id)
-    WHERE server_asset_id IS NOT NULL`,
-  `CREATE INDEX IF NOT EXISTS idx_local_asset_files_user_device_state
-    ON local_asset_files (user_id, device_id, state, last_accessed_at)`,
-  `CREATE TABLE IF NOT EXISTS local_asset_sync_jobs (
-    job_id TEXT PRIMARY KEY,
-    user_id TEXT NOT NULL,
-    device_id TEXT NOT NULL,
-    local_asset_id TEXT NOT NULL,
-    phase TEXT NOT NULL CHECK (phase IN (${LOCAL_ASSET_SYNC_PHASES.map((p) => `'${p}'`).join(', ')})),
-    attempt INTEGER NOT NULL DEFAULT 0 CHECK (attempt >= 0),
-    next_retry_at TEXT,
-    server_asset_id TEXT,
-    safe_error_code TEXT,
-    safe_error_detail TEXT,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-  )`,
-  `CREATE UNIQUE INDEX IF NOT EXISTS idx_local_asset_sync_jobs_active
-    ON local_asset_sync_jobs (user_id, device_id, local_asset_id)
-    WHERE phase <> 'SYNCED'`,
-  `CREATE INDEX IF NOT EXISTS idx_local_asset_sync_jobs_claim
-    ON local_asset_sync_jobs (user_id, device_id, phase, next_retry_at, created_at)`,
-  `CREATE TABLE IF NOT EXISTS local_source_drafts (
-    user_id TEXT NOT NULL,
-    device_id TEXT NOT NULL,
-    local_source_id TEXT NOT NULL,
-    server_source_id TEXT,
-    local_asset_id TEXT NOT NULL,
-    subject_id TEXT NOT NULL,
-    title TEXT NOT NULL,
-    local_content_revision TEXT NOT NULL,
-    server_ingestion_revision TEXT,
-    state TEXT NOT NULL CHECK (state IN (${LOCAL_SOURCE_DRAFT_STATES.map((s) => `'${s}'`).join(', ')})),
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    PRIMARY KEY (user_id, device_id, local_source_id)
-  )`,
-  `CREATE INDEX IF NOT EXISTS idx_local_source_drafts_asset
-    ON local_source_drafts (user_id, device_id, local_asset_id)`,
-  `CREATE TABLE IF NOT EXISTS local_parsed_documents (
-    user_id TEXT NOT NULL,
-    device_id TEXT NOT NULL,
-    local_source_id TEXT NOT NULL CHECK (length(trim(local_source_id)) > 0),
-    local_content_revision TEXT NOT NULL CHECK (length(trim(local_content_revision)) > 0),
-    local_asset_id TEXT NOT NULL CHECK (length(trim(local_asset_id)) > 0),
-    source_asset_sha256 TEXT NOT NULL CHECK (length(source_asset_sha256) = 64 AND source_asset_sha256 NOT GLOB '*[^a-f0-9]*'),
-    parser_id TEXT NOT NULL CHECK (length(trim(parser_id)) > 0),
-    parser_version TEXT NOT NULL CHECK (length(trim(parser_version)) > 0),
-    normalization_version TEXT NOT NULL CHECK (length(trim(normalization_version)) > 0),
-    ocr_model_version TEXT,
-    local_cache_id TEXT CHECK (local_cache_id IS NULL OR length(trim(local_cache_id)) > 0),
-    local_receipt_json TEXT,
-    phase TEXT NOT NULL CHECK (phase IN (${LOCAL_PARSED_DOCUMENT_PHASES.map((p) => `'${p}'`).join(', ')})),
-    server_source_id TEXT CHECK (server_source_id IS NULL OR length(trim(server_source_id)) > 0),
-    server_ingestion_revision TEXT CHECK (server_ingestion_revision IS NULL OR length(trim(server_ingestion_revision)) > 0),
-    server_cache_id TEXT CHECK (server_cache_id IS NULL OR length(trim(server_cache_id)) > 0),
-    server_receipt_json TEXT,
-    safe_error_code TEXT,
-    safe_error_detail TEXT,
-    attempt INTEGER NOT NULL DEFAULT 0 CHECK (attempt >= 0),
-    checkpoint_page INTEGER NOT NULL DEFAULT 0 CHECK (checkpoint_page >= 0),
-    checkpoint_ordinal INTEGER NOT NULL DEFAULT 0 CHECK (checkpoint_ordinal >= 0),
-    checkpoint_json TEXT,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    PRIMARY KEY (user_id, device_id, local_source_id, local_content_revision)
-  )`,
-  `CREATE INDEX IF NOT EXISTS idx_local_parsed_docs_scope_phase
-    ON local_parsed_documents (user_id, device_id, phase, updated_at)`,
-  `CREATE INDEX IF NOT EXISTS idx_local_parsed_docs_asset
-    ON local_parsed_documents (user_id, device_id, local_asset_id)`,
-  `CREATE INDEX IF NOT EXISTS idx_local_parsed_docs_server
-    ON local_parsed_documents (user_id, device_id, server_source_id, server_ingestion_revision)
-    WHERE server_source_id IS NOT NULL AND server_ingestion_revision IS NOT NULL`,
-]
-
-export async function createVersionedLocalSchema(db: LocalSqlDatabase): Promise<void> {
-  for (const statement of VERSIONED_LOCAL_SCHEMA_SQL) {
-    await db.execute(statement)
-  }
-  await db.execute(
-    `INSERT OR IGNORE INTO local_schema_migrations (version, applied_at) VALUES ($1, $2)`,
-    [LOCAL_SCHEMA_VERSION, new Date().toISOString()],
-  )
 }
 
 function parsePayload<T>(payload: string): T {
@@ -572,18 +287,6 @@ export function normalizeDocumentJobCheckpoint(value: unknown, fallback: Documen
     blockOrdinal,
     ...(typeof candidate.parserState === 'string' ? { parserState: candidate.parserState.slice(0, 200) } : {}),
     ...(diagnostic ? { diagnostic } : {}),
-  }
-}
-
-export function resourceFromRow<T>(row: LocalResourceRow): LocalEntity<T> {
-  return {
-    id: row.resource_id,
-    resourceType: row.resource_type,
-    userId: row.user_id,
-    version: Number(row.version ?? 0),
-    deletedAt: row.deleted_at ?? null,
-    syncStatus: row.sync_status,
-    value: parsePayload<T>(row.payload),
   }
 }
 

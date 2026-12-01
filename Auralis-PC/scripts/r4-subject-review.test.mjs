@@ -444,15 +444,15 @@ test('a corrupt local review store fails closed instead of exposing an empty com
   await repository.upsert('SUBJECT', subjectId, { id: subjectId, name: 'Local subject' }, { version: 1, syncStatus: 'synced' })
   await repository.upsert('KNOWLEDGE_BLOCK', blockId, { id: blockId, subjectId, content: 'Body' }, { version: 1, syncStatus: 'synced' })
   const sql = getLocalSqlDatabase()
-  const corruptedState = JSON.stringify({ invalid: true })
-  const corruptedHistory = JSON.stringify({ commands: [], effectiveReviews: [] })
+  const corruptedAnchor = JSON.stringify({ invalid: true })
   await sql.execute(
-    `INSERT INTO local_review_records (
+    `INSERT INTO review_states (
       user_id, device_id, knowledge_block_id, subject_id,
       local_revision, server_knowledge_block_version, content_hash,
-      state_json, history_json, is_presence_marker, updated_at
-    ) VALUES ($1, $2, $3, $4, 1, 1, $5, $6, $7, 0, $8)`,
-    [authStore.user.id, authStore.serverDeviceId, blockId, subjectId, 'a'.repeat(64), corruptedState, corruptedHistory, '2026-10-08T00:00:00.000Z'],
+      state_version, knowledge_block_version, has_state,
+      canonical_anchor_json, updated_at
+    ) VALUES ($1, $2, $3, $4, 1, 1, $5, 0, 1, 1, $6, $7)`,
+    [authStore.user.id, authStore.serverDeviceId, blockId, subjectId, 'a'.repeat(64), corruptedAnchor, '2026-10-08T00:00:00.000Z'],
   )
   reviewStore.reconcileSubjectBlocks(subjectId, [blockId])
 
@@ -460,11 +460,11 @@ test('a corrupt local review store fails closed instead of exposing an empty com
   assert.equal(reviewStore.isSubjectStatesLoaded(subjectId), false)
   assert.match(reviewStore.subjectStatesErrorBySubjectId[subjectId], /LOCAL_REVIEW_STORE_CORRUPT/)
   const rows = await sql.select(
-    'SELECT state_json, history_json FROM local_review_records WHERE user_id = $1 AND device_id = $2 AND knowledge_block_id = $3',
+    'SELECT canonical_anchor_json, state_due_at FROM review_states WHERE user_id = $1 AND device_id = $2 AND knowledge_block_id = $3',
     [authStore.user.id, authStore.serverDeviceId, blockId],
   )
-  assert.equal(rows[0]?.state_json, corruptedState, 'a failed read must not overwrite the malformed persisted history')
-  assert.equal(rows[0]?.history_json, corruptedHistory)
+  assert.equal(rows[0]?.canonical_anchor_json, corruptedAnchor, 'a failed read must not overwrite the malformed persisted history')
+  assert.equal(rows[0]?.state_due_at, null)
 })
 
 test('local state refresh reads a durable lifecycle result and leaves the active round intact', async () => {

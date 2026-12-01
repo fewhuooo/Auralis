@@ -4,11 +4,11 @@ import {
   type LocalReviewCanonicalAnchor,
   type LocalReviewRecord,
   type LocalReviewIntent,
-  type LocalReviewStateSummary,
 } from './reviewRepository'
 import { ReviewLifecycleEngine, type ReviewSchedulingBaseline } from './reviewLifecycleEngine'
 import { ApiProblemError } from '../api/httpError'
 import { sha256Hex } from '@/utils/sha256'
+import { LocalQueryService } from './localCore'
 import type { LocalReviewIntentRow, LocalSqlDatabase } from './localSchema'
 import type { LocalRepository } from './localRepository'
 import type {
@@ -163,17 +163,17 @@ export class LocalReviewService {
   }
 
   private async listSubjectBlocks(userId: string, subjectId: string): Promise<Array<{ id: string; version: number; deleted_at: string | null; payload: string; syncStatus?: string }>> {
-    const subjectRows = await this.db.select<any>(
-      `SELECT deleted_at FROM local_resource_records WHERE user_id = ? AND resource_type = 'SUBJECT' AND resource_id = ?`,
+    const subjectRows = await this.db.select<{ deleted_at: string | null }>(
+      'SELECT deleted_at FROM subjects WHERE user_id = ? AND subject_id = ?',
       [userId, subjectId],
     )
     if (!subjectRows.length || subjectRows[0].deleted_at) return []
-    const rows = await this.db.select<any>(
-      `SELECT resource_id AS id, version, deleted_at, payload, sync_status AS syncStatus FROM local_resource_records
-       WHERE user_id = ? AND resource_type = 'KNOWLEDGE_BLOCK' AND deleted_at IS NULL`,
-      [userId],
+    return this.db.select<{ id: string; version: number; deleted_at: string | null; payload: string; syncStatus?: string }>(
+      `SELECT knowledge_block_id AS id, version, deleted_at, payload, sync_status AS syncStatus
+       FROM knowledge_blocks
+       WHERE user_id = ? AND subject_id = ? AND deleted_at IS NULL`,
+      [userId, subjectId],
     )
-    return rows.filter(row => subjectIdOf(safeJson<Record<string, unknown>>(row.payload, {})) === subjectId)
   }
 
   private async readKnowledgeBlock(userId: string, kbId: string): Promise<{
@@ -381,77 +381,7 @@ export class LocalReviewService {
     deviceId: string,
     nowMs = Date.now(),
   ): Promise<Record<string, SubjectReviewSummaryCounts>> {
-    const activeSubjectIds = new Set<string>()
-    const activeBlocks: Array<{ id: string; payload: Record<string, unknown> }> = []
-    type ResourceSummaryRow = { resource_type: string; resource_id: string; payload: string | null }
-    const [resourceRows, summaries] = await Promise.all([
-      this.db.select<ResourceSummaryRow>(
-        `SELECT resource_type, resource_id,
-           CASE WHEN resource_type = 'KNOWLEDGE_BLOCK' THEN payload ELSE NULL END AS payload
-         FROM local_resource_records
-         WHERE user_id = ? AND resource_type IN ('SUBJECT', 'KNOWLEDGE_BLOCK') AND deleted_at IS NULL`,
-        [userId],
-      ),
-      this.repo.getAllReviewStateSummaries(userId, deviceId),
-    ])
-    for (const row of resourceRows) {
-      if (row.resource_type === 'SUBJECT') {
-        activeSubjectIds.add(row.resource_id)
-      } else if (row.resource_type === 'KNOWLEDGE_BLOCK') {
-        activeBlocks.push({
-          id: row.resource_id,
-          payload: safeJson<Record<string, unknown>>(row.payload, {}),
-        })
-      }
-    }
-
-    const countsBySubject: Record<string, SubjectReviewSummaryCounts> = {}
-    const ensureSubject = (subjectId: string): SubjectReviewSummaryCounts => {
-      let counts = countsBySubject[subjectId]
-      if (!counts) {
-        counts = {
-          dueCount: 0,
-          pendingLearningCount: 0,
-          reviewingCount: 0,
-          masteredCount: 0,
-          totalCount: 0,
-        }
-        countsBySubject[subjectId] = counts
-      }
-      return counts
-    }
-
-    for (const block of activeBlocks) {
-      const subjectId = subjectIdOf(block.payload)
-      if (!subjectId || !activeSubjectIds.has(subjectId)) continue
-      const target = ensureSubject(subjectId)
-      target.totalCount += 1
-
-      const summary = summaries.get(block.id)
-      // Unlearned blocks never need a SHA-256 content-hash calculation.
-      if (!summary || !summary.state || summary.state.needsLearning) {
-        target.pendingLearningCount += 1
-        continue
-      }
-
-      const hash = await computeKnowledgeBlockContentHash(block.payload)
-      if (!hash || summary.state.contentHash !== hash) {
-        target.pendingLearningCount += 1
-        continue
-      }
-      if (summary.state.mastered) {
-        target.masteredCount += 1
-        continue
-      }
-
-      target.reviewingCount += 1
-      const hasPendingSelection = summary.subjectId === subjectId && summary.hasValidPendingSelection
-      const dueAtMs = Date.parse(summary.state.dueAt ?? '')
-      if (hasPendingSelection || (Number.isFinite(dueAtMs) && dueAtMs <= nowMs)) {
-        target.dueCount += 1
-      }
-    }
-    return countsBySubject
+    return new LocalQueryService(this.db).getAllSubjectsReviewSummary(userId, deviceId, nowMs)
   }
 
   async getLifecycleHistory(userId: string, deviceId: string, kbId: string): Promise<LifecycleHistoryResponse> {

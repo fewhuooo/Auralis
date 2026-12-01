@@ -5,11 +5,11 @@ import {
   localSourceDraftFromRow,
   type LocalAssetFileRow,
   type LocalAssetSyncJobRow,
-  type LocalResourceRow,
   type LocalMutationRow,
   type LocalSourceDraftRow,
   type LocalSqlDatabase,
 } from '@/services/localSchema'
+import type { LocalSyncStatus } from '@/types/api'
 import { withLocalAssetLifecycleLock } from '@/services/localAssetLifecycleLock'
 import {
   computeLocalAssetRelativePath,
@@ -464,18 +464,27 @@ export class LocalAssetRepository {
     // draft->resource hand-off.
     for (const draft of allDrafts.filter(d => d.state !== 'DELETED' && !excludedSourceIds.has(d.localSourceId))) sourceIds.add(`source:${draft.localSourceId}`)
 
-    // 2. Active SOURCE records in local_resource_records
+    // 2. Active SOURCE records in structured sources table
     await this.ensureSql()
-    const resourceRows = await this.sql.select<LocalResourceRow>(
-      "SELECT * FROM local_resource_records WHERE user_id = $1 AND resource_type = 'SOURCE'",
+    const resourceRows = await this.sql.select<{
+      source_id: string
+      deleted_at: string | null
+      sync_status: LocalSyncStatus
+      asset_id: string | null
+      local_asset_id: string | null
+      payload: string
+    }>(
+      'SELECT source_id, deleted_at, sync_status, asset_id, local_asset_id, payload FROM sources WHERE user_id = $1',
       [this.userId],
     )
     for (const row of resourceRows) {
       try {
         const payload = JSON.parse(row.payload) as Record<string, unknown>
+        const payloadAssetId = typeof payload.assetId === 'string' ? payload.assetId : row.asset_id
+        const payloadLocalAssetId = typeof payload.localAssetId === 'string' ? payload.localAssetId : row.local_asset_id
         // A tombstone is still a server-side reference until its SOURCE
         // mutation is settled.  Once synced, it is safe to release it.
-        const deletedDraft = draftsBySource.get(row.resource_id)
+        const deletedDraft = draftsBySource.get(row.source_id)
         // A never-released local draft has no server Source to protect.  A
         // released/synced draft keeps the server-side reference until its
         // tombstone is acknowledged.
@@ -483,11 +492,11 @@ export class LocalAssetRepository {
           && deletedDraft?.state === 'DELETED'
           && !deletedDraft.serverSourceId
         const isReference = !localOnlyDraftTombstone && (row.deleted_at === null || row.sync_status !== 'synced')
-        if (!excludedSourceIds.has(row.resource_id) && isReference && (
-          (payload.assetId && (payload.assetId === localAssetId || (serverAssetId && payload.assetId === serverAssetId))) ||
-          (payload.localAssetId && payload.localAssetId === localAssetId)
+        if (!excludedSourceIds.has(row.source_id) && isReference && (
+          (payloadAssetId && (payloadAssetId === localAssetId || (serverAssetId && payloadAssetId === serverAssetId))) ||
+          (payloadLocalAssetId && payloadLocalAssetId === localAssetId)
         )) {
-          sourceIds.add(`source:${row.resource_id}`)
+          sourceIds.add(`source:${row.source_id}`)
         }
       } catch {
         // ignore malformed payload

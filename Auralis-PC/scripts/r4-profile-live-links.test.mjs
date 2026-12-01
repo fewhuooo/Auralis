@@ -307,9 +307,11 @@ test('LocalRepository and useSyncStore provide persistent offline reset pipeline
 
   assert.match(repoSource, /async\s+resetOfflineStorage\(\)/, 'LocalRepository must define resetOfflineStorage')
   assert.match(repoSource, /DELETE\s+FROM\s+local_mutations/, 'Must purge local_mutations table')
-  assert.match(repoSource, /DELETE\s+FROM\s+local_resource_records/, 'Must purge local_resource_records table')
+  assert.match(repoSource, /clearAllStructuredResources\(database,\s*this\.userId\)/, 'Must purge structured resource tables')
   assert.match(repoSource, /reset_required\s*=\s*1/, 'Must set reset_required = 1 in sync_metadata')
   assert.match(repoSource, /cursor\s*=\s*NULL/, 'Must reset cursor to NULL in sync_metadata')
+  assert.match(repoSource, /focus_sync_seq\s*=\s*NULL/, 'Must reset focus_sync_seq to NULL in sync_metadata')
+  assert.match(repoSource, /review_sync_seq\s*=\s*NULL/, 'Must reset review_sync_seq to NULL in sync_metadata')
 
   assert.match(storeSource, /(async\s+function\s+resetOfflineData|resetOfflineData\s*[:=]\s*async)/, 'useSyncStore must expose resetOfflineData action')
   assert.match(storeSource, /resetOfflineStorage\(\)/, 'useSyncStore.resetOfflineData must call repository.resetOfflineStorage()')

@@ -7,17 +7,24 @@ import type {
 import type { KnowledgeBlockView } from '@/api/useKnowledgeApi'
 import type { NoteView } from '@/api/useNoteApi'
 import {
+  clearAllStructuredResources,
+  listStructuredResources,
+  readStructuredResource,
+  readStructuredResourceRaw,
+  tombstoneStructuredResource,
+  updateStructuredResourceStatus,
+  upsertStructuredResource,
+  type LocalSqlDatabase,
+} from '@/services/localCore'
+import {
   createVersionedLocalSchema,
   documentProcessingJobFromRow,
   LOCAL_SCHEMA_VERSION,
   mutationFromRow,
   normalizeDocumentJobCheckpoint,
-  resourceFromRow,
   sanitizeDocumentCacheReceipt,
   type DocumentProcessingJobRow,
   type LocalMutationRow,
-  type LocalResourceRow,
-  type LocalSqlDatabase,
 } from '@/services/localSchema'
 import { DOCUMENT_JOB_PHASES, type CreateDocumentProcessingJobInput, type DocumentJobPhase, type DocumentJobTransitionOptions, type DocumentProcessingJob } from '@/types/documentProcessing'
 import { withLocalAssetLifecycleLock } from '@/services/localAssetLifecycleLock'
@@ -488,13 +495,7 @@ export class LocalRepository {
 
   private async readSql<T>(resourceType: string, resourceId: string): Promise<LocalEntity<T> | null> {
     await this.ensureSql()
-    const rows = await this.sql.select<LocalResourceRow>(
-      `SELECT resource_id, resource_type, user_id, version, deleted_at, sync_status, payload
-       FROM local_resource_records
-       WHERE user_id = $1 AND resource_type = $2 AND resource_id = $3`,
-      [this.userId, resourceType, resourceId],
-    )
-    return rows[0] ? resourceFromRow<T>(rows[0]) : null
+    return readStructuredResource<T>(this.sql, this.userId, resourceType, resourceId)
   }
 
   private async runSqlTransaction<T>(operation: (transaction: LocalSqlDatabase) => Promise<T>): Promise<T> {
@@ -533,20 +534,7 @@ export class LocalRepository {
   async list<T = unknown>(resourceType?: string, options: LocalListOptions = {}): Promise<LocalEntity<T>[]> {
     const includeDeleted = options.includeDeleted ?? true
     await this.ensureSql()
-    const clauses = ['user_id = $1']
-    const params: unknown[] = [this.userId]
-    if (resourceType) {
-      clauses.push(`resource_type = $${params.length + 1}`)
-      params.push(resourceType)
-    }
-    if (!includeDeleted) clauses.push('deleted_at IS NULL')
-    const rows = await this.sql.select<LocalResourceRow>(
-      `SELECT resource_id, resource_type, user_id, version, deleted_at, sync_status, payload
-       FROM local_resource_records WHERE ${clauses.join(' AND ')}
-       ORDER BY resource_type ASC, resource_id ASC`,
-      params,
-    )
-    return rows.map((row) => resourceFromRow<T>(row))
+    return listStructuredResources<T>(this.sql, this.userId, resourceType, includeDeleted)
   }
 
   private assertBaseVersion(
@@ -612,31 +600,17 @@ export class LocalRepository {
       )
       if (unresolved.length > 0) return false
 
-      const currentRows = await database.select<Pick<LocalResourceRow, 'resource_type' | 'resource_id' | 'version' | 'deleted_at'>>(
-        `SELECT resource_type, resource_id, version, deleted_at FROM local_resource_records
-         WHERE user_id = $1 AND (${resourcePredicates.join(' OR ')})`,
-        [this.userId, ...items.flatMap((item) => [item.resourceType, item.resourceId])]
-      )
-      const currentMap = new Map(currentRows.map(row => [resourceKey(row.resource_type, row.resource_id), row]))
-
       for (const item of items) {
-        const current = currentMap.get(resourceKey(item.resourceType, item.resourceId))
-        const staleVersion = current !== undefined && item.version < current.version
-        const wouldClearTombstone = current !== undefined && current.deleted_at !== null && item.deletedAt === null
-        const accept = !staleVersion && !wouldClearTombstone
-        if (!accept) continue
+        const current = await readStructuredResource<unknown>(database, this.userId, item.resourceType, item.resourceId)
+        const staleVersion = current !== null && item.version < current.version
+        const wouldClearTombstone = current !== null && current.deletedAt !== null && item.deletedAt === null
+        if (staleVersion || wouldClearTombstone) continue
 
-        await database.execute(
-          `INSERT INTO local_resource_records
-            (user_id, resource_type, resource_id, version, deleted_at, sync_status, payload)
-           VALUES ($1, $2, $3, $4, $5, 'synced', $6)
-           ON CONFLICT (user_id, resource_type, resource_id) DO UPDATE SET
-            version = excluded.version,
-            deleted_at = excluded.deleted_at,
-            sync_status = excluded.sync_status,
-            payload = excluded.payload`,
-          [this.userId, item.resourceType, item.resourceId, item.version, item.deletedAt, JSON.stringify(item.value)],
-        )
+        await upsertStructuredResource(database, this.userId, item.resourceType, item.resourceId, item.value, {
+          version: item.version,
+          deletedAt: item.deletedAt,
+          syncStatus: 'synced',
+        })
       }
       return true
     })
@@ -673,21 +647,14 @@ export class LocalRepository {
         return newer.length > 0
       }
       if (resourceType === 'KNOWLEDGE_BLOCK') {
-        const rows = await database.select<{ version: number }>(
-          `SELECT version FROM local_resource_records WHERE user_id = $1 AND resource_type = $2 AND resource_id = $3`,
-          [this.userId, resourceType, resourceId],
-        )
-        if (rows[0] && rows[0].version > options.version) return false
+        const current = await readStructuredResource<unknown>(database, this.userId, resourceType, resourceId)
+        if (current && current.version > options.version) return false
       }
-      await database.execute(
-        `INSERT INTO local_resource_records
-          (user_id, resource_type, resource_id, version, deleted_at, sync_status, payload)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)
-         ON CONFLICT (user_id, resource_type, resource_id) DO UPDATE SET
-          version = excluded.version, deleted_at = excluded.deleted_at,
-          sync_status = excluded.sync_status, payload = excluded.payload`,
-        [this.userId, resourceType, resourceId, options.version, options.deletedAt, options.syncStatus, JSON.stringify(value)],
-      )
+      await upsertStructuredResource(database, this.userId, resourceType, resourceId, value, {
+        version: options.version,
+        deletedAt: options.deletedAt,
+        syncStatus: options.syncStatus,
+      })
       return true
     })
   }
@@ -712,17 +679,11 @@ export class LocalRepository {
     }
 
     await this.ensureSql()
-    await this.sql.execute(
-      `INSERT INTO local_resource_records
-        (user_id, resource_type, resource_id, version, deleted_at, sync_status, payload)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)
-       ON CONFLICT (user_id, resource_type, resource_id) DO UPDATE SET
-        version = excluded.version,
-        deleted_at = excluded.deleted_at,
-        sync_status = excluded.sync_status,
-        payload = excluded.payload`,
-      [this.userId, resourceType, resourceId, entity.version, entity.deletedAt, entity.syncStatus, JSON.stringify(entity.value)],
-    )
+    await upsertStructuredResource(this.sql, this.userId, resourceType, resourceId, entity.value, {
+      version: entity.version,
+      deletedAt: entity.deletedAt,
+      syncStatus: entity.syncStatus,
+    })
     return entity
   }
 
@@ -776,22 +737,18 @@ export class LocalRepository {
     }
 
     return this.runSqlTransaction(async (database) => {
-      const rows = await database.select<LocalResourceRow>(
-        `SELECT resource_id, resource_type, user_id, version, deleted_at, sync_status, payload
-         FROM local_resource_records
-         WHERE user_id = $1 AND resource_type IN ('SOURCE', 'KNOWLEDGE_BLOCK', 'TASK', 'RELATION', 'NOTE')`,
-        [this.userId],
-      )
-      const impacted = selectImpactedEntities(rows.map(resourceFromRow)).map((entity) => ({
+      const candidateTypes = ['SOURCE', 'KNOWLEDGE_BLOCK', 'TASK', 'RELATION', 'NOTE'] as const
+      const candidates = (
+        await Promise.all(
+          candidateTypes.map((type) => listStructuredResources(database, this.userId, type, true)),
+        )
+      ).flat()
+      const impacted = selectImpactedEntities(candidates).map((entity) => ({
         ...entity,
         resourceType: entity.resourceType as LocalSubjectCascadeResource['resourceType'],
       }))
       for (const entity of impacted) {
-        await database.execute(
-          `UPDATE local_resource_records SET deleted_at = $1, sync_status = 'synced'
-           WHERE user_id = $2 AND resource_type = $3 AND resource_id = $4`,
-          [deletedAt, this.userId, entity.resourceType, entity.id],
-        )
+        await tombstoneStructuredResource(database, this.userId, entity.resourceType, entity.id, deletedAt, 'synced')
         await database.execute(
           `DELETE FROM local_mutations WHERE user_id = $1 AND resource_type = $2 AND resource_id = $3`,
           [this.userId, entity.resourceType, entity.id],
@@ -834,14 +791,10 @@ export class LocalRepository {
             throw new LocalConflictError(null, `${input.resourceType}/${input.resourceId} has a non-pending local mutation`, true)
           }
         }
-        const rows = mutation.mutationType !== 'CREATE' || input.expectedLocalVersion !== undefined || input.requireActiveResource
-          ? await database.select<LocalResourceRow>(
-              `SELECT resource_id, resource_type, user_id, version, deleted_at, sync_status, payload
-               FROM local_resource_records WHERE user_id = $1 AND resource_type = $2 AND resource_id = $3`,
-              [this.userId, input.resourceType, input.resourceId],
-            ) : []
-        const row = rows[0]
-        const existing = row ? resourceFromRow<T>(row) : null
+        const existingRaw = mutation.mutationType !== 'CREATE' || input.expectedLocalVersion !== undefined || input.requireActiveResource
+          ? await readStructuredResourceRaw<T>(database, this.userId, input.resourceType, input.resourceId)
+          : null
+        const existing = existingRaw?.entity ?? null
         if (input.expectedLocalVersion !== undefined || input.requireActiveResource) {
           if (!existing) throw new LocalConflictError(null, `${input.resourceType}/${input.resourceId} no longer exists locally`)
           if (input.requireActiveResource && existing.deletedAt !== null) {
@@ -865,26 +818,22 @@ export class LocalRepository {
           syncStatus: 'pending',
           value: clone(input.value),
         }
-        if (row && isOwnReceiptBaseline(existing, input, mutation)) {
+        if (existingRaw && existing && isOwnReceiptBaseline(existing, input, mutation)) {
           // An edit captured before ACK may wait for this write boundary. Only a matching local receipt can supply its baseline.
           const receipts = await database.select<Record<string, unknown>>(
             `SELECT client_mutation_id FROM local_mutations
              WHERE user_id = $1 AND resource_type = $2 AND resource_id = $3 AND status = 'applied' AND error IS NULL
                AND mutation_type IN ('CREATE', 'UPDATE', 'DELETE', 'RESTORE') AND base_version = $4
                AND remote_version = $5 AND remote_payload = $6 LIMIT 1`,
-            [this.userId, input.resourceType, input.resourceId, mutation.baseVersion, existing.version, row.payload],
+            [this.userId, input.resourceType, input.resourceId, mutation.baseVersion, existing.version, existingRaw.payload],
           )
           if (receipts.length > 0) advanceCrudVersion(mutation, entity, existing.version)
         }
-        await database.execute(
-          `INSERT INTO local_resource_records
-            (user_id, resource_type, resource_id, version, deleted_at, sync_status, payload)
-           VALUES ($1, $2, $3, $4, $5, $6, $7)
-           ON CONFLICT (user_id, resource_type, resource_id) DO UPDATE SET
-             version = excluded.version, deleted_at = excluded.deleted_at,
-             sync_status = excluded.sync_status, payload = excluded.payload`,
-          [this.userId, entity.resourceType, entity.id, entity.version, entity.deletedAt, entity.syncStatus, JSON.stringify(entity.value)],
-        )
+        await upsertStructuredResource(database, this.userId, entity.resourceType, entity.id, entity.value, {
+          version: entity.version,
+          deletedAt: entity.deletedAt,
+          syncStatus: entity.syncStatus,
+        })
         await this.enqueueSqlMutation(database, mutation, input.expectedLocalVersion === mutation.baseVersion)
         return clone(entity)
       })
@@ -1046,13 +995,9 @@ export class LocalRepository {
         const unresolved = rows.map(mutationFromRow)
         const mutation = unresolved.find((item) => item.clientMutationId === input.clientMutationId)
         if (mutation?.status !== 'inflight' || mutation.mutationType !== input.mutationType) return false
-        const resources = await database.select<LocalResourceRow>(
-          `SELECT resource_id, resource_type, user_id, version, deleted_at, sync_status, payload
-           FROM local_resource_records WHERE user_id = $1 AND resource_type = $2 AND resource_id = $3`,
-          [this.userId, input.resourceType, input.resourceId],
-        )
+        const currentEntity = await readStructuredResource<unknown>(database, this.userId, input.resourceType, input.resourceId)
         const { resource, successor, archiveRejection } = projectCrudSettlement(input, mutation,
-          unresolved.filter((item) => item !== mutation), resources[0] ? resourceFromRow(resources[0]) : null, this.now())
+          unresolved.filter((item) => item !== mutation), currentEntity, this.now())
         await database.execute(
           `UPDATE local_mutations SET status = $1, error = $2, in_flight_at = NULL,
              remote_payload = $3, remote_version = $4
@@ -1069,15 +1014,11 @@ export class LocalRepository {
           )
         }
         if (resource) {
-          await database.execute(
-            `INSERT INTO local_resource_records (user_id, resource_type, resource_id, version, deleted_at, sync_status, payload)
-             VALUES ($1, $2, $3, $4, $5, $6, $7)
-             ON CONFLICT (user_id, resource_type, resource_id) DO UPDATE SET
-               version = excluded.version, deleted_at = excluded.deleted_at,
-               sync_status = excluded.sync_status, payload = excluded.payload`,
-            [this.userId, resource.resourceType, resource.id, resource.version, resource.deletedAt,
-              resource.syncStatus, JSON.stringify(resource.value)],
-          )
+          await upsertStructuredResource(database, this.userId, resource.resourceType, resource.id, resource.value, {
+            version: resource.version,
+            deletedAt: resource.deletedAt,
+            syncStatus: resource.syncStatus,
+          })
         }
         return true
       })
@@ -1098,18 +1039,13 @@ export class LocalRepository {
            AND status IN ('pending', 'inflight', 'conflict', 'error')`,
         [this.userId, input.blockId],
       )
-      const resources = await database.select<LocalResourceRow>(
-        `SELECT resource_id, resource_type, user_id, version, deleted_at, sync_status, payload
-         FROM local_resource_records WHERE user_id = $1 AND resource_type = 'KNOWLEDGE_BLOCK' AND resource_id = $2`,
-        [this.userId, input.blockId],
-      )
-      const resource = projectKnowledgeBlockConflictResolution(input, rows.map(mutationFromRow),
-        resources[0] ? resourceFromRow<KnowledgeBlockView>(resources[0]) : null)
-      await database.execute(
-        `UPDATE local_resource_records SET version = $1, sync_status = $2, payload = $3, deleted_at = $4
-         WHERE user_id = $5 AND resource_type = 'KNOWLEDGE_BLOCK' AND resource_id = $6`,
-        [resource.version, resource.syncStatus, JSON.stringify(resource.value), resource.deletedAt, this.userId, input.blockId],
-      )
+      const currentBlock = await readStructuredResource<KnowledgeBlockView>(database, this.userId, 'KNOWLEDGE_BLOCK', input.blockId)
+      const resource = projectKnowledgeBlockConflictResolution(input, rows.map(mutationFromRow), currentBlock)
+      await upsertStructuredResource(database, this.userId, 'KNOWLEDGE_BLOCK', input.blockId, resource.value, {
+        version: resource.version,
+        deletedAt: resource.deletedAt,
+        syncStatus: resource.syncStatus,
+      })
       await database.execute(
         `UPDATE local_mutations SET status = 'rejected'
          WHERE user_id = $1 AND resource_type = 'KNOWLEDGE_BLOCK' AND resource_id = $2
@@ -1146,18 +1082,13 @@ export class LocalRepository {
            AND status IN ('pending', 'inflight', 'conflict', 'error')`,
         [this.userId, input.noteId],
       )
-      const resources = await database.select<LocalResourceRow>(
-        `SELECT resource_id, resource_type, user_id, version, deleted_at, sync_status, payload
-         FROM local_resource_records WHERE user_id = $1 AND resource_type = 'NOTE' AND resource_id = $2`,
-        [this.userId, input.noteId],
-      )
-      const resource = projectNoteConflictResolution(input, rows.map(mutationFromRow),
-        resources[0] ? resourceFromRow<NoteView>(resources[0]) : null)
-      await database.execute(
-        `UPDATE local_resource_records SET version = $1, sync_status = $2, payload = $3, deleted_at = $4
-         WHERE user_id = $5 AND resource_type = 'NOTE' AND resource_id = $6`,
-        [resource.version, resource.syncStatus, JSON.stringify(resource.value), resource.deletedAt, this.userId, input.noteId],
-      )
+      const currentNote = await readStructuredResource<NoteView>(database, this.userId, 'NOTE', input.noteId)
+      const resource = projectNoteConflictResolution(input, rows.map(mutationFromRow), currentNote)
+      await upsertStructuredResource(database, this.userId, 'NOTE', input.noteId, resource.value, {
+        version: resource.version,
+        deletedAt: resource.deletedAt,
+        syncStatus: resource.syncStatus,
+      })
       await database.execute(
         `UPDATE local_mutations SET status = 'rejected'
          WHERE user_id = $1 AND resource_type = 'NOTE' AND resource_id = $2
@@ -1198,22 +1129,15 @@ export class LocalRepository {
         [this.userId, mutation.resourceId, input.clientMutationId],
       )
       if (newerWrites.length > 0) return false
-      const current = await database.select<LocalResourceRow>(
-        `SELECT resource_id, resource_type, user_id, version, deleted_at, sync_status, payload
-         FROM local_resource_records WHERE user_id = $1 AND resource_type = 'SUBJECT' AND resource_id = $2`,
-        [this.userId, mutation.resourceId],
-      )
-      if (current[0] && current[0].version > (input.remoteVersion ?? mutation.baseVersion)) return false
-      let restoredValue = input.remoteValue ?? (current[0] ? resourceFromRow(current[0]).value : { id: mutation.resourceId })
+      const currentSubject = await readStructuredResource<unknown>(database, this.userId, 'SUBJECT', mutation.resourceId)
+      if (currentSubject && currentSubject.version > (input.remoteVersion ?? mutation.baseVersion)) return false
+      let restoredValue = input.remoteValue ?? (currentSubject ? currentSubject.value : { id: mutation.resourceId })
       if (!restoredValue || typeof restoredValue !== 'object' || Array.isArray(restoredValue)) restoredValue = { id: mutation.resourceId }
-      await database.execute(
-        `INSERT INTO local_resource_records
-           (user_id, resource_type, resource_id, version, deleted_at, sync_status, payload)
-         VALUES ($1, 'SUBJECT', $2, $3, NULL, 'synced', $4)
-         ON CONFLICT (user_id, resource_type, resource_id) DO UPDATE SET
-           version = excluded.version, deleted_at = NULL, sync_status = 'synced', payload = excluded.payload`,
-        [this.userId, mutation.resourceId, input.remoteVersion ?? current[0]?.version ?? mutation.baseVersion, JSON.stringify(restoredValue)],
-      )
+      await upsertStructuredResource(database, this.userId, 'SUBJECT', mutation.resourceId, restoredValue, {
+        version: input.remoteVersion ?? currentSubject?.version ?? mutation.baseVersion,
+        deletedAt: null,
+        syncStatus: 'synced',
+      })
       await database.execute(
         `UPDATE local_mutations SET status = 'applied', error = $1, in_flight_at = NULL,
            remote_payload = $2, remote_version = $3
@@ -1294,11 +1218,7 @@ export class LocalRepository {
             : otherStatuses.includes('conflict')
               ? 'conflict'
               : 'error'
-          await database.execute(
-            `UPDATE local_resource_records SET sync_status = $1
-             WHERE user_id = $2 AND resource_type = $3 AND resource_id = $4`,
-            [nextSyncStatus, this.userId, input.resourceType, mutation.resourceId],
-          )
+          await updateStructuredResourceStatus(database, this.userId, input.resourceType, mutation.resourceId, nextSyncStatus)
           await database.execute(
             `UPDATE local_mutations SET status = 'rejected', error = $1, in_flight_at = NULL,
                remote_payload = $2, remote_version = $3
@@ -1308,30 +1228,23 @@ export class LocalRepository {
           )
           return true
         }
-        const currentRows = await database.select<LocalResourceRow>(
-          `SELECT resource_id, resource_type, user_id, version, deleted_at, sync_status, payload
-           FROM local_resource_records WHERE user_id = $1 AND resource_type = $2 AND resource_id = $3`,
-          [this.userId, input.resourceType, mutation.resourceId],
-        )
-        const current = currentRows[0] ? resourceFromRow(currentRows[0]) : null
+        const current = await readStructuredResource<unknown>(database, this.userId, input.resourceType, mutation.resourceId)
         if (input.snapshotItem) {
           if (input.snapshotItem.resourceType !== input.resourceType || input.snapshotItem.resourceId !== mutation.resourceId) return false
           if (current && current.version > input.snapshotItem.version) return false
-          await database.execute(
-            `INSERT INTO local_resource_records
-               (user_id, resource_type, resource_id, version, deleted_at, sync_status, payload)
-             VALUES ($1, $2, $3, $4, $5, 'synced', $6)
-             ON CONFLICT (user_id, resource_type, resource_id) DO UPDATE SET
-               version = excluded.version, deleted_at = excluded.deleted_at,
-               sync_status = 'synced', payload = excluded.payload`,
-            [this.userId, input.resourceType, mutation.resourceId, input.snapshotItem.version,
-              input.snapshotItem.deletedAt, JSON.stringify(input.snapshotItem.value)],
-          )
+          await upsertStructuredResource(database, this.userId, input.resourceType, mutation.resourceId, input.snapshotItem.value, {
+            version: input.snapshotItem.version,
+            deletedAt: input.snapshotItem.deletedAt,
+            syncStatus: 'synced',
+          })
         } else if (current) {
-          await database.execute(
-            `UPDATE local_resource_records SET deleted_at = $1, sync_status = 'synced'
-             WHERE user_id = $2 AND resource_type = $3 AND resource_id = $4`,
-            [current.deletedAt ?? this.now(), this.userId, input.resourceType, mutation.resourceId],
+          await tombstoneStructuredResource(
+            database,
+            this.userId,
+            input.resourceType,
+            mutation.resourceId,
+            current.deletedAt ?? this.now(),
+            'synced',
           )
         }
         await database.execute(
@@ -1386,12 +1299,7 @@ export class LocalRepository {
       const pending = mutationRows.map(mutationFromRow)
       const pendingKeys = new Set(pending.map((item) => resourceKey(item.resourceType, item.resourceId)))
 
-      const currentRows = await database.select<LocalResourceRow>(
-        `SELECT resource_id, resource_type, user_id, version, deleted_at, sync_status, payload
-         FROM local_resource_records WHERE user_id = $1`,
-        [this.userId],
-      )
-      const preserved = currentRows.map((row) => resourceFromRow(row))
+      const preserved = (await listStructuredResources<unknown>(database, this.userId, undefined, true))
         .filter((item) => pendingKeys.has(resourceKey(item.resourceType, item.id)))
       const replacement = [
         ...snapshot
@@ -1414,15 +1322,13 @@ export class LocalRepository {
         })),
       ]
 
-      await database.execute('DELETE FROM local_resource_records WHERE user_id = $1', [this.userId])
+      await clearAllStructuredResources(database, this.userId)
       for (const item of replacement) {
-        await database.execute(
-          `INSERT INTO local_resource_records
-            (user_id, resource_type, resource_id, version, deleted_at, sync_status, payload)
-           VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-          [this.userId, item.resourceType, item.resourceId, item.version, item.deletedAt,
-            item.syncStatus, JSON.stringify(item.value)],
-        )
+        await upsertStructuredResource(database, this.userId, item.resourceType, item.resourceId, item.value, {
+          version: item.version,
+          deletedAt: item.deletedAt,
+          syncStatus: item.syncStatus,
+        })
       }
     })
   }
@@ -1430,12 +1336,19 @@ export class LocalRepository {
   async resetOfflineStorage(): Promise<void> {
     await this.runSqlTransaction(async (database) => {
       await database.execute('DELETE FROM local_mutations WHERE user_id = $1', [this.userId])
-      await database.execute('DELETE FROM local_resource_records WHERE user_id = $1', [this.userId])
+      await clearAllStructuredResources(database, this.userId)
+      await database.execute('DELETE FROM review_states WHERE user_id = $1', [this.userId])
+      await database.execute('DELETE FROM review_lifecycle_reviews WHERE user_id = $1', [this.userId])
+      await database.execute('DELETE FROM review_lifecycle_commands WHERE user_id = $1', [this.userId])
+      await database.execute('DELETE FROM local_review_intents WHERE user_id = $1', [this.userId])
+      await database.execute('DELETE FROM focus_sessions WHERE user_id = $1', [this.userId])
       await database.execute(
-        `INSERT INTO sync_metadata (user_id, device_id, cursor, reset_required, schema_version)
-         VALUES ($1, $2, NULL, 1, $3)
+        `INSERT INTO sync_metadata (user_id, device_id, cursor, focus_sync_seq, review_sync_seq, reset_required, schema_version)
+         VALUES ($1, $2, NULL, NULL, NULL, 1, $3)
          ON CONFLICT (user_id, device_id) DO UPDATE SET
            cursor = NULL,
+           focus_sync_seq = NULL,
+           review_sync_seq = NULL,
            reset_required = 1,
            schema_version = excluded.schema_version`,
         [this.userId, this.serverDeviceId, LOCAL_SCHEMA_VERSION],

@@ -158,14 +158,22 @@ test('SQLite schema and repository keep user predicates and user rows isolated',
       .all()
       .map((row) => row.name);
     assert.ok(tables.includes('sync_metadata'));
-    assert.ok(tables.includes('local_resource_records'));
+    assert.ok(tables.includes('subjects'));
+    assert.ok(tables.includes('sources'));
+    assert.ok(tables.includes('knowledge_blocks'));
+    assert.ok(tables.includes('tasks'));
+    assert.ok(tables.includes('notes'));
+    assert.ok(tables.includes('relations'));
+    assert.ok(tables.includes('assets'));
+    assert.ok(tables.includes('review_states'));
+    assert.ok(tables.includes('focus_sessions'));
     assert.ok(tables.includes('local_mutations'));
 
     const metadataColumns = sqlite.raw
       .prepare('PRAGMA table_info(sync_metadata)')
       .all()
       .map((row) => row.name);
-    assert.deepEqual(metadataColumns.slice(0, 2), ['user_id', 'device_id']);
+    assert.deepEqual(metadataColumns.slice(0, 5), ['user_id', 'device_id', 'cursor', 'focus_sync_seq', 'review_sync_seq']);
   } finally {
     sqlite.close();
   }
@@ -258,7 +266,7 @@ test('saveCursor persists the current local schema version', async () => {
 });
 
 
-test('PC SQLite startup retries failed schema initialization without creating or altering retired business tables', async (t) => {
+test('PC SQLite startup retries failed schema initialization and replaces unversioned retired subjects table with v15 structured schema', async (t) => {
   const sqlite = createRawTestSqlite();
   const previousWindow = globalThis.window;
   t.after(() => {
@@ -305,11 +313,12 @@ test('PC SQLite startup retries failed schema initialization without creating or
   assert.equal(await repository.read('SUBJECT', 'old-1'), null);
   assert.equal((await sqlite.select('SELECT version FROM local_schema_migrations'))[0]?.version, LOCAL_SCHEMA_VERSION);
   assert.deepEqual(
-    (await sqlite.select('SELECT id, name, color FROM subjects')).map((row) => ({ ...row })),
-    [{ id: 'old-1', name: 'Unassigned', color: '#123456' }],
+    (await sqlite.select('SELECT subject_id, name FROM subjects')).map((row) => ({ ...row })),
+    [{ subject_id: 'current-1', name: 'Active' }],
   );
   const tables = (await sqlite.select("SELECT name FROM sqlite_master WHERE type = 'table'")).map((row) => row.name);
-  const retiredTables = ['legacy_sync_metadata', 'legacy_local_mutations', 'knowledge_blocks', 'task_blocks', 'chat_sessions', 'chat_messages', 'source_files'];
+  assert.ok(tables.includes('knowledge_blocks'));
+  const retiredTables = ['legacy_sync_metadata', 'legacy_local_mutations', 'task_blocks', 'chat_sessions', 'chat_messages', 'source_files'];
   assert.deepEqual(tables.filter((name) => retiredTables.includes(name)), []);
 });
 
@@ -459,8 +468,8 @@ test('server swap batch rolls back the first task when the second write fails, t
 
     sqlite.raw.exec(`
       CREATE TRIGGER fail_second_task_upsert
-      BEFORE INSERT ON local_resource_records
-      WHEN NEW.resource_type = 'TASK' AND NEW.resource_id = 'target-task'
+      BEFORE INSERT ON tasks
+      WHEN NEW.task_id = 'target-task'
       BEGIN SELECT RAISE(ABORT, 'injected second task write failure'); END;
     `);
     await assert.rejects(repository.upsertSyncedBatch([

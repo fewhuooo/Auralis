@@ -1225,7 +1225,7 @@ test('SQLite stores the review record and outbox in one rollback-safe transactio
       expectedStateAbsent: true, rating: 'GOOD', reviewId: `${id}-review`,
     })
 
-    raw.exec(`CREATE TRIGGER reject_review_record BEFORE INSERT ON local_review_records
+    raw.exec(`CREATE TRIGGER reject_review_record BEFORE INSERT ON review_states
       BEGIN SELECT RAISE(ABORT, 'controlled review record failure'); END`)
     await assert.rejects(service.executeCommand(
       'sqlite-user', 'sqlite-device', block.id, 'sqlite-rollback', 'REVIEW_SELECTED', 'GOOD',
@@ -1244,7 +1244,7 @@ test('SQLite stores the review record and outbox in one rollback-safe transactio
     assert.equal(stored.state.pendingReviewId, stored.effectiveReviews[0].reviewId)
     assert.equal(pending.length, 1)
     assert.equal(pending[0].clientCommandId, 'sqlite-commit')
-    raw.prepare('UPDATE local_review_records SET history_json = ? WHERE user_id = ? AND device_id = ? AND knowledge_block_id = ?')
+    raw.prepare('UPDATE review_states SET canonical_anchor_json = ? WHERE user_id = ? AND device_id = ? AND knowledge_block_id = ?')
       .run('{"commands":[]}', 'sqlite-user', 'sqlite-device', block.id)
     await assert.rejects(
       new ReviewRepository(sql).getReviewRecord('sqlite-user', 'sqlite-device', block.id),
@@ -3981,9 +3981,9 @@ test('SQLite getAllSubjectsDueSummary and getSubjectStates avoid redundant trans
     ]
     for (const subject of subjects) {
       await db.execute(
-        `INSERT INTO local_resource_records (user_id, resource_type, resource_id, version, deleted_at, sync_status, payload)
-         VALUES (?, 'SUBJECT', ?, 1, ?, 'synced', ?)`,
-        [userId, subject.id, subject.deletedAt, JSON.stringify({ id: subject.id, name: subject.name })],
+        `INSERT INTO subjects (user_id, subject_id, name, version, deleted_at, sync_status, payload)
+         VALUES (?, ?, ?, 1, ?, 'synced', ?)`,
+        [userId, subject.id, subject.name, subject.deletedAt, JSON.stringify({ id: subject.id, name: subject.name })],
       )
     }
 
@@ -4003,9 +4003,9 @@ test('SQLite getAllSubjectsDueSummary and getSubjectStates avoid redundant trans
     ]
     for (const block of blocks) {
       await db.execute(
-        `INSERT INTO local_resource_records (user_id, resource_type, resource_id, version, deleted_at, sync_status, payload)
-         VALUES (?, 'KNOWLEDGE_BLOCK', ?, 2, ?, 'synced', ?)`,
-        [userId, block.id, block.deletedAt, JSON.stringify({ id: block.id, subjectId: block.subjectId, content: block.content, title: block.id })],
+        `INSERT INTO knowledge_blocks (user_id, knowledge_block_id, subject_id, title, content, version, content_hash, deleted_at, sync_status, payload)
+         VALUES (?, ?, ?, ?, ?, 2, ?, ?, 'synced', ?)`,
+        [userId, block.id, block.subjectId, block.id, block.content, await sha(block.content), block.deletedAt, JSON.stringify({ id: block.id, subjectId: block.subjectId, content: block.content, title: block.id })],
       )
     }
 
@@ -4075,14 +4075,14 @@ test('SQLite getAllSubjectsDueSummary and getSubjectStates avoid redundant trans
 
     // Seed foreign user and foreign device records to verify strict owner/device isolation
     await db.execute(
-      `INSERT INTO local_resource_records (user_id, resource_type, resource_id, version, deleted_at, sync_status, payload)
-       VALUES ('other-user', 'SUBJECT', 'other-subj', 1, NULL, 'synced', ?)`,
+      `INSERT INTO subjects (user_id, subject_id, name, version, deleted_at, sync_status, payload)
+       VALUES ('other-user', 'other-subj', 'Other user subject', 1, NULL, 'synced', ?)`,
       [JSON.stringify({ id: 'other-subj', name: 'Other user subject' })],
     )
     await db.execute(
-      `INSERT INTO local_resource_records (user_id, resource_type, resource_id, version, deleted_at, sync_status, payload)
-       VALUES ('other-user', 'KNOWLEDGE_BLOCK', 'kb-other-user', 1, NULL, 'synced', ?)`,
-      [JSON.stringify({ id: 'kb-other-user', subjectId: 'other-subj', content: 'other user body', title: 'Other' })],
+      `INSERT INTO knowledge_blocks (user_id, knowledge_block_id, subject_id, title, content, version, content_hash, deleted_at, sync_status, payload)
+       VALUES ('other-user', 'kb-other-user', 'other-subj', 'Other', 'other user body', 1, ?, NULL, 'synced', ?)`,
+      [await sha('other user body'), JSON.stringify({ id: 'kb-other-user', subjectId: 'other-subj', content: 'other user body', title: 'Other' })],
     )
     await repo.saveReviewRecord(db, 'other-user', deviceId, {
       knowledgeBlockId: 'kb-other-user',
@@ -4243,8 +4243,8 @@ test('SQLite getReviewRecordsByBlockIds and getAllReviewStateSummaries chunk IN 
     )), (value) => value.toString(16).padStart(2, '0')).join('')
 
     await db.execute(
-      `INSERT INTO local_resource_records (user_id, resource_type, resource_id, version, deleted_at, sync_status, payload)
-       VALUES (?, 'SUBJECT', 'subj-bulk', 1, NULL, 'synced', ?)`,
+      `INSERT INTO subjects (user_id, subject_id, name, version, deleted_at, sync_status, payload)
+       VALUES (?, 'subj-bulk', 'Bulk', 1, NULL, 'synced', ?)`,
       [userId, JSON.stringify({ id: 'subj-bulk', name: 'Bulk' })],
     )
 
@@ -4257,9 +4257,9 @@ test('SQLite getReviewRecordsByBlockIds and getAllReviewStateSummaries chunk IN 
         const reviewId = `rev-bulk-${index}`
         allIds.push(kbId)
         await tx.execute(
-          `INSERT INTO local_resource_records (user_id, resource_type, resource_id, version, deleted_at, sync_status, payload)
-           VALUES (?, 'KNOWLEDGE_BLOCK', ?, 1, NULL, 'synced', ?)`,
-          [userId, kbId, JSON.stringify({ id: kbId, subjectId: 'subj-bulk', content: body, title: kbId })],
+          `INSERT INTO knowledge_blocks (user_id, knowledge_block_id, subject_id, title, content, version, content_hash, deleted_at, sync_status, payload)
+           VALUES (?, ?, 'subj-bulk', ?, ?, 1, ?, NULL, 'synced', ?)`,
+          [userId, kbId, kbId, body, bodyHash, JSON.stringify({ id: kbId, subjectId: 'subj-bulk', content: body, title: kbId })],
         )
         await repo.saveReviewRecord(tx, userId, deviceId, {
           knowledgeBlockId: kbId,
@@ -4303,7 +4303,7 @@ test('SQLite getReviewRecordsByBlockIds and getAllReviewStateSummaries chunk IN 
     counts.transaction = 0
     const loadedRecords = await repo.getReviewRecordsByBlockIds(userId, deviceId, allIds)
     assert.equal(loadedRecords.size, totalBlocks)
-    assert.equal(counts.select, 2)
+    assert.equal(counts.select, 6)
     assert.equal(counts.transaction, 0)
 
     counts.select = 0
@@ -4313,7 +4313,7 @@ test('SQLite getReviewRecordsByBlockIds and getAllReviewStateSummaries chunk IN 
     assert.deepEqual(bulkSummary, {
       'subj-bulk': { dueCount: totalBlocks, pendingLearningCount: 0 },
     })
-    assert.equal(counts.select, 4)
+    assert.equal(counts.select, 1)
     assert.equal(counts.transaction, 0)
   } finally {
     baseSql.close()
