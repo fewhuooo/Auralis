@@ -15,9 +15,14 @@ import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 @Service
 public class ConversationService {
@@ -65,9 +70,19 @@ public class ConversationService {
 
     @Transactional(readOnly = true)
     public List<ConversationView> list(UUID userId, UUID subjectId) {
-        return conversationRepository.findAllByUserIdAndDeletedAtIsNullOrderByUpdatedAtDescIdAsc(userId).stream()
+        List<ConversationEntity> candidates = subjectId == null
+                ? conversationRepository.findAllByUserIdAndDeletedAtIsNullOrderByUpdatedAtDescIdAsc(userId)
+                : conversationRepository.findAllByUserIdAndDeletedAtIsNullAndChatScopeStateOrderByUpdatedAtDescIdAsc(
+                        userId, ChatConversationScopeState.BOUND);
+        List<ConversationEntity> matched = candidates.stream()
                 .filter(entity -> matchesSubjectFilter(entity, subjectId))
-                .map(entity -> toView(entity, List.of()))
+                .toList();
+        if (matched.isEmpty()) {
+            return List.of();
+        }
+        Map<UUID, ActiveChatRunView> activeRunsByConversationId = loadActiveRuns(userId, matched);
+        return matched.stream()
+                .map(entity -> toView(entity, List.of(), activeRunsByConversationId.get(entity.getId())))
                 .toList();
     }
 
@@ -96,14 +111,26 @@ public class ConversationService {
     public ConversationView get(UUID userId, UUID conversationId) {
         ConversationEntity entity = requireActive(userId, conversationId);
         requireChatProtocol(entity);
-        List<MessageView> messages = messageRepository
-                .findAllByConversationIdAndUserIdOrderByMessageSequenceAsc(conversationId, userId).stream()
-                .peek(message -> {
-                    if (!Short.valueOf((short) 1).equals(message.getChatProtocolVersion())) {
-                        throw new DomainException("CHAT_PROTOCOL_UNSUPPORTED", "Conversation contains messages from an unsupported Chat protocol");
-                    }
-                })
-                .map(this::toView)
+        List<MessageEntity> rawMessages = messageRepository
+                .findAllByConversationIdAndUserIdOrderByMessageSequenceAsc(conversationId, userId);
+        for (MessageEntity message : rawMessages) {
+            if (!Short.valueOf((short) 1).equals(message.getChatProtocolVersion())) {
+                throw new DomainException("CHAT_PROTOCOL_UNSUPPORTED", "Conversation contains messages from an unsupported Chat protocol");
+            }
+        }
+        Map<UUID, ChatAttemptEntity> attemptsByReplyId = Map.of();
+        if (!rawMessages.isEmpty()) {
+            List<UUID> messageIds = rawMessages.stream().map(MessageEntity::getId).toList();
+            attemptsByReplyId = chatAttemptRepository.findAllByUserIdAndReplyMessageIdIn(userId, messageIds).stream()
+                    .filter(attempt -> attempt.getReplyMessageId() != null)
+                    .collect(Collectors.toMap(
+                            ChatAttemptEntity::getReplyMessageId,
+                            Function.identity(),
+                            (first, second) -> second));
+        }
+        Map<UUID, ChatAttemptEntity> finalAttemptsByReplyId = attemptsByReplyId;
+        List<MessageView> messages = rawMessages.stream()
+                .map(message -> toView(message, finalAttemptsByReplyId.get(message.getId())))
                 .toList();
         return toView(entity, messages);
     }
@@ -145,10 +172,14 @@ public class ConversationService {
     }
 
     private ConversationView toView(ConversationEntity entity, List<MessageView> messages) {
+        return toView(entity, messages, activeRun(entity));
+    }
+
+    private ConversationView toView(ConversationEntity entity, List<MessageView> messages, ActiveChatRunView activeRunView) {
         return new ConversationView(entity.getId(), entity.getTitle(), messages,
                 entity.getCreatedAt(), entity.getUpdatedAt(), entity.getDeletedAt(), entity.getVersion(),
                 entity.getChatProtocolVersion(),
-                Short.valueOf((short) 1).equals(entity.getChatProtocolVersion()), activeRun(entity),
+                Short.valueOf((short) 1).equals(entity.getChatProtocolVersion()), activeRunView,
                 entity.getChatScopeState(), chatScope(entity));
     }
 
@@ -168,6 +199,42 @@ public class ConversationService {
         }
     }
 
+    private Map<UUID, ActiveChatRunView> loadActiveRuns(UUID userId, List<ConversationEntity> conversations) {
+        List<UUID> runIds = conversations.stream()
+                .filter(entity -> Short.valueOf((short) 1).equals(entity.getChatProtocolVersion()))
+                .map(ConversationEntity::getActiveChatRunId)
+                .filter(Objects::nonNull)
+                .distinct()
+                .toList();
+        if (runIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<UUID, ChatRunEntity> runsById = chatRunRepository.findAllByUserIdAndIdIn(userId, runIds).stream()
+                .collect(Collectors.toMap(ChatRunEntity::getId, Function.identity()));
+        List<UUID> attemptIds = runsById.values().stream()
+                .map(ChatRunEntity::getCurrentAttemptId)
+                .filter(Objects::nonNull)
+                .distinct()
+                .toList();
+        Map<UUID, ChatAttemptEntity> attemptsById = attemptIds.isEmpty()
+                ? Map.of()
+                : chatAttemptRepository.findAllByUserIdAndIdIn(userId, attemptIds).stream()
+                        .collect(Collectors.toMap(ChatAttemptEntity::getId, Function.identity()));
+        Map<UUID, ActiveChatRunView> views = new HashMap<>();
+        for (ConversationEntity conversation : conversations) {
+            ChatRunEntity run = conversation.getActiveChatRunId() == null ? null : runsById.get(conversation.getActiveChatRunId());
+            if (run == null || !conversation.getId().equals(run.getConversationId()) || run.getCurrentAttemptId() == null) {
+                continue;
+            }
+            ChatAttemptEntity attempt = attemptsById.get(run.getCurrentAttemptId());
+            if (attempt == null || !run.getId().equals(attempt.getRunId())) {
+                continue;
+            }
+            views.put(conversation.getId(), toActiveRunView(run, attempt));
+        }
+        return views;
+    }
+
     private ActiveChatRunView activeRun(ConversationEntity conversation) {
         if (conversation.getActiveChatRunId() == null
                 || !Short.valueOf((short) 1).equals(conversation.getChatProtocolVersion())) return null;
@@ -177,6 +244,10 @@ public class ConversationService {
         ChatAttemptEntity attempt = chatAttemptRepository.findByIdAndRunIdAndUserId(
                 run.getCurrentAttemptId(), run.getId(), conversation.getUserId()).orElse(null);
         if (attempt == null) return null;
+        return toActiveRunView(run, attempt);
+    }
+
+    private ActiveChatRunView toActiveRunView(ChatRunEntity run, ChatAttemptEntity attempt) {
         try {
             var type = new TypeReference<List<java.util.Map<String, Object>>>() {};
             List<java.util.Map<String, Object>> parts = objectMapper.readValue(attempt.getPublicPartsJson(), type);
@@ -195,10 +266,9 @@ public class ConversationService {
         }
     }
 
-    private MessageView toView(MessageEntity entity) {
+    private MessageView toView(MessageEntity entity, ChatAttemptEntity attempt) {
         List<java.util.Map<String, Object>> parts = List.of();
         List<ChatCitationView> citations = List.of();
-        ChatAttemptEntity attempt = chatAttemptRepository.findByReplyMessageId(entity.getId()).orElse(null);
         if (attempt != null) {
             try {
                 parts = objectMapper.readValue(attempt.getPublicPartsJson(),

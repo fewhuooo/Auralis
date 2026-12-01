@@ -105,9 +105,9 @@ public class OverviewResultService {
                 ? AuralisProperties.OverviewLimits.withoutAdditionalCaps() : overviewLimits;
     }
 
-    @Transactional
+    @Transactional(readOnly = true)
     public OverviewResultView getSource(UUID userId, UUID sourceId, UUID expectedRevision) {
-        SourceView source = requireReadySource(userId, sourceId, null);
+        SourceView source = requireReadySourceForRead(userId, sourceId);
         if (expectedRevision != null && !expectedRevision.equals(source.ingestionRevision())) {
             throw notFound("Current source overview was not found for the requested ingestion revision");
         }
@@ -118,9 +118,9 @@ public class OverviewResultService {
         return view(entity, source.subjectId());
     }
 
-    @Transactional
+    @Transactional(readOnly = true)
     public Optional<OverviewResultView> readCurrentSource(UUID userId, UUID sourceId, UUID expectedRevision) {
-        SourceView source = requireReadySource(userId, sourceId, null);
+        SourceView source = requireReadySourceForRead(userId, sourceId);
         if (!Objects.equals(expectedRevision, source.ingestionRevision())) {
             throw new DomainException("SOURCE_SCOPE_CHANGED", "Source changed during this Chat run");
         }
@@ -185,9 +185,9 @@ public class OverviewResultService {
         return response;
     }
 
-    @Transactional
+    @Transactional(readOnly = true)
     public OverviewResultView getSubject(UUID userId, UUID subjectId) {
-        subjectService.requireActiveSubjectForMutation(userId, subjectId);
+        subjectService.requireActiveSubject(userId, subjectId);
         List<OverviewSourceManifestEntry> allInputs = currentSubjectManifest(userId, subjectId);
         OverviewResultEntity entity = resultRepository.findByUserIdAndScopeTypeAndScopeId(
                         userId, SUBJECT_SCOPE, subjectId)
@@ -288,6 +288,14 @@ public class OverviewResultService {
         eventPublisher.publishEvent(new OverviewResultChangedEvent(userId, SUBJECT_SCOPE, subjectId,
                 response.version(), response.updatedAt()));
         return response;
+    }
+
+    private SourceView requireReadySourceForRead(UUID userId, UUID sourceId) {
+        SourceView source = sourceService.get(userId, sourceId);
+        if (source.ingestionStatus() != SourceIngestionStatus.READY || source.ingestionRevision() == null) {
+            throw new DomainException("MUTATION_REJECTED", "Source must be READY before its overview can be stored");
+        }
+        return source;
     }
 
     private SourceView requireReadySource(UUID userId, UUID sourceId, UUID expectedRevision) {

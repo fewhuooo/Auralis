@@ -33,6 +33,7 @@ public class AiUsageGuard implements AiUsageQueryService {
 
     private final JdbcTemplate jdbc;
     private final TransactionTemplate transactions;
+    private final TransactionTemplate readOnlyTransactions;
     private final Clock clock;
     private final AuralisProperties.Limits limits;
     private final AiOperationPolicyResolver policies;
@@ -53,6 +54,9 @@ public class AiUsageGuard implements AiUsageQueryService {
         this.jdbc = Objects.requireNonNull(jdbc);
         this.transactions = new TransactionTemplate(Objects.requireNonNull(transactionManager));
         this.transactions.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        this.readOnlyTransactions = new TransactionTemplate(transactionManager);
+        this.readOnlyTransactions.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        this.readOnlyTransactions.setReadOnly(true);
         this.clock = Objects.requireNonNull(clock);
         this.limits = Objects.requireNonNull(limits);
         this.policies = new AiOperationPolicyResolver(limits, chatAgent);
@@ -428,18 +432,15 @@ public class AiUsageGuard implements AiUsageQueryService {
     @Override
     public AiUsageSnapshot snapshotForUser(UUID userId) {
         Objects.requireNonNull(userId);
-        return transactions.execute(status -> {
-            lockRow("GLOBAL");
-            lockRowIfPresent("USER:" + userId);
+        return readOnlyTransactions.execute(status -> {
             Instant now = clock.instant();
-            expireReservations(now);
             Instant hourStart = now.truncatedTo(ChronoUnit.HOURS);
             Instant dayStart = now.truncatedTo(ChronoUnit.DAYS);
             Instant hourEnd = hourStart.plus(1, ChronoUnit.HOURS);
             Instant dayEnd = dayStart.plus(1, ChronoUnit.DAYS);
-            long hourCharged = sumUserCharged(userId, hourStart, hourEnd);
+            long hourCharged = sumUserEffectiveCharged(userId, hourStart, hourEnd, now);
             long hourReserved = sumUserReserved(userId, hourStart, hourEnd, now);
-            long dayCharged = sumUserCharged(userId, dayStart, dayEnd);
+            long dayCharged = sumUserEffectiveCharged(userId, dayStart, dayEnd, now);
             long dayReserved = sumUserReserved(userId, dayStart, dayEnd, now);
             java.util.Map<AiCredentialSource, AiUsageTotals> allCalls = jdbc.query(
                     "select coalesce(credential_source,'LEGACY_UNKNOWN') credential_source,"
@@ -449,7 +450,9 @@ public class AiUsageGuard implements AiUsageQueryService {
                             + "then actual_output_tokens else 0 end),0) actual_output,"
                             + "coalesce(sum(case when request_dispatched and (actual_input_tokens is null "
                             + "or actual_output_tokens is null) then 1 else 0 end),0) unknown_calls,"
-                            + "coalesce(sum(charged_tokens),0) charged,"
+                            + "coalesce(sum(case when state <> 'RESERVED' then charged_tokens "
+                            + "when lease_until <= ? and request_dispatched "
+                            + "then estimated_input_tokens + reserved_output_tokens else 0 end),0) charged,"
                             + "coalesce(sum(case when state='RESERVED' and lease_until > ? "
                             + "then estimated_input_tokens+reserved_output_tokens else 0 end),0) reserved,"
                             + "coalesce(sum(case when state='RESERVED' and lease_until > ? then 1 else 0 end),0) reserved_calls,"
@@ -466,7 +469,7 @@ public class AiUsageGuard implements AiUsageQueryService {
                                     rs.getLong("calls")));
                         }
                         return values;
-                    }, sqlTimestamp(now), sqlTimestamp(now), userId);
+                    }, sqlTimestamp(now), sqlTimestamp(now), sqlTimestamp(now), userId);
             return new AiUsageSnapshot(
                     new AiUsageSnapshot.Window(limits.perUserHourlyTokens(), hourCharged, hourReserved,
                             Math.max(0, limits.perUserHourlyTokens() - hourCharged - hourReserved),
@@ -722,12 +725,15 @@ public class AiUsageGuard implements AiUsageQueryService {
         return result == null ? 0 : result;
     }
 
-    private long sumUserCharged(UUID userId, Instant start, Instant end) {
-        Long result = jdbc.queryForObject("select coalesce(sum(charged_tokens),0) from ai_usage_reservations "
-                        + "where user_id=? and created_at >= ? and created_at < ? and state <> 'RESERVED' "
+    private long sumUserEffectiveCharged(UUID userId, Instant start, Instant end, Instant now) {
+        Long result = jdbc.queryForObject("select coalesce(sum("
+                        + "case when state <> 'RESERVED' then charged_tokens "
+                        + "when lease_until <= ? and request_dispatched then estimated_input_tokens + reserved_output_tokens "
+                        + "else 0 end),0) from ai_usage_reservations "
+                        + "where user_id=? and created_at >= ? and created_at < ? "
                         + "and (credential_source='PLATFORM' or credential_source is null) "
                         + "and stage not in ('INGESTION_EMBEDDING','RETRIEVAL_EMBEDDING')",
-                Long.class, userId, sqlTimestamp(start), sqlTimestamp(end));
+                Long.class, sqlTimestamp(now), userId, sqlTimestamp(start), sqlTimestamp(end));
         return result == null ? 0 : result;
     }
 

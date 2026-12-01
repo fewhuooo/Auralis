@@ -7,6 +7,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.repository.query.Param;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -14,7 +15,9 @@ import java.util.UUID;
 public interface ChatAttemptRepository extends JpaRepository<ChatAttemptEntity, UUID> {
     Optional<ChatAttemptEntity> findByUserIdAndRequestId(UUID userId, String requestId);
     Optional<ChatAttemptEntity> findByIdAndRunIdAndUserId(UUID id, UUID runId, UUID userId);
+    List<ChatAttemptEntity> findAllByUserIdAndIdIn(UUID userId, Collection<UUID> ids);
     Optional<ChatAttemptEntity> findByReplyMessageId(UUID replyMessageId);
+    List<ChatAttemptEntity> findAllByUserIdAndReplyMessageIdIn(UUID userId, Collection<UUID> replyMessageIds);
     boolean existsByIdAndRunIdAndUserIdAndStatus(UUID id, UUID runId, UUID userId, String status);
     List<ChatAttemptEntity> findAllByRunIdOrderByAttemptNoAsc(UUID runId);
     List<ChatAttemptEntity> findAllByRunIdAndUserIdOrderByAttemptNoAsc(UUID runId, UUID userId);

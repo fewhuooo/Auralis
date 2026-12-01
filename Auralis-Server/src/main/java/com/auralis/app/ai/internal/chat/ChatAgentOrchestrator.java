@@ -867,11 +867,12 @@ public class ChatAgentOrchestrator {
 
     public ChatRunStatusView status(UUID userId, UUID conversationId, UUID runId) {
         ChatRunEntity run = persistence.requireRun(userId, conversationId, runId);
-        List<ChatRunStatusView.Attempt> attempts = persistence.attemptHistory(runId).stream()
+        List<ChatAttemptEntity> history = persistence.attemptHistory(runId);
+        List<ChatRunStatusView.Attempt> attempts = history.stream()
                 .map(a -> new ChatRunStatusView.Attempt(a.getId(), a.getAttemptNo(), a.getRequestId(), a.getStatus(),
                         a.getReplyMessageId() == null ? a.getAllocatedReplyMessageId() : a.getReplyMessageId(),
                         a.getCreatedAt(), a.getStartedAt(), a.getEndedAt(), a.getSafeErrorCode())).toList();
-        ChatAttemptEntity current = persistence.attemptHistory(runId).stream()
+        ChatAttemptEntity current = history.stream()
                 .filter(attempt -> attempt.getId().equals(run.getCurrentAttemptId())).findFirst()
                 .orElseThrow(() -> new DomainException("CHAT_SNAPSHOT_UNAVAILABLE", "Chat snapshot is unavailable"));
         List<Map<String, Object>> publicSnapshot = readPublicList(current.getPublicPartsJson());

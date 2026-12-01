@@ -345,15 +345,27 @@ public class IdentityService {
     public List<SessionView> listSessions(UUID userId, UUID currentDeviceId) {
         Instant now = clock.instant();
         Set<UUID> listedDevices = new HashSet<>();
-        return refreshSessionRepository.findAllByUserIdOrderByLastUsedAtDesc(userId).stream()
+        List<RefreshSessionEntity> activeSessions = refreshSessionRepository.findAllByUserIdOrderByLastUsedAtDesc(userId).stream()
                 .filter(session -> !session.isRotatedOrRevoked() && !session.isExpired(now))
                 .sorted(Comparator
                         .comparing((RefreshSessionEntity session) -> !session.getServerDeviceId().equals(currentDeviceId))
                         .thenComparing(RefreshSessionEntity::getLastUsedAt, Comparator.reverseOrder()))
                 .filter(session -> listedDevices.add(session.getServerDeviceId()))
+                .toList();
+        if (activeSessions.isEmpty()) {
+            return List.of();
+        }
+        List<UUID> deviceIds = activeSessions.stream()
+                .map(RefreshSessionEntity::getServerDeviceId)
+                .toList();
+        java.util.Map<UUID, DeviceEntity> devicesById = deviceRepository.findAllByUserIdAndIdIn(userId, deviceIds).stream()
+                .collect(java.util.stream.Collectors.toMap(DeviceEntity::getId, java.util.function.Function.identity()));
+        return activeSessions.stream()
                 .map(session -> {
-                    DeviceEntity device = deviceRepository.findByIdAndUserId(session.getServerDeviceId(), userId)
-                            .orElseThrow(this::unauthenticated);
+                    DeviceEntity device = devicesById.get(session.getServerDeviceId());
+                    if (device == null) {
+                        throw unauthenticated();
+                    }
                     return new SessionView(
                             session.getId(),
                             device.getId(),

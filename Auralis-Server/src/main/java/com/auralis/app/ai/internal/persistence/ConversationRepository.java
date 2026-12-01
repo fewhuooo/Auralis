@@ -1,5 +1,6 @@
 package com.auralis.app.ai.internal.persistence;
 
+import com.auralis.app.ai.ChatConversationScopeState;
 import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
@@ -17,6 +18,15 @@ public interface ConversationRepository extends JpaRepository<ConversationEntity
             order by conversation.updatedAt desc, conversation.id asc
             """)
     List<ConversationEntity> findAllByUserIdAndDeletedAtIsNullOrderByUpdatedAtDescIdAsc(UUID userId);
+
+    @Query("""
+            select conversation from ConversationEntity conversation
+            where conversation.userId = :userId and conversation.deletedAt is null
+              and conversation.chatScopeState = :scopeState
+            order by conversation.updatedAt desc, conversation.id asc
+            """)
+    List<ConversationEntity> findAllByUserIdAndDeletedAtIsNullAndChatScopeStateOrderByUpdatedAtDescIdAsc(
+            UUID userId, ChatConversationScopeState scopeState);
 
     Optional<ConversationEntity> findByIdAndUserIdAndDeletedAtIsNull(UUID id, UUID userId);
 

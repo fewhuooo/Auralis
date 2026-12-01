@@ -242,4 +242,16 @@ class ChatRuntimePersistenceServiceTests {
         assertThat(attempt.getPublicPartsJson()).contains("public").doesNotContain("private evidence");
         assertThat(attempt.getToolTraceJson()).doesNotContain("private evidence");
     }
+
+    @Test
+    void requireRunRejectsSoftDeletedConversation() {
+        when(conversations.findByIdAndUserIdAndDeletedAtIsNull(conversationId, userId))
+                .thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> persistence.requireRun(userId, conversationId, runId))
+                .isInstanceOfSatisfying(DomainException.class,
+                        exception -> assertThat(exception.code()).isEqualTo("RESOURCE_NOT_FOUND"));
+
+        verify(runs, never()).findByIdAndUserIdAndConversationId(any(), any(), any());
+    }
 }

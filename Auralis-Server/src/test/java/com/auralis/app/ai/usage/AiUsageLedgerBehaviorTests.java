@@ -295,7 +295,7 @@ class AiUsageLedgerBehaviorTests {
         clock.advanceSeconds(61);
         assertThat(guard.snapshotForUser(user).hourly().reservedTokens()).isZero();
         assertThat(db.jdbc().queryForObject("select state from ai_usage_reservations where id=?",
-                String.class, undispatched.id())).isEqualTo("EXPIRED");
+                String.class, undispatched.id())).isEqualTo("RESERVED");
         assertThat(db.jdbc().queryForObject("select charged_tokens from ai_usage_reservations where id=?",
                 Long.class, undispatched.id())).isZero();
 
@@ -502,6 +502,12 @@ class AiUsageLedgerBehaviorTests {
         assertThat(db.jdbc().queryForObject("select charged_tokens from ai_usage_reservations where id=?",
                 Long.class, call.id())).isZero();
         assertThat(db.jdbc().queryForObject("select state from ai_usage_reservations where id=?",
+                String.class, call.id())).isEqualTo("RESERVED");
+
+        guard.beginTask(new AiTaskContext(user, AiFeature.CHAT, "expire-trigger", UUID.randomUUID()));
+        assertThat(db.jdbc().queryForObject("select charged_tokens from ai_usage_reservations where id=?",
+                Long.class, call.id())).isZero();
+        assertThat(db.jdbc().queryForObject("select state from ai_usage_reservations where id=?",
                 String.class, call.id())).isEqualTo("EXPIRED");
     }
 
@@ -620,6 +626,28 @@ class AiUsageLedgerBehaviorTests {
         assertThat(duplicate.chargedTokens()).isEqualTo(600);
         assertThat(db.jdbc().queryForObject("select state from ai_usage_reservations where id=?",
                 String.class, call.id())).isEqualTo("EXPIRED");
+    }
+
+    @Test
+    void readOnlySnapshotAccountsExpiredDispatchedReservationsWithoutMutatingRows() throws Exception {
+        TestDb db = database();
+        UUID user = db.user();
+        MutableClock clock = new MutableClock(Instant.parse("2026-10-10T10:00:00Z"));
+        AiUsageGuard guard = guard(db, clock, limits(4, 2, 10_000, 20_000, 100_000,
+                60_000, 10_000, 32_000, 24, 524_288, 512, 16_777_216));
+        AiUsageGuard.TaskLease task = guard.beginTask(new AiTaskContext(user, AiFeature.CHAT, "snapshot-expired", UUID.randomUUID()));
+        AiUsageGuard.CallReservation call = guard.reserve(
+                task, AiStage.CHAT_COMPLETION, AiProviderType.DEEPSEEK, "chat-model",
+                AiCredentialSource.PLATFORM, AiOutputRole.GENERAL, 120, 480);
+        guard.markDispatched(task, call);
+        clock.advanceSeconds(61);
+
+        AiUsageSnapshot snapshot = guard.snapshotForUser(user);
+        assertThat(snapshot.hourly().reservedTokens()).isZero();
+        assertThat(snapshot.hourly().chargedTokens()).isEqualTo(600);
+        assertThat(snapshot.allCalls().get(AiCredentialSource.PLATFORM).chargedTokens()).isEqualTo(600);
+        assertThat(db.jdbc().queryForObject("select state from ai_usage_reservations where id=?",
+                String.class, call.id())).isEqualTo("RESERVED");
     }
 
     private TestDb database() throws Exception {

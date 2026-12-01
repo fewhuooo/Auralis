@@ -559,6 +559,8 @@ public class ChatRuntimePersistenceService {
 
     @Transactional(readOnly = true)
     public ChatRunEntity requireRun(UUID userId, UUID conversationId, UUID runId) {
+        conversations.findByIdAndUserIdAndDeletedAtIsNull(conversationId, userId)
+                .orElseThrow(() -> notFound("Conversation was not found"));
         return runs.findByIdAndUserIdAndConversationId(runId, userId, conversationId)
                 .orElseThrow(() -> notFound("Chat run was not found"));
     }
