@@ -329,7 +329,7 @@ export const useSyncStore = defineStore('sync', () => {
     const detail = (event as CustomEvent<unknown>).detail
     if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return
     const type = (detail as Record<string, unknown>).type
-    if (type !== 'OVERVIEW_UPDATED' && type !== 'REVIEW_UPDATED') return
+    if (type !== 'OVERVIEW_UPDATED' && type !== 'REVIEW_UPDATED' && type !== 'FOCUS_UPDATED') return
     if (type === 'REVIEW_UPDATED') {
       const current = activeSyncScope
       const identity = detail as Record<string, unknown>
@@ -337,7 +337,7 @@ export const useSyncStore = defineStore('sync', () => {
         || identity.deviceId !== current.serverDeviceId || identity.sessionId !== current.sessionId) return
     }
     // Pull the latest Subject/Source projection first; runCycle performs the
-    // bounded Overview/Review reconciliation after that core snapshot is current.
+    // bounded Overview/Review/Focus reconciliation after that core snapshot is current.
     requestBackgroundSync('realtime')
   }
   const overviewOnlineHandler = (): void => { requestBackgroundSync('online') }
@@ -419,9 +419,15 @@ export const useSyncStore = defineStore('sync', () => {
       requireCurrentSyncScope(scope)
       // A focus record can reference a task just pushed by the core cycle.
       if (canContinue()) {
-        await usePomodoroStore().flushPending(canContinue).catch((error) => {
+        const pomodoroStore = usePomodoroStore()
+        await pomodoroStore.flushPending(canContinue).catch((error) => {
           if (scope.isCurrent()) console.warn('[useSyncStore] Focus session sync deferred', error)
         })
+        if (canContinue()) {
+          await pomodoroStore.pullRemoteSessions(canContinue, scope).catch((error) => {
+            if (scope.isCurrent()) console.warn('[useSyncStore] Focus session pull deferred', error)
+          })
+        }
       }
       requireCurrentSyncScope(scope)
 

@@ -1,23 +1,47 @@
-import type { components } from './generated/schema.ts'
+export type TaskStatus = 'TODO' | 'IN_PROGRESS' | 'DONE' | 'CANCELLED'
 
-export type TaskView = components['schemas']['Response']
-export type TaskListResponse = components['schemas']['ListResponse']
-export type TaskCreateRequest = Omit<components['schemas']['CreateRequest'], 'subjectId' | 'scheduledAt' | 'dueAt' | 'location'> & {
+export interface TaskView {
+  id?: string
   subjectId?: string | null
+  title?: string
+  description?: string
+  status?: TaskStatus
+  scheduledAt?: string
+  dueAt?: string
+  durationMinutes?: number
+  location?: string
+  sortKey?: string
+  version?: number
+  createdAt?: string
+  updatedAt?: string
+  completedAt?: string
+  deletedAt?: string | null
+}
+
+export interface TaskListResponse {
+  items?: TaskView[]
+  nextCursor?: string
+  hasMore?: boolean
+}
+
+export interface TaskCreateRequest {
+  baseVersion: number
+  subjectId?: string | null
+  title: string
+  description?: string
+  status?: TaskStatus
   scheduledAt?: string | null
   dueAt?: string | null
+  durationMinutes?: number
   location?: string | null
+  sortKey?: string
 }
-// The server accepts explicit null values to clear an existing subject, schedule,
-// deadline, or location. Keep the generated schema untouched and widen only this
-// write-side client alias so edits and offline replay can express clears.
-export type TaskUpdateRequest = Omit<components['schemas']['UpdateRequest'], 'subjectId' | 'scheduledAt' | 'dueAt' | 'location'> & {
-  subjectId?: string | null
-  scheduledAt?: string | null
-  dueAt?: string | null
-  location?: string | null
+
+export type TaskUpdateRequest = TaskCreateRequest
+
+export interface TaskVersionRequest {
+  baseVersion: number
 }
-export type TaskVersionRequest = components['schemas']['VersionRequest']
 
 export interface TaskQuery {
   cursor?: string

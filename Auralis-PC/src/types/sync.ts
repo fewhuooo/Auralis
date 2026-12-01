@@ -37,6 +37,20 @@ export interface SyncPushResponse {
   serverCursor: string | null
 }
 
+export interface SyncSnapshotPageQuery {
+  resourceType: SyncResourceType
+  cursor?: string
+  limit?: number
+}
+
+export interface SyncSnapshotPageResponse {
+  latestCursor: string | null
+  resourceType: SyncResourceType
+  items: unknown[]
+  nextCursor: string | null
+  hasMore: boolean
+}
+
 export interface SyncSnapshotResponse {
   snapshotCursor: string | null
   subjects: unknown[]

@@ -1104,9 +1104,10 @@ test('useSyncStore: switch during A queue wakeup lets B sync independently, pres
     const call = { method: config.method?.toUpperCase(), url, authorization, payload, scope, switchedToB: switchedToB }
     transportCalls.push(call)
     if (url === '/api/auth/me/avatar') return { data: new Blob([]), status: 200, statusText: 'OK', headers: {}, config }
-    if (url === '/api/sync/snapshot') return { data: {
-      snapshotCursor: 'cursor-core-switch-b',
-      subjects: [], sources: [], knowledgeBlocks: [], tasks: [], relations: [],
+    if (url === '/api/sync/snapshot/pages') return { data: {
+      latestCursor: 'cursor-core-switch-b',
+      resourceType: config.params?.resourceType ?? 'SUBJECT',
+      items: [], nextCursor: null, hasMore: false,
     }, status: 200, statusText: 'OK', headers: {}, config }
     if (url === '/api/sync/pull') return { data: { changes: [], nextCursor: 'cursor-core-switch-b', hasMore: false, resetRequired: false }, status: 200, statusText: 'OK', headers: {}, config }
     if (url === '/api/sync/push') {
@@ -1219,9 +1220,10 @@ test('useSyncStore: same-account logout and login creates a new cycle while the 
   let promiseAfterLogin
   request.get = async (url) => {
     if (url === '/api/auth/me/avatar') return new Blob([])
-    if (url === '/api/sync/snapshot') return {
-      snapshotCursor: 'cursor-after-relogin',
-      subjects: [], sources: [], knowledgeBlocks: [], tasks: [], relations: [],
+    if (url === '/api/sync/snapshot/pages') return {
+      latestCursor: 'cursor-after-relogin',
+      resourceType: 'SUBJECT',
+      items: [], nextCursor: null, hasMore: false,
     }
     if (url === '/api/sync/pull') return { changes: [], nextCursor: 'cursor-after-relogin', hasMore: false, resetRequired: false }
     return {}
@@ -1288,9 +1290,10 @@ test('useSyncStore: owner A to B to the same A tuple does not revive the old A c
   let newCycle
   request.get = async (url) => {
     if (url === '/api/auth/me/avatar') return new Blob([])
-    if (url === '/api/sync/snapshot') return {
-      snapshotCursor: 'cursor-sync-aba-a',
-      subjects: [], sources: [], knowledgeBlocks: [], tasks: [], relations: [],
+    if (url === '/api/sync/snapshot/pages') return {
+      latestCursor: 'cursor-sync-aba-a',
+      resourceType: 'SUBJECT',
+      items: [], nextCursor: null, hasMore: false,
     }
     return { changes: [], nextCursor: 'cursor-sync-aba-a', hasMore: false, resetRequired: false }
   }
@@ -1852,8 +1855,8 @@ test('useSyncStore scopes queued asset API calls, preserves A refresh retry, and
       if (completion.assetId === 'asset-b-normal') bComplete.resolve(completion)
       return { data: { id: completion.assetId }, status: 200, statusText: 'OK', headers: {}, config }
     }
-    if (url === '/api/sync/snapshot') return {
-      data: { snapshotCursor: 'asset-queue-cursor', subjects: [], sources: [], knowledgeBlocks: [], tasks: [], relations: [] },
+    if (url === '/api/sync/snapshot/pages') return {
+      data: { latestCursor: 'asset-queue-cursor', resourceType: config.params?.resourceType ?? 'SUBJECT', items: [], nextCursor: null, hasMore: false },
       status: 200, statusText: 'OK', headers: {}, config,
     }
     if (url === '/api/sync/pull') return {
@@ -1948,8 +1951,8 @@ test('useSyncStore wakes the original upload at its persisted retry time without
         attempts++
         if (attempts === 1) throw Object.assign(new Error('temporary server error'), { response: { status: 503 } })
         return response({ assetId: 'ready-asset', uploadStatus: 'READY' })
-      case '/api/sync/snapshot':
-        return response({ snapshotCursor: '0', subjects: [], sources: [], knowledgeBlocks: [], tasks: [], relations: [] })
+      case '/api/sync/snapshot/pages':
+        return response({ latestCursor: '0', resourceType: config.params?.resourceType ?? 'SUBJECT', items: [], nextCursor: null, hasMore: false })
       case '/api/sync/pull':
         return response({ nextCursor: '0', changes: [], hasMore: false })
       default:
@@ -2050,8 +2053,8 @@ test('a queued A upload that returns 401 after B login cannot refresh or retry w
       if (completion.assetId === 'asset-b-delayed-test') bComplete.resolve(completion)
       return { data: { id: completion.assetId }, status: 200, statusText: 'OK', headers: {}, config }
     }
-    if (url === '/api/sync/snapshot') return {
-      data: { snapshotCursor: 'delayed-401-cursor', subjects: [], sources: [], knowledgeBlocks: [], tasks: [], relations: [] },
+    if (url === '/api/sync/snapshot/pages') return {
+      data: { latestCursor: 'delayed-401-cursor', resourceType: config.params?.resourceType ?? 'SUBJECT', items: [], nextCursor: null, hasMore: false },
       status: 200, statusText: 'OK', headers: {}, config,
     }
     if (url === '/api/sync/pull') return {

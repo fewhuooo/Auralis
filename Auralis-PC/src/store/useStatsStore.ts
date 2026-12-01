@@ -1,11 +1,28 @@
 import { computed, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
-import { useStatsApi, type StatsQuery, type SubjectStatsQuery, type SubjectStatsView, type WeeklyStatsQuery } from '@/api/useStatsApi'
 import { SyncScopeChangedError, type SyncRequestScopeTicket } from '@/api/request'
 import { useAuthStore } from '@/store/useAuthStore'
-import { mapStatsOverviewView, type StatsOverviewModel } from '@/services/domainMappers'
+import { LocalQueryService, type SubjectStatsView } from '@/services/localCore'
+import { type StatsOverviewModel } from '@/services/domainMappers'
 import { subscribeProjectionChange } from '@/services/localProjectionEvents'
-import { dedupeActiveSubjectSources, detectLocalIanaTimeZone } from '@/utils/statsMetrics'
+import { detectLocalIanaTimeZone } from '@/utils/statsMetrics'
+
+export interface StatsQuery {
+  at?: string
+}
+
+export interface WeeklyStatsQuery {
+  from: string
+  to: string
+  timeZone?: string
+}
+
+export interface SubjectStatsQuery {
+  days: 7 | 30
+  timeZone: string
+}
+
+export type { SubjectStatsView }
 
 export interface WeeklyStatsDayModel {
   date: string
@@ -255,128 +272,93 @@ export const useStatsStore = defineStore('stats', () => {
     }
   }
 
-  function createDashboardScopeCheck(): () => boolean {
+  function createDashboardScopeCheck(): { identity: SessionIdentity | null; isCurrent: () => boolean } {
     const generation = dashboardGeneration
     const identity = currentIdentity(authStore)
-    return () => dashboardGeneration === generation && sameIdentity(currentIdentity(authStore), identity)
+    return {
+      identity,
+      isCurrent: () => dashboardGeneration === generation && sameIdentity(currentIdentity(authStore), identity),
+    }
+  }
+
+  async function openQueryService(
+    identity: SessionIdentity | null,
+    isCurrent: () => boolean,
+  ): Promise<LocalQueryService | null> {
+    if (!identity || !isCurrent()) return null
+    const { localDb, getLocalSqlDatabase } = await import('@/services/localDb')
+    await localDb.init()
+    if (!isCurrent()) return null
+    return new LocalQueryService(getLocalSqlDatabase())
   }
 
   async function loadOverview(params: StatsQuery = { at: new Date().toISOString() }): Promise<PcStatsOverviewModel> {
-    const isCurrent = createDashboardScopeCheck()
-    const view = await useStatsApi.getOverview(params)
+    const { identity, isCurrent } = createDashboardScopeCheck()
+    const queryService = await openQueryService(identity, isCurrent)
+    if (!queryService || !identity || !isCurrent()) return overview.value
+    const parsedAt = params.at ? Date.parse(params.at) : Number.NaN
+    const nowMs = Number.isFinite(parsedAt) ? parsedAt : Date.now()
+    const summary = await queryService.getDashboardSummary(identity.userId, identity.deviceId, {
+      timeZone: detectLocalIanaTimeZone(),
+      nowMs,
+    })
     if (!isCurrent()) return overview.value
     overview.value = {
-      ...mapStatsOverviewView(view),
-      focusSeconds: view.focusSeconds ?? 0,
-      focusCompletedCount: view.focusCompletedCount ?? 0,
+      activeKnowledgeBlocks: summary.overview.activeKnowledgeBlocks,
+      activeTasks: summary.overview.activeTasks,
+      dueReviews: summary.overview.dueReviews,
+      completedReviewEvents: summary.overview.completedReviewEvents,
+      activeSources: summary.overview.activeSources,
+      focusSeconds: summary.overview.focusSeconds,
+      focusCompletedCount: summary.overview.focusCompletedCount,
     }
     return overview.value
   }
 
   async function loadWeekly(params: WeeklyStatsQuery = currentWeekQuery()): Promise<WeeklyStatsModel> {
-    const isCurrent = createDashboardScopeCheck()
-    const view = await useStatsApi.getWeekly(params)
+    const { identity, isCurrent } = createDashboardScopeCheck()
+    const queryService = await openQueryService(identity, isCurrent)
+    if (!queryService || !identity || !isCurrent()) return weekly.value
+    const result = await queryService.getWeeklyStats(
+      identity.userId,
+      identity.deviceId,
+      params.from,
+      params.to,
+      params.timeZone ?? detectLocalIanaTimeZone(),
+    )
     if (!isCurrent()) return weekly.value
-    weekly.value = {
-      days: (view.days ?? []).map((day) => ({
-        date: day.date || '',
-        reviewedCount: day.reviewedCount ?? 0,
-        studySeconds: day.studySeconds ?? 0,
-        focusSeconds: day.focusSeconds ?? 0,
-        focusCompletedCount: day.focusCompletedCount ?? 0,
-        completedTaskCount: day.completedTaskCount ?? 0,
-        createdKnowledgeCount: day.createdKnowledgeCount ?? 0,
-      })),
-    }
+    weekly.value = { days: result.days }
     return weekly.value
   }
 
-  async function loadLocalDashboardFallback(isCurrent = createDashboardScopeCheck()): Promise<void> {
-    const identity = currentIdentity(authStore)
-    if (!identity) return
-    const { localDb, getLocalRepository } = await import('@/services/localDb')
-    await localDb.init()
-    if (!isCurrent()) return
-    const repo = await getLocalRepository(identity.userId, identity.deviceId)
-    if (!isCurrent()) return
-    const [blockRows, taskRows, sourceRows] = await Promise.all([
-      repo.list<Record<string, unknown>>('KNOWLEDGE_BLOCK', { includeDeleted: false }),
-      repo.list<Record<string, unknown>>('TASK', { includeDeleted: false }),
-      repo.list<Record<string, unknown>>('SOURCE', { includeDeleted: false }),
-    ])
-    if (!isCurrent()) return
-
-    const weekDates = currentWeekDates()
-    const createdByDate = new Map(weekDates.map((date) => [date, 0]))
-    for (const row of blockRows) {
-      if (row.deletedAt || !row.value) continue
-      const createdRaw = typeof row.value.createdAt === 'string' ? row.value.createdAt : null
-      if (!createdRaw) continue
-      const parsed = new Date(createdRaw)
-      if (!Number.isFinite(parsed.getTime())) continue
-      const dayKey = isoDate(parsed)
-      if (createdByDate.has(dayKey)) {
-        createdByDate.set(dayKey, (createdByDate.get(dayKey) ?? 0) + 1)
-      }
-    }
-
-    const activeKnowledgeBlocks = blockRows.filter((row) => !row.deletedAt && Boolean(row.value)).length
-    const activeTasks = taskRows.filter((row) => {
-      if (row.deletedAt || !row.value) return false
-      const status = String(row.value.status ?? '').toUpperCase()
-      return status === 'TODO' || status === 'IN_PROGRESS'
-    }).length
-    const activeSources = dedupeActiveSubjectSources(
-      sourceRows
-        .filter((row) => !row.deletedAt && Boolean(row.value))
-        .map((row) => {
-          const val = row.value
-          return {
-            ...val,
-            id: typeof val.id === 'string' && val.id.trim() ? val.id : row.id,
-            subjectId: typeof val.subjectId === 'string' ? val.subjectId : undefined,
-            deletedAt: row.deletedAt,
-            type: typeof val.type === 'string' ? val.type : undefined,
-          }
-        }),
-    ).length
-
-    overview.value = {
-      ...overview.value,
-      activeKnowledgeBlocks,
-      activeTasks,
-      activeSources,
-    }
-    const existingByDate = new Map(weekly.value.days.map((day) => [day.date, day]))
-    weekly.value = {
-      days: weekDates.map((date) => {
-        const prev = existingByDate.get(date)
-        return {
-          date,
-          reviewedCount: prev?.reviewedCount ?? 0,
-          studySeconds: prev?.studySeconds ?? 0,
-          focusSeconds: prev?.focusSeconds ?? 0,
-          focusCompletedCount: prev?.focusCompletedCount ?? 0,
-          completedTaskCount: prev?.completedTaskCount ?? 0,
-          createdKnowledgeCount: createdByDate.get(date) ?? 0,
-        }
-      }),
-    }
-  }
-
   async function loadDashboard(): Promise<void> {
-    const isCurrent = createDashboardScopeCheck()
+    const { identity, isCurrent } = createDashboardScopeCheck()
     isLoading.value = true
     lastError.value = null
     try {
-      await Promise.all([loadOverview(), loadWeekly()])
-      if (isCurrent()) hasLoadedDashboard = true
+      const queryService = await openQueryService(identity, isCurrent)
+      if (!queryService || !identity || !isCurrent()) return
+      const weekQuery = currentWeekQuery()
+      const summary = await queryService.getDashboardSummary(identity.userId, identity.deviceId, {
+        timeZone: weekQuery.timeZone,
+        weekFrom: weekQuery.from,
+        weekTo: weekQuery.to,
+      })
+      if (!isCurrent()) return
+      overview.value = {
+        activeKnowledgeBlocks: summary.overview.activeKnowledgeBlocks,
+        activeTasks: summary.overview.activeTasks,
+        dueReviews: summary.overview.dueReviews,
+        completedReviewEvents: summary.overview.completedReviewEvents,
+        activeSources: summary.overview.activeSources,
+        focusSeconds: summary.overview.focusSeconds,
+        focusCompletedCount: summary.overview.focusCompletedCount,
+      }
+      weekly.value = { days: summary.weekly.days }
+      hasLoadedDashboard = true
     } catch (error) {
       if (isCurrent()) {
-        await loadLocalDashboardFallback(isCurrent).catch(() => undefined)
-        if (isCurrent()) {
-          lastError.value = error instanceof Error ? error.message : '统计数据加载失败'
-        }
+        lastError.value = error instanceof Error ? error.message : '统计数据加载失败'
       }
       throw error
     } finally {
@@ -481,20 +463,19 @@ export const useStatsStore = defineStore('stats', () => {
 
   subscribeProjectionChange((change) => {
     if (!currentIdentity(authStore)) return
-    if (
-      change.resourceTypes.has('SOURCE')
+    const affectsCoreStats = change.resourceTypes.has('SOURCE')
       || change.resourceTypes.has('KNOWLEDGE_BLOCK')
       || change.resourceTypes.has('TASK')
       || change.resourceTypes.has('REVIEW_STATE')
       || change.resourceTypes.has('SUBJECT')
-    ) {
+    if (affectsCoreStats) {
       if (change.subjectId) {
         invalidateSubjectStats(change.subjectId)
       } else {
         invalidateAllSubjectStats()
       }
     }
-    if (change.resourceTypes.has('STATS') && hasLoadedDashboard) {
+    if ((affectsCoreStats || change.resourceTypes.has('STATS')) && hasLoadedDashboard) {
       void loadDashboard().catch(() => undefined)
     }
   })
@@ -510,7 +491,6 @@ export const useStatsStore = defineStore('stats', () => {
     loadOverview,
     loadWeekly,
     loadDashboard,
-    loadLocalDashboardFallback,
     subjectStats,
     subjectStatsStatus,
     subjectStatsError,

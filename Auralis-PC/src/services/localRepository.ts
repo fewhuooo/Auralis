@@ -21,7 +21,6 @@ import {
   documentProcessingJobFromRow,
   LOCAL_SCHEMA_VERSION,
   mutationFromRow,
-  normalizeDocumentJobCheckpoint,
   sanitizeDocumentCacheReceipt,
   type DocumentProcessingJobRow,
   type LocalMutationRow,
@@ -234,7 +233,7 @@ function projectCrudSettlement(
     }
     if (input.status === 'conflict' && input.error === 'RESOURCE_VERSION_CONFLICT') {
       const remote = asKnowledgeBlockConflictSnapshot(value, mutation.resourceId)
-      if (remote && remote.version === version && version > current.version) {
+      if (remote && version !== undefined && remote.version === version && version > current.version) {
         return { resource: { ...current, value: remote, version, deletedAt: remote.deletedAt ?? null, syncStatus: 'synced' },
           archiveRejection: true }
       }

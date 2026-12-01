@@ -320,7 +320,6 @@ test('cold offline subject review state reads from local storage without HTTP', 
   const { useAuthStore } = await import('../src/store/useAuthStore.ts')
   const { useReviewStore } = await import('../src/store/useReviewStore.ts')
   const { useReviewApi } = await import('../src/api/useReviewApi.ts')
-  const { useStatsApi } = await import('../src/api/useStatsApi.ts')
   const { useStatsStore } = await import('../src/store/useStatsStore.ts')
   const { localDb, getLocalRepository, getLocalSqlDatabase } = await import('../src/services/localDb.ts')
   const { LocalReviewService } = await import('../src/services/localReviewService.ts')
@@ -355,14 +354,8 @@ test('cold offline subject review state reads from local storage without HTTP', 
 
   let requests = 0
   const original = useReviewApi.getSubjectStates
-  const originalStats = useStatsApi.getSubjectStats
-  let statsRequests = 0
   useReviewApi.getSubjectStates = async () => {
     requests += 1
-    throw new Error('network unavailable')
-  }
-  useStatsApi.getSubjectStats = async () => {
-    statsRequests += 1
     throw new Error('network unavailable')
   }
   try {
@@ -375,7 +368,6 @@ test('cold offline subject review state reads from local storage without HTTP', 
     assert.equal(states[0].statePresenceKnown, true,
       'an explicitly local CREATE makes absent remote state a known starting point')
     const stats = await useStatsStore().loadSubjectStats(subject.id, { days: 7, timeZone: 'UTC' })
-    assert.equal(statsRequests, 0, 'subject statistics must not require a server request')
     assert.equal(stats.overview.activeKnowledgeBlockCount, 1)
     assert.equal(stats.overview.pendingLearningCount, 1)
     assert.equal(stats.daily.length, 7)
@@ -424,7 +416,6 @@ test('cold offline subject review state reads from local storage without HTTP', 
     assert.equal(resumed.phase, 'REVIEW_CHECK')
   } finally {
     useReviewApi.getSubjectStates = original
-    useStatsApi.getSubjectStats = originalStats
   }
 })
 
@@ -1943,14 +1934,17 @@ test('review sync requires protocol v2 before dispatch and preserves a frozen mu
   }
 })
 
-test('ReviewSync imports every local subject block and keeps failed history visibly incomplete', async () => {
+test('ReviewSync imports every local subject block via incremental stream and keeps failed protocol history visibly incomplete', async () => {
   const { createLocalRepository } = await import('../src/services/localRepository.ts')
   const { ReviewRepository } = await import('../src/services/reviewRepository.ts')
   const { ReviewSyncService } = await import('../src/services/reviewSyncService.ts')
   const { LocalSubjectStats } = await import('../src/services/localSubjectStats.ts')
   const { useReviewApi } = await import('../src/api/useReviewApi.ts')
   const sql = await createTestSqlDatabase()
-  const originals = { getLifecycleHistory: useReviewApi.getLifecycleHistory }
+  const originals = {
+    getLifecycleChanges: useReviewApi.getLifecycleChanges,
+    getLifecycleHistory: useReviewApi.getLifecycleHistory,
+  }
   try {
     const userId = 'history-import-user'
     const deviceId = 'history-import-device'
@@ -1966,36 +1960,61 @@ test('ReviewSync imports every local subject block and keeps failed history visi
       }, { version: 1, syncStatus: 'synced' })
     }
 
-    const requested = []
+    let historyCalls = 0
     const failedId = blockIds[100]
-    useReviewApi.getLifecycleHistory = async ({ knowledgeBlockId }) => {
-      requested.push(knowledgeBlockId)
+    useReviewApi.getLifecycleHistory = async () => {
+      historyCalls += 1
+      throw new Error('unexpected single-block history call for clean blocks')
+    }
+    useReviewApi.getLifecycleChanges = async ({ afterSeq }) => {
+      if (afterSeq === 0) {
+        return {
+          items: blockIds.slice(0, 100).map((knowledgeBlockId, idx) => ({
+            seq: idx + 1,
+            history: {
+              knowledgeBlockId,
+              knowledgeBlockVersion: 1,
+              protocolVersion: 2,
+              state: null,
+              commands: [],
+              effectiveReviews: [],
+            },
+          })),
+          nextSeq: 100,
+          hasMore: true,
+        }
+      }
       return {
-        knowledgeBlockId,
-        knowledgeBlockVersion: 1,
-        protocolVersion: knowledgeBlockId === failedId ? 1 : 2,
-        state: null,
-        commands: [],
-        effectiveReviews: [],
+        items: blockIds.slice(100).map((knowledgeBlockId, idx) => ({
+          seq: 101 + idx,
+          history: {
+            knowledgeBlockId,
+            knowledgeBlockVersion: 1,
+            protocolVersion: knowledgeBlockId === failedId ? 1 : 2,
+            state: null,
+            commands: [],
+            effectiveReviews: [],
+          },
+        })),
+        nextSeq: 201,
+        hasMore: false,
       }
     }
     const result = await new ReviewSyncService(sql, repository).syncAllPending(userId, deviceId)
-    assert.equal(requested.length, 201)
-    assert.equal(requested[0], blockIds[0])
-    assert.equal(requested[100], failedId)
-    assert.equal(requested[200], blockIds[200])
+    assert.equal(historyCalls, 0)
     assert.equal(result.protocolBlocked, true, 'an unsupported history response must remain incomplete')
 
     const reviewRepository = new ReviewRepository(sql)
     assert.ok(await reviewRepository.getReviewRecord(userId, deviceId, blockIds[0]))
     assert.equal(await reviewRepository.getReviewRecord(userId, deviceId, failedId), null,
       'a failed middle history response must not be imported as an empty complete record')
-    assert.ok(await reviewRepository.getReviewRecord(userId, deviceId, blockIds[200]),
-      'later blocks still import after a failed middle response')
-    assert.equal((await reviewRepository.getSubjectRecords(userId, deviceId, subjectId)).length, 200)
+    assert.equal(await reviewRepository.getReviewSyncSeq(userId, deviceId), 100,
+      'review_sync_seq must stop at the last valid seq before the failed item')
+    assert.equal((await reviewRepository.getSubjectRecords(userId, deviceId, subjectId)).length, 100)
     const stats = await LocalSubjectStats.compute(sql, userId, deviceId, subjectId, 7, 'UTC', repository)
     assert.equal(stats.historyCoverage, 'INCOMPLETE')
   } finally {
+    useReviewApi.getLifecycleChanges = originals.getLifecycleChanges
     useReviewApi.getLifecycleHistory = originals.getLifecycleHistory
     sql.close()
   }

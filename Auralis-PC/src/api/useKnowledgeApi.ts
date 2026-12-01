@@ -1,7 +1,7 @@
 import request from './request.ts'
 import type { components } from './generated/schema.ts'
 
-type GeneratedResponse = components['schemas']['Response']
+type GeneratedResponse = components['schemas']['KnowledgeBlockResponse']
 
 export type KnowledgeBlockView = Pick<
   GeneratedResponse,
@@ -13,7 +13,7 @@ export type KnowledgeBlockView = Pick<
 }
 
 export interface KnowledgeBlockCreateRequest {
-  baseVersion: components['schemas']['VersionRequest']['baseVersion']
+  baseVersion: number
   subjectId: string
   sourceId?: string
   title: string
@@ -22,7 +22,10 @@ export interface KnowledgeBlockCreateRequest {
 }
 
 export type KnowledgeBlockUpdateRequest = KnowledgeBlockCreateRequest
-export type KnowledgeBlockVersionRequest = components['schemas']['VersionRequest']
+
+export interface KnowledgeBlockVersionRequest {
+  baseVersion: number
+}
 
 export const useKnowledgeApi = {
   get(id: string): Promise<KnowledgeBlockView> {

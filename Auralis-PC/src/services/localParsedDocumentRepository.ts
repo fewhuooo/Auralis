@@ -1,15 +1,11 @@
 import {
   createVersionedLocalSchema,
   localParsedDocumentFromRow,
-  sanitizeLocalCacheReceipt,
-  sanitizeParsedDocumentServerReceipt,
   type LocalParsedDocumentRow,
   type LocalSqlDatabase,
 } from '@/services/localSchema'
 import {
-  type DocumentCacheReceipt,
   isDocumentCacheReceiptV1,
-  type LocalCacheReceipt,
   isLocalCacheReceiptV1,
   type LocalCacheBindRequest,
 } from '@/api/tauri'

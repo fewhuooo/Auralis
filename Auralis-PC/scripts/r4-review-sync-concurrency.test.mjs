@@ -58,6 +58,38 @@ function createRepository(blocks, subjectIds, userId) {
   }
 }
 
+async function seedBlocksWithPendingIntents(sql, userId, deviceId, blocks, subjectIds) {
+  const { createLocalRepository } = await import('../src/services/localRepository.ts')
+  const { LocalReviewService } = await import('../src/services/localReviewService.ts')
+  const repository = createLocalRepository(userId, deviceId, { sql, schemaReady: Promise.resolve() })
+  for (const subjectId of subjectIds) {
+    await repository.upsert('SUBJECT', subjectId, { id: subjectId, name: subjectId }, { version: 1, syncStatus: 'synced' })
+  }
+  const localReview = new LocalReviewService(sql, repository)
+  for (const block of blocks) {
+    const content = `body:${block.id}`
+    const contentHash = Array.from(new Uint8Array(await globalThis.crypto.subtle.digest(
+      'SHA-256', new TextEncoder().encode(content),
+    )), (value) => value.toString(16).padStart(2, '0')).join('')
+    await repository.upsert('KNOWLEDGE_BLOCK', block.id, {
+      id: block.id, subjectId: block.subjectId, title: block.id, content,
+    }, { version: 1, syncStatus: 'synced' })
+    await localReview.executeCommand(
+      userId, deviceId, block.id, `cmd-${block.id}`, 'LEARNING_COMPLETED', null,
+      '2026-10-08T10:00:00.000Z', 0, contentHash, {
+        clientCommandId: `cmd-${block.id}`,
+        knowledgeBlockId: block.id,
+        knowledgeBlockVersion: 1,
+        baseVersion: 0,
+        contentHash,
+        occurredAt: '2026-10-08T10:00:00.000Z',
+        expectedStateAbsent: true,
+      },
+    )
+  }
+  return repository
+}
+
 function validHistory(knowledgeBlockId, protocolVersion = 2) {
   return {
     knowledgeBlockId,
@@ -69,7 +101,7 @@ function validHistory(knowledgeBlockId, protocolVersion = 2) {
   }
 }
 
-test('review sync caps history reads at three, deduplicates blocks and shares subject projection', async () => {
+test('review sync caps outbox history reads at three, deduplicates blocks, shares subject projection, and isolates single-block protocol errors', async () => {
   const { createTestSqlDatabase } = await import('./helpers/sqliteTestAdapter.mjs')
   const { ReviewSyncService } = await import('../src/services/reviewSyncService.ts')
   const { LocalReviewService } = await import('../src/services/localReviewService.ts')
@@ -80,57 +112,87 @@ test('review sync caps history reads at three, deduplicates blocks and shares su
     id: `review-sync-kb-${index}`,
     subjectId: index < 8 ? 'review-sync-subject-a' : 'review-sync-subject-b',
   }))
-  const inputBlocks = [...blocks, blocks[3]]
   const originals = {
     getSubjectStates: LocalReviewService.prototype.getSubjectStates,
-    importLifecycleHistory: LocalReviewService.prototype.importLifecycleHistory,
+    listSyncBlocks: LocalReviewService.prototype.listSyncBlocks,
+    completeLearning: useReviewApi.completeLearning,
+    getLifecycleChanges: useReviewApi.getLifecycleChanges,
     getLifecycleHistory: useReviewApi.getLifecycleHistory,
   }
   const projectedSubjects = []
-  const importedBlocks = []
+  const syncedBlocks = []
   const requestedBlocks = []
   const failedId = blocks[4].id
   let active = 0
   let maxActive = 0
-  LocalReviewService.prototype.getSubjectStates = async (_userId, _deviceId, subjectId) => {
-    projectedSubjects.push(subjectId)
-    await new Promise(resolve => setTimeout(resolve, 5))
-    return { items: [], hasMore: false }
-  }
-  LocalReviewService.prototype.importLifecycleHistory = async (_userId, _deviceId, blockId) => {
-    importedBlocks.push(blockId)
-    return true
-  }
-  useReviewApi.getLifecycleHistory = async ({ knowledgeBlockId }) => {
-    requestedBlocks.push(knowledgeBlockId)
-    active += 1
-    maxActive = Math.max(maxActive, active)
-    try {
-      await new Promise(resolve => setTimeout(resolve, 8))
-      return validHistory(knowledgeBlockId, knowledgeBlockId === failedId ? 1 : 2)
-    } finally {
-      active -= 1
-    }
-  }
 
   const sql = await createTestSqlDatabase()
   try {
-    const service = new ReviewSyncService(sql, createRepository(inputBlocks, [
+    const repository = await seedBlocksWithPendingIntents(sql, userId, deviceId, blocks, [
       'review-sync-subject-a', 'review-sync-subject-b',
-    ], userId))
+    ])
+    LocalReviewService.prototype.getSubjectStates = async (_userId, _deviceId, subjectId) => {
+      projectedSubjects.push(subjectId)
+      await new Promise(resolve => setTimeout(resolve, 5))
+      return { items: [], hasMore: false }
+    }
+    LocalReviewService.prototype.listSyncBlocks = async () => [...blocks, blocks[3]]
+    useReviewApi.getLifecycleChanges = async () => ({ items: [], nextSeq: 0, hasMore: false })
+    useReviewApi.getLifecycleHistory = async ({ knowledgeBlockId }) => {
+      requestedBlocks.push(knowledgeBlockId)
+      active += 1
+      maxActive = Math.max(maxActive, active)
+      try {
+        await new Promise(resolve => setTimeout(resolve, 8))
+        return validHistory(knowledgeBlockId, knowledgeBlockId === failedId ? 1 : 2)
+      } finally {
+        active -= 1
+      }
+    }
+    useReviewApi.completeLearning = async (request) => {
+      syncedBlocks.push(request.knowledgeBlockId)
+      const now = request.occurredAt
+      return {
+        commandId: `srv-${request.clientCommandId}`,
+        clientCommandId: request.clientCommandId,
+        action: 'LEARNING_COMPLETED',
+        occurredAt: now,
+        knowledgeBlockVersion: 1,
+        state: {
+          knowledgeBlockId: request.knowledgeBlockId,
+          dueAt: now,
+          version: 0,
+          knowledgeBlockVersion: 1,
+          needsLearning: false,
+          mastered: false,
+          stableSuccessCount: 0,
+          nextReviewStage: 'EARLY_RECALL',
+          lastPracticeAt: now,
+          lastReviewId: null,
+          pendingReviewId: null,
+          contentHash: request.contentHash,
+          intervalSeconds: 600,
+        },
+        effectiveReview: null,
+      }
+    }
+
+    const service = new ReviewSyncService(sql, repository)
     const result = await service.syncAllPending(userId, deviceId)
     assert.equal(maxActive, 3)
     assert.equal(active, 0)
     assert.equal(requestedBlocks.length, blocks.length)
     assert.equal(new Set(requestedBlocks).size, blocks.length)
-    assert.equal(importedBlocks.length, blocks.length - 1)
-    assert.equal(new Set(importedBlocks).has(failedId), false)
+    assert.equal(syncedBlocks.length, blocks.length - 1)
+    assert.equal(new Set(syncedBlocks).has(failedId), false)
     assert.equal(result.protocolBlocked, true)
     assert.deepEqual(projectedSubjects.sort(), ['review-sync-subject-a', 'review-sync-subject-b'])
   } finally {
     sql.close()
     LocalReviewService.prototype.getSubjectStates = originals.getSubjectStates
-    LocalReviewService.prototype.importLifecycleHistory = originals.importLifecycleHistory
+    LocalReviewService.prototype.listSyncBlocks = originals.listSyncBlocks
+    useReviewApi.completeLearning = originals.completeLearning
+    useReviewApi.getLifecycleChanges = originals.getLifecycleChanges
     useReviewApi.getLifecycleHistory = originals.getLifecycleHistory
   }
 })
@@ -148,7 +210,7 @@ test('review sync waits for in-flight workers and stops scheduling blocks after 
   }))
   const originals = {
     getSubjectStates: LocalReviewService.prototype.getSubjectStates,
-    importLifecycleHistory: LocalReviewService.prototype.importLifecycleHistory,
+    getLifecycleChanges: useReviewApi.getLifecycleChanges,
     getLifecycleHistory: useReviewApi.getLifecycleHistory,
   }
   let current = true
@@ -158,30 +220,28 @@ test('review sync waits for in-flight workers and stops scheduling blocks after 
   let signalStarted
   const started = new Promise(resolve => { signalStarted = resolve })
   const releases = []
-  const importedBlocks = []
-  LocalReviewService.prototype.getSubjectStates = async () => ({ items: [], hasMore: false })
-  LocalReviewService.prototype.importLifecycleHistory = async (_userId, _deviceId, blockId) => {
-    importedBlocks.push(blockId)
-    return true
-  }
-  useReviewApi.getLifecycleHistory = async ({ knowledgeBlockId }) => {
-    active += 1
-    startedCount += 1
-    maxActive = Math.max(maxActive, active)
-    if (startedCount === 3) signalStarted()
-    try {
-      await new Promise(resolve => releases.push(resolve))
-      return validHistory(knowledgeBlockId)
-    } finally {
-      active -= 1
-    }
-  }
 
   const sql = await createTestSqlDatabase()
   try {
-    const service = new ReviewSyncService(sql, createRepository(blocks, [
+    const repository = await seedBlocksWithPendingIntents(sql, userId, deviceId, blocks, [
       'review-sync-scope-subject',
-    ], userId))
+    ])
+    LocalReviewService.prototype.getSubjectStates = async () => ({ items: [], hasMore: false })
+    useReviewApi.getLifecycleChanges = async () => ({ items: [], nextSeq: 0, hasMore: false })
+    useReviewApi.getLifecycleHistory = async ({ knowledgeBlockId }) => {
+      active += 1
+      startedCount += 1
+      maxActive = Math.max(maxActive, active)
+      if (startedCount === 3) signalStarted()
+      try {
+        await new Promise(resolve => releases.push(resolve))
+        return validHistory(knowledgeBlockId)
+      } finally {
+        active -= 1
+      }
+    }
+
+    const service = new ReviewSyncService(sql, repository)
     const scope = { key: Symbol('scope'), isCurrent: () => current }
     const syncPromise = service.syncAllPending(userId, deviceId, scope)
     await started
@@ -191,11 +251,198 @@ test('review sync waits for in-flight workers and stops scheduling blocks after 
     assert.equal(maxActive, 3)
     assert.equal(active, 0)
     assert.equal(startedCount, 3)
-    assert.deepEqual(importedBlocks, [])
   } finally {
     sql.close()
     LocalReviewService.prototype.getSubjectStates = originals.getSubjectStates
-    LocalReviewService.prototype.importLifecycleHistory = originals.importLifecycleHistory
+    useReviewApi.getLifecycleChanges = originals.getLifecycleChanges
+    useReviewApi.getLifecycleHistory = originals.getLifecycleHistory
+  }
+})
+
+test('clean blocks pull incrementally via getLifecycleChanges without N+1 history calls and stall review_sync_seq until missing KB lands', async () => {
+  const { createTestSqlDatabase } = await import('./helpers/sqliteTestAdapter.mjs')
+  const { ReviewSyncService } = await import('../src/services/reviewSyncService.ts')
+  const { ReviewRepository } = await import('../src/services/reviewRepository.ts')
+  const { createLocalRepository } = await import('../src/services/localRepository.ts')
+  const { LocalSubjectStats } = await import('../src/services/localSubjectStats.ts')
+  const { useReviewApi } = await import('../src/api/useReviewApi.ts')
+
+  const sql = await createTestSqlDatabase()
+  const originals = {
+    getLifecycleChanges: useReviewApi.getLifecycleChanges,
+    getLifecycleHistory: useReviewApi.getLifecycleHistory,
+  }
+  const userId = 'review-incremental-user'
+  const deviceId = 'review-incremental-device'
+  const subjectId = 'review-incremental-subject'
+  const kbSyncedId = 'review-incremental-kb-1'
+  const kbMissingId = 'review-incremental-kb-missing'
+  const kbAfterMissingId = 'review-incremental-kb-after-missing'
+  const kbEmptyId = 'review-incremental-kb-empty'
+
+  try {
+    const repository = createLocalRepository(userId, deviceId, { sql, schemaReady: Promise.resolve() })
+    await repository.upsert('SUBJECT', subjectId, { id: subjectId, name: 'Incremental Subject' }, { version: 1, syncStatus: 'synced' })
+    await repository.upsert('KNOWLEDGE_BLOCK', kbSyncedId, {
+      id: kbSyncedId, subjectId, title: 'Synced KB', content: 'clean body 1',
+    }, { version: 2, syncStatus: 'synced' })
+    await repository.upsert('KNOWLEDGE_BLOCK', kbAfterMissingId, {
+      id: kbAfterMissingId, subjectId, title: 'Later Clean KB', content: 'clean body 1',
+    }, { version: 1, syncStatus: 'synced' })
+    await repository.upsert('KNOWLEDGE_BLOCK', kbEmptyId, {
+      id: kbEmptyId, subjectId, title: 'Empty Server History KB', content: 'clean body 2',
+    }, { version: 1, syncStatus: 'synced' })
+
+    const contentHash1 = Array.from(new Uint8Array(await globalThis.crypto.subtle.digest(
+      'SHA-256', new TextEncoder().encode('clean body 1'),
+    )), (value) => value.toString(16).padStart(2, '0')).join('')
+
+    let historyCalls = 0
+    const changeSeqQueries = []
+    useReviewApi.getLifecycleHistory = async () => {
+      historyCalls += 1
+      throw new Error('getLifecycleHistory must not be called for clean blocks')
+    }
+    useReviewApi.getLifecycleChanges = async ({ afterSeq }) => {
+      changeSeqQueries.push(afterSeq)
+      if (afterSeq === 0) {
+        return {
+          items: [
+            {
+              seq: 4,
+              history: {
+                knowledgeBlockId: kbSyncedId,
+                knowledgeBlockVersion: 2,
+                protocolVersion: 2,
+                state: {
+                  knowledgeBlockId: kbSyncedId,
+                  dueAt: '2026-10-12T10:00:00.000Z',
+                  version: 1,
+                  knowledgeBlockVersion: 2,
+                  needsLearning: false,
+                  mastered: false,
+                  stableSuccessCount: 1,
+                  nextReviewStage: 'CROSS_DAY',
+                  lastPracticeAt: '2026-10-09T10:00:00.000Z',
+                  lastReviewId: null,
+                  pendingReviewId: null,
+                  contentHash: contentHash1,
+                  intervalSeconds: 86400,
+                },
+                commands: [{
+                  commandId: 'srv-c1',
+                  clientCommandId: 'cli-c1',
+                  action: 'LEARNING_COMPLETED',
+                  occurredAt: '2026-10-09T10:00:00.000Z',
+                  reviewId: null,
+                  rating: null,
+                  durationSeconds: null,
+                  baseVersion: 0,
+                  knowledgeBlockVersion: 2,
+                }],
+                effectiveReviews: [],
+              },
+            },
+            {
+              seq: 7,
+              history: {
+                knowledgeBlockId: kbMissingId,
+                knowledgeBlockVersion: 1,
+                protocolVersion: 2,
+                state: {
+                  knowledgeBlockId: kbMissingId,
+                  dueAt: '2026-10-10T10:00:00.000Z',
+                  version: 0,
+                  knowledgeBlockVersion: 1,
+                  needsLearning: false,
+                  mastered: false,
+                  stableSuccessCount: 0,
+                  nextReviewStage: 'EARLY_RECALL',
+                  lastPracticeAt: null,
+                  lastReviewId: null,
+                  pendingReviewId: null,
+                  contentHash: contentHash1,
+                  intervalSeconds: 600,
+                },
+                commands: [],
+                effectiveReviews: [],
+              },
+            },
+            {
+              seq: 9,
+              history: {
+                knowledgeBlockId: kbAfterMissingId,
+                knowledgeBlockVersion: 1,
+                protocolVersion: 2,
+                state: {
+                  knowledgeBlockId: kbAfterMissingId,
+                  dueAt: '2026-10-14T10:00:00.000Z',
+                  version: 2,
+                  knowledgeBlockVersion: 1,
+                  needsLearning: false,
+                  mastered: false,
+                  stableSuccessCount: 2,
+                  nextReviewStage: 'FINAL_VERIFICATION',
+                  lastPracticeAt: '2026-10-09T10:00:00.000Z',
+                  lastReviewId: null,
+                  pendingReviewId: null,
+                  contentHash: contentHash1,
+                  intervalSeconds: 259200,
+                },
+                commands: [],
+                effectiveReviews: [],
+              },
+            },
+          ],
+          nextSeq: 9,
+          hasMore: false,
+        }
+      }
+      return {
+        items: [{
+          seq: 7,
+          history: {
+            knowledgeBlockId: kbMissingId,
+            knowledgeBlockVersion: 1,
+            protocolVersion: 2,
+            state: null,
+            commands: [],
+            effectiveReviews: [],
+          },
+        }],
+        nextSeq: 9,
+        hasMore: false,
+      }
+    }
+
+    const reviewRepo = new ReviewRepository(sql)
+    const service = new ReviewSyncService(sql, repository)
+    await service.syncAllPending(userId, deviceId)
+    assert.equal(historyCalls, 0)
+    assert.equal(await reviewRepo.getReviewSyncSeq(userId, deviceId), 4,
+      'review_sync_seq must advance only up to the last imported seq and stall before unhydrated KB')
+    assert.equal((await reviewRepo.getReviewRecord(userId, deviceId, kbSyncedId))?.state?.stableSuccessCount, 1)
+    assert.equal((await reviewRepo.getReviewRecord(userId, deviceId, kbAfterMissingId))?.state?.stableSuccessCount, 2,
+      'clean KBs later in the stream must still be imported without head-of-line blocking')
+    assert.equal(await reviewRepo.getReviewRecord(userId, deviceId, kbEmptyId), null,
+      'must not mark complete presence while an incremental item is still blocked')
+
+    // Once kbMissingId lands in local core storage, next sync finishes from seq 4 and completes presence markers.
+    await repository.upsert('KNOWLEDGE_BLOCK', kbMissingId, {
+      id: kbMissingId, subjectId, title: 'Hydrated KB', content: 'clean body 1',
+    }, { version: 1, syncStatus: 'synced' })
+    await service.syncAllPending(userId, deviceId)
+    assert.equal(changeSeqQueries[1], 4)
+    assert.equal(await reviewRepo.getReviewSyncSeq(userId, deviceId), 9)
+    const emptyRecord = await reviewRepo.getReviewRecord(userId, deviceId, kbEmptyId)
+    assert.equal(emptyRecord?.historyImported, true)
+    assert.equal(emptyRecord?.state, null)
+    const stats = await LocalSubjectStats.compute(sql, userId, deviceId, subjectId, 7, 'UTC', repository)
+    assert.equal(stats.historyCoverage, 'COMPLETE')
+    assert.equal(stats.overview.newLearningCount, 2)
+  } finally {
+    sql.close()
+    useReviewApi.getLifecycleChanges = originals.getLifecycleChanges
     useReviewApi.getLifecycleHistory = originals.getLifecycleHistory
   }
 })
@@ -263,6 +510,7 @@ test('cross-KB pool preserves pending command order within each KB', async () =>
   assert.deepEqual(chainIntents.map(intent => intent.action), ['LEARNING_COMPLETED', 'REVIEW_SELECTED'])
 
   const originals = {
+    getLifecycleChanges: useReviewApi.getLifecycleChanges,
     getLifecycleHistory: useReviewApi.getLifecycleHistory,
     completeLearning: useReviewApi.completeLearning,
     selectReview: useReviewApi.selectReview,
@@ -321,6 +569,7 @@ test('cross-KB pool preserves pending command order within each KB', async () =>
     return recordServerCommand(response, request, action)
   }
 
+  useReviewApi.getLifecycleChanges = async () => ({ items: [], nextSeq: 0, hasMore: false })
   useReviewApi.getLifecycleHistory = async ({ knowledgeBlockId }) => {
     if (knowledgeBlockId !== targetBlock.id) return validHistory(knowledgeBlockId)
     targetEvents.push({ type: 'history' })
@@ -349,6 +598,7 @@ test('cross-KB pool preserves pending command order within each KB', async () =>
     assert.equal(learned.action, 'LEARNING_COMPLETED')
     assert.equal(selected.action, 'REVIEW_SELECTED')
   } finally {
+    useReviewApi.getLifecycleChanges = originals.getLifecycleChanges
     useReviewApi.getLifecycleHistory = originals.getLifecycleHistory
     useReviewApi.completeLearning = originals.completeLearning
     useReviewApi.selectReview = originals.selectReview

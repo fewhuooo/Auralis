@@ -481,13 +481,48 @@ test('getDashboardSummary, searchLocal, and getSubjectOverviewStaleness work on 
     assert.equal(staleStatus.isStale, true)
     assert.equal(staleStatus.reason, 'MANIFEST_CHANGED')
 
-    // 4. Dashboard summary returns coherent counts
+    // 4. Dashboard summary returns coherent counts including all-time focus and subjectless tasks
+    await sqlite.execute(
+      `INSERT INTO focus_sessions
+        (user_id, client_session_id, origin_device_id, task_id, started_at, ended_at, duration_seconds, completed, sync_status, created_at)
+       VALUES
+        ($1, 'prev-day-focus', 'remote', NULL, '2026-10-06T10:00:00.000Z', '2026-10-06T10:25:00.000Z', 1500, 1, 'synced', '2026-10-06T10:25:00.000Z'),
+        ($1, 'today-focus', $2, NULL, '2026-10-08T09:00:00.000Z', '2026-10-08T09:10:00.000Z', 600, 1, 'pending', '2026-10-08T09:10:00.000Z')`,
+      [userId, deviceId],
+    )
+    await repo.upsert('TASK', 'subjectless-todo', {
+      id: 'subjectless-todo',
+      subjectId: null,
+      title: 'Subjectless Errand',
+      status: 'TODO',
+    }, { version: 1 })
+    await repo.upsert('TASK', 'subjectless-done', {
+      id: 'subjectless-done',
+      subjectId: null,
+      title: 'Finished Errand',
+      status: 'DONE',
+      completedAt: '2026-10-08T08:00:00.000Z',
+    }, { version: 1 })
+
+    const subjectlessSearch = await query.searchLocal(userId, { query: 'Errand' })
+    assert.deepEqual(
+      subjectlessSearch.items.map((item) => item.id).sort(),
+      ['subjectless-done', 'subjectless-todo'],
+    )
+
     const dashboard = await query.getDashboardSummary(userId, deviceId, {
       timeZone: 'UTC',
       nowMs: Date.parse('2026-10-08T12:00:00.000Z'),
     })
     assert.equal(dashboard.overview.activeSources, 1)
+    assert.equal(dashboard.overview.activeTasks, 1)
+    assert.equal(dashboard.overview.focusSeconds, 2100)
+    assert.equal(dashboard.overview.focusCompletedCount, 2)
+    assert.equal(dashboard.todayFocus.completedSeconds, 600)
+    assert.equal(dashboard.todayFocus.completedCount, 1)
     assert.equal(dashboard.weekly.days.length, 7)
+    const oct8 = dashboard.weekly.days.find((day) => day.date === '2026-10-08')
+    assert.equal(oct8?.completedTaskCount, 1)
   } finally {
     sqlite.close()
   }

@@ -711,7 +711,7 @@ test('Profile language dropdown dismisses on outside click/Escape and modal acti
   assert.equal(notifications.at(-1).title, t(profileMessages.accountCloseAccepted))
 })
 
-test('Profile merges pending Pomodoro focus seconds, completed count, and current-week active days across online load and offline fallback', async () => {
+test('Profile coreStats reads unified local SQLite overview and weekly metrics without double-counting pending sessions', async () => {
   const profileSource = await readFile(new URL('../src/views/Profile/index.vue', import.meta.url), 'utf8')
   const extractErrorSlice = profileSource.slice(
     profileSource.indexOf('function extractErrorDetail('),
@@ -740,9 +740,8 @@ test('Profile merges pending Pomodoro focus seconds, completed count, and curren
     const day = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + offset)
     return formatLocalDate(day)
   })
-  const twoWeeksAgo = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 14)
 
-  const createProfileCtrl = ({ shouldRejectStats = false, weeklyDays = [], overview = {}, pomodoroState }) => {
+  const createProfileCtrl = ({ shouldRejectStats = false, weeklyDays = [], overview = {}, pomodoroState = {} }) => {
     const sessions = ref([])
     const sessionsLoading = ref(false)
     const sessionsError = ref(null)
@@ -791,7 +790,7 @@ test('Profile merges pending Pomodoro focus seconds, completed count, and curren
       pomodoroStore: pomodoroState,
       statsStore: {
         loadDashboard: async () => {
-          if (shouldRejectStats) throw new Error('offline')
+          if (shouldRejectStats) throw new Error('sqlite read failed')
         },
         overview,
         weekly: { days: weeklyDays },
@@ -803,54 +802,31 @@ test('Profile merges pending Pomodoro focus seconds, completed count, and curren
     })
   }
 
-  // 1. Online load: merges pending seconds/completed count, dedupes same-day focus, adds uncovered week day, ignores out-of-week/zero-second pending sessions
-  const onlineCtrl = createProfileCtrl({
+  const ctrl = createProfileCtrl({
     shouldRejectStats: false,
-    overview: { activeKnowledgeBlocks: 12, activeTasks: 3, focusSeconds: 3600, focusCompletedCount: 2 },
+    overview: { activeKnowledgeBlocks: 12, activeTasks: 3, focusSeconds: 7200, focusCompletedCount: 4 },
     weeklyDays: weekDays.map((date, idx) => ({
       date,
-      focusSeconds: idx === 0 ? 1200 : 0,
+      focusSeconds: idx <= 1 ? 1800 : 0,
       createdKnowledgeCount: idx === 0 ? 4 : 0,
     })),
     pomodoroState: {
       isReady: true,
-      pendingFocusSeconds: 3600,
-      pendingCompletedCount: 2,
-      pendingSessions: [
-        { durationSeconds: 300, endedAt: `${weekDays[0]}T12:00:00` },
-        { durationSeconds: 1500, endedAt: `${weekDays[1]}T14:00:00` },
-        { durationSeconds: 0, endedAt: `${weekDays[2]}T15:00:00` },
-        { durationSeconds: 1800, endedAt: `${formatLocalDate(twoWeeksAgo)}T10:00:00` },
-      ],
-    },
-  })
-
-  await onlineCtrl.loadStats()
-  assert.equal(onlineCtrl.continuousStudyDays.value, 2)
-  assert.equal(onlineCtrl.coreStats.value[0].value, '12')
-  assert.equal(onlineCtrl.coreStats.value[1].value, '3')
-  assert.equal(onlineCtrl.coreStats.value[2].value, '2.0h')
-  assert.equal(onlineCtrl.coreStats.value[3].value, '4')
-  assert.equal(onlineCtrl.coreStats.value[4].value, '4')
-
-  // 2. Offline fallback: still surfaces ready pending sessions for current local week and ignores prior-week pending sessions
-  const todayKey = formatLocalDate(now)
-  const offlineCtrl = createProfileCtrl({
-    shouldRejectStats: true,
-    pomodoroState: {
-      isReady: true,
       pendingFocusSeconds: 1800,
       pendingCompletedCount: 1,
-      pendingSessions: [
-        { durationSeconds: 1200, endedAt: `${todayKey}T09:00:00` },
-        { durationSeconds: 600, endedAt: `${formatLocalDate(twoWeeksAgo)}T09:00:00` },
-      ],
+      pendingSessions: [{ durationSeconds: 1800, endedAt: `${weekDays[1]}T14:00:00` }],
     },
   })
 
-  await offlineCtrl.loadStats()
-  assert.equal(offlineCtrl.statsError.value, 'offline')
-  assert.equal(offlineCtrl.continuousStudyDays.value, 1)
-  assert.equal(offlineCtrl.coreStats.value[2].value, '0.5h')
-  assert.equal(offlineCtrl.coreStats.value[3].value, '1')
+  await ctrl.loadStats()
+  assert.equal(ctrl.continuousStudyDays.value, 2)
+  assert.equal(ctrl.coreStats.value[0].value, '12')
+  assert.equal(ctrl.coreStats.value[1].value, '3')
+  assert.equal(ctrl.coreStats.value[2].value, '2.0h', 'must read authoritative SQLite focusSeconds without double-counting pendingSessions')
+  assert.equal(ctrl.coreStats.value[3].value, '4', 'must read authoritative SQLite focusCompletedCount without double-counting pendingSessions')
+  assert.equal(ctrl.coreStats.value[4].value, '4')
+
+  const errorCtrl = createProfileCtrl({ shouldRejectStats: true })
+  await errorCtrl.loadStats()
+  assert.equal(errorCtrl.statsError.value, 'sqlite read failed')
 })

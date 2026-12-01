@@ -1,18 +1,17 @@
-import type { components } from './generated/schema.ts'
-
-type GeneratedResponse = components['schemas']['Response']
-
-export type SubjectView = Pick<
-  GeneratedResponse,
-  'id' | 'description' | 'version' | 'createdAt' | 'updatedAt' | 'deletedAt'
-> & {
+export interface SubjectView {
+  id?: string
   name?: string
+  description?: string
   iconKey?: string
   sortKey?: string
+  version?: number
+  createdAt?: string
+  updatedAt?: string
+  deletedAt?: string | null
 }
 
 export interface SubjectCreateRequest {
-  baseVersion: components['schemas']['VersionRequest']['baseVersion']
+  baseVersion: number
   name: string
   description?: string
   iconKey?: string
@@ -20,4 +19,7 @@ export interface SubjectCreateRequest {
 }
 
 export type SubjectUpdateRequest = SubjectCreateRequest
-export type SubjectVersionRequest = components['schemas']['VersionRequest']
+
+export interface SubjectVersionRequest {
+  baseVersion: number
+}

@@ -12,8 +12,26 @@ export type ReviewStateView = Omit<GeneratedReviewStateView,
   pendingReviewId?: string | null
   contentHash?: string | null
 }
-export type CursorPageReviewStateView = Omit<components['schemas']['CursorPageReviewStateView'], 'items'> & {
+export interface CursorPageReviewStateView {
   items?: ReviewStateView[]
+  nextCursor?: string
+  hasMore?: boolean
+}
+
+export interface LifecycleChangesQuery {
+  afterSeq?: number
+  limit?: number
+}
+
+export interface LifecycleChangeItem {
+  seq: number
+  history: LifecycleHistoryResponse
+}
+
+export interface LifecycleChangesResponse {
+  items: LifecycleChangeItem[]
+  nextSeq: number
+  hasMore: boolean
 }
 
 type GeneratedLifecycleStateView = GeneratedReviewStateView
@@ -141,5 +159,8 @@ export const useReviewApi = {
   },
   getLifecycleHistory(params: LifecycleHistoryQuery, scope?: SyncRequestScopeTicket): Promise<LifecycleHistoryResponse> {
     return request.get('/api/reviews/lifecycle/history', { params, ...scopedConfig(scope) }) as unknown as Promise<LifecycleHistoryResponse>
+  },
+  getLifecycleChanges(params: LifecycleChangesQuery = {}, scope?: SyncRequestScopeTicket): Promise<LifecycleChangesResponse> {
+    return request.get('/api/reviews/lifecycle/changes', { params, ...scopedConfig(scope) }) as unknown as Promise<LifecycleChangesResponse>
   },
 }

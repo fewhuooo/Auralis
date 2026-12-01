@@ -155,18 +155,51 @@ test('pushChanges sends only the server mutation DTO and preserves partial decis
   }
 });
 
-test('snapshot normalizes missing arrays and keeps tombstone-capable resource lists', async () => {
+test('snapshot aggregates paginated resource streams and anchors snapshotCursor from page 1', async () => {
   const originalGet = request.get;
+  const pageRequests = [];
   try {
-    request.get = async (url) => {
-      assert.equal(url, '/api/sync/snapshot');
-      return { snapshotCursor: 'snapshot-1', subjects: [{ id: 'subject-1', deletedAt: '2026-08-20T00:00:00Z' }] };
+    request.get = async (url, config) => {
+      assert.equal(url, '/api/sync/snapshot/pages');
+      const { resourceType, cursor } = config.params;
+      pageRequests.push({ resourceType, cursor: cursor ?? null });
+      if (resourceType === 'SUBJECT' && !cursor) {
+        return {
+          latestCursor: 'snapshot-anchor-1',
+          resourceType: 'SUBJECT',
+          items: [{ id: 'subject-1', deletedAt: '2026-08-20T00:00:00Z' }],
+          nextCursor: 'sub-page-2',
+          hasMore: true,
+        };
+      }
+      if (resourceType === 'SUBJECT' && cursor === 'sub-page-2') {
+        return {
+          latestCursor: 'snapshot-later-99',
+          resourceType: 'SUBJECT',
+          items: [{ id: 'subject-2', deletedAt: null }],
+          nextCursor: null,
+          hasMore: false,
+        };
+      }
+      return {
+        latestCursor: 'snapshot-later-99',
+        resourceType,
+        items: [],
+        nextCursor: null,
+        hasMore: false,
+      };
     };
     const snapshot = await useSyncApi.getSnapshot();
-    assert.equal(snapshot.snapshotCursor, 'snapshot-1');
+    assert.equal(snapshot.snapshotCursor, 'snapshot-anchor-1',
+      'snapshotCursor must remain anchored to the first page latestCursor while paging');
+    assert.equal(snapshot.subjects.length, 2);
     assert.equal(snapshot.subjects[0].deletedAt, '2026-08-20T00:00:00Z');
+    assert.equal(snapshot.subjects[1].id, 'subject-2');
     assert.deepEqual(snapshot.tasks, []);
     assert.deepEqual(snapshot.relations, []);
+    assert.deepEqual(snapshot.notes, []);
+    assert.ok(pageRequests.some((entry) => entry.resourceType === 'SUBJECT' && entry.cursor === 'sub-page-2'));
+    assert.ok(pageRequests.some((entry) => entry.resourceType === 'NOTE'));
   } finally {
     request.get = originalGet;
   }

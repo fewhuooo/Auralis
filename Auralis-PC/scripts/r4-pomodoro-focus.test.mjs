@@ -797,3 +797,127 @@ test('visibility and focus wake process overdue ticks and $dispose cleans up tim
   assert.equal(activeTimeouts.size, 0)
   assert.ok(clearedTimeouts.length >= 1)
 })
+
+test('pullRemoteSessions syncs cross-device focus sessions (Option A), advances focus_sync_seq, and reacts to FOCUS_UPDATED realtime events', async (t) => {
+  const originalAdapter = activeFocusAdapter
+  const prevWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  const windowListeners = new Map()
+  const dispatchedEvents = []
+  const fakeWindow = {
+    addEventListener(type, fn) {
+      const set = windowListeners.get(type) ?? new Set()
+      set.add(fn)
+      windowListeners.set(type, set)
+    },
+    removeEventListener(type, fn) {
+      windowListeners.get(type)?.delete(fn)
+    },
+    dispatchEvent(event) {
+      dispatchedEvents.push(event)
+      for (const fn of windowListeners.get(event.type) ?? []) fn.call(fakeWindow, event)
+      return true
+    },
+  }
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: fakeWindow })
+  t.after(() => {
+    activeFocusAdapter = originalAdapter
+    if (prevWindow) Object.defineProperty(globalThis, 'window', prevWindow)
+    else delete globalThis.window
+  })
+
+  const { useSyncStore } = await import('../src/store/useSyncStore.ts')
+  const { autoSyncEnabled, setAutoSyncEnabled } = await import('../src/services/desktopPreferences.ts')
+  const previousAutoSync = autoSyncEnabled.value
+  setAutoSyncEnabled(true)
+  t.after(() => { setAutoSyncEnabled(previousAutoSync) })
+
+  const now = new Date()
+  const todayIso1 = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 9, 30, 0).toISOString()
+  const todayIso2 = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 10, 0, 0).toISOString()
+  const pulledSeqQueries = []
+
+  activeFocusAdapter = async (config) => {
+    const url = config.url ?? ''
+    if (url === '/api/focus-sessions' && config.method?.toUpperCase() === 'GET') {
+      const afterSeq = Number(config.params?.afterSeq ?? 0)
+      pulledSeqQueries.push(afterSeq)
+      if (afterSeq === 0) {
+        return {
+          data: {
+            items: [
+              {
+                id: 'srv-remote-1',
+                userSeq: 5,
+                clientSessionId: 'remote-session-1',
+                taskId: null,
+                startedAt: todayIso1,
+                endedAt: todayIso2,
+                durationSeconds: 1500,
+                completed: true,
+                createdAt: todayIso2,
+              },
+            ],
+            nextSeq: 5,
+            hasMore: true,
+          },
+          status: 200,
+          statusText: 'OK',
+          headers: {},
+          config,
+        }
+      }
+      return {
+        data: { items: [], nextSeq: 5, hasMore: false },
+        status: 200,
+        statusText: 'OK',
+        headers: {},
+        config,
+      }
+    }
+    if (url === '/api/sync/push') return { data: { results: [], serverCursor: 'c-focus' }, status: 200, statusText: 'OK', headers: {}, config }
+    if (url === '/api/sync/snapshot/pages') return { data: { latestCursor: 'c-focus', resourceType: config.params?.resourceType ?? 'SUBJECT', items: [], nextCursor: null, hasMore: false }, status: 200, statusText: 'OK', headers: {}, config }
+    if (url === '/api/sync/pull') return { data: { changes: [], nextCursor: 'c-focus', hasMore: false, resetRequired: false }, status: 200, statusText: 'OK', headers: {}, config }
+    if (url === '/api/reviews/lifecycle/changes') return { data: { items: [], nextSeq: 0, hasMore: false }, status: 200, statusText: 'OK', headers: {}, config }
+    return { data: {}, status: 200, statusText: 'OK', headers: {}, config }
+  }
+
+  setActivePinia(createPinia())
+  const authStore = useAuthStore()
+  authStore.setSession({
+    user: { id: 'focus-pull-user', email: 'focus-pull@example.test' },
+    tokens: { accessToken: 'tok-pull', refreshToken: 'ref-pull' },
+    sessionId: 'sess-pull',
+    serverDeviceId: 'dev-pc',
+  })
+
+  const pomodoroStore = usePomodoroStore()
+  const syncStore = useSyncStore()
+  t.after(() => pomodoroStore.$dispose())
+
+  await pomodoroStore.initialize()
+  const repo = await getFocusSessionRepository('focus-pull-user', 'dev-pc')
+
+  // Dispatch real FOCUS_UPDATED realtime event and verify debounced background sync pulls cross-device sessions cleanly.
+  fakeWindow.dispatchEvent(new CustomEvent('auralis-realtime-event', {
+    detail: { type: 'FOCUS_UPDATED', resourceType: 'FOCUS_SESSION', resourceId: 'remote-session-1' },
+  }))
+
+  // Wait for both realtime-triggered background sync and the syncStore idle cycle to settle.
+  const deadline = Date.now() + 2500
+  while (Date.now() < deadline && (pomodoroStore.focusSecondsToday !== 1500 || syncStore.isSyncing)) {
+    await new Promise((resolve) => setTimeout(resolve, 40))
+  }
+
+  assert.equal(pulledSeqQueries[0], 0)
+  assert.equal(pulledSeqQueries.at(-1), 5)
+  assert.ok(pulledSeqQueries.length >= 2)
+  assert.equal(pomodoroStore.focusSecondsToday, 1500)
+  assert.equal(pomodoroStore.completedToday, 1)
+  assert.equal(pomodoroStore.pendingSessions.length, 0, 'remote pulled focus sessions must never enter local outbox')
+  assert.equal(await repo.getFocusSyncSeq(), 5)
+
+  // Next sync cycle resumes from saved focus_sync_seq = 5 and does not re-pull seq 0.
+  const countBeforeManual = pulledSeqQueries.length
+  await syncStore.flushNow()
+  assert.equal(pulledSeqQueries[countBeforeManual], 5)
+})

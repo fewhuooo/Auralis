@@ -7,12 +7,25 @@ import type {
   SyncPullQuery,
   SyncPullResponse,
   SyncPushResponse,
+  SyncResourceType,
+  SyncSnapshotPageQuery,
+  SyncSnapshotPageResponse,
   SyncSnapshotResponse,
 } from '@/types/sync'
 
-const RESOURCE_TYPES = new Set(['SUBJECT', 'SOURCE', 'KNOWLEDGE_BLOCK', 'TASK', 'RELATION', 'NOTE'])
+const RESOURCE_TYPE_ORDER: readonly SyncResourceType[] = [
+  'SUBJECT',
+  'SOURCE',
+  'KNOWLEDGE_BLOCK',
+  'TASK',
+  'RELATION',
+  'NOTE',
+]
+const RESOURCE_TYPES = new Set(RESOURCE_TYPE_ORDER)
 const PUSH_MUTATION_TYPES = new Set(['CREATE', 'UPDATE', 'DELETE', 'RESTORE'])
 const PULL_MUTATION_TYPES = new Set(['CREATE', 'UPDATE', 'DELETE', 'RESTORE'])
+const SNAPSHOT_PAGE_LIMIT = 500
+const MAX_SNAPSHOT_PAGES_PER_TYPE = 500
 
 function assertMutationValue<T extends string>(value: string, values: Set<string>, label: string): T {
   if (!values.has(value)) throw new Error(`Unsupported sync ${label}: ${value}`)
@@ -65,15 +78,20 @@ function normalizePushResponse(response: Partial<SyncPushResponse>): SyncPushRes
   }
 }
 
-function normalizeSnapshotResponse(response: Partial<SyncSnapshotResponse>): SyncSnapshotResponse {
+function normalizeSnapshotPageResponse(
+  response: Partial<SyncSnapshotPageResponse>,
+  expectedType: SyncResourceType,
+): SyncSnapshotPageResponse {
+  const resourceType = response.resourceType ?? expectedType
+  if (!RESOURCE_TYPES.has(resourceType)) {
+    throw new Error(`Sync snapshot page returned an invalid resourceType: ${String(response.resourceType)}`)
+  }
   return {
-    snapshotCursor: response.snapshotCursor ?? null,
-    subjects: Array.isArray(response.subjects) ? response.subjects : [],
-    sources: Array.isArray(response.sources) ? response.sources : [],
-    knowledgeBlocks: Array.isArray(response.knowledgeBlocks) ? response.knowledgeBlocks : [],
-    tasks: Array.isArray(response.tasks) ? response.tasks : [],
-    relations: Array.isArray(response.relations) ? response.relations : [],
-    notes: Array.isArray(response.notes) ? response.notes : [],
+    latestCursor: typeof response.latestCursor === 'string' && response.latestCursor.trim() ? response.latestCursor : null,
+    resourceType,
+    items: Array.isArray(response.items) ? response.items : [],
+    nextCursor: typeof response.nextCursor === 'string' && response.nextCursor.trim() ? response.nextCursor : null,
+    hasMore: response.hasMore === true,
   }
 }
 
@@ -94,13 +112,65 @@ export const useSyncApi = {
     return normalizePushResponse(response)
   },
 
+  async getSnapshotPage(input: SyncSnapshotPageQuery, scope?: SyncRequestScopeTicket): Promise<SyncSnapshotPageResponse> {
+    const config = scope
+      ? { params: input, __auralisSyncScope: scope } as SyncScopedAxiosRequestConfig
+      : { params: input }
+    const response = await request.get('/api/sync/snapshot/pages', config) as unknown as Partial<SyncSnapshotPageResponse>
+    return normalizeSnapshotPageResponse(response, input.resourceType)
+  },
+
   async getSnapshot(scope?: SyncRequestScopeTicket): Promise<SyncSnapshotResponse> {
-    const config = scope ? { __auralisSyncScope: scope } as SyncScopedAxiosRequestConfig : undefined
-    const response = await request.get('/api/sync/snapshot', config) as unknown as Partial<SyncSnapshotResponse>
-    return normalizeSnapshotResponse(response)
+    // Anchor snapshotCursor strictly from the very first page's latestCursor so
+    // subsequent incremental pulls replay any concurrent writes made while paging.
+    let snapshotCursor: string | null = null
+    const buckets: Record<SyncResourceType, unknown[]> = {
+      SUBJECT: [],
+      SOURCE: [],
+      KNOWLEDGE_BLOCK: [],
+      TASK: [],
+      RELATION: [],
+      NOTE: [],
+    }
+
+    for (const resourceType of RESOURCE_TYPE_ORDER) {
+      let cursor: string | undefined
+      let pageCount = 0
+      while (true) {
+        pageCount += 1
+        if (pageCount > MAX_SNAPSHOT_PAGES_PER_TYPE) {
+          throw new Error(`Sync snapshot pagination exceeded max page bound for ${resourceType}`)
+        }
+        const page = await useSyncApi.getSnapshotPage({
+          resourceType,
+          ...(cursor ? { cursor } : {}),
+          limit: SNAPSHOT_PAGE_LIMIT,
+        }, scope)
+        if (snapshotCursor === null && page.latestCursor) {
+          snapshotCursor = page.latestCursor
+        }
+        buckets[resourceType].push(...page.items)
+        if (!page.hasMore) break
+        if (!page.nextCursor || page.nextCursor === cursor) {
+          throw new Error(`Sync snapshot pagination returned an invalid nextCursor for ${resourceType}`)
+        }
+        cursor = page.nextCursor
+      }
+    }
+
+    return {
+      snapshotCursor,
+      subjects: buckets.SUBJECT,
+      sources: buckets.SOURCE,
+      knowledgeBlocks: buckets.KNOWLEDGE_BLOCK,
+      tasks: buckets.TASK,
+      relations: buckets.RELATION,
+      notes: buckets.NOTE,
+    }
   },
 }
 
 export const pullChanges = useSyncApi.pullChanges
 export const pushChanges = useSyncApi.pushChanges
+export const getSnapshotPage = useSyncApi.getSnapshotPage
 export const getSnapshot = useSyncApi.getSnapshot

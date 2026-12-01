@@ -273,6 +273,7 @@ function validateHistory(history: LifecycleHistoryResponse, kbId: string): boole
 }
 
 export class ReviewSyncService {
+  private readonly db: LocalSqlDatabase
   private readonly repository: ReviewRepository
   private readonly localReview: LocalReviewService
   private readonly localRepository: LocalRepository
@@ -281,6 +282,7 @@ export class ReviewSyncService {
     db: LocalSqlDatabase,
     localRepository: LocalRepository,
   ) {
+    this.db = db
     this.repository = new ReviewRepository(db)
     this.localReview = new LocalReviewService(db, localRepository)
     this.localRepository = localRepository
@@ -508,7 +510,6 @@ export class ReviewSyncService {
       .map(mutation => mutation.resourceId))
     const uniqueBlocks = [...new Map(blocks.map(block => [block.id, block])).values()]
     const subjectProjectionPromises = new Map<string, Promise<void>>()
-    let nextBlockIndex = 0
     let fatalError: unknown = null
 
     const ensureSubjectProjection = (subjectId: string): Promise<void> => {
@@ -526,11 +527,184 @@ export class ReviewSyncService {
       return projection
     }
 
+    const recordFatalIfNeeded = (error: unknown): boolean => {
+      if ((error instanceof Error && error.message === 'SYNC_SCOPE_CHANGED') || !isScopeCurrent(scope)) {
+        fatalError ??= new Error('SYNC_SCOPE_CHANGED')
+        return true
+      }
+      if (classifyStatus(error) === 401) {
+        fatalError ??= error
+        return true
+      }
+      return false
+    }
+
+    const throwIfFatal = (error: unknown): void => {
+      if (error === null) return
+      if ((error instanceof Error && error.message === 'SYNC_SCOPE_CHANGED') || !isScopeCurrent(scope)) {
+        throw new Error('SYNC_SCOPE_CHANGED')
+      }
+      throw error
+    }
+
+    // Ensure local body-hash invalidation runs once per active subject before
+    // pulling remote changes or evaluating pending review intents.
+    const uniqueSubjectIds = [...new Set(uniqueBlocks.map(block => block.subjectId).filter(Boolean))]
+    for (const subjectId of uniqueSubjectIds) {
+      if (!isScopeCurrent(scope)) throw new Error('SYNC_SCOPE_CHANGED')
+      try {
+        await ensureSubjectProjection(subjectId)
+      } catch (error) {
+        if (recordFatalIfNeeded(error)) break
+        console.warn('[ReviewSyncService] subject projection deferred', error)
+      }
+    }
+    throwIfFatal(fatalError)
+
+    // Phase 1: Pull incremental server review changes via seq cursor without N+1 history reads.
+    const REVIEW_CHANGES_LIMIT = 100
+    const MAX_REVIEW_CHANGE_PAGES = 500
+    let persistedSeq = (await this.repository.getReviewSyncSeq(userId, deviceId)) ?? 0
+    let afterSeq = persistedSeq
+    let safeAdvanceSeq = persistedSeq
+    let blockedAdvance = false
+    let changesPullSucceeded = false
+
+    try {
+      for (let pageIndex = 0; pageIndex < MAX_REVIEW_CHANGE_PAGES; pageIndex += 1) {
+        if (!isScopeCurrent(scope)) throw new Error('SYNC_SCOPE_CHANGED')
+        const page = await useReviewApi.getLifecycleChanges({ afterSeq, limit: REVIEW_CHANGES_LIMIT }, scope)
+        if (!isScopeCurrent(scope)) throw new Error('SYNC_SCOPE_CHANGED')
+
+        for (const item of page.items ?? []) {
+          if (!isScopeCurrent(scope)) throw new Error('SYNC_SCOPE_CHANGED')
+          const history = item?.history
+          const kbId = history?.knowledgeBlockId
+          if (!history || typeof kbId !== 'string' || !validateHistory(history, kbId)) {
+            if (history && history.protocolVersion !== 2) {
+              result.protocolBlocked = true
+            }
+            blockedAdvance = true
+            break
+          }
+          if (unresolvedCoreIds.has(kbId)) {
+            blockedAdvance = true
+            continue
+          }
+          const unresolved = await this.repository.getUnresolvedIntents(userId, deviceId, [kbId])
+          if (!isScopeCurrent(scope)) throw new Error('SYNC_SCOPE_CHANGED')
+          if (unresolved.length > 0) {
+            // Preserve local optimistic review intents; Phase 2 reconciles this KB explicitly.
+            blockedAdvance = true
+            continue
+          }
+          const kbResource = await this.repository.getKbResource(this.db, userId, kbId)
+          if (!kbResource) {
+            // Wait for core sync to hydrate the KB before advancing past its review state.
+            blockedAdvance = true
+            continue
+          }
+          if (!kbResource.deleted_at) {
+            if (kbResource.version < history.knowledgeBlockVersion) {
+              blockedAdvance = true
+              continue
+            }
+            const corePayload = JSON.parse(kbResource.payload) as Record<string, unknown>
+            const subjectId = typeof corePayload.subjectId === 'string' ? corePayload.subjectId : null
+            if (subjectId) {
+              await ensureSubjectProjection(subjectId)
+            }
+            let targetHistory = history
+            if (kbResource.version > history.knowledgeBlockVersion) {
+              const latestHistory = await useReviewApi.getLifecycleHistory({ knowledgeBlockId: kbId }, scope)
+              if (!isScopeCurrent(scope)) throw new Error('SYNC_SCOPE_CHANGED')
+              if (!validateHistory(latestHistory, kbId)) {
+                if (latestHistory?.protocolVersion !== 2) {
+                  result.protocolBlocked = true
+                  blockedAdvance = true
+                  break
+                }
+                blockedAdvance = true
+                continue
+              }
+              targetHistory = latestHistory
+            }
+            const imported = await this.localReview.importLifecycleHistory(userId, deviceId, kbId, targetHistory)
+            if (!isScopeCurrent(scope)) throw new Error('SYNC_SCOPE_CHANGED')
+            if (!imported) {
+              blockedAdvance = true
+              continue
+            }
+          }
+          if (!blockedAdvance && typeof item.seq === 'number' && Number.isFinite(item.seq)) {
+            safeAdvanceSeq = Math.max(safeAdvanceSeq, Math.floor(item.seq))
+          }
+        }
+
+        const pageNextSeq = typeof page.nextSeq === 'number' && Number.isFinite(page.nextSeq)
+          ? Math.floor(page.nextSeq)
+          : afterSeq
+        if (!blockedAdvance && !result.protocolBlocked && pageNextSeq > safeAdvanceSeq) {
+          safeAdvanceSeq = pageNextSeq
+        }
+        if (safeAdvanceSeq > persistedSeq) {
+          await this.repository.saveReviewSyncSeq(userId, deviceId, safeAdvanceSeq)
+          if (!isScopeCurrent(scope)) throw new Error('SYNC_SCOPE_CHANGED')
+          persistedSeq = safeAdvanceSeq
+        }
+        if (result.protocolBlocked) break
+        if (!page.hasMore || pageNextSeq <= afterSeq) {
+          changesPullSucceeded = !page.hasMore
+          break
+        }
+        afterSeq = pageNextSeq
+      }
+    } catch (error) {
+      if (!recordFatalIfNeeded(error)) {
+        console.warn('[ReviewSyncService] review changes pull deferred', error)
+      }
+    }
+    throwIfFatal(fatalError)
+
+    // Mark active clean KBs with no server review row as historyImported locally (0 extra HTTP calls)
+    // once the incremental pull has drained completely without blocked items.
+    const candidateBlockIds = uniqueBlocks
+      .filter(block => !unresolvedCoreIds.has(block.id))
+      .map(block => block.id)
+    const unresolvedAll = candidateBlockIds.length > 0
+      ? await this.repository.getUnresolvedIntents(userId, deviceId, candidateBlockIds)
+      : []
+    if (!isScopeCurrent(scope)) throw new Error('SYNC_SCOPE_CHANGED')
+    const blocksWithUnresolvedIds = new Set(unresolvedAll.map(intent => intent.knowledgeBlockId))
+
+    if (changesPullSucceeded && !blockedAdvance && !result.protocolBlocked) {
+      for (const block of uniqueBlocks) {
+        if (!isScopeCurrent(scope)) throw new Error('SYNC_SCOPE_CHANGED')
+        if (unresolvedCoreIds.has(block.id) || blocksWithUnresolvedIds.has(block.id)) continue
+        const existingRecord = await this.repository.getReviewRecord(userId, deviceId, block.id)
+        if (existingRecord && (existingRecord.historyImported || existingRecord.state || (existingRecord.history?.length ?? 0) > 0)) {
+          continue
+        }
+        const kbResource = await this.repository.getKbResource(this.db, userId, block.id)
+        if (!kbResource || kbResource.deleted_at) continue
+        await this.localReview.importLifecycleHistory(userId, deviceId, block.id, {
+          knowledgeBlockId: block.id,
+          knowledgeBlockVersion: kbResource.version,
+          protocolVersion: 2,
+          state: null,
+          commands: [],
+          effectiveReviews: [],
+        })
+      }
+    }
+
+    // Phase 2: Push local outbox intents and recover/surface conflicts only for blocks with unresolved intents.
+    const dirtyBlocks = uniqueBlocks.filter(block => !unresolvedCoreIds.has(block.id) && blocksWithUnresolvedIds.has(block.id))
+    let nextBlockIndex = 0
+
     const processBlock = async (block: { id: string; subjectId: string }): Promise<void> => {
       if (!isScopeCurrent(scope)) throw new Error('SYNC_SCOPE_CHANGED')
       try {
-        // A subject read checks and persists body-hash invalidation for every
-        // block in that subject. Concurrent workers share the same Promise.
         await ensureSubjectProjection(block.subjectId)
         if (unresolvedCoreIds.has(block.id)) return
         const unresolved = await this.repository.getUnresolvedIntents(userId, deviceId, [block.id])
@@ -549,26 +723,16 @@ export class ReviewSyncService {
             return
           }
         }
-        const pending = await this.repository.getPendingIntents(userId, deviceId, block.id); 
+        const pending = await this.repository.getPendingIntents(userId, deviceId, block.id)
         if (!isScopeCurrent(scope)) throw new Error('SYNC_SCOPE_CHANGED')
-        if (!pending.length) {
-          const history = await useReviewApi.getLifecycleHistory({ knowledgeBlockId: block.id }, scope)
-          if (!isScopeCurrent(scope)) throw new Error('SYNC_SCOPE_CHANGED')
-          if (!validateHistory(history, block.id)) {
-            result.protocolBlocked = true
-            return
-          }
-          await this.localReview.importLifecycleHistory(userId, deviceId, block.id, history)
-          if (!isScopeCurrent(scope)) throw new Error('SYNC_SCOPE_CHANGED')
-          return
-        }
+        if (!pending.length) return
 
         const synced = await this.syncKbQueue(userId, deviceId, block.id, block.subjectId, pending, scope)
         if (!isScopeCurrent(scope)) throw new Error('SYNC_SCOPE_CHANGED')
         result.syncedCommandCount += synced.synced
         result.conflictCount += synced.conflict ? 1 : 0
         result.protocolBlocked ||= synced.protocolBlocked
-      } catch (error) { 
+      } catch (error) {
         if (!isScopeCurrent(scope)) throw new Error('SYNC_SCOPE_CHANGED')
         // The normal auth interceptor remains responsible for real 401s.
         if (classifyStatus(error) === 401) throw error
@@ -580,9 +744,9 @@ export class ReviewSyncService {
     const worker = async (): Promise<void> => {
       while (fatalError === null && isScopeCurrent(scope)) {
         const blockIndex = nextBlockIndex++
-        if (blockIndex >= uniqueBlocks.length) return
+        if (blockIndex >= dirtyBlocks.length) return
         try {
-          await processBlock(uniqueBlocks[blockIndex])
+          await processBlock(dirtyBlocks[blockIndex])
         } catch (error) {
           if ((error instanceof Error && error.message === 'SYNC_SCOPE_CHANGED')
             || classifyStatus(error) === 401) fatalError ??= error
@@ -591,16 +755,11 @@ export class ReviewSyncService {
       }
       if (fatalError === null) fatalError = new Error('SYNC_SCOPE_CHANGED')
     }
-    const workerCount = Math.min(REVIEW_SYNC_BLOCK_CONCURRENCY, uniqueBlocks.length)
+    const workerCount = Math.min(REVIEW_SYNC_BLOCK_CONCURRENCY, dirtyBlocks.length)
     // Observe every worker before returning or propagating a fatal error so the
     // surrounding sync cycle cannot release its lifecycle while work continues.
     await Promise.allSettled(Array.from({ length: workerCount }, () => worker()))
-    if (fatalError !== null) {
-      if ((fatalError instanceof Error && fatalError.message === 'SYNC_SCOPE_CHANGED') || !isScopeCurrent(scope)) {
-        throw new Error('SYNC_SCOPE_CHANGED')
-      }
-      throw fatalError
-    }
+    throwIfFatal(fatalError)
     return result
   }
 

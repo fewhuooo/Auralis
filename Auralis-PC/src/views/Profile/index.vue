@@ -1324,50 +1324,16 @@ const resetCoreStats = () => {
   subjects.value = []
 }
 
-const localDateKey = (value: Date | string): string | null => {
-  const date = value instanceof Date ? value : new Date(value)
-  if (Number.isNaN(date.getTime())) return null
-  const year = date.getFullYear()
-  const month = String(date.getMonth() + 1).padStart(2, '0')
-  const day = String(date.getDate()).padStart(2, '0')
-  return `${year}-${month}-${day}`
-}
-
-const currentLocalWeekDateKeys = (): Set<string> => {
-  const keys = new Set<string>()
-  const today = new Date()
-  const weekday = today.getDay() || 7
-  const monday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - weekday + 1)
-  for (let offset = 0; offset < 7; offset += 1) {
-    const date = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + offset)
-    const key = localDateKey(date)
-    if (key) keys.add(key)
-  }
-  return keys
-}
-
 const applyDashboardCoreStats = () => {
   const overview = statsStore.overview
   const weekly = statsStore.weekly
-  const pendingSessions = pomodoroStore.pendingSessions ?? []
-  const pendingFocusSeconds = Number(pomodoroStore.pendingFocusSeconds ?? 0)
-  const pendingCompletedCount = Number(pomodoroStore.pendingCompletedCount ?? 0)
-
-  const weekDates = weekly.days.length > 0
-    ? new Set(weekly.days.map((day) => day.date))
-    : currentLocalWeekDateKeys()
   const activeDayKeys = new Set(weekly.days.filter((day) => day.focusSeconds > 0).map((day) => day.date))
-  for (const session of pendingSessions) {
-    if (session.durationSeconds <= 0) continue
-    const dayKey = localDateKey(session.endedAt)
-    if (dayKey && weekDates.has(dayKey)) activeDayKeys.add(dayKey)
-  }
 
   continuousStudyDays.value = activeDayKeys.size
   coreStats.value[0].value = String(overview.activeKnowledgeBlocks ?? 0)
   coreStats.value[1].value = String(overview.activeTasks ?? 0)
-  coreStats.value[2].value = `${(((overview.focusSeconds ?? 0) + pendingFocusSeconds) / 3600).toFixed(1)}h`
-  coreStats.value[3].value = String((overview.focusCompletedCount ?? 0) + pendingCompletedCount)
+  coreStats.value[2].value = `${((overview.focusSeconds ?? 0) / 3600).toFixed(1)}h`
+  coreStats.value[3].value = String(overview.focusCompletedCount ?? 0)
   coreStats.value[4].value = String(weekly.days.reduce((sum, day) => sum + day.createdKnowledgeCount, 0))
 }
 
@@ -1728,18 +1694,19 @@ watch(
   [
     () => statsStore.overview.focusSeconds,
     () => statsStore.overview.focusCompletedCount,
-    () => pomodoroStore.isReady,
-    () => pomodoroStore.pendingFocusSeconds,
-    () => pomodoroStore.pendingCompletedCount,
-    () => pomodoroStore.pendingSessions?.length ?? 0,
+    () => statsStore.weekly.days,
   ],
   () => {
-    if (!hasLoadedDashboardStats.value && !(pomodoroStore.isReady && (pomodoroStore.pendingSessions?.length ?? 0) > 0)) {
+    if (!hasLoadedDashboardStats.value) {
       return
     }
     applyDashboardCoreStats()
   },
 )
+
+watch(() => pomodoroStore.localSessions?.length ?? 0, () => {
+  if (hasLoadedDashboardStats.value) void loadStats()
+})
 
 const handleOnlineStatusChange = () => {
   isNetworkOnline.value = typeof navigator !== 'undefined' ? navigator.onLine : true

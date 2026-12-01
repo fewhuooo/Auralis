@@ -61,7 +61,6 @@ const { useStatsStore } = await import('../src/store/useStatsStore.ts')
 const { useSyncStore } = await import('../src/store/useSyncStore.ts')
 const { useSourceStore } = await import('../src/store/useSourceStore.ts')
 const { useTaskStore } = await import('../src/store/useTaskStore.ts')
-const { useStatsApi } = await import('../src/api/useStatsApi.ts')
 const request = (await import('../src/api/request.ts')).default
 const {
   computeMasteryDistribution,
@@ -71,15 +70,15 @@ const {
   summarizeFocusDuration,
 } = await import('../src/utils/statsMetrics.ts')
 const { localDb, getLocalSqlDatabase, getLocalRepository } = await import('../src/services/localDb.ts')
+const { LocalQueryService } = await import('../src/services/localCore.ts')
+const { publishProjectionChange } = await import('../src/services/localProjectionEvents.ts')
 const { routerKey, routeLocationKey } = await import('vue-router')
 
-const originalApi = { ...useStatsApi }
 const originalGet = request.get
 const mountedApps = []
 
 afterEach(() => {
   for (const app of mountedApps.splice(0)) app.unmount()
-  Object.assign(useStatsApi, originalApi)
   request.get = originalGet
 })
 
@@ -273,12 +272,12 @@ test('subject stats read local core data offline and never call the server aggre
   await repository.upsert('TASK', 'stats-offline-task', {
     id: 'stats-offline-task', subjectId, status: 'TODO',
   }, { version: 1, syncStatus: 'synced' })
-  let requests = 0
-  useStatsApi.getSubjectStats = async () => { requests += 1; throw new Error('network unavailable') }
+  let httpCalls = 0
+  request.get = async () => { httpCalls += 1; throw new Error('network unavailable') }
 
   const result = await statsStore.loadSubjectStats(subjectId, { days: 7, timeZone: 'Asia/Hong_Kong' })
 
-  assert.equal(requests, 0)
+  assert.equal(httpCalls, 0)
   assert.equal(result.subjectId, subjectId)
   assert.equal(result.timeZone, 'Asia/Hong_Kong')
   assert.equal(result.overview.fileSourceCount, 1)
@@ -732,59 +731,76 @@ test('task checkbox toggles completion, enforces scheduled lock, and surfaces up
   }
 })
 
-test('useStatsStore fences dashboard overview/weekly against account switch and formats local week bounds', async () => {
+test('useStatsStore fences dashboard overview/weekly against account switch and reads local SQLite cleanly', async () => {
   const { authStore, statsStore } = fixture('stats-dash-a')
+  const originalGetSummary = LocalQueryService.prototype.getDashboardSummary
   let resolveA
-  let rejectWeeklyA
-  const weeklyQueries = []
+  const queries = []
 
-  useStatsApi.getOverview = async () => new Promise((resolve) => { resolveA = resolve })
-  useStatsApi.getWeekly = async (params) => {
-    weeklyQueries.push(params)
-    return new Promise((_resolve, reject) => { rejectWeeklyA = reject })
+  LocalQueryService.prototype.getDashboardSummary = async function (userId, deviceId, options = {}) {
+    queries.push({ userId, deviceId, options })
+    if (userId === 'stats-dash-a') {
+      return new Promise((_resolve, reject) => {
+        resolveA = () => reject(new Error('stale A error'))
+      })
+    }
+    return {
+      overview: {
+        activeKnowledgeBlocks: 5,
+        activeTasks: 2,
+        dueReviews: 1,
+        completedReviewEvents: 0,
+        activeSources: 1,
+        focusSeconds: 1800,
+        focusCompletedCount: 1,
+      },
+      weekly: {
+        from: options.weekFrom,
+        to: options.weekTo,
+        timeZone: options.timeZone,
+        days: [{ date: options.weekFrom, reviewedCount: 0, studySeconds: 1800, focusSeconds: 1800, focusCompletedCount: 1, completedTaskCount: 0, createdKnowledgeCount: 3 }],
+      },
+      todayFocus: { date: options.weekFrom, timeZone: options.timeZone, completedCount: 1, completedSeconds: 1800, activeRunningSeconds: 0, totalSeconds: 1800 },
+      dueBySubject: {},
+      pendingSyncCount: 0,
+    }
   }
 
-  const pendingA = statsStore.loadDashboard().catch(() => 'failed-a')
-  assert.equal(statsStore.isLoading, true)
-  assert.equal(weeklyQueries.length, 1)
-  const expectedMonday = new Date()
-  expectedMonday.setDate(expectedMonday.getDate() - ((expectedMonday.getDay() || 7) - 1))
-  const pad = (n) => String(n).padStart(2, '0')
-  assert.equal(
-    weeklyQueries[0].from,
-    `${expectedMonday.getFullYear()}-${pad(expectedMonday.getMonth() + 1)}-${pad(expectedMonday.getDate())}`,
-  )
-  assert.equal(weeklyQueries[0].timeZone, detectLocalIanaTimeZone())
+  try {
+    const pendingA = statsStore.loadDashboard().catch(() => 'failed-a')
+    await waitFor(() => queries.length === 1, 'dashboard query A did not start')
+    assert.equal(statsStore.isLoading, true)
+    const expectedMonday = new Date()
+    expectedMonday.setDate(expectedMonday.getDate() - ((expectedMonday.getDay() || 7) - 1))
+    const pad = (n) => String(n).padStart(2, '0')
+    assert.equal(
+      queries[0].options.weekFrom,
+      `${expectedMonday.getFullYear()}-${pad(expectedMonday.getMonth() + 1)}-${pad(expectedMonday.getDate())}`,
+    )
+    assert.equal(queries[0].options.timeZone, detectLocalIanaTimeZone())
 
-  authStore.setSession({
-    user: { id: 'stats-dash-b', email: 'stats-dash-b@example.test' },
-    tokens: { accessToken: 'b-access', refreshToken: 'b-refresh' },
-    sessionId: 'b-session',
-    serverDeviceId: 'b-device',
-  })
-  assert.equal(statsStore.isLoading, false)
-  assert.equal(statsStore.lastError, null)
-  assert.equal(statsStore.overview.activeTasks, 0)
+    authStore.setSession({
+      user: { id: 'stats-dash-b', email: 'stats-dash-b@example.test' },
+      tokens: { accessToken: 'b-access', refreshToken: 'b-refresh' },
+      sessionId: 'b-session',
+      serverDeviceId: 'b-device',
+    })
+    assert.equal(statsStore.isLoading, false)
+    assert.equal(statsStore.lastError, null)
+    assert.equal(statsStore.overview.activeTasks, 0)
 
-  let resolveBOverview
-  useStatsApi.getOverview = async () => new Promise((resolve) => { resolveBOverview = resolve })
-  useStatsApi.getWeekly = async () => ({ days: [{ date: weeklyQueries[0].from, createdKnowledgeCount: 3, focusSeconds: 1800 }] })
-  const pendingB = statsStore.loadDashboard()
-  assert.equal(statsStore.isLoading, true)
+    const pendingB = statsStore.loadDashboard()
+    resolveA()
+    await pendingA
+    await pendingB
 
-  resolveA({ activeKnowledgeBlocks: 99, activeTasks: 77, focusSeconds: 36000, focusCompletedCount: 12 })
-  rejectWeeklyA(new Error('stale A error'))
-  await pendingA
-
-  assert.equal(statsStore.isLoading, true, 'stale account A completion must not clear B loading state')
-  assert.equal(statsStore.lastError, null, 'stale account A rejection must not set B lastError')
-  assert.equal(statsStore.overview.activeTasks, 0, 'stale account A overview must not overwrite B state')
-
-  resolveBOverview({ activeKnowledgeBlocks: 5, activeTasks: 2, focusSeconds: 1800, focusCompletedCount: 1 })
-  await pendingB
-  assert.equal(statsStore.isLoading, false)
-  assert.equal(statsStore.overview.activeTasks, 2)
-  assert.equal(statsStore.weekly.days.length, 1)
+    assert.equal(statsStore.isLoading, false)
+    assert.equal(statsStore.lastError, null)
+    assert.equal(statsStore.overview.activeTasks, 2)
+    assert.equal(statsStore.weekly.days.length, 1)
+  } finally {
+    LocalQueryService.prototype.getDashboardSummary = originalGetSummary
+  }
 })
 
 test('completing a task via useTaskStore persists completedAt so LocalSubjectStats computes COMPLETE daily counts', async () => {
@@ -1332,7 +1348,7 @@ test('useSubjectStore, LocalSubjectStats, and SubjectStatsPane deduplicate alias
   )
 })
 
-test('useStatsStore populates local offline fallback overview and weekly counts when dashboard API fails', async () => {
+test('useStatsStore reads local SQLite overview and weekly counts including subjectless tasks without network calls', async () => {
   const { authStore, statsStore } = fixture('stats-offline-fallback')
   const subjectId = 'stats-offline-subj'
   const repository = await seedSubject(authStore.user.id, authStore.serverDeviceId, subjectId)
@@ -1362,8 +1378,8 @@ test('useStatsStore populates local offline fallback overview and weekly counts 
   }, { version: 1, syncStatus: 'synced', deletedAt: nowIso })
 
   await repository.upsert('TASK', 'task-todo', { id: 'task-todo', subjectId, title: 'Todo', status: 'TODO' }, { version: 1, syncStatus: 'synced' })
-  await repository.upsert('TASK', 'task-prog', { id: 'task-prog', subjectId, title: 'Prog', status: 'IN_PROGRESS' }, { version: 1, syncStatus: 'synced' })
-  await repository.upsert('TASK', 'task-done', { id: 'task-done', subjectId, title: 'Done', status: 'DONE' }, { version: 1, syncStatus: 'synced' })
+  await repository.upsert('TASK', 'task-prog', { id: 'task-prog', subjectId: null, title: 'Prog', status: 'IN_PROGRESS' }, { version: 1, syncStatus: 'synced' })
+  await repository.upsert('TASK', 'task-done', { id: 'task-done', subjectId, title: 'Done', status: 'DONE', completedAt: nowIso }, { version: 1, syncStatus: 'synced' })
   await repository.upsert('TASK', 'task-cancelled', { id: 'task-cancelled', subjectId, title: 'Cancelled', status: 'CANCELLED' }, { version: 1, syncStatus: 'synced' })
 
   await repository.upsert('SOURCE', 'src-local-alias', {
@@ -1386,18 +1402,18 @@ test('useStatsStore populates local offline fallback overview and weekly counts 
     title: 'NonCanonical',
   }, { version: 1, syncStatus: 'synced' })
 
-  useStatsApi.getOverview = async () => {
-    throw new Error('network offline')
-  }
-  useStatsApi.getWeekly = async () => {
-    throw new Error('network offline')
+  let httpCalls = 0
+  request.get = async () => {
+    httpCalls += 1
+    throw new Error('unexpected HTTP stats call')
   }
 
-  await assert.rejects(() => statsStore.loadDashboard(), /network offline/)
-  assert.equal(statsStore.lastError, 'network offline')
+  await statsStore.loadDashboard()
+  assert.equal(httpCalls, 0)
+  assert.equal(statsStore.lastError, null)
   assert.equal(statsStore.isLoading, false)
   assert.equal(statsStore.overview.activeKnowledgeBlocks, 2)
-  assert.equal(statsStore.overview.activeTasks, 2, 'offline activeTasks must match Server StatsQueryRepository (TODO + IN_PROGRESS only)')
+  assert.equal(statsStore.overview.activeTasks, 2, 'activeTasks must count TODO + IN_PROGRESS including subjectless tasks')
   assert.equal(statsStore.overview.activeSources, 1)
   assert.equal(statsStore.weekly.days.length, 7)
   assert.equal(

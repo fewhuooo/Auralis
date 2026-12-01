@@ -54,10 +54,8 @@ const {
   useReviewApi,
 } = await import('../src/api/useReviewApi.ts');
 const {
-  useStatsApi,
-  getOverview,
-  getWeekly,
-} = await import('../src/api/useStatsApi.ts');
+  useFocusSessionApi,
+} = await import('../src/api/useFocusSessionApi.ts');
 const {
   createUploadIntent,
   completeUpload,
@@ -815,32 +813,42 @@ test('Review API removes the legacy due, event, and history wrappers', () => {
   }
 });
 
-test('Stats API routes and parameters adhere to OpenAPI direct DTO contract', async () => {
+test('Unified sync snapshot pages, focus sessions, and review lifecycle changes adhere to OpenAPI contract', async () => {
   const calls = [];
   const origGet = request.get;
 
   try {
     request.get = async (url, config) => {
       calls.push({ method: 'GET', url, config });
-      if (url === '/api/stats/overview') {
-        return { activeKnowledgeBlocks: 12, activeTasks: 5, dueReviews: 3 };
+      if (url === '/api/sync/snapshot/pages') {
+        return {
+          latestCursor: 'cur-10',
+          resourceType: config.params?.resourceType ?? 'SUBJECT',
+          items: [],
+          nextCursor: null,
+          hasMore: false,
+        };
       }
-      return { days: [{ date: '2026-08-20', studySeconds: 1800 }] };
+      if (url === '/api/focus-sessions') {
+        return { items: [], nextSeq: 7, hasMore: false };
+      }
+      return { items: [], nextSeq: 12, hasMore: false };
     };
 
-    // useStatsApi.getOverview
-    const overview = await useStatsApi.getOverview({ at: '2026-08-20T12:00:00Z' });
-    assert.equal(calls[0].method, 'GET');
-    assert.equal(calls[0].url, '/api/stats/overview');
-    assert.deepEqual(calls[0].config?.params, { at: '2026-08-20T12:00:00Z' });
-    assert.equal(overview.activeKnowledgeBlocks, 12);
+    const page = await useSyncApi.getSnapshotPage({ resourceType: 'TASK', cursor: 'cur-0', limit: 200 });
+    assert.equal(calls[0].url, '/api/sync/snapshot/pages');
+    assert.deepEqual(calls[0].config?.params, { resourceType: 'TASK', cursor: 'cur-0', limit: 200 });
+    assert.equal(page.latestCursor, 'cur-10');
 
-    // useStatsApi.getWeekly
-    const weekly = await useStatsApi.getWeekly({ from: '2026-08-14', to: '2026-08-20' });
-    assert.equal(calls[1].method, 'GET');
-    assert.equal(calls[1].url, '/api/stats/weekly');
-    assert.deepEqual(calls[1].config?.params, { from: '2026-08-14', to: '2026-08-20' });
-    assert.equal(weekly.days?.length, 1);
+    const focusPage = await useFocusSessionApi.list({ afterSeq: 3, limit: 100 });
+    assert.equal(calls[1].url, '/api/focus-sessions');
+    assert.deepEqual(calls[1].config?.params, { afterSeq: 3, limit: 100 });
+    assert.equal(focusPage.nextSeq, 7);
+
+    const reviewChanges = await useReviewApi.getLifecycleChanges({ afterSeq: 4, limit: 50 });
+    assert.equal(calls[2].url, '/api/reviews/lifecycle/changes');
+    assert.deepEqual(calls[2].config?.params, { afterSeq: 4, limit: 50 });
+    assert.equal(reviewChanges.nextSeq, 12);
   } finally {
     request.get = origGet;
   }

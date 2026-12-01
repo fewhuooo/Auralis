@@ -754,11 +754,9 @@ export class LocalQueryService {
         [userId, deviceId, fromUtc, toUtc],
       ),
       this.db.select<{ completed_at: string | null; status: string | null; payload: string }>(
-        `SELECT t.completed_at, t.status, t.payload
-         FROM tasks t
-         INNER JOIN subjects s
-           ON s.user_id = t.user_id AND s.subject_id = t.subject_id AND s.deleted_at IS NULL
-         WHERE t.user_id = $1 AND t.deleted_at IS NULL AND t.completed_at >= $2 AND t.completed_at <= $3`,
+        `SELECT completed_at, status, payload
+         FROM tasks
+         WHERE user_id = $1 AND completed_at >= $2 AND completed_at <= $3`,
         [userId, fromUtc, toUtc],
       ),
       this.db.select<{ created_at: string | null }>(
@@ -840,6 +838,7 @@ export class LocalQueryService {
     const [
       reviewSummaryBySubject,
       todayFocus,
+      allTimeFocusRows,
       weekly,
       activeTaskRows,
       activeSourceRows,
@@ -853,13 +852,21 @@ export class LocalQueryService {
         nowMs,
         ...(options.activeRunningSeconds !== undefined ? { activeRunningSeconds: options.activeRunningSeconds } : {}),
       }),
+      this.db.select<{ total_seconds: number; completed_count: number }>(
+        `SELECT COALESCE(SUM(duration_seconds), 0) AS total_seconds,
+                COALESCE(SUM(CASE WHEN completed = 1 THEN 1 ELSE 0 END), 0) AS completed_count
+         FROM focus_sessions
+         WHERE user_id = $1 AND ended_at <= $2`,
+        [userId, new Date(nowMs).toISOString()],
+      ),
       this.getWeeklyStats(userId, deviceId, weekRange.from, weekRange.to, resolvedZone),
       this.db.select<CountRow>(
         `SELECT COUNT(*) AS count
          FROM tasks t
-         INNER JOIN subjects s
-           ON s.user_id = t.user_id AND s.subject_id = t.subject_id AND s.deleted_at IS NULL
+         LEFT JOIN subjects s
+           ON s.user_id = t.user_id AND s.subject_id = t.subject_id
          WHERE t.user_id = $1 AND t.deleted_at IS NULL
+           AND (t.subject_id IS NULL OR t.subject_id = '' OR (s.subject_id IS NOT NULL AND s.deleted_at IS NULL))
            AND t.status IN ('TODO', 'IN_PROGRESS', 'pending', 'scheduled', 'learning')`,
         [userId],
       ),
@@ -931,8 +938,8 @@ export class LocalQueryService {
         dueReviews,
         completedReviewEvents: Number(completedReviewCountRows[0]?.count ?? 0),
         activeSources,
-        focusSeconds: todayFocus.completedSeconds,
-        focusCompletedCount: todayFocus.completedCount,
+        focusSeconds: Number(allTimeFocusRows[0]?.total_seconds ?? 0),
+        focusCompletedCount: Number(allTimeFocusRows[0]?.completed_count ?? 0),
       },
       weekly,
       todayFocus,
@@ -1047,6 +1054,7 @@ export class LocalQueryService {
       const clauses = [
         't.user_id = $1',
         't.deleted_at IS NULL',
+        `(t.subject_id IS NULL OR t.subject_id = '' OR (s.subject_id IS NOT NULL AND s.deleted_at IS NULL))`,
         `LOWER(t.title) LIKE $2 ESCAPE '\\'`,
       ]
       const params: unknown[] = [userId, pattern]
@@ -1057,8 +1065,8 @@ export class LocalQueryService {
       const rows = await this.db.select<{ task_id: string; subject_id: string | null; title: string; status: string | null; updated_at: string | null }>(
         `SELECT t.task_id, t.subject_id, t.title, t.status, t.updated_at
          FROM tasks t
-         INNER JOIN subjects s
-           ON s.user_id = t.user_id AND s.subject_id = t.subject_id AND s.deleted_at IS NULL
+         LEFT JOIN subjects s
+           ON s.user_id = t.user_id AND s.subject_id = t.subject_id
          WHERE ${clauses.join(' AND ')}
          ORDER BY t.updated_at DESC, t.task_id ASC
          LIMIT $${params.length + 1}`,

@@ -2,8 +2,20 @@ import request from './request.ts'
 import type { components } from './generated/schema.ts'
 
 export type SourceView = components['schemas']['SourceResponse']
-export type SourceCreateRequest = components['schemas']['SourceCreateRequest']
-export type SourceUpdateRequest = components['schemas']['SourceUpdateRequest']
+export type SourceType = NonNullable<SourceView['type']>
+
+export interface SourceCreateRequest {
+  baseVersion: number
+  subjectId: string
+  type: SourceType
+  title: string
+  assetId?: string
+  originUrl?: string
+  rawText?: string
+  outline?: string
+}
+
+export type SourceUpdateRequest = SourceCreateRequest
 export type SourceVersionRequest = components['schemas']['SourceVersionRequest']
 export type ParsedDocumentUploadIntentRequest = components['schemas']['ParsedDocumentUploadIntentRequest']
 export type ParsedDocumentUploadIntentResponse = components['schemas']['ParsedDocumentUploadIntentResponse']

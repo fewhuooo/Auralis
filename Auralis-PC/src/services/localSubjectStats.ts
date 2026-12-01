@@ -1,5 +1,4 @@
-import type { SubjectStatsView } from '@/api/useStatsApi'
-import { LocalQueryService, type LocalSqlDatabase } from '@/services/localCore'
+import { LocalQueryService, type LocalSqlDatabase, type SubjectStatsView } from '@/services/localCore'
 import type { LocalRepository } from '@/services/localRepository'
 import { LocalReviewService } from '@/services/localReviewService'
 
@@ -26,6 +25,6 @@ export class LocalSubjectStats {
       subjectId,
       days,
       timeZone,
-    ) as unknown as SubjectStatsView
+    )
   }
 }
