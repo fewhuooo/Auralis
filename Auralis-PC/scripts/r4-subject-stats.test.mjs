@@ -392,6 +392,7 @@ test('review update refresh is account-fenced and the pane detaches its listener
   const subjectId = 'stats-event-subject'
   const repository = await seedSubject(authStore.user.id, authStore.serverDeviceId, subjectId)
   const { LocalSubjectStats } = await import('../src/services/localSubjectStats.ts')
+  const { publishProjectionChange } = await import('../src/services/localProjectionEvents.ts')
   const originalCompute = LocalSubjectStats.compute
   let computations = 0
   LocalSubjectStats.compute = async (...args) => {
@@ -405,20 +406,16 @@ test('review update refresh is account-fenced and the pane detaches its listener
     await repository.upsert('TASK', 'stats-event-task-1', {
       id: 'stats-event-task-1', subjectId, status: 'DONE', completedAt: new Date().toISOString(),
     }, { version: 1, syncStatus: 'synced' })
-    window.dispatchEvent(new CustomEvent('auralis-review-local-updated', {
-      detail: { userId: authStore.user.id, deviceId: authStore.serverDeviceId, sessionId: authStore.sessionId, subjectId },
-    }))
+    publishProjectionChange({ resourceTypes: new Set(['REVIEW_STATE']), origin: 'review', subjectId })
     await waitFor(() => computations >= 2 && statsStore.subjectStats?.overview.doneTaskCount === 1,
       'current-scope review event did not refresh stats')
 
     await repository.upsert('TASK', 'stats-event-task-2', {
       id: 'stats-event-task-2', subjectId, status: 'DONE', completedAt: new Date().toISOString(),
     }, { version: 1, syncStatus: 'synced' })
-    window.dispatchEvent(new CustomEvent('auralis-review-local-updated', {
-      detail: { userId: authStore.user.id, deviceId: authStore.serverDeviceId, sessionId: 'stale-session', subjectId },
-    }))
+    publishProjectionChange({ resourceTypes: new Set(['REVIEW_STATE']), origin: 'review', subjectId: 'other-subject' })
     await new Promise(resolve => setTimeout(resolve, 10))
-    assert.equal(computations, 2, 'a stale account generation cannot trigger a pane refresh')
+    assert.equal(computations, 2, 'an unrelated subject projection event must not trigger a pane refresh')
     assert.equal(statsStore.subjectStats.overview.doneTaskCount, 1)
 
     app.unmount()
@@ -426,9 +423,7 @@ test('review update refresh is account-fenced and the pane detaches its listener
     await repository.upsert('TASK', 'stats-event-task-3', {
       id: 'stats-event-task-3', subjectId, status: 'DONE', completedAt: new Date().toISOString(),
     }, { version: 1, syncStatus: 'synced' })
-    window.dispatchEvent(new CustomEvent('auralis-review-local-updated', {
-      detail: { userId: authStore.user.id, deviceId: authStore.serverDeviceId, sessionId: authStore.sessionId, subjectId },
-    }))
+    publishProjectionChange({ resourceTypes: new Set(['REVIEW_STATE']), origin: 'review', subjectId })
     await new Promise(resolve => setTimeout(resolve, 10))
     assert.equal(computations, 2, 'the unmounted pane no longer listens for review updates')
   } finally {
@@ -1032,21 +1027,15 @@ test('SubjectStatsPane invalidates cachedCurrentStats on projection refresh and 
     'subject A revisit did not render',
   )
 
+  const { publishProjectionChange } = await import('../src/services/localProjectionEvents.ts')
   const originalCompute = LocalSubjectStats.compute
   LocalSubjectStats.compute = async () => {
     throw new Error('local stats recompute failed')
   }
   try {
-    // Dispatching a local review update clears cachedCurrentStats + invalidates store stats;
+    // Publishing a local review update clears cachedCurrentStats + invalidates store stats;
     // when recompute fails, stats must fall through to the !stats error state rather than serving stale cache
-    window.dispatchEvent(new CustomEvent('auralis-review-local-updated', {
-      detail: {
-        userId: authStore.user.id,
-        deviceId: authStore.serverDeviceId,
-        sessionId: authStore.sessionId,
-        subjectId: subjectA,
-      },
-    }))
+    publishProjectionChange({ resourceTypes: new Set(['REVIEW_STATE']), origin: 'review', subjectId: subjectA })
     await waitFor(
       () => statsStore.subjectStatsStatus === 'error' && collectText(root).includes('local stats recompute failed'),
       'failed invalidated reload did not surface error UI',
@@ -1058,14 +1047,7 @@ test('SubjectStatsPane invalidates cachedCurrentStats on projection refresh and 
 
   // Restore healthy stats on A, then switch to an uncached missing subject that errors;
   // lastValidStats from A must clear to !stats rather than displaying A's metrics alongside missing-subject errors
-  window.dispatchEvent(new CustomEvent('auralis-review-local-updated', {
-    detail: {
-      userId: authStore.user.id,
-      deviceId: authStore.serverDeviceId,
-      sessionId: authStore.sessionId,
-      subjectId: subjectA,
-    },
-  }))
+  publishProjectionChange({ resourceTypes: new Set(['REVIEW_STATE']), origin: 'review', subjectId: subjectA })
   await waitFor(
     () => statsStore.subjectStatsStatus === 'success' && statsStore.subjectStats?.subjectId === subjectA,
     'subject A did not recover',

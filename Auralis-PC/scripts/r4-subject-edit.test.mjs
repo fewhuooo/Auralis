@@ -29,6 +29,7 @@ const { t } = await import('../src/i18n.ts')
 const { useSubjectStore } = await import('../src/store/useSubjectStore.ts')
 const { useAuthStore } = await import('../src/store/useAuthStore.ts')
 const { useSyncStore } = await import('../src/store/useSyncStore.ts')
+const { useReviewStore } = await import('../src/store/useReviewStore.ts')
 const { getLocalRepository } = await import('../src/services/localDb.ts')
 
 let fixtureNumber = 0
@@ -859,7 +860,7 @@ for (const switchAccount of [false, true]) {
       { version: 1, syncStatus: 'synced' })
     const subjectMasteryMap = ref({ retained: { total: 42 } })
     const load = setupCallback(hallScript, 'loadSubjectMasteryData', {
-      subjectStore: fixture.subjectStore, authStore, subjectMasteryMap,
+      subjectStore: fixture.subjectStore, authStore, reviewStore: useReviewStore(), subjectMasteryMap,
       isLoadingMastery: false, masteryPending: false, masteryGeneration: 0, disposed: false,
       computeMasteryDistribution,
       defaultMasteryStats: { masteredPercent: 0, pendingPct: 0, reviewingPct: 0, masteredPct: 0,
@@ -999,6 +1000,7 @@ test('SubjectHall batch summary computes due counts and resets stale content has
   const load = setupCallback(hallScript, 'loadSubjectMasteryData', {
     subjectStore: fixture.subjectStore,
     authStore,
+    reviewStore: useReviewStore(),
     subjectMasteryMap,
     isLoadingMastery: false,
     masteryPending: false,

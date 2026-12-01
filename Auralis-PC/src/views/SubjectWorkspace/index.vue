@@ -1127,6 +1127,7 @@ import { useSourceApi } from '@/api/useSourceApi'
 import { computeSubjectInputFingerprint, type OverviewRepository } from '@/services/overviewRepository'
 import { OverviewResultsSyncService, runOverviewConflictResolutionOnce } from '@/services/overviewResultsSyncService'
 import { subscribeOverviewCacheUpdated } from '@/services/overviewSyncWakeup'
+import { subscribeProjectionChange } from '@/services/localProjectionEvents'
 import { autoSyncEnabled } from '@/services/desktopPreferences'
 import type { FileOverviewRecord, OverviewOperationHandle, OverviewRegenerationResult, SubjectOverviewRecord } from '@/types/overview'
 import type { KnowledgeBlockModel, SourceFileModel } from '@/services/domainMappers'
@@ -4018,6 +4019,7 @@ const startFreshChatSession = (fallbackTitle = '学科对话', createNew = false
 }
 
 let processingRefreshTimer: ReturnType<typeof setInterval> | null = null
+let unsubscribeWorkspaceProjection: (() => void) | null = null
 let currentSubjectSwitchGen = 0
 let fileSelectionGen = 0
 let isComponentMounted = false
@@ -4070,6 +4072,17 @@ onMounted(async () => {
     )
   }
   isComponentMounted = true
+  unsubscribeWorkspaceProjection = subscribeProjectionChange((change) => {
+    if (!isComponentMounted || !authStore.isAuthenticated || change.origin === 'review') return
+    const currentId = subjectId.value
+    if (!currentId || (change.subjectId && change.subjectId !== currentId)) return
+    if (
+      (change.resourceTypes.has('REVIEW_STATE') || change.resourceTypes.has('KNOWLEDGE_BLOCK'))
+      && centerView.value === 'blocks'
+    ) {
+      void reviewStore.loadSubjectStates(currentId).catch(() => undefined)
+    }
+  })
   startProcessingRefresh()
   startBlockReviewClock()
   const mountGen = ++currentSubjectSwitchGen
@@ -4407,6 +4420,8 @@ onUnmounted(() => {
   workspaceNavStore.leaveWorkspace()
   unsubscribeOverviewCache?.()
   unsubscribeOverviewCache = null
+  unsubscribeWorkspaceProjection?.()
+  unsubscribeWorkspaceProjection = null
   isComponentMounted = false
   stopAllManualOverviews()
   currentSubjectSwitchGen++

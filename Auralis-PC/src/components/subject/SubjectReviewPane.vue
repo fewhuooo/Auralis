@@ -536,12 +536,9 @@ import { useStatsStore } from '@/store/useStatsStore'
 import { useSubjectStore } from '@/store/useSubjectStore'
 import { useSyncStore } from '@/store/useSyncStore'
 import type { LifecycleRating } from '@/api/useReviewApi'
-import type { KnowledgeBlockView } from '@/api/useKnowledgeApi'
-import type { SourceView } from '@/api/useSourceApi'
-import type { SubjectView } from '@/api/useSubjectApi'
 import { getLocalRepository } from '@/services/localDb'
 import { subscribeProjectionChange } from '@/services/localProjectionEvents'
-import { mapKnowledgeBlockView, type KnowledgeBlockModel } from '@/services/domainMappers'
+import { mapLocalKnowledgeBlockRows, type KnowledgeBlockModel } from '@/services/domainMappers'
 import { renderMarkdown } from '@/utils/markdown'
 import { sha256Hex } from '@/utils/sha256'
 import { computeMasteryDistribution } from '@/utils/statsMetrics'
@@ -611,35 +608,14 @@ const recoveringRoundId = ref<string | null>(null)
 const adoptingCloudFor = ref<string | null>(null)
 const conflictAdoptionError = ref<string | null>(null)
 
-function asKnowledgeBlockDto(value: unknown): KnowledgeBlockView | null {
-  if (!value || typeof value !== 'object') return null
-  const candidate = value as KnowledgeBlockView
-  return typeof candidate.id === 'string' ? candidate : null
-}
-
 async function loadLocalBlocks(userId: string, deviceId: string, subjectId: string): Promise<KnowledgeBlockModel[]> {
   const repo = await getLocalRepository(userId, deviceId)
   const [rows, sourceRows, subjectRows] = await Promise.all([
-    repo.list<KnowledgeBlockView>('KNOWLEDGE_BLOCK', { includeDeleted: false }),
-    repo.list<SourceView>('SOURCE', { includeDeleted: false }),
-    repo.list<SubjectView>('SUBJECT', { includeDeleted: false }),
+    repo.list('KNOWLEDGE_BLOCK', { includeDeleted: false }),
+    repo.list<{ id?: string; title?: string }>('SOURCE', { includeDeleted: false }),
+    repo.list<{ id?: string; name?: string }>('SUBJECT', { includeDeleted: false }),
   ])
-  const sourceTitles = new Map(sourceRows.flatMap((row) => {
-    const source = row.value
-    return source?.id && source.title ? [[source.id, source.title] as const] : []
-  }))
-  const subjectNames = new Map(subjectRows.flatMap((row) => {
-    const subject = row.value
-    return subject?.id && subject.name ? [[subject.id, subject.name] as const] : []
-  }))
-  return rows
-    .map((row) => asKnowledgeBlockDto(row.value))
-    .filter((value): value is KnowledgeBlockView => value !== null && value.subjectId === subjectId)
-    .map((value) => mapKnowledgeBlockView(
-      value,
-      value.sourceId ? sourceTitles.get(value.sourceId) : undefined,
-      value.subjectId ? subjectNames.get(value.subjectId) : undefined,
-    ))
+  return mapLocalKnowledgeBlockRows(rows, sourceRows, subjectRows, subjectId)
 }
 
 const currentSubject = computed(() => subjectStore.subjects.find((subject) => subject.id === props.subjectId))
@@ -709,11 +685,18 @@ function categoryFor(blockId: string): 'pending-learning' | 'reviewing' | 'maste
   return 'reviewing'
 }
 
+const pendingReviewIds = computed(() => new Set(activeBlocks.value.flatMap((block) => {
+  if (categoryFor(block.id) !== 'reviewing') return []
+  const state = stateById.value.get(block.id)
+  return state?.pendingReviewId && state.pendingReviewRating && state.pendingReviewBaseline ? [block.id] : []
+})))
+
 const counts = computed(() => {
   const pendingLearning = activeBlocks.value.filter((block) => categoryFor(block.id) === 'pending-learning').length
   const reviewingBlocks = activeBlocks.value.filter((block) => categoryFor(block.id) === 'reviewing')
   const mastered = activeBlocks.value.filter((block) => categoryFor(block.id) === 'mastered').length
   const due = reviewingBlocks.filter((block) => {
+    if (pendingReviewIds.value.has(block.id)) return true
     const state = stateById.value.get(block.id)
     const dueAt = Date.parse(state?.dueAt ?? '')
     return Number.isFinite(dueAt) && dueAt <= now.value
@@ -727,12 +710,6 @@ const learningBlocks = computed(() => {
     return categoryFor(block.id) === 'pending-learning'
   })
 })
-
-const pendingReviewIds = computed(() => new Set(activeBlocks.value.flatMap((block) => {
-  if (categoryFor(block.id) !== 'reviewing') return []
-  const state = stateById.value.get(block.id)
-  return state?.pendingReviewId && state.pendingReviewRating && state.pendingReviewBaseline ? [block.id] : []
-})))
 
 const scheduledReviewBlocks = computed(() => {
   if (!statesLoaded.value) return []
@@ -1353,12 +1330,15 @@ function handleReviewKeydown(event: KeyboardEvent): void {
 onMounted(() => {
   clockTimer = setInterval(() => { now.value = Date.now() }, 30_000)
   stopProjectionListener = subscribeProjectionChange((change) => {
+    if (change.subjectId && change.subjectId !== props.subjectId) return
+    if (change.resourceTypes.has('REVIEW_STATE')) {
+      statsStore.invalidateSubjectStats(props.subjectId)
+    }
     if (change.resourceTypes.has('KNOWLEDGE_BLOCK') || change.resourceTypes.has('SOURCE')
       || change.resourceTypes.has('SUBJECT') || change.resourceTypes.has('REVIEW_STATE')) {
       void refresh()
     }
   })
-  window.addEventListener('auralis-review-local-updated', onLocalReviewUpdated)
   window.addEventListener('keydown', handleReviewKeydown)
   void refresh()
 })
@@ -1366,17 +1346,8 @@ onMounted(() => {
 onUnmounted(() => {
   if (clockTimer) clearInterval(clockTimer)
   stopProjectionListener?.()
-  window.removeEventListener('auralis-review-local-updated', onLocalReviewUpdated)
   window.removeEventListener('keydown', handleReviewKeydown)
 })
-
-function onLocalReviewUpdated(event: Event): void {
-  const detail = (event as CustomEvent<{ subjectId?: string; userId?: string; deviceId?: string }>).detail
-  if (!detail || detail.subjectId !== props.subjectId || detail.userId !== authStore.user?.id
-    || detail.deviceId !== authStore.serverDeviceId) return
-  statsStore.invalidateSubjectStats(props.subjectId)
-  void refresh()
-}
 
 defineExpose({
   retryPending,

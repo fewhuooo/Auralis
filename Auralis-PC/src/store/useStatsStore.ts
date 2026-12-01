@@ -4,6 +4,7 @@ import { useStatsApi, type StatsQuery, type SubjectStatsQuery, type SubjectStats
 import { SyncScopeChangedError, type SyncRequestScopeTicket } from '@/api/request'
 import { useAuthStore } from '@/store/useAuthStore'
 import { mapStatsOverviewView, type StatsOverviewModel } from '@/services/domainMappers'
+import { subscribeProjectionChange } from '@/services/localProjectionEvents'
 import { detectLocalIanaTimeZone } from '@/utils/statsMetrics'
 
 export interface WeeklyStatsDayModel {
@@ -198,13 +199,16 @@ export const useStatsStore = defineStore('stats', () => {
   const isSubjectStatsLoading = computed(() => subjectStatsStatus.value === 'loading')
 
   let dashboardGeneration = 0
+  let hasLoadedDashboard = false
   let subjectStatsGeneration = 0
   let observedIdentity = currentIdentity(authStore)
   let activeSubjectStatsKey: string | null = null
   const subjectStatsCache = new Map<string, CachedSubjectStats>()
+  const subjectStatsCacheVersion = ref(0)
   const subjectStatsRequestVersions = new Map<string, number>()
 
   function clearDashboardStats(): void {
+    hasLoadedDashboard = false
     overview.value = createEmptyOverview()
     weekly.value = { days: [] }
     isLoading.value = false
@@ -213,6 +217,7 @@ export const useStatsStore = defineStore('stats', () => {
 
   function clearSubjectStats(): void {
     subjectStatsCache.clear()
+    subjectStatsCacheVersion.value += 1
     subjectStatsRequestVersions.clear()
     activeSubjectStatsKey = null
     subjectStats.value = null
@@ -288,6 +293,7 @@ export const useStatsStore = defineStore('stats', () => {
     lastError.value = null
     try {
       await Promise.all([loadOverview(), loadWeekly()])
+      if (isCurrent()) hasLoadedDashboard = true
     } catch (error) {
       if (isCurrent()) {
         lastError.value = error instanceof Error ? error.message : '统计数据加载失败'
@@ -334,6 +340,7 @@ export const useStatsStore = defineStore('stats', () => {
       if (subjectStatsRequestVersions.get(key) !== requestVersion) throw new SyncScopeChangedError()
       const normalized = normalizeSubjectStats(view, subjectId, query)
       subjectStatsCache.set(key, { subjectId, value: normalized })
+      subjectStatsCacheVersion.value += 1
       if (activeSubjectStatsKey === key) {
         subjectStats.value = normalized
         subjectStatsStatus.value = 'success'
@@ -349,10 +356,22 @@ export const useStatsStore = defineStore('stats', () => {
     }
   }
 
+  function getCachedSubjectStats(subjectId: string, days: 7 | 30, timeZone: string): SubjectStatsModel | null {
+    void subjectStatsCacheVersion.value
+    const identity = currentIdentity(authStore)
+    if (!identity) return null
+    const key = JSON.stringify([
+      subjectStatsGeneration, identity.userId, identity.deviceId, identity.sessionId,
+      subjectId, days, timeZone,
+    ])
+    return subjectStatsCache.get(key)?.value ?? null
+  }
+
   function invalidateSubjectStats(subjectId: string): void {
     for (const [key, entry] of subjectStatsCache) {
       if (entry.subjectId === subjectId) subjectStatsCache.delete(key)
     }
+    subjectStatsCacheVersion.value += 1
     for (const key of subjectStatsRequestVersions.keys()) {
       if (key.includes(JSON.stringify(subjectId))) {
         subjectStatsRequestVersions.set(key, (subjectStatsRequestVersions.get(key) ?? 0) + 1)
@@ -365,6 +384,40 @@ export const useStatsStore = defineStore('stats', () => {
       subjectStatsError.value = null
     }
   }
+
+  function invalidateAllSubjectStats(): void {
+    if (subjectStatsCache.size > 0) {
+      subjectStatsCache.clear()
+    }
+    subjectStatsCacheVersion.value += 1
+    for (const key of subjectStatsRequestVersions.keys()) {
+      subjectStatsRequestVersions.set(key, (subjectStatsRequestVersions.get(key) ?? 0) + 1)
+    }
+    activeSubjectStatsKey = null
+    subjectStats.value = null
+    subjectStatsStatus.value = 'idle'
+    subjectStatsError.value = null
+  }
+
+  subscribeProjectionChange((change) => {
+    if (!currentIdentity(authStore)) return
+    if (
+      change.resourceTypes.has('SOURCE')
+      || change.resourceTypes.has('KNOWLEDGE_BLOCK')
+      || change.resourceTypes.has('TASK')
+      || change.resourceTypes.has('REVIEW_STATE')
+      || change.resourceTypes.has('SUBJECT')
+    ) {
+      if (change.subjectId) {
+        invalidateSubjectStats(change.subjectId)
+      } else {
+        invalidateAllSubjectStats()
+      }
+    }
+    if (change.resourceTypes.has('STATS') && hasLoadedDashboard) {
+      void loadDashboard().catch(() => undefined)
+    }
+  })
 
   const totalStudySeconds = computed(() => weekly.value.days.reduce((sum, day) => sum + day.studySeconds, 0))
 
@@ -381,6 +434,7 @@ export const useStatsStore = defineStore('stats', () => {
     subjectStatsStatus,
     subjectStatsError,
     isSubjectStatsLoading,
+    getCachedSubjectStats,
     loadSubjectStats,
     invalidateSubjectStats,
   }

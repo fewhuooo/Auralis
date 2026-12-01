@@ -1,7 +1,11 @@
+export type ProjectionChangeOrigin = 'sync' | 'knowledge' | 'source' | 'task' | 'note' | 'subject' | 'review'
+
 export type ProjectionChange = {
   resourceTypes: ReadonlySet<string>
   suppressSubjectHydration?: boolean
   rejectedTaskIds?: ReadonlySet<string>
+  subjectId?: string
+  origin?: ProjectionChangeOrigin
 }
 
 const listeners = new Set<(change: ProjectionChange) => void>()

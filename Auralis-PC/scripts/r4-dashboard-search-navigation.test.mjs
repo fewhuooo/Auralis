@@ -168,13 +168,14 @@ test('the palette and shared knowledge projection discard reads from a replaced 
   for (const id of ['a', 'b']) {
     await repoA.upsert('KNOWLEDGE_BLOCK', id, { id, title: id, subjectId: id, content: 'fixture body' }, { version: 1 })
   }
-  await knowledge.loadLocalBlocks(undefined, 'a')
+  const scopedBlocks = await knowledge.loadLocalBlocks(undefined, 'a')
   const palette = createPalette()
   palette.openEvent()
   palette.query.value = 'fixture'
   await timer()
   assert.deepEqual(Array.from(palette.searchResults.value, (block) => block.id).sort(), ['a', 'b'])
-  assert.deepEqual(knowledge.recentBlocks.map(block => block.id), ['a'])
+  assert.deepEqual(scopedBlocks.map(block => block.id), ['a'])
+  assert.deepEqual(knowledge.recentBlocks.map(block => block.id).sort(), ['a', 'b'])
 
   auth.applyRefresh({ accessToken: 'rotated', refreshToken: 'rotated-refresh' }, 'rotated-session-id')
   assert.equal(palette.isVisible.value, true)
@@ -284,6 +285,45 @@ test('the Dashboard detail copies raw text or reports an unsuccessful write', as
     assert.equal(focusRestored, mode !== 'native', mode)
     assert.deepEqual(ranges, [originalRange], mode)
   }
+})
+
+test('useKnowledgeStore loadLocalBlocks(undefined, subjectId) scopes return values without clobbering global recentBlocks', async (t) => {
+  const root = new URL('../src/', import.meta.url)
+  const loader = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      const withExtension = /\.[cm]?[jt]s$/.test(specifier) ? specifier : specifier + '.ts'
+      if (specifier.startsWith('@/')) return nextResolve(new URL(withExtension.slice(2), root).href, context)
+      if (specifier.startsWith('.') && context.parentURL?.startsWith(root.href)) {
+        return nextResolve(new URL(withExtension, context.parentURL).href, context)
+      }
+      return nextResolve(specifier, context)
+    },
+  })
+  const pinia = createPinia()
+  t.after(() => {
+    disposePinia(pinia)
+    loader.deregister()
+  })
+  const { useAuthStore } = await import('../src/store/useAuthStore.ts')
+  const { useKnowledgeStore } = await import('../src/store/useKnowledgeStore.ts')
+  const { getLocalRepository } = await import('../src/services/localDb.ts')
+  setActivePinia(pinia)
+  const auth = useAuthStore()
+  auth.setSession({
+    user: { id: 'kb-global-scope-user' },
+    tokens: { accessToken: 'a', refreshToken: 'r' },
+    sessionId: 'kb-global-scope-session',
+    serverDeviceId: 'kb-global-scope-device',
+  })
+  const repo = await getLocalRepository(auth.user.id, auth.serverDeviceId)
+  await repo.upsert('KNOWLEDGE_BLOCK', 'kb-sub-a', { id: 'kb-sub-a', subjectId: 'sub-a', title: 'Alpha', content: 'A' }, { version: 1 })
+  await repo.upsert('KNOWLEDGE_BLOCK', 'kb-sub-b', { id: 'kb-sub-b', subjectId: 'sub-b', title: 'Beta', content: 'B' }, { version: 1 })
+
+  const store = useKnowledgeStore()
+  const scoped = await store.loadLocalBlocks(undefined, 'sub-a')
+  assert.deepEqual(scoped.map((item) => item.id), ['kb-sub-a'])
+  assert.deepEqual(store.recentBlocks.map((item) => item.id).sort(), ['kb-sub-a', 'kb-sub-b'])
+  assert.deepEqual(store.blocksForSubject('sub-b').map((item) => item.id), ['kb-sub-b'])
 })
 
 function setupComponent(source, props, imports, globals) {

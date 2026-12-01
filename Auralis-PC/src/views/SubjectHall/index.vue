@@ -441,6 +441,7 @@ import { useAuthStore } from '@/store/useAuthStore'
 import { useSyncStore } from '@/store/useSyncStore'
 import { useSourceStore } from '@/store/useSourceStore'
 import { useAssetStore } from '@/store/useAssetStore'
+import { useReviewStore } from '@/store/useReviewStore'
 import type { LocalRepository } from '@/services/localRepository'
 import { subscribeProjectionChange } from '@/services/localProjectionEvents'
 import {
@@ -507,6 +508,7 @@ const authStore = useAuthStore()
 const syncStore = useSyncStore()
 const sourceStore = useSourceStore()
 const assetStore = useAssetStore()
+const reviewStore = useReviewStore()
 
 const showSubjectModal = ref(false)
 const subjectPopoverAnchor = ref<SubjectPopoverAnchor | null>(null)
@@ -796,12 +798,7 @@ const loadSubjectMasteryData = async () => {
       return
     }
 
-    const [{ localDb, getLocalRepository }, { LocalReviewService }] = await Promise.all([
-      import('@/services/localDb'),
-      import('@/services/localReviewService'),
-    ])
-    const [db, repo] = await Promise.all([localDb.init(), getLocalRepository(userId, deviceId)])
-    const summaryMap = await new LocalReviewService(db, repo).getAllSubjectsReviewSummary(userId, deviceId)
+    const summaryMap = await reviewStore.loadAllSubjectsReviewSummary()
 
     const nextMap: Record<string, SubjectMasteryStats> = {}
     for (const subj of list) {
@@ -839,22 +836,6 @@ const loadSubjectMasteryData = async () => {
   }
 }
 
-const handleReviewUpdated = (event: Event) => {
-  const detail = (event as CustomEvent<Record<string, unknown> | undefined>)?.detail
-  if (detail && (
-    detail.userId !== authStore.user?.id
-    || detail.deviceId !== authStore.serverDeviceId
-    || detail.sessionId !== authStore.sessionId
-  )) {
-    return
-  }
-  const subjId = typeof detail?.subjectId === 'string' ? detail.subjectId : undefined
-  if (subjId) {
-    statsStore.invalidateSubjectStats(subjId)
-  }
-  void loadSubjectMasteryData()
-}
-
 const handleDocumentClick = (event: MouseEvent) => {
   if (!isSortMenuOpen.value) return
   const target = event.target as Node | null
@@ -878,7 +859,6 @@ const refreshDueMasteryOnTick = () => {
 }
 
 onMounted(async () => {
-  window.addEventListener('auralis-review-local-updated', handleReviewUpdated)
   window.addEventListener(RECENT_LEARNING_EVENT, handleRecentLearningUpdated)
   window.addEventListener('focus', refreshDueMasteryOnTick)
   if (typeof window.setInterval === 'function') {
@@ -919,7 +899,6 @@ onUnmounted(() => {
   stopProjectionSubscription?.()
   stopProjectionSubscription = null
   window.removeEventListener('focus', refreshDueMasteryOnTick)
-  window.removeEventListener('auralis-review-local-updated', handleReviewUpdated)
   window.removeEventListener(RECENT_LEARNING_EVENT, handleRecentLearningUpdated)
   document.removeEventListener('click', handleDocumentClick)
   window.removeEventListener('keydown', handleKeydown)

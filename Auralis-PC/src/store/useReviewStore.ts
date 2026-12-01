@@ -14,9 +14,10 @@ import {
   type ReviewAttemptRequest,
 } from '@/api/useReviewApi'
 import type { ReviewSchedulingBaseline } from '@/services/reviewLifecycleEngine'
-import type { SubjectDueSummaryCounts } from '@/services/localReviewService'
+import type { SubjectDueSummaryCounts, SubjectReviewSummaryCounts } from '@/services/localReviewService'
 import { ApiProblemError } from '@/api/httpError'
 import { SyncScopeChangedError, type SyncRequestScopeTicket } from '@/api/request'
+import { publishProjectionChange, subscribeProjectionChange } from '@/services/localProjectionEvents'
 import { useAuthStore } from '@/store/useAuthStore'
 import { mapReviewStateView, type ReviewStateModel } from '@/services/domainMappers'
 
@@ -380,6 +381,36 @@ export const useReviewStore = defineStore('review', () => {
     assertCurrent(ticket)
     return summary
   }
+
+  async function loadAllSubjectsReviewSummary(): Promise<Record<string, SubjectReviewSummaryCounts>> {
+    const ticket = createScopeTicket()
+    const { localDb, getLocalSqlDatabase, getLocalRepository } = await import('@/services/localDb')
+    const { LocalReviewService } = await import('@/services/localReviewService')
+    await localDb.init()
+    const localRepository = await getLocalRepository(ticket.userId, ticket.deviceId)
+    const localService = new LocalReviewService(getLocalSqlDatabase(), localRepository)
+
+    assertCurrent(ticket)
+    const summary = await localService.getAllSubjectsReviewSummary(ticket.userId, ticket.deviceId)
+    assertCurrent(ticket)
+    return summary
+  }
+
+  subscribeProjectionChange((change) => {
+    if (change.origin === 'review' || !currentIdentity(authStore)) return
+    if (
+      change.resourceTypes.has('REVIEW_STATE')
+      || change.resourceTypes.has('KNOWLEDGE_BLOCK')
+      || change.resourceTypes.has('SUBJECT')
+    ) {
+      const targets = change.subjectId
+        ? (subjectStatesLoadedBySubjectId.value[change.subjectId] ? [change.subjectId] : [])
+        : Object.keys(subjectStatesLoadedBySubjectId.value).filter((id) => subjectStatesLoadedBySubjectId.value[id])
+      for (const id of targets) {
+        void loadSubjectStates(id).catch(() => undefined)
+      }
+    }
+  })
 
   function subjectBlockKey(subjectId: string, knowledgeBlockId: string): string {
     return `${subjectId}\u0000${knowledgeBlockId}`
@@ -833,10 +864,12 @@ export const useReviewStore = defineStore('review', () => {
         assertCurrent(ticket)
         assertLifecycleResponse(response, pending)
         applyLifecycleResponse(round, pending, response)
+        publishProjectionChange({
+          resourceTypes: new Set(['REVIEW_STATE']),
+          origin: 'review',
+          subjectId: round.subjectId,
+        })
         if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
-          window.dispatchEvent(new CustomEvent('auralis-review-local-updated', {
-            detail: { userId: ticket.userId, deviceId: ticket.deviceId, sessionId: ticket.sessionId, subjectId: round.subjectId, knowledgeBlockId: pending.request.knowledgeBlockId },
-          }))
           window.dispatchEvent(new CustomEvent('auralis-realtime-event', {
             detail: { type: 'REVIEW_UPDATED', userId: ticket.userId, deviceId: ticket.deviceId, sessionId: ticket.sessionId, knowledgeBlockId: pending.request.knowledgeBlockId },
           }))
@@ -1335,11 +1368,11 @@ export const useReviewStore = defineStore('review', () => {
     if (!adopted) throw new Error('云端复习进度与当前本地正文不匹配；本机记录仍被保留。')
     await loadSubjectStates(subjectId)
     await loadSubjectReviewConflicts(subjectId)
-    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
-      window.dispatchEvent(new CustomEvent('auralis-review-local-updated', {
-        detail: { userId: ticket.userId, deviceId: ticket.deviceId, sessionId: ticket.sessionId, subjectId, knowledgeBlockId },
-      }))
-    }
+    publishProjectionChange({
+      resourceTypes: new Set(['REVIEW_STATE']),
+      origin: 'review',
+      subjectId,
+    })
   }
 
   return {
@@ -1357,6 +1390,7 @@ export const useReviewStore = defineStore('review', () => {
     clearDeletedSubject,
     loadSubjectStates,
     loadAllSubjectsDueSummary,
+    loadAllSubjectsReviewSummary,
     isSubjectStatesLoaded,
     reconcileSubjectBlocks,
     startLifecycleRound,

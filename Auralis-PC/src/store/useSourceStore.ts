@@ -12,7 +12,7 @@ import { mapSourceView, sortSources, type SourceFileModel } from '@/services/dom
 import { uuidv7 } from '@/utils/uuid'
 import { useSyncStore } from '@/store/useSyncStore'
 import { createStableMutation } from '@/services/offlineWritePolicy'
-import { subscribeProjectionChange } from '@/services/localProjectionEvents'
+import { publishProjectionChange, subscribeProjectionChange } from '@/services/localProjectionEvents'
 import { shouldScheduleAwaitingClientDocument } from '@/utils/sourceSchedulingPolicy'
 import type { FileOverviewTrigger, OverviewRegenerationResult } from '@/types/overview'
 import type { SourceScheduleResult } from '@/services/documentProcessing/sourceJobScheduler'
@@ -248,6 +248,7 @@ export const useSourceStore = defineStore('source', () => {
   }
 
   subscribeProjectionChange((change) => {
+    if (change.origin === 'source') return
     if (change.resourceTypes.has('SOURCE')) void hydrateSources()
       .catch((error) => console.warn('[SourceStore] projection hydration failed', error))
   })
@@ -361,6 +362,7 @@ export const useSourceStore = defineStore('source', () => {
     requireCurrentScope()
     const model = mapSourceView(view)
     replaceSources([model, ...sources.value.filter((source) => source.id !== model.id)], activeSubjectId.value ?? subjectId)
+    publishProjectionChange({ resourceTypes: new Set(['SOURCE']), origin: 'source', subjectId })
     scheduleSync()
     if (isDraft && documentScheduler) {
       void documentScheduler.schedule(id)
@@ -415,9 +417,10 @@ export const useSourceStore = defineStore('source', () => {
       }
 
       if (nextTitle === existing.value.title && nextSubjectId === existing.value.subjectId) {
-        return { view: existing.value, isLocalDraft: true, changed: false }
+        return { view: existing.value, isLocalDraft: true, changed: false, movedSubject: false }
       }
 
+      const movedSubject = existing.value.subjectId !== nextSubjectId
       const now = new Date().toISOString()
       const updatedView: SourceView = {
         ...existing.value,
@@ -437,7 +440,7 @@ export const useSourceStore = defineStore('source', () => {
           deletedAt: null,
           syncStatus: 'pending',
         })
-        return { view: updatedView, isLocalDraft: true, changed: true }
+        return { view: updatedView, isLocalDraft: true, changed: true, movedSubject }
       }
 
       const payload: SourceUpdateRequest = {
@@ -468,13 +471,18 @@ export const useSourceStore = defineStore('source', () => {
           payload: payload as unknown as Record<string, unknown>,
         }),
       })
-      return { view: updatedView, isLocalDraft: false, changed: true }
+      return { view: updatedView, isLocalDraft: false, changed: true, movedSubject }
     })
 
     requireCurrentScope()
     const model = mapSourceView(result.view)
     if (result.changed) {
       replaceSources(sources.value.map((item) => (item.id === id ? model : item)))
+      publishProjectionChange({
+        resourceTypes: new Set(['SOURCE']),
+        origin: 'source',
+        ...(result.movedSubject ? {} : { subjectId: model.subjectId }),
+      })
       if (!result.isLocalDraft) scheduleSync()
     }
     return model
@@ -524,6 +532,11 @@ export const useSourceStore = defineStore('source', () => {
       if (!isCurrentScope()) return
       sources.value = sources.value.filter((item) => item.id !== id)
       activeSourceFiles.value = activeSourceFiles.value.filter((item) => item.id !== id)
+      publishProjectionChange({
+        resourceTypes: new Set(['SOURCE']),
+        origin: 'source',
+        subjectId: source.subjectId,
+      })
       if (!localOnlyDraft) scheduleSync()
       void cleanupDeletedSourceAssets().catch(() => console.warn('[SourceStore] deleted Source asset cleanup deferred'))
     } catch (error) {

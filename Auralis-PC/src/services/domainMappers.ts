@@ -345,6 +345,35 @@ export function mapKnowledgeBlockView(view: KnowledgeBlockDtoLike, sourceTitle?:
   }
 }
 
+export function mapLocalKnowledgeBlockRows(
+  blockRows: ReadonlyArray<{ value?: unknown }>,
+  sourceRows: ReadonlyArray<{ value?: { id?: string; title?: string } | null }>,
+  subjectRows: ReadonlyArray<{ value?: { id?: string; name?: string } | null }>,
+  subjectId?: string,
+): KnowledgeBlockModel[] {
+  const sourceTitles = new Map(sourceRows.flatMap((row) => {
+    const source = row.value
+    return source?.id && source.title ? [[source.id, source.title] as const] : []
+  }))
+  const subjectNames = new Map(subjectRows.flatMap((row) => {
+    const subject = row.value
+    return subject?.id && subject.name ? [[subject.id, subject.name] as const] : []
+  }))
+  return blockRows
+    .map((row) => {
+      const value = row.value
+      if (!value || typeof value !== 'object') return null
+      const candidate = value as KnowledgeBlockDtoLike
+      return typeof candidate.id === 'string' ? candidate : null
+    })
+    .filter((value): value is KnowledgeBlockDtoLike => value !== null && (!subjectId || value.subjectId === subjectId))
+    .map((value) => mapKnowledgeBlockView(
+      value,
+      value.sourceId ? sourceTitles.get(value.sourceId) : undefined,
+      value.subjectId ? subjectNames.get(value.subjectId) : undefined,
+    ))
+}
+
 export function mapAssetView(view: AssetDtoLike): AssetModel {
   return {
     id: requiredId(view.id, 'Asset'),

@@ -8,7 +8,7 @@ import {
   type NoteModel,
 } from '@/services/domainMappers'
 import { getLocalRepository } from '@/services/localDb'
-import { subscribeProjectionChange } from '@/services/localProjectionEvents'
+import { publishProjectionChange, subscribeProjectionChange } from '@/services/localProjectionEvents'
 import { asNoteConflictSnapshot, type LocalRepository } from '@/services/localRepository'
 import { createStableMutation } from '@/services/offlineWritePolicy'
 import { useAuthStore } from '@/store/useAuthStore'
@@ -302,6 +302,7 @@ export const useNoteStore = defineStore('note', () => {
       if (authStore.loginGeneration !== generation) return toNoteItem(model, 'synced')
       const created = toNoteItem(model, 'pending_create')
       upsertInMemory(created)
+      publishProjectionChange({ resourceTypes: new Set(['NOTE']), origin: 'note', subjectId: model.subjectId })
       useSyncStore().requestBackgroundSync('write')
       return created
     } catch (error) {
@@ -387,6 +388,11 @@ export const useNoteStore = defineStore('note', () => {
       if (authStore.loginGeneration !== generation) return null
       const updated = toNoteItem(model, 'pending_update')
       upsertInMemory(updated)
+      publishProjectionChange({
+        resourceTypes: new Set(['NOTE']),
+        origin: 'note',
+        ...(currentModel.subjectId !== model.subjectId ? {} : { subjectId: model.subjectId }),
+      })
       useSyncStore().requestBackgroundSync('write')
       return updated
     } catch (error) {
@@ -407,6 +413,7 @@ export const useNoteStore = defineStore('note', () => {
   }, { flush: 'sync' })
 
   subscribeProjectionChange((change) => {
+    if (change.origin === 'note') return
     if (change.resourceTypes.has('NOTE') || change.resourceTypes.has('SUBJECT')) {
       void loadLocalNotes()
     }
@@ -609,12 +616,14 @@ export const useNoteStore = defineStore('note', () => {
       noteConflicts.value = nextConflicts
       if (resolved.deletedAt !== null) {
         notes.value = notes.value.filter((item) => item.id !== noteId)
+        publishProjectionChange({ resourceTypes: new Set(['NOTE']), origin: 'note' })
         return null
       }
       const model = dtoFromLocal(resolved.value)
       if (!model) return null
       const updated = toNoteItem(model, resolved.syncStatus === 'pending' ? 'pending_update' : 'synced')
       upsertInMemory(updated)
+      publishProjectionChange({ resourceTypes: new Set(['NOTE']), origin: 'note', subjectId: updated.subjectId })
       if (mode === 'KEEP_LOCAL') {
         useSyncStore().requestBackgroundSync('write')
       }
@@ -662,6 +671,11 @@ export const useNoteStore = defineStore('note', () => {
         writeBaselines(userId, serverDeviceId, baselines)
       }
 
+      publishProjectionChange({
+        resourceTypes: new Set(['NOTE']),
+        origin: 'note',
+        subjectId: currentModel.subjectId,
+      })
       useSyncStore().requestBackgroundSync('write')
       return true
     })

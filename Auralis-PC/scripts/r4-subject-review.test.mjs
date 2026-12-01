@@ -2566,3 +2566,50 @@ test('review pane excludes mastered voluntary pendingReviewId from 待复习 and
   assert.match(titles, /复习中:\s*1\s*个\s*\(12%\)/)
   assert.match(titles, /已掌握:\s*7\s*个\s*\(88%\)/)
 })
+
+test('review pane counts future-due reviewing blocks with unresolved pendingReviewId in 待复习 alongside scheduledReviewBlocks', async () => {
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { onLine: false, locks: nativeLocks } })
+  const { authStore, reviewStore, pinia } = fixture('review-pending-due-count-user')
+  const subjectId = `subject-pending-due-count-${Date.now()}`
+  const futureReviewing = new Date(Date.now() + 72 * 60 * 60 * 1000).toISOString()
+  const nowIso = new Date().toISOString()
+  const blockId = `kb-pending-due-${Date.now()}`
+
+  await seedLocalReviewSubject(authStore, reviewStore, subjectId, [{
+    id: blockId,
+    version: 1,
+    title: 'Future Due With Pending Selection',
+    state: stateView(blockId, futureReviewing, 1, {
+      needsLearning: false,
+      mastered: false,
+      stableSuccessCount: 1,
+      nextReviewStage: 'EARLY_RECALL',
+      pendingReviewId: 'rev-pending-due-1',
+    }),
+    effectiveReviews: [{
+      reviewId: 'rev-pending-due-1',
+      knowledgeBlockId: blockId,
+      rating: null,
+      selectedRating: 'GOOD',
+      resolution: null,
+      schedulingBaseline: {
+        dueAt: futureReviewing,
+        stableSuccessCount: 1,
+        nextReviewStage: 'EARLY_RECALL',
+        needsLearning: false,
+        mastered: false,
+      },
+      selectedAt: nowIso,
+      resolvedAt: null,
+    }],
+  }])
+
+  const { root } = await mountReviewPane(pinia, subjectId)
+  await waitFor(() => reviewStore.isSubjectStatesLoaded(subjectId) && Boolean(findButton(root, '进入复习')),
+    'review pane should finish loading subject states')
+  await settleVue()
+
+  const text = collectText(root)
+  assert.match(text, /待复习\s+·\s+1\s+个/, 'unresolved reviewing pendingReviewId must count in 待复习')
+  assert.equal(findButton(root, '进入复习')?.props.disabled, false)
+})

@@ -7,7 +7,7 @@ import type { SourceView } from '@/api/useSourceApi'
 import type { SubjectView } from '@/api/useSubjectApi'
 import { getLocalRepository } from '@/services/localDb'
 import { asKnowledgeBlockConflictSnapshot, LocalConflictError, type LocalRepository } from '@/services/localRepository'
-import { mapKnowledgeBlockView, type KnowledgeBlockModel } from '@/services/domainMappers'
+import { mapKnowledgeBlockView, mapLocalKnowledgeBlockRows, type KnowledgeBlockModel } from '@/services/domainMappers'
 import { uuidv7 } from '@/utils/uuid'
 import { useSyncStore } from '@/store/useSyncStore'
 import { createStableMutation } from '@/services/offlineWritePolicy'
@@ -18,12 +18,6 @@ export interface KnowledgeBlockConflict {
   clientMutationId: string
   local: KnowledgeBlockModel
   remote: KnowledgeBlockModel
-}
-
-function asBlockDto(value: unknown): KnowledgeBlockView | null {
-  if (!value || typeof value !== 'object') return null
-  const candidate = value as KnowledgeBlockView
-  return typeof candidate.id === 'string' ? candidate : null
 }
 
 function scheduleSync(): void {
@@ -37,13 +31,11 @@ export const useKnowledgeStore = defineStore('knowledge', () => {
   const knowledgeBlockConflicts = ref<Record<string, KnowledgeBlockConflict>>({})
   const pendingKnowledgeBlockUpdates = ref<Record<string, boolean>>({})
   const authStore = useAuthStore()
-  let visibleSubjectId: string | undefined
   let syncStatusRead = 0
   let blockLoadSequence = 0
 
   watch(() => authStore.loginGeneration, () => {
     blockLoadSequence += 1
-    visibleSubjectId = undefined
     recentBlocks.value = []
     isLoading.value = false
     lastError.value = null
@@ -63,22 +55,7 @@ export const useKnowledgeStore = defineStore('knowledge', () => {
       repo.list<SourceView>('SOURCE', { includeDeleted: false }),
       repo.list<SubjectView>('SUBJECT', { includeDeleted: false }),
     ])
-    const sourceTitles = new Map(sourceRows.flatMap((row) => {
-      const source = row.value
-      return source?.id && source.title ? [[source.id, source.title] as const] : []
-    }))
-    const subjectNames = new Map(subjectRows.flatMap((row) => {
-      const subject = row.value
-      return subject?.id && subject.name ? [[subject.id, subject.name] as const] : []
-    }))
-    return rows
-      .map((row) => asBlockDto(row.value))
-      .filter((value): value is KnowledgeBlockView => value !== null && (!subjectId || value.subjectId === subjectId))
-      .map((value) => mapKnowledgeBlockView(
-        value,
-        value.sourceId ? sourceTitles.get(value.sourceId) : undefined,
-        value.subjectId ? subjectNames.get(value.subjectId) : undefined,
-      ))
+    return mapLocalKnowledgeBlockRows(rows, sourceRows, subjectRows, subjectId)
       .sort((a, b) => {
         const timeA = a.createdAt || a.time || ''
         const timeB = b.createdAt || b.time || ''
@@ -103,19 +80,22 @@ export const useKnowledgeStore = defineStore('knowledge', () => {
   async function loadLocalBlocks(_subject?: string, subjectId?: string): Promise<KnowledgeBlockModel[]> {
     const generation = authStore.loginGeneration
     const sequence = ++blockLoadSequence
-    visibleSubjectId = subjectId
-    const local = await readLocalBlocks(subjectId)
+    const local = await readLocalBlocks()
     if (authStore.loginGeneration !== generation || sequence !== blockLoadSequence) return []
     recentBlocks.value = local
     void refreshKnowledgeBlockSyncStatus()
-    return local
+    return subjectId ? local.filter((block) => block.subjectId === subjectId) : local
+  }
+
+  function blocksForSubject(subjectId: string): KnowledgeBlockModel[] {
+    return recentBlocks.value.filter((block) => block.subjectId === subjectId)
   }
 
   subscribeProjectionChange((change) => {
-    if (!authStore.isAuthenticated) return
+    if (!authStore.isAuthenticated || change.origin === 'knowledge') return
     if (change.resourceTypes.has('KNOWLEDGE_BLOCK') || change.resourceTypes.has('SOURCE') || change.resourceTypes.has('SUBJECT')) {
       const generation = authStore.loginGeneration
-      void loadLocalBlocks(undefined, visibleSubjectId).catch((error) => {
+      void loadLocalBlocks().catch((error) => {
         if (authStore.loginGeneration === generation) console.warn('[Knowledge] Local projection refresh failed', error)
       })
     }
@@ -192,6 +172,7 @@ export const useKnowledgeStore = defineStore('knowledge', () => {
     const subjectName = subjectStore.subjects.find((s) => s.id === block.subjectId)?.name || block.subject
     const model = mapKnowledgeBlockView(localView, block.source, subjectName)
     recentBlocks.value = [model, ...recentBlocks.value]
+    publishProjectionChange({ resourceTypes: new Set(['KNOWLEDGE_BLOCK']), origin: 'knowledge', subjectId: block.subjectId })
     scheduleSync()
     return id
   }
@@ -229,6 +210,7 @@ export const useKnowledgeStore = defineStore('knowledge', () => {
     const updatedSubjectName = subjectStore.subjects.find((s) => s.id === block.subjectId)?.name || block.subject
     recentBlocks.value = recentBlocks.value.map((item) => item.id === block.id ? mapKnowledgeBlockView(localView, block.source, updatedSubjectName) : item)
     void refreshKnowledgeBlockSyncStatus()
+    publishProjectionChange({ resourceTypes: new Set(['KNOWLEDGE_BLOCK']), origin: 'knowledge', subjectId: block.subjectId })
     scheduleSync()
   }
 
@@ -255,6 +237,11 @@ export const useKnowledgeStore = defineStore('knowledge', () => {
     })
     if (generation !== authStore.loginGeneration) return
     recentBlocks.value = recentBlocks.value.filter((item) => item.id !== id)
+    publishProjectionChange({
+      resourceTypes: new Set(['KNOWLEDGE_BLOCK']),
+      origin: 'knowledge',
+      subjectId: existing.value.subjectId,
+    })
     scheduleSync()
   }
 
@@ -289,7 +276,13 @@ export const useKnowledgeStore = defineStore('knowledge', () => {
       retryId: choice === 'RETRY' ? uuidv7() : undefined,
     })
     if (generation !== authStore.loginGeneration) return
-    publishProjectionChange({ resourceTypes: new Set(['KNOWLEDGE_BLOCK']) })
+    await loadLocalBlocks()
+    if (generation !== authStore.loginGeneration) return
+    publishProjectionChange({
+      resourceTypes: new Set(['KNOWLEDGE_BLOCK']),
+      origin: 'knowledge',
+      subjectId: local.value.subjectId,
+    })
     scheduleSync()
   }
 
@@ -302,6 +295,7 @@ export const useKnowledgeStore = defineStore('knowledge', () => {
     fetchBlocks,
     loadLocalBlocks,
     readLocalBlocks,
+    blocksForSubject,
     addBlock,
     updateBlock,
     removeBlock,

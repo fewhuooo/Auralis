@@ -13,7 +13,7 @@ import { useSourceStore } from '@/store/useSourceStore'
 import { useSyncStore } from '@/store/useSyncStore'
 import { uuidv7 } from '@/utils/uuid'
 import { createStableMutation } from '@/services/offlineWritePolicy'
-import { subscribeProjectionChange } from '@/services/localProjectionEvents'
+import { publishProjectionChange, subscribeProjectionChange } from '@/services/localProjectionEvents'
 import { beginOverviewScopeDeletion, cancelOverviewScopeDeletion, completeOverviewScopeDeletion } from '@/services/overviewRepository'
 import { dedupeActiveSubjectSources, type CanonicalSourceCandidate } from '@/utils/statsMetrics'
 
@@ -205,7 +205,7 @@ export const useSubjectStore = defineStore('subject', () => {
   }
 
   subscribeProjectionChange((change) => {
-    if (change.suppressSubjectHydration) return
+    if (change.origin === 'subject' || change.suppressSubjectHydration) return
     const authStore = useAuthStore()
     if (!authStore.isAuthenticated || !authStore.user?.id || !authStore.serverDeviceId) return
     if (
@@ -256,6 +256,7 @@ export const useSubjectStore = defineStore('subject', () => {
     })
     if (!isCurrentAuthScope(scope)) return id
     replaceSubjects([...subjects.value, mapSubjectView(localView)])
+    publishProjectionChange({ resourceTypes: new Set(['SUBJECT']), origin: 'subject', subjectId: id })
     scheduleSync()
     return id
   }
@@ -294,6 +295,7 @@ export const useSubjectStore = defineStore('subject', () => {
     })
     if (!isCurrentAuthScope(scope)) return
     replaceSubjects(subjects.value.map((item) => item.id === subject.id ? mapSubjectView(localView, item) : item))
+    publishProjectionChange({ resourceTypes: new Set(['SUBJECT']), origin: 'subject', subjectId: subject.id })
     scheduleSync()
   }
 
@@ -327,6 +329,7 @@ export const useSubjectStore = defineStore('subject', () => {
       useStatsStore().invalidateSubjectStats(id)
       if (activeSubjectId.value === id) setActiveSubject(null)
       subjects.value = subjects.value.filter((item) => item.id !== id)
+      publishProjectionChange({ resourceTypes: new Set(['SUBJECT']), origin: 'subject', subjectId: id })
       try {
         const coordinator = await deletionCoordinator(scope, repo)
         const impacted = await coordinator.markDeletedSubject(id)

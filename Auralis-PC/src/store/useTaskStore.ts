@@ -20,7 +20,7 @@ import {
   TIMELINE_END_MINUTES,
   TIMELINE_SLOT_MINUTES,
 } from '@/services/taskSchedulePlanner'
-import { subscribeProjectionChange } from '@/services/localProjectionEvents'
+import { publishProjectionChange, subscribeProjectionChange } from '@/services/localProjectionEvents'
 
 const MIN_TASK_DURATION_MINUTES = 5
 
@@ -587,6 +587,7 @@ export const useTaskStore = defineStore('task', () => {
   }
 
   const unsubscribeProjection = subscribeProjectionChange((change) => {
+    if (change.origin === 'task') return
     const scope = tryCaptureAuthScope()
     if (!scope) return
     if (change.rejectedTaskIds && change.rejectedTaskIds.size > 0) {
@@ -671,6 +672,11 @@ export const useTaskStore = defineStore('task', () => {
     if (mutationType !== 'DELETE') {
       replaceInMemory(task)
     }
+    publishProjectionChange({
+      resourceTypes: new Set(['TASK']),
+      origin: 'task',
+      ...(model.subjectId ? { subjectId: model.subjectId } : {}),
+    })
     scheduleSync()
     return task
   }

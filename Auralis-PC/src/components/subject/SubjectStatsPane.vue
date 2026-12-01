@@ -578,34 +578,8 @@ const TASK_RING_CIRCUMFERENCE = 2 * Math.PI * 6
 const currentSubject = computed(() => subjectStore.subjects.find((s) => s.id === props.subjectId))
 const currentSubjectName = computed(() => currentSubject.value?.name || '当前学科')
 
-const statsCache = new Map<string, SubjectStatsModel>()
-const statsCacheVersion = ref(0)
-let statsCacheGeneration = authStore.loginGeneration
 const lastValidStats = ref<SubjectStatsModel | null>(null)
 let lastValidStatsScope: { accountKey: string; loginGeneration: symbol } | null = null
-
-const buildStatsCacheKey = (subjectId: string): string => {
-  return `${accountKey()}:${subjectId}:${days.value}:${timeZone}`
-}
-
-const clearStatsCache = (): void => {
-  statsCacheGeneration = authStore.loginGeneration
-  if (statsCache.size === 0) return
-  statsCache.clear()
-  statsCacheVersion.value += 1
-}
-
-const deleteStatsCacheSubject = (subjectId: string): void => {
-  let removed = false
-  for (const dayRange of [7, 30] as const) {
-    if (statsCache.delete(`${accountKey()}:${subjectId}:${dayRange}:${timeZone}`)) {
-      removed = true
-    }
-  }
-  if (removed) {
-    statsCacheVersion.value += 1
-  }
-}
 
 const freshStats = computed(() => subjectStats.value?.subjectId === props.subjectId
   && subjectStats.value.timeZone === timeZone
@@ -614,21 +588,13 @@ const freshStats = computed(() => subjectStats.value?.subjectId === props.subjec
   : null)
 
 const cachedCurrentStats = computed(() => {
-  void statsCacheVersion.value
-  if (statsCacheGeneration !== authStore.loginGeneration) return null
-  return statsCache.get(buildStatsCacheKey(props.subjectId)) ?? null
+  return statsStore.getCachedSubjectStats?.(props.subjectId, days.value, timeZone) ?? null
 })
 
 watch(
   freshStats,
   (next) => {
     if (!next) return
-    if (statsCacheGeneration !== authStore.loginGeneration) {
-      statsCache.clear()
-      statsCacheGeneration = authStore.loginGeneration
-    }
-    statsCache.set(buildStatsCacheKey(props.subjectId), next)
-    statsCacheVersion.value += 1
     lastValidStats.value = next
     lastValidStatsScope = {
       accountKey: accountKey(),
@@ -995,7 +961,6 @@ async function toggleSubjectTask(task: Task): Promise<void> {
     await taskStore.updateTaskStatus(task.id, nextStatus)
     if (!isComponentMounted || loginGeneration !== authStore.loginGeneration) return
     statsStore.invalidateSubjectStats(targetSubjectId)
-    deleteStatsCacheSubject(targetSubjectId)
     if (props.subjectId === targetSubjectId) {
       void reload().catch(() => undefined)
     }
@@ -1130,22 +1095,11 @@ async function performReload(hydrateCollections = true): Promise<void> {
 }
 
 async function reload(): Promise<void> {
-  clearStatsCache()
+  statsStore.invalidateSubjectStats(props.subjectId)
   await performReload(true)
 }
 
 defineExpose({ reload })
-
-function onLocalReviewUpdated(event: Event): void {
-  const detail = (event as CustomEvent<Record<string, unknown>>).detail
-  if (detail?.subjectId !== props.subjectId
-    || detail.userId !== authStore.user?.id
-    || detail.deviceId !== authStore.serverDeviceId
-    || detail.sessionId !== authStore.sessionId) return
-  deleteStatsCacheSubject(props.subjectId)
-  statsStore.invalidateSubjectStats(props.subjectId)
-  void reload().catch(() => undefined)
-}
 
 function accountKey(): string {
   return JSON.stringify([authStore.user?.id ?? null, authStore.serverDeviceId ?? null, authStore.sessionId ?? null])
@@ -1171,7 +1125,6 @@ watch([
   hoveredDayIndex.value = null
   taskActionError.value = null
   if (nextKey !== prevKey || nextGen !== prevGen) {
-    clearStatsCache()
     lastValidStats.value = null
     lastValidStatsScope = null
     collectionState.value = null
@@ -1199,14 +1152,11 @@ let dueRefreshTimer: number | null = null
 const refreshStatsOnDueTick = () => {
   if (!isComponentMounted || !authStore.isAuthenticated) return
   if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
-  clearStatsCache()
-  statsStore.invalidateSubjectStats(props.subjectId)
   void reload().catch(() => undefined)
 }
 
 onMounted(() => {
   isComponentMounted = true
-  window.addEventListener('auralis-review-local-updated', onLocalReviewUpdated)
   if (typeof window.addEventListener === 'function') {
     window.addEventListener('focus', refreshStatsOnDueTick)
   }
@@ -1215,14 +1165,14 @@ onMounted(() => {
   }
   stopProjectionSubscription = subscribeProjectionChange((change) => {
     if (!isComponentMounted || !authStore.isAuthenticated) return
+    if (change.subjectId && change.subjectId !== props.subjectId) return
     if (
       change.resourceTypes.has('SOURCE')
       || change.resourceTypes.has('KNOWLEDGE_BLOCK')
       || change.resourceTypes.has('TASK')
       || change.resourceTypes.has('REVIEW_STATE')
+      || change.resourceTypes.has('SUBJECT')
     ) {
-      clearStatsCache()
-      statsStore.invalidateSubjectStats(props.subjectId)
       void reload().catch(() => undefined)
     }
   })
@@ -1243,7 +1193,6 @@ onUnmounted(() => {
   if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
     window.removeEventListener('focus', refreshStatsOnDueTick)
   }
-  window.removeEventListener('auralis-review-local-updated', onLocalReviewUpdated)
 })
 </script>
 

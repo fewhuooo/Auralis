@@ -1124,14 +1124,6 @@ const openSubjectReview = (item: SubjectReviewSummaryItem) => {
   })
 }
 
-const handleLocalReviewUpdated = (event: Event) => {
-  const detail = (event as CustomEvent<Record<string, unknown> | undefined>).detail
-  if (detail && (detail.userId !== authStore.user?.id || detail.deviceId !== authStore.serverDeviceId || detail.sessionId !== authStore.sessionId)) {
-    return
-  }
-  void loadDueReviewsSummary()
-}
-
 // ===== Continue Studying (Account-Scoped Recent Activity + Local Fallback) =====
 const recentEntries = ref<RecentLearningEntry[]>([])
 
@@ -1749,7 +1741,6 @@ onUnmounted(() => {
     window.removeEventListener('focus', handleWindowFocusDueRefresh)
   }
   window.removeEventListener('open-block-detail', handleOpenBlockDetailEvent)
-  window.removeEventListener('auralis-review-local-updated', handleLocalReviewUpdated)
   window.removeEventListener(RECENT_LEARNING_EVENT, handleRecentLearningUpdated)
 })
 
@@ -1888,7 +1879,6 @@ const handleWindowFocusDueRefresh = () => {
 onMounted(async () => {
   isDashboardMounted = true
   window.addEventListener('open-block-detail', handleOpenBlockDetailEvent)
-  window.addEventListener('auralis-review-local-updated', handleLocalReviewUpdated)
   window.addEventListener(RECENT_LEARNING_EVENT, handleRecentLearningUpdated)
   if (typeof window.addEventListener === 'function') {
     window.addEventListener('focus', handleWindowFocusDueRefresh)
