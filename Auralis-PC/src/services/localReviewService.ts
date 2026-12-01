@@ -137,14 +137,14 @@ export interface SubjectReviewSummaryCounts extends SubjectDueSummaryCounts {
 }
 
 export class LocalReviewService {
-  private readonly db: LocalSqlDatabase | 'localstorage'
+  private readonly db: LocalSqlDatabase
   private readonly repo: ReviewRepository
   private readonly localRepository?: LocalRepository
 
-  constructor(db: LocalSqlDatabase | 'localstorage', localRepository?: LocalRepository) {
+  constructor(db: LocalSqlDatabase, localRepository?: LocalRepository) {
     this.db = db
     this.localRepository = localRepository
-    this.repo = new ReviewRepository(db, localRepository)
+    this.repo = new ReviewRepository(db)
   }
 
   async listSyncBlocks(userId: string): Promise<Array<{ id: string; subjectId: string }>> {
@@ -163,19 +163,6 @@ export class LocalReviewService {
   }
 
   private async listSubjectBlocks(userId: string, subjectId: string): Promise<Array<{ id: string; version: number; deleted_at: string | null; payload: string; syncStatus?: string }>> {
-    if (this.db === 'localstorage' && this.localRepository) {
-      const subject = await this.localRepository.read('SUBJECT', subjectId)
-      if (!subject || subject.userId !== userId || subject.deletedAt) return []
-      const rows = await this.localRepository.list<Record<string, unknown>>('KNOWLEDGE_BLOCK', { includeDeleted: true })
-      return rows.flatMap(row => {
-        const payload = row.value
-        if (row.userId !== userId || !payload || subjectIdOf(payload) !== subjectId) return []
-        return [{ id: row.id, version: row.version, deleted_at: row.deletedAt, payload: JSON.stringify(payload), syncStatus: row.syncStatus }]
-      })
-    }
-    if (this.db === 'localstorage') {
-      return []
-    }
     const subjectRows = await this.db.select<any>(
       `SELECT deleted_at FROM local_resource_records WHERE user_id = ? AND resource_type = 'SUBJECT' AND resource_id = ?`,
       [userId, subjectId],
@@ -396,46 +383,25 @@ export class LocalReviewService {
   ): Promise<Record<string, SubjectReviewSummaryCounts>> {
     const activeSubjectIds = new Set<string>()
     const activeBlocks: Array<{ id: string; payload: Record<string, unknown> }> = []
-    let summaries: Map<string, LocalReviewStateSummary>
-
-    if (this.db === 'localstorage') {
-      if (!this.localRepository) return {}
-      const [subjects, blocks, loadedSummaries] = await Promise.all([
-        this.localRepository.list<Record<string, unknown>>('SUBJECT', { includeDeleted: false }),
-        this.localRepository.list<Record<string, unknown>>('KNOWLEDGE_BLOCK', { includeDeleted: false }),
-        this.repo.getAllReviewStateSummaries(userId, deviceId),
-      ])
-      summaries = loadedSummaries
-      for (const row of subjects) {
-        if (row.userId === userId && !row.deletedAt) activeSubjectIds.add(row.id)
-      }
-      for (const row of blocks) {
-        if (row.userId === userId && !row.deletedAt && row.value) {
-          activeBlocks.push({ id: row.id, payload: row.value })
-        }
-      }
-    } else {
-      type ResourceSummaryRow = { resource_type: string; resource_id: string; payload: string | null }
-      const [resourceRows, loadedSummaries] = await Promise.all([
-        this.db.select<ResourceSummaryRow>(
-          `SELECT resource_type, resource_id,
-             CASE WHEN resource_type = 'KNOWLEDGE_BLOCK' THEN payload ELSE NULL END AS payload
-           FROM local_resource_records
-           WHERE user_id = ? AND resource_type IN ('SUBJECT', 'KNOWLEDGE_BLOCK') AND deleted_at IS NULL`,
-          [userId],
-        ),
-        this.repo.getAllReviewStateSummaries(userId, deviceId),
-      ])
-      summaries = loadedSummaries
-      for (const row of resourceRows) {
-        if (row.resource_type === 'SUBJECT') {
-          activeSubjectIds.add(row.resource_id)
-        } else if (row.resource_type === 'KNOWLEDGE_BLOCK') {
-          activeBlocks.push({
-            id: row.resource_id,
-            payload: safeJson<Record<string, unknown>>(row.payload, {}),
-          })
-        }
+    type ResourceSummaryRow = { resource_type: string; resource_id: string; payload: string | null }
+    const [resourceRows, summaries] = await Promise.all([
+      this.db.select<ResourceSummaryRow>(
+        `SELECT resource_type, resource_id,
+           CASE WHEN resource_type = 'KNOWLEDGE_BLOCK' THEN payload ELSE NULL END AS payload
+         FROM local_resource_records
+         WHERE user_id = ? AND resource_type IN ('SUBJECT', 'KNOWLEDGE_BLOCK') AND deleted_at IS NULL`,
+        [userId],
+      ),
+      this.repo.getAllReviewStateSummaries(userId, deviceId),
+    ])
+    for (const row of resourceRows) {
+      if (row.resource_type === 'SUBJECT') {
+        activeSubjectIds.add(row.resource_id)
+      } else if (row.resource_type === 'KNOWLEDGE_BLOCK') {
+        activeBlocks.push({
+          id: row.resource_id,
+          payload: safeJson<Record<string, unknown>>(row.payload, {}),
+        })
       }
     }
 
@@ -592,8 +558,7 @@ export class LocalReviewService {
     return [...new Set(unresolved.filter(intent => intent.status === 'conflict').map(intent => intent.knowledgeBlockId))]
   }
 
-  private async pendingRows(tx: LocalSqlDatabase | 'localstorage', userId: string, deviceId: string, kbId: string): Promise<LocalReviewIntent[]> {
-    if (tx === 'localstorage') return this.repo.getPendingIntents(userId, deviceId, kbId)
+  private async pendingRows(tx: LocalSqlDatabase, userId: string, deviceId: string, kbId: string): Promise<LocalReviewIntent[]> {
     const rows = await tx.select<LocalReviewIntentRow>(
       `SELECT * FROM local_review_intents WHERE user_id = ? AND device_id = ? AND knowledge_block_id = ?
        AND status IN ('pending', 'inflight', 'error') ORDER BY created_at ASC, client_command_id ASC`,

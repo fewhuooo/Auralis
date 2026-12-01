@@ -1,7 +1,6 @@
 import { createApp } from 'vue'
 import { createPinia } from 'pinia'
 import piniaPluginPersistedstate from 'pinia-plugin-persistedstate'
-import { isTauriEnvironment } from '@/api/tauri'
 import { useSettingsStore } from '@/store/useSettingsStore'
 import { applyPersistedThemeEarly } from '@/services/startupTheme'
 import './i18n'
@@ -36,7 +35,6 @@ async function mountApp(startup?: ReturnType<typeof createApp>): Promise<void> {
 
 async function start(): Promise<void> {
   applyPersistedThemeEarly()
-  if (!isTauriEnvironment()) return mountApp()
 
   const { default: DesktopDatabaseStartup } = await import('./DesktopDatabaseStartup.vue')
   const startup = createApp(DesktopDatabaseStartup, { onReady: () => mountApp(startup) })

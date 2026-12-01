@@ -849,28 +849,25 @@ test('SubjectCreateModal watchers reset form, update input focus across Create/E
 
 
 for (const switchAccount of [false, true]) {
-  test(`SubjectHall repository statistics ${switchAccount ? 'discard a late previous account result' : 'count current canonical knowledge records'}`, async (t) => {
-    const { createMemoryStorage } = await import('../src/services/localRepository.ts')
-    const previousStorage = globalThis.localStorage
-    globalThis.localStorage = createMemoryStorage()
-    t.after(() => { if (previousStorage) globalThis.localStorage = previousStorage; else delete globalThis.localStorage })
+  test(`SubjectHall repository statistics ${switchAccount ? 'discard a late previous account result' : 'count current canonical knowledge records'}`, async () => {
     const fixture = await createFixture({ authenticated: true })
     const authStore = useAuthStore()
     await fixture.repo.upsert('KNOWLEDGE_BLOCK', 'hall-block', { id: 'hall-block', subjectId: fixture.subjectId },
       { version: 1, syncStatus: 'synced' })
+    const reviewStore = useReviewStore()
     const subjectMasteryMap = ref({ retained: { total: 42 } })
     const load = setupCallback(hallScript, 'loadSubjectMasteryData', {
-      subjectStore: fixture.subjectStore, authStore, reviewStore: useReviewStore(), subjectMasteryMap,
+      subjectStore: fixture.subjectStore, authStore, reviewStore, subjectMasteryMap,
       isLoadingMastery: false, masteryPending: false, masteryGeneration: 0, disposed: false,
       computeMasteryDistribution,
       defaultMasteryStats: { masteredPercent: 0, pendingPct: 0, reviewingPct: 0, masteredPct: 0,
         pendingCount: 0, reviewingCount: 0, masteredCount: 0, total: 0 },
     })
-    const originalList = fixture.repo.list.bind(fixture.repo)
-    fixture.repo.list = async (...args) => {
-      const rows = await originalList(...args)
+    const originalLoadSummary = reviewStore.loadAllSubjectsReviewSummary
+    reviewStore.loadAllSubjectsReviewSummary = async (...args) => {
+      const summary = await originalLoadSummary.apply(reviewStore, args)
       if (switchAccount) authStore.serverDeviceId = 'another-device'
-      return rows
+      return summary
     }
     try {
       await load()
@@ -879,17 +876,14 @@ for (const switchAccount of [false, true]) {
         assert.equal(subjectMasteryMap.value[fixture.subjectId].total, 1)
         assert.equal(subjectMasteryMap.value[fixture.subjectId].pendingCount, 1)
       }
-    } finally { fixture.repo.list = originalList }
+    } finally { reviewStore.loadAllSubjectsReviewSummary = originalLoadSummary }
   })
 }
 
-test('SubjectHall batch summary computes due counts and resets stale content hashes without N+1 queries', async (t) => {
-  const { createMemoryStorage } = await import('../src/services/localRepository.ts')
+test('SubjectHall batch summary computes due counts and resets stale content hashes without N+1 queries', async () => {
+  const { getLocalSqlDatabase } = await import('../src/services/localDb.ts')
   const { LocalReviewService, computeKnowledgeBlockContentHash } = await import('../src/services/localReviewService.ts')
   const { ReviewRepository } = await import('../src/services/reviewRepository.ts')
-  const previousStorage = globalThis.localStorage
-  globalThis.localStorage = createMemoryStorage()
-  t.after(() => { if (previousStorage) globalThis.localStorage = previousStorage; else delete globalThis.localStorage })
 
   const fixture = await createFixture({ authenticated: true })
   const authStore = useAuthStore()
@@ -907,7 +901,7 @@ test('SubjectHall batch summary computes due counts and resets stale content has
     id: 'hall-stale-hash', subjectId: fixture.subjectId, content: 'original-body',
   }, { version: 1, syncStatus: 'synced' })
 
-  const reviewService = new LocalReviewService('localstorage', fixture.repo)
+  const reviewService = new LocalReviewService(getLocalSqlDatabase(), fixture.repo)
   const [dueHash, masteredHash, staleOriginalHash] = await Promise.all([
     computeKnowledgeBlockContentHash({ content: 'due-body' }),
     computeKnowledgeBlockContentHash({ content: 'mastered-body' }),
@@ -1070,15 +1064,8 @@ test('SubjectHall delete impact summary isolates active linked sources, blocks, 
   assert.deepEqual(impact, { fileCount: 2, blockCount: 3, taskCount: 1, noteCount: 2 })
 })
 
-test('useSubjectStore clears state on session switch and fences in-flight loads and writes', async (t) => {
-  const { createMemoryStorage } = await import('../src/services/localRepository.ts')
+test('useSubjectStore clears state on session switch and fences in-flight loads and writes', async () => {
   const { LocalReviewService } = await import('../src/services/localReviewService.ts')
-  const previousStorage = globalThis.localStorage
-  globalThis.localStorage = createMemoryStorage()
-  t.after(() => {
-    if (previousStorage) globalThis.localStorage = previousStorage
-    else delete globalThis.localStorage
-  })
   void LocalReviewService
 
   setActivePinia(createPinia())
@@ -1265,15 +1252,8 @@ test('useSubjectStore.updateSubject enforces local version CAS, trims descriptio
   )
 })
 
-test('useSubjectStore.deleteSubject invalidates cached subject stats for the deleted subject', async (t) => {
-  const { createMemoryStorage } = await import('../src/services/localRepository.ts')
+test('useSubjectStore.deleteSubject invalidates cached subject stats for the deleted subject', async () => {
   const { useStatsStore } = await import('../src/store/useStatsStore.ts')
-  const previousStorage = globalThis.localStorage
-  globalThis.localStorage = createMemoryStorage()
-  t.after(() => {
-    if (previousStorage) globalThis.localStorage = previousStorage
-    else delete globalThis.localStorage
-  })
 
   const fixture = await createFixture({ subjectName: 'Stats Invalidate Subject', authenticated: true })
 

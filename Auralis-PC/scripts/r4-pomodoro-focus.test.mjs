@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict'
 import { register } from 'node:module'
-import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
 import { readFile } from 'node:fs/promises'
 import axios from 'axios'
@@ -26,6 +25,7 @@ export async function resolve(specifier, context, nextResolve) {
 `
 register(`data:text/javascript;base64,${Buffer.from(loaderCode).toString('base64')}`, import.meta.url)
 
+const { createTestSqlDatabase } = await import('./helpers/sqliteTestAdapter.mjs')
 const { createPinia, setActivePinia } = await import('pinia')
 const { useAuthStore } = await import('../src/store/useAuthStore.ts')
 const { usePomodoroStore } = await import('../src/store/usePomodoroStore.ts')
@@ -111,45 +111,53 @@ test('break time changes phase without creating a focus session or completion co
 test('focus session outbox is durable, idempotent, acknowledged, and user/device scoped', async () => {
   assert.ok(repositoryModule, 'durable focus-session repository must be implemented')
   const { FocusSessionRepository } = repositoryModule
-  const storage = createMemoryStorage()
-  const firstScope = new FocusSessionRepository('user-a', 'device-a', { storage })
-  const sameScope = new FocusSessionRepository('user-a', 'device-a', { storage })
-  const otherScope = new FocusSessionRepository('user-b', 'device-a', { storage })
-  const runtime = { phase: 'focus', completedInCycle: 0, phaseDurationSeconds: 1500, elapsedBeforeRunMs: 0, runStartedAtMs: null, activeSession: null, durations: { focusDurationSeconds: 1500, breakDurationSeconds: 300, longBreakDurationSeconds: 900 } }
-  const event = {
-    clientSessionId: '7d46ed84-e1d4-4fc6-88a8-9f14c72fd2a2', taskId: null,
-    startedAt: '2026-10-01T00:00:00.000Z', endedAt: '2026-10-01T00:04:00.000Z',
-    durationSeconds: 240, completed: false,
+  const sql = await createTestSqlDatabase()
+  try {
+    const firstScope = new FocusSessionRepository('user-a', 'device-a', { sql, schemaReady: Promise.resolve() })
+    const sameScope = new FocusSessionRepository('user-a', 'device-a', { sql, schemaReady: Promise.resolve() })
+    const otherScope = new FocusSessionRepository('user-b', 'device-a', { sql, schemaReady: Promise.resolve() })
+    const runtime = { phase: 'focus', completedInCycle: 0, phaseDurationSeconds: 1500, elapsedBeforeRunMs: 0, runStartedAtMs: null, activeSession: null, durations: { focusDurationSeconds: 1500, breakDurationSeconds: 300, longBreakDurationSeconds: 900 } }
+    const event = {
+      clientSessionId: '7d46ed84-e1d4-4fc6-88a8-9f14c72fd2a2', taskId: null,
+      startedAt: '2026-10-01T00:00:00.000Z', endedAt: '2026-10-01T00:04:00.000Z',
+      durationSeconds: 240, completed: false,
+    }
+
+    await firstScope.finalize(runtime, event)
+    await firstScope.finalize(runtime, event)
+    assert.deepEqual(await sameScope.listPending(), [event])
+    assert.deepEqual(await otherScope.listPending(), [])
+    assert.deepEqual(await sameScope.loadRuntime(), runtime)
+
+    await sameScope.acknowledge(event.clientSessionId)
+    assert.deepEqual(await firstScope.listPending(), [])
+    const localHistory = await sameScope.listSessions()
+    assert.equal(localHistory.length, 1)
+    assert.equal(localHistory[0].syncStatus, 'synced')
+  } finally {
+    sql.close()
   }
-
-  await firstScope.finalize(runtime, event)
-  await firstScope.finalize(runtime, event)
-  assert.deepEqual(await sameScope.listPending(), [event])
-  assert.deepEqual(await otherScope.listPending(), [])
-  assert.deepEqual(await sameScope.loadRuntime(), runtime)
-
-  await sameScope.acknowledge(event.clientSessionId)
-  assert.deepEqual(await firstScope.listPending(), [])
-  const localHistory = await sameScope.listSessions()
-  assert.equal(localHistory.length, 1)
-  assert.equal(localHistory[0].syncStatus, 'synced')
 })
 
-test('browser storage scope encoding cannot alias distinct owner identifiers', async () => {
+test('SQLite scope isolation cannot alias distinct owner identifiers', async () => {
   assert.ok(repositoryModule, 'focus-session repository must be implemented')
   const { FocusSessionRepository } = repositoryModule
-  const storage = createMemoryStorage()
-  const slashId = new FocusSessionRepository('user/id', 'device-a', { storage })
-  const encodedLikeId = new FocusSessionRepository('user_2Fid', 'device-a', { storage })
-  const runtime = { phase: 'focus', completedInCycle: 0, phaseDurationSeconds: 1500, elapsedBeforeRunMs: 0, runStartedAtMs: null, activeSession: null, durations: { focusDurationSeconds: 1500, breakDurationSeconds: 300, longBreakDurationSeconds: 900 } }
-  const event = {
-    clientSessionId: '6d46ed84-e1d4-4fc6-88a8-9f14c72fd2a2', taskId: null,
-    startedAt: '2026-10-01T00:00:00.000Z', endedAt: '2026-10-01T00:01:00.000Z',
-    durationSeconds: 60, completed: false,
-  }
+  const sql = await createTestSqlDatabase()
+  try {
+    const slashId = new FocusSessionRepository('user/id', 'device-a', { sql, schemaReady: Promise.resolve() })
+    const encodedLikeId = new FocusSessionRepository('user_2Fid', 'device-a', { sql, schemaReady: Promise.resolve() })
+    const runtime = { phase: 'focus', completedInCycle: 0, phaseDurationSeconds: 1500, elapsedBeforeRunMs: 0, runStartedAtMs: null, activeSession: null, durations: { focusDurationSeconds: 1500, breakDurationSeconds: 300, longBreakDurationSeconds: 900 } }
+    const event = {
+      clientSessionId: '6d46ed84-e1d4-4fc6-88a8-9f14c72fd2a2', taskId: null,
+      startedAt: '2026-10-01T00:00:00.000Z', endedAt: '2026-10-01T00:01:00.000Z',
+      durationSeconds: 60, completed: false,
+    }
 
-  await slashId.finalize(runtime, event)
-  assert.deepEqual(await encodedLikeId.listPending(), [])
+    await slashId.finalize(runtime, event)
+    assert.deepEqual(await encodedLikeId.listPending(), [])
+  } finally {
+    sql.close()
+  }
 })
 
 test('SQLite schema reserves durable timer and focus outbox tables', async () => {
@@ -164,10 +172,8 @@ test('SQLite schema reserves durable timer and focus outbox tables', async () =>
 test('current SQLite schema supports durable focus finalization, reopening and acknowledgement', async () => {
   assert.ok(localSchemaModule, 'versioned local schema must be loadable')
   assert.ok(repositoryModule, 'focus-session repository must be implemented')
-  const sqlite = new TemporarySqlite()
+  const sqlite = await createTestSqlDatabase()
   try {
-    await localSchemaModule.createVersionedLocalSchema(sqlite)
-
     const { FocusSessionRepository } = repositoryModule
     const repository = new FocusSessionRepository('user-a', 'device-a', { sql: sqlite, schemaReady: Promise.resolve() })
     const runtime = { phase: 'focus', completedInCycle: 0, phaseDurationSeconds: 1500, elapsedBeforeRunMs: 0, runStartedAtMs: null, activeSession: null, durations: { focusDurationSeconds: 1500, breakDurationSeconds: 300, longBreakDurationSeconds: 900 } }
@@ -399,88 +405,72 @@ test('backward clock jump clamps focus startedAt so skip, reset, tick, and final
   runtime = startPomodoro(runtime, { nowMs: 1_000_000, taskId: 'task-skew', clientSessionId: '01950000-0000-7000-8000-000000000001' })
   runtime = pausePomodoro(runtime, 1_025_000)
 
-  const storage = createMemoryStorage()
-  const repo = new FocusSessionRepository('skew-user', 'skew-device', { storage })
+  const sql = await createTestSqlDatabase()
+  try {
+    const repo = new FocusSessionRepository('skew-user', 'skew-device', { sql, schemaReady: Promise.resolve() })
 
-  // Large backward NTP jump (> 5 minutes earlier than startedAt) before skipping.
-  const skipped = skipPomodoro(runtime, 600_000)
-  assert.ok(skipped.finalizedSession)
-  assert.equal(skipped.finalizedSession.durationSeconds, 25)
-  assert.equal(Date.parse(skipped.finalizedSession.endedAt), 600_000)
-  assert.equal(Date.parse(skipped.finalizedSession.startedAt), 600_000 - 25_000)
-  await repo.finalize(skipped.runtime, skipped.finalizedSession)
+    // Large backward NTP jump (> 5 minutes earlier than startedAt) before skipping.
+    const skipped = skipPomodoro(runtime, 600_000)
+    assert.ok(skipped.finalizedSession)
+    assert.equal(skipped.finalizedSession.durationSeconds, 25)
+    assert.equal(Date.parse(skipped.finalizedSession.endedAt), 600_000)
+    assert.equal(Date.parse(skipped.finalizedSession.startedAt), 600_000 - 25_000)
+    await repo.finalize(skipped.runtime, skipped.finalizedSession)
 
-  // Small backward clock skew (5s behind startedAt) before reset.
-  const resetSessionRuntime = {
-    ...runtime,
-    activeSession: { ...runtime.activeSession, clientSessionId: '01950000-0000-7000-8000-000000000002' },
+    // Small backward clock skew (5s behind startedAt) before reset.
+    const resetSessionRuntime = {
+      ...runtime,
+      activeSession: { ...runtime.activeSession, clientSessionId: '01950000-0000-7000-8000-000000000002' },
+    }
+    const resetTransition = resetPomodoro(resetSessionRuntime, 995_000)
+    assert.ok(resetTransition.finalizedSession)
+    assert.equal(resetTransition.finalizedSession.durationSeconds, 25)
+    assert.equal(Date.parse(resetTransition.finalizedSession.startedAt), 995_000 - 25_000)
+    await repo.finalize(resetTransition.runtime, resetTransition.finalizedSession)
+
+    // Resuming after backward clock jump and finishing via tickPomodoro also yields a valid elapsed range.
+    const resumedAfterSkew = resumePomodoro({
+      ...runtime,
+      activeSession: { ...runtime.activeSession, clientSessionId: '01950000-0000-7000-8000-000000000003' },
+    }, 500_000)
+    const finished = tickPomodoro(resumedAfterSkew, 535_000)
+    assert.ok(finished.finalizedSession)
+    assert.equal(finished.finalizedSession.completed, true)
+    assert.equal(finished.finalizedSession.durationSeconds, 60)
+    assert.equal(Date.parse(finished.finalizedSession.endedAt) - Date.parse(finished.finalizedSession.startedAt), 60_000)
+    await repo.finalize(finished.runtime, finished.finalizedSession)
+  } finally {
+    sql.close()
   }
-  const resetTransition = resetPomodoro(resetSessionRuntime, 995_000)
-  assert.ok(resetTransition.finalizedSession)
-  assert.equal(resetTransition.finalizedSession.durationSeconds, 25)
-  assert.equal(Date.parse(resetTransition.finalizedSession.startedAt), 995_000 - 25_000)
-  await repo.finalize(resetTransition.runtime, resetTransition.finalizedSession)
-
-  // Resuming after backward clock jump and finishing via tickPomodoro also yields a valid elapsed range.
-  const resumedAfterSkew = resumePomodoro({
-    ...runtime,
-    activeSession: { ...runtime.activeSession, clientSessionId: '01950000-0000-7000-8000-000000000003' },
-  }, 500_000)
-  const finished = tickPomodoro(resumedAfterSkew, 535_000)
-  assert.ok(finished.finalizedSession)
-  assert.equal(finished.finalizedSession.completed, true)
-  assert.equal(finished.finalizedSession.durationSeconds, 60)
-  assert.equal(Date.parse(finished.finalizedSession.endedAt) - Date.parse(finished.finalizedSession.startedAt), 60_000)
-  await repo.finalize(finished.runtime, finished.finalizedSession)
 })
 
 test('FocusSessionRepository rejects focus events whose durationSeconds exceeds endedAt - startedAt', async () => {
   const { FocusSessionRepository } = repositoryModule
-  const repo = new FocusSessionRepository('range-user', 'range-device', { storage: createMemoryStorage() })
-  const runtime = runtimeModule.createPomodoroRuntime()
-  await assert.rejects(
-    repo.finalize(runtime, {
-      clientSessionId: '01950000-0000-7000-8000-000000000004',
-      taskId: null,
-      startedAt: '2026-10-01T00:00:00.000Z',
-      endedAt: '2026-10-01T00:00:10.000Z',
-      durationSeconds: 30,
-      completed: false,
-    }),
-    /FOCUS_SESSION_DURATION_EXCEEDS_RANGE/,
-  )
+  const sql = await createTestSqlDatabase()
+  try {
+    const repo = new FocusSessionRepository('range-user', 'range-device', { sql, schemaReady: Promise.resolve() })
+    const runtime = runtimeModule.createPomodoroRuntime()
+    await assert.rejects(
+      repo.finalize(runtime, {
+        clientSessionId: '01950000-0000-7000-8000-000000000004',
+        taskId: null,
+        startedAt: '2026-10-01T00:00:00.000Z',
+        endedAt: '2026-10-01T00:00:10.000Z',
+        durationSeconds: 30,
+        completed: false,
+      }),
+      /FOCUS_SESSION_DURATION_EXCEEDS_RANGE/,
+    )
+  } finally {
+    sql.close()
+  }
 })
 
 test('corrupt or structurally invalid local runtime recovers to null and allows overwriting', async () => {
   const { FocusSessionRepository } = repositoryModule
-  const storage = createMemoryStorage()
-  const key = 'auralis:v1:focus-sessions:corrupt-user:corrupt-device'
-  const repo = new FocusSessionRepository('corrupt-user', 'corrupt-device', { storage })
-
-  storage.setItem(key, '{not-valid-json')
-  assert.equal(await repo.loadRuntime(), null)
-
-  storage.setItem(key, JSON.stringify({
-    runtime: {
-      phase: 'focus',
-      completedInCycle: 0,
-      phaseDurationSeconds: 1500,
-      elapsedBeforeRunMs: 0,
-      runStartedAtMs: 123456,
-      activeSession: null,
-      durations: { focusDurationSeconds: 1500, breakDurationSeconds: 300, longBreakDurationSeconds: 900 },
-    },
-    sessions: [],
-  }))
-  assert.equal(await repo.loadRuntime(), null)
-
   const fresh = runtimeModule.createPomodoroRuntime()
-  await repo.saveRuntime(fresh)
-  assert.deepEqual(await repo.loadRuntime(), fresh)
-
-  const sqlite = new TemporarySqlite()
+  const sqlite = await createTestSqlDatabase()
   try {
-    await localSchemaModule.createVersionedLocalSchema(sqlite)
     const sqlRepo = new FocusSessionRepository('corrupt-user', 'corrupt-device', { sql: sqlite, schemaReady: Promise.resolve() })
     await sqlite.execute(
       'INSERT INTO pomodoro_timer_state (user_id, device_id, state_json, updated_at) VALUES ($1, $2, $3, $4)',
@@ -807,40 +797,3 @@ test('visibility and focus wake process overdue ticks and $dispose cleans up tim
   assert.equal(activeTimeouts.size, 0)
   assert.ok(clearedTimeouts.length >= 1)
 })
-
-function createMemoryStorage() {
-  const values = new Map()
-  return {
-    getItem(key) { return values.get(key) ?? null },
-    setItem(key, value) { values.set(key, String(value)) },
-    removeItem(key) { values.delete(key) },
-  }
-}
-
-class TemporarySqlite {
-  database = new DatabaseSync(':memory:')
-
-  async execute(sql, bindValues = []) {
-    this.database.prepare(sql.replace(/\$\d+/g, '?')).run(...bindValues)
-  }
-
-  async select(sql, bindValues = []) {
-    return this.database.prepare(sql.replace(/\$\d+/g, '?')).all(...bindValues)
-  }
-
-  async transaction(operation) {
-    await this.execute('BEGIN IMMEDIATE')
-    try {
-      const result = await operation(this)
-      await this.execute('COMMIT')
-      return result
-    } catch (error) {
-      await this.execute('ROLLBACK')
-      throw error
-    }
-  }
-
-  close() {
-    this.database.close()
-  }
-}

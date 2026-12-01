@@ -327,7 +327,6 @@ export const useReviewStore = defineStore('review', () => {
   async function loadSubjectStates(subjectId: string): Promise<LifecycleReviewStateModel[]> {
     const ticket = createScopeTicket()
     const requestVersion = nextStateRequestVersion(subjectId)
-    subjectStatesLoadedBySubjectId.value[subjectId] = false
     subjectStatesLoadingBySubjectId.value[subjectId] = true
     subjectStatesErrorBySubjectId.value[subjectId] = null
     const isLatest = () => stateRequestVersion(subjectId) === requestVersion
@@ -360,6 +359,7 @@ export const useReviewStore = defineStore('review', () => {
       return mapped
     } catch (error) {
       if (ticket.isCurrent() && isLatest()) {
+        subjectStatesLoadedBySubjectId.value[subjectId] = false
         subjectStatesErrorBySubjectId.value[subjectId] = error instanceof Error ? error.message : '复习状态加载失败。'
       }
       throw error
@@ -1161,11 +1161,10 @@ export const useReviewStore = defineStore('review', () => {
     let preserveOriginalCommandId = false
     if (pending.reviewId && !latest.pendingReviewId && !latest.lastReviewId
       && latest.version > pending.request.baseVersion) {
-      const { localDb, getLocalSqlDatabase, getLocalRepository } = await import('@/services/localDb')
+      const { localDb, getLocalSqlDatabase } = await import('@/services/localDb')
       const { ReviewRepository } = await import('@/services/reviewRepository')
       await localDb.init()
-      const localRepository = await getLocalRepository(round.scopeTicket.userId, round.scopeTicket.deviceId)
-      const reviewRepository = new ReviewRepository(getLocalSqlDatabase(), localRepository)
+      const reviewRepository = new ReviewRepository(getLocalSqlDatabase())
       const localRecord = await reviewRepository.getReviewRecord(round.scopeTicket.userId, round.scopeTicket.deviceId, blockId)
       assertCurrent(round.scopeTicket)
       const afterHistoryRound = lifecycleRoundsBySubjectId.value[subjectId]

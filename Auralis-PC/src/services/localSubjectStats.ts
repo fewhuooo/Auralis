@@ -73,7 +73,7 @@ function hasValidInstant(value: unknown): value is string {
 
 export class LocalSubjectStats {
   static async compute(
-    db: LocalSqlDatabase | 'localstorage',
+    db: LocalSqlDatabase,
     userId: string,
     deviceId: string,
     subjectId: string,
@@ -92,7 +92,7 @@ export class LocalSubjectStats {
       repository.list<LocalValue>('KNOWLEDGE_BLOCK', { includeDeleted: true }),
       repository.list<LocalValue>('SOURCE', { includeDeleted: true }),
       repository.list<LocalValue>('TASK', { includeDeleted: true }),
-      new ReviewRepository(db, repository).getSubjectRecords(userId, deviceId, subjectId),
+      new ReviewRepository(db).getSubjectRecords(userId, deviceId, subjectId),
     ])
     if (!subjects.some(row => row.id === subjectId && !row.deletedAt)) {
       throw new Error('本地学科资料暂不可用。')
@@ -104,7 +104,7 @@ export class LocalSubjectStats {
     const completedTasks = taskRows.filter(row => subjectOf(row.value) === subjectId && taskStatus(row.value) === 'DONE')
     const sources = sourceRows.filter(row => !row.deletedAt && subjectOf(row.value) === subjectId)
     const reviewRecordById = new Map(reviewRecords.map(record => [record.knowledgeBlockId, record]))
-    const pendingReviewCommandCount = (await new ReviewRepository(db, repository)
+    const pendingReviewCommandCount = (await new ReviewRepository(db)
       .getUnresolvedIntents(userId, deviceId, blocks.map(block => block.id))).length
 
     const canonicalSources = dedupeActiveSubjectSources(

@@ -16,9 +16,10 @@ export async function resolve(specifier, context, nextResolve) {
 `
 register(`data:text/javascript;base64,${Buffer.from(loaderCode).toString('base64')}`, import.meta.url)
 
+const { createTestSqlDatabase } = await import('./helpers/sqliteTestAdapter.mjs')
 const { SourceJobScheduler } = await import('../src/services/documentProcessing/sourceJobScheduler.ts')
 const { ApiProblemError } = await import('../src/api/httpError.ts')
-const { DocumentProcessingJobRepository, createMemoryStorage } = await import('../src/services/localRepository.ts')
+const { DocumentProcessingJobRepository } = await import('../src/services/localRepository.ts')
 
 const receipt = {
   cacheId: 'cache-1', envelopeVersion: 1, chunkCount: 1, encryptedBytes: 64,
@@ -228,27 +229,32 @@ test('non-404 Source lookup errors preserve the job and reject', async () => {
 })
 
 test('a failed Source lookup without a network response pauses existing packaged work and preserves its receipt', async () => {
-  const repository = new DocumentProcessingJobRepository('user-1', 'device-1', { storage: createMemoryStorage() })
-  const job = await repository.create({ jobId: 'lookup-network-job', sourceId: 'source-1', ingestionRevision: 'revision-1' })
-  await repository.transition(job.jobId, 'EXTRACTING')
-  await repository.transition(job.jobId, 'PACKAGING', { payloadCacheId: receipt.cacheId, payloadReceipt: receipt })
-  let offline = true
-  const { scheduler, calls } = schedulerHarness({
-    repository,
-    sourceApiGet: () => {
-      if (offline) throw new ApiProblemError({ title: 'Request failed', status: 0, detail: 'Network Error' })
-      return source()
-    },
-    uploadOverride: realRepositoryUpload(repository),
-  })
+  const sql = await createTestSqlDatabase()
+  try {
+    const repository = new DocumentProcessingJobRepository('user-1', 'device-1', { sql })
+    const job = await repository.create({ jobId: 'lookup-network-job', sourceId: 'source-1', ingestionRevision: 'revision-1' })
+    await repository.transition(job.jobId, 'EXTRACTING')
+    await repository.transition(job.jobId, 'PACKAGING', { payloadCacheId: receipt.cacheId, payloadReceipt: receipt })
+    let offline = true
+    const { scheduler, calls } = schedulerHarness({
+      repository,
+      sourceApiGet: () => {
+        if (offline) throw new ApiProblemError({ title: 'Request failed', status: 0, detail: 'Network Error' })
+        return source()
+      },
+      uploadOverride: realRepositoryUpload(repository),
+    })
 
-  assert.equal((await scheduler.schedule('source-1')).status, 'PAUSED_NETWORK')
-  assert.deepEqual((await repository.get(job.jobId)).payloadReceipt, receipt)
-  offline = false
-  assert.equal((await scheduler.resume(['source-1']))[0].status, 'PAUSED_NETWORK')
-  assert.equal((await scheduler.retry(job.jobId)).status, 'READY')
-  assert.equal(calls.run, 0)
-  assert.equal(calls.hash, 0)
+    assert.equal((await scheduler.schedule('source-1')).status, 'PAUSED_NETWORK')
+    assert.deepEqual((await repository.get(job.jobId)).payloadReceipt, receipt)
+    offline = false
+    assert.equal((await scheduler.resume(['source-1']))[0].status, 'PAUSED_NETWORK')
+    assert.equal((await scheduler.retry(job.jobId)).status, 'READY')
+    assert.equal(calls.run, 0)
+    assert.equal(calls.hash, 0)
+  } finally {
+    sql.close()
+  }
 })
 
 test('FILE source creates a job immediately, runs local input, and uploads with the verified asset SHA', async () => {
@@ -493,30 +499,35 @@ test('retrying a failed upload resumes from its durable receipt without reacquir
 })
 
 test('retrying a paused upload with a durable receipt uses the real repository transition and uploads without parsing', async () => {
-  const repository = new DocumentProcessingJobRepository('user-1', 'device-1', { storage: createMemoryStorage() })
-  const created = await repository.create({ jobId: 'paused-upload-real', sourceId: 'source-1', ingestionRevision: 'revision-1' })
-  await repository.transition(created.jobId, 'PAUSED_NETWORK', {
-    checkpoint: { pageNumber: 1, blockOrdinal: 1 },
-    payloadCacheId: receipt.cacheId,
-    payloadReceipt: receipt,
-    errorCode: 'NETWORK_OFFLINE',
-    errorDetail: 'offline',
-  })
-  const upload = schedulerHarness({
-    repository,
-    local: null,
-    downloadAsset: async () => { throw new Error('UPLOAD_RESUME_SHOULD_NOT_DOWNLOAD') },
-    uploadOverride: realRepositoryUpload(repository),
-  })
+  const sql = await createTestSqlDatabase()
+  try {
+    const repository = new DocumentProcessingJobRepository('user-1', 'device-1', { sql })
+    const created = await repository.create({ jobId: 'paused-upload-real', sourceId: 'source-1', ingestionRevision: 'revision-1' })
+    await repository.transition(created.jobId, 'PAUSED_NETWORK', {
+      checkpoint: { pageNumber: 1, blockOrdinal: 1 },
+      payloadCacheId: receipt.cacheId,
+      payloadReceipt: receipt,
+      errorCode: 'NETWORK_OFFLINE',
+      errorDetail: 'offline',
+    })
+    const upload = schedulerHarness({
+      repository,
+      local: null,
+      downloadAsset: async () => { throw new Error('UPLOAD_RESUME_SHOULD_NOT_DOWNLOAD') },
+      uploadOverride: realRepositoryUpload(repository),
+    })
 
-  const result = await upload.scheduler.retry(created.jobId)
+    const result = await upload.scheduler.retry(created.jobId)
 
-  assert.equal(result.status, 'READY')
-  assert.equal(upload.calls.run, 0)
-  assert.equal(upload.calls.hash, 0)
-  assert.equal(upload.calls.prepare, 0)
-  assert.equal(upload.calls.download, 0)
-  assert.equal((await repository.get(created.jobId)).phase, 'READY')
+    assert.equal(result.status, 'READY')
+    assert.equal(upload.calls.run, 0)
+    assert.equal(upload.calls.hash, 0)
+    assert.equal(upload.calls.prepare, 0)
+    assert.equal(upload.calls.download, 0)
+    assert.equal((await repository.get(created.jobId)).phase, 'READY')
+  } finally {
+    sql.close()
+  }
 })
 
 test('mismatched receipt and column cache ids fail locally and preserve evidence', async () => {
@@ -560,122 +571,142 @@ test('valid schema-v1 mismatch preserves every server and terminal phase with th
   const phases = ['READY', 'SERVER_VALIDATING', 'SERVER_INDEXING', 'FAILED_SERVER']
   for (const phase of phases) {
     const mismatched = { ...receipt, cacheId: `receipt-${phase}` }
-    const repository = new DocumentProcessingJobRepository('user-1', 'device-1', { storage: createMemoryStorage() })
-    await repository.create({ jobId: `mismatch-${phase}`, sourceId: 'source-1', ingestionRevision: 'revision-1' })
-    await repository.transition(`mismatch-${phase}`, 'EXTRACTING')
-    await repository.transition(`mismatch-${phase}`, 'PACKAGING', { payloadCacheId: receipt.cacheId, payloadReceipt: receipt })
-    await repository.transition(`mismatch-${phase}`, 'UPLOADING')
-    if (phase !== 'SERVER_VALIDATING') await repository.transition(`mismatch-${phase}`, 'SERVER_VALIDATING')
-    if (phase === 'SERVER_INDEXING' || phase === 'READY') await repository.transition(`mismatch-${phase}`, 'SERVER_INDEXING')
-    if (phase === 'READY') await repository.transition(`mismatch-${phase}`, 'READY')
-    if (phase === 'FAILED_SERVER') await repository.transition(`mismatch-${phase}`, 'FAILED_SERVER')
-    await repository.transition(`mismatch-${phase}`, phase, { payloadCacheId: 'column-mismatch', payloadReceipt: mismatched })
-    const calls = { upload: 0, deleted: 0 }
-    const harness = schedulerHarness({
-      repository,
-      uploadOverride: { async upload() { calls.upload += 1 } },
-      deleteCacheOverride: async () => { calls.deleted += 1 },
-    })
+    const sql = await createTestSqlDatabase()
+    try {
+      const repository = new DocumentProcessingJobRepository('user-1', 'device-1', { sql })
+      await repository.create({ jobId: `mismatch-${phase}`, sourceId: 'source-1', ingestionRevision: 'revision-1' })
+      await repository.transition(`mismatch-${phase}`, 'EXTRACTING')
+      await repository.transition(`mismatch-${phase}`, 'PACKAGING', { payloadCacheId: receipt.cacheId, payloadReceipt: receipt })
+      await repository.transition(`mismatch-${phase}`, 'UPLOADING')
+      if (phase !== 'SERVER_VALIDATING') await repository.transition(`mismatch-${phase}`, 'SERVER_VALIDATING')
+      if (phase === 'SERVER_INDEXING' || phase === 'READY') await repository.transition(`mismatch-${phase}`, 'SERVER_INDEXING')
+      if (phase === 'READY') await repository.transition(`mismatch-${phase}`, 'READY')
+      if (phase === 'FAILED_SERVER') await repository.transition(`mismatch-${phase}`, 'FAILED_SERVER')
+      await repository.transition(`mismatch-${phase}`, phase, { payloadCacheId: 'column-mismatch', payloadReceipt: mismatched })
+      const calls = { upload: 0, deleted: 0 }
+      const harness = schedulerHarness({
+        repository,
+        uploadOverride: { async upload() { calls.upload += 1 } },
+        deleteCacheOverride: async () => { calls.deleted += 1 },
+      })
 
-    const result = await harness.scheduler.schedule('source-1')
+      const result = await harness.scheduler.schedule('source-1')
 
-    assert.equal(result.reason, 'DOCUMENT_CACHE_OWNERSHIP_MISMATCH')
-    assert.equal(calls.upload, 0)
-    assert.equal(calls.deleted, 0)
-    const current = await repository.get(`mismatch-${phase}`)
-    assert.equal(current.phase, ['SERVER_VALIDATING', 'SERVER_INDEXING'].includes(phase) ? 'FAILED_LOCAL' : phase)
-    assert.equal(current.payloadCacheId, 'column-mismatch')
-    assert.equal(current.payloadReceipt.cacheId, `receipt-${phase}`)
-    assert.equal(current.errorCode, 'DOCUMENT_CACHE_OWNERSHIP_MISMATCH')
-    if (phase === 'SERVER_VALIDATING' || phase === 'SERVER_INDEXING') {
-      const retry = await harness.scheduler.retry(`mismatch-${phase}`)
-      assert.equal(retry.reason, 'DOCUMENT_CACHE_OWNERSHIP_MISMATCH')
-      assert.equal((await repository.get(`mismatch-${phase}`)).phase, 'FAILED_LOCAL')
+      assert.equal(result.reason, 'DOCUMENT_CACHE_OWNERSHIP_MISMATCH')
+      assert.equal(calls.upload, 0)
+      assert.equal(calls.deleted, 0)
+      const current = await repository.get(`mismatch-${phase}`)
+      assert.equal(current.phase, ['SERVER_VALIDATING', 'SERVER_INDEXING'].includes(phase) ? 'FAILED_LOCAL' : phase)
+      assert.equal(current.payloadCacheId, 'column-mismatch')
+      assert.equal(current.payloadReceipt.cacheId, `receipt-${phase}`)
+      assert.equal(current.errorCode, 'DOCUMENT_CACHE_OWNERSHIP_MISMATCH')
+      if (phase === 'SERVER_VALIDATING' || phase === 'SERVER_INDEXING') {
+        const retry = await harness.scheduler.retry(`mismatch-${phase}`)
+        assert.equal(retry.reason, 'DOCUMENT_CACHE_OWNERSHIP_MISMATCH')
+        assert.equal((await repository.get(`mismatch-${phase}`)).phase, 'FAILED_LOCAL')
+      }
+    } finally {
+      sql.close()
     }
   }
 })
 
 test('preflights current cache mismatch after exactly one Source read and before processing work', async () => {
-  const repository = new DocumentProcessingJobRepository('user-1', 'device-1', { storage: createMemoryStorage() })
-  await repository.create({ jobId: 'preflight-mismatch', sourceId: 'source-1', ingestionRevision: 'revision-1' })
-  await repository.transition('preflight-mismatch', 'EXTRACTING')
-  await repository.transition('preflight-mismatch', 'PACKAGING', { payloadCacheId: 'column-cache', payloadReceipt: { ...receipt, cacheId: 'receipt-cache' } })
-  const counters = { sourceGet: 0, hash: 0, prepare: 0, run: 0, upload: 0, complete: 0, deleted: 0 }
-  const scheduler = new SourceJobScheduler({
-    repository,
-    sourceApi: { async get() { counters.sourceGet += 1; return source() } },
-    resolveLocalInput: async () => ({ file: { name: 'x.pdf' } }),
-    downloadAsset: async () => ({ file: { name: 'x.pdf' } }),
-    hashFile: async () => { counters.hash += 1; return 'f'.repeat(64) },
-    prepareInput: async () => { counters.prepare += 1 },
-    runJob: async () => { counters.run += 1 },
-    upload: { async upload() { counters.upload += 1 } },
-    deleteCache: async () => { counters.deleted += 1 },
-  })
+  const sql = await createTestSqlDatabase()
+  try {
+    const repository = new DocumentProcessingJobRepository('user-1', 'device-1', { sql })
+    await repository.create({ jobId: 'preflight-mismatch', sourceId: 'source-1', ingestionRevision: 'revision-1' })
+    await repository.transition('preflight-mismatch', 'EXTRACTING')
+    await repository.transition('preflight-mismatch', 'PACKAGING', { payloadCacheId: 'column-cache', payloadReceipt: { ...receipt, cacheId: 'receipt-cache' } })
+    const counters = { sourceGet: 0, hash: 0, prepare: 0, run: 0, upload: 0, complete: 0, deleted: 0 }
+    const scheduler = new SourceJobScheduler({
+      repository,
+      sourceApi: { async get() { counters.sourceGet += 1; return source() } },
+      resolveLocalInput: async () => ({ file: { name: 'x.pdf' } }),
+      downloadAsset: async () => ({ file: { name: 'x.pdf' } }),
+      hashFile: async () => { counters.hash += 1; return 'f'.repeat(64) },
+      prepareInput: async () => { counters.prepare += 1 },
+      runJob: async () => { counters.run += 1 },
+      upload: { async upload() { counters.upload += 1 } },
+      deleteCache: async () => { counters.deleted += 1 },
+    })
 
-  const result = await scheduler.schedule('source-1')
+    const result = await scheduler.schedule('source-1')
 
-  assert.deepEqual(result, { status: 'FAILED_LOCAL', jobId: 'preflight-mismatch', reason: 'DOCUMENT_CACHE_OWNERSHIP_MISMATCH' })
-  assert.deepEqual(counters, { sourceGet: 1, hash: 0, prepare: 0, run: 0, upload: 0, complete: 0, deleted: 0 })
-  const current = await repository.get('preflight-mismatch')
-  assert.equal(current.phase, 'FAILED_LOCAL')
-  assert.equal(current.payloadCacheId, 'column-cache')
-  assert.equal(current.payloadReceipt.cacheId, 'receipt-cache')
+    assert.deepEqual(result, { status: 'FAILED_LOCAL', jobId: 'preflight-mismatch', reason: 'DOCUMENT_CACHE_OWNERSHIP_MISMATCH' })
+    assert.deepEqual(counters, { sourceGet: 1, hash: 0, prepare: 0, run: 0, upload: 0, complete: 0, deleted: 0 })
+    const current = await repository.get('preflight-mismatch')
+    assert.equal(current.phase, 'FAILED_LOCAL')
+    assert.equal(current.payloadCacheId, 'column-cache')
+    assert.equal(current.payloadReceipt.cacheId, 'receipt-cache')
+  } finally {
+    sql.close()
+  }
 })
 
 test('stale corrupt job does not block a valid current revision with the real repository', async () => {
-  const repository = new DocumentProcessingJobRepository('user-1', 'device-1', { storage: createMemoryStorage() })
-  await repository.create({ jobId: 'stale-corrupt', sourceId: 'source-1', ingestionRevision: 'revision-stale' })
-  await repository.transition('stale-corrupt', 'EXTRACTING')
-  await repository.transition('stale-corrupt', 'PACKAGING', {
-    payloadCacheId: 'stale-column', payloadReceipt: { ...receipt, cacheId: 'stale-receipt' },
-  })
-  await repository.create({ jobId: 'current-valid', sourceId: 'source-1', ingestionRevision: 'revision-current' })
-  await repository.transition('current-valid', 'EXTRACTING')
-  await repository.transition('current-valid', 'PACKAGING', { payloadCacheId: receipt.cacheId, payloadReceipt: receipt })
-  const deleted = []
-  const harness = schedulerHarness({
-    repository,
-    currentSource: source({ ingestionRevision: 'revision-current' }),
-    local: { file: { name: 'current.pdf', type: 'application/pdf', size: 12 } },
-    uploadOverride: realRepositoryUpload(repository),
-    deleteCacheOverride: async (id) => deleted.push(id),
-  })
+  const sql = await createTestSqlDatabase()
+  try {
+    const repository = new DocumentProcessingJobRepository('user-1', 'device-1', { sql })
+    await repository.create({ jobId: 'stale-corrupt', sourceId: 'source-1', ingestionRevision: 'revision-stale' })
+    await repository.transition('stale-corrupt', 'EXTRACTING')
+    await repository.transition('stale-corrupt', 'PACKAGING', {
+      payloadCacheId: 'stale-column', payloadReceipt: { ...receipt, cacheId: 'stale-receipt' },
+    })
+    await repository.create({ jobId: 'current-valid', sourceId: 'source-1', ingestionRevision: 'revision-current' })
+    await repository.transition('current-valid', 'EXTRACTING')
+    await repository.transition('current-valid', 'PACKAGING', { payloadCacheId: receipt.cacheId, payloadReceipt: receipt })
+    const deleted = []
+    const harness = schedulerHarness({
+      repository,
+      currentSource: source({ ingestionRevision: 'revision-current' }),
+      local: { file: { name: 'current.pdf', type: 'application/pdf', size: 12 } },
+      uploadOverride: realRepositoryUpload(repository),
+      deleteCacheOverride: async (id) => deleted.push(id),
+    })
 
-  const result = await harness.scheduler.schedule('source-1')
+    const result = await harness.scheduler.schedule('source-1')
 
-  assert.equal(result.status, 'READY')
-  const stale = await repository.get('stale-corrupt')
-  assert.equal(stale.phase, 'FAILED_LOCAL')
-  assert.equal(stale.payloadCacheId, 'stale-column')
-  assert.equal(stale.payloadReceipt.cacheId, 'stale-receipt')
-  assert.equal((await repository.get('current-valid')).phase, 'READY')
-  assert.deepEqual(deleted, [receipt.cacheId])
-  assert.equal(deleted.includes('stale-column'), false)
-  assert.equal(deleted.includes('stale-receipt'), false)
+    assert.equal(result.status, 'READY')
+    const stale = await repository.get('stale-corrupt')
+    assert.equal(stale.phase, 'FAILED_LOCAL')
+    assert.equal(stale.payloadCacheId, 'stale-column')
+    assert.equal(stale.payloadReceipt.cacheId, 'stale-receipt')
+    assert.equal((await repository.get('current-valid')).phase, 'READY')
+    assert.deepEqual(deleted, [receipt.cacheId])
+    assert.equal(deleted.includes('stale-column'), false)
+    assert.equal(deleted.includes('stale-receipt'), false)
+  } finally {
+    sql.close()
+  }
 })
 
 test('retry scheduling with the real repository parses a queued job that has no receipt', async () => {
-  const repository = new DocumentProcessingJobRepository('user-1', 'device-1', { storage: createMemoryStorage() })
-  const created = await repository.create({ jobId: 'queued-without-receipt-real', sourceId: 'source-1', ingestionRevision: 'revision-1' })
-  let extraction
-  extraction = schedulerHarness({
-    repository,
-    uploadOverride: realRepositoryUpload(repository),
-    runJobOverride: async (jobId) => {
-      extraction.calls.run += 1
-      await repository.transition(jobId, 'EXTRACTING')
-      await repository.transition(jobId, 'PACKAGING', { payloadCacheId: receipt.cacheId, payloadReceipt: receipt })
-    },
-  })
+  const sql = await createTestSqlDatabase()
+  try {
+    const repository = new DocumentProcessingJobRepository('user-1', 'device-1', { sql })
+    const created = await repository.create({ jobId: 'queued-without-receipt-real', sourceId: 'source-1', ingestionRevision: 'revision-1' })
+    let extraction
+    extraction = schedulerHarness({
+      repository,
+      uploadOverride: realRepositoryUpload(repository),
+      runJobOverride: async (jobId) => {
+        extraction.calls.run += 1
+        await repository.transition(jobId, 'EXTRACTING')
+        await repository.transition(jobId, 'PACKAGING', { payloadCacheId: receipt.cacheId, payloadReceipt: receipt })
+      },
+    })
 
-  const result = await extraction.scheduler.schedule('source-1')
+    const result = await extraction.scheduler.schedule('source-1')
 
-  assert.equal(result.status, 'READY')
-  assert.equal(extraction.calls.run, 1)
-  assert.equal(extraction.calls.prepare, 1)
-  assert.equal(extraction.calls.hash, 1)
-  assert.equal((await repository.get(created.jobId)).phase, 'READY')
+    assert.equal(result.status, 'READY')
+    assert.equal(extraction.calls.run, 1)
+    assert.equal(extraction.calls.prepare, 1)
+    assert.equal(extraction.calls.hash, 1)
+    assert.equal((await repository.get(created.jobId)).phase, 'READY')
+  } finally {
+    sql.close()
+  }
 })
 
 test('resume continues scheduling later awaiting Sources when an earlier Source fails locally', async () => {

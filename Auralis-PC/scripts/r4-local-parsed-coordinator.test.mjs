@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { register } from 'node:module'
-import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
+import { createTestSqlDatabase } from './helpers/sqliteTestAdapter.mjs'
 
 const srcRootUrl = new URL('../src/', import.meta.url).href
 const loaderCode = `
@@ -33,7 +33,6 @@ const {
   isDocumentCacheReceiptV1,
 } = await import('../src/api/tauri.ts')
 
-const { createVersionedLocalSchema } = await import('../src/services/localSchema.ts')
 const { LocalRepository } = await import('../src/services/localRepository.ts')
 const { LocalAssetRepository } = await import('../src/services/localAssetRepository.ts')
 const { LocalParsedDocumentRepository } = await import('../src/services/localParsedDocumentRepository.ts')
@@ -46,34 +45,6 @@ const { LocalSourceDraftService } = await import('../src/services/localSourceDra
 const { LocalParsedDocumentCoordinator } = await import('../src/services/documentProcessing/LocalParsedDocumentCoordinator.ts')
 const { SourceJobScheduler } = await import('../src/services/documentProcessing/sourceJobScheduler.ts')
 const { OcrDocumentEmptyError } = await import('../src/services/documentParser/types.ts')
-
-class TemporarySqlite {
-  constructor() {
-    this.database = new DatabaseSync(':memory:')
-  }
-
-  async execute(sql, bindValues = []) {
-    this.database.prepare(sql.replace(/\$\d+/g, '?')).run(...bindValues)
-  }
-
-  async select(sql, bindValues = []) {
-    return this.database.prepare(sql.replace(/\$\d+/g, '?')).all(...bindValues)
-  }
-
-  close() {
-    this.database.close()
-  }
-}
-
-function createMemoryStorage() {
-  const store = new Map()
-  return {
-    getItem: (key) => store.get(key) ?? null,
-    setItem: (key, val) => { store.set(key, String(val)) },
-    removeItem: (key) => { store.delete(key) },
-    clear: () => { store.clear() },
-  }
-}
 
 function setupTauriInvokeMock(handler) {
   const previousWindow = globalThis.window
@@ -323,9 +294,8 @@ test('LocalAssetService.readAssetBytes: works across Native Tauri and Transient 
   const hashBuffer = await crypto.subtle.digest('SHA-256', content)
   const sha256 = [...new Uint8Array(hashBuffer)].map((b) => b.toString(16).padStart(2, '0')).join('')
 
-  const sqlite = new TemporarySqlite()
+  const sqlite = await createTestSqlDatabase()
   try {
-    await createVersionedLocalSchema(sqlite)
     const assetRepo = new LocalAssetRepository('user-svc-1', 'dev-svc-1', { sql: sqlite })
 
     // Create DB record
@@ -415,9 +385,8 @@ test('LocalParsedDocumentCoordinator: parses local draft offline, streams blocks
   const hashBuffer = await crypto.subtle.digest('SHA-256', content)
   const sha256 = [...new Uint8Array(hashBuffer)].map((b) => b.toString(16).padStart(2, '0')).join('')
 
-  const sqlite = new TemporarySqlite()
+  const sqlite = await createTestSqlDatabase()
   try {
-    await createVersionedLocalSchema(sqlite)
     const parsedRepo = new LocalParsedDocumentRepository('user-offline', 'device-offline', { sql: sqlite })
 
     const appendedBlocks = []
@@ -506,9 +475,8 @@ test('LocalParsedDocumentCoordinator: parses local draft offline, streams blocks
 })
 
 test('LocalParsedDocumentCoordinator: idempotent coordinate returns existing record with ZERO OCR re-runs and ZERO byte reads', async () => {
-  const sqlite = new TemporarySqlite()
+  const sqlite = await createTestSqlDatabase()
   try {
-    await createVersionedLocalSchema(sqlite)
     const parsedRepo = new LocalParsedDocumentRepository('user-idemp', 'device-idemp', { sql: sqlite })
 
     const receipt = validLocalReceipt({
@@ -566,9 +534,8 @@ test('LocalParsedDocumentCoordinator: idempotent coordinate returns existing rec
 })
 
 test('LocalParsedDocumentCoordinator: cancellation aborts packaging and marks DOCUMENT_CANCELLED', async () => {
-  const sqlite = new TemporarySqlite()
+  const sqlite = await createTestSqlDatabase()
   try {
-    await createVersionedLocalSchema(sqlite)
     const parsedRepo = new LocalParsedDocumentRepository('user-cancel', 'device-cancel', { sql: sqlite })
 
     let abortedPackageId = null
@@ -611,9 +578,8 @@ test('LocalParsedDocumentCoordinator: cancellation aborts packaging and marks DO
 })
 
 test('LocalParsedDocumentCoordinator: network error transitions to PAUSED_NETWORK; empty doc marks OCR_DOCUMENT_EMPTY', async () => {
-  const sqlite = new TemporarySqlite()
+  const sqlite = await createTestSqlDatabase()
   try {
-    await createVersionedLocalSchema(sqlite)
     const parsedRepo = new LocalParsedDocumentRepository('user-err', 'device-err', { sql: sqlite })
 
     // 1. Network failure
@@ -679,9 +645,8 @@ test('LocalParsedDocumentCoordinator: network error transitions to PAUSED_NETWOR
 })
 
 test('LocalParsedDocumentCoordinator retries timeouts from text extraction and OCR with the existing attempt limit', async () => {
-  const sqlite = new TemporarySqlite()
+  const sqlite = await createTestSqlDatabase()
   try {
-    await createVersionedLocalSchema(sqlite)
     const parsedRepo = new LocalParsedDocumentRepository('user-timeout', 'device-timeout', { sql: sqlite })
     for (const kind of ['page', 'ocr-page']) {
       const input = {
@@ -722,9 +687,8 @@ test('LocalParsedDocumentCoordinator retries timeouts from text extraction and O
 })
 
 test('SourceJobScheduler only continues a paused offline draft after an explicit action and makes no HTTP calls', async () => {
-  const sqlite = new TemporarySqlite()
+  const sqlite = await createTestSqlDatabase()
   try {
-    await createVersionedLocalSchema(sqlite)
     const localRepo = new LocalRepository('user-sched', 'device-sched', { sql: sqlite })
     const assetRepo = new LocalAssetRepository('user-sched', 'device-sched', { sql: sqlite })
     const draftService = new LocalSourceDraftService(assetRepo, localRepo)
@@ -831,9 +795,8 @@ test('SourceJobScheduler only continues a paused offline draft after an explicit
 })
 
 test('SourceJobScheduler: rebinding server ingestion revision reuses local receipt with ZERO OCR re-runs', async () => {
-  const sqlite = new TemporarySqlite()
+  const sqlite = await createTestSqlDatabase()
   try {
-    await createVersionedLocalSchema(sqlite)
     const localRepo = new LocalRepository('user-rebind', 'device-rebind', { sql: sqlite })
     const assetRepo = new LocalAssetRepository('user-rebind', 'device-rebind', { sql: sqlite })
     const draftService = new LocalSourceDraftService(assetRepo, localRepo)
@@ -1004,9 +967,8 @@ test('SourceJobScheduler: rebinding server ingestion revision reuses local recei
 })
 
 test('SourceJobScheduler: rebinding rejects on SHA mismatch and fails local job without binding or upload', async () => {
-  const sqlite = new TemporarySqlite()
+  const sqlite = await createTestSqlDatabase()
   try {
-    await createVersionedLocalSchema(sqlite)
     const localRepo = new LocalRepository('user-mismatch', 'device-mismatch', { sql: sqlite })
     const assetRepo = new LocalAssetRepository('user-mismatch', 'device-mismatch', { sql: sqlite })
     const draftService = new LocalSourceDraftService(assetRepo, localRepo)
@@ -1108,9 +1070,8 @@ test('SourceJobScheduler: rebinding rejects on SHA mismatch and fails local job 
 })
 
 test('SourceJobScheduler: resumed rebound upload advances the local parsed record from PAUSED_NETWORK to READY', async () => {
-  const sqlite = new TemporarySqlite()
+  const sqlite = await createTestSqlDatabase()
   try {
-    await createVersionedLocalSchema(sqlite)
     const parsedRepo = new LocalParsedDocumentRepository('user-resume', 'device-resume', { sql: sqlite })
     const sha256 = 'e'.repeat(64)
     const localReceipt = validLocalReceipt({
@@ -1206,9 +1167,8 @@ test('SourceJobScheduler: resumed rebound upload advances the local parsed recor
 })
 
 test('SourceJobScheduler: discard deletes the native local parsed cache before removing metadata', async () => {
-  const sqlite = new TemporarySqlite()
+  const sqlite = await createTestSqlDatabase()
   try {
-    await createVersionedLocalSchema(sqlite)
     const parsedRepo = new LocalParsedDocumentRepository('user-delete', 'device-delete', { sql: sqlite })
     const receipt = validLocalReceipt({ localSourceId: 'source-delete', localContentRevision: 'revision-delete' })
     await parsedRepo.create({
@@ -1247,9 +1207,8 @@ test('SourceJobScheduler: discard deletes the native local parsed cache before r
 })
 
 test('SourceJobScheduler: stale server revision rebinds an UPLOADING local record without rerunning OCR', async () => {
-  const sqlite = new TemporarySqlite()
+  const sqlite = await createTestSqlDatabase()
   try {
-    await createVersionedLocalSchema(sqlite)
     const parsedRepo = new LocalParsedDocumentRepository('user-stale', 'device-stale', { sql: sqlite })
     const sha256 = 'f'.repeat(64)
     const localReceipt = validLocalReceipt({

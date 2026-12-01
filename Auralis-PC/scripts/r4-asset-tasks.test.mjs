@@ -86,7 +86,7 @@ test('useSourceStore.updateSourceFile handles synced updates, local drafts, dele
       originalFilename: 'ch1.pdf',
       mimeType: 'application/pdf',
       sizeBytes: 2048,
-      sha256: 'hash-synced',
+      sha256: 'b'.repeat(64),
     }, { version: 1, syncStatus: 'synced' })
     await repo.upsert('SOURCE', 'src-synced', {
       id: 'src-synced',
@@ -136,7 +136,7 @@ test('useSourceStore.updateSourceFile handles synced updates, local drafts, dele
       originalName: 'draft.pdf',
       mimeType: 'application/pdf',
       sizeBytes: 512,
-      sha256: 'hash-draft',
+      sha256: 'a'.repeat(64),
       state: 'READY_LOCAL',
     })
     await assetRepo.createSourceDraft({

@@ -70,6 +70,7 @@ function validHistory(knowledgeBlockId, protocolVersion = 2) {
 }
 
 test('review sync caps history reads at three, deduplicates blocks and shares subject projection', async () => {
+  const { createTestSqlDatabase } = await import('./helpers/sqliteTestAdapter.mjs')
   const { ReviewSyncService } = await import('../src/services/reviewSyncService.ts')
   const { LocalReviewService } = await import('../src/services/localReviewService.ts')
   const { useReviewApi } = await import('../src/api/useReviewApi.ts')
@@ -112,8 +113,9 @@ test('review sync caps history reads at three, deduplicates blocks and shares su
     }
   }
 
+  const sql = await createTestSqlDatabase()
   try {
-    const service = new ReviewSyncService('localstorage', createRepository(inputBlocks, [
+    const service = new ReviewSyncService(sql, createRepository(inputBlocks, [
       'review-sync-subject-a', 'review-sync-subject-b',
     ], userId))
     const result = await service.syncAllPending(userId, deviceId)
@@ -126,6 +128,7 @@ test('review sync caps history reads at three, deduplicates blocks and shares su
     assert.equal(result.protocolBlocked, true)
     assert.deepEqual(projectedSubjects.sort(), ['review-sync-subject-a', 'review-sync-subject-b'])
   } finally {
+    sql.close()
     LocalReviewService.prototype.getSubjectStates = originals.getSubjectStates
     LocalReviewService.prototype.importLifecycleHistory = originals.importLifecycleHistory
     useReviewApi.getLifecycleHistory = originals.getLifecycleHistory
@@ -133,6 +136,7 @@ test('review sync caps history reads at three, deduplicates blocks and shares su
 })
 
 test('review sync waits for in-flight workers and stops scheduling blocks after scope changes', async () => {
+  const { createTestSqlDatabase } = await import('./helpers/sqliteTestAdapter.mjs')
   const { ReviewSyncService } = await import('../src/services/reviewSyncService.ts')
   const { LocalReviewService } = await import('../src/services/localReviewService.ts')
   const { useReviewApi } = await import('../src/api/useReviewApi.ts')
@@ -173,8 +177,9 @@ test('review sync waits for in-flight workers and stops scheduling blocks after 
     }
   }
 
+  const sql = await createTestSqlDatabase()
   try {
-    const service = new ReviewSyncService('localstorage', createRepository(blocks, [
+    const service = new ReviewSyncService(sql, createRepository(blocks, [
       'review-sync-scope-subject',
     ], userId))
     const scope = { key: Symbol('scope'), isCurrent: () => current }
@@ -188,6 +193,7 @@ test('review sync waits for in-flight workers and stops scheduling blocks after 
     assert.equal(startedCount, 3)
     assert.deepEqual(importedBlocks, [])
   } finally {
+    sql.close()
     LocalReviewService.prototype.getSubjectStates = originals.getSubjectStates
     LocalReviewService.prototype.importLifecycleHistory = originals.importLifecycleHistory
     useReviewApi.getLifecycleHistory = originals.getLifecycleHistory
@@ -200,7 +206,7 @@ test('cross-KB pool preserves pending command order within each KB', async () =>
   const { createPinia, setActivePinia } = await import('pinia')
   const { useAuthStore } = await import('../src/store/useAuthStore.ts')
   const { useReviewStore } = await import('../src/store/useReviewStore.ts')
-  const { localDb, getLocalRepository } = await import('../src/services/localDb.ts')
+  const { localDb, getLocalSqlDatabase, getLocalRepository } = await import('../src/services/localDb.ts')
   const { ReviewRepository } = await import('../src/services/reviewRepository.ts')
   const { useReviewApi } = await import('../src/api/useReviewApi.ts')
   const userId = 'review-sync-order-user'
@@ -210,6 +216,7 @@ test('cross-KB pool preserves pending command order within each KB', async () =>
   const otherBlock = { id: 'review-sync-order-other-kb', subjectId }
   const targetContent = 'Locally available body without imported ReviewState.'
   await localDb.init()
+  const sql = getLocalSqlDatabase()
   const repository = await getLocalRepository(userId, deviceId)
   await repository.upsert('SUBJECT', subjectId, { id: subjectId, name: 'Review sync order' }, { version: 1, syncStatus: 'synced' })
   await repository.upsert('KNOWLEDGE_BLOCK', targetBlock.id, {
@@ -251,7 +258,7 @@ test('cross-KB pool preserves pending command order within each KB', async () =>
     manualBlockIds: [targetBlock.id],
   })
   const selected = await reviewStore.selectLifecycleRating(subjectId, 'GOOD', contentHash)
-  const chainIntents = await new ReviewRepository('localstorage', repository)
+  const chainIntents = await new ReviewRepository(sql)
     .getPendingIntents(userId, deviceId, targetBlock.id)
   assert.deepEqual(chainIntents.map(intent => intent.action), ['LEARNING_COMPLETED', 'REVIEW_SELECTED'])
 
@@ -331,7 +338,7 @@ test('cross-KB pool preserves pending command order within each KB', async () =>
   useReviewApi.confirmReview = async (selectedReviewId, request) => applyServerCommand(request, 'REVIEW_CONFIRMED', selectedReviewId)
 
   try {
-    const result = await new ReviewSyncService('localstorage', repository).syncAllPending(userId, deviceId)
+    const result = await new ReviewSyncService(sql, repository).syncAllPending(userId, deviceId)
     assert.equal(result.syncedCommandCount, 2, JSON.stringify({ result, targetEvents }))
     assert.equal(result.conflictCount, 0)
     assert.deepEqual(targetEvents.map(event => event.type === 'history' ? 'history' : event.action), [

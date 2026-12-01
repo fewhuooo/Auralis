@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { register, stripTypeScriptTypes } from 'node:module'
-import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import axios from 'axios'
 import { computed, effectScope, reactive, ref, watch } from 'vue'
+import { createTestSqlDatabase } from './helpers/sqliteTestAdapter.mjs'
 
 let activeAssetFlowAdapter = async (config) => ({ data: {}, status: 200, statusText: 'OK', headers: {}, config })
 axios.defaults.adapter = (config) => activeAssetFlowAdapter(config)
@@ -74,8 +74,7 @@ function createTestLockManager() {
 Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { locks: createTestLockManager() } })
 
 const { setActivePinia, createPinia } = await import('pinia')
-const { createVersionedLocalSchema } = await import('../src/services/localSchema.ts')
-const { LocalRepository, createMemoryStorage } = await import('../src/services/localRepository.ts')
+const { LocalRepository } = await import('../src/services/localRepository.ts')
 const { LocalAssetRepository } = await import('../src/services/localAssetRepository.ts')
 const { LocalAssetService, TransientBrowserAssetAdapter, getOrCreateLocalAssetService } = await import('../src/services/localAssetService.ts')
 const { LocalSourceDraftService, getOrCreateLocalSourceDraftService } = await import('../src/services/localSourceDraftService.ts')
@@ -89,24 +88,6 @@ const { useSyncStore } = await import('../src/store/useSyncStore.ts')
 const { useDocumentProcessingStore } = await import('../src/store/useDocumentProcessingStore.ts')
 const { publishProjectionChange } = await import('../src/services/localProjectionEvents.ts')
 const request = (await import('../src/api/request.ts')).default
-
-class TemporarySqlite {
-  constructor() {
-    this.database = new DatabaseSync(':memory:')
-  }
-
-  async execute(sql, bindValues = []) {
-    this.database.prepare(sql.replace(/\$\d+/g, '?')).run(...bindValues)
-  }
-
-  async select(sql, bindValues = []) {
-    return this.database.prepare(sql.replace(/\$\d+/g, '?')).all(...bindValues)
-  }
-
-  close() {
-    this.database.close()
-  }
-}
 
 test('useAssetStore.upload: offline-first persists to LocalAssetRepository, creates PENDING job, does not retain File map, returns synthetic model with UUID', async () => {
   const pinia = createPinia()
@@ -698,7 +679,8 @@ test('useSourceStore.deleteSourceFile: a pre-commit failure keeps the Source vis
   const revision = 'revision-delete-commit-failure'
   const { getLocalRepository } = await import('../src/services/localDb.ts')
   const repo = await getLocalRepository(authStore.user.id, authStore.serverDeviceId)
-  const overview = new OverviewRepository(authStore.user.id, authStore.serverDeviceId, { storage: createMemoryStorage() })
+  const overviewSql = await createTestSqlDatabase()
+  const overview = new OverviewRepository(authStore.user.id, authStore.serverDeviceId, { sql: overviewSql })
   const overviewResponse = {
     schemaVersion: 2,
     title: 'Keep this result',
@@ -763,6 +745,7 @@ test('useSourceStore.deleteSourceFile: a pre-commit failure keeps the Source vis
     sourceStore.attachDocumentScheduler(null)
     syncStore.requestBackgroundSync = originalRequestBackgroundSync
     releaseLocalAssetSyncQueue(authStore.user.id, authStore.serverDeviceId)
+    overviewSql.close()
   }
 })
 
@@ -788,7 +771,8 @@ test('useSourceStore settles deletion while cleanup is pending and retries defer
   const assetRepo = await getLocalAssetRepository(authStore.user.id, authStore.serverDeviceId)
   const writeDraftDeletion = assetRepo.deleteSourceDraft.bind(assetRepo)
   const draftDeleteFailed = createDeferred()
-  const overview = new OverviewRepository(authStore.user.id, authStore.serverDeviceId, { storage: createMemoryStorage() })
+  const overviewSql = await createTestSqlDatabase()
+  const overview = new OverviewRepository(authStore.user.id, authStore.serverDeviceId, { sql: overviewSql })
   const overviewResponse = {
     schemaVersion: 2,
     title: 'Cleanup after commit',
@@ -878,6 +862,7 @@ test('useSourceStore settles deletion while cleanup is pending and retries defer
     sourceStore.attachDocumentScheduler(null)
     syncStore.requestBackgroundSync = originalRequestBackgroundSync
     releaseLocalAssetSyncQueue(authStore.user.id, authStore.serverDeviceId)
+    overviewSql.close()
   }
 })
 

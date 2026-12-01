@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { register } from 'node:module'
-import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
+import { createTestSqlDatabase } from './helpers/sqliteTestAdapter.mjs'
 
 const srcRootUrl = new URL('../src/', import.meta.url).href
 const loaderCode = `
@@ -17,36 +17,7 @@ export async function resolve(specifier, context, nextResolve) {
 `
 register(`data:text/javascript;base64,${Buffer.from(loaderCode).toString('base64')}`, import.meta.url)
 
-const { createVersionedLocalSchema } = await import('../src/services/localSchema.ts')
 const { LocalParsedDocumentRepository } = await import('../src/services/localParsedDocumentRepository.ts')
-
-class TemporarySqlite {
-  constructor() {
-    this.database = new DatabaseSync(':memory:')
-  }
-
-  async execute(sql, bindValues = []) {
-    this.database.prepare(sql.replace(/\$\d+/g, '?')).run(...bindValues)
-  }
-
-  async select(sql, bindValues = []) {
-    return this.database.prepare(sql.replace(/\$\d+/g, '?')).all(...bindValues)
-  }
-
-  close() {
-    this.database.close()
-  }
-}
-
-function createMemoryStorage() {
-  const store = new Map()
-  return {
-    getItem: (key) => store.get(key) ?? null,
-    setItem: (key, val) => { store.set(key, String(val)) },
-    removeItem: (key) => { store.delete(key) },
-    clear: () => { store.clear() },
-  }
-}
 
 function validLocalReceipt(overrides = {}) {
   return {
@@ -91,21 +62,11 @@ const backends = [
   {
     name: 'SQLite backend',
     setup: async () => {
-      const sqlite = new TemporarySqlite()
-      await createVersionedLocalSchema(sqlite)
+      const sqlite = await createTestSqlDatabase()
       const repo = new LocalParsedDocumentRepository('user-1', 'device-1', { sql: sqlite })
       return { repo, sql: sqlite, cleanup: () => sqlite.close() }
     },
     createSecondRepo: (ctx) => new LocalParsedDocumentRepository('user-1', 'device-1', { sql: ctx.sql }),
-  },
-  {
-    name: 'Browser Storage fallback',
-    setup: async () => {
-      const storage = createMemoryStorage()
-      const repo = new LocalParsedDocumentRepository('user-1', 'device-1', { storage })
-      return { repo, storage, cleanup: () => {} }
-    },
-    createSecondRepo: (ctx) => new LocalParsedDocumentRepository('user-1', 'device-1', { storage: ctx.storage }),
   },
 ]
 
@@ -607,9 +568,7 @@ for (const backend of backends) {
     const paddedDeviceId = '  device-padded-1  '
     const ctx = await backend.setup()
     try {
-      const repo = backend.name.includes('SQLite')
-        ? new LocalParsedDocumentRepository(paddedUserId, paddedDeviceId, { sql: ctx.sql })
-        : new LocalParsedDocumentRepository(paddedUserId, paddedDeviceId, { storage: ctx.storage })
+      const repo = new LocalParsedDocumentRepository(paddedUserId, paddedDeviceId, { sql: ctx.sql })
 
       assert.equal(repo.userId, 'user-padded-1')
       assert.equal(repo.serverDeviceId, 'device-padded-1')
@@ -646,99 +605,43 @@ for (const backend of backends) {
   })
 
   test(`${backend.name}: handles malformed JSON and invalid shape receipts safely returning null without legacy fallback`, async () => {
-    if (backend.name.includes('SQLite')) {
-      const sqlite = new TemporarySqlite()
-      try {
-        await createVersionedLocalSchema(sqlite)
-        const repo = new LocalParsedDocumentRepository('user-1', 'device-1', { sql: sqlite })
+    const sqlite = await createTestSqlDatabase()
+    try {
+      const repo = new LocalParsedDocumentRepository('user-1', 'device-1', { sql: sqlite })
 
-        // 1. Insert raw corrupt JSON in local_receipt_json and server_receipt_json
-        await sqlite.execute(`INSERT INTO local_parsed_documents (
-          user_id, device_id, local_source_id, local_content_revision,
-          local_asset_id, source_asset_sha256, parser_id, parser_version, normalization_version,
-          local_receipt_json, server_receipt_json, phase, created_at, updated_at
-        ) VALUES (
-          'user-1', 'device-1', 'src-corrupt-json', 'rev-1',
-          'asset-1', '${'a'.repeat(64)}', 'parser', '1.0', '1.0',
-          '{ corrupt local json', '{ corrupt server json', 'QUEUED', '2026-09-16T00:00:00.000Z', '2026-09-16T00:00:00.000Z'
-        )`)
-
-        const corruptJsonDoc = await repo.get('src-corrupt-json', 'rev-1')
-        assert.ok(corruptJsonDoc)
-        assert.equal(corruptJsonDoc.localReceipt, null, 'Malformed local receipt JSON must safely fall back to null')
-        assert.equal(corruptJsonDoc.serverReceipt, null, 'Malformed server receipt JSON must safely fall back to null')
-
-        // 2. Insert invalid shape receipt JSON (e.g. missing fields, chunkCount: 0)
-        await sqlite.execute(`INSERT INTO local_parsed_documents (
-          user_id, device_id, local_source_id, local_content_revision,
-          local_asset_id, source_asset_sha256, parser_id, parser_version, normalization_version,
-          local_receipt_json, server_receipt_json, phase, created_at, updated_at
-        ) VALUES (
-          'user-1', 'device-1', 'src-invalid-shape', 'rev-1',
-          'asset-1', '${'a'.repeat(64)}', 'parser', '1.0', '1.0',
-          '{"cacheId":"c1","chunkCount":0}', '{"cacheId":"s1","chunkCount":0}', 'QUEUED', '2026-09-16T00:00:00.000Z', '2026-09-16T00:00:00.000Z'
-        )`)
-
-        const invalidShapeDoc = await repo.get('src-invalid-shape', 'rev-1')
-        assert.ok(invalidShapeDoc)
-        assert.equal(invalidShapeDoc.localReceipt, null, 'Invalid shape local receipt must safely fall back to null')
-        assert.equal(invalidShapeDoc.serverReceipt, null, 'Invalid shape server receipt must fall back to null without legacy fallback base object')
-      } finally {
-        sqlite.close()
-      }
-    } else {
-      const storage = createMemoryStorage()
-      const namespace = 'auralis:v9:local-parsed-docs:user-1:device-1'
-
-      // Write raw malformed JSON and invalid shape records into storage
-      storage.setItem(namespace, JSON.stringify({
-        records: [
-          {
-            userId: 'user-1',
-            serverDeviceId: 'device-1',
-            localSourceId: 'src-corrupt-json',
-            localContentRevision: 'rev-1',
-            localAssetId: 'asset-1',
-            sourceAssetSha256: 'a'.repeat(64),
-            parserId: 'parser',
-            parserVersion: '1.0',
-            normalizationVersion: '1.0',
-            localReceipt: '{ corrupt local json',
-            serverReceipt: '{ corrupt server json',
-            phase: 'QUEUED',
-            createdAt: '2026-09-16T00:00:00.000Z',
-            updatedAt: '2026-09-16T00:00:00.000Z',
-          },
-          {
-            userId: 'user-1',
-            serverDeviceId: 'device-1',
-            localSourceId: 'src-invalid-shape',
-            localContentRevision: 'rev-1',
-            localAssetId: 'asset-1',
-            sourceAssetSha256: 'a'.repeat(64),
-            parserId: 'parser',
-            parserVersion: '1.0',
-            normalizationVersion: '1.0',
-            localReceipt: { cacheId: 'c1', chunkCount: 0 },
-            serverReceipt: { cacheId: 's1', chunkCount: 0 },
-            phase: 'QUEUED',
-            createdAt: '2026-09-16T00:00:00.000Z',
-            updatedAt: '2026-09-16T00:00:00.000Z',
-          },
-        ],
-      }))
-
-      const repo = new LocalParsedDocumentRepository('user-1', 'device-1', { storage })
+      // 1. Insert raw corrupt JSON in local_receipt_json and server_receipt_json
+      await sqlite.execute(`INSERT INTO local_parsed_documents (
+        user_id, device_id, local_source_id, local_content_revision,
+        local_asset_id, source_asset_sha256, parser_id, parser_version, normalization_version,
+        local_receipt_json, server_receipt_json, phase, created_at, updated_at
+      ) VALUES (
+        'user-1', 'device-1', 'src-corrupt-json', 'rev-1',
+        'asset-1', '${'a'.repeat(64)}', 'parser', '1.0', '1.0',
+        '{ corrupt local json', '{ corrupt server json', 'QUEUED', '2026-09-16T00:00:00.000Z', '2026-09-16T00:00:00.000Z'
+      )`)
 
       const corruptJsonDoc = await repo.get('src-corrupt-json', 'rev-1')
       assert.ok(corruptJsonDoc)
-      assert.equal(corruptJsonDoc.localReceipt, null, 'Malformed local receipt JSON must safely fall back to null in Browser')
-      assert.equal(corruptJsonDoc.serverReceipt, null, 'Malformed server receipt JSON must safely fall back to null in Browser')
+      assert.equal(corruptJsonDoc.localReceipt, null, 'Malformed local receipt JSON must safely fall back to null')
+      assert.equal(corruptJsonDoc.serverReceipt, null, 'Malformed server receipt JSON must safely fall back to null')
+
+      // 2. Insert invalid shape receipt JSON (e.g. missing fields, chunkCount: 0)
+      await sqlite.execute(`INSERT INTO local_parsed_documents (
+        user_id, device_id, local_source_id, local_content_revision,
+        local_asset_id, source_asset_sha256, parser_id, parser_version, normalization_version,
+        local_receipt_json, server_receipt_json, phase, created_at, updated_at
+      ) VALUES (
+        'user-1', 'device-1', 'src-invalid-shape', 'rev-1',
+        'asset-1', '${'a'.repeat(64)}', 'parser', '1.0', '1.0',
+        '{"cacheId":"c1","chunkCount":0}', '{"cacheId":"s1","chunkCount":0}', 'QUEUED', '2026-09-16T00:00:00.000Z', '2026-09-16T00:00:00.000Z'
+      )`)
 
       const invalidShapeDoc = await repo.get('src-invalid-shape', 'rev-1')
       assert.ok(invalidShapeDoc)
-      assert.equal(invalidShapeDoc.localReceipt, null, 'Invalid shape local receipt must safely fall back to null in Browser')
-      assert.equal(invalidShapeDoc.serverReceipt, null, 'Invalid shape server receipt must fall back to null in Browser without legacy fallback base object')
+      assert.equal(invalidShapeDoc.localReceipt, null, 'Invalid shape local receipt must safely fall back to null')
+      assert.equal(invalidShapeDoc.serverReceipt, null, 'Invalid shape server receipt must fall back to null without legacy fallback base object')
+    } finally {
+      sqlite.close()
     }
   })
 }

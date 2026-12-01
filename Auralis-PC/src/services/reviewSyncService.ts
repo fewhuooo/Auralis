@@ -278,10 +278,10 @@ export class ReviewSyncService {
   private readonly localRepository: LocalRepository
 
   constructor(
-    db: LocalSqlDatabase | 'localstorage',
+    db: LocalSqlDatabase,
     localRepository: LocalRepository,
   ) {
-    this.repository = new ReviewRepository(db, localRepository)
+    this.repository = new ReviewRepository(db)
     this.localReview = new LocalReviewService(db, localRepository)
     this.localRepository = localRepository
   }

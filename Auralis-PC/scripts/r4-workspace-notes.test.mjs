@@ -21,13 +21,14 @@ export async function resolve(specifier, context, nextResolve) {
 `
 register(`data:text/javascript;base64,${Buffer.from(loaderCode).toString('base64')}`, import.meta.url)
 
+const { createTestSqlDatabase } = await import('./helpers/sqliteTestAdapter.mjs')
 const { createPinia, setActivePinia } = await import('pinia')
 const { useAuthStore } = await import('../src/store/useAuthStore.ts')
 const { useSyncStore } = await import('../src/store/useSyncStore.ts')
 const { useNoteStore } = await import('../src/store/useNoteStore.ts')
 const { useWorkspaceNavStore } = await import('../src/store/useWorkspaceNavStore.ts')
 const { getLocalRepository } = await import('../src/services/localDb.ts')
-const { createMemoryStorage, LocalRepository } = await import('../src/services/localRepository.ts')
+const { LocalRepository } = await import('../src/services/localRepository.ts')
 const { runSyncCycle } = await import('../src/services/syncCycle.ts')
 const { orderMutationsForPush } = await import('../src/services/syncOrdering.ts')
 
@@ -281,28 +282,33 @@ test('syncOrdering orders NOTE mutations accurately and runSyncCycle bootstraps 
   ])
   assert.deepEqual(orderedDelete.map((m) => m.resourceType), ['NOTE', 'SOURCE', 'SUBJECT'])
 
-  const repository = new LocalRepository('note-sync-user', 'note-sync-device', { storage: createMemoryStorage() })
-  const syncResult = await runSyncCycle({
-    repository,
-    serverDeviceId: 'note-sync-device',
-    api: {
-      async pushChanges() { return { results: [], serverCursor: null } },
-      async pullChanges() { return { changes: [], nextCursor: null, hasMore: false, resetRequired: false } },
-      async getSnapshot() {
-        return {
-          snapshotCursor: 'cursor-notes-1',
-          subjects: [],
-          sources: [],
-          knowledgeBlocks: [],
-          tasks: [],
-          relations: [],
-          notes: [{ id: 'n-snap', subjectId: 's1', noteKind: 'STANDALONE', title: 'Snap', contentMarkdown: 'Body', version: 1, deletedAt: null }],
-        }
+  const sql = await createTestSqlDatabase()
+  try {
+    const repository = new LocalRepository('note-sync-user', 'note-sync-device', { sql })
+    const syncResult = await runSyncCycle({
+      repository,
+      serverDeviceId: 'note-sync-device',
+      api: {
+        async pushChanges() { return { results: [], serverCursor: null } },
+        async pullChanges() { return { changes: [], nextCursor: null, hasMore: false, resetRequired: false } },
+        async getSnapshot() {
+          return {
+            snapshotCursor: 'cursor-notes-1',
+            subjects: [],
+            sources: [],
+            knowledgeBlocks: [],
+            tasks: [],
+            relations: [],
+            notes: [{ id: 'n-snap', subjectId: 's1', noteKind: 'STANDALONE', title: 'Snap', contentMarkdown: 'Body', version: 1, deletedAt: null }],
+          }
+        },
       },
-    },
-  })
-  assert.ok(syncResult.changedResourceTypes.has('NOTE'))
-  assert.equal((await repository.read('NOTE', 'n-snap'))?.value.title, 'Snap')
+    })
+    assert.ok(syncResult.changedResourceTypes.has('NOTE'))
+    assert.equal((await repository.read('NOTE', 'n-snap'))?.value.title, 'Snap')
+  } finally {
+    sql.close()
+  }
 })
 
 test('useWorkspaceNavStore defaults drawer closed, toggles pin, coordinates hover preview, and emits monotonic nav commands', async () => {

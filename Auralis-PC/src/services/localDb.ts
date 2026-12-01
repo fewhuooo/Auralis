@@ -8,37 +8,43 @@ import { createVersionedLocalSchema, type LocalSqlDatabase } from '@/services/lo
 import { LocalDatabaseRuntime } from '@/services/localDatabaseRuntime';
 import { LocalSqlQueue, serializeLocalSqlDatabase } from '@/services/localSqlQueue';
 import { initializeLocalDatabasePool, isTauriEnvironment } from '@/api/tauri';
+import { createNodeSqliteDatabase, isNodeRuntime } from '@/services/nodeSqliteAdapter';
 import { OverviewRepository } from '@/services/overviewRepository';
 import { FocusSessionRepository } from '@/services/focusSessionRepository';
 import { LocalAssetRepository } from '@/services/localAssetRepository';
 import { LocalParsedDocumentRepository } from '@/services/localParsedDocumentRepository';
+import { ReviewRepository } from '@/services/reviewRepository';
 
-let db: LocalSqlDatabase | 'localstorage' | undefined;
-const localDatabaseRuntime = new LocalDatabaseRuntime<LocalSqlDatabase | 'localstorage'>();
+let db: LocalSqlDatabase | undefined;
+const localDatabaseRuntime = new LocalDatabaseRuntime<LocalSqlDatabase>();
 const localSqlQueue = new LocalSqlQueue();
 
-export const getLocalSqlDatabase = (): LocalSqlDatabase | 'localstorage' => {
+export const getLocalSqlDatabase = (): LocalSqlDatabase => {
   if (!db) throw new Error('LOCAL_DATABASE_NOT_INITIALIZED');
   return db;
 };
 
 export const localDb = {
-  async init() {
+  async init(): Promise<LocalSqlDatabase> {
     db = await localDatabaseRuntime.initialize(async () => {
-      if (!isTauriEnvironment()) {
-        console.warn('[SQLite PC] Not running in Tauri context, using localStorage fallback.');
-        return 'localstorage';
+      if (isTauriEnvironment()) {
+        const rawDatabase = await Database.load('sqlite:auralis.db') as LocalSqlDatabase;
+        await initializeLocalDatabasePool();
+        const loaded = serializeLocalSqlDatabase(rawDatabase, localSqlQueue);
+        await loaded.execute('PRAGMA journal_mode = WAL');
+        await loaded.execute('PRAGMA synchronous = NORMAL');
+        await loaded.execute('PRAGMA temp_store = MEMORY');
+        await loaded.execute('PRAGMA busy_timeout = 5000');
+        await createVersionedLocalSchema(loaded);
+        console.log('[SQLite PC] Database initialized and tables verified.');
+        return loaded;
       }
-      const rawDatabase = await Database.load('sqlite:auralis.db') as LocalSqlDatabase;
-      await initializeLocalDatabasePool();
-      const loaded = serializeLocalSqlDatabase(rawDatabase, localSqlQueue);
-      await loaded.execute('PRAGMA journal_mode = WAL');
-      await loaded.execute('PRAGMA synchronous = NORMAL');
-      await loaded.execute('PRAGMA temp_store = MEMORY');
-      await loaded.execute('PRAGMA busy_timeout = 5000');
-      await createVersionedLocalSchema(loaded);
-      console.log('[SQLite PC] Database initialized and tables verified.');
-      return loaded;
+      if (isNodeRuntime()) {
+        const loaded = await createNodeSqliteDatabase();
+        await createVersionedLocalSchema(loaded);
+        return loaded;
+      }
+      throw new Error('DESKTOP_TAURI_REQUIRED');
     });
     return db;
   },
@@ -47,12 +53,6 @@ export const localDb = {
 /** Returns the current owner/device-scoped resource repository. */
 export async function getLocalRepository(userId: string, serverDeviceId: string): Promise<LocalRepository> {
   const database = await localDb.init();
-  if (database === 'localstorage') {
-    return localDatabaseRuntime.getOrCreate(
-      `repository:${userId}:${serverDeviceId}`,
-      () => createLocalRepository(userId, serverDeviceId)
-    );
-  }
   return localDatabaseRuntime.getOrCreate(
     `repository:${userId}:${serverDeviceId}`,
     () => createLocalRepository(userId, serverDeviceId, {
@@ -72,52 +72,48 @@ export async function getDocumentProcessingJobRepository(
   serverDeviceId: string,
 ): Promise<DocumentProcessingJobRepository> {
   const database = await localDb.init();
-  if (database === 'localstorage') {
-    return localDatabaseRuntime.getOrCreate(
-      `document-jobs:${userId}:${serverDeviceId}`,
-      () => new DocumentProcessingJobRepository(userId, serverDeviceId),
-    );
-  }
   return localDatabaseRuntime.getOrCreate(
     `document-jobs:${userId}:${serverDeviceId}`,
-    () => new DocumentProcessingJobRepository(userId, serverDeviceId, { sql: database, schemaReady: Promise.resolve() }),
+    () => new DocumentProcessingJobRepository(userId, serverDeviceId, {
+      sql: database,
+      schemaReady: Promise.resolve(),
+    }),
   );
 }
 
 /** Returns the owner/device-scoped derived overview cache on the shared DB. */
 export async function getOverviewRepository(userId: string, serverDeviceId: string): Promise<OverviewRepository> {
   const database = await localDb.init();
-  if (database === 'localstorage') return new OverviewRepository(userId, serverDeviceId);
-  return new OverviewRepository(userId, serverDeviceId, { sql: database, schemaReady: Promise.resolve() });
+  return localDatabaseRuntime.getOrCreate(
+    `overviews:${userId}:${serverDeviceId}`,
+    () => new OverviewRepository(userId, serverDeviceId, {
+      sql: database,
+      schemaReady: Promise.resolve(),
+    }),
+  );
 }
 
 /** Returns the durable, owner/device-scoped Pomodoro runtime and focus outbox. */
 export async function getFocusSessionRepository(userId: string, serverDeviceId: string): Promise<FocusSessionRepository> {
   const database = await localDb.init();
-  if (database === 'localstorage') {
-    return localDatabaseRuntime.getOrCreate(
-      `focus-sessions:${userId}:${serverDeviceId}`,
-      () => new FocusSessionRepository(userId, serverDeviceId),
-    );
-  }
   return localDatabaseRuntime.getOrCreate(
     `focus-sessions:${userId}:${serverDeviceId}`,
-    () => new FocusSessionRepository(userId, serverDeviceId, { sql: database, schemaReady: Promise.resolve() }),
+    () => new FocusSessionRepository(userId, serverDeviceId, {
+      sql: database,
+      schemaReady: Promise.resolve(),
+    }),
   );
 }
 
 /** Returns the owner/device-scoped LocalAssetRepository on the shared DB. */
 export async function getLocalAssetRepository(userId: string, serverDeviceId: string): Promise<LocalAssetRepository> {
   const database = await localDb.init();
-  if (database === 'localstorage') {
-    return localDatabaseRuntime.getOrCreate(
-      `local-assets:${userId}:${serverDeviceId}`,
-      () => new LocalAssetRepository(userId, serverDeviceId),
-    );
-  }
   return localDatabaseRuntime.getOrCreate(
     `local-assets:${userId}:${serverDeviceId}`,
-    () => new LocalAssetRepository(userId, serverDeviceId, { sql: database, schemaReady: Promise.resolve() }),
+    () => new LocalAssetRepository(userId, serverDeviceId, {
+      sql: database,
+      schemaReady: Promise.resolve(),
+    }),
   );
 }
 
@@ -127,14 +123,23 @@ export async function getLocalParsedDocumentRepository(
   serverDeviceId: string,
 ): Promise<LocalParsedDocumentRepository> {
   const database = await localDb.init();
-  if (database === 'localstorage') {
-    return localDatabaseRuntime.getOrCreate(
-      `local-parsed-docs:${userId}:${serverDeviceId}`,
-      () => new LocalParsedDocumentRepository(userId, serverDeviceId),
-    );
-  }
   return localDatabaseRuntime.getOrCreate(
     `local-parsed-docs:${userId}:${serverDeviceId}`,
-    () => new LocalParsedDocumentRepository(userId, serverDeviceId, { sql: database, schemaReady: Promise.resolve() }),
+    () => new LocalParsedDocumentRepository(userId, serverDeviceId, {
+      sql: database,
+      schemaReady: Promise.resolve(),
+    }),
+  );
+}
+
+/** Returns the cached owner/device-scoped ReviewRepository on the shared DB. */
+export async function getReviewRepository(
+  userId: string,
+  serverDeviceId: string,
+): Promise<ReviewRepository> {
+  const database = await localDb.init();
+  return localDatabaseRuntime.getOrCreate(
+    `reviews:${userId}:${serverDeviceId}`,
+    () => new ReviewRepository(database),
   );
 }

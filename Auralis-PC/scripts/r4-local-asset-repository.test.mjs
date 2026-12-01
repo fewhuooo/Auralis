@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { register } from 'node:module'
-import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
+import { createTestSqlDatabase } from './helpers/sqliteTestAdapter.mjs'
 
 const srcRootUrl = new URL('../src/', import.meta.url).href
 const loaderCode = `
@@ -17,34 +17,13 @@ export async function resolve(specifier, context, nextResolve) {
 `
 register(`data:text/javascript;base64,${Buffer.from(loaderCode).toString('base64')}`, import.meta.url)
 
-const { createMemoryStorage } = await import('../src/services/localRepository.ts')
-const { createVersionedLocalSchema } = await import('../src/services/localSchema.ts')
 const { LocalAssetRepository, computeLocalAssetRelativePath } = await import('../src/services/localAssetRepository.ts')
-
-class TemporarySqlite {
-  constructor() {
-    this.database = new DatabaseSync(':memory:')
-  }
-
-  async execute(sql, bindValues = []) {
-    this.database.prepare(sql.replace(/\$\d+/g, '?')).run(...bindValues)
-  }
-
-  async select(sql, bindValues = []) {
-    return this.database.prepare(sql.replace(/\$\d+/g, '?')).all(...bindValues)
-  }
-
-  close() {
-    this.database.close()
-  }
-}
 
 const sampleSha = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
 
 test('local asset repository isolates user and device scopes in SQLite', async () => {
-  const sqlite = new TemporarySqlite()
+  const sqlite = await createTestSqlDatabase()
   try {
-    await createVersionedLocalSchema(sqlite)
 
     const repoA1 = new LocalAssetRepository('user-a', 'device-1', { sql: sqlite })
     const repoB1 = new LocalAssetRepository('user-b', 'device-1', { sql: sqlite })
@@ -79,9 +58,8 @@ test('local asset repository isolates user and device scopes in SQLite', async (
 })
 
 test('local asset file legal state transitions succeed and illegal transitions reject', async () => {
-  const sqlite = new TemporarySqlite()
+  const sqlite = await createTestSqlDatabase()
   try {
-    await createVersionedLocalSchema(sqlite)
     const repo = new LocalAssetRepository('user-a', 'device-1', { sql: sqlite })
 
     await repo.createAssetFile({
@@ -139,9 +117,8 @@ test('local asset file legal state transitions succeed and illegal transitions r
 })
 
 test('server asset ID mapping maps and queries accurately', async () => {
-  const sqlite = new TemporarySqlite()
+  const sqlite = await createTestSqlDatabase()
   try {
-    await createVersionedLocalSchema(sqlite)
     const repo = new LocalAssetRepository('user-a', 'device-1', { sql: sqlite })
 
     await repo.createAssetFile({
@@ -182,9 +159,8 @@ test('server asset ID mapping maps and queries accurately', async () => {
 })
 
 test('source drafts CRUD and server binding work with scope isolation', async () => {
-  const sqlite = new TemporarySqlite()
+  const sqlite = await createTestSqlDatabase()
   try {
-    await createVersionedLocalSchema(sqlite)
     const repo = new LocalAssetRepository('user-a', 'device-1', { sql: sqlite })
     const repoB = new LocalAssetRepository('user-b', 'device-1', { sql: sqlite })
 
@@ -224,9 +200,8 @@ test('source drafts CRUD and server binding work with scope isolation', async ()
 })
 
 test('source reference counting detects drafts, local resource records, and mutations', async () => {
-  const sqlite = new TemporarySqlite()
+  const sqlite = await createTestSqlDatabase()
   try {
-    await createVersionedLocalSchema(sqlite)
     const repo = new LocalAssetRepository('user-a', 'device-1', { sql: sqlite })
 
     await repo.createAssetFile({
@@ -306,9 +281,8 @@ test('source reference counting detects drafts, local resource records, and muta
 })
 
 test('sync job claim, retry scheduling, and completion work with time boundaries', async () => {
-  const sqlite = new TemporarySqlite()
+  const sqlite = await createTestSqlDatabase()
   try {
-    await createVersionedLocalSchema(sqlite)
     const repo = new LocalAssetRepository('user-a', 'device-1', { sql: sqlite })
 
     const job1 = await repo.enqueueSyncJob('asset-1')
@@ -355,59 +329,9 @@ test('sync job claim, retry scheduling, and completion work with time boundaries
   }
 })
 
-test('browser storage fallback supports asset files, drafts, jobs, and reference counting', async () => {
-  const storage = createMemoryStorage()
-  const repo = new LocalAssetRepository('user-a', 'device-1', { storage })
-  const repoB = new LocalAssetRepository('user-b', 'device-1', { storage })
-
-  await repo.createAssetFile({
-    localAssetId: 'asset-1',
-    relativePath: 'assets/user-a/asset-1/content.pdf',
-    originalName: 'test.pdf',
-    mimeType: 'application/pdf',
-    sizeBytes: 500,
-    sha256: sampleSha,
-    state: 'READY_LOCAL',
-  })
-
-  assert.ok(await repo.getAssetFile('asset-1'))
-  assert.equal(await repoB.getAssetFile('asset-1'), null)
-
-  // Transition
-  await repo.transitionAssetState('asset-1', 'SYNCING')
-  assert.equal((await repo.getAssetFile('asset-1'))?.state, 'SYNCING')
-
-  // Illegal transition
-  await assert.rejects(
-    () => repo.transitionAssetState('asset-1', 'STAGING'),
-    /LOCAL_ASSET_ILLEGAL_TRANSITION/
-  )
-
-  // Draft & reference counting
-  assert.equal(await repo.hasActiveSourceReferences('asset-1'), false)
-  await repo.createSourceDraft({
-    localSourceId: 'draft-1',
-    localAssetId: 'asset-1',
-    subjectId: 'subj-1',
-    title: 'Test Draft',
-    localContentRevision: 'rev-1',
-  })
-  assert.equal(await repo.hasActiveSourceReferences('asset-1'), true)
-  await repo.deleteSourceDraft('draft-1')
-  assert.equal(await repo.hasActiveSourceReferences('asset-1'), false)
-
-  // Sync job
-  const job = await repo.enqueueSyncJob('asset-1')
-  assert.equal(job.phase, 'PENDING')
-  const claimed = await repo.claimNextSyncJob('2026-09-16T12:00:00.000Z')
-  assert.ok(claimed)
-  assert.equal(claimed.phase, 'CREATING_REMOTE_ASSET')
-})
-
 test('SQLite relative_path is computed from logical identity and rejects absolute paths', async () => {
-  const sqlite = new TemporarySqlite()
+  const sqlite = await createTestSqlDatabase()
   try {
-    await createVersionedLocalSchema(sqlite)
     const repo = new LocalAssetRepository('user-a', 'device-1', { sql: sqlite })
 
     // 1. computeLocalAssetRelativePath helper
@@ -426,7 +350,7 @@ test('SQLite relative_path is computed from logical identity and rejects absolut
     assert.equal(file.relativePath, 'assets/user-a/asset-auto/content.pdf')
 
     // 3. Raw SQLite table verification: never persists absolute paths
-    const raw = sqlite.database
+    const raw = sqlite.raw
       .prepare('SELECT * FROM local_asset_files WHERE local_asset_id = ?')
       .get('asset-auto')
     assert.equal(raw.relative_path, 'assets/user-a/asset-auto/content.pdf')

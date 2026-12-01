@@ -19,7 +19,6 @@ import {
   type LocalResourceRow,
   type LocalSqlDatabase,
 } from '@/services/localSchema'
-import type { LocalStorageLike } from '@/types/localStorage'
 import { DOCUMENT_JOB_PHASES, type CreateDocumentProcessingJobInput, type DocumentJobPhase, type DocumentJobTransitionOptions, type DocumentProcessingJob } from '@/types/documentProcessing'
 import { withLocalAssetLifecycleLock } from '@/services/localAssetLifecycleLock'
 
@@ -96,8 +95,7 @@ export interface LocalSyncState {
 }
 
 export interface LocalRepositoryOptions {
-  storage?: LocalStorageLike
-  sql?: LocalSqlDatabase
+  sql: LocalSqlDatabase
   /** Resolves when the owning database facade has already created the current schema. */
   schemaReady?: Promise<void>
   now?: () => string
@@ -117,39 +115,13 @@ export class LocalConflictError extends Error {
   }
 }
 
-export function createMemoryStorage(): LocalStorageLike {
-  const values = new Map<string, string>()
-  return {
-    getItem: (key) => values.get(key) ?? null,
-    setItem: (key, value) => values.set(key, String(value)),
-    removeItem: (key) => values.delete(key),
-    key: (index) => Array.from(values.keys())[index] ?? null,
-    get length() {
-      return values.size
-    },
-  }
-}
-
-function browserStorage(): LocalStorageLike | undefined {
-  if (typeof window === 'undefined' || !window.localStorage) return undefined
-  return window.localStorage
-}
-
 function clone<T>(value: T): T {
   if (value === undefined || value === null) return value
   return JSON.parse(JSON.stringify(value)) as T
 }
 
-function encodePart(value: string): string {
-  return encodeURIComponent(value).replace(/%/g, '_')
-}
-
 function resourceKey(resourceType: string, resourceId: string): string {
   return `${resourceType}\u0000${resourceId}`
-}
-
-function isUnresolved(mutation: Pick<LocalMutation, 'status'>): boolean {
-  return ['pending', 'inflight', 'conflict', 'error'].includes(mutation.status)
 }
 
 function isKnowledgeBlockUpdateConflict(mutation: LocalMutation): boolean {
@@ -479,12 +451,6 @@ function projectKnowledgeBlockConflictResolution(
     syncStatus: input.retryId ? 'pending' : 'synced' }
 }
 
-interface StoredBrowserState {
-  resources: Array<LocalEntity<unknown>>
-  mutations: LocalMutation[]
-  sync: LocalSyncState
-}
-
 const DEFAULT_SYNC_STATE: LocalSyncState = {
   cursor: null,
   resetRequired: false,
@@ -495,79 +461,34 @@ export class LocalRepository {
   readonly userId: string
   readonly serverDeviceId: string
 
-  private readonly storage: LocalStorageLike
-  private readonly sql?: LocalSqlDatabase
+  private readonly sql: LocalSqlDatabase
   private readonly schemaReady?: Promise<void>
   private readonly now: () => string
   private readonly idFactory: () => string
-  private readonly namespace: string
   private sqlReady: Promise<void> | null = null
 
-  constructor(userId: string, serverDeviceId: string, options: LocalRepositoryOptions = {}) {
+  constructor(userId: string, serverDeviceId: string, options: LocalRepositoryOptions) {
     if (!userId.trim()) throw new Error('LocalRepository requires a userId')
     if (!serverDeviceId.trim()) throw new Error('LocalRepository requires a serverDeviceId')
-    if (options.sql && options.storage) {
-      throw new Error('LocalRepository accepts either sql or storage, not both')
-    }
+    if (!options?.sql) throw new Error('LocalRepository requires sql')
     this.userId = userId
     this.serverDeviceId = serverDeviceId
     this.sql = options.sql
     this.schemaReady = options.schemaReady
-    this.storage = options.storage ?? browserStorage() ?? createMemoryStorage()
     this.now = options.now ?? (() => new Date().toISOString())
     this.idFactory = options.idFactory ?? (() => globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`)
-    this.namespace = `auralis:v2:${encodePart(userId)}:${encodePart(serverDeviceId)}`
   }
 
   private async ensureSql(): Promise<void> {
-    if (!this.sql) return
     if (!this.sqlReady) {
       this.sqlReady = this.schemaReady ?? createVersionedLocalSchema(this.sql)
     }
     await this.sqlReady
   }
 
-  private stateKey(): string {
-    return `${this.namespace}:state`
-  }
-
-  private readBrowserState(): StoredBrowserState {
-    const raw = this.storage.getItem(this.stateKey())
-    if (!raw) {
-      return { resources: [], mutations: [], sync: { ...DEFAULT_SYNC_STATE } }
-    }
-    try {
-      const parsed = JSON.parse(raw) as Partial<StoredBrowserState>
-      return {
-        resources: Array.isArray(parsed.resources) ? parsed.resources : [],
-        mutations: Array.isArray(parsed.mutations) ? parsed.mutations : [],
-        sync: { ...DEFAULT_SYNC_STATE, ...(parsed.sync ?? {}) },
-      }
-    } catch {
-      return { resources: [], mutations: [], sync: { ...DEFAULT_SYNC_STATE } }
-    }
-  }
-
-  private writeBrowserState(state: StoredBrowserState): void {
-    this.storage.setItem(this.stateKey(), JSON.stringify(state))
-  }
-
-  private withBrowserStateLock<T>(operation: () => Promise<T> | T): Promise<T> {
-    // The browser fallback stores one whole repository state; every read-modify-write requires the same cross-tab lock.
-    if (typeof window === 'undefined') return Promise.resolve().then(operation)
-    const locks = typeof navigator === 'undefined' ? undefined : navigator.locks
-    if (!locks) {
-      return Promise.reject(Object.assign(
-        new Error('Browser local storage writes require the Web Locks API'),
-        { code: 'LOCAL_STORAGE_LOCK_UNAVAILABLE' },
-      ))
-    }
-    return locks.request(`${this.namespace}:repository-state`, { mode: 'exclusive' }, async () => operation())
-  }
-
   private async readSql<T>(resourceType: string, resourceId: string): Promise<LocalEntity<T> | null> {
     await this.ensureSql()
-    const rows = await this.sql!.select<LocalResourceRow>(
+    const rows = await this.sql.select<LocalResourceRow>(
       `SELECT resource_id, resource_type, user_id, version, deleted_at, sync_status, payload
        FROM local_resource_records
        WHERE user_id = $1 AND resource_type = $2 AND resource_id = $3`,
@@ -578,7 +499,7 @@ export class LocalRepository {
 
   private async runSqlTransaction<T>(operation: (transaction: LocalSqlDatabase) => Promise<T>): Promise<T> {
     await this.ensureSql()
-    const database = this.sql!
+    const database = this.sql
     if (database.transaction) return database.transaction(operation)
     await database.execute('BEGIN IMMEDIATE')
     try {
@@ -606,39 +527,26 @@ export class LocalRepository {
   }
 
   async read<T>(resourceType: string, resourceId: string): Promise<LocalEntity<T> | null> {
-    if (this.sql) return this.readSql<T>(resourceType, resourceId)
-    const state = this.readBrowserState()
-    const found = state.resources.find(
-      (item) => item.userId === this.userId && item.resourceType === resourceType && item.id === resourceId,
-    )
-    return found ? clone(found) as LocalEntity<T> : null
+    return this.readSql<T>(resourceType, resourceId)
   }
 
   async list<T = unknown>(resourceType?: string, options: LocalListOptions = {}): Promise<LocalEntity<T>[]> {
     const includeDeleted = options.includeDeleted ?? true
-    if (this.sql) {
-      await this.ensureSql()
-      const clauses = ['user_id = $1']
-      const params: unknown[] = [this.userId]
-      if (resourceType) {
-        clauses.push(`resource_type = $${params.length + 1}`)
-        params.push(resourceType)
-      }
-      if (!includeDeleted) clauses.push('deleted_at IS NULL')
-      const rows = await this.sql.select<LocalResourceRow>(
-        `SELECT resource_id, resource_type, user_id, version, deleted_at, sync_status, payload
-         FROM local_resource_records WHERE ${clauses.join(' AND ')}
-         ORDER BY resource_type ASC, resource_id ASC`,
-        params,
-      )
-      return rows.map((row) => resourceFromRow<T>(row))
+    await this.ensureSql()
+    const clauses = ['user_id = $1']
+    const params: unknown[] = [this.userId]
+    if (resourceType) {
+      clauses.push(`resource_type = $${params.length + 1}`)
+      params.push(resourceType)
     }
-    const state = this.readBrowserState()
-    return state.resources
-      .filter((item) => item.userId === this.userId)
-      .filter((item) => !resourceType || item.resourceType === resourceType)
-      .filter((item) => includeDeleted || item.deletedAt === null)
-      .map((item) => clone(item) as LocalEntity<T>)
+    if (!includeDeleted) clauses.push('deleted_at IS NULL')
+    const rows = await this.sql.select<LocalResourceRow>(
+      `SELECT resource_id, resource_type, user_id, version, deleted_at, sync_status, payload
+       FROM local_resource_records WHERE ${clauses.join(' AND ')}
+       ORDER BY resource_type ASC, resource_id ASC`,
+      params,
+    )
+    return rows.map((row) => resourceFromRow<T>(row))
   }
 
   private assertBaseVersion(
@@ -693,80 +601,43 @@ export class LocalRepository {
     const keys = items.map((item) => resourceKey(item.resourceType, item.resourceId))
     if (new Set(keys).size !== keys.length) throw new Error('Synced batch contains duplicate resources')
 
-    if (this.sql) {
-      return this.runSqlTransaction(async (database) => {
-        const resourcePredicates = items.map((_, index) =>
-          `(resource_type = $${index * 2 + 2} AND resource_id = $${index * 2 + 3})`)
-        const unresolved = await database.select<Pick<LocalMutationRow, 'resource_type' | 'resource_id'>>(
-          `SELECT resource_type, resource_id FROM local_mutations
-           WHERE user_id = $1 AND status IN ('pending', 'inflight', 'conflict', 'error')
-             AND (${resourcePredicates.join(' OR ')})`,
-          [this.userId, ...items.flatMap((item) => [item.resourceType, item.resourceId])],
-        )
-        if (unresolved.length > 0) return false
+    return this.runSqlTransaction(async (database) => {
+      const resourcePredicates = items.map((_, index) =>
+        `(resource_type = $${index * 2 + 2} AND resource_id = $${index * 2 + 3})`)
+      const unresolved = await database.select<Pick<LocalMutationRow, 'resource_type' | 'resource_id'>>(
+        `SELECT resource_type, resource_id FROM local_mutations
+         WHERE user_id = $1 AND status IN ('pending', 'inflight', 'conflict', 'error')
+           AND (${resourcePredicates.join(' OR ')})`,
+        [this.userId, ...items.flatMap((item) => [item.resourceType, item.resourceId])],
+      )
+      if (unresolved.length > 0) return false
 
-        const currentRows = await database.select<Pick<LocalResourceRow, 'resource_type' | 'resource_id' | 'version' | 'deleted_at'>>(
-          `SELECT resource_type, resource_id, version, deleted_at FROM local_resource_records
-           WHERE user_id = $1 AND (${resourcePredicates.join(' OR ')})`,
-          [this.userId, ...items.flatMap((item) => [item.resourceType, item.resourceId])]
-        )
-        const currentMap = new Map(currentRows.map(row => [resourceKey(row.resource_type, row.resource_id), row]))
-
-        for (const item of items) {
-          const current = currentMap.get(resourceKey(item.resourceType, item.resourceId))
-          const staleVersion = current !== undefined && item.version < current.version
-          const wouldClearTombstone = current !== undefined && current.deleted_at !== null && item.deletedAt === null
-          const accept = !staleVersion && !wouldClearTombstone
-          if (!accept) continue
-
-          await database.execute(
-            `INSERT INTO local_resource_records
-              (user_id, resource_type, resource_id, version, deleted_at, sync_status, payload)
-             VALUES ($1, $2, $3, $4, $5, 'synced', $6)
-             ON CONFLICT (user_id, resource_type, resource_id) DO UPDATE SET
-              version = excluded.version,
-              deleted_at = excluded.deleted_at,
-              sync_status = excluded.sync_status,
-              payload = excluded.payload`,
-            [this.userId, item.resourceType, item.resourceId, item.version, item.deletedAt, JSON.stringify(item.value)],
-          )
-        }
-        return true
-      })
-    }
-
-    return this.withBrowserStateLock(() => {
-      const state = this.readBrowserState()
-      const keysToWrite = new Set(keys)
-      if (state.mutations.some((mutation) => mutation.userId === this.userId
-        && ['pending', 'inflight', 'conflict', 'error'].includes(mutation.status)
-        && keysToWrite.has(resourceKey(mutation.resourceType, mutation.resourceId)))) {
-        return false
-      }
+      const currentRows = await database.select<Pick<LocalResourceRow, 'resource_type' | 'resource_id' | 'version' | 'deleted_at'>>(
+        `SELECT resource_type, resource_id, version, deleted_at FROM local_resource_records
+         WHERE user_id = $1 AND (${resourcePredicates.join(' OR ')})`,
+        [this.userId, ...items.flatMap((item) => [item.resourceType, item.resourceId])]
+      )
+      const currentMap = new Map(currentRows.map(row => [resourceKey(row.resource_type, row.resource_id), row]))
 
       for (const item of items) {
-        const index = state.resources.findIndex((resource) => resource.userId === this.userId
-          && resource.resourceType === item.resourceType && resource.id === item.resourceId)
-        const current = index >= 0 ? state.resources[index] : undefined
-
+        const current = currentMap.get(resourceKey(item.resourceType, item.resourceId))
         const staleVersion = current !== undefined && item.version < current.version
-        const wouldClearTombstone = current !== undefined && current.deletedAt !== null && item.deletedAt === null
+        const wouldClearTombstone = current !== undefined && current.deleted_at !== null && item.deletedAt === null
         const accept = !staleVersion && !wouldClearTombstone
         if (!accept) continue
 
-        const entity: LocalEntity<T> = {
-          id: item.resourceId,
-          resourceType: item.resourceType,
-          userId: this.userId,
-          version: item.version,
-          deletedAt: item.deletedAt,
-          syncStatus: 'synced',
-          value: clone(item.value),
-        }
-        if (index >= 0) state.resources[index] = entity as LocalEntity<unknown>
-        else state.resources.push(entity as LocalEntity<unknown>)
+        await database.execute(
+          `INSERT INTO local_resource_records
+            (user_id, resource_type, resource_id, version, deleted_at, sync_status, payload)
+           VALUES ($1, $2, $3, $4, $5, 'synced', $6)
+           ON CONFLICT (user_id, resource_type, resource_id) DO UPDATE SET
+            version = excluded.version,
+            deleted_at = excluded.deleted_at,
+            sync_status = excluded.sync_status,
+            payload = excluded.payload`,
+          [this.userId, item.resourceType, item.resourceId, item.version, item.deletedAt, JSON.stringify(item.value)],
+        )
       }
-      this.writeBrowserState(state)
       return true
     })
   }
@@ -777,82 +648,46 @@ export class LocalRepository {
     value: T,
     options: { version: number; deletedAt: string | null; syncStatus: 'synced' },
   ): Promise<boolean> {
-    if (this.sql) {
-      return this.runSqlTransaction(async (database) => {
-        const unresolved = await database.select<LocalMutationRow>(
-          `SELECT client_mutation_id, user_id, resource_type, resource_id, mutation_type, base_version,
-                  payload, status, created_at, error, in_flight_at, remote_payload, remote_version
-           FROM local_mutations
-           WHERE user_id = $1 AND resource_type = $2 AND resource_id = $3
-             AND status IN ('pending', 'inflight', 'conflict', 'error')`,
-          [this.userId, resourceType, resourceId],
-        )
-        if (unresolved.length > 0) {
-          const remote = conflictSnapshotForResource(resourceType, value, resourceId)
-          if (!remote || remote.version !== options.version) return false
-          const conflicts = unresolved.map(mutationFromRow).filter((mutation) =>
-            canCaptureResourceConflict(resourceType, mutation, options.deletedAt))
-          const newer = conflicts.filter((mutation) => remote.version > (mutation.remoteVersion ?? -1))
-          for (const mutation of newer) {
-            await database.execute(
-              `UPDATE local_mutations SET remote_payload = $1, remote_version = $2
-               WHERE user_id = $3 AND client_mutation_id = $4`,
-              [JSON.stringify({ ...remote, deletedAt: options.deletedAt }), remote.version, this.userId, mutation.clientMutationId],
-            )
-          }
-          return newer.length > 0
-        }
-        if (resourceType === 'KNOWLEDGE_BLOCK') {
-          const rows = await database.select<{ version: number }>(
-            `SELECT version FROM local_resource_records WHERE user_id = $1 AND resource_type = $2 AND resource_id = $3`,
-            [this.userId, resourceType, resourceId],
-          )
-          if (rows[0] && rows[0].version > options.version) return false
-        }
-        await database.execute(
-          `INSERT INTO local_resource_records
-            (user_id, resource_type, resource_id, version, deleted_at, sync_status, payload)
-           VALUES ($1, $2, $3, $4, $5, $6, $7)
-           ON CONFLICT (user_id, resource_type, resource_id) DO UPDATE SET
-            version = excluded.version, deleted_at = excluded.deleted_at,
-            sync_status = excluded.sync_status, payload = excluded.payload`,
-          [this.userId, resourceType, resourceId, options.version, options.deletedAt, options.syncStatus, JSON.stringify(value)],
-        )
-        return true
-      })
-    }
-
-    return this.withBrowserStateLock(() => {
-      const state = this.readBrowserState()
-      const unresolved = state.mutations.filter((item) => item.userId === this.userId && item.resourceType === resourceType
-        && item.resourceId === resourceId && isUnresolved(item))
+    return this.runSqlTransaction(async (database) => {
+      const unresolved = await database.select<LocalMutationRow>(
+        `SELECT client_mutation_id, user_id, resource_type, resource_id, mutation_type, base_version,
+                payload, status, created_at, error, in_flight_at, remote_payload, remote_version
+         FROM local_mutations
+         WHERE user_id = $1 AND resource_type = $2 AND resource_id = $3
+           AND status IN ('pending', 'inflight', 'conflict', 'error')`,
+        [this.userId, resourceType, resourceId],
+      )
       if (unresolved.length > 0) {
         const remote = conflictSnapshotForResource(resourceType, value, resourceId)
         if (!remote || remote.version !== options.version) return false
-        const newer = unresolved.filter((mutation) =>
-          canCaptureResourceConflict(resourceType, mutation, options.deletedAt) && remote.version > (mutation.remoteVersion ?? -1))
-        if (newer.length === 0) return false
+        const conflicts = unresolved.map(mutationFromRow).filter((mutation) =>
+          canCaptureResourceConflict(resourceType, mutation, options.deletedAt))
+        const newer = conflicts.filter((mutation) => remote.version > (mutation.remoteVersion ?? -1))
         for (const mutation of newer) {
-          mutation.remoteVersion = remote.version
-          mutation.remoteValue = { ...remote, deletedAt: options.deletedAt }
+          await database.execute(
+            `UPDATE local_mutations SET remote_payload = $1, remote_version = $2
+             WHERE user_id = $3 AND client_mutation_id = $4`,
+            [JSON.stringify({ ...remote, deletedAt: options.deletedAt }), remote.version, this.userId, mutation.clientMutationId],
+          )
         }
-        this.writeBrowserState(state)
-        return true
+        return newer.length > 0
       }
-      const entity: LocalEntity<T> = {
-        id: resourceId,
-        resourceType,
-        userId: this.userId,
-        version: options.version,
-        deletedAt: options.deletedAt,
-        syncStatus: options.syncStatus,
-        value: clone(value),
+      if (resourceType === 'KNOWLEDGE_BLOCK') {
+        const rows = await database.select<{ version: number }>(
+          `SELECT version FROM local_resource_records WHERE user_id = $1 AND resource_type = $2 AND resource_id = $3`,
+          [this.userId, resourceType, resourceId],
+        )
+        if (rows[0] && rows[0].version > options.version) return false
       }
-      const index = state.resources.findIndex((item) => item.userId === this.userId && item.resourceType === resourceType && item.id === resourceId)
-      if (resourceType === 'KNOWLEDGE_BLOCK' && index >= 0 && state.resources[index].version > options.version) return false
-      if (index >= 0) state.resources[index] = entity as LocalEntity<unknown>
-      else state.resources.push(entity as LocalEntity<unknown>)
-      this.writeBrowserState(state)
+      await database.execute(
+        `INSERT INTO local_resource_records
+          (user_id, resource_type, resource_id, version, deleted_at, sync_status, payload)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
+         ON CONFLICT (user_id, resource_type, resource_id) DO UPDATE SET
+          version = excluded.version, deleted_at = excluded.deleted_at,
+          sync_status = excluded.sync_status, payload = excluded.payload`,
+        [this.userId, resourceType, resourceId, options.version, options.deletedAt, options.syncStatus, JSON.stringify(value)],
+      )
       return true
     })
   }
@@ -864,30 +699,6 @@ export class LocalRepository {
     value: T,
     options: LocalWriteOptions = {},
   ): Promise<LocalEntity<T>> {
-    if (!this.sql) {
-      return this.withBrowserStateLock(() => {
-        const state = this.readBrowserState()
-        const existing = state.resources.find((item) => item.userId === this.userId
-          && item.resourceType === resourceType && item.id === resourceId) ?? null
-        this.assertBaseVersion(existing, options.baseVersion, resourceType, resourceId)
-        const entity: LocalEntity<T> = {
-          id: resourceId,
-          resourceType,
-          userId: this.userId,
-          version: options.version ?? existing?.version ?? 0,
-          deletedAt: options.deletedAt === undefined ? existing?.deletedAt ?? null : options.deletedAt,
-          syncStatus: options.syncStatus ?? existing?.syncStatus ?? 'synced',
-          value: clone(value),
-        }
-        const index = state.resources.findIndex((item) => item.userId === this.userId
-          && item.resourceType === resourceType && item.id === resourceId)
-        if (index >= 0) state.resources[index] = entity as LocalEntity<unknown>
-        else state.resources.push(entity as LocalEntity<unknown>)
-        this.writeBrowserState(state)
-        return clone(entity)
-      })
-    }
-
     const existing = await this.read<unknown>(resourceType, resourceId)
     this.assertBaseVersion(existing, options.baseVersion, resourceType, resourceId)
     const entity: LocalEntity<T> = {
@@ -900,22 +711,19 @@ export class LocalRepository {
       value: clone(value),
     }
 
-    if (this.sql) {
-      await this.ensureSql()
-      await this.sql.execute(
-        `INSERT INTO local_resource_records
-          (user_id, resource_type, resource_id, version, deleted_at, sync_status, payload)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)
-         ON CONFLICT (user_id, resource_type, resource_id) DO UPDATE SET
-          version = excluded.version,
-          deleted_at = excluded.deleted_at,
-          sync_status = excluded.sync_status,
-          payload = excluded.payload`,
-        [this.userId, resourceType, resourceId, entity.version, entity.deletedAt, entity.syncStatus, JSON.stringify(entity.value)],
-      )
-      return entity
-    }
-    throw new Error('Browser repository write branch should be handled before SQL preparation')
+    await this.ensureSql()
+    await this.sql.execute(
+      `INSERT INTO local_resource_records
+        (user_id, resource_type, resource_id, version, deleted_at, sync_status, payload)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
+       ON CONFLICT (user_id, resource_type, resource_id) DO UPDATE SET
+        version = excluded.version,
+        deleted_at = excluded.deleted_at,
+        sync_status = excluded.sync_status,
+        payload = excluded.payload`,
+      [this.userId, resourceType, resourceId, entity.version, entity.deletedAt, entity.syncStatus, JSON.stringify(entity.value)],
+    )
+    return entity
   }
 
   async tombstone<T = unknown>(
@@ -967,52 +775,28 @@ export class LocalRepository {
       return [...directChildren, ...relations]
     }
 
-    if (this.sql) {
-      return this.runSqlTransaction(async (database) => {
-        const rows = await database.select<LocalResourceRow>(
-          `SELECT resource_id, resource_type, user_id, version, deleted_at, sync_status, payload
-           FROM local_resource_records
-           WHERE user_id = $1 AND resource_type IN ('SOURCE', 'KNOWLEDGE_BLOCK', 'TASK', 'RELATION', 'NOTE')`,
-          [this.userId],
-        )
-        const impacted = selectImpactedEntities(rows.map(resourceFromRow)).map((entity) => ({
-          ...entity,
-          resourceType: entity.resourceType as LocalSubjectCascadeResource['resourceType'],
-        }))
-        for (const entity of impacted) {
-          await database.execute(
-            `UPDATE local_resource_records SET deleted_at = $1, sync_status = 'synced'
-             WHERE user_id = $2 AND resource_type = $3 AND resource_id = $4`,
-            [deletedAt, this.userId, entity.resourceType, entity.id],
-          )
-          await database.execute(
-            `DELETE FROM local_mutations WHERE user_id = $1 AND resource_type = $2 AND resource_id = $3`,
-            [this.userId, entity.resourceType, entity.id],
-          )
-        }
-        return impacted
-      })
-    }
-
-    return this.withBrowserStateLock(() => {
-      const state = this.readBrowserState()
-      const matched = selectImpactedEntities(
-        state.resources.filter((entity) => entity.userId === this.userId),
+    return this.runSqlTransaction(async (database) => {
+      const rows = await database.select<LocalResourceRow>(
+        `SELECT resource_id, resource_type, user_id, version, deleted_at, sync_status, payload
+         FROM local_resource_records
+         WHERE user_id = $1 AND resource_type IN ('SOURCE', 'KNOWLEDGE_BLOCK', 'TASK', 'RELATION', 'NOTE')`,
+        [this.userId],
       )
-      // Preserve the prior marker in the returned value before mutating state
-      // so the coordinator can distinguish first fence from idempotent replay.
-      const impacted: LocalSubjectCascadeResource[] = matched.map((entity) => ({
-        ...clone(entity),
+      const impacted = selectImpactedEntities(rows.map(resourceFromRow)).map((entity) => ({
+        ...entity,
         resourceType: entity.resourceType as LocalSubjectCascadeResource['resourceType'],
       }))
-      const impactedKeys = new Set(matched.map((entity) => endpointKey(entity.resourceType, entity.id)))
-      for (const entity of matched) {
-        entity.deletedAt = deletedAt
-        entity.syncStatus = 'synced'
+      for (const entity of impacted) {
+        await database.execute(
+          `UPDATE local_resource_records SET deleted_at = $1, sync_status = 'synced'
+           WHERE user_id = $2 AND resource_type = $3 AND resource_id = $4`,
+          [deletedAt, this.userId, entity.resourceType, entity.id],
+        )
+        await database.execute(
+          `DELETE FROM local_mutations WHERE user_id = $1 AND resource_type = $2 AND resource_id = $3`,
+          [this.userId, entity.resourceType, entity.id],
+        )
       }
-      state.mutations = state.mutations.filter((mutation) => !(mutation.userId === this.userId
-        && impactedKeys.has(endpointKey(mutation.resourceType, mutation.resourceId))))
-      this.writeBrowserState(state)
       return impacted
     })
   }
@@ -1036,8 +820,7 @@ export class LocalRepository {
       throw new Error('Local mutation must target the committed resource')
     }
 
-    if (this.sql) {
-      return this.runSqlTransaction(async (database) => {
+    return this.runSqlTransaction(async (database) => {
         if (input.rejectIfNonPendingMutation) {
           const blocked = await database.select<LocalMutationRow>(
             `SELECT client_mutation_id, user_id, resource_type, resource_id, mutation_type, base_version,
@@ -1105,66 +888,11 @@ export class LocalRepository {
         await this.enqueueSqlMutation(database, mutation, input.expectedLocalVersion === mutation.baseVersion)
         return clone(entity)
       })
-    }
-
-    return this.withBrowserStateLock(() => {
-    const state = this.readBrowserState()
-    const resourceIndex = state.resources.findIndex(
-      (item) => item.userId === this.userId && item.resourceType === input.resourceType && item.id === input.resourceId,
-    )
-    const existing = resourceIndex >= 0 ? state.resources[resourceIndex] as LocalEntity<T> : null
-    if (input.expectedLocalVersion !== undefined || input.requireActiveResource) {
-      if (!existing) throw new LocalConflictError(null, `${input.resourceType}/${input.resourceId} no longer exists locally`)
-      if (input.requireActiveResource && existing.deletedAt !== null) {
-        throw new LocalConflictError(existing, `${input.resourceType}/${input.resourceId} is deleted`)
-      }
-      if (input.expectedLocalVersion !== undefined) {
-        this.assertBaseVersion(existing, input.expectedLocalVersion, input.resourceType, input.resourceId)
-      }
-      if ((mutation.resourceType === 'KNOWLEDGE_BLOCK' || mutation.resourceType === 'NOTE')
-        && mutation.mutationType === 'UPDATE' && existing.syncStatus === 'conflict') {
-        throw new LocalConflictError(existing, mutation.resourceType === 'NOTE' ? '请先处理此笔记的同步冲突。' : '请先处理此知识块的同步冲突。', true)
-      }
-    }
-    if (input.rejectIfNonPendingMutation && state.mutations.some((item) => item.userId === this.userId
-      && item.resourceType === input.resourceType && item.resourceId === input.resourceId
-      && ['inflight', 'conflict', 'error'].includes(item.status))) {
-      throw new LocalConflictError(null, `${input.resourceType}/${input.resourceId} has a non-pending local mutation`, true)
-    }
-    const entity: LocalEntity<T> = {
-      id: input.resourceId,
-      resourceType: input.resourceType,
-      userId: this.userId,
-      version: input.version,
-      deletedAt: input.deletedAt,
-      syncStatus: 'pending',
-      value: clone(input.value),
-    }
-    if (isOwnReceiptBaseline(existing, input, mutation) && state.mutations.some((item) => item.userId === this.userId
-      && item.resourceType === input.resourceType && item.resourceId === input.resourceId
-      && item.status === 'applied' && !item.error && item.baseVersion === mutation.baseVersion
-      && item.remoteVersion === existing.version && JSON.stringify(item.remoteValue) === JSON.stringify(existing.value))) {
-      advanceCrudVersion(mutation, entity, existing.version)
-    }
-    if (resourceIndex >= 0) state.resources[resourceIndex] = entity as LocalEntity<unknown>
-    else state.resources.push(entity as LocalEntity<unknown>)
-    this.enqueueBrowserMutation(state, mutation, input.expectedLocalVersion === mutation.baseVersion)
-    this.writeBrowserState(state)
-    return clone(entity)
-    })
   }
 
   async enqueueMutation(input: LocalMutationInput): Promise<LocalMutation> {
     const mutation = this.mutationFromInput(input)
-    if (this.sql) {
-      return this.runSqlTransaction((database) => this.enqueueSqlMutation(database, mutation))
-    }
-    return this.withBrowserStateLock(() => {
-      const state = this.readBrowserState()
-      const queued = this.enqueueBrowserMutation(state, mutation)
-      this.writeBrowserState(state)
-      return clone(queued)
-    })
+    return this.runSqlTransaction((database) => this.enqueueSqlMutation(database, mutation))
   }
 
   private async enqueueSqlMutation(database: LocalSqlDatabase, mutation: LocalMutation, checkedLocalVersion = false): Promise<LocalMutation> {
@@ -1190,69 +918,36 @@ export class LocalRepository {
     return queued
   }
 
-  private enqueueBrowserMutation(state: StoredBrowserState, mutation: LocalMutation, checkedLocalVersion = false): LocalMutation {
-    const existing = state.mutations.find((item) => item.userId === this.userId
-      && item.clientMutationId === mutation.clientMutationId)
-    if (existing) return existing
-    const queued = prepareCrudMutation(mutation, state.mutations.filter(
-      (item) => item.userId === this.userId && item.resourceType === mutation.resourceType && item.resourceId === mutation.resourceId
-        && (item.status === 'pending' || item.status === 'inflight'),
-    ), checkedLocalVersion)
-    const index = state.mutations.findIndex((item) => item.userId === this.userId && item.clientMutationId === queued.clientMutationId)
-    if (index < 0) {
-      state.mutations.push(queued)
-      return queued
-    }
-    state.mutations[index] = queued
-    return queued
-  }
-
   async listPending(resourceType?: string): Promise<LocalMutation[]> {
-    if (this.sql) {
-      await this.ensureSql()
-      const params: unknown[] = [this.userId]
-      const typeClause = resourceType ? ` AND resource_type = $2` : ''
-      if (resourceType) params.push(resourceType)
-      const rows = await this.sql.select<LocalMutationRow>(
-        `SELECT client_mutation_id, user_id, resource_type, resource_id, mutation_type,
-                base_version, payload, status, created_at, error
-         FROM local_mutations
-         WHERE user_id = $1 AND status = 'pending'${typeClause}
-         ORDER BY created_at ASC`,
-        params,
-      )
-      return rows.map(mutationFromRow)
-    }
-    const state = this.readBrowserState()
-    return state.mutations
-      .filter((item) => item.userId === this.userId && item.status === 'pending')
-      .filter((item) => !resourceType || item.resourceType === resourceType)
-      .sort((left, right) => left.createdAt.localeCompare(right.createdAt))
-      .map(clone)
+    await this.ensureSql()
+    const params: unknown[] = [this.userId]
+    const typeClause = resourceType ? ` AND resource_type = $2` : ''
+    if (resourceType) params.push(resourceType)
+    const rows = await this.sql.select<LocalMutationRow>(
+      `SELECT client_mutation_id, user_id, resource_type, resource_id, mutation_type,
+              base_version, payload, status, created_at, error
+       FROM local_mutations
+       WHERE user_id = $1 AND status = 'pending'${typeClause}
+       ORDER BY created_at ASC`,
+      params,
+    )
+    return rows.map(mutationFromRow)
   }
 
   async listUnresolved(resourceType?: string): Promise<LocalMutation[]> {
-    if (this.sql) {
-      await this.ensureSql()
-      const params: unknown[] = [this.userId]
-      const typeClause = resourceType ? ` AND resource_type = $2` : ''
-      if (resourceType) params.push(resourceType)
-      const rows = await this.sql.select<LocalMutationRow>(
-        `SELECT client_mutation_id, user_id, resource_type, resource_id, mutation_type,
-                base_version, payload, status, created_at, error, remote_payload, remote_version
-         FROM local_mutations
-          WHERE user_id = $1 AND status IN ('pending', 'inflight', 'conflict', 'error')${typeClause}
-         ORDER BY created_at ASC`,
-        params,
-      )
-      return rows.map(mutationFromRow)
-    }
-    const state = this.readBrowserState()
-    return state.mutations
-      .filter((item) => item.userId === this.userId && ['pending', 'inflight', 'conflict', 'error'].includes(item.status))
-      .filter((item) => !resourceType || item.resourceType === resourceType)
-      .sort((left, right) => left.createdAt.localeCompare(right.createdAt))
-      .map(clone)
+    await this.ensureSql()
+    const params: unknown[] = [this.userId]
+    const typeClause = resourceType ? ` AND resource_type = $2` : ''
+    if (resourceType) params.push(resourceType)
+    const rows = await this.sql.select<LocalMutationRow>(
+      `SELECT client_mutation_id, user_id, resource_type, resource_id, mutation_type,
+              base_version, payload, status, created_at, error, remote_payload, remote_version
+       FROM local_mutations
+        WHERE user_id = $1 AND status IN ('pending', 'inflight', 'conflict', 'error')${typeClause}
+       ORDER BY created_at ASC`,
+      params,
+    )
+    return rows.map(mutationFromRow)
   }
 
   async markApplied(
@@ -1260,37 +955,23 @@ export class LocalRepository {
     status: LocalMutationStatus = 'applied',
     error?: string,
   ): Promise<LocalMutation | null> {
-    if (this.sql) {
-      await this.ensureSql()
-      const rows = await this.sql.select<LocalMutationRow>(
-        `SELECT client_mutation_id, user_id, resource_type, resource_id, mutation_type,
-                base_version, payload, status, created_at, error
-         FROM local_mutations WHERE client_mutation_id = $1 AND user_id = $2`,
-        [clientMutationId, this.userId],
-      )
-      if (!rows[0]) return null
-      await this.sql.execute(
-        'UPDATE local_mutations SET status = $1, error = $2 WHERE client_mutation_id = $3 AND user_id = $4',
-        [status, error ?? null, clientMutationId, this.userId],
-      )
-      return {
-        ...mutationFromRow(rows[0]),
-        status,
-        ...(error ? { error } : {}),
-      }
+    await this.ensureSql()
+    const rows = await this.sql.select<LocalMutationRow>(
+      `SELECT client_mutation_id, user_id, resource_type, resource_id, mutation_type,
+              base_version, payload, status, created_at, error
+       FROM local_mutations WHERE client_mutation_id = $1 AND user_id = $2`,
+      [clientMutationId, this.userId],
+    )
+    if (!rows[0]) return null
+    await this.sql.execute(
+      'UPDATE local_mutations SET status = $1, error = $2 WHERE client_mutation_id = $3 AND user_id = $4',
+      [status, error ?? null, clientMutationId, this.userId],
+    )
+    return {
+      ...mutationFromRow(rows[0]),
+      status,
+      ...(error ? { error } : {}),
     }
-    return this.withBrowserStateLock(() => {
-      const state = this.readBrowserState()
-      const mutation = state.mutations.find(
-        (item) => item.clientMutationId === clientMutationId && item.userId === this.userId,
-      )
-      if (!mutation) return null
-      mutation.status = status
-      if (error) mutation.error = error
-      else delete mutation.error
-      this.writeBrowserState(state)
-      return clone(mutation)
-    })
   }
 
   async claimPending(limit: number): Promise<LocalMutation[]> {
@@ -1312,57 +993,37 @@ export class LocalRepository {
       }
       return claimed
     }
-    if (this.sql) {
-      return this.runSqlTransaction(async (database) => {
-        const rows = await database.select<LocalMutationRow>(
-          `SELECT client_mutation_id, user_id, resource_type, resource_id, mutation_type, base_version,
-                  payload, status, created_at, error, in_flight_at, remote_payload, remote_version
-           FROM local_mutations WHERE user_id = $1 AND status IN ('pending', 'inflight', 'conflict', 'error')
-           ORDER BY created_at ASC, client_mutation_id ASC`,
-          [this.userId],
+    return this.runSqlTransaction(async (database) => {
+      const rows = await database.select<LocalMutationRow>(
+        `SELECT client_mutation_id, user_id, resource_type, resource_id, mutation_type, base_version,
+                payload, status, created_at, error, in_flight_at, remote_payload, remote_version
+         FROM local_mutations WHERE user_id = $1 AND status IN ('pending', 'inflight', 'conflict', 'error')
+         ORDER BY created_at ASC, client_mutation_id ASC`,
+        [this.userId],
+      )
+      const claimed = selectClaimable(rows.map(mutationFromRow))
+      const claimedAt = this.now()
+      for (const mutation of claimed) {
+        await database.execute(
+          `UPDATE local_mutations SET status = 'inflight', in_flight_at = $1, payload = $2
+            WHERE user_id = $3 AND client_mutation_id = $4 AND status IN ('pending', 'inflight')`,
+          [claimedAt, JSON.stringify(mutation.payload), this.userId, mutation.clientMutationId],
         )
-        const claimed = selectClaimable(rows.map(mutationFromRow))
-        const claimedAt = this.now()
-        for (const mutation of claimed) {
-          await database.execute(
-            `UPDATE local_mutations SET status = 'inflight', in_flight_at = $1, payload = $2
-              WHERE user_id = $3 AND client_mutation_id = $4 AND status IN ('pending', 'inflight')`,
-            [claimedAt, JSON.stringify(mutation.payload), this.userId, mutation.clientMutationId],
-          )
-        }
-        return claimed.map((mutation) => ({ ...mutation, status: 'inflight' as const }))
-      })
-    }
-    return this.withBrowserStateLock(() => {
-      const state = this.readBrowserState()
-      const claimed = selectClaimable(state.mutations.filter((item) => item.userId === this.userId))
-      for (const mutation of claimed) mutation.status = 'inflight'
-      if (claimed.length > 0) this.writeBrowserState(state)
-      return claimed.map(clone)
+      }
+      return claimed.map((mutation) => ({ ...mutation, status: 'inflight' as const }))
     })
   }
 
   async releaseInflight(clientMutationIds: string[]): Promise<void> {
     if (clientMutationIds.length === 0) return
-    if (this.sql) {
-      await this.runSqlTransaction(async (database) => {
-        for (const clientMutationId of clientMutationIds) {
-          await database.execute(
-            `UPDATE local_mutations SET status = 'pending', in_flight_at = NULL
-             WHERE user_id = $1 AND client_mutation_id = $2 AND status = 'inflight'`,
-            [this.userId, clientMutationId],
-          )
-        }
-      })
-      return
-    }
-    return this.withBrowserStateLock(() => {
-      const state = this.readBrowserState()
-      const ids = new Set(clientMutationIds)
-      for (const mutation of state.mutations) {
-        if (mutation.userId === this.userId && ids.has(mutation.clientMutationId) && mutation.status === 'inflight') mutation.status = 'pending'
+    await this.runSqlTransaction(async (database) => {
+      for (const clientMutationId of clientMutationIds) {
+        await database.execute(
+          `UPDATE local_mutations SET status = 'pending', in_flight_at = NULL
+           WHERE user_id = $1 AND client_mutation_id = $2 AND status = 'inflight'`,
+          [this.userId, clientMutationId],
+        )
       }
-      this.writeBrowserState(state)
     })
   }
 
@@ -1374,8 +1035,7 @@ export class LocalRepository {
   }
 
   private async settleCrudMutation(input: LocalMutationSettlement): Promise<boolean> {
-    if (this.sql) {
-      return this.runSqlTransaction(async (database) => {
+    return this.runSqlTransaction(async (database) => {
         const rows = await database.select<LocalMutationRow>(
           `SELECT client_mutation_id, user_id, resource_type, resource_id, mutation_type, base_version,
                   payload, status, created_at, error, remote_payload, remote_version
@@ -1421,31 +1081,6 @@ export class LocalRepository {
         }
         return true
       })
-    }
-    return this.withBrowserStateLock(() => {
-      const state = this.readBrowserState()
-      const unresolved = state.mutations.filter((item) => item.userId === this.userId
-        && item.resourceType === input.resourceType && item.resourceId === input.resourceId && isUnresolved(item))
-      const mutation = unresolved.find((item) => item.clientMutationId === input.clientMutationId)
-      if (mutation?.status !== 'inflight' || mutation.mutationType !== input.mutationType) return false
-      const resourceIndex = state.resources.findIndex((item) => item.userId === this.userId
-        && item.resourceType === input.resourceType && item.id === input.resourceId)
-      const { resource, archiveRejection } = projectCrudSettlement(input, mutation,
-        unresolved.filter((item) => item !== mutation), state.resources[resourceIndex] ?? null, this.now())
-      mutation.status = archiveRejection ? 'rejected' : input.status
-      if (input.error) mutation.error = input.error
-      else delete mutation.error
-      if (input.remoteValue === undefined) delete mutation.remoteValue
-      else mutation.remoteValue = clone(input.remoteValue)
-      if (input.remoteVersion === undefined) delete mutation.remoteVersion
-      else mutation.remoteVersion = input.remoteVersion
-      if (resource) {
-        if (resourceIndex >= 0) state.resources[resourceIndex] = resource
-        else state.resources.push(resource)
-      }
-      this.writeBrowserState(state)
-      return true
-    })
   }
 
   async resolveKnowledgeBlockConflict(input: KnowledgeBlockConflictResolution): Promise<void> {
@@ -1455,51 +1090,34 @@ export class LocalRepository {
       payload: { baseVersion: input.remote.version, subjectId: value.subjectId, sourceId: value.sourceId,
         title: value.title, content: value.content, colorOverride: value.colorOverride },
     }) : null
-    if (this.sql) {
-      await this.runSqlTransaction(async (database) => {
-        const rows = await database.select<LocalMutationRow>(
-          `SELECT client_mutation_id, user_id, resource_type, resource_id, mutation_type, base_version,
-                  payload, status, created_at, error, remote_payload, remote_version
-           FROM local_mutations WHERE user_id = $1 AND resource_type = 'KNOWLEDGE_BLOCK' AND resource_id = $2
-             AND status IN ('pending', 'inflight', 'conflict', 'error')`,
-          [this.userId, input.blockId],
-        )
-        const resources = await database.select<LocalResourceRow>(
-          `SELECT resource_id, resource_type, user_id, version, deleted_at, sync_status, payload
-           FROM local_resource_records WHERE user_id = $1 AND resource_type = 'KNOWLEDGE_BLOCK' AND resource_id = $2`,
-          [this.userId, input.blockId],
-        )
-        const resource = projectKnowledgeBlockConflictResolution(input, rows.map(mutationFromRow),
-          resources[0] ? resourceFromRow<KnowledgeBlockView>(resources[0]) : null)
-        await database.execute(
-          `UPDATE local_resource_records SET version = $1, sync_status = $2, payload = $3, deleted_at = $4
-           WHERE user_id = $5 AND resource_type = 'KNOWLEDGE_BLOCK' AND resource_id = $6`,
-          [resource.version, resource.syncStatus, JSON.stringify(resource.value), resource.deletedAt, this.userId, input.blockId],
-        )
-        await database.execute(
-          `UPDATE local_mutations SET status = 'rejected'
-           WHERE user_id = $1 AND resource_type = 'KNOWLEDGE_BLOCK' AND resource_id = $2
-             AND status IN ('conflict', 'error')`,
-          [this.userId, input.blockId],
-        )
-        const retry = makeRetry(resource.value)
-        if (retry) await this.enqueueSqlMutation(database, retry)
-      })
-      return
-    }
-    await this.withBrowserStateLock(() => {
-      const state = this.readBrowserState()
-      const unresolved = state.mutations.filter((mutation) => mutation.userId === this.userId
-        && mutation.resourceType === 'KNOWLEDGE_BLOCK' && mutation.resourceId === input.blockId && isUnresolved(mutation))
-      const index = state.resources.findIndex((resource) => resource.userId === this.userId
-        && resource.resourceType === 'KNOWLEDGE_BLOCK' && resource.id === input.blockId)
-      const current = state.resources[index] as LocalEntity<KnowledgeBlockView> | undefined
-      const resource = projectKnowledgeBlockConflictResolution(input, unresolved, current ?? null)
-      state.resources[index] = resource
-      for (const mutation of unresolved) mutation.status = 'rejected'
+    await this.runSqlTransaction(async (database) => {
+      const rows = await database.select<LocalMutationRow>(
+        `SELECT client_mutation_id, user_id, resource_type, resource_id, mutation_type, base_version,
+                payload, status, created_at, error, remote_payload, remote_version
+         FROM local_mutations WHERE user_id = $1 AND resource_type = 'KNOWLEDGE_BLOCK' AND resource_id = $2
+           AND status IN ('pending', 'inflight', 'conflict', 'error')`,
+        [this.userId, input.blockId],
+      )
+      const resources = await database.select<LocalResourceRow>(
+        `SELECT resource_id, resource_type, user_id, version, deleted_at, sync_status, payload
+         FROM local_resource_records WHERE user_id = $1 AND resource_type = 'KNOWLEDGE_BLOCK' AND resource_id = $2`,
+        [this.userId, input.blockId],
+      )
+      const resource = projectKnowledgeBlockConflictResolution(input, rows.map(mutationFromRow),
+        resources[0] ? resourceFromRow<KnowledgeBlockView>(resources[0]) : null)
+      await database.execute(
+        `UPDATE local_resource_records SET version = $1, sync_status = $2, payload = $3, deleted_at = $4
+         WHERE user_id = $5 AND resource_type = 'KNOWLEDGE_BLOCK' AND resource_id = $6`,
+        [resource.version, resource.syncStatus, JSON.stringify(resource.value), resource.deletedAt, this.userId, input.blockId],
+      )
+      await database.execute(
+        `UPDATE local_mutations SET status = 'rejected'
+         WHERE user_id = $1 AND resource_type = 'KNOWLEDGE_BLOCK' AND resource_id = $2
+           AND status IN ('conflict', 'error')`,
+        [this.userId, input.blockId],
+      )
       const retry = makeRetry(resource.value)
-      if (retry) this.enqueueBrowserMutation(state, retry)
-      this.writeBrowserState(state)
+      if (retry) await this.enqueueSqlMutation(database, retry)
     })
   }
 
@@ -1520,51 +1138,34 @@ export class LocalRepository {
         sourceIngestionRevision: value.sourceIngestionRevision,
       },
     }) : null
-    if (this.sql) {
-      return this.runSqlTransaction(async (database) => {
-        const rows = await database.select<LocalMutationRow>(
-          `SELECT client_mutation_id, user_id, resource_type, resource_id, mutation_type, base_version,
-                  payload, status, created_at, error, remote_payload, remote_version
-           FROM local_mutations WHERE user_id = $1 AND resource_type = 'NOTE' AND resource_id = $2
-             AND status IN ('pending', 'inflight', 'conflict', 'error')`,
-          [this.userId, input.noteId],
-        )
-        const resources = await database.select<LocalResourceRow>(
-          `SELECT resource_id, resource_type, user_id, version, deleted_at, sync_status, payload
-           FROM local_resource_records WHERE user_id = $1 AND resource_type = 'NOTE' AND resource_id = $2`,
-          [this.userId, input.noteId],
-        )
-        const resource = projectNoteConflictResolution(input, rows.map(mutationFromRow),
-          resources[0] ? resourceFromRow<NoteView>(resources[0]) : null)
-        await database.execute(
-          `UPDATE local_resource_records SET version = $1, sync_status = $2, payload = $3, deleted_at = $4
-           WHERE user_id = $5 AND resource_type = 'NOTE' AND resource_id = $6`,
-          [resource.version, resource.syncStatus, JSON.stringify(resource.value), resource.deletedAt, this.userId, input.noteId],
-        )
-        await database.execute(
-          `UPDATE local_mutations SET status = 'rejected'
-           WHERE user_id = $1 AND resource_type = 'NOTE' AND resource_id = $2
-             AND status IN ('conflict', 'error')`,
-          [this.userId, input.noteId],
-        )
-        const retry = makeRetry(resource.value)
-        if (retry) await this.enqueueSqlMutation(database, retry)
-        return clone(resource)
-      })
-    }
-    return this.withBrowserStateLock(() => {
-      const state = this.readBrowserState()
-      const unresolved = state.mutations.filter((mutation) => mutation.userId === this.userId
-        && mutation.resourceType === 'NOTE' && mutation.resourceId === input.noteId && isUnresolved(mutation))
-      const index = state.resources.findIndex((resource) => resource.userId === this.userId
-        && resource.resourceType === 'NOTE' && resource.id === input.noteId)
-      const current = state.resources[index] as LocalEntity<NoteView> | undefined
-      const resource = projectNoteConflictResolution(input, unresolved, current ?? null)
-      state.resources[index] = resource
-      for (const mutation of unresolved) mutation.status = 'rejected'
+    return this.runSqlTransaction(async (database) => {
+      const rows = await database.select<LocalMutationRow>(
+        `SELECT client_mutation_id, user_id, resource_type, resource_id, mutation_type, base_version,
+                payload, status, created_at, error, remote_payload, remote_version
+         FROM local_mutations WHERE user_id = $1 AND resource_type = 'NOTE' AND resource_id = $2
+           AND status IN ('pending', 'inflight', 'conflict', 'error')`,
+        [this.userId, input.noteId],
+      )
+      const resources = await database.select<LocalResourceRow>(
+        `SELECT resource_id, resource_type, user_id, version, deleted_at, sync_status, payload
+         FROM local_resource_records WHERE user_id = $1 AND resource_type = 'NOTE' AND resource_id = $2`,
+        [this.userId, input.noteId],
+      )
+      const resource = projectNoteConflictResolution(input, rows.map(mutationFromRow),
+        resources[0] ? resourceFromRow<NoteView>(resources[0]) : null)
+      await database.execute(
+        `UPDATE local_resource_records SET version = $1, sync_status = $2, payload = $3, deleted_at = $4
+         WHERE user_id = $5 AND resource_type = 'NOTE' AND resource_id = $6`,
+        [resource.version, resource.syncStatus, JSON.stringify(resource.value), resource.deletedAt, this.userId, input.noteId],
+      )
+      await database.execute(
+        `UPDATE local_mutations SET status = 'rejected'
+         WHERE user_id = $1 AND resource_type = 'NOTE' AND resource_id = $2
+           AND status IN ('conflict', 'error')`,
+        [this.userId, input.noteId],
+      )
       const retry = makeRetry(resource.value)
-      if (retry) this.enqueueBrowserMutation(state, retry)
-      this.writeBrowserState(state)
+      if (retry) await this.enqueueSqlMutation(database, retry)
       return clone(resource)
     })
   }
@@ -1581,84 +1182,54 @@ export class LocalRepository {
     remoteVersion?: number
   }): Promise<boolean> {
     if (!input.clientMutationId.trim()) throw new Error('MUTATION_ID_REQUIRED')
-    if (this.sql) {
-      return this.runSqlTransaction(async (database) => {
-        const rows = await database.select<LocalMutationRow>(
-          `SELECT client_mutation_id, user_id, resource_type, resource_id, mutation_type, base_version,
-                  payload, status, created_at, error, in_flight_at, remote_payload, remote_version
-           FROM local_mutations WHERE user_id = $1 AND client_mutation_id = $2`,
-          [this.userId, input.clientMutationId],
-        )
-        const mutation = rows[0] ? mutationFromRow(rows[0]) : null
-        if (!mutation || mutation.resourceType !== 'SUBJECT' || mutation.mutationType !== 'DELETE'
-          || (mutation.status !== 'conflict' && mutation.status !== 'error')) return false
-        const newerWrites = await database.select<Record<string, unknown>>(
-          `SELECT client_mutation_id FROM local_mutations WHERE user_id = $1 AND resource_type = 'SUBJECT'
-             AND resource_id = $2 AND client_mutation_id <> $3 AND status IN ('pending', 'inflight', 'conflict', 'error') LIMIT 1`,
-          [this.userId, mutation.resourceId, input.clientMutationId],
-        )
-        if (newerWrites.length > 0) return false
-        const current = await database.select<LocalResourceRow>(
-          `SELECT resource_id, resource_type, user_id, version, deleted_at, sync_status, payload
-           FROM local_resource_records WHERE user_id = $1 AND resource_type = 'SUBJECT' AND resource_id = $2`,
-          [this.userId, mutation.resourceId],
-        )
-        if (current[0] && current[0].version > (input.remoteVersion ?? mutation.baseVersion)) return false
-        let restoredValue = input.remoteValue ?? (current[0] ? resourceFromRow(current[0]).value : { id: mutation.resourceId })
-        if (!restoredValue || typeof restoredValue !== 'object' || Array.isArray(restoredValue)) restoredValue = { id: mutation.resourceId }
-        await database.execute(
-          `INSERT INTO local_resource_records
-             (user_id, resource_type, resource_id, version, deleted_at, sync_status, payload)
-           VALUES ($1, 'SUBJECT', $2, $3, NULL, 'synced', $4)
-           ON CONFLICT (user_id, resource_type, resource_id) DO UPDATE SET
-             version = excluded.version, deleted_at = NULL, sync_status = 'synced', payload = excluded.payload`,
-          [this.userId, mutation.resourceId, input.remoteVersion ?? current[0]?.version ?? mutation.baseVersion, JSON.stringify(restoredValue)],
-        )
-        await database.execute(
-          `UPDATE local_mutations SET status = 'applied', error = $1, in_flight_at = NULL,
-             remote_payload = $2, remote_version = $3
-           WHERE user_id = $4 AND client_mutation_id = $5`,
-          ['SUBJECT_DELETE_REJECTED_RESTORED', JSON.stringify(restoredValue), input.remoteVersion ?? null, this.userId, input.clientMutationId],
-        )
-        // Keep the reset request in the same SQL transaction as restoring the
-        // parent and resolving its fence. A crash or failed snapshot must
-        // leave the next sync cycle on the authoritative snapshot path.
-        await database.execute(
-          `INSERT INTO sync_metadata (user_id, device_id, cursor, reset_required, schema_version)
-           VALUES ($1, $2, NULL, 1, $3)
-           ON CONFLICT (user_id, device_id) DO UPDATE SET
-             reset_required = 1, schema_version = excluded.schema_version`,
-          [this.userId, this.serverDeviceId, LOCAL_SCHEMA_VERSION],
-        )
-        return true
-      })
-    }
-    return this.withBrowserStateLock(() => {
-      const state = this.readBrowserState()
-      const mutation = state.mutations.find((item) => item.userId === this.userId && item.clientMutationId === input.clientMutationId)
+    return this.runSqlTransaction(async (database) => {
+      const rows = await database.select<LocalMutationRow>(
+        `SELECT client_mutation_id, user_id, resource_type, resource_id, mutation_type, base_version,
+                payload, status, created_at, error, in_flight_at, remote_payload, remote_version
+         FROM local_mutations WHERE user_id = $1 AND client_mutation_id = $2`,
+        [this.userId, input.clientMutationId],
+      )
+      const mutation = rows[0] ? mutationFromRow(rows[0]) : null
       if (!mutation || mutation.resourceType !== 'SUBJECT' || mutation.mutationType !== 'DELETE'
-        || (mutation.status !== 'conflict' && mutation.status !== 'error')
-        || state.mutations.some((item) => item.userId === this.userId && item.resourceType === 'SUBJECT'
-          && item.resourceId === mutation.resourceId && item !== mutation && isUnresolved(item))) return false
-      const resource = state.resources.find((item) => item.userId === this.userId && item.resourceType === 'SUBJECT' && item.id === mutation.resourceId)
-      if (resource && resource.version > (input.remoteVersion ?? mutation.baseVersion)) return false
-      const restoredValue = input.remoteValue && typeof input.remoteValue === 'object' && !Array.isArray(input.remoteValue)
-        ? clone(input.remoteValue) : clone(resource?.value ?? { id: mutation.resourceId })
-      if (resource) {
-        resource.value = restoredValue
-        resource.version = input.remoteVersion ?? resource.version
-        resource.deletedAt = null
-        resource.syncStatus = 'synced'
-      } else {
-        state.resources.push({ id: mutation.resourceId, resourceType: 'SUBJECT', userId: this.userId,
-          version: input.remoteVersion ?? mutation.baseVersion, deletedAt: null, syncStatus: 'synced', value: restoredValue })
-      }
-      mutation.status = 'applied'
-      mutation.error = 'SUBJECT_DELETE_REJECTED_RESTORED'
-      mutation.remoteValue = restoredValue
-      mutation.remoteVersion = input.remoteVersion
-      state.sync = { ...state.sync, resetRequired: true }
-      this.writeBrowserState(state)
+        || (mutation.status !== 'conflict' && mutation.status !== 'error')) return false
+      const newerWrites = await database.select<Record<string, unknown>>(
+        `SELECT client_mutation_id FROM local_mutations WHERE user_id = $1 AND resource_type = 'SUBJECT'
+           AND resource_id = $2 AND client_mutation_id <> $3 AND status IN ('pending', 'inflight', 'conflict', 'error') LIMIT 1`,
+        [this.userId, mutation.resourceId, input.clientMutationId],
+      )
+      if (newerWrites.length > 0) return false
+      const current = await database.select<LocalResourceRow>(
+        `SELECT resource_id, resource_type, user_id, version, deleted_at, sync_status, payload
+         FROM local_resource_records WHERE user_id = $1 AND resource_type = 'SUBJECT' AND resource_id = $2`,
+        [this.userId, mutation.resourceId],
+      )
+      if (current[0] && current[0].version > (input.remoteVersion ?? mutation.baseVersion)) return false
+      let restoredValue = input.remoteValue ?? (current[0] ? resourceFromRow(current[0]).value : { id: mutation.resourceId })
+      if (!restoredValue || typeof restoredValue !== 'object' || Array.isArray(restoredValue)) restoredValue = { id: mutation.resourceId }
+      await database.execute(
+        `INSERT INTO local_resource_records
+           (user_id, resource_type, resource_id, version, deleted_at, sync_status, payload)
+         VALUES ($1, 'SUBJECT', $2, $3, NULL, 'synced', $4)
+         ON CONFLICT (user_id, resource_type, resource_id) DO UPDATE SET
+           version = excluded.version, deleted_at = NULL, sync_status = 'synced', payload = excluded.payload`,
+        [this.userId, mutation.resourceId, input.remoteVersion ?? current[0]?.version ?? mutation.baseVersion, JSON.stringify(restoredValue)],
+      )
+      await database.execute(
+        `UPDATE local_mutations SET status = 'applied', error = $1, in_flight_at = NULL,
+           remote_payload = $2, remote_version = $3
+         WHERE user_id = $4 AND client_mutation_id = $5`,
+        ['SUBJECT_DELETE_REJECTED_RESTORED', JSON.stringify(restoredValue), input.remoteVersion ?? null, this.userId, input.clientMutationId],
+      )
+      // Keep the reset request in the same SQL transaction as restoring the
+      // parent and resolving its fence. A crash or failed snapshot must
+      // leave the next sync cycle on the authoritative snapshot path.
+      await database.execute(
+        `INSERT INTO sync_metadata (user_id, device_id, cursor, reset_required, schema_version)
+         VALUES ($1, $2, NULL, 1, $3)
+         ON CONFLICT (user_id, device_id) DO UPDATE SET
+           reset_required = 1, schema_version = excluded.schema_version`,
+        [this.userId, this.serverDeviceId, LOCAL_SCHEMA_VERSION],
+      )
       return true
     })
   }
@@ -1699,8 +1270,7 @@ export class LocalRepository {
     snapshotItem?: LocalSnapshotItem | null
   }): Promise<boolean> {
     if (!input.clientMutationId.trim()) throw new Error('MUTATION_ID_REQUIRED')
-    if (this.sql) {
-      return this.runSqlTransaction(async (database) => {
+    return this.runSqlTransaction(async (database) => {
         const rows = await database.select<LocalMutationRow>(
           `SELECT client_mutation_id, user_id, resource_type, resource_id, mutation_type, base_version,
                   payload, status, created_at, error, in_flight_at, remote_payload, remote_version
@@ -1773,219 +1343,103 @@ export class LocalRepository {
         )
         return true
       })
-    }
-    return this.withBrowserStateLock(() => {
-      const state = this.readBrowserState()
-      const mutation = state.mutations.find((item) => item.userId === this.userId && item.clientMutationId === input.clientMutationId)
-      if (!mutation || mutation.resourceType !== input.resourceType
-        || !input.allowedMutationTypes.has(mutation.mutationType)
-        || (mutation.status !== 'inflight' && mutation.status !== 'conflict' && mutation.status !== 'error')) return false
-      const otherUnresolved = state.mutations.filter((item) => item.userId === this.userId && item.resourceType === input.resourceType
-        && item.resourceId === mutation.resourceId && item !== mutation && isUnresolved(item))
-      const resource = state.resources.find((item) => item.userId === this.userId && item.resourceType === input.resourceType && item.id === mutation.resourceId)
-      const nextError = input.error ?? mutation.error
-      if (otherUnresolved.length > 0) {
-        const otherStatuses = otherUnresolved.map((item) => item.status)
-        if (resource) {
-          resource.syncStatus = otherStatuses.includes('pending') || otherStatuses.includes('inflight')
-            ? 'pending'
-            : otherStatuses.includes('conflict')
-              ? 'conflict'
-              : 'error'
-        }
-        if (input.snapshotItem) {
-          mutation.remoteValue = clone(input.snapshotItem.value)
-          mutation.remoteVersion = input.snapshotItem.version
-        }
-        if (nextError) mutation.error = nextError
-        else delete mutation.error
-        mutation.status = 'rejected'
-        this.writeBrowserState(state)
-        return true
-      }
-      if (input.snapshotItem) {
-        if (input.snapshotItem.resourceType !== input.resourceType || input.snapshotItem.resourceId !== mutation.resourceId) return false
-        if (resource && resource.version > input.snapshotItem.version) return false
-        const snapshotValue = clone(input.snapshotItem.value)
-        if (resource) {
-          resource.value = snapshotValue
-          resource.version = input.snapshotItem.version
-          resource.deletedAt = input.snapshotItem.deletedAt
-          resource.syncStatus = 'synced'
-        } else {
-          state.resources.push({
-            id: mutation.resourceId,
-            resourceType: input.resourceType,
-            userId: this.userId,
-            version: input.snapshotItem.version,
-            deletedAt: input.snapshotItem.deletedAt,
-            syncStatus: 'synced',
-            value: snapshotValue,
-          })
-        }
-        mutation.remoteValue = snapshotValue
-        mutation.remoteVersion = input.snapshotItem.version
-      } else if (resource) {
-        resource.deletedAt = resource.deletedAt ?? this.now()
-        resource.syncStatus = 'synced'
-      }
-      if (nextError) mutation.error = nextError
-      else delete mutation.error
-      mutation.status = 'rejected'
-      this.writeBrowserState(state)
-      return true
-    })
   }
 
   async getSyncState(): Promise<LocalSyncState> {
-    if (this.sql) {
-      await this.ensureSql()
-      const rows = await this.sql.select<Record<string, unknown>>(
-        `SELECT cursor, reset_required, schema_version FROM sync_metadata
-         WHERE user_id = $1 AND device_id = $2`,
-        [this.userId, this.serverDeviceId],
-      )
-      const row = rows[0]
-      return row
-        ? { cursor: row.cursor == null ? null : String(row.cursor), resetRequired: Boolean(row.reset_required), schemaVersion: Number(row.schema_version ?? LOCAL_SCHEMA_VERSION) }
-        : { ...DEFAULT_SYNC_STATE }
-    }
-    return clone(this.readBrowserState().sync)
+    await this.ensureSql()
+    const rows = await this.sql.select<Record<string, unknown>>(
+      `SELECT cursor, reset_required, schema_version FROM sync_metadata
+       WHERE user_id = $1 AND device_id = $2`,
+      [this.userId, this.serverDeviceId],
+    )
+    const row = rows[0]
+    return row
+      ? { cursor: row.cursor == null ? null : String(row.cursor), resetRequired: Boolean(row.reset_required), schemaVersion: Number(row.schema_version ?? LOCAL_SCHEMA_VERSION) }
+      : { ...DEFAULT_SYNC_STATE }
   }
 
   async saveCursor(cursor: string | null, resetRequired = false): Promise<LocalSyncState> {
     const state: LocalSyncState = { cursor, resetRequired, schemaVersion: LOCAL_SCHEMA_VERSION }
-    if (this.sql) {
-      await this.ensureSql()
-      await this.sql.execute(
-        `INSERT INTO sync_metadata (user_id, device_id, cursor, reset_required, schema_version)
-         VALUES ($1, $2, $3, $4, $5)
-         ON CONFLICT (user_id, device_id) DO UPDATE SET
-           cursor = excluded.cursor,
-           reset_required = excluded.reset_required,
-           schema_version = excluded.schema_version`,
-        [this.userId, this.serverDeviceId, cursor, resetRequired ? 1 : 0, LOCAL_SCHEMA_VERSION],
-      )
-      return state
-    }
-    return this.withBrowserStateLock(() => {
-      const browserState = this.readBrowserState()
-      browserState.sync = state
-      this.writeBrowserState(browserState)
-      return clone(state)
-    })
+    await this.ensureSql()
+    await this.sql.execute(
+      `INSERT INTO sync_metadata (user_id, device_id, cursor, reset_required, schema_version)
+       VALUES ($1, $2, $3, $4, $5)
+       ON CONFLICT (user_id, device_id) DO UPDATE SET
+         cursor = excluded.cursor,
+         reset_required = excluded.reset_required,
+         schema_version = excluded.schema_version`,
+      [this.userId, this.serverDeviceId, cursor, resetRequired ? 1 : 0, LOCAL_SCHEMA_VERSION],
+    )
+    return state
   }
 
   async replaceSnapshotPreservingPending(snapshot: LocalSnapshotItem[]): Promise<void> {
-    if (this.sql) {
-      await this.runSqlTransaction(async (database) => {
-        const mutationRows = await database.select<LocalMutationRow>(
-          `SELECT client_mutation_id, user_id, resource_type, resource_id, mutation_type,
-                  base_version, payload, status, created_at, error
-           FROM local_mutations
-           WHERE user_id = $1 AND status IN ('pending', 'inflight', 'conflict', 'error')
-           ORDER BY created_at ASC`,
-          [this.userId],
-        )
-        const pending = mutationRows.map(mutationFromRow)
-        const pendingKeys = new Set(pending.map((item) => resourceKey(item.resourceType, item.resourceId)))
-
-        const currentRows = await database.select<LocalResourceRow>(
-          `SELECT resource_id, resource_type, user_id, version, deleted_at, sync_status, payload
-           FROM local_resource_records WHERE user_id = $1`,
-          [this.userId],
-        )
-        const preserved = currentRows.map((row) => resourceFromRow(row))
-          .filter((item) => pendingKeys.has(resourceKey(item.resourceType, item.id)))
-        const replacement = [
-          ...snapshot
-            .filter((item) => !pendingKeys.has(resourceKey(item.resourceType, item.resourceId)))
-            .map((item) => ({
-              resourceType: item.resourceType,
-              resourceId: item.resourceId,
-              version: item.version,
-              deletedAt: item.deletedAt,
-              syncStatus: 'synced' as const,
-              value: item.value,
-            })),
-          ...preserved.map((item) => ({
-            resourceType: item.resourceType,
-            resourceId: item.id,
-            version: item.version,
-            deletedAt: item.deletedAt,
-            syncStatus: item.syncStatus,
-            value: item.value,
-          })),
-        ]
-
-        await database.execute('DELETE FROM local_resource_records WHERE user_id = $1', [this.userId])
-        for (const item of replacement) {
-          await database.execute(
-            `INSERT INTO local_resource_records
-              (user_id, resource_type, resource_id, version, deleted_at, sync_status, payload)
-             VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-            [this.userId, item.resourceType, item.resourceId, item.version, item.deletedAt,
-              item.syncStatus, JSON.stringify(item.value)],
-          )
-        }
-      })
-      return
-    }
-
-    return this.withBrowserStateLock(() => {
-      const state = this.readBrowserState()
-      const pending = state.mutations
-        .filter((item) => item.userId === this.userId && ['pending', 'inflight', 'conflict', 'error'].includes(item.status))
+    await this.runSqlTransaction(async (database) => {
+      const mutationRows = await database.select<LocalMutationRow>(
+        `SELECT client_mutation_id, user_id, resource_type, resource_id, mutation_type,
+                base_version, payload, status, created_at, error
+         FROM local_mutations
+         WHERE user_id = $1 AND status IN ('pending', 'inflight', 'conflict', 'error')
+         ORDER BY created_at ASC`,
+        [this.userId],
+      )
+      const pending = mutationRows.map(mutationFromRow)
       const pendingKeys = new Set(pending.map((item) => resourceKey(item.resourceType, item.resourceId)))
-      const preserved = state.resources.filter((item) => item.userId === this.userId
-        && pendingKeys.has(resourceKey(item.resourceType, item.id)))
-      state.resources = [
+
+      const currentRows = await database.select<LocalResourceRow>(
+        `SELECT resource_id, resource_type, user_id, version, deleted_at, sync_status, payload
+         FROM local_resource_records WHERE user_id = $1`,
+        [this.userId],
+      )
+      const preserved = currentRows.map((row) => resourceFromRow(row))
+        .filter((item) => pendingKeys.has(resourceKey(item.resourceType, item.id)))
+      const replacement = [
         ...snapshot
           .filter((item) => !pendingKeys.has(resourceKey(item.resourceType, item.resourceId)))
           .map((item) => ({
-            id: item.resourceId,
             resourceType: item.resourceType,
-            userId: this.userId,
+            resourceId: item.resourceId,
             version: item.version,
             deletedAt: item.deletedAt,
             syncStatus: 'synced' as const,
-            value: clone(item.value),
+            value: item.value,
           })),
-        ...preserved.map(clone),
+        ...preserved.map((item) => ({
+          resourceType: item.resourceType,
+          resourceId: item.id,
+          version: item.version,
+          deletedAt: item.deletedAt,
+          syncStatus: item.syncStatus,
+          value: item.value,
+        })),
       ]
-      this.writeBrowserState(state)
+
+      await database.execute('DELETE FROM local_resource_records WHERE user_id = $1', [this.userId])
+      for (const item of replacement) {
+        await database.execute(
+          `INSERT INTO local_resource_records
+            (user_id, resource_type, resource_id, version, deleted_at, sync_status, payload)
+           VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+          [this.userId, item.resourceType, item.resourceId, item.version, item.deletedAt,
+            item.syncStatus, JSON.stringify(item.value)],
+        )
+      }
     })
   }
 
   async resetOfflineStorage(): Promise<void> {
-    if (this.sql) {
-      await this.ensureSql()
-      await this.sql.execute('BEGIN')
-      try {
-        await this.sql.execute('DELETE FROM local_mutations WHERE user_id = $1', [this.userId])
-        await this.sql.execute('DELETE FROM local_resource_records WHERE user_id = $1', [this.userId])
-        await this.sql.execute(
-          `INSERT INTO sync_metadata (user_id, device_id, cursor, reset_required, schema_version)
-           VALUES ($1, $2, NULL, 1, $3)
-           ON CONFLICT (user_id, device_id) DO UPDATE SET
-             cursor = NULL,
-             reset_required = 1,
-             schema_version = excluded.schema_version`,
-          [this.userId, this.serverDeviceId, LOCAL_SCHEMA_VERSION],
-        )
-        await this.sql.execute('COMMIT')
-      } catch (error) {
-        await this.sql.execute('ROLLBACK').catch(() => {})
-        throw error
-      }
-      return
-    }
-    return this.withBrowserStateLock(() => {
-      const state = this.readBrowserState()
-      state.resources = []
-      state.mutations = []
-      state.sync = { cursor: null, resetRequired: true, schemaVersion: LOCAL_SCHEMA_VERSION }
-      this.writeBrowserState(state)
+    await this.runSqlTransaction(async (database) => {
+      await database.execute('DELETE FROM local_mutations WHERE user_id = $1', [this.userId])
+      await database.execute('DELETE FROM local_resource_records WHERE user_id = $1', [this.userId])
+      await database.execute(
+        `INSERT INTO sync_metadata (user_id, device_id, cursor, reset_required, schema_version)
+         VALUES ($1, $2, NULL, 1, $3)
+         ON CONFLICT (user_id, device_id) DO UPDATE SET
+           cursor = NULL,
+           reset_required = 1,
+           schema_version = excluded.schema_version`,
+        [this.userId, this.serverDeviceId, LOCAL_SCHEMA_VERSION],
+      )
     })
   }
 
@@ -2007,74 +1461,34 @@ const DOCUMENT_JOB_TRANSITIONS: Record<DocumentJobPhase, readonly DocumentJobPha
 }
 
 interface DocumentJobRepositoryOptions {
-  storage?: LocalStorageLike
-  sql?: LocalSqlDatabase
+  sql: LocalSqlDatabase
   schemaReady?: Promise<void>
   now?: () => string
-}
-
-function documentJobClone(job: DocumentProcessingJob): DocumentProcessingJob {
-  return clone(job)
-}
-
-function documentJobStorage(): LocalStorageLike {
-  if (typeof window !== 'undefined' && window.localStorage) return window.localStorage
-  return createMemoryStorage()
-}
-
-function documentJobKey(userId: string, serverDeviceId: string): string {
-  return `auralis:v5:document-jobs:${encodePart(userId)}:${encodePart(serverDeviceId)}`
 }
 
 export class DocumentProcessingJobRepository {
   readonly userId: string
   readonly serverDeviceId: string
 
-  private readonly storage: LocalStorageLike
-  private readonly sql?: LocalSqlDatabase
+  private readonly sql: LocalSqlDatabase
   private readonly schemaReady?: Promise<void>
   private readonly now: () => string
   private sqlReady: Promise<void> | null = null
 
-  constructor(userId: string, serverDeviceId: string, options: DocumentJobRepositoryOptions = {}) {
+  constructor(userId: string, serverDeviceId: string, options: DocumentJobRepositoryOptions) {
     if (!userId.trim()) throw new Error('DocumentProcessingJobRepository requires a userId')
     if (!serverDeviceId.trim()) throw new Error('DocumentProcessingJobRepository requires a serverDeviceId')
-    if (options.sql && options.storage) throw new Error('DocumentProcessingJobRepository accepts either sql or storage, not both')
+    if (!options?.sql) throw new Error('DocumentProcessingJobRepository requires sql')
     this.userId = userId
     this.serverDeviceId = serverDeviceId
     this.sql = options.sql
     this.schemaReady = options.schemaReady
-    this.storage = options.storage ?? documentJobStorage()
     this.now = options.now ?? (() => new Date().toISOString())
   }
 
   private async ensureSql(): Promise<void> {
-    if (!this.sql) return
     if (!this.sqlReady) this.sqlReady = this.schemaReady ?? createVersionedLocalSchema(this.sql)
     await this.sqlReady
-  }
-
-  private readBrowserJobs(): DocumentProcessingJob[] {
-    const currentKey = documentJobKey(this.userId, this.serverDeviceId)
-    const raw = this.storage.getItem(currentKey)
-    if (!raw) return []
-    try {
-      const jobs = JSON.parse(raw) as unknown
-      if (!Array.isArray(jobs)) return []
-      const normalized = jobs.map((job) => ({
-        ...(job as Record<string, unknown>),
-        ingestionRevision: String((job as Record<string, unknown>).ingestionRevision ?? ''),
-        checkpoint: normalizeDocumentJobCheckpoint((job as Record<string, unknown>).checkpoint),
-        payloadReceipt: sanitizeDocumentCacheReceipt((job as Record<string, unknown>).payloadReceipt) ?? null,
-      })) as DocumentProcessingJob[]
-      return normalized
-    } catch {
-      return []
-    }
-  }
-
-  private writeBrowserJobs(jobs: DocumentProcessingJob[]): void {
-    this.storage.setItem(documentJobKey(this.userId, this.serverDeviceId), JSON.stringify(jobs))
   }
 
   async create(input: CreateDocumentProcessingJobInput): Promise<DocumentProcessingJob> {
@@ -2098,105 +1512,78 @@ export class DocumentProcessingJobRepository {
       createdAt,
       updatedAt: createdAt,
     }
-    if (this.sql) {
-      await this.ensureSql()
-      const duplicate = await this.sql.select<{ job_id: string }>(
-        `SELECT job_id FROM document_processing_jobs
-         WHERE user_id = $1 AND device_id = $2 AND source_id = $3 AND ingestion_revision = $4`,
-        [this.userId, this.serverDeviceId, input.sourceId, input.ingestionRevision],
-      )
-      if (duplicate[0]) throw new Error('DOCUMENT_JOB_DUPLICATE_REVISION')
-      await this.sql.execute(
-        `INSERT INTO document_processing_jobs
-          (job_id, user_id, device_id, source_id, ingestion_revision, phase, attempt,
-          checkpoint_page, checkpoint_ordinal, checkpoint_json, payload_cache_id, payload_receipt_json,
-           error_code, error_detail, created_at, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
-        [job.jobId, job.userId, job.serverDeviceId, job.sourceId, job.ingestionRevision, job.phase, job.attempt,
-          job.checkpoint.pageNumber, job.checkpoint.blockOrdinal, null, null, null, null, null, job.createdAt, job.updatedAt],
-      )
-      return job
-    }
-    const jobs = this.readBrowserJobs()
-    if (jobs.some((existing) => existing.sourceId === job.sourceId && existing.ingestionRevision === job.ingestionRevision)) {
-      throw new Error('DOCUMENT_JOB_DUPLICATE_REVISION')
-    }
-    jobs.push(job)
-    this.writeBrowserJobs(jobs)
-    return documentJobClone(job)
+    await this.ensureSql()
+    const duplicate = await this.sql.select<{ job_id: string }>(
+      `SELECT job_id FROM document_processing_jobs
+       WHERE user_id = $1 AND device_id = $2 AND source_id = $3 AND ingestion_revision = $4`,
+      [this.userId, this.serverDeviceId, input.sourceId, input.ingestionRevision],
+    )
+    if (duplicate[0]) throw new Error('DOCUMENT_JOB_DUPLICATE_REVISION')
+    await this.sql.execute(
+      `INSERT INTO document_processing_jobs
+        (job_id, user_id, device_id, source_id, ingestion_revision, phase, attempt,
+        checkpoint_page, checkpoint_ordinal, checkpoint_json, payload_cache_id, payload_receipt_json,
+         error_code, error_detail, created_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
+      [job.jobId, job.userId, job.serverDeviceId, job.sourceId, job.ingestionRevision, job.phase, job.attempt,
+        job.checkpoint.pageNumber, job.checkpoint.blockOrdinal, null, null, null, null, null, job.createdAt, job.updatedAt],
+    )
+    return job
   }
 
   async get(jobId: string): Promise<DocumentProcessingJob | null> {
-    if (this.sql) {
-      await this.ensureSql()
-      const rows = await this.sql.select<DocumentProcessingJobRow>(
-        `SELECT job_id, user_id, device_id, source_id, ingestion_revision, phase, attempt,
-                checkpoint_page, checkpoint_ordinal, checkpoint_json, payload_cache_id, payload_receipt_json,
-                error_code, error_detail, created_at, updated_at
-         FROM document_processing_jobs WHERE job_id = $1 AND user_id = $2 AND device_id = $3`,
-        [jobId, this.userId, this.serverDeviceId],
-      )
-      return rows[0] ? documentProcessingJobFromRow(rows[0]) : null
-    }
-    const found = this.readBrowserJobs().find((job) => job.jobId === jobId)
-    return found ? documentJobClone(found) : null
+    await this.ensureSql()
+    const rows = await this.sql.select<DocumentProcessingJobRow>(
+      `SELECT job_id, user_id, device_id, source_id, ingestion_revision, phase, attempt,
+              checkpoint_page, checkpoint_ordinal, checkpoint_json, payload_cache_id, payload_receipt_json,
+              error_code, error_detail, created_at, updated_at
+       FROM document_processing_jobs WHERE job_id = $1 AND user_id = $2 AND device_id = $3`,
+      [jobId, this.userId, this.serverDeviceId],
+    )
+    return rows[0] ? documentProcessingJobFromRow(rows[0]) : null
   }
 
   async list(): Promise<DocumentProcessingJob[]> {
-    if (this.sql) {
-      await this.ensureSql()
-      const rows = await this.sql.select<DocumentProcessingJobRow>(
-        `SELECT job_id, user_id, device_id, source_id, ingestion_revision, phase, attempt,
-                checkpoint_page, checkpoint_ordinal, checkpoint_json, payload_cache_id, payload_receipt_json,
-                error_code, error_detail, created_at, updated_at
-         FROM document_processing_jobs WHERE user_id = $1 AND device_id = $2 ORDER BY updated_at ASC, job_id ASC`,
-        [this.userId, this.serverDeviceId],
-      )
-      return rows.map(documentProcessingJobFromRow)
-    }
-    return this.readBrowserJobs().sort((left, right) => left.updatedAt.localeCompare(right.updatedAt) || left.jobId.localeCompare(right.jobId)).map(documentJobClone)
+    await this.ensureSql()
+    const rows = await this.sql.select<DocumentProcessingJobRow>(
+      `SELECT job_id, user_id, device_id, source_id, ingestion_revision, phase, attempt,
+              checkpoint_page, checkpoint_ordinal, checkpoint_json, payload_cache_id, payload_receipt_json,
+              error_code, error_detail, created_at, updated_at
+       FROM document_processing_jobs WHERE user_id = $1 AND device_id = $2 ORDER BY updated_at ASC, job_id ASC`,
+      [this.userId, this.serverDeviceId],
+    )
+    return rows.map(documentProcessingJobFromRow)
   }
 
   async removeBySource(sourceId: string): Promise<DocumentProcessingJob[]> {
     if (!sourceId.trim()) throw new Error('DOCUMENT_JOB_SOURCE_INVALID')
-    if (this.sql) {
-      await this.ensureSql()
-      const rows = await this.sql.select<DocumentProcessingJobRow>(
-        `SELECT job_id, user_id, device_id, source_id, ingestion_revision, phase, attempt,
-                checkpoint_page, checkpoint_ordinal, checkpoint_json, payload_cache_id, payload_receipt_json,
-                error_code, error_detail, created_at, updated_at
-         FROM document_processing_jobs
-         WHERE user_id = $1 AND device_id = $2 AND source_id = $3
-         ORDER BY updated_at ASC, job_id ASC`,
-        [this.userId, this.serverDeviceId, sourceId],
-      )
-      if (!rows.length) return []
-      await this.sql.execute(
-        `DELETE FROM document_processing_jobs
-         WHERE user_id = $1 AND device_id = $2 AND source_id = $3`,
-        [this.userId, this.serverDeviceId, sourceId],
-      )
-      return rows.map(documentProcessingJobFromRow)
-    }
-    const jobs = this.readBrowserJobs()
-    const removed = jobs.filter((job) => job.sourceId === sourceId)
-    if (removed.length) this.writeBrowserJobs(jobs.filter((job) => job.sourceId !== sourceId))
-    return removed.map(documentJobClone)
+    await this.ensureSql()
+    const rows = await this.sql.select<DocumentProcessingJobRow>(
+      `SELECT job_id, user_id, device_id, source_id, ingestion_revision, phase, attempt,
+              checkpoint_page, checkpoint_ordinal, checkpoint_json, payload_cache_id, payload_receipt_json,
+              error_code, error_detail, created_at, updated_at
+       FROM document_processing_jobs
+       WHERE user_id = $1 AND device_id = $2 AND source_id = $3
+       ORDER BY updated_at ASC, job_id ASC`,
+      [this.userId, this.serverDeviceId, sourceId],
+    )
+    if (!rows.length) return []
+    await this.sql.execute(
+      `DELETE FROM document_processing_jobs
+       WHERE user_id = $1 AND device_id = $2 AND source_id = $3`,
+      [this.userId, this.serverDeviceId, sourceId],
+    )
+    return rows.map(documentProcessingJobFromRow)
   }
 
   async remove(jobId: string): Promise<DocumentProcessingJob | null> {
     const current = await this.get(jobId)
     if (!current) return null
-    if (this.sql) {
-      await this.ensureSql()
-      await this.sql.execute(
-        `DELETE FROM document_processing_jobs WHERE job_id = $1 AND user_id = $2 AND device_id = $3`,
-        [jobId, this.userId, this.serverDeviceId],
-      )
-      return current
-    }
-    const jobs = this.readBrowserJobs()
-    this.writeBrowserJobs(jobs.filter((job) => job.jobId !== jobId))
+    await this.ensureSql()
+    await this.sql.execute(
+      `DELETE FROM document_processing_jobs WHERE job_id = $1 AND user_id = $2 AND device_id = $3`,
+      [jobId, this.userId, this.serverDeviceId],
+    )
     return current
   }
 
@@ -2225,36 +1612,28 @@ export class DocumentProcessingJobRepository {
       errorDetail: options.errorDetail === undefined ? current.errorDetail : options.errorDetail,
       updatedAt,
     }
-    if (this.sql) {
-      await this.ensureSql()
-      await this.sql.execute(
-        `UPDATE document_processing_jobs
-         SET phase = $1, attempt = $2, checkpoint_page = $3, checkpoint_ordinal = $4,
-             checkpoint_json = $5, payload_cache_id = $6, payload_receipt_json = $7, error_code = $8,
-             error_detail = $9, updated_at = $10
-         WHERE job_id = $11 AND user_id = $12 AND device_id = $13 AND phase = $14`,
-        [next.phase, next.attempt, checkpoint.pageNumber, checkpoint.blockOrdinal,
-           (checkpoint.parserState || checkpoint.diagnostic) ? JSON.stringify(checkpoint) : null, next.payloadCacheId,
-          next.payloadReceipt ? JSON.stringify(next.payloadReceipt) : null,
-          next.errorCode, next.errorDetail, next.updatedAt, jobId, this.userId, this.serverDeviceId, current.phase],
-      )
-      const persisted = await this.get(jobId)
-      if (!persisted || persisted.phase !== phase) throw new Error('DOCUMENT_JOB_CONFLICT')
-      return persisted
-    }
-    const jobs = this.readBrowserJobs()
-    const index = jobs.findIndex((job) => job.jobId === jobId)
-    if (index < 0) throw new Error('DOCUMENT_JOB_NOT_FOUND')
-    jobs[index] = next
-    this.writeBrowserJobs(jobs)
-    return documentJobClone(next)
+    await this.ensureSql()
+    await this.sql.execute(
+      `UPDATE document_processing_jobs
+       SET phase = $1, attempt = $2, checkpoint_page = $3, checkpoint_ordinal = $4,
+           checkpoint_json = $5, payload_cache_id = $6, payload_receipt_json = $7, error_code = $8,
+           error_detail = $9, updated_at = $10
+       WHERE job_id = $11 AND user_id = $12 AND device_id = $13 AND phase = $14`,
+      [next.phase, next.attempt, checkpoint.pageNumber, checkpoint.blockOrdinal,
+         (checkpoint.parserState || checkpoint.diagnostic) ? JSON.stringify(checkpoint) : null, next.payloadCacheId,
+        next.payloadReceipt ? JSON.stringify(next.payloadReceipt) : null,
+        next.errorCode, next.errorDetail, next.updatedAt, jobId, this.userId, this.serverDeviceId, current.phase],
+    )
+    const persisted = await this.get(jobId)
+    if (!persisted || persisted.phase !== phase) throw new Error('DOCUMENT_JOB_CONFLICT')
+    return persisted
   }
 }
 
 export function createLocalRepository(
   userId: string,
   serverDeviceId: string,
-  options: LocalRepositoryOptions = {},
+  options: LocalRepositoryOptions,
 ): LocalRepository {
   return new LocalRepository(userId, serverDeviceId, options)
 }

@@ -70,7 +70,7 @@ const {
   formatCompactFocusDuration,
   summarizeFocusDuration,
 } = await import('../src/utils/statsMetrics.ts')
-const { localDb, getLocalRepository } = await import('../src/services/localDb.ts')
+const { localDb, getLocalSqlDatabase, getLocalRepository } = await import('../src/services/localDb.ts')
 const { routerKey, routeLocationKey } = await import('vue-router')
 
 const originalApi = { ...useStatsApi }
@@ -448,7 +448,7 @@ test('stats pane renders locally computed subject totals', async () => {
     ...block,
   }, { version: 1, syncStatus: 'synced' })
   const { LocalReviewService } = await import('../src/services/localReviewService.ts')
-  const reviewService = new LocalReviewService('localstorage', repository)
+  const reviewService = new LocalReviewService(getLocalSqlDatabase(), repository)
   const contentHash = Array.from(new Uint8Array(await globalThis.crypto.subtle.digest(
     'SHA-256', new TextEncoder().encode(block.content),
   )), value => value.toString(16).padStart(2, '0')).join('')
@@ -822,7 +822,7 @@ test('LocalSubjectStats counts future-due reviewing block with valid pendingRevi
   await repository.upsert('KNOWLEDGE_BLOCK', block.id, block, { version: 1, syncStatus: 'synced' })
 
   const { LocalReviewService, computeKnowledgeBlockContentHash } = await import('../src/services/localReviewService.ts')
-  const reviewService = new LocalReviewService('localstorage', repository)
+  const reviewService = new LocalReviewService(getLocalSqlDatabase(), repository)
   const contentHash = await computeKnowledgeBlockContentHash(block)
 
   await reviewService.importLifecycleHistory(authStore.user.id, authStore.serverDeviceId, block.id, {
@@ -1130,7 +1130,7 @@ test('SubjectStatsPane unifies mastery distribution, uses 复习中 & 今日活�
   const repository = await seedSubject(authStore.user.id, authStore.serverDeviceId, subjectId)
   const { LocalReviewService, computeKnowledgeBlockContentHash } = await import('../src/services/localReviewService.ts')
   const { publishProjectionChange } = await import('../src/services/localProjectionEvents.ts')
-  const reviewService = new LocalReviewService('localstorage', repository)
+  const reviewService = new LocalReviewService(getLocalSqlDatabase(), repository)
 
   const futureIso = '2099-01-01T00:00:00.000Z'
   const nowIso = new Date().toISOString()

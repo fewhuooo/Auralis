@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { register } from 'node:module'
-import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
+import { createTestSqlDatabase } from './helpers/sqliteTestAdapter.mjs'
 
 const srcRootUrl = new URL('../src/', import.meta.url).href
 const loaderCode = `
@@ -23,36 +23,16 @@ export async function resolve(specifier, context, nextResolve) {
 `
 register(`data:text/javascript;base64,${Buffer.from(loaderCode).toString('base64')}`, import.meta.url)
 
-const { createVersionedLocalSchema } = await import('../src/services/localSchema.ts')
 const { LocalRepository } = await import('../src/services/localRepository.ts')
 const { LocalAssetRepository } = await import('../src/services/localAssetRepository.ts')
 const { LocalAssetService, TransientBrowserAssetAdapter } = await import('../src/services/localAssetService.ts')
 const { LocalSourceDraftService } = await import('../src/services/localSourceDraftService.ts')
 const { LocalAssetSyncQueue, getOrCreateLocalAssetSyncQueue, releaseLocalAssetSyncQueue } = await import('../src/services/localAssetSyncQueue.ts')
 
-class TemporarySqlite {
-  constructor() {
-    this.database = new DatabaseSync(':memory:')
-  }
-
-  async execute(sql, bindValues = []) {
-    this.database.prepare(sql.replace(/\$\d+/g, '?')).run(...bindValues)
-  }
-
-  async select(sql, bindValues = []) {
-    return this.database.prepare(sql.replace(/\$\d+/g, '?')).all(...bindValues)
-  }
-
-  close() {
-    this.database.close()
-  }
-}
-
 test('LocalAssetSyncQueue: full pipeline uploads asset, maps serverAssetId, releases draft with same localSourceId, idempotently completes', async () => {
-  const sqlite = new TemporarySqlite()
+  const sqlite = await createTestSqlDatabase()
   let queue
   try {
-    await createVersionedLocalSchema(sqlite)
     const localRepo = new LocalRepository('user-1', 'dev-1', { sql: sqlite })
     const assetRepo = new LocalAssetRepository('user-1', 'dev-1', { sql: sqlite })
     const adapter = new TransientBrowserAssetAdapter()
@@ -153,10 +133,9 @@ test('LocalAssetSyncQueue: full pipeline uploads asset, maps serverAssetId, rele
 })
 
 test('LocalAssetSyncQueue: successful remote completion cannot cross a durable last-reference delete fence', async () => {
-  const sqlite = new TemporarySqlite()
+  const sqlite = await createTestSqlDatabase()
   let queue
   try {
-    await createVersionedLocalSchema(sqlite)
     const localRepo = new LocalRepository('user-fence', 'dev-fence', { sql: sqlite })
     const assetRepo = new LocalAssetRepository('user-fence', 'dev-fence', { sql: sqlite })
     const adapter = new TransientBrowserAssetAdapter()
@@ -212,10 +191,9 @@ test('LocalAssetSyncQueue: successful remote completion cannot cross a durable l
 })
 
 test('LocalAssetSyncQueue: replay handling when upload-intent returns uploadStatus READY skips upload/complete directly to draft release', async () => {
-  const sqlite = new TemporarySqlite()
+  const sqlite = await createTestSqlDatabase()
   let queue
   try {
-    await createVersionedLocalSchema(sqlite)
     const localRepo = new LocalRepository('user-1', 'dev-1', { sql: sqlite })
     const assetRepo = new LocalAssetRepository('user-1', 'dev-1', { sql: sqlite })
     const adapter = new TransientBrowserAssetAdapter()
@@ -293,10 +271,9 @@ test('LocalAssetSyncQueue: replay handling when upload-intent returns uploadStat
 })
 
 test('LocalAssetSyncQueue: network failure applies bounded backoff without affecting local file availability', async () => {
-  const sqlite = new TemporarySqlite()
+  const sqlite = await createTestSqlDatabase()
   let queue
   try {
-    await createVersionedLocalSchema(sqlite)
     const localRepo = new LocalRepository('user-1', 'dev-1', { sql: sqlite })
     const assetRepo = new LocalAssetRepository('user-1', 'dev-1', { sql: sqlite })
     const adapter = new TransientBrowserAssetAdapter()
@@ -353,10 +330,9 @@ test('LocalAssetSyncQueue: network failure applies bounded backoff without affec
 test('LocalAssetSyncQueue settles a rejected original upload without arming a retry for invalid data', async (context) => {
   const { ApiProblemError } = await import('../src/api/httpError.ts')
   context.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: new Date('2026-11-15T02:00:00.000Z') })
-  const sqlite = new TemporarySqlite()
+  const sqlite = await createTestSqlDatabase()
   let queue
   try {
-    await createVersionedLocalSchema(sqlite)
     const sourceRepo = new LocalRepository('terminal-asset-user', 'terminal-asset-device', { sql: sqlite })
     const assetRepo = new LocalAssetRepository('terminal-asset-user', 'terminal-asset-device', { sql: sqlite })
     const service = new LocalAssetService(assetRepo, { nativeAdapter: new TransientBrowserAssetAdapter() })
@@ -396,45 +372,47 @@ test('LocalAssetSyncQueue settles a rejected original upload without arming a re
 })
 
 test('LocalAssetSyncQueue stops when a reloaded browser queue no longer has the original file', async () => {
-  const sourceRepo = new LocalRepository('reloaded-asset-user', 'reloaded-asset-device')
-  const assetRepo = new LocalAssetRepository('reloaded-asset-user', 'reloaded-asset-device')
-  const beforeReload = new LocalAssetService(assetRepo, { nativeAdapter: new TransientBrowserAssetAdapter() })
-  const localAssetId = 'd3b07384-d113-4f4b-a2c3-4d64f0286812'
-  const file = new File(['PDF fixture'], 'missing-after-reload.pdf', { type: 'application/pdf' })
-  await beforeReload.importAsset({
-    localAssetId, file, originalName: file.name, mimeType: file.type, sizeBytes: file.size,
-  })
-  const job = await assetRepo.enqueueSyncJob(localAssetId)
-  const queue = new LocalAssetSyncQueue({
-    assetRepository: assetRepo,
-    assetService: new LocalAssetService(assetRepo, { nativeAdapter: new TransientBrowserAssetAdapter() }),
-    draftService: new LocalSourceDraftService(assetRepo, sourceRepo),
-    api: {
-      createUploadIntent: async () => ({
-        assetId: 'ee333333-4444-4555-8888-999999999999',
-        uploadUrl: 'https://storage.invalid/missing-after-reload',
-        uploadStatus: 'UPLOADING',
-      }),
-      completeUpload: () => assert.fail('a lost browser file must not be completed'),
-    },
-  })
+  const sqlite = await createTestSqlDatabase()
+  let queue
   try {
+    const sourceRepo = new LocalRepository('reloaded-asset-user', 'reloaded-asset-device', { sql: sqlite })
+    const assetRepo = new LocalAssetRepository('reloaded-asset-user', 'reloaded-asset-device', { sql: sqlite })
+    const beforeReload = new LocalAssetService(assetRepo, { nativeAdapter: new TransientBrowserAssetAdapter() })
+    const localAssetId = 'd3b07384-d113-4f4b-a2c3-4d64f0286812'
+    const file = new File(['PDF fixture'], 'missing-after-reload.pdf', { type: 'application/pdf' })
+    await beforeReload.importAsset({
+      localAssetId, file, originalName: file.name, mimeType: file.type, sizeBytes: file.size,
+    })
+    const job = await assetRepo.enqueueSyncJob(localAssetId)
+    queue = new LocalAssetSyncQueue({
+      assetRepository: assetRepo,
+      assetService: new LocalAssetService(assetRepo, { nativeAdapter: new TransientBrowserAssetAdapter() }),
+      draftService: new LocalSourceDraftService(assetRepo, sourceRepo),
+      api: {
+        createUploadIntent: async () => ({
+          assetId: 'ee333333-4444-4555-8888-999999999999',
+          uploadUrl: 'https://storage.invalid/missing-after-reload',
+          uploadStatus: 'UPLOADING',
+        }),
+        completeUpload: () => assert.fail('a lost browser file must not be completed'),
+      },
+    })
     await queue.wakeUp()
     const rejected = await assetRepo.getSyncJob(job.jobId)
     assert.equal(rejected.phase, 'FAILED')
     assert.equal(rejected.safeErrorCode, 'LOCAL_ASSET_TRANSIENT_FILE_MISSING')
     assert.equal(rejected.nextRetryAt, null)
   } finally {
-    queue.dispose()
+    queue?.dispose()
+    sqlite.close()
   }
 })
 
 test('LocalAssetSyncQueue still wakes unrelated retries when a deleted job loses failure settlement', async (context) => {
   context.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: new Date('2026-11-15T02:00:00.000Z') })
-  const sqlite = new TemporarySqlite()
+  const sqlite = await createTestSqlDatabase()
   let queue
   try {
-    await createVersionedLocalSchema(sqlite)
     const sourceRepo = new LocalRepository('delete-retry-user', 'delete-retry-device', { sql: sqlite })
     const assetRepo = new LocalAssetRepository('delete-retry-user', 'delete-retry-device', { sql: sqlite })
     const service = new LocalAssetService(assetRepo, { nativeAdapter: new TransientBrowserAssetAdapter() })
@@ -479,10 +457,9 @@ test('LocalAssetSyncQueue still wakes unrelated retries when a deleted job loses
 })
 
 test('LocalAssetSyncQueue: recoverInflightJobs resets interrupted jobs to PENDING on restart', async () => {
-  const sqlite = new TemporarySqlite()
+  const sqlite = await createTestSqlDatabase()
   let queue
   try {
-    await createVersionedLocalSchema(sqlite)
     const localRepo = new LocalRepository('user-1', 'dev-1', { sql: sqlite })
     const assetRepo = new LocalAssetRepository('user-1', 'dev-1', { sql: sqlite })
     const adapter = new TransientBrowserAssetAdapter()
@@ -524,10 +501,9 @@ test('LocalAssetSyncQueue: recoverInflightJobs resets interrupted jobs to PENDIN
 })
 
 test('LocalAssetSyncQueue: native invoke receipt mismatch aborts upload and schedules retry', async () => {
-  const sqlite = new TemporarySqlite()
+  const sqlite = await createTestSqlDatabase()
   let queue
   try {
-    await createVersionedLocalSchema(sqlite)
     const localRepo = new LocalRepository('user-1', 'dev-1', { sql: sqlite })
     const assetRepo = new LocalAssetRepository('user-1', 'dev-1', { sql: sqlite })
     const adapter = new TransientBrowserAssetAdapter()
@@ -569,10 +545,9 @@ test('TauriLocalAssetNativeAdapter: does not expose getAssetBlob and does not us
 })
 
 test('LocalAssetSyncQueue: native retryable/expired errors are correctly classified and completeUpload is not called', async () => {
-  const sqlite = new TemporarySqlite()
+  const sqlite = await createTestSqlDatabase()
   let queue
   try {
-    await createVersionedLocalSchema(sqlite)
     const localRepo = new LocalRepository('user-1', 'dev-1', { sql: sqlite })
     const assetRepo = new LocalAssetRepository('user-1', 'dev-1', { sql: sqlite })
     const adapter = new TransientBrowserAssetAdapter()
@@ -693,10 +668,9 @@ test('getOrCreateLocalAssetSyncQueue: init failure is retryable, release-during-
 })
 
 test('LocalAssetSyncQueue: dispose during createUploadIntent (with started barrier) halts execution without completing job, scheduling retry, or mutating asset state', async () => {
-  const sqlite = new TemporarySqlite()
+  const sqlite = await createTestSqlDatabase()
   let queue
   try {
-    await createVersionedLocalSchema(sqlite)
     const localRepo = new LocalRepository('user-disp-1', 'dev-disp-1', { sql: sqlite })
     const assetRepo = new LocalAssetRepository('user-disp-1', 'dev-disp-1', { sql: sqlite })
     const adapter = new TransientBrowserAssetAdapter()
@@ -781,10 +755,9 @@ test('LocalAssetSyncQueue: dispose during createUploadIntent (with started barri
 })
 
 test('LocalAssetSyncQueue: dispose during native PUT uploadAssetToRemote (with started barrier) halts execution without calling completeUpload or failing state', async () => {
-  const sqlite = new TemporarySqlite()
+  const sqlite = await createTestSqlDatabase()
   let queue
   try {
-    await createVersionedLocalSchema(sqlite)
     const localRepo = new LocalRepository('user-disp-2', 'dev-disp-2', { sql: sqlite })
     const assetRepo = new LocalAssetRepository('user-disp-2', 'dev-disp-2', { sql: sqlite })
     const adapter = new TransientBrowserAssetAdapter()
@@ -866,10 +839,9 @@ test('LocalAssetSyncQueue: dispose during native PUT uploadAssetToRemote (with s
 })
 
 test('LocalAssetSyncQueue: dispose during completeUpload (with started barrier) halts execution without releasing drafts or completing job', async () => {
-  const sqlite = new TemporarySqlite()
+  const sqlite = await createTestSqlDatabase()
   let queue
   try {
-    await createVersionedLocalSchema(sqlite)
     const localRepo = new LocalRepository('user-disp-3', 'dev-disp-3', { sql: sqlite })
     const assetRepo = new LocalAssetRepository('user-disp-3', 'dev-disp-3', { sql: sqlite })
     const adapter = new TransientBrowserAssetAdapter()
@@ -952,10 +924,9 @@ test('LocalAssetSyncQueue: dispose during completeUpload (with started barrier) 
 })
 
 test('LocalAssetSyncQueue: dispose during catch block error handling prevents transition to SYNC_FAILED and recordSyncFailure', async () => {
-  const sqlite = new TemporarySqlite()
+  const sqlite = await createTestSqlDatabase()
   let queue
   try {
-    await createVersionedLocalSchema(sqlite)
     const localRepo = new LocalRepository('user-disp-4', 'dev-disp-4', { sql: sqlite })
     const assetRepo = new LocalAssetRepository('user-disp-4', 'dev-disp-4', { sql: sqlite })
     const adapter = new TransientBrowserAssetAdapter()
@@ -1006,10 +977,9 @@ test('LocalAssetSyncQueue: dispose during catch block error handling prevents tr
 })
 
 test('LocalAssetSyncQueue: retryNow early returns without action when disposed', async () => {
-  const sqlite = new TemporarySqlite()
+  const sqlite = await createTestSqlDatabase()
   let queue
   try {
-    await createVersionedLocalSchema(sqlite)
     const localRepo = new LocalRepository('user-disp-5', 'dev-disp-5', { sql: sqlite })
     const assetRepo = new LocalAssetRepository('user-disp-5', 'dev-disp-5', { sql: sqlite })
     const adapter = new TransientBrowserAssetAdapter()
@@ -1050,9 +1020,8 @@ test('LocalAssetSyncQueue: retryNow early returns without action when disposed',
 })
 
 test('LocalSourceDraftService: releaseDraftsForAsset handles mid-flight interruption and prevents duplicate SOURCE CREATE outbox mutation on retry', async () => {
-  const sqlite = new TemporarySqlite()
+  const sqlite = await createTestSqlDatabase()
   try {
-    await createVersionedLocalSchema(sqlite)
     const localRepo = new LocalRepository('user-draft-1', 'dev-draft-1', { sql: sqlite })
     const assetRepo = new LocalAssetRepository('user-draft-1', 'dev-draft-1', { sql: sqlite })
     const draftService = new LocalSourceDraftService(assetRepo, localRepo)
@@ -1139,9 +1108,8 @@ test('LocalSourceDraftService: releaseDraftsForAsset handles mid-flight interrup
 })
 
 test('LocalSourceDraftService: releaseDraftsForAsset detects mutation conflict/payload mismatch and throws without marking draft SYNCING', async () => {
-  const sqlite = new TemporarySqlite()
+  const sqlite = await createTestSqlDatabase()
   try {
-    await createVersionedLocalSchema(sqlite)
     const localRepo = new LocalRepository('user-draft-2', 'dev-draft-2', { sql: sqlite })
     const assetRepo = new LocalAssetRepository('user-draft-2', 'dev-draft-2', { sql: sqlite })
     const draftService = new LocalSourceDraftService(assetRepo, localRepo)
@@ -1199,10 +1167,9 @@ test('LocalSourceDraftService: releaseDraftsForAsset detects mutation conflict/p
 })
 
 test('LocalAssetSyncQueue: missing asset metadata branch with dispose prevents completing job', async () => {
-  const sqlite = new TemporarySqlite()
+  const sqlite = await createTestSqlDatabase()
   let queue
   try {
-    await createVersionedLocalSchema(sqlite)
     const localRepo = new LocalRepository('user-disp-6', 'dev-disp-6', { sql: sqlite })
     const assetRepo = new LocalAssetRepository('user-disp-6', 'dev-disp-6', { sql: sqlite })
     const adapter = new TransientBrowserAssetAdapter()

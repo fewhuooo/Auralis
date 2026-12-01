@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import { register } from 'node:module'
-import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
+import { bindPositionalSql, createRawTestSqlite, createTestSqlDatabase } from './helpers/sqliteTestAdapter.mjs'
 
 const srcRootUrl = new URL('../src/', import.meta.url).href
 const loaderCode = `
@@ -21,19 +21,6 @@ export async function resolve(specifier, context, nextResolve) {
 }
 `
 register(`data:text/javascript;base64,${Buffer.from(loaderCode).toString('base64')}`, import.meta.url)
-
-function createTestLockManager() {
-  const tails = new Map()
-  return { request(name, _options, operation) {
-    const previous = tails.get(name) ?? Promise.resolve()
-    let release
-    const held = new Promise(resolve => { release = resolve })
-    const tail = previous.then(() => held, () => held)
-    tails.set(name, tail)
-    return previous.then(operation).finally(() => { release(); if (tails.get(name) === tail) tails.delete(name) })
-  } }
-}
-Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { locks: createTestLockManager() } })
 
 const { OverviewGenerationService } = await import('../src/services/overviewGenerationService.ts')
 const { setAutoOverviewEnabled } = await import('../src/services/desktopPreferences.ts')
@@ -126,7 +113,8 @@ class FakeOverviewRepository {
 
 class BarrierOverviewSqlite {
   constructor() {
-    this.database = new DatabaseSync(':memory:')
+    this.sqlite = createRawTestSqlite()
+    this.database = this.sqlite.raw
     this.blockNextCacheWrite = false
     this.cacheWriteReached = null
     this.releaseCacheWrite = null
@@ -138,9 +126,13 @@ class BarrierOverviewSqlite {
       this.cacheWriteReached?.()
       await new Promise((resolve) => { this.releaseCacheWrite = resolve })
     }
-    this.database.prepare(sql.replace(/\$\d+/g, '?')).run(...values)
+    const bound = bindPositionalSql(sql, values)
+    return this.database.prepare(bound.sql).run(...bound.params)
   }
-  async select(sql, values = []) { return this.database.prepare(sql.replace(/\$\d+/g, '?')).all(...values) }
+  async select(sql, values = []) {
+    const bound = bindPositionalSql(sql, values)
+    return this.database.prepare(bound.sql).all(...bound.params)
+  }
   async transaction(operation) {
     this.database.exec('BEGIN IMMEDIATE')
     try {
@@ -165,7 +157,7 @@ class BarrierOverviewSqlite {
     }
     assert.equal(this.completedTransactions, expected)
   }
-  close() { this.database.close() }
+  close() { this.sqlite.close() }
 }
 
 function sourceApi(source) {
@@ -1986,9 +1978,14 @@ test('intentional abort returns SKIPPED/ABORTED without marking FAILED or deleti
 test('newer subject generation aborts previous in-flight subject generation', async () => {
   const repository = new FakeOverviewRepository()
   const abortedSignals = []
+  let callCount = 0
+  let resolveFirstStarted
+  const firstStarted = new Promise((resolve) => { resolveFirstStarted = resolve })
   const service = new OverviewGenerationService({
     api: {
       async generateSubjectOverview(_req, context) {
+        callCount += 1
+        if (callCount === 1) resolveFirstStarted()
         context.signal?.addEventListener('abort', () => abortedSignals.push(context.signal))
         await new Promise(() => {}) // hangs
         return response('ALL')
@@ -2005,10 +2002,10 @@ test('newer subject generation aborts previous in-flight subject generation', as
     }],
   })
 
-  const first = service.regenerateSubjectOverview('subject-1', 'ALL')
-  await new Promise((resolve) => setImmediate(resolve))
+  void service.regenerateSubjectOverview('subject-1', 'ALL')
+  await firstStarted
 
-  const second = service.regenerateSubjectOverview('subject-1', 'ALL')
+  void service.regenerateSubjectOverview('subject-1', 'ALL')
   await new Promise((resolve) => setImmediate(resolve))
 
   assert.equal(abortedSignals.length, 1, 'first subject generation must be aborted by newer generation')
@@ -2269,7 +2266,7 @@ test('a file Stop after SQL commit keeps the committed cache and intent', async 
 })
 
 test('late file generation preserves a saved local outlineMarkdown edit and offers exact Keep/Use choices without mutating a frozen write', async () => {
-  const sql = new BarrierOverviewSqlite()
+  const sql = await createTestSqlDatabase()
   try {
     const repository = new OverviewRepository('generation-edit-conflict-file', 'device-1', { sql })
     await repository.saveFileOverviewPart({ sourceId: 'source-1', ingestionRevision: 'rev-1', mode: 'ALL', response: response('ALL') })
@@ -2314,7 +2311,7 @@ test('late file generation preserves a saved local outlineMarkdown edit and offe
 })
 
 test('using a late subject generation requires an unchanged current part and then preserves the normal save path', async () => {
-  const sql = new BarrierOverviewSqlite()
+  const sql = await createTestSqlDatabase()
   try {
     const repository = new OverviewRepository('generation-edit-conflict-subject', 'device-1', { sql })
     await repository.saveSubjectOverviewPart({ subjectId: 'subject-1', mode: 'ALL', inputFingerprint: 'subject-fingerprint', response: response('ALL') })
@@ -2356,7 +2353,7 @@ test('using a late subject generation requires an unchanged current part and the
 })
 
 test('same editable part with only cache acknowledgement metadata changes does not create a generation edit conflict', async () => {
-  const sql = new BarrierOverviewSqlite()
+  const sql = await createTestSqlDatabase()
   try {
     const repository = new OverviewRepository('generation-edit-conflict-ack', 'device-1', { sql })
     await repository.saveFileOverviewPart({ sourceId: 'source-1', ingestionRevision: 'rev-1', mode: 'ALL', response: response('ALL') })
@@ -2372,7 +2369,7 @@ test('same editable part with only cache acknowledgement metadata changes does n
 })
 
 test('cloud CAS conflict and generation edit conflict remain distinct and local retry leaves the AI intent intact', async () => {
-  const sql = new BarrierOverviewSqlite()
+  const sql = await createTestSqlDatabase()
   try {
     const repository = new OverviewRepository('generation-cloud-conflict-coexist', 'device-1', { sql })
     await repository.saveFileOverviewPart({ sourceId: 'source-1', ingestionRevision: 'rev-1', mode: 'ALL', response: response('ALL') })

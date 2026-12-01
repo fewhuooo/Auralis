@@ -190,115 +190,120 @@ test('learning completion with an existing state always restarts at ten minutes 
 })
 
 test('local review history keeps prior review results and records reopen then completion', async () => {
-  const { localDb, getLocalRepository } = await import('../src/services/localDb.ts')
+  const { createTestSqlDatabase } = await import('./helpers/sqliteTestAdapter.mjs')
+  const { LocalRepository } = await import('../src/services/localRepository.ts')
   const { LocalReviewService } = await import('../src/services/localReviewService.ts')
   const { ReviewRepository } = await import('../src/services/reviewRepository.ts')
-  await localDb.init()
 
-  const userId = 'mastered-reopen-history-user'
-  const deviceId = 'mastered-reopen-history-device'
-  const subjectId = 'mastered-reopen-history-subject'
-  const knowledgeBlockId = 'mastered-reopen-history-kb'
-  const knowledgeBlockVersion = 12
-  const content = 'Mastered local content for reopen history.'
-  const contentHash = Array.from(new Uint8Array(await globalThis.crypto.subtle.digest(
-    'SHA-256', new TextEncoder().encode(content),
-  )), (value) => value.toString(16).padStart(2, '0')).join('')
-  const repository = await getLocalRepository(userId, deviceId)
-  await repository.upsert('SUBJECT', subjectId, { id: subjectId, name: 'Mastered history' }, { version: 1, syncStatus: 'synced' })
-  await repository.upsert('KNOWLEDGE_BLOCK', knowledgeBlockId, {
-    id: knowledgeBlockId, subjectId, title: 'Mastered block', content,
-  }, { version: knowledgeBlockVersion, syncStatus: 'synced' })
+  const sql = await createTestSqlDatabase()
+  try {
+    const userId = 'mastered-reopen-history-user'
+    const deviceId = 'mastered-reopen-history-device'
+    const subjectId = 'mastered-reopen-history-subject'
+    const knowledgeBlockId = 'mastered-reopen-history-kb'
+    const knowledgeBlockVersion = 12
+    const content = 'Mastered local content for reopen history.'
+    const contentHash = Array.from(new Uint8Array(await globalThis.crypto.subtle.digest(
+      'SHA-256', new TextEncoder().encode(content),
+    )), (value) => value.toString(16).padStart(2, '0')).join('')
+    const repository = new LocalRepository(userId, deviceId, { sql })
+    await repository.upsert('SUBJECT', subjectId, { id: subjectId, name: 'Mastered history' }, { version: 1, syncStatus: 'synced' })
+    await repository.upsert('KNOWLEDGE_BLOCK', knowledgeBlockId, {
+      id: knowledgeBlockId, subjectId, title: 'Mastered block', content,
+    }, { version: knowledgeBlockVersion, syncStatus: 'synced' })
 
-  const fixtures = JSON.parse(await readFile(
-    new URL('./fixtures/review-lifecycle-parity-fixtures.json', import.meta.url), 'utf8',
-  ))
-  const masteredState = fixtures.find((scenario) => scenario.name === 'mastered-good').events[0].input.state
-  const previousReview = {
-    reviewId: 'prior-effective-review',
-    selectedRating: 'GOOD',
-    effectiveRating: 'GOOD',
-    selectedAt: '2026-10-07T10:00:00.000000Z',
-    resolvedAt: '2026-10-07T10:01:00.000000Z',
-    resolution: 'CONFIRMED',
-    schedulingBaseline: null,
-  }
-  const initialVersion = 4
-  const reviewRepository = new ReviewRepository('localstorage', repository)
-  await reviewRepository.saveReviewRecord('localstorage', userId, deviceId, {
-    knowledgeBlockId,
-    subjectId,
-    localRevision: 3,
-    serverKnowledgeBlockVersion: knowledgeBlockVersion,
-    contentHash,
-    state: {
-      ...masteredState,
+    const fixtures = JSON.parse(await readFile(
+      new URL('./fixtures/review-lifecycle-parity-fixtures.json', import.meta.url), 'utf8',
+    ))
+    const masteredState = fixtures.find((scenario) => scenario.name === 'mastered-good').events[0].input.state
+    const previousReview = {
+      reviewId: 'prior-effective-review',
+      selectedRating: 'GOOD',
+      effectiveRating: 'GOOD',
+      selectedAt: '2026-10-07T10:00:00.000000Z',
+      resolvedAt: '2026-10-07T10:01:00.000000Z',
+      resolution: 'CONFIRMED',
+      schedulingBaseline: null,
+    }
+    const initialVersion = 4
+    const reviewRepository = new ReviewRepository(sql)
+    await reviewRepository.saveReviewRecord(sql, userId, deviceId, {
       knowledgeBlockId,
-      version: initialVersion,
-      knowledgeBlockVersion,
-      lastReviewId: null,
-      pendingReviewId: null,
+      subjectId,
+      localRevision: 3,
+      serverKnowledgeBlockVersion: knowledgeBlockVersion,
       contentHash,
-      canonicalVersion: initialVersion,
-      persistedStatePresent: true,
-      statePresenceKnown: true,
-    },
-    history: [{
-      commandId: 'prior-command-id',
-      clientCommandId: 'prior-client-command-id',
-      action: 'REVIEW_CONFIRMED',
-      occurredAt: previousReview.resolvedAt,
-      reviewId: previousReview.reviewId,
-      rating: 'GOOD',
-      durationSeconds: null,
-      baseVersion: 3,
-      knowledgeBlockVersion,
-    }],
-    effectiveReviews: [previousReview],
-    historyImported: true,
-    isPresenceMarker: false, canonicalAnchor: null, updatedAt: '2026-10-07T10:01:00.000000Z',
-  })
+      state: {
+        ...masteredState,
+        knowledgeBlockId,
+        version: initialVersion,
+        knowledgeBlockVersion,
+        lastReviewId: null,
+        pendingReviewId: null,
+        contentHash,
+        canonicalVersion: initialVersion,
+        persistedStatePresent: true,
+        statePresenceKnown: true,
+      },
+      history: [{
+        commandId: 'prior-command-id',
+        clientCommandId: 'prior-client-command-id',
+        action: 'REVIEW_CONFIRMED',
+        occurredAt: previousReview.resolvedAt,
+        reviewId: previousReview.reviewId,
+        rating: 'GOOD',
+        durationSeconds: null,
+        baseVersion: 3,
+        knowledgeBlockVersion,
+      }],
+      effectiveReviews: [previousReview],
+      historyImported: true,
+      isPresenceMarker: false, canonicalAnchor: null, updatedAt: '2026-10-07T10:01:00.000000Z',
+    })
 
-  const service = new LocalReviewService('localstorage', repository)
-  const reopenAt = '2026-10-09T08:15:30.654321Z'
-  const reopened = await service.executeCommand(
-    userId, deviceId, knowledgeBlockId, 'history-reopen-command', 'LEARNING_REOPENED', null,
-    reopenAt, initialVersion, contentHash,
-    {
-      clientCommandId: 'history-reopen-command', knowledgeBlockId, knowledgeBlockVersion,
-      baseVersion: initialVersion, contentHash, occurredAt: reopenAt, expectedStateAbsent: false,
-    },
-    subjectId,
-  )
-  const completionAt = '2026-10-09T08:17:00.123456Z'
-  await service.executeCommand(
-    userId, deviceId, knowledgeBlockId, 'history-complete-command', 'LEARNING_COMPLETED', null,
-    completionAt, reopened.state.version, contentHash,
-    {
-      clientCommandId: 'history-complete-command', knowledgeBlockId, knowledgeBlockVersion,
-      baseVersion: reopened.state.version, contentHash, occurredAt: completionAt, expectedStateAbsent: false,
-    },
-    subjectId,
-  )
+    const service = new LocalReviewService(sql, repository)
+    const reopenAt = '2026-10-09T08:15:30.654321Z'
+    const reopened = await service.executeCommand(
+      userId, deviceId, knowledgeBlockId, 'history-reopen-command', 'LEARNING_REOPENED', null,
+      reopenAt, initialVersion, contentHash,
+      {
+        clientCommandId: 'history-reopen-command', knowledgeBlockId, knowledgeBlockVersion,
+        baseVersion: initialVersion, contentHash, occurredAt: reopenAt, expectedStateAbsent: false,
+      },
+      subjectId,
+    )
+    const completionAt = '2026-10-09T08:17:00.123456Z'
+    await service.executeCommand(
+      userId, deviceId, knowledgeBlockId, 'history-complete-command', 'LEARNING_COMPLETED', null,
+      completionAt, reopened.state.version, contentHash,
+      {
+        clientCommandId: 'history-complete-command', knowledgeBlockId, knowledgeBlockVersion,
+        baseVersion: reopened.state.version, contentHash, occurredAt: completionAt, expectedStateAbsent: false,
+      },
+      subjectId,
+    )
 
-  const record = await reviewRepository.getReviewRecord(userId, deviceId, knowledgeBlockId)
-  assert.ok(record)
-  assert.deepEqual(record.history.map(({ action, clientCommandId, reviewId }) => ({ action, clientCommandId, reviewId })), [
-    { action: 'REVIEW_CONFIRMED', clientCommandId: 'prior-client-command-id', reviewId: 'prior-effective-review' },
-    { action: 'LEARNING_REOPENED', clientCommandId: 'history-reopen-command', reviewId: null },
-    { action: 'LEARNING_COMPLETED', clientCommandId: 'history-complete-command', reviewId: null },
-  ])
-  assert.deepEqual(record.effectiveReviews.map(({ reviewId }) => reviewId), ['prior-effective-review'],
-    'reopening learning does not delete or duplicate the existing effective review')
-  assert.equal(record.state.dueAt, '2026-10-09T08:27:00.123456Z')
-  assert.equal(record.state.mastered, false)
-  assert.equal(record.state.stableSuccessCount, 0)
-  assert.equal(record.state.nextReviewStage, 'EARLY_RECALL')
-  assert.equal(record.state.contentHash, contentHash)
-  assert.equal(record.state.knowledgeBlockVersion, knowledgeBlockVersion)
-  assert.deepEqual((await reviewRepository.getPendingIntents(userId, deviceId, knowledgeBlockId))
-    .map(({ action, clientCommandId, occurredAt, status }) => ({ action, clientCommandId, occurredAt, status })), [
-      { action: 'LEARNING_REOPENED', clientCommandId: 'history-reopen-command', occurredAt: reopenAt, status: 'pending' },
-      { action: 'LEARNING_COMPLETED', clientCommandId: 'history-complete-command', occurredAt: completionAt, status: 'pending' },
+    const record = await reviewRepository.getReviewRecord(userId, deviceId, knowledgeBlockId)
+    assert.ok(record)
+    assert.deepEqual(record.history.map(({ action, clientCommandId, reviewId }) => ({ action, clientCommandId, reviewId })), [
+      { action: 'REVIEW_CONFIRMED', clientCommandId: 'prior-client-command-id', reviewId: 'prior-effective-review' },
+      { action: 'LEARNING_REOPENED', clientCommandId: 'history-reopen-command', reviewId: null },
+      { action: 'LEARNING_COMPLETED', clientCommandId: 'history-complete-command', reviewId: null },
     ])
+    assert.deepEqual(record.effectiveReviews.map(({ reviewId }) => reviewId), ['prior-effective-review'],
+      'reopening learning does not delete or duplicate the existing effective review')
+    assert.equal(record.state.dueAt, '2026-10-09T08:27:00.123456Z')
+    assert.equal(record.state.mastered, false)
+    assert.equal(record.state.stableSuccessCount, 0)
+    assert.equal(record.state.nextReviewStage, 'EARLY_RECALL')
+    assert.equal(record.state.contentHash, contentHash)
+    assert.equal(record.state.knowledgeBlockVersion, knowledgeBlockVersion)
+    assert.deepEqual((await reviewRepository.getPendingIntents(userId, deviceId, knowledgeBlockId))
+      .map(({ action, clientCommandId, occurredAt, status }) => ({ action, clientCommandId, occurredAt, status })), [
+        { action: 'LEARNING_REOPENED', clientCommandId: 'history-reopen-command', occurredAt: reopenAt, status: 'pending' },
+        { action: 'LEARNING_COMPLETED', clientCommandId: 'history-complete-command', occurredAt: completionAt, status: 'pending' },
+      ])
+  } finally {
+    sql.close()
+  }
 })

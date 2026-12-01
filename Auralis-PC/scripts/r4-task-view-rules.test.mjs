@@ -72,41 +72,49 @@ test('completed tasks without a deadline or schedule belong in the completed Ass
 })
 
 test('local and pulled DONE projections become checked presentation tasks and completed Asset entries', async () => {
-  const { LocalRepository, createMemoryStorage } = await import('../src/services/localRepository.ts')
+  const { createTestSqlDatabase } = await import('./helpers/sqliteTestAdapter.mjs')
+  const { LocalRepository } = await import('../src/services/localRepository.ts')
   const { mapTaskView } = await import('../src/services/domainMappers.ts')
   const { applyPullPage } = await import('../src/services/syncCycle.ts')
   const scheduledAt = '2026-09-24T09:00:00.000Z'
-  const localRepository = new LocalRepository('user-flow', 'device-local-flow', { storage: createMemoryStorage() })
-  await localRepository.upsert('TASK', 'local-done', {
-    id: 'local-done', subjectId: 'subject-1', title: 'Local completion', status: 'TODO',
-    scheduledAt, durationMinutes: 30, version: 7,
-  }, { version: 7, syncStatus: 'synced' })
-  await localRepository.commitMutation({
-    resourceType: 'TASK', resourceId: 'local-done',
-    value: { id: 'local-done', subjectId: 'subject-1', title: 'Local completion', status: 'DONE', scheduledAt, durationMinutes: 30, version: 7 },
-    version: 7, deletedAt: null,
-    mutation: { clientMutationId: 'local-completion', resourceType: 'TASK', resourceId: 'local-done', mutationType: 'UPDATE', baseVersion: 7, payload: { status: 'DONE' } },
-  })
+  const localSql = await createTestSqlDatabase()
+  const syncSql = await createTestSqlDatabase()
+  try {
+    const localRepository = new LocalRepository('user-flow', 'device-local-flow', { sql: localSql })
+    await localRepository.upsert('TASK', 'local-done', {
+      id: 'local-done', subjectId: 'subject-1', title: 'Local completion', status: 'TODO',
+      scheduledAt, durationMinutes: 30, version: 7,
+    }, { version: 7, syncStatus: 'synced' })
+    await localRepository.commitMutation({
+      resourceType: 'TASK', resourceId: 'local-done',
+      value: { id: 'local-done', subjectId: 'subject-1', title: 'Local completion', status: 'DONE', scheduledAt, durationMinutes: 30, version: 7 },
+      version: 7, deletedAt: null,
+      mutation: { clientMutationId: 'local-completion', resourceType: 'TASK', resourceId: 'local-done', mutationType: 'UPDATE', baseVersion: 7, payload: { status: 'DONE' } },
+    })
 
-  const localRow = await localRepository.read('TASK', 'local-done')
-  const localModel = mapTaskView(localRow.value)
-  const localTask = { ...localModel, status: taskStatusToPresentation(localModel.status, localModel.scheduledAt) }
-  assert.equal(localTask.status, 'completed')
-  assert.equal(isCompletedScheduledTask(localTask), true, 'Dashboard day schedule checkbox reads checked presentation state')
-  assert.deepEqual(getTasksForAssetGroups([localTask]).completed.map((item) => item.id), ['local-done'])
+    const localRow = await localRepository.read('TASK', 'local-done')
+    const localModel = mapTaskView(localRow.value)
+    const localTask = { ...localModel, status: taskStatusToPresentation(localModel.status, localModel.scheduledAt) }
+    assert.equal(localTask.status, 'completed')
+    assert.equal(isCompletedScheduledTask(localTask), true, 'Dashboard day schedule checkbox reads checked presentation state')
+    assert.deepEqual(getTasksForAssetGroups([localTask]).completed.map((item) => item.id), ['local-done'])
 
-  const syncRepository = new LocalRepository('user-flow', 'device-sync-flow', { storage: createMemoryStorage() })
-  const changed = await applyPullPage(syncRepository, [{
-    cursor: 'c-8', resourceType: 'TASK', resourceId: 'remote-done', mutationType: 'UPDATE', version: 8,
-    payload: { id: 'remote-done', subjectId: 'subject-1', title: 'Pulled completion', status: 'DONE', scheduledAt, durationMinutes: 30, version: 8 },
-  }])
-  assert.equal(changed.has('TASK'), true)
-  const remoteRow = await syncRepository.read('TASK', 'remote-done')
-  const remoteModel = mapTaskView(remoteRow.value)
-  const remoteTask = { ...remoteModel, status: taskStatusToPresentation(remoteModel.status, remoteModel.scheduledAt) }
-  assert.equal(remoteTask.status, 'completed')
-  assert.equal(isCompletedScheduledTask(remoteTask), true, 'Dashboard must remain checked after the local projection reloads a pull result')
-  assert.deepEqual(getTasksForAssetGroups([remoteTask]).completed.map((item) => item.id), ['remote-done'])
+    const syncRepository = new LocalRepository('user-flow', 'device-sync-flow', { sql: syncSql })
+    const changed = await applyPullPage(syncRepository, [{
+      cursor: 'c-8', resourceType: 'TASK', resourceId: 'remote-done', mutationType: 'UPDATE', version: 8,
+      payload: { id: 'remote-done', subjectId: 'subject-1', title: 'Pulled completion', status: 'DONE', scheduledAt, durationMinutes: 30, version: 8 },
+    }])
+    assert.equal(changed.has('TASK'), true)
+    const remoteRow = await syncRepository.read('TASK', 'remote-done')
+    const remoteModel = mapTaskView(remoteRow.value)
+    const remoteTask = { ...remoteModel, status: taskStatusToPresentation(remoteModel.status, remoteModel.scheduledAt) }
+    assert.equal(remoteTask.status, 'completed')
+    assert.equal(isCompletedScheduledTask(remoteTask), true, 'Dashboard must remain checked after the local projection reloads a pull result')
+    assert.deepEqual(getTasksForAssetGroups([remoteTask]).completed.map((item) => item.id), ['remote-done'])
+  } finally {
+    localSql.close()
+    syncSql.close()
+  }
 })
 
 test('ended scheduled completions cannot be toggled back to active but unfinished tasks can still be completed', () => {

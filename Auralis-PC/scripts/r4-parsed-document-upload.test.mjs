@@ -17,8 +17,9 @@ export async function resolve(specifier, context, nextResolve) {
 }
 `
 register(`data:text/javascript;base64,${Buffer.from(loaderCode).toString('base64')}`, import.meta.url)
+const { createTestSqlDatabase } = await import('./helpers/sqliteTestAdapter.mjs')
 const { ParsedDocumentUploadCoordinator } = await import('../src/services/documentProcessing/ParsedDocumentUploadCoordinator.ts')
-const { DocumentProcessingJobRepository, createMemoryStorage } = await import('../src/services/localRepository.ts')
+const { DocumentProcessingJobRepository } = await import('../src/services/localRepository.ts')
 const { normalizeInvokeError } = await import('../src/api/tauri.ts')
 const { createApiProblemError } = await import('../src/api/httpError.ts')
 const root = path.resolve(import.meta.dirname, '..')
@@ -273,55 +274,64 @@ test('rejects complete responses without an explicit accepted status', async () 
 test('persists the server indexing phase before marking an accepted upload ready', async () => {
   const capture = captureUploadTrace()
   let callbackCalls = 0
+  const sql = await createTestSqlDatabase()
   try {
-  const repository = new DocumentProcessingJobRepository('user-1', 'device-1', {
-    storage: createMemoryStorage(),
-    now: () => '2026-08-24T00:00:01Z',
-  })
-  await repository.create({ jobId: 'job-1', sourceId: 'source-1', ingestionRevision: job().ingestionRevision })
-  await repository.transition('job-1', 'EXTRACTING')
-  await repository.transition('job-1', 'PACKAGING', { payloadCacheId: receipt.cacheId, payloadReceipt: receipt })
-  const phases = []
-  const transition = repository.transition.bind(repository)
-  repository.transition = async (jobId, phase, options) => {
-    phases.push(phase)
-    return transition(jobId, phase, options)
-  }
-  const coordinator = new ParsedDocumentUploadCoordinator({
-    repository,
-    api: apiStub(),
-    onCompleteAccepted: async () => { callbackCalls += 1; throw new Error('read sync unavailable') },
-    put: async () => ({ bytesSent: 128, payloadSha256: receipt.payloadSha256 }),
-  })
+    const repository = new DocumentProcessingJobRepository('user-1', 'device-1', {
+      sql,
+      now: () => '2026-08-24T00:00:01Z',
+    })
+    await repository.create({ jobId: 'job-1', sourceId: 'source-1', ingestionRevision: job().ingestionRevision })
+    await repository.transition('job-1', 'EXTRACTING')
+    await repository.transition('job-1', 'PACKAGING', { payloadCacheId: receipt.cacheId, payloadReceipt: receipt })
+    const phases = []
+    const transition = repository.transition.bind(repository)
+    repository.transition = async (jobId, phase, options) => {
+      phases.push(phase)
+      return transition(jobId, phase, options)
+    }
+    const coordinator = new ParsedDocumentUploadCoordinator({
+      repository,
+      api: apiStub(),
+      onCompleteAccepted: async () => { callbackCalls += 1; throw new Error('read sync unavailable') },
+      put: async () => ({ bytesSent: 128, payloadSha256: receipt.payloadSha256 }),
+    })
 
-  const result = await coordinator.upload('job-1', receipt)
-  assert.equal(result.status, 'ACCEPTED')
-  assert.deepEqual(phases, ['UPLOADING', 'SERVER_VALIDATING', 'SERVER_INDEXING', 'READY'])
-  assert.equal((await repository.get('job-1')).phase, 'READY')
-  assert.equal(callbackCalls, 1)
-  assert.equal(capture.entries.filter(([, entry]) => entry.event === 'FAILED').length, 0)
-  } finally { capture.restore() }
+    const result = await coordinator.upload('job-1', receipt)
+    assert.equal(result.status, 'ACCEPTED')
+    assert.deepEqual(phases, ['UPLOADING', 'SERVER_VALIDATING', 'SERVER_INDEXING', 'READY'])
+    assert.equal((await repository.get('job-1')).phase, 'READY')
+    assert.equal(callbackCalls, 1)
+    assert.equal(capture.entries.filter(([, entry]) => entry.event === 'FAILED').length, 0)
+  } finally {
+    capture.restore()
+    sql.close()
+  }
 })
 
 test('rejects a cache ownership mismatch before any upload network call', async () => {
-  const repository = new DocumentProcessingJobRepository('user-1', 'device-1', { storage: createMemoryStorage() })
-  await repository.create({ jobId: 'job-1', sourceId: 'source-1', ingestionRevision: job().ingestionRevision })
-  await repository.transition('job-1', 'EXTRACTING')
-  await repository.transition('job-1', 'PACKAGING', { payloadCacheId: 'column-cache', payloadReceipt: receipt })
-  const api = apiStub()
-  let puts = 0
-  const coordinator = new ParsedDocumentUploadCoordinator({
-    repository,
-    api,
-    put: async () => { puts += 1; return { bytesSent: 128, payloadSha256: receipt.payloadSha256 } },
-  })
+  const sql = await createTestSqlDatabase()
+  try {
+    const repository = new DocumentProcessingJobRepository('user-1', 'device-1', { sql })
+    await repository.create({ jobId: 'job-1', sourceId: 'source-1', ingestionRevision: job().ingestionRevision })
+    await repository.transition('job-1', 'EXTRACTING')
+    await repository.transition('job-1', 'PACKAGING', { payloadCacheId: 'column-cache', payloadReceipt: receipt })
+    const api = apiStub()
+    let puts = 0
+    const coordinator = new ParsedDocumentUploadCoordinator({
+      repository,
+      api,
+      put: async () => { puts += 1; return { bytesSent: 128, payloadSha256: receipt.payloadSha256 } },
+    })
 
-  await assert.rejects(() => coordinator.upload('job-1', receipt), /DOCUMENT_CACHE_OWNERSHIP_MISMATCH/)
-  assert.deepEqual(api.calls, { intents: [], completes: [] })
-  assert.equal(puts, 0)
-  const current = await repository.get('job-1')
-  assert.equal(current.payloadCacheId, 'column-cache')
-  assert.equal(current.payloadReceipt.cacheId, receipt.cacheId)
+    await assert.rejects(() => coordinator.upload('job-1', receipt), /DOCUMENT_CACHE_OWNERSHIP_MISMATCH/)
+    assert.deepEqual(api.calls, { intents: [], completes: [] })
+    assert.equal(puts, 0)
+    const current = await repository.get('job-1')
+    assert.equal(current.payloadCacheId, 'column-cache')
+    assert.equal(current.payloadReceipt.cacheId, receipt.cacheId)
+  } finally {
+    sql.close()
+  }
 })
 
 test('rejects incomplete v1 metadata before creating an upload intent', async () => {

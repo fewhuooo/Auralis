@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { register } from 'node:module'
 import { test } from 'node:test'
+import { createTestSqlDatabase } from './helpers/sqliteTestAdapter.mjs'
 
 const srcRootUrl = new URL('../src/', import.meta.url).href
 const loaderCode = `
@@ -23,20 +24,6 @@ export async function resolve(specifier, context, nextResolve) {
 `
 register(`data:text/javascript;base64,${Buffer.from(loaderCode).toString('base64')}`, import.meta.url)
 
-function createTestLockManager() {
-  const tails = new Map()
-  return { request(name, _options, operation) {
-    const previous = tails.get(name) ?? Promise.resolve()
-    let release
-    const held = new Promise(resolve => { release = resolve })
-    const tail = previous.then(() => held, () => held)
-    tails.set(name, tail)
-    return previous.then(operation).finally(() => { release(); if (tails.get(name) === tail) tails.delete(name) })
-  } }
-}
-Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { locks: createTestLockManager() } })
-
-const { createMemoryStorage } = await import('../src/services/localRepository.ts')
 const { OverviewRepository, computeSubjectInputFingerprint } = await import('../src/services/overviewRepository.ts')
 const { computeOverviewManifestFingerprint, OverviewResultsSyncService, runOverviewConflictResolutionOnce } = await import('../src/services/overviewResultsSyncService.ts')
 const { OVERVIEW_INTENT_CREATED_EVENT, subscribeOverviewIntentCreated } = await import('../src/services/overviewSyncWakeup.ts')
@@ -133,57 +120,66 @@ function deferred() {
 }
 
 test('partial cache parts merge locally without an upload intent until complete', async () => {
-  const repository = new OverviewRepository('partial-user', 'partial-device', { storage: createMemoryStorage() })
-  await repository.saveFileOverviewPart({ sourceId: 'file-a', ingestionRevision: 'rev-1', mode: 'OUTLINE', response: { schemaVersion: 2, title: 'File', outlineMarkdown, summaryMarkdown: null } })
-  assert.equal((await repository.listOverviewOutbox()).length, 0)
-  await repository.saveFileOverviewPart({ sourceId: 'file-a', ingestionRevision: 'rev-1', mode: 'SUMMARY', response: { schemaVersion: 2, title: 'File', outlineMarkdown: null, summaryMarkdown } })
-  const queued = await repository.listOverviewOutbox()
-  assert.equal(queued.length, 1)
-  assert.equal(queued[0].mode, 'SUMMARY')
-  assert.deepEqual(queued[0].result.outlineMarkdown, outlineMarkdown)
-  assert.deepEqual(queued[0].result.summaryMarkdown, summaryMarkdown)
+  const sql = await createTestSqlDatabase()
+  try {
+    const repository = new OverviewRepository('partial-user', 'partial-device', { sql })
+    await repository.saveFileOverviewPart({ sourceId: 'file-a', ingestionRevision: 'rev-1', mode: 'OUTLINE', response: { schemaVersion: 2, title: 'File', outlineMarkdown, summaryMarkdown: null } })
+    assert.equal((await repository.listOverviewOutbox()).length, 0)
+    await repository.saveFileOverviewPart({ sourceId: 'file-a', ingestionRevision: 'rev-1', mode: 'SUMMARY', response: { schemaVersion: 2, title: 'File', outlineMarkdown: null, summaryMarkdown } })
+    const queued = await repository.listOverviewOutbox()
+    assert.equal(queued.length, 1)
+    assert.equal(queued[0].mode, 'SUMMARY')
+    assert.deepEqual(queued[0].result.outlineMarkdown, outlineMarkdown)
+    assert.deepEqual(queued[0].result.summaryMarkdown, summaryMarkdown)
+  } finally { sql.close() }
 })
 
 test('blank Markdown cannot mutate the saved record or queued writes', async () => {
-  const repository = new OverviewRepository('blank-user', 'blank-device', { storage: createMemoryStorage() })
-  await repository.saveFileOverviewPart({ sourceId: 'file-a', ingestionRevision: 'rev-1', mode: 'ALL', response: { schemaVersion: 2, title: 'Original', outlineMarkdown, summaryMarkdown } })
-  const previous = await repository.getFileOverview('file-a', 'rev-1')
-  const pending = await repository.listOverviewOutbox()
-  for (const mode of ['OUTLINE', 'SUMMARY']) {
-    await assert.rejects(() => repository.saveFileOverviewPart({ sourceId: 'file-a', ingestionRevision: 'rev-1', mode,
-      response: { schemaVersion: 2, title: 'Invalid edit', outlineMarkdown: mode === 'OUTLINE' ? '   ' : null, summaryMarkdown: mode === 'SUMMARY' ? '\n ' : null } }), /OVERVIEW_(OUTLINE|SUMMARY)_MISSING/)
-    assert.deepEqual(await repository.getFileOverview('file-a', 'rev-1'), previous)
-    assert.deepEqual(await repository.listOverviewOutbox(), pending)
-  }
+  const sql = await createTestSqlDatabase()
+  try {
+    const repository = new OverviewRepository('blank-user', 'blank-device', { sql })
+    await repository.saveFileOverviewPart({ sourceId: 'file-a', ingestionRevision: 'rev-1', mode: 'ALL', response: { schemaVersion: 2, title: 'Original', outlineMarkdown, summaryMarkdown } })
+    const previous = await repository.getFileOverview('file-a', 'rev-1')
+    const pending = await repository.listOverviewOutbox()
+    for (const mode of ['OUTLINE', 'SUMMARY']) {
+      await assert.rejects(() => repository.saveFileOverviewPart({ sourceId: 'file-a', ingestionRevision: 'rev-1', mode,
+        response: { schemaVersion: 2, title: 'Invalid edit', outlineMarkdown: mode === 'OUTLINE' ? '   ' : null, summaryMarkdown: mode === 'SUMMARY' ? '\n ' : null } }), /OVERVIEW_(OUTLINE|SUMMARY)_MISSING/)
+      assert.deepEqual(await repository.getFileOverview('file-a', 'rev-1'), previous)
+      assert.deepEqual(await repository.listOverviewOutbox(), pending)
+    }
+  } finally { sql.close() }
 })
 
 test('a generation-edit conflict stays local while the ordinary frozen edit intent still synchronizes', async () => {
-  const repository = new OverviewRepository('generation-conflict-sync-user', 'device-1', { storage: createMemoryStorage() })
-  const api = fakeApi()
-  await repository.saveFileOverviewPart({ sourceId: 'file-a', ingestionRevision: 'rev-1', mode: 'ALL',
-    response: { schemaVersion: 2, title: 'Local', outlineMarkdown, summaryMarkdown } })
-  await service(repository,api).reconcile(options())
-  assert.equal(api.calls.putFiles.length, 1)
+  const sql = await createTestSqlDatabase()
+  try {
+    const repository = new OverviewRepository('generation-conflict-sync-user', 'device-1', { sql })
+    const api = fakeApi()
+    await repository.saveFileOverviewPart({ sourceId: 'file-a', ingestionRevision: 'rev-1', mode: 'ALL',
+      response: { schemaVersion: 2, title: 'Local', outlineMarkdown, summaryMarkdown } })
+    await service(repository,api).reconcile(options())
+    assert.equal(api.calls.putFiles.length, 1)
 
-  const generationBaseline = await repository.captureGenerationBaseline('FILE','file-a','rev-1','OUTLINE')
-  const localOutline = '## Locally edited\nSupported content'
-  await repository.saveFileOverviewPart({ sourceId: 'file-a', ingestionRevision: 'rev-1', mode: 'OUTLINE',
-    response: { schemaVersion: 2, title: 'Local edit', outlineMarkdown: localOutline, summaryMarkdown: null } })
-  const ordinaryIntent = (await repository.listOverviewOutbox()).find(item => item.scopeType === 'FILE' && item.state === 'PREPARED')
-  const aiOutline = '## AI result\nSupported content'
-  const conflicted = await repository.saveFileOverviewPart({ sourceId: 'file-a', ingestionRevision: 'rev-1', mode: 'OUTLINE',
-    response: { schemaVersion: 2, title: 'Generated', outlineMarkdown: aiOutline, summaryMarkdown: null }, generationBaseline })
-  assert.equal(conflicted.generationConflicts?.[0]?.clientWriteId, (await repository.listOverviewOutbox()).find(item => item.errorCode === 'OVERVIEW_GENERATION_EDIT_CONFLICT')?.clientWriteId)
+    const generationBaseline = await repository.captureGenerationBaseline('FILE','file-a','rev-1','OUTLINE')
+    const localOutline = '## Locally edited\nSupported content'
+    await repository.saveFileOverviewPart({ sourceId: 'file-a', ingestionRevision: 'rev-1', mode: 'OUTLINE',
+      response: { schemaVersion: 2, title: 'Local edit', outlineMarkdown: localOutline, summaryMarkdown: null } })
+    const ordinaryIntent = (await repository.listOverviewOutbox()).find(item => item.scopeType === 'FILE' && item.state === 'PREPARED')
+    const aiOutline = '## AI result\nSupported content'
+    const conflicted = await repository.saveFileOverviewPart({ sourceId: 'file-a', ingestionRevision: 'rev-1', mode: 'OUTLINE',
+      response: { schemaVersion: 2, title: 'Generated', outlineMarkdown: aiOutline, summaryMarkdown: null }, generationBaseline })
+    assert.equal(conflicted.generationConflicts?.[0]?.clientWriteId, (await repository.listOverviewOutbox()).find(item => item.errorCode === 'OVERVIEW_GENERATION_EDIT_CONFLICT')?.clientWriteId)
 
-  await service(repository,api).reconcile(options())
-  const sent = api.calls.putFiles.slice(1)
-  assert.equal(sent.length, 1)
-  assert.equal(sent[0][1].clientWriteId, ordinaryIntent?.clientWriteId)
-  assert.deepEqual(sent[0][1].result.outlineMarkdown, localOutline)
-  assert.equal(sent[0][1].summaryGeneratedAt, null)
-  assert.ok(sent[0][1].outlineGeneratedAt)
-  assert.deepEqual((await repository.getFileOverview('file-a','rev-1'))?.outlineMarkdown, localOutline)
-  assert.equal((await repository.listOverviewOutbox()).find(item => item.errorCode === 'OVERVIEW_GENERATION_EDIT_CONFLICT')?.state, 'CONFLICT')
+    await service(repository,api).reconcile(options())
+    const sent = api.calls.putFiles.slice(1)
+    assert.equal(sent.length, 1)
+    assert.equal(sent[0][1].clientWriteId, ordinaryIntent?.clientWriteId)
+    assert.deepEqual(sent[0][1].result.outlineMarkdown, localOutline)
+    assert.equal(sent[0][1].summaryGeneratedAt, null)
+    assert.ok(sent[0][1].outlineGeneratedAt)
+    assert.deepEqual((await repository.getFileOverview('file-a','rev-1'))?.outlineMarkdown, localOutline)
+    assert.equal((await repository.listOverviewOutbox()).find(item => item.errorCode === 'OVERVIEW_GENERATION_EDIT_CONFLICT')?.state, 'CONFLICT')
+  } finally { sql.close() }
 })
 
 test('only committed complete local writes wake sync; failures, remote installs and ACKs do not loop', async () => {
@@ -194,9 +190,10 @@ test('only committed complete local writes wake sync; failures, remote installs 
   const unsubscribe = subscribeOverviewIntentCreated(target,
     detail => detail.userId === 'wake-user' && detail.serverDeviceId === 'wake-device',
     () => wakeups.push('write'))
+  const sql = await createTestSqlDatabase()
+  const failingSql = await createTestSqlDatabase()
   try {
-    const storage = createMemoryStorage()
-    const repository = new OverviewRepository('wake-user', 'wake-device', { storage })
+    const repository = new OverviewRepository('wake-user', 'wake-device', { sql })
     await repository.saveFileOverviewPart({ sourceId: 'file-a', ingestionRevision: 'rev-1', mode: 'OUTLINE',
       response: { schemaVersion: 2, title: 'File', outlineMarkdown, summaryMarkdown: null } })
     assert.deepEqual(wakeups, [])
@@ -204,26 +201,29 @@ test('only committed complete local writes wake sync; failures, remote installs 
       response: { schemaVersion: 2, title: 'File', outlineMarkdown: null, summaryMarkdown } })
     assert.deepEqual(wakeups, ['write'])
     assert.equal(OVERVIEW_INTENT_CREATED_EVENT, 'auralis-overview-intent-created')
-    assert.equal(JSON.parse(storage.getItem('auralis:v1:overviews:wake-user:wake-device')).outbox.length, 1,
+    assert.equal((await repository.listOverviewOutbox()).length, 1,
       'the event is dispatched only after the record and PREPARED intent are committed')
 
     const api = fakeApi({ putFile: async (sourceId, command) => fileView(sourceId, command.ingestionRevision, { title: command.result.title }) })
     await service(repository, api).reconcile(options())
     assert.deepEqual(wakeups, ['write'], 'server ACK must not enqueue another sync wake')
 
-    const remoteRepository = new OverviewRepository('wake-user', 'wake-device-remote', { storage: createMemoryStorage() })
+    const remoteRepository = new OverviewRepository('wake-user', 'wake-device-remote', { sql })
     const remoteApi = fakeApi({ getFile: async (sourceId, revision) => fileView(sourceId, revision) })
     await service(remoteRepository, remoteApi).reconcile(options())
     assert.deepEqual(wakeups, ['write'], 'installing a server result must not enqueue another sync wake')
 
-    const failingRepository = new OverviewRepository('wake-user', 'wake-device', {
-      storage: { getItem: () => null, setItem: () => { throw new Error('storage unavailable') } },
-    })
+    failingSql.raw.exec(`
+      CREATE TRIGGER fail_overview_cache_insert
+      BEFORE INSERT ON ai_overview_cache
+      BEGIN SELECT RAISE(ABORT, 'storage unavailable'); END;
+    `)
+    const failingRepository = new OverviewRepository('wake-user', 'wake-device', { sql: failingSql })
     await assert.rejects(() => failingRepository.saveFileOverviewPart({ sourceId: 'file-fail', ingestionRevision: 'rev-1', mode: 'ALL',
       response: { schemaVersion: 2, title: 'Failed', outlineMarkdown, summaryMarkdown } }), /storage unavailable/)
     assert.deepEqual(wakeups, ['write'], 'a failed cache/outbox commit must not wake sync')
 
-    const otherOwner = new OverviewRepository('other-user', 'other-device', { storage: createMemoryStorage() })
+    const otherOwner = new OverviewRepository('other-user', 'other-device', { sql })
     await otherOwner.saveFileOverviewPart({ sourceId: 'file-other', ingestionRevision: 'rev-1', mode: 'ALL',
       response: { schemaVersion: 2, title: 'Other', outlineMarkdown, summaryMarkdown } })
     assert.deepEqual(wakeups, ['write'], 'an event from another owner/device must not wake this scope')
@@ -231,6 +231,8 @@ test('only committed complete local writes wake sync; failures, remote installs 
     unsubscribe()
     if (windowDescriptor) Object.defineProperty(globalThis, 'window', windowDescriptor)
     else delete globalThis.window
+    sql.close()
+    failingSql.close()
   }
 })
 
@@ -244,378 +246,411 @@ test('terminal sync error notices are not shown in File and Subject Overview pan
 })
 
 test('a transport retry replays the exact persisted Overview request and write id', async () => {
-  const repository = new OverviewRepository('retry-user', 'retry-device', { storage: createMemoryStorage() })
-  await repository.saveFileOverviewPart({ sourceId: 'file-a', ingestionRevision: 'rev-1', mode: 'ALL', response: { schemaVersion: 2, title: 'Local', outlineMarkdown, summaryMarkdown } })
-  const sent = []
-  let writes = 0
-  const api = fakeApi({
-    putFile: async (sourceId, command) => {
-      sent.push(JSON.stringify(command))
-      writes += 1
-      if (writes === 1) throw new ApiProblemError({ title: 'offline', status: 0 })
-      return fileView(sourceId, command.ingestionRevision, { title: command.result.title, version: 1 })
-    },
-  })
+  const sql = await createTestSqlDatabase()
+  try {
+    const repository = new OverviewRepository('retry-user', 'retry-device', { sql })
+    await repository.saveFileOverviewPart({ sourceId: 'file-a', ingestionRevision: 'rev-1', mode: 'ALL', response: { schemaVersion: 2, title: 'Local', outlineMarkdown, summaryMarkdown } })
+    const sent = []
+    let writes = 0
+    const api = fakeApi({
+      putFile: async (sourceId, command) => {
+        sent.push(JSON.stringify(command))
+        writes += 1
+        if (writes === 1) throw new ApiProblemError({ title: 'offline', status: 0 })
+        return fileView(sourceId, command.ingestionRevision, { title: command.result.title, version: 1 })
+      },
+    })
 
-  await service(repository, api).reconcile(options())
-  const pending = (await repository.listOverviewOutbox())[0]
-  assert.equal(pending.state, 'PENDING')
-  assert.ok(pending.requestBody)
-  await service(repository, api).reconcile(options())
+    await service(repository, api).reconcile(options())
+    const pending = (await repository.listOverviewOutbox())[0]
+    assert.equal(pending.state, 'PENDING')
+    assert.ok(pending.requestBody)
+    await service(repository, api).reconcile(options())
 
-  assert.equal(api.calls.getFiles.length, 1, 'the immutable request retries before another baseline read')
-  assert.equal(sent.length, 2)
-  assert.equal(sent[0], sent[1])
-  assert.equal((await repository.listOverviewOutbox()).length, 0)
+    assert.equal(api.calls.getFiles.length, 1, 'the immutable request retries before another baseline read')
+    assert.equal(sent.length, 2)
+    assert.equal(sent[0], sent[1])
+    assert.equal((await repository.listOverviewOutbox()).length, 0)
+  } finally { sql.close() }
 })
 
 test('a File PUT with failed local ACK retries the same request and does not create a second remote version', async () => {
-  const repository = new OverviewRepository('file-ack-user', 'file-ack-device', { storage: createMemoryStorage() })
-  await repository.saveFileOverviewPart({ sourceId: 'file-a', ingestionRevision: 'rev-1', mode: 'ALL', response: { schemaVersion: 2, title: 'File candidate', outlineMarkdown, summaryMarkdown } })
-  const originalComplete = repository.completeOverviewIntent.bind(repository)
-  let failCompletion = true
-  repository.completeOverviewIntent = async (...args) => {
-    if (failCompletion) { failCompletion = false; throw new Error('local ACK transaction unavailable') }
-    return originalComplete(...args)
-  }
-  const requests = []
-  const receipts = new Map()
-  let remoteVersion = 0
-  const api = fakeApi({ putFile: async (sourceId, command) => {
-    requests.push(JSON.stringify(command))
-    if (receipts.has(command.clientWriteId)) return receipts.get(command.clientWriteId)
-    remoteVersion += 1
-    const response = fileView(sourceId, command.ingestionRevision, { title: command.result.title, version: remoteVersion })
-    receipts.set(command.clientWriteId, response)
-    return response
-  } })
+  const sql = await createTestSqlDatabase()
+  try {
+    const repository = new OverviewRepository('file-ack-user', 'file-ack-device', { sql })
+    await repository.saveFileOverviewPart({ sourceId: 'file-a', ingestionRevision: 'rev-1', mode: 'ALL', response: { schemaVersion: 2, title: 'File candidate', outlineMarkdown, summaryMarkdown } })
+    const originalComplete = repository.completeOverviewIntent.bind(repository)
+    let failCompletion = true
+    repository.completeOverviewIntent = async (...args) => {
+      if (failCompletion) { failCompletion = false; throw new Error('local ACK transaction unavailable') }
+      return originalComplete(...args)
+    }
+    const requests = []
+    const receipts = new Map()
+    let remoteVersion = 0
+    const api = fakeApi({ putFile: async (sourceId, command) => {
+      requests.push(JSON.stringify(command))
+      if (receipts.has(command.clientWriteId)) return receipts.get(command.clientWriteId)
+      remoteVersion += 1
+      const response = fileView(sourceId, command.ingestionRevision, { title: command.result.title, version: remoteVersion })
+      receipts.set(command.clientWriteId, response)
+      return response
+    } })
 
-  await service(repository, api).reconcile(options())
-  const pending = (await repository.listOverviewOutbox())[0]
-  assert.equal(pending.state, 'PENDING')
-  assert.equal(pending.errorCode, 'OVERVIEW_LOCAL_ACK_RETRY')
-  assert.ok(pending.requestBody)
-  await service(repository, api).reconcile(options())
+    await service(repository, api).reconcile(options())
+    const pending = (await repository.listOverviewOutbox())[0]
+    assert.equal(pending.state, 'PENDING')
+    assert.equal(pending.errorCode, 'OVERVIEW_LOCAL_ACK_RETRY')
+    assert.ok(pending.requestBody)
+    await service(repository, api).reconcile(options())
 
-  assert.equal(requests.length, 2)
-  assert.equal(requests[0], requests[1])
-  assert.equal(remoteVersion, 1)
-  assert.equal((await repository.listOverviewOutbox()).length, 0)
-  assert.equal((await repository.getOverviewSyncState('FILE', 'file-a', 'rev-1'))?.version, 1)
+    assert.equal(requests.length, 2)
+    assert.equal(requests[0], requests[1])
+    assert.equal(remoteVersion, 1)
+    assert.equal((await repository.listOverviewOutbox()).length, 0)
+    assert.equal((await repository.getOverviewSyncState('FILE', 'file-a', 'rev-1'))?.version, 1)
+  } finally { sql.close() }
 })
 
 test('a Subject PUT with failed local ACK retries the same request and does not create a second remote version', async () => {
-  const repository = new OverviewRepository('subject-ack-user', 'subject-ack-device', { storage: createMemoryStorage() })
-  const inputSource = source()
-  const api = fakeApi({ getFile: async (sourceId, revision) => fileView(sourceId, revision, { outlineVersion: 4, summaryVersion: 6 }) })
-  const syncService = service(repository, api)
-  await syncService.reconcile(options([inputSource]))
-  const file = await repository.getFileOverview(inputSource.id, inputSource.ingestionRevision)
-  const fingerprint = await computeSubjectInputFingerprint([file])
-  await repository.saveSubjectOverviewPart({ subjectId: 'subject-a', mode: 'ALL', inputFingerprint: fingerprint,
-    response: { schemaVersion: 2, title: 'Subject candidate', outlineMarkdown, summaryMarkdown } })
-  const originalComplete = repository.completeOverviewIntent.bind(repository)
-  let failCompletion = true
-  repository.completeOverviewIntent = async (...args) => {
-    if (failCompletion) { failCompletion = false; throw new Error('local ACK transaction unavailable') }
-    return originalComplete(...args)
-  }
-  const requests = []
-  const receipts = new Map()
-  let remoteVersion = 0
-  api.putSubject = async (subjectId, command) => {
-    requests.push(JSON.stringify(command))
-    if (receipts.has(command.clientWriteId)) return receipts.get(command.clientWriteId)
-    remoteVersion += 1
-    const response = subjectView(subjectId, command, remoteVersion)
-    receipts.set(command.clientWriteId, response)
-    return response
-  }
-  const withSubject = options([inputSource], ['subject-a'])
+  const sql = await createTestSqlDatabase()
+  try {
+    const repository = new OverviewRepository('subject-ack-user', 'subject-ack-device', { sql })
+    const inputSource = source()
+    const api = fakeApi({ getFile: async (sourceId, revision) => fileView(sourceId, revision, { outlineVersion: 4, summaryVersion: 6 }) })
+    const syncService = service(repository, api)
+    await syncService.reconcile(options([inputSource]))
+    const file = await repository.getFileOverview(inputSource.id, inputSource.ingestionRevision)
+    const fingerprint = await computeSubjectInputFingerprint([file])
+    await repository.saveSubjectOverviewPart({ subjectId: 'subject-a', mode: 'ALL', inputFingerprint: fingerprint,
+      response: { schemaVersion: 2, title: 'Subject candidate', outlineMarkdown, summaryMarkdown } })
+    const originalComplete = repository.completeOverviewIntent.bind(repository)
+    let failCompletion = true
+    repository.completeOverviewIntent = async (...args) => {
+      if (failCompletion) { failCompletion = false; throw new Error('local ACK transaction unavailable') }
+      return originalComplete(...args)
+    }
+    const requests = []
+    const receipts = new Map()
+    let remoteVersion = 0
+    api.putSubject = async (subjectId, command) => {
+      requests.push(JSON.stringify(command))
+      if (receipts.has(command.clientWriteId)) return receipts.get(command.clientWriteId)
+      remoteVersion += 1
+      const response = subjectView(subjectId, command, remoteVersion)
+      receipts.set(command.clientWriteId, response)
+      return response
+    }
+    const withSubject = options([inputSource], ['subject-a'])
 
-  await syncService.reconcile(withSubject)
-  const pending = (await repository.listOverviewOutbox()).find(item => item.scopeType === 'SUBJECT')
-  assert.equal(pending.state, 'PENDING')
-  assert.equal(pending.errorCode, 'OVERVIEW_LOCAL_ACK_RETRY')
-  assert.ok(pending.requestBody)
-  await syncService.reconcile(withSubject)
+    await syncService.reconcile(withSubject)
+    const pending = (await repository.listOverviewOutbox()).find(item => item.scopeType === 'SUBJECT')
+    assert.equal(pending.state, 'PENDING')
+    assert.equal(pending.errorCode, 'OVERVIEW_LOCAL_ACK_RETRY')
+    assert.ok(pending.requestBody)
+    await syncService.reconcile(withSubject)
 
-  assert.equal(requests.length, 2)
-  assert.equal(requests[0], requests[1])
-  assert.equal(remoteVersion, 1)
-  assert.equal((await repository.listOverviewOutbox()).some(item => item.scopeType === 'SUBJECT' && item.state !== 'STALE'), false)
-  assert.equal((await repository.getOverviewSyncState('SUBJECT', 'subject-a', 'subject-v1'))?.version, 1)
+    assert.equal(requests.length, 2)
+    assert.equal(requests[0], requests[1])
+    assert.equal(remoteVersion, 1)
+    assert.equal((await repository.listOverviewOutbox()).some(item => item.scopeType === 'SUBJECT' && item.state !== 'STALE'), false)
+    assert.equal((await repository.getOverviewSyncState('SUBJECT', 'subject-a', 'subject-v1'))?.version, 1)
+  } finally { sql.close() }
 })
 
 test('a late File GET cannot reinstall a deleted scope and another File still syncs', async () => {
-  const repository = new OverviewRepository('file-delete-fence-user', 'file-delete-fence-device', { storage: createMemoryStorage() })
-  assert.equal(typeof repository.beginScopeDeletion, 'function')
-  const getStarted = deferred(), releaseGet = deferred()
-  const api = fakeApi({ getFile: async (sourceId, revision) => {
-    if (sourceId === 'file-a') {
-      getStarted.resolve()
-      await releaseGet.promise
-    }
-    return fileView(sourceId, revision)
-  } })
-  const sync = service(repository, api)
-  const pending = sync.reconcile(options([source('file-a'), source('file-b', 'rev-b')]))
-  await getStarted.promise
-  const deletion = repository.beginScopeDeletion('FILE', 'file-a')
-  await repository.removeFileOverviews('file-a')
-  repository.completeScopeDeletion(deletion)
-  releaseGet.resolve()
-  await pending
+  const sql = await createTestSqlDatabase()
+  try {
+    const repository = new OverviewRepository('file-delete-fence-user', 'file-delete-fence-device', { sql })
+    assert.equal(typeof repository.beginScopeDeletion, 'function')
+    const getStarted = deferred(), releaseGet = deferred()
+    const api = fakeApi({ getFile: async (sourceId, revision) => {
+      if (sourceId === 'file-a') {
+        getStarted.resolve()
+        await releaseGet.promise
+      }
+      return fileView(sourceId, revision)
+    } })
+    const sync = service(repository, api)
+    const pending = sync.reconcile(options([source('file-a'), source('file-b', 'rev-b')]))
+    await getStarted.promise
+    const deletion = repository.beginScopeDeletion('FILE', 'file-a')
+    await repository.removeFileOverviews('file-a')
+    repository.completeScopeDeletion(deletion)
+    releaseGet.resolve()
+    await pending
 
-  assert.equal(await repository.getFileOverview('file-a', 'rev-1'), null)
-  assert.ok(await repository.getFileOverview('file-b', 'rev-b'))
+    assert.equal(await repository.getFileOverview('file-a', 'rev-1'), null)
+    assert.ok(await repository.getFileOverview('file-b', 'rev-b'))
+  } finally { sql.close() }
 })
 
 test('a Subject install queued after deletion cleanup cannot restore its cache', async () => {
-  const repository = new OverviewRepository('subject-delete-fence-user', 'subject-delete-fence-device', { storage: createMemoryStorage() })
-  assert.equal(typeof repository.beginScopeDeletion, 'function')
-  const installQueued = deferred(), releaseInstall = deferred()
-  const originalInstall = repository.installRemoteOverview.bind(repository)
-  repository.installRemoteOverview = async (record, state, discardLocalCacheSeed, token) => {
-    if (record.scopeType === 'SUBJECT') {
-      installQueued.resolve()
-      await releaseInstall.promise
+  const sql = await createTestSqlDatabase()
+  try {
+    const repository = new OverviewRepository('subject-delete-fence-user', 'subject-delete-fence-device', { sql })
+    assert.equal(typeof repository.beginScopeDeletion, 'function')
+    const installQueued = deferred(), releaseInstall = deferred()
+    const originalInstall = repository.installRemoteOverview.bind(repository)
+    repository.installRemoteOverview = async (record, state, discardLocalCacheSeed, token) => {
+      if (record.scopeType === 'SUBJECT') {
+        installQueued.resolve()
+        await releaseInstall.promise
+      }
+      return originalInstall(record, state, discardLocalCacheSeed, token)
     }
-    return originalInstall(record, state, discardLocalCacheSeed, token)
-  }
-  const api = fakeApi({
-    getFile: async (sourceId, revision) => fileView(sourceId, revision),
-    getSubject: async subjectId => subjectView(subjectId, {
-      result: { title: 'Remote Subject', outlineMarkdown, summaryMarkdown }, sourceManifest: null, inputFingerprint: null,
-    }),
-  })
-  const pending = service(repository, api).reconcile(options([source()], ['subject-a']))
-  await installQueued.promise
-  const deletion = repository.beginScopeDeletion('SUBJECT', 'subject-a')
-  await repository.removeSubjectOverview('subject-a')
-  repository.completeScopeDeletion(deletion)
-  releaseInstall.resolve()
-  await pending
+    const api = fakeApi({
+      getFile: async (sourceId, revision) => fileView(sourceId, revision),
+      getSubject: async subjectId => subjectView(subjectId, {
+        result: { title: 'Remote Subject', outlineMarkdown, summaryMarkdown }, sourceManifest: null, inputFingerprint: null,
+      }),
+    })
+    const pending = service(repository, api).reconcile(options([source()], ['subject-a']))
+    await installQueued.promise
+    const deletion = repository.beginScopeDeletion('SUBJECT', 'subject-a')
+    await repository.removeSubjectOverview('subject-a')
+    repository.completeScopeDeletion(deletion)
+    releaseInstall.resolve()
+    await pending
 
-  assert.equal(await repository.getSubjectOverview('subject-a'), null)
+    assert.equal(await repository.getSubjectOverview('subject-a'), null)
+  } finally { sql.close() }
 })
 
 test('a pre-delete response remains stale after explicit same-scope restoration', async () => {
-  const repository = new OverviewRepository('scope-restore-user', 'scope-restore-device', { storage: createMemoryStorage() })
-  assert.equal(typeof repository.captureScopeFenceToken, 'function')
-  assert.equal(typeof repository.reactivateRestoredScope, 'function')
-  const oldToken = repository.captureScopeFenceToken('FILE', 'file-a')
-  const deletion = repository.beginScopeDeletion('FILE', 'file-a')
-  repository.completeScopeDeletion(deletion)
-  repository.reactivateRestoredScope('FILE', 'file-a')
-  const remoteRecord = record('FILE', 'file-a', 'rev-1', 'Remote restored')
-  const remoteState = { scopeType: 'FILE', scopeId: 'file-a', revisionKey: 'rev-1', version: 1,
-    outlineVersion: 1, summaryVersion: 1, outlineSourceManifest: null, summarySourceManifest: null,
-    outlineInputFingerprint: null, summaryInputFingerprint: null, updatedAt: '2026-09-30T10:02:00.000Z' }
+  const sql = await createTestSqlDatabase()
+  try {
+    const repository = new OverviewRepository('scope-restore-user', 'scope-restore-device', { sql })
+    assert.equal(typeof repository.captureScopeFenceToken, 'function')
+    assert.equal(typeof repository.reactivateRestoredScope, 'function')
+    const oldToken = repository.captureScopeFenceToken('FILE', 'file-a')
+    const deletion = repository.beginScopeDeletion('FILE', 'file-a')
+    repository.completeScopeDeletion(deletion)
+    repository.reactivateRestoredScope('FILE', 'file-a')
+    const remoteRecord = record('FILE', 'file-a', 'rev-1', 'Remote restored')
+    const remoteState = { scopeType: 'FILE', scopeId: 'file-a', revisionKey: 'rev-1', version: 1,
+      outlineVersion: 1, summaryVersion: 1, outlineSourceManifest: null, summarySourceManifest: null,
+      outlineInputFingerprint: null, summaryInputFingerprint: null, updatedAt: '2026-09-30T10:02:00.000Z' }
 
-  assert.equal(await repository.installRemoteOverview(remoteRecord, remoteState, false, oldToken), false)
-  const freshToken = repository.captureScopeFenceToken('FILE', 'file-a')
-  assert.equal(await repository.installRemoteOverview(remoteRecord, remoteState, false, freshToken), true)
-  assert.equal((await repository.getFileOverview('file-a', 'rev-1'))?.title, 'Remote restored')
+    assert.equal(await repository.installRemoteOverview(remoteRecord, remoteState, false, oldToken), false)
+    const freshToken = repository.captureScopeFenceToken('FILE', 'file-a')
+    assert.equal(await repository.installRemoteOverview(remoteRecord, remoteState, false, freshToken), true)
+    assert.equal((await repository.getFileOverview('file-a', 'rev-1'))?.title, 'Remote restored')
+  } finally { sql.close() }
 })
 
-test('scope deletion tickets isolate owners and only the current ticket can release a failed deletion', () => {
-  const repository = new OverviewRepository('scope-ticket-user', 'scope-ticket-device', { storage: createMemoryStorage() })
-  const otherDevice = new OverviewRepository('scope-ticket-user', 'scope-ticket-other-device', { storage: createMemoryStorage() })
-  const otherOwner = new OverviewRepository('scope-ticket-other-user', 'scope-ticket-device', { storage: createMemoryStorage() })
-  const oldToken = repository.captureScopeFenceToken('SUBJECT', 'subject-a')
-  const oldTicket = repository.beginScopeDeletion('SUBJECT', 'subject-a')
-  const currentTicket = repository.beginScopeDeletion('SUBJECT', 'subject-a')
+test('scope deletion tickets isolate owners and only the current ticket can release a failed deletion', async () => {
+  const sql = await createTestSqlDatabase()
+  try {
+    const repository = new OverviewRepository('scope-ticket-user', 'scope-ticket-device', { sql })
+    const otherDevice = new OverviewRepository('scope-ticket-user', 'scope-ticket-other-device', { sql })
+    const otherOwner = new OverviewRepository('scope-ticket-other-user', 'scope-ticket-device', { sql })
+    const oldToken = repository.captureScopeFenceToken('SUBJECT', 'subject-a')
+    const oldTicket = repository.beginScopeDeletion('SUBJECT', 'subject-a')
+    const currentTicket = repository.beginScopeDeletion('SUBJECT', 'subject-a')
 
-  assert.equal(repository.cancelScopeDeletion(oldTicket), false)
-  assert.equal(repository.isScopeFenceTokenCurrent(repository.captureScopeFenceToken('SUBJECT', 'subject-a')), false)
-  assert.equal(repository.reactivateRestoredScope('SUBJECT', 'subject-a'), false)
-  assert.equal(otherDevice.isScopeFenceTokenCurrent(otherDevice.captureScopeFenceToken('SUBJECT', 'subject-a')), true)
-  assert.equal(otherOwner.isScopeFenceTokenCurrent(otherOwner.captureScopeFenceToken('SUBJECT', 'subject-a')), true)
+    assert.equal(repository.cancelScopeDeletion(oldTicket), false)
+    assert.equal(repository.isScopeFenceTokenCurrent(repository.captureScopeFenceToken('SUBJECT', 'subject-a')), false)
+    assert.equal(repository.reactivateRestoredScope('SUBJECT', 'subject-a'), false)
+    assert.equal(otherDevice.isScopeFenceTokenCurrent(otherDevice.captureScopeFenceToken('SUBJECT', 'subject-a')), true)
+    assert.equal(otherOwner.isScopeFenceTokenCurrent(otherOwner.captureScopeFenceToken('SUBJECT', 'subject-a')), true)
 
-  assert.equal(repository.cancelScopeDeletion(currentTicket), true)
-  assert.equal(repository.isScopeFenceTokenCurrent(repository.captureScopeFenceToken('SUBJECT', 'subject-a')), true)
-  assert.equal(repository.isScopeFenceTokenCurrent(oldToken), false)
+    assert.equal(repository.cancelScopeDeletion(currentTicket), true)
+    assert.equal(repository.isScopeFenceTokenCurrent(repository.captureScopeFenceToken('SUBJECT', 'subject-a')), true)
+    assert.equal(repository.isScopeFenceTokenCurrent(oldToken), false)
+  } finally { sql.close() }
 })
 
 test('an unknown local baseline with an existing remote result preserves the local candidate as a conflict', async () => {
-  const repository = new OverviewRepository('conflict-user', 'conflict-device', { storage: createMemoryStorage() })
-  await repository.saveFileOverviewPart({ sourceId: 'file-a', ingestionRevision: 'rev-1', mode: 'ALL', response: { schemaVersion: 2, title: 'Local candidate', outlineMarkdown, summaryMarkdown } })
-  const api = fakeApi({ getFile: async () => fileView('file-a', 'rev-1', { title: 'Remote canonical' }) })
+  const sql = await createTestSqlDatabase()
+  try {
+    const repository = new OverviewRepository('conflict-user', 'conflict-device', { sql })
+    await repository.saveFileOverviewPart({ sourceId: 'file-a', ingestionRevision: 'rev-1', mode: 'ALL', response: { schemaVersion: 2, title: 'Local candidate', outlineMarkdown, summaryMarkdown } })
+    const api = fakeApi({ getFile: async () => fileView('file-a', 'rev-1', { title: 'Remote canonical' }) })
 
-  await service(repository, api).reconcile(options())
+    await service(repository, api).reconcile(options())
 
-  assert.equal(api.calls.putFiles.length, 0)
-  const stored = await repository.getFileOverview('file-a', 'rev-1')
-  assert.equal(stored?.title, 'Local candidate')
-  assert.equal(stored?.syncStatus, 'CONFLICT')
-  assert.equal((await repository.getOverviewSyncState('FILE', 'file-a', 'rev-1'))?.version, 1)
+    assert.equal(api.calls.putFiles.length, 0)
+    const stored = await repository.getFileOverview('file-a', 'rev-1')
+    assert.equal(stored?.title, 'Local candidate')
+    assert.equal(stored?.syncStatus, 'CONFLICT')
+    assert.equal((await repository.getOverviewSyncState('FILE', 'file-a', 'rev-1'))?.version, 1)
+  } finally { sql.close() }
 })
 
 test('a new File candidate stays conflicted until the user explicitly chooses local upload', async () => {
-  const repository = new OverviewRepository('file-conflict-candidate-user', 'file-conflict-candidate-device', { storage: createMemoryStorage() })
-  await repository.saveFileOverviewPart({ sourceId: 'file-a', ingestionRevision: 'rev-1', mode: 'ALL',
-    response: { schemaVersion: 2, title: 'Original candidate', outlineMarkdown, summaryMarkdown } })
-  const sent = []
-  let fileGetCount = 0
-  const api = fakeApi({
-    putFile: async (sourceId, command) => {
-      sent.push(command)
-      if (command.result.title === 'Original candidate') {
-        throw new ApiProblemError({ title: 'Version conflict', status: 409, code: 'RESOURCE_VERSION_CONFLICT' })
-      }
-      return fileView(sourceId, command.ingestionRevision, { version: 8, title: command.result.title })
-    },
-    getFile: async (sourceId, revision) => {
-      fileGetCount += 1
-      return fileGetCount === 1 ? null : fileView(sourceId, revision, { version: 7, title: 'Remote canonical' })
-    },
-  })
-  const sync = service(repository, api)
+  const sql = await createTestSqlDatabase()
+  try {
+    const repository = new OverviewRepository('file-conflict-candidate-user', 'file-conflict-candidate-device', { sql })
+    await repository.saveFileOverviewPart({ sourceId: 'file-a', ingestionRevision: 'rev-1', mode: 'ALL',
+      response: { schemaVersion: 2, title: 'Original candidate', outlineMarkdown, summaryMarkdown } })
+    const sent = []
+    let fileGetCount = 0
+    const api = fakeApi({
+      putFile: async (sourceId, command) => {
+        sent.push(command)
+        if (command.result.title === 'Original candidate') {
+          throw new ApiProblemError({ title: 'Version conflict', status: 409, code: 'RESOURCE_VERSION_CONFLICT' })
+        }
+        return fileView(sourceId, command.ingestionRevision, { version: 8, title: command.result.title })
+      },
+      getFile: async (sourceId, revision) => {
+        fileGetCount += 1
+        return fileGetCount === 1 ? null : fileView(sourceId, revision, { version: 7, title: 'Remote canonical' })
+      },
+    })
+    const sync = service(repository, api)
 
-  await sync.reconcile(options())
-  const original = (await repository.listOverviewOutbox())[0]
-  const originalBody = JSON.stringify(original.requestBody)
-  assert.equal(original.state, 'CONFLICT')
+    await sync.reconcile(options())
+    const original = (await repository.listOverviewOutbox())[0]
+    const originalBody = JSON.stringify(original.requestBody)
+    assert.equal(original.state, 'CONFLICT')
 
-  await repository.saveFileOverviewPart({ sourceId: 'file-a', ingestionRevision: 'rev-1', mode: 'ALL',
-    response: { schemaVersion: 2, title: 'New local candidate', outlineMarkdown, summaryMarkdown } })
-  const afterSave = await repository.listOverviewOutbox()
-  const candidate = afterSave.find(item => item.clientWriteId !== original.clientWriteId)
-  assert.equal(afterSave.find(item => item.clientWriteId === original.clientWriteId)?.state, 'STALE')
-  assert.equal(JSON.stringify(afterSave.find(item => item.clientWriteId === original.clientWriteId)?.requestBody), originalBody)
-  assert.equal(candidate?.state, 'CONFLICT')
-  assert.equal((await repository.getFileOverview('file-a', 'rev-1'))?.title, 'New local candidate')
-  assert.equal((await repository.getFileOverview('file-a', 'rev-1'))?.syncStatus, 'CONFLICT')
+    await repository.saveFileOverviewPart({ sourceId: 'file-a', ingestionRevision: 'rev-1', mode: 'ALL',
+      response: { schemaVersion: 2, title: 'New local candidate', outlineMarkdown, summaryMarkdown } })
+    const afterSave = await repository.listOverviewOutbox()
+    const candidate = afterSave.find(item => item.clientWriteId !== original.clientWriteId)
+    assert.equal(afterSave.find(item => item.clientWriteId === original.clientWriteId)?.state, 'STALE')
+    assert.equal(JSON.stringify(afterSave.find(item => item.clientWriteId === original.clientWriteId)?.requestBody), originalBody)
+    assert.equal(candidate?.state, 'CONFLICT')
+    assert.equal((await repository.getFileOverview('file-a', 'rev-1'))?.title, 'New local candidate')
+    assert.equal((await repository.getFileOverview('file-a', 'rev-1'))?.syncStatus, 'CONFLICT')
 
-  await sync.reconcile(options())
-  assert.equal(sent.length, 1)
+    await sync.reconcile(options())
+    assert.equal(sent.length, 1)
 
-  await sync.resolveConflict('FILE', 'file-a', 'rev-1', 'LOCAL', options())
-  assert.equal(sent.length, 2)
-  assert.notEqual(sent[1].clientWriteId, original.clientWriteId)
-  assert.equal(sent[1].result.title, 'New local candidate')
-  assert.equal(sent[1].baseVersion, 7)
+    await sync.resolveConflict('FILE', 'file-a', 'rev-1', 'LOCAL', options())
+    assert.equal(sent.length, 2)
+    assert.notEqual(sent[1].clientWriteId, original.clientWriteId)
+    assert.equal(sent[1].result.title, 'New local candidate')
+    assert.equal(sent[1].baseVersion, 7)
+  } finally { sql.close() }
 })
 
 test('a new Subject candidate stays conflicted until the user explicitly chooses local upload', async () => {
-  const repository = new OverviewRepository('subject-conflict-candidate-user', 'subject-conflict-candidate-device', { storage: createMemoryStorage() })
-  const inputSource = source()
-  const api = fakeApi({
-    getFile: async (sourceId, revision) => fileView(sourceId, revision, { version: 3, outlineVersion: 4, summaryVersion: 5 }),
-  })
-  const sync = service(repository, api)
-  const withSubject = options([inputSource], ['subject-a'])
-  await sync.reconcile(options([inputSource]))
-  const fingerprint = await computeSubjectInputFingerprint([await repository.getFileOverview(inputSource.id, inputSource.ingestionRevision)])
-  await repository.saveSubjectOverviewPart({ subjectId: 'subject-a', mode: 'ALL', inputFingerprint: fingerprint,
-    response: { schemaVersion: 2, title: 'Original subject candidate', outlineMarkdown, summaryMarkdown } })
-  const sent = []
-  let subjectGetCount = 0
-  api.putSubject = async (subjectId, command) => {
-    sent.push(command)
-    if (command.result.title === 'Original subject candidate') {
-      throw new ApiProblemError({ title: 'Version conflict', status: 409, code: 'RESOURCE_VERSION_CONFLICT' })
+  const sql = await createTestSqlDatabase()
+  try {
+    const repository = new OverviewRepository('subject-conflict-candidate-user', 'subject-conflict-candidate-device', { sql })
+    const inputSource = source()
+    const api = fakeApi({
+      getFile: async (sourceId, revision) => fileView(sourceId, revision, { version: 3, outlineVersion: 4, summaryVersion: 5 }),
+    })
+    const sync = service(repository, api)
+    const withSubject = options([inputSource], ['subject-a'])
+    await sync.reconcile(options([inputSource]))
+    const fingerprint = await computeSubjectInputFingerprint([await repository.getFileOverview(inputSource.id, inputSource.ingestionRevision)])
+    await repository.saveSubjectOverviewPart({ subjectId: 'subject-a', mode: 'ALL', inputFingerprint: fingerprint,
+      response: { schemaVersion: 2, title: 'Original subject candidate', outlineMarkdown, summaryMarkdown } })
+    const sent = []
+    let subjectGetCount = 0
+    api.putSubject = async (subjectId, command) => {
+      sent.push(command)
+      if (command.result.title === 'Original subject candidate') {
+        throw new ApiProblemError({ title: 'Version conflict', status: 409, code: 'RESOURCE_VERSION_CONFLICT' })
+      }
+      return subjectView(subjectId, command, 10)
     }
-    return subjectView(subjectId, command, 10)
-  }
-  api.getSubject = async subjectId => {
-    subjectGetCount += 1
-    return subjectGetCount === 1 ? null : subjectView(subjectId, {
-      result: { title: 'Remote canonical subject', outlineMarkdown, summaryMarkdown },
-      sourceManifest: null,
-      inputFingerprint: null,
-    }, 9)
-  }
+    api.getSubject = async subjectId => {
+      subjectGetCount += 1
+      return subjectGetCount === 1 ? null : subjectView(subjectId, {
+        result: { title: 'Remote canonical subject', outlineMarkdown, summaryMarkdown },
+        sourceManifest: null,
+        inputFingerprint: null,
+      }, 9)
+    }
 
-  await sync.reconcile(withSubject)
-  const original = (await repository.listOverviewOutbox()).find(item => item.scopeType === 'SUBJECT')
-  const originalBody = JSON.stringify(original.requestBody)
-  assert.equal(original.state, 'CONFLICT')
+    await sync.reconcile(withSubject)
+    const original = (await repository.listOverviewOutbox()).find(item => item.scopeType === 'SUBJECT')
+    const originalBody = JSON.stringify(original.requestBody)
+    assert.equal(original.state, 'CONFLICT')
 
-  await repository.saveSubjectOverviewPart({ subjectId: 'subject-a', mode: 'ALL', inputFingerprint: fingerprint,
-    response: { schemaVersion: 2, title: 'New local subject candidate', outlineMarkdown, summaryMarkdown } })
-  const afterSave = (await repository.listOverviewOutbox()).filter(item => item.scopeType === 'SUBJECT')
-  const candidate = afterSave.find(item => item.clientWriteId !== original.clientWriteId)
-  assert.equal(afterSave.find(item => item.clientWriteId === original.clientWriteId)?.state, 'STALE')
-  assert.equal(JSON.stringify(afterSave.find(item => item.clientWriteId === original.clientWriteId)?.requestBody), originalBody)
-  assert.equal(candidate?.state, 'CONFLICT')
-  assert.equal((await repository.getSubjectOverview('subject-a'))?.title, 'New local subject candidate')
-  assert.equal((await repository.getSubjectOverview('subject-a'))?.syncStatus, 'CONFLICT')
+    await repository.saveSubjectOverviewPart({ subjectId: 'subject-a', mode: 'ALL', inputFingerprint: fingerprint,
+      response: { schemaVersion: 2, title: 'New local subject candidate', outlineMarkdown, summaryMarkdown } })
+    const afterSave = (await repository.listOverviewOutbox()).filter(item => item.scopeType === 'SUBJECT')
+    const candidate = afterSave.find(item => item.clientWriteId !== original.clientWriteId)
+    assert.equal(afterSave.find(item => item.clientWriteId === original.clientWriteId)?.state, 'STALE')
+    assert.equal(JSON.stringify(afterSave.find(item => item.clientWriteId === original.clientWriteId)?.requestBody), originalBody)
+    assert.equal(candidate?.state, 'CONFLICT')
+    assert.equal((await repository.getSubjectOverview('subject-a'))?.title, 'New local subject candidate')
+    assert.equal((await repository.getSubjectOverview('subject-a'))?.syncStatus, 'CONFLICT')
 
-  await sync.reconcile(withSubject)
-  assert.equal(sent.length, 1)
+    await sync.reconcile(withSubject)
+    assert.equal(sent.length, 1)
 
-  await sync.resolveConflict('SUBJECT', 'subject-a', 'subject-v1', 'LOCAL', withSubject)
-  assert.equal(sent.length, 2)
-  assert.notEqual(sent[1].clientWriteId, original.clientWriteId)
-  assert.equal(sent[1].result.title, 'New local subject candidate')
-  assert.equal(sent[1].baseVersion, 9)
+    await sync.resolveConflict('SUBJECT', 'subject-a', 'subject-v1', 'LOCAL', withSubject)
+    assert.equal(sent.length, 2)
+    assert.notEqual(sent[1].clientWriteId, original.clientWriteId)
+    assert.equal(sent[1].result.title, 'New local subject candidate')
+    assert.equal(sent[1].baseVersion, 9)
+  } finally { sql.close() }
 })
 
 test('subject conflict refresh reentry is fenced through the failure tail and a later explicit retry can recover', async () => {
-  const repository = new OverviewRepository('conflict-reentry-user', 'conflict-reentry-device', { storage: createMemoryStorage() })
-  const inputSource = source()
-  const api = fakeApi({
-    getFile: async (sourceId, revision) => fileView(sourceId, revision, { version: 3, outlineVersion: 4, summaryVersion: 5 }),
-  })
-  const sync = service(repository, api)
-  const withSubject = options([inputSource], ['subject-a'])
-  await sync.reconcile(options([inputSource]))
-  const fingerprint = await computeSubjectInputFingerprint([await repository.getFileOverview(inputSource.id, inputSource.ingestionRevision)])
-  await repository.saveSubjectOverviewPart({ subjectId: 'subject-a', mode: 'ALL', inputFingerprint: fingerprint,
-    response: { schemaVersion: 2, title: 'Local subject candidate', outlineMarkdown, summaryMarkdown } })
-  let subjectWrites = 0
-  api.putSubject = async () => {
-    subjectWrites += 1
-    throw new ApiProblemError({ title: 'Version conflict', status: 409, code: 'RESOURCE_VERSION_CONFLICT' })
-  }
-  api.getSubject = async () => null
-  await sync.reconcile(withSubject)
-  assert.equal((await repository.getSubjectOverview('subject-a'))?.syncStatus, 'CONFLICT')
+  const sql = await createTestSqlDatabase()
+  try {
+    const repository = new OverviewRepository('conflict-reentry-user', 'conflict-reentry-device', { sql })
+    const inputSource = source()
+    const api = fakeApi({
+      getFile: async (sourceId, revision) => fileView(sourceId, revision, { version: 3, outlineVersion: 4, summaryVersion: 5 }),
+    })
+    const sync = service(repository, api)
+    const withSubject = options([inputSource], ['subject-a'])
+    await sync.reconcile(options([inputSource]))
+    const fingerprint = await computeSubjectInputFingerprint([await repository.getFileOverview(inputSource.id, inputSource.ingestionRevision)])
+    await repository.saveSubjectOverviewPart({ subjectId: 'subject-a', mode: 'ALL', inputFingerprint: fingerprint,
+      response: { schemaVersion: 2, title: 'Local subject candidate', outlineMarkdown, summaryMarkdown } })
+    let subjectWrites = 0
+    api.putSubject = async () => {
+      subjectWrites += 1
+      throw new ApiProblemError({ title: 'Version conflict', status: 409, code: 'RESOURCE_VERSION_CONFLICT' })
+    }
+    api.getSubject = async () => null
+    await sync.reconcile(withSubject)
+    assert.equal((await repository.getSubjectOverview('subject-a'))?.syncStatus, 'CONFLICT')
 
-  const key = JSON.stringify(['conflict-reentry-user', 'conflict-reentry-device', 'SUBJECT', 'subject-a', 'subject-v1'])
-  let explicitRuns = 0
-  let cacheRefreshes = 0
-  let remoteGets = 0
-  const refreshOverviewCache = () => {
-    cacheRefreshes += 1
-    // SubjectWorkspace starts the same resolver when cache refresh sees CONFLICT.
-    void resolve()
-  }
-  const resolve = () => runOverviewConflictResolutionOnce(key, async () => {
-    explicitRuns += 1
-    // ensureOverviewRuntime refreshes the cache before conflict resolution starts.
-    refreshOverviewCache()
-    try {
-      await sync.resolveConflict('SUBJECT', 'subject-a', 'subject-v1', 'LOCAL', withSubject)
-    } catch { /* the page keeps the local conflict visible and allows a later trigger */ }
-    // The resolver's own tail refresh is still inside the guarded pass.
-    refreshOverviewCache()
-  })
+    const key = JSON.stringify(['conflict-reentry-user', 'conflict-reentry-device', 'SUBJECT', 'subject-a', 'subject-v1'])
+    let explicitRuns = 0
+    let cacheRefreshes = 0
+    let remoteGets = 0
+    const refreshOverviewCache = () => {
+      cacheRefreshes += 1
+      // SubjectWorkspace starts the same resolver when cache refresh sees CONFLICT.
+      void resolve()
+    }
+    const resolve = () => runOverviewConflictResolutionOnce(key, async () => {
+      explicitRuns += 1
+      // ensureOverviewRuntime refreshes the cache before conflict resolution starts.
+      refreshOverviewCache()
+      try {
+        await sync.resolveConflict('SUBJECT', 'subject-a', 'subject-v1', 'LOCAL', withSubject)
+      } catch { /* the page keeps the local conflict visible and allows a later trigger */ }
+      // The resolver's own tail refresh is still inside the guarded pass.
+      refreshOverviewCache()
+    })
 
-  api.getSubject = async () => {
-    remoteGets += 1
-    throw new ApiProblemError({ title: 'offline', status: 0 })
-  }
-  await resolve()
-  assert.equal(explicitRuns, 1)
-  assert.equal(cacheRefreshes, 2)
-  assert.equal(remoteGets, 1)
-  assert.equal((await repository.getSubjectOverview('subject-a'))?.syncStatus, 'CONFLICT')
-  assert.equal((await repository.getSubjectOverview('subject-a'))?.title, 'Local subject candidate')
+    api.getSubject = async () => {
+      remoteGets += 1
+      throw new ApiProblemError({ title: 'offline', status: 0 })
+    }
+    await resolve()
+    assert.equal(explicitRuns, 1)
+    assert.equal(cacheRefreshes, 2)
+    assert.equal(remoteGets, 1)
+    assert.equal((await repository.getSubjectOverview('subject-a'))?.syncStatus, 'CONFLICT')
+    assert.equal((await repository.getSubjectOverview('subject-a'))?.title, 'Local subject candidate')
 
-  // A later explicit retry sees the normal 404-as-no-remote-result behavior and can upload the local result.
-  api.getSubject = async () => { remoteGets += 1; return null }
-  api.putSubject = async (subjectId, command) => {
-    subjectWrites += 1
-    return subjectView(subjectId, command, 10)
-  }
-  await resolve()
-  assert.equal(explicitRuns, 2)
-  assert.equal(remoteGets, 3, 'the explicit conflict check and one normal reconcile read are allowed')
-  assert.equal(subjectWrites, 2, 'the failed original write and one explicit local retry are the only writes')
-  assert.equal((await repository.getSubjectOverview('subject-a'))?.syncStatus, 'SYNCED')
+    // A later explicit retry sees the normal 404-as-no-remote-result behavior and can upload the local result.
+    api.getSubject = async () => { remoteGets += 1; return null }
+    api.putSubject = async (subjectId, command) => {
+      subjectWrites += 1
+      return subjectView(subjectId, command, 10)
+    }
+    await resolve()
+    assert.equal(explicitRuns, 2)
+    assert.equal(remoteGets, 3, 'the explicit conflict check and one normal reconcile read are allowed')
+    assert.equal(subjectWrites, 2, 'the failed original write and one explicit local retry are the only writes')
+    assert.equal((await repository.getSubjectOverview('subject-a'))?.syncStatus, 'SYNCED')
+  } finally { sql.close() }
 })
 
 test('conflict resolution coalesces only the same owner/device/scope/revision key', async () => {
@@ -651,268 +686,292 @@ test('a rejected conflict pass releases only its own key for a later attempt', a
 })
 
 test('a new File result supersedes a terminal HTTP error and uploads without replaying the old request', async () => {
-  const repository = new OverviewRepository('file-error-user', 'file-error-device', { storage: createMemoryStorage() })
-  await repository.saveFileOverviewPart({ sourceId: 'file-a', ingestionRevision: 'rev-1', mode: 'ALL', response: { schemaVersion: 2, title: 'Old candidate', outlineMarkdown, summaryMarkdown } })
-  const sent = []
-  const api = fakeApi({ putFile: async (sourceId, command) => {
-    sent.push(command)
-    if (command.result.title === 'Old candidate') throw new ApiProblemError({ title: 'Rejected', status: 400, code: 'VALIDATION_FAILED' })
-    return fileView(sourceId, command.ingestionRevision, { title: command.result.title })
-  } })
+  const sql = await createTestSqlDatabase()
+  try {
+    const repository = new OverviewRepository('file-error-user', 'file-error-device', { sql })
+    await repository.saveFileOverviewPart({ sourceId: 'file-a', ingestionRevision: 'rev-1', mode: 'ALL', response: { schemaVersion: 2, title: 'Old candidate', outlineMarkdown, summaryMarkdown } })
+    const sent = []
+    const api = fakeApi({ putFile: async (sourceId, command) => {
+      sent.push(command)
+      if (command.result.title === 'Old candidate') throw new ApiProblemError({ title: 'Rejected', status: 400, code: 'VALIDATION_FAILED' })
+      return fileView(sourceId, command.ingestionRevision, { title: command.result.title })
+    } })
 
-  await service(repository, api).reconcile(options())
-  const oldRequest = (await repository.listOverviewOutbox())[0]
-  const oldBody = JSON.stringify(oldRequest.requestBody)
-  assert.equal(oldRequest.state, 'ERROR')
-  assert.equal((await repository.getFileOverview('file-a', 'rev-1'))?.syncStatus, 'ERROR')
-  await repository.saveFileOverviewPart({ sourceId: 'file-a', ingestionRevision: 'rev-1', mode: 'ALL',
-    response: { schemaVersion: 2, title: 'New candidate', outlineMarkdown, summaryMarkdown } })
-  const afterSave = await repository.listOverviewOutbox()
-  assert.equal(afterSave.find(item => item.clientWriteId === oldRequest.clientWriteId)?.state, 'STALE')
-  assert.equal(JSON.stringify(afterSave.find(item => item.clientWriteId === oldRequest.clientWriteId)?.requestBody), oldBody)
+    await service(repository, api).reconcile(options())
+    const oldRequest = (await repository.listOverviewOutbox())[0]
+    const oldBody = JSON.stringify(oldRequest.requestBody)
+    assert.equal(oldRequest.state, 'ERROR')
+    assert.equal((await repository.getFileOverview('file-a', 'rev-1'))?.syncStatus, 'ERROR')
+    await repository.saveFileOverviewPart({ sourceId: 'file-a', ingestionRevision: 'rev-1', mode: 'ALL',
+      response: { schemaVersion: 2, title: 'New candidate', outlineMarkdown, summaryMarkdown } })
+    const afterSave = await repository.listOverviewOutbox()
+    assert.equal(afterSave.find(item => item.clientWriteId === oldRequest.clientWriteId)?.state, 'STALE')
+    assert.equal(JSON.stringify(afterSave.find(item => item.clientWriteId === oldRequest.clientWriteId)?.requestBody), oldBody)
 
-  await service(repository, api).reconcile(options())
+    await service(repository, api).reconcile(options())
 
-  assert.deepEqual(sent.map(command => command.result.title), ['Old candidate', 'New candidate'])
-  assert.notEqual(sent[0].clientWriteId, sent[1].clientWriteId)
-  assert.equal((await repository.getOverviewSyncState('FILE', 'file-a', 'rev-1'))?.version, 1)
-  assert.equal((await repository.listOverviewOutbox()).find(item => item.clientWriteId === oldRequest.clientWriteId)?.state, 'STALE')
+    assert.deepEqual(sent.map(command => command.result.title), ['Old candidate', 'New candidate'])
+    assert.notEqual(sent[0].clientWriteId, sent[1].clientWriteId)
+    assert.equal((await repository.getOverviewSyncState('FILE', 'file-a', 'rev-1'))?.version, 1)
+    assert.equal((await repository.listOverviewOutbox()).find(item => item.clientWriteId === oldRequest.clientWriteId)?.state, 'STALE')
+  } finally { sql.close() }
 })
 
 test('a new Subject result supersedes a terminal HTTP error and uploads without replaying the old request', async () => {
-  const repository = new OverviewRepository('subject-error-user', 'subject-error-device', { storage: createMemoryStorage() })
-  const inputSource = source()
-  const api = fakeApi({ getFile: async (sourceId, revision) => fileView(sourceId, revision, { outlineVersion: 4, summaryVersion: 6 }) })
-  const syncService = service(repository, api)
-  await syncService.reconcile(options([inputSource]))
-  const file = await repository.getFileOverview(inputSource.id, inputSource.ingestionRevision)
-  const fingerprint = await computeSubjectInputFingerprint([file])
-  await repository.saveSubjectOverviewPart({ subjectId: 'subject-a', mode: 'ALL', inputFingerprint: fingerprint,
-    response: { schemaVersion: 2, title: 'Old candidate', outlineMarkdown, summaryMarkdown } })
-  const sent = []
-  api.putSubject = async (subjectId, command) => {
-    sent.push(command)
-    if (command.result.title === 'Old candidate') throw new ApiProblemError({ title: 'Rejected', status: 400, code: 'VALIDATION_FAILED' })
-    return subjectView(subjectId, command)
-  }
-  const withSubject = options([inputSource], ['subject-a'])
+  const sql = await createTestSqlDatabase()
+  try {
+    const repository = new OverviewRepository('subject-error-user', 'subject-error-device', { sql })
+    const inputSource = source()
+    const api = fakeApi({ getFile: async (sourceId, revision) => fileView(sourceId, revision, { outlineVersion: 4, summaryVersion: 6 }) })
+    const syncService = service(repository, api)
+    await syncService.reconcile(options([inputSource]))
+    const file = await repository.getFileOverview(inputSource.id, inputSource.ingestionRevision)
+    const fingerprint = await computeSubjectInputFingerprint([file])
+    await repository.saveSubjectOverviewPart({ subjectId: 'subject-a', mode: 'ALL', inputFingerprint: fingerprint,
+      response: { schemaVersion: 2, title: 'Old candidate', outlineMarkdown, summaryMarkdown } })
+    const sent = []
+    api.putSubject = async (subjectId, command) => {
+      sent.push(command)
+      if (command.result.title === 'Old candidate') throw new ApiProblemError({ title: 'Rejected', status: 400, code: 'VALIDATION_FAILED' })
+      return subjectView(subjectId, command)
+    }
+    const withSubject = options([inputSource], ['subject-a'])
 
-  await syncService.reconcile(withSubject)
-  const oldRequest = (await repository.listOverviewOutbox()).find(item => item.scopeType === 'SUBJECT')
-  const oldBody = JSON.stringify(oldRequest.requestBody)
-  assert.equal(oldRequest.state, 'ERROR')
-  assert.equal((await repository.getSubjectOverview('subject-a'))?.syncStatus, 'ERROR')
-  await repository.saveSubjectOverviewPart({ subjectId: 'subject-a', mode: 'ALL', inputFingerprint: fingerprint,
-    response: { schemaVersion: 2, title: 'New candidate', outlineMarkdown, summaryMarkdown } })
-  const afterSave = await repository.listOverviewOutbox()
-  assert.equal(afterSave.find(item => item.clientWriteId === oldRequest.clientWriteId)?.state, 'STALE')
-  assert.equal(JSON.stringify(afterSave.find(item => item.clientWriteId === oldRequest.clientWriteId)?.requestBody), oldBody)
+    await syncService.reconcile(withSubject)
+    const oldRequest = (await repository.listOverviewOutbox()).find(item => item.scopeType === 'SUBJECT')
+    const oldBody = JSON.stringify(oldRequest.requestBody)
+    assert.equal(oldRequest.state, 'ERROR')
+    assert.equal((await repository.getSubjectOverview('subject-a'))?.syncStatus, 'ERROR')
+    await repository.saveSubjectOverviewPart({ subjectId: 'subject-a', mode: 'ALL', inputFingerprint: fingerprint,
+      response: { schemaVersion: 2, title: 'New candidate', outlineMarkdown, summaryMarkdown } })
+    const afterSave = await repository.listOverviewOutbox()
+    assert.equal(afterSave.find(item => item.clientWriteId === oldRequest.clientWriteId)?.state, 'STALE')
+    assert.equal(JSON.stringify(afterSave.find(item => item.clientWriteId === oldRequest.clientWriteId)?.requestBody), oldBody)
 
-  await syncService.reconcile(withSubject)
+    await syncService.reconcile(withSubject)
 
-  assert.deepEqual(sent.map(command => command.result.title), ['Old candidate', 'New candidate'])
-  assert.notEqual(sent[0].clientWriteId, sent[1].clientWriteId)
-  assert.equal((await repository.getOverviewSyncState('SUBJECT', 'subject-a', 'subject-v1'))?.version, 1)
-  assert.equal((await repository.listOverviewOutbox()).find(item => item.clientWriteId === oldRequest.clientWriteId)?.state, 'STALE')
+    assert.deepEqual(sent.map(command => command.result.title), ['Old candidate', 'New candidate'])
+    assert.notEqual(sent[0].clientWriteId, sent[1].clientWriteId)
+    assert.equal((await repository.getOverviewSyncState('SUBJECT', 'subject-a', 'subject-v1'))?.version, 1)
+    assert.equal((await repository.listOverviewOutbox()).find(item => item.clientWriteId === oldRequest.clientWriteId)?.state, 'STALE')
+  } finally { sql.close() }
 })
 
 test('subject upload waits for ACKed file part versions and hashes the canonical sorted manifest', async () => {
-  const repository = new OverviewRepository('manifest-user', 'manifest-device', { storage: createMemoryStorage() })
-  const sources = [source('file-b', 'rev-b'), source('file-a', 'rev-a')]
-  const api = fakeApi({
-    getFile: async (sourceId, revision) => fileView(sourceId, revision, sourceId === 'file-a'
-      ? { version: 4, outlineVersion: 2, summaryVersion: 3 } : { version: 7, outlineVersion: 5, summaryVersion: 6 }),
-  })
-  await service(repository, api).reconcile(options(sources))
-  const fileRecords = await Promise.all(sources.map(item => repository.getFileOverview(item.id, item.ingestionRevision)))
-  const localFingerprint = await computeSubjectInputFingerprint(fileRecords)
-  await repository.saveSubjectOverviewPart({ subjectId: 'subject-a', mode: 'ALL', inputFingerprint: localFingerprint,
-    response: { schemaVersion: 2, title: 'Subject local', outlineMarkdown, summaryMarkdown } })
+  const sql = await createTestSqlDatabase()
+  try {
+    const repository = new OverviewRepository('manifest-user', 'manifest-device', { sql })
+    const sources = [source('file-b', 'rev-b'), source('file-a', 'rev-a')]
+    const api = fakeApi({
+      getFile: async (sourceId, revision) => fileView(sourceId, revision, sourceId === 'file-a'
+        ? { version: 4, outlineVersion: 2, summaryVersion: 3 } : { version: 7, outlineVersion: 5, summaryVersion: 6 }),
+    })
+    await service(repository, api).reconcile(options(sources))
+    const fileRecords = await Promise.all(sources.map(item => repository.getFileOverview(item.id, item.ingestionRevision)))
+    const localFingerprint = await computeSubjectInputFingerprint(fileRecords)
+    await repository.saveSubjectOverviewPart({ subjectId: 'subject-a', mode: 'ALL', inputFingerprint: localFingerprint,
+      response: { schemaVersion: 2, title: 'Subject local', outlineMarkdown, summaryMarkdown } })
 
-  await service(repository, api).reconcile(options(sources, ['subject-a']))
+    await service(repository, api).reconcile(options(sources, ['subject-a']))
 
-  assert.equal(api.calls.putSubjects.length, 1)
-  const command = api.calls.putSubjects[0][1]
-  assert.deepEqual(command.sourceManifest, [
-    { sourceId: 'file-a', ingestionRevision: 'rev-a', outlineVersion: 2, summaryVersion: 3 },
-    { sourceId: 'file-b', ingestionRevision: 'rev-b', outlineVersion: 5, summaryVersion: 6 },
-  ])
-  const canonical = 'AURALIS-SUBJECT-OVERVIEW-MANIFEST-V1\nfile-a\trev-a\t2\t3\nfile-b\trev-b\t5\t6\n'
-  const expected = createHash('sha256').update(canonical, 'utf8').digest('hex')
-  assert.equal(command.inputFingerprint, expected)
-  assert.equal((await repository.listOverviewOutbox()).length, 0)
+    assert.equal(api.calls.putSubjects.length, 1)
+    const command = api.calls.putSubjects[0][1]
+    assert.deepEqual(command.sourceManifest, [
+      { sourceId: 'file-a', ingestionRevision: 'rev-a', outlineVersion: 2, summaryVersion: 3 },
+      { sourceId: 'file-b', ingestionRevision: 'rev-b', outlineVersion: 5, summaryVersion: 6 },
+    ])
+    const canonical = 'AURALIS-SUBJECT-OVERVIEW-MANIFEST-V1\nfile-a\trev-a\t2\t3\nfile-b\trev-b\t5\t6\n'
+    const expected = createHash('sha256').update(canonical, 'utf8').digest('hex')
+    assert.equal(command.inputFingerprint, expected)
+    assert.equal((await repository.listOverviewOutbox()).length, 0)
+  } finally { sql.close() }
 })
 
 test('source revision changes stale old intents without replaying their content', async () => {
-  const repository = new OverviewRepository('revision-user', 'revision-device', { storage: createMemoryStorage() })
-  await repository.saveFileOverviewPart({ sourceId: 'file-a', ingestionRevision: 'old-rev', mode: 'ALL', response: { schemaVersion: 2, title: 'Old revision', outlineMarkdown, summaryMarkdown } })
-  const api = fakeApi()
+  const sql = await createTestSqlDatabase()
+  try {
+    const repository = new OverviewRepository('revision-user', 'revision-device', { sql })
+    await repository.saveFileOverviewPart({ sourceId: 'file-a', ingestionRevision: 'old-rev', mode: 'ALL', response: { schemaVersion: 2, title: 'Old revision', outlineMarkdown, summaryMarkdown } })
+    const api = fakeApi()
 
-  await service(repository, api).reconcile(options([source('file-a', 'new-rev')]))
+    await service(repository, api).reconcile(options([source('file-a', 'new-rev')]))
 
-  assert.equal(api.calls.putFiles.length, 0)
-  const oldIntent = (await repository.listOverviewOutbox()).find(item => item.revisionKey === 'old-rev')
-  assert.equal(oldIntent?.state, 'STALE')
+    assert.equal(api.calls.putFiles.length, 0)
+    const oldIntent = (await repository.listOverviewOutbox()).find(item => item.revisionKey === 'old-rev')
+    assert.equal(oldIntent?.state, 'STALE')
+  } finally { sql.close() }
 })
 
 test('File and Subject writes beyond the first 500 scopes reconcile against every current source', async () => {
-  const repository = new OverviewRepository('tail-user', 'tail-device', { storage: createMemoryStorage() })
-  const tail = source('file-tail', 'rev-current')
-  const subjectIds = [...Array.from({ length: 500 }, (_, index) => `subject-${index}`), tail.subjectId]
-  const first = source('file-first')
-  const sources = [first, ...subjectIds.slice(0, 499).map(id => source(`file-${id}`, 'rev-1', id)), tail]
-  await repository.saveFileOverviewPart({ sourceId: tail.id, ingestionRevision: 'rev-old', mode: 'ALL',
-    response: { schemaVersion: 2, title: 'Previous revision', outlineMarkdown, summaryMarkdown } })
-  await repository.saveFileOverviewPart({ sourceId: tail.id, ingestionRevision: tail.ingestionRevision, mode: 'ALL',
-    response: { schemaVersion: 2, title: 'Current local file', outlineMarkdown, summaryMarkdown } })
-  const currentIntent = (await repository.listOverviewOutbox()).find(item => item.revisionKey === tail.ingestionRevision)
-  const inputFingerprint = await computeSubjectInputFingerprint([first, tail].map(item => ({
-    sourceId: item.id, ingestionRevision: item.ingestionRevision, outlineMarkdown, summaryMarkdown,
-  })))
-  await repository.saveSubjectOverviewPart({ subjectId: tail.subjectId, mode: 'ALL', inputFingerprint,
-    response: { schemaVersion: 2, title: 'Complete subject', outlineMarkdown, summaryMarkdown } })
-  const api = fakeApi({
-    getFile: async (sourceId, revision) => sourceId === tail.id ? null : fileView(sourceId, revision),
-    putFile: async (sourceId, command) => fileView(sourceId, command.ingestionRevision,
-      { title: command.result.title, version: 4, outlineVersion: 5, summaryVersion: 6 }),
-  })
+  const sql = await createTestSqlDatabase()
+  try {
+    const repository = new OverviewRepository('tail-user', 'tail-device', { sql })
+    const tail = source('file-tail', 'rev-current')
+    const subjectIds = [...Array.from({ length: 500 }, (_, index) => `subject-${index}`), tail.subjectId]
+    const first = source('file-first')
+    const sources = [first, ...subjectIds.slice(0, 499).map(id => source(`file-${id}`, 'rev-1', id)), tail]
+    await repository.saveFileOverviewPart({ sourceId: tail.id, ingestionRevision: 'rev-old', mode: 'ALL',
+      response: { schemaVersion: 2, title: 'Previous revision', outlineMarkdown, summaryMarkdown } })
+    await repository.saveFileOverviewPart({ sourceId: tail.id, ingestionRevision: tail.ingestionRevision, mode: 'ALL',
+      response: { schemaVersion: 2, title: 'Current local file', outlineMarkdown, summaryMarkdown } })
+    const currentIntent = (await repository.listOverviewOutbox()).find(item => item.revisionKey === tail.ingestionRevision)
+    const inputFingerprint = await computeSubjectInputFingerprint([first, tail].map(item => ({
+      sourceId: item.id, ingestionRevision: item.ingestionRevision, outlineMarkdown, summaryMarkdown,
+    })))
+    await repository.saveSubjectOverviewPart({ subjectId: tail.subjectId, mode: 'ALL', inputFingerprint,
+      response: { schemaVersion: 2, title: 'Complete subject', outlineMarkdown, summaryMarkdown } })
+    const api = fakeApi({
+      getFile: async (sourceId, revision) => sourceId === tail.id ? null : fileView(sourceId, revision),
+      putFile: async (sourceId, command) => fileView(sourceId, command.ingestionRevision,
+        { title: command.result.title, version: 4, outlineVersion: 5, summaryVersion: 6 }),
+    })
 
-  await service(repository, api).reconcile({ ...options(sources, subjectIds), getCurrentSources: async () => sources })
+    await service(repository, api).reconcile({ ...options(sources, subjectIds), getCurrentSources: async () => sources })
 
-  assert.equal(api.calls.putFiles.length, 1)
-  const [fileId, fileWrite] = api.calls.putFiles[0]
-  assert.equal(fileId, tail.id)
-  assert.equal(fileWrite.ingestionRevision, tail.ingestionRevision)
-  assert.equal(fileWrite.clientWriteId, currentIntent.clientWriteId)
-  assert.equal((await repository.getFileOverview(tail.id, tail.ingestionRevision))?.syncStatus, 'SYNCED')
-  const outbox = await repository.listOverviewOutbox()
-  assert.deepEqual(outbox.map(item => [item.revisionKey, item.state, item.errorCode]), [
-    ['rev-old', 'STALE', 'OVERVIEW_SOURCE_STALE'],
-  ])
+    assert.equal(api.calls.putFiles.length, 1)
+    const [fileId, fileWrite] = api.calls.putFiles[0]
+    assert.equal(fileId, tail.id)
+    assert.equal(fileWrite.ingestionRevision, tail.ingestionRevision)
+    assert.equal(fileWrite.clientWriteId, currentIntent.clientWriteId)
+    assert.equal((await repository.getFileOverview(tail.id, tail.ingestionRevision))?.syncStatus, 'SYNCED')
+    const outbox = await repository.listOverviewOutbox()
+    assert.deepEqual(outbox.map(item => [item.revisionKey, item.state, item.errorCode]), [
+      ['rev-old', 'STALE', 'OVERVIEW_SOURCE_STALE'],
+    ])
 
-  assert.deepEqual(api.calls.getSubjectStatuses.map(([ids]) => ids.length), [100, 100, 100, 100, 100, 1])
-  assert.equal(api.calls.putSubjects.length, 1)
-  const [subjectId, subjectWrite] = api.calls.putSubjects[0]
-  assert.equal(subjectId, tail.subjectId)
-  assert.deepEqual(subjectWrite.sourceManifest, [
-    { sourceId: first.id, ingestionRevision: first.ingestionRevision, outlineVersion: 2, summaryVersion: 3 },
-    { sourceId: tail.id, ingestionRevision: tail.ingestionRevision, outlineVersion: 5, summaryVersion: 6 },
-  ])
+    assert.deepEqual(api.calls.getSubjectStatuses.map(([ids]) => ids.length), [100, 100, 100, 100, 100, 1])
+    assert.equal(api.calls.putSubjects.length, 1)
+    const [subjectId, subjectWrite] = api.calls.putSubjects[0]
+    assert.equal(subjectId, tail.subjectId)
+    assert.deepEqual(subjectWrite.sourceManifest, [
+      { sourceId: first.id, ingestionRevision: first.ingestionRevision, outlineVersion: 2, summaryVersion: 3 },
+      { sourceId: tail.id, ingestionRevision: tail.ingestionRevision, outlineVersion: 5, summaryVersion: 6 },
+    ])
+  } finally { sql.close() }
 })
 
 test('a new File revision and its Subject candidate survive reconciliation using the previous snapshot', async () => {
-  const repository = new OverviewRepository('tail-revision-user', 'tail-revision-device', { storage: createMemoryStorage() })
-  const tail = source('file-tail', 'rev-1')
-  const fillers = Array.from({ length: 500 }, (_, index) => source(`file-${index}`, 'rev-1', 'subject-other'))
-  const firstGetStarted = deferred()
-  const releaseFirstGet = deferred()
-  let currentTail = tail
-  const liveChecks = {
-    isSourceCurrent: expected => expected.id !== tail.id || expected.ingestionRevision === currentTail.ingestionRevision,
-    getCurrentSources: async () => [...fillers, currentTail],
-  }
-  const api = fakeApi({
-    getFile: async sourceId => {
-      if (sourceId === fillers[0].id) {
-        firstGetStarted.resolve()
-        await releaseFirstGet.promise
-      }
-      return null
-    },
-  })
-  const sync = service(repository, api)
-  const firstPass = sync.reconcile({ ...options([...fillers, tail], [tail.subjectId]), ...liveChecks })
-  await Promise.race([firstGetStarted.promise, firstPass])
+  const sql = await createTestSqlDatabase()
   try {
-    currentTail = source(tail.id, 'rev-2')
-    const newFile = await repository.saveFileOverviewPart({ sourceId: tail.id, ingestionRevision: currentTail.ingestionRevision, mode: 'ALL',
-      response: { schemaVersion: 2, title: 'New revision', outlineMarkdown, summaryMarkdown } })
-    const inputFingerprint = await computeSubjectInputFingerprint([newFile])
-    const generationBaseline = await repository.captureGenerationBaseline('SUBJECT', tail.subjectId, 'subject-v1', 'OUTLINE')
-    await repository.saveSubjectOverviewPart({ subjectId: tail.subjectId, mode: 'OUTLINE', inputFingerprint,
-      response: { schemaVersion: 2, title: 'Local edit', outlineMarkdown: '## Local outline', summaryMarkdown: null } })
-    await repository.saveSubjectOverviewPart({ subjectId: tail.subjectId, mode: 'OUTLINE', inputFingerprint, generationBaseline,
-      response: { schemaVersion: 2, title: 'Generated candidate', outlineMarkdown, summaryMarkdown: null } })
-  } finally {
-    releaseFirstGet.resolve()
-  }
-  const intent = (await repository.listOverviewOutbox()).find(item => item.scopeType === 'FILE')
-  await firstPass
-  assert.deepEqual((await repository.listOverviewOutbox()).map(item => [item.scopeType, item.state]), [
-    ['FILE', 'PREPARED'], ['SUBJECT', 'CONFLICT'],
-  ])
+    const repository = new OverviewRepository('tail-revision-user', 'tail-revision-device', { sql })
+    const tail = source('file-tail', 'rev-1')
+    const fillers = Array.from({ length: 500 }, (_, index) => source(`file-${index}`, 'rev-1', 'subject-other'))
+    const firstGetStarted = deferred()
+    const releaseFirstGet = deferred()
+    let currentTail = tail
+    const liveChecks = {
+      isSourceCurrent: expected => expected.id !== tail.id || expected.ingestionRevision === currentTail.ingestionRevision,
+      getCurrentSources: async () => [...fillers, currentTail],
+    }
+    const api = fakeApi({
+      getFile: async sourceId => {
+        if (sourceId === fillers[0].id) {
+          firstGetStarted.resolve()
+          await releaseFirstGet.promise
+        }
+        return null
+      },
+    })
+    const sync = service(repository, api)
+    const firstPass = sync.reconcile({ ...options([...fillers, tail], [tail.subjectId]), ...liveChecks })
+    await Promise.race([firstGetStarted.promise, firstPass])
+    try {
+      currentTail = source(tail.id, 'rev-2')
+      const newFile = await repository.saveFileOverviewPart({ sourceId: tail.id, ingestionRevision: currentTail.ingestionRevision, mode: 'ALL',
+        response: { schemaVersion: 2, title: 'New revision', outlineMarkdown, summaryMarkdown } })
+      const inputFingerprint = await computeSubjectInputFingerprint([newFile])
+      const generationBaseline = await repository.captureGenerationBaseline('SUBJECT', tail.subjectId, 'subject-v1', 'OUTLINE')
+      await repository.saveSubjectOverviewPart({ subjectId: tail.subjectId, mode: 'OUTLINE', inputFingerprint,
+        response: { schemaVersion: 2, title: 'Local edit', outlineMarkdown: '## Local outline', summaryMarkdown: null } })
+      await repository.saveSubjectOverviewPart({ subjectId: tail.subjectId, mode: 'OUTLINE', inputFingerprint, generationBaseline,
+        response: { schemaVersion: 2, title: 'Generated candidate', outlineMarkdown, summaryMarkdown: null } })
+    } finally {
+      releaseFirstGet.resolve()
+    }
+    const intent = (await repository.listOverviewOutbox()).find(item => item.scopeType === 'FILE')
+    await firstPass
+    assert.deepEqual((await repository.listOverviewOutbox()).map(item => [item.scopeType, item.state]), [
+      ['FILE', 'PREPARED'], ['SUBJECT', 'CONFLICT'],
+    ])
 
-  await sync.reconcile({ ...options([tail], [tail.subjectId]), ...liveChecks })
-  assert.deepEqual((await repository.listOverviewOutbox()).map(item => [item.scopeType, item.state]), [
-    ['FILE', 'PREPARED'], ['SUBJECT', 'CONFLICT'],
-  ])
-  assert.equal(api.calls.putFiles.length, 0)
+    await sync.reconcile({ ...options([tail], [tail.subjectId]), ...liveChecks })
+    assert.deepEqual((await repository.listOverviewOutbox()).map(item => [item.scopeType, item.state]), [
+      ['FILE', 'PREPARED'], ['SUBJECT', 'CONFLICT'],
+    ])
+    assert.equal(api.calls.putFiles.length, 0)
 
-  await sync.reconcile({ ...options([currentTail], [tail.subjectId]), ...liveChecks })
-  assert.equal(api.calls.putFiles.length, 1)
-  assert.equal(api.calls.putFiles[0][1].clientWriteId, intent.clientWriteId)
-  assert.equal(api.calls.putFiles[0][1].ingestionRevision, currentTail.ingestionRevision)
-  assert.equal((await repository.getFileOverview(tail.id, currentTail.ingestionRevision))?.syncStatus, 'SYNCED')
-  assert.equal((await repository.listOverviewOutbox())[0]?.errorCode, 'OVERVIEW_GENERATION_EDIT_CONFLICT')
+    await sync.reconcile({ ...options([currentTail], [tail.subjectId]), ...liveChecks })
+    assert.equal(api.calls.putFiles.length, 1)
+    assert.equal(api.calls.putFiles[0][1].clientWriteId, intent.clientWriteId)
+    assert.equal(api.calls.putFiles[0][1].ingestionRevision, currentTail.ingestionRevision)
+    assert.equal((await repository.getFileOverview(tail.id, currentTail.ingestionRevision))?.syncStatus, 'SYNCED')
+    assert.equal((await repository.listOverviewOutbox())[0]?.errorCode, 'OVERVIEW_GENERATION_EDIT_CONFLICT')
+  } finally { sql.close() }
 })
 
 test('Source revision or deletion during an awaited write fences the late response', async () => {
   for (const mutation of ['revision', 'delete']) {
-    const repository = new OverviewRepository(`late-${mutation}-user`, `late-${mutation}-device`, { storage: createMemoryStorage() })
-    await repository.saveFileOverviewPart({ sourceId: 'file-a', ingestionRevision: 'rev-1', mode: 'ALL', response: { schemaVersion: 2, title: 'Local', outlineMarkdown, summaryMarkdown } })
-    const currentSource = source()
-    const dynamicOptions = {
-      ...options(),
-      isSourceCurrent: (expected) => currentSource.ingestionStatus === 'READY' && !currentSource.deletedAt
-        && currentSource.id === expected.id && currentSource.ingestionRevision === expected.ingestionRevision,
-      isSubjectCurrent: () => true,
-      getCurrentSources: async () => [currentSource],
-    }
-    const api = fakeApi({ putFile: async (sourceId, command) => {
-      if (mutation === 'revision') currentSource.ingestionRevision = 'rev-2'
-      else { currentSource.deletedAt = '2026-10-01T00:00:00.000Z'; currentSource.ingestionStatus = 'DELETED' }
-      return fileView(sourceId, command.ingestionRevision, { title: 'Late server response' })
-    } })
+    const sql = await createTestSqlDatabase()
+    try {
+      const repository = new OverviewRepository(`late-${mutation}-user`, `late-${mutation}-device`, { sql })
+      await repository.saveFileOverviewPart({ sourceId: 'file-a', ingestionRevision: 'rev-1', mode: 'ALL', response: { schemaVersion: 2, title: 'Local', outlineMarkdown, summaryMarkdown } })
+      const currentSource = source()
+      const dynamicOptions = {
+        ...options(),
+        isSourceCurrent: (expected) => currentSource.ingestionStatus === 'READY' && !currentSource.deletedAt
+          && currentSource.id === expected.id && currentSource.ingestionRevision === expected.ingestionRevision,
+        isSubjectCurrent: () => true,
+        getCurrentSources: async () => [currentSource],
+      }
+      const api = fakeApi({ putFile: async (sourceId, command) => {
+        if (mutation === 'revision') currentSource.ingestionRevision = 'rev-2'
+        else { currentSource.deletedAt = '2026-10-01T00:00:00.000Z'; currentSource.ingestionStatus = 'DELETED' }
+        return fileView(sourceId, command.ingestionRevision, { title: 'Late server response' })
+      } })
 
-    await service(repository, api).reconcile(dynamicOptions)
+      await service(repository, api).reconcile(dynamicOptions)
 
-    assert.equal(api.calls.putFiles.length, 1)
-    assert.equal((await repository.listOverviewOutbox())[0]?.state, 'STALE')
-    assert.equal(await repository.getOverviewSyncState('FILE', 'file-a', 'rev-1'), null)
-    assert.equal((await repository.getFileOverview('file-a', 'rev-1'))?.title, 'Local')
+      assert.equal(api.calls.putFiles.length, 1)
+      assert.equal((await repository.listOverviewOutbox())[0]?.state, 'STALE')
+      assert.equal(await repository.getOverviewSyncState('FILE', 'file-a', 'rev-1'), null)
+      assert.equal((await repository.getFileOverview('file-a', 'rev-1'))?.title, 'Local')
+    } finally { sql.close() }
   }
 })
 
 test('a Subject membership change during an awaited write fences the late response', async () => {
-  const repository = new OverviewRepository('late-membership-user', 'late-membership-device', { storage: createMemoryStorage() })
-  const originalSource = source()
-  let currentSources = [originalSource]
-  const dynamicOptions = {
-    sources: [originalSource], subjectIds: ['subject-a'], isCurrent: () => true,
-    isSourceCurrent: (expected) => currentSources.some(item => item.id === expected.id
-      && item.ingestionStatus === 'READY' && item.ingestionRevision === expected.ingestionRevision),
-    isSubjectCurrent: id => id === 'subject-a',
-    getCurrentSources: async () => currentSources,
-  }
-  const api = fakeApi({
-    getFile: async (sourceId, revision) => fileView(sourceId, revision),
-    putSubject: async (subjectId, command) => {
-      currentSources = [] // The file moved out of this subject while the request was in flight.
-      return subjectView(subjectId, command)
-    },
-  })
-  await service(repository, api).reconcile({ ...dynamicOptions, subjectIds: [] })
-  const file = await repository.getFileOverview('file-a', 'rev-1')
-  const inputFingerprint = await computeSubjectInputFingerprint([file])
-  await repository.saveSubjectOverviewPart({ subjectId: 'subject-a', mode: 'ALL', inputFingerprint,
-    response: { schemaVersion: 2, title: 'Local subject', outlineMarkdown, summaryMarkdown } })
+  const sql = await createTestSqlDatabase()
+  try {
+    const repository = new OverviewRepository('late-membership-user', 'late-membership-device', { sql })
+    const originalSource = source()
+    let currentSources = [originalSource]
+    const dynamicOptions = {
+      sources: [originalSource], subjectIds: ['subject-a'], isCurrent: () => true,
+      isSourceCurrent: (expected) => currentSources.some(item => item.id === expected.id
+        && item.ingestionStatus === 'READY' && item.ingestionRevision === expected.ingestionRevision),
+      isSubjectCurrent: id => id === 'subject-a',
+      getCurrentSources: async () => currentSources,
+    }
+    const api = fakeApi({
+      getFile: async (sourceId, revision) => fileView(sourceId, revision),
+      putSubject: async (subjectId, command) => {
+        currentSources = [] // The file moved out of this subject while the request was in flight.
+        return subjectView(subjectId, command)
+      },
+    })
+    await service(repository, api).reconcile({ ...dynamicOptions, subjectIds: [] })
+    const file = await repository.getFileOverview('file-a', 'rev-1')
+    const inputFingerprint = await computeSubjectInputFingerprint([file])
+    await repository.saveSubjectOverviewPart({ subjectId: 'subject-a', mode: 'ALL', inputFingerprint,
+      response: { schemaVersion: 2, title: 'Local subject', outlineMarkdown, summaryMarkdown } })
 
-  await service(repository, api).reconcile(dynamicOptions)
+    await service(repository, api).reconcile(dynamicOptions)
 
-  assert.equal(api.calls.putSubjects.length, 1)
-  assert.equal((await repository.listOverviewOutbox()).find(item => item.scopeType === 'SUBJECT')?.state, 'STALE')
-  assert.equal(await repository.getOverviewSyncState('SUBJECT', 'subject-a', 'subject-v1'), null)
-  assert.equal((await repository.getSubjectOverview('subject-a'))?.title, 'Local subject')
+    assert.equal(api.calls.putSubjects.length, 1)
+    assert.equal((await repository.listOverviewOutbox()).find(item => item.scopeType === 'SUBJECT')?.state, 'STALE')
+    assert.equal(await repository.getOverviewSyncState('SUBJECT', 'subject-a', 'subject-v1'), null)
+    assert.equal((await repository.getSubjectOverview('subject-a'))?.title, 'Local subject')
+  } finally { sql.close() }
 })
 
 test('manifest fingerprint helper sorts UUIDs and lowercases identifiers like the server', async () => {
@@ -925,121 +984,12 @@ test('manifest fingerprint helper sorts UUIDs and lowercases identifiers like th
 })
 
 test('13 missing subjects trigger exactly 1 batch status call and 0 getSubject GETs', async () => {
-  const repository = new OverviewRepository('batch-13-missing-user', 'device-1', { storage: createMemoryStorage() })
-  const subjectIds = Array.from({ length: 13 }, (_, i) => `subj-${i + 1}`)
-  const api = fakeApi({
-    getSubjectStatuses: async (ids) => ({
-      items: ids.map(id => ({
-        subjectId: id,
-        status: 'MISSING',
-        version: null,
-        outlineVersion: null,
-        summaryVersion: null,
-        updatedAt: null,
-      })),
-    }),
-  })
-  await service(repository, api).reconcile(options([], subjectIds))
-  assert.equal(api.calls.getSubjectStatuses.length, 1)
-  assert.equal(api.calls.getSubjectStatuses[0][0].length, 13)
-  assert.equal(api.calls.getSubjects.length, 0)
-})
-
-test('1 available and remaining missing subjects trigger 1 batch status call and only 1 getSubject GET', async () => {
-  const repository = new OverviewRepository('batch-1-avail-user', 'device-1', { storage: createMemoryStorage() })
-  const subjectIds = Array.from({ length: 13 }, (_, i) => `subj-${i + 1}`)
-  const availableId = 'subj-3'
-  const api = fakeApi({
-    getSubjectStatuses: async (ids) => ({
-      items: ids.map(id => ({
-        subjectId: id,
-        status: id === availableId ? 'AVAILABLE' : 'MISSING',
-        version: id === availableId ? 1 : null,
-        outlineVersion: id === availableId ? 1 : null,
-        summaryVersion: id === availableId ? 1 : null,
-        updatedAt: id === availableId ? '2026-11-04T10:00:00.000Z' : null,
-      })),
-    }),
-    getSubject: async (id) => {
-      if (id === availableId) {
-        return subjectView(id, { result: { title: 'Available Subj', outlineMarkdown, summaryMarkdown } }, 1)
-      }
-      return null
-    },
-  })
-  await service(repository, api).reconcile(options([], subjectIds))
-  assert.equal(api.calls.getSubjectStatuses.length, 1)
-  assert.equal(api.calls.getSubjects.length, 1)
-  assert.equal(api.calls.getSubjects[0][0], availableId)
-  assert.equal((await repository.getSubjectOverview(availableId))?.title, 'Available Subj')
-})
-
-test('AVAILABLE subject with matching local complete copy skips getSubject GET', async () => {
-  const storage = createMemoryStorage()
-  const repository = new OverviewRepository('batch-matching-user', 'device-1', { storage })
-  const subjectId = 'subj-matched'
-  const matchingRecord = record('SUBJECT', subjectId, 'subject-v1', 'Local Matched')
-  const matchingState = {
-    scopeType: 'SUBJECT', scopeId: subjectId, revisionKey: 'subject-v1',
-    version: 5, outlineVersion: 2, summaryVersion: 3,
-    outlineSourceManifest: null, summarySourceManifest: null,
-    outlineInputFingerprint: null, summaryInputFingerprint: null,
-    updatedAt: '2026-11-04T12:00:00.000Z',
-  }
-  const token = repository.captureScopeFenceToken('SUBJECT', subjectId)
-  await repository.installRemoteOverview(matchingRecord, matchingState, false, token)
-
-  const api = fakeApi({
-    getSubjectStatuses: async (ids) => ({
-      items: [{
-        subjectId,
-        status: 'AVAILABLE',
-        version: 5,
-        outlineVersion: 2,
-        summaryVersion: 3,
-        updatedAt: '2026-11-04T12:00:00.000Z',
-      }],
-    }),
-  })
-  await service(repository, api).reconcile(options([], [subjectId]))
-  assert.equal(api.calls.getSubjectStatuses.length, 1)
-  assert.equal(api.calls.getSubjects.length, 0)
-  assert.equal((await repository.getSubjectOverview(subjectId))?.title, 'Local Matched')
-})
-
-test('AVAILABLE subject with version=0 is recognized as valid and pulled without being treated as missing', async () => {
-  const repository = new OverviewRepository('batch-version-0-user', 'device-1', { storage: createMemoryStorage() })
-  const subjectId = 'subj-v0'
-  const api = fakeApi({
-    getSubjectStatuses: async (ids) => ({
-      items: [{
-        subjectId,
-        status: 'AVAILABLE',
-        version: 0,
-        outlineVersion: 0,
-        summaryVersion: 0,
-        updatedAt: '2026-11-04T12:00:00.000Z',
-      }],
-    }),
-    getSubject: async (id) => subjectView(id, { result: { title: 'Version Zero Subj', outlineMarkdown, summaryMarkdown } }, 1),
-  })
-  await service(repository, api).reconcile(options([], [subjectId]))
-  assert.equal(api.calls.getSubjectStatuses.length, 1)
-  assert.equal(api.calls.getSubjects.length, 1)
-  assert.equal(api.calls.getSubjects[0][0], subjectId)
-  const installed = await repository.getSubjectOverview(subjectId)
-  assert.equal(installed?.title, 'Version Zero Subj')
-  const syncState = await repository.getOverviewSyncState('SUBJECT', subjectId, 'subject-v1')
-  assert.equal(syncState?.version, 1)
-})
-
-test('more than 100 subjects (e.g. 105) are partitioned into batches of <= 100', async () => {
-  const repository = new OverviewRepository('batch-105-user', 'device-1', { storage: createMemoryStorage() })
-  const subjectIds = Array.from({ length: 105 }, (_, i) => `subj-${i + 1}`)
-  const api = fakeApi({
-    getSubjectStatuses: async (ids) => {
-      assert.ok(ids.length <= 100, `batch size must be <= 100 but was ${ids.length}`)
-      return {
+  const sql = await createTestSqlDatabase()
+  try {
+    const repository = new OverviewRepository('batch-13-missing-user', 'device-1', { sql })
+    const subjectIds = Array.from({ length: 13 }, (_, i) => `subj-${i + 1}`)
+    const api = fakeApi({
+      getSubjectStatuses: async (ids) => ({
         items: ids.map(id => ({
           subjectId: id,
           status: 'MISSING',
@@ -1048,56 +998,188 @@ test('more than 100 subjects (e.g. 105) are partitioned into batches of <= 100',
           summaryVersion: null,
           updatedAt: null,
         })),
-      }
-    },
-  })
-  await service(repository, api).reconcile(options([], subjectIds))
-  assert.equal(api.calls.getSubjectStatuses.length, 2)
-  assert.equal(api.calls.getSubjectStatuses[0][0].length, 100)
-  assert.equal(api.calls.getSubjectStatuses[1][0].length, 5)
+      }),
+    })
+    await service(repository, api).reconcile(options([], subjectIds))
+    assert.equal(api.calls.getSubjectStatuses.length, 1)
+    assert.equal(api.calls.getSubjectStatuses[0][0].length, 13)
+    assert.equal(api.calls.getSubjects.length, 0)
+  } finally { sql.close() }
+})
+
+test('1 available and remaining missing subjects trigger 1 batch status call and only 1 getSubject GET', async () => {
+  const sql = await createTestSqlDatabase()
+  try {
+    const repository = new OverviewRepository('batch-1-avail-user', 'device-1', { sql })
+    const subjectIds = Array.from({ length: 13 }, (_, i) => `subj-${i + 1}`)
+    const availableId = 'subj-3'
+    const api = fakeApi({
+      getSubjectStatuses: async (ids) => ({
+        items: ids.map(id => ({
+          subjectId: id,
+          status: id === availableId ? 'AVAILABLE' : 'MISSING',
+          version: id === availableId ? 1 : null,
+          outlineVersion: id === availableId ? 1 : null,
+          summaryVersion: id === availableId ? 1 : null,
+          updatedAt: id === availableId ? '2026-11-04T10:00:00.000Z' : null,
+        })),
+      }),
+      getSubject: async (id) => {
+        if (id === availableId) {
+          return subjectView(id, { result: { title: 'Available Subj', outlineMarkdown, summaryMarkdown } }, 1)
+        }
+        return null
+      },
+    })
+    await service(repository, api).reconcile(options([], subjectIds))
+    assert.equal(api.calls.getSubjectStatuses.length, 1)
+    assert.equal(api.calls.getSubjects.length, 1)
+    assert.equal(api.calls.getSubjects[0][0], availableId)
+    assert.equal((await repository.getSubjectOverview(availableId))?.title, 'Available Subj')
+  } finally { sql.close() }
+})
+
+test('AVAILABLE subject with matching local complete copy skips getSubject GET', async () => {
+  const sql = await createTestSqlDatabase()
+  try {
+    const repository = new OverviewRepository('batch-matching-user', 'device-1', { sql })
+    const subjectId = 'subj-matched'
+    const matchingRecord = record('SUBJECT', subjectId, 'subject-v1', 'Local Matched')
+    const matchingState = {
+      scopeType: 'SUBJECT', scopeId: subjectId, revisionKey: 'subject-v1',
+      version: 5, outlineVersion: 2, summaryVersion: 3,
+      outlineSourceManifest: null, summarySourceManifest: null,
+      outlineInputFingerprint: null, summaryInputFingerprint: null,
+      updatedAt: '2026-11-04T12:00:00.000Z',
+    }
+    const token = repository.captureScopeFenceToken('SUBJECT', subjectId)
+    await repository.installRemoteOverview(matchingRecord, matchingState, false, token)
+
+    const api = fakeApi({
+      getSubjectStatuses: async (ids) => ({
+        items: [{
+          subjectId,
+          status: 'AVAILABLE',
+          version: 5,
+          outlineVersion: 2,
+          summaryVersion: 3,
+          updatedAt: '2026-11-04T12:00:00.000Z',
+        }],
+      }),
+    })
+    await service(repository, api).reconcile(options([], [subjectId]))
+    assert.equal(api.calls.getSubjectStatuses.length, 1)
+    assert.equal(api.calls.getSubjects.length, 0)
+    assert.equal((await repository.getSubjectOverview(subjectId))?.title, 'Local Matched')
+  } finally { sql.close() }
+})
+
+test('AVAILABLE subject with version=0 is recognized as valid and pulled without being treated as missing', async () => {
+  const sql = await createTestSqlDatabase()
+  try {
+    const repository = new OverviewRepository('batch-version-0-user', 'device-1', { sql })
+    const subjectId = 'subj-v0'
+    const api = fakeApi({
+      getSubjectStatuses: async (ids) => ({
+        items: [{
+          subjectId,
+          status: 'AVAILABLE',
+          version: 0,
+          outlineVersion: 0,
+          summaryVersion: 0,
+          updatedAt: '2026-11-04T12:00:00.000Z',
+        }],
+      }),
+      getSubject: async (id) => subjectView(id, { result: { title: 'Version Zero Subj', outlineMarkdown, summaryMarkdown } }, 1),
+    })
+    await service(repository, api).reconcile(options([], [subjectId]))
+    assert.equal(api.calls.getSubjectStatuses.length, 1)
+    assert.equal(api.calls.getSubjects.length, 1)
+    assert.equal(api.calls.getSubjects[0][0], subjectId)
+    const installed = await repository.getSubjectOverview(subjectId)
+    assert.equal(installed?.title, 'Version Zero Subj')
+    const syncState = await repository.getOverviewSyncState('SUBJECT', subjectId, 'subject-v1')
+    assert.equal(syncState?.version, 1)
+  } finally { sql.close() }
+})
+
+test('more than 100 subjects (e.g. 105) are partitioned into batches of <= 100', async () => {
+  const sql = await createTestSqlDatabase()
+  try {
+    const repository = new OverviewRepository('batch-105-user', 'device-1', { sql })
+    const subjectIds = Array.from({ length: 105 }, (_, i) => `subj-${i + 1}`)
+    const api = fakeApi({
+      getSubjectStatuses: async (ids) => {
+        assert.ok(ids.length <= 100, `batch size must be <= 100 but was ${ids.length}`)
+        return {
+          items: ids.map(id => ({
+            subjectId: id,
+            status: 'MISSING',
+            version: null,
+            outlineVersion: null,
+            summaryVersion: null,
+            updatedAt: null,
+          })),
+        }
+      },
+    })
+    await service(repository, api).reconcile(options([], subjectIds))
+    assert.equal(api.calls.getSubjectStatuses.length, 2)
+    assert.equal(api.calls.getSubjectStatuses[0][0].length, 100)
+    assert.equal(api.calls.getSubjectStatuses[1][0].length, 5)
+  } finally { sql.close() }
 })
 
 test('duplicate subject IDs are deduplicated before issuing status request', async () => {
-  const repository = new OverviewRepository('batch-dedup-user', 'device-1', { storage: createMemoryStorage() })
-  const subjectIds = ['subj-1', 'subj-2', 'subj-1', 'subj-3', 'subj-2']
-  const api = fakeApi({
-    getSubjectStatuses: async (ids) => ({
-      items: ids.map(id => ({
-        subjectId: id,
-        status: 'MISSING',
-        version: null,
-        outlineVersion: null,
-        summaryVersion: null,
-        updatedAt: null,
-      })),
-    }),
-  })
-  await service(repository, api).reconcile(options([], subjectIds))
-  assert.equal(api.calls.getSubjectStatuses.length, 1)
-  assert.deepEqual(api.calls.getSubjectStatuses[0][0], ['subj-1', 'subj-2', 'subj-3'])
+  const sql = await createTestSqlDatabase()
+  try {
+    const repository = new OverviewRepository('batch-dedup-user', 'device-1', { sql })
+    const subjectIds = ['subj-1', 'subj-2', 'subj-1', 'subj-3', 'subj-2']
+    const api = fakeApi({
+      getSubjectStatuses: async (ids) => ({
+        items: ids.map(id => ({
+          subjectId: id,
+          status: 'MISSING',
+          version: null,
+          outlineVersion: null,
+          summaryVersion: null,
+          updatedAt: null,
+        })),
+      }),
+    })
+    await service(repository, api).reconcile(options([], subjectIds))
+    assert.equal(api.calls.getSubjectStatuses.length, 1)
+    assert.deepEqual(api.calls.getSubjectStatuses[0][0], ['subj-1', 'subj-2', 'subj-3'])
+  } finally { sql.close() }
 })
 
 test('empty subject ID list triggers 0 getSubjectStatuses calls', async () => {
-  const repository = new OverviewRepository('batch-empty-user', 'device-1', { storage: createMemoryStorage() })
-  const api = fakeApi()
-  await service(repository, api).reconcile(options([], []))
-  assert.equal(api.calls.getSubjectStatuses.length, 0)
-  assert.equal(api.calls.getSubjects.length, 0)
+  const sql = await createTestSqlDatabase()
+  try {
+    const repository = new OverviewRepository('batch-empty-user', 'device-1', { sql })
+    const api = fakeApi()
+    await service(repository, api).reconcile(options([], []))
+    assert.equal(api.calls.getSubjectStatuses.length, 0)
+    assert.equal(api.calls.getSubjects.length, 0)
+  } finally { sql.close() }
 })
 
 test('status endpoint returning 404 throws error and does not fallback to getSubject GET', async () => {
-  const repository = new OverviewRepository('batch-404-user', 'device-1', { storage: createMemoryStorage() })
-  const api = fakeApi({
-    getSubjectStatuses: async () => {
-      throw new ApiProblemError({ title: 'Not Found', status: 404 })
-    },
-  })
-  await assert.rejects(
-    () => service(repository, api).reconcile(options([], ['subj-1', 'subj-2'])),
-    (err) => err instanceof ApiProblemError && err.status === 404,
-  )
-  assert.equal(api.calls.getSubjectStatuses.length, 1)
-  assert.equal(api.calls.getSubjects.length, 0)
+  const sql = await createTestSqlDatabase()
+  try {
+    const repository = new OverviewRepository('batch-404-user', 'device-1', { sql })
+    const api = fakeApi({
+      getSubjectStatuses: async () => {
+        throw new ApiProblemError({ title: 'Not Found', status: 404 })
+      },
+    })
+    await assert.rejects(
+      () => service(repository, api).reconcile(options([], ['subj-1', 'subj-2'])),
+      (err) => err instanceof ApiProblemError && err.status === 404,
+    )
+    assert.equal(api.calls.getSubjectStatuses.length, 1)
+    assert.equal(api.calls.getSubjects.length, 0)
+  } finally { sql.close() }
 })
 
 

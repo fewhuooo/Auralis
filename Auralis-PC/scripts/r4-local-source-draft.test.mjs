@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { register } from 'node:module'
-import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
+import { createTestSqlDatabase } from './helpers/sqliteTestAdapter.mjs'
 
 const srcRootUrl = new URL('../src/', import.meta.url).href
 const loaderCode = `
@@ -17,33 +17,13 @@ export async function resolve(specifier, context, nextResolve) {
 `
 register(`data:text/javascript;base64,${Buffer.from(loaderCode).toString('base64')}`, import.meta.url)
 
-const { createVersionedLocalSchema } = await import('../src/services/localSchema.ts')
 const { LocalRepository } = await import('../src/services/localRepository.ts')
 const { LocalAssetRepository } = await import('../src/services/localAssetRepository.ts')
 const { LocalSourceDraftService } = await import('../src/services/localSourceDraftService.ts')
 
-class TemporarySqlite {
-  constructor() {
-    this.database = new DatabaseSync(':memory:')
-  }
-
-  async execute(sql, bindValues = []) {
-    this.database.prepare(sql.replace(/\$\d+/g, '?')).run(...bindValues)
-  }
-
-  async select(sql, bindValues = []) {
-    return this.database.prepare(sql.replace(/\$\d+/g, '?')).all(...bindValues)
-  }
-
-  close() {
-    this.database.close()
-  }
-}
-
 test('LocalSourceDraftService: createDraft writes projection and draft, never writes SOURCE outbox mutation', async () => {
-  const sqlite = new TemporarySqlite()
+  const sqlite = await createTestSqlDatabase()
   try {
-    await createVersionedLocalSchema(sqlite)
     const localRepo = new LocalRepository('user-1', 'dev-1', { sql: sqlite })
     const assetRepo = new LocalAssetRepository('user-1', 'dev-1', { sql: sqlite })
     const draftService = new LocalSourceDraftService(assetRepo, localRepo)
@@ -89,9 +69,8 @@ test('LocalSourceDraftService: createDraft writes projection and draft, never wr
 })
 
 test('LocalSourceDraftService: releaseDraftsForAsset maps serverAssetId and releases SOURCE/CREATE with same localSourceId', async () => {
-  const sqlite = new TemporarySqlite()
+  const sqlite = await createTestSqlDatabase()
   try {
-    await createVersionedLocalSchema(sqlite)
     const localRepo = new LocalRepository('user-1', 'dev-1', { sql: sqlite })
     const assetRepo = new LocalAssetRepository('user-1', 'dev-1', { sql: sqlite })
     const draftService = new LocalSourceDraftService(assetRepo, localRepo)

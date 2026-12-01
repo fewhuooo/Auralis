@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { register } from 'node:module';
 import axios from 'axios';
+import { createTestSqlDatabase } from './helpers/sqliteTestAdapter.mjs';
 
 let activeRequestAdapter = async (config) => ({
   data: {},
@@ -566,95 +567,99 @@ test('sync cycle settles only its claimed mutation and preserves later pending w
 
 test('a new local sync scope bootstraps from a snapshot without losing unresolved writes', async () => {
   const { runSyncCycle } = await import('../src/services/syncCycle.ts');
-  const { LocalRepository, createMemoryStorage } = await import('../src/services/localRepository.ts');
-  const storage = createMemoryStorage();
-  const repository = new LocalRepository('user-a', 'new-device', { storage });
-  const otherScope = new LocalRepository('user-b', 'existing-device', { storage });
+  const { LocalRepository } = await import('../src/services/localRepository.ts');
+  const sql = await createTestSqlDatabase();
+  try {
+    const repository = new LocalRepository('user-a', 'new-device', { sql });
+    const otherScope = new LocalRepository('user-b', 'existing-device', { sql });
 
-  await repository.commitMutation({
-    resourceType: 'TASK',
-    resourceId: 'task-local',
-    value: { id: 'task-local', title: 'Offline edit', status: 'TODO' },
-    version: 0,
-    deletedAt: null,
-    mutation: {
-      clientMutationId: 'mutation-local',
+    await repository.commitMutation({
       resourceType: 'TASK',
       resourceId: 'task-local',
-      mutationType: 'CREATE',
-      baseVersion: 0,
-      payload: { id: 'task-local', title: 'Offline edit', status: 'TODO' },
-    },
-  });
-  await otherScope.saveCursor('other-scope-cursor', false);
-  await otherScope.upsert('TASK', 'other-task', { id: 'other-task', title: 'Other user' }, {
-    version: 1,
-    deletedAt: null,
-    syncStatus: 'synced',
-  });
+      value: { id: 'task-local', title: 'Offline edit', status: 'TODO' },
+      version: 0,
+      deletedAt: null,
+      mutation: {
+        clientMutationId: 'mutation-local',
+        resourceType: 'TASK',
+        resourceId: 'task-local',
+        mutationType: 'CREATE',
+        baseVersion: 0,
+        payload: { id: 'task-local', title: 'Offline edit', status: 'TODO' },
+      },
+    });
+    await otherScope.saveCursor('other-scope-cursor', false);
+    await otherScope.upsert('TASK', 'other-task', { id: 'other-task', title: 'Other user' }, {
+      version: 1,
+      deletedAt: null,
+      syncStatus: 'synced',
+    });
 
-  let pullCalls = 0;
-  let snapshotCalls = 0;
-  const result = await runSyncCycle({
-    repository,
-    serverDeviceId: 'new-device',
-    api: {
-      async pushChanges({ mutations }) {
-        assert.deepEqual(mutations.map((item) => item.clientMutationId), ['mutation-local']);
-        return { results: [{ clientMutationId: 'mutation-local', decision: 'PROCESSING' }], serverCursor: null };
+    let pullCalls = 0;
+    let snapshotCalls = 0;
+    const result = await runSyncCycle({
+      repository,
+      serverDeviceId: 'new-device',
+      api: {
+        async pushChanges({ mutations }) {
+          assert.deepEqual(mutations.map((item) => item.clientMutationId), ['mutation-local']);
+          return { results: [{ clientMutationId: 'mutation-local', decision: 'PROCESSING' }], serverCursor: null };
+        },
+        async pullChanges() {
+          pullCalls += 1;
+          return {
+            changes: [{ cursor: 'c-80', resourceType: 'TASK', resourceId: 'recent-task', mutationType: 'CREATE', version: 1, payload: { id: 'recent-task', title: 'Recent' } }],
+            nextCursor: 'c-80',
+            hasMore: false,
+            resetRequired: false,
+          };
+        },
+        async getSnapshot() {
+          snapshotCalls += 1;
+          return {
+            snapshotCursor: 'snapshot-c-80',
+            subjects: [],
+            sources: [],
+            knowledgeBlocks: [],
+            tasks: [
+              { id: 'old-task', title: 'Changed before changelog retention', version: 3, deletedAt: null },
+              { id: 'recent-task', title: 'Recent', version: 1, deletedAt: null },
+              { id: 'task-local', title: 'Server copy', status: 'TODO', version: 1, deletedAt: null },
+            ],
+            relations: [],
+            notes: [],
+          };
+        },
       },
-      async pullChanges() {
-        pullCalls += 1;
-        return {
-          changes: [{ cursor: 'c-80', resourceType: 'TASK', resourceId: 'recent-task', mutationType: 'CREATE', version: 1, payload: { id: 'recent-task', title: 'Recent' } }],
-          nextCursor: 'c-80',
-          hasMore: false,
-          resetRequired: false,
-        };
-      },
-      async getSnapshot() {
-        snapshotCalls += 1;
-        return {
-          snapshotCursor: 'snapshot-c-80',
-          subjects: [],
-          sources: [],
-          knowledgeBlocks: [],
-          tasks: [
-            { id: 'old-task', title: 'Changed before changelog retention', version: 3, deletedAt: null },
-            { id: 'recent-task', title: 'Recent', version: 1, deletedAt: null },
-            { id: 'task-local', title: 'Server copy', status: 'TODO', version: 1, deletedAt: null },
-          ],
-          relations: [],
-          notes: [],
-        };
-      },
-    },
-  });
+    });
 
-  assert.equal(snapshotCalls, 1);
-  assert.equal(pullCalls, 0);
-  assert.deepEqual([...result.changedResourceTypes].sort(), [
-    'KNOWLEDGE_BLOCK',
-    'NOTE',
-    'RELATION',
-    'SOURCE',
-    'SUBJECT',
-    'TASK',
-  ]);
-  const state = await repository.getSyncState();
-  assert.deepEqual({ cursor: state.cursor, resetRequired: state.resetRequired }, {
-    cursor: 'snapshot-c-80',
-    resetRequired: false,
-  });
-  assert.equal((await repository.read('TASK', 'old-task'))?.value.title, 'Changed before changelog retention');
-  assert.equal((await repository.read('TASK', 'recent-task'))?.value.title, 'Recent');
-  assert.equal((await repository.read('TASK', 'task-local'))?.value.title, 'Offline edit');
-  assert.deepEqual((await repository.listUnresolved()).map((item) => item.clientMutationId), ['mutation-local']);
-  assert.deepEqual(await otherScope.getSyncState().then(({ cursor, resetRequired }) => ({ cursor, resetRequired })), {
-    cursor: 'other-scope-cursor',
-    resetRequired: false,
-  });
-  assert.equal((await otherScope.read('TASK', 'other-task'))?.value.title, 'Other user');
+    assert.equal(snapshotCalls, 1);
+    assert.equal(pullCalls, 0);
+    assert.deepEqual([...result.changedResourceTypes].sort(), [
+      'KNOWLEDGE_BLOCK',
+      'NOTE',
+      'RELATION',
+      'SOURCE',
+      'SUBJECT',
+      'TASK',
+    ]);
+    const state = await repository.getSyncState();
+    assert.deepEqual({ cursor: state.cursor, resetRequired: state.resetRequired }, {
+      cursor: 'snapshot-c-80',
+      resetRequired: false,
+    });
+    assert.equal((await repository.read('TASK', 'old-task'))?.value.title, 'Changed before changelog retention');
+    assert.equal((await repository.read('TASK', 'recent-task'))?.value.title, 'Recent');
+    assert.equal((await repository.read('TASK', 'task-local'))?.value.title, 'Offline edit');
+    assert.deepEqual((await repository.listUnresolved()).map((item) => item.clientMutationId), ['mutation-local']);
+    assert.deepEqual(await otherScope.getSyncState().then(({ cursor, resetRequired }) => ({ cursor, resetRequired })), {
+      cursor: 'other-scope-cursor',
+      resetRequired: false,
+    });
+    assert.equal((await otherScope.read('TASK', 'other-task'))?.value.title, 'Other user');
+  } finally {
+    sql.close();
+  }
 });
 
 test('pull writes only the last cursor record for a resource', async () => {
@@ -687,34 +692,39 @@ test('pull writes only the last cursor record for a resource', async () => {
 
 test('pull cannot overwrite a local mutation created after its unresolved snapshot', async () => {
   const { applyPullPage } = await import('../src/services/syncCycle.ts');
-  const { LocalRepository, createMemoryStorage } = await import('../src/services/localRepository.ts');
-  const backing = new LocalRepository('user-a', 'device-pull-race', { storage: createMemoryStorage() });
-  await backing.upsert('TASK', 'task-1', { id: 'task-1', status: 'TODO', title: 'Remote v4' }, { version: 4, syncStatus: 'synced' });
-  let injectedLocalMutation = false;
-  const repository = {
-    async listUnresolved(resourceType) {
-      const initial = await backing.listUnresolved(resourceType);
-      if (!injectedLocalMutation) {
-        injectedLocalMutation = true;
-        await backing.commitMutation({
-          resourceType: 'TASK', resourceId: 'task-1', value: { id: 'task-1', status: 'DONE', title: 'Auto complete' },
-          version: 4, deletedAt: null,
-          mutation: { clientMutationId: 'automatic-completion', resourceType: 'TASK', resourceId: 'task-1', mutationType: 'UPDATE', baseVersion: 4, payload: { status: 'DONE' } },
-        });
-      }
-      return initial;
-    },
-    read: backing.read.bind(backing),
-    upsertFromSync: backing.upsertFromSync.bind(backing),
-  };
+  const { LocalRepository } = await import('../src/services/localRepository.ts');
+  const sql = await createTestSqlDatabase();
+  try {
+    const backing = new LocalRepository('user-a', 'device-pull-race', { sql });
+    await backing.upsert('TASK', 'task-1', { id: 'task-1', status: 'TODO', title: 'Remote v4' }, { version: 4, syncStatus: 'synced' });
+    let injectedLocalMutation = false;
+    const repository = {
+      async listUnresolved(resourceType) {
+        const initial = await backing.listUnresolved(resourceType);
+        if (!injectedLocalMutation) {
+          injectedLocalMutation = true;
+          await backing.commitMutation({
+            resourceType: 'TASK', resourceId: 'task-1', value: { id: 'task-1', status: 'DONE', title: 'Auto complete' },
+            version: 4, deletedAt: null,
+            mutation: { clientMutationId: 'automatic-completion', resourceType: 'TASK', resourceId: 'task-1', mutationType: 'UPDATE', baseVersion: 4, payload: { status: 'DONE' } },
+          });
+        }
+        return initial;
+      },
+      read: backing.read.bind(backing),
+      upsertFromSync: backing.upsertFromSync.bind(backing),
+    };
 
-  const changed = await applyPullPage(repository, [
-    { cursor: 'c-5', resourceType: 'TASK', resourceId: 'task-1', mutationType: 'UPDATE', version: 5, payload: { id: 'task-1', status: 'TODO', title: 'Remote v5' } },
-  ]);
+    const changed = await applyPullPage(repository, [
+      { cursor: 'c-5', resourceType: 'TASK', resourceId: 'task-1', mutationType: 'UPDATE', version: 5, payload: { id: 'task-1', status: 'TODO', title: 'Remote v5' } },
+    ]);
 
-  assert.equal(changed.has('TASK'), false);
-  assert.equal((await backing.read('TASK', 'task-1'))?.value.status, 'DONE');
-  assert.equal((await backing.read('TASK', 'task-1'))?.value.title, 'Auto complete');
+    assert.equal(changed.has('TASK'), false);
+    assert.equal((await backing.read('TASK', 'task-1'))?.value.status, 'DONE');
+    assert.equal((await backing.read('TASK', 'task-1'))?.value.title, 'Auto complete');
+  } finally {
+    sql.close();
+  }
 });
 
 test('remote tombstone removes a settled projection but not a locally unresolved one', async () => {
@@ -1656,37 +1666,39 @@ test('a scoped refresh HTTP failure preserves the failed session route after rea
 test('core push and pull finish while the asset upload queue is still pending', async () => {
   const { runCoreSyncWithAssetQueueWakeup } = await import('../src/store/useSyncStore.ts');
   const { runSyncCycle } = await import('../src/services/syncCycle.ts');
-  const { LocalRepository, createMemoryStorage } = await import('../src/services/localRepository.ts');
-  const repository = new LocalRepository('user-queue-barrier', 'device-queue-barrier', { storage: createMemoryStorage() });
-  await repository.saveCursor('queue-barrier-before');
-  await repository.upsert('SUBJECT', 'subject-queue-barrier', { id: 'subject-queue-barrier', name: 'Subject' }, { version: 1 });
-  await repository.enqueueMutation({
-    resourceType: 'SUBJECT', resourceId: 'subject-queue-barrier', clientMutationId: 'subject-queue-barrier-create',
-    mutationType: 'UPDATE', baseVersion: 1, payload: { id: 'subject-queue-barrier', name: 'Subject' },
-  });
+  const { LocalRepository } = await import('../src/services/localRepository.ts');
+  const sql = await createTestSqlDatabase();
   const queueWake = createDeferred();
-  const coreRequests = [];
-  const coreRun = runCoreSyncWithAssetQueueWakeup(
-    { wakeUp: () => queueWake.promise },
-    () => true,
-    () => runSyncCycle({
-      repository,
-      serverDeviceId: 'device-queue-barrier',
-      api: {
-        async pushChanges({ mutations }) {
-          coreRequests.push({ type: 'push', mutations });
-          return { results: [{ clientMutationId: 'subject-queue-barrier-create', decision: 'APPLIED', resourceType: 'SUBJECT', resourceId: 'subject-queue-barrier', mutationType: 'UPDATE' }], serverCursor: 'queue-barrier-pushed' };
-        },
-        async pullChanges() {
-          coreRequests.push({ type: 'pull' });
-          return { changes: [], nextCursor: 'queue-barrier-after', hasMore: false, resetRequired: false };
-        },
-        async getSnapshot() { assert.fail('the repository already has a cursor'); },
-      },
-    }),
-  );
-
+  let coreRun;
   try {
+    const repository = new LocalRepository('user-queue-barrier', 'device-queue-barrier', { sql });
+    await repository.saveCursor('queue-barrier-before');
+    await repository.upsert('SUBJECT', 'subject-queue-barrier', { id: 'subject-queue-barrier', name: 'Subject' }, { version: 1 });
+    await repository.enqueueMutation({
+      resourceType: 'SUBJECT', resourceId: 'subject-queue-barrier', clientMutationId: 'subject-queue-barrier-create',
+      mutationType: 'UPDATE', baseVersion: 1, payload: { id: 'subject-queue-barrier', name: 'Subject' },
+    });
+    const coreRequests = [];
+    coreRun = runCoreSyncWithAssetQueueWakeup(
+      { wakeUp: () => queueWake.promise },
+      () => true,
+      () => runSyncCycle({
+        repository,
+        serverDeviceId: 'device-queue-barrier',
+        api: {
+          async pushChanges({ mutations }) {
+            coreRequests.push({ type: 'push', mutations });
+            return { results: [{ clientMutationId: 'subject-queue-barrier-create', decision: 'APPLIED', resourceType: 'SUBJECT', resourceId: 'subject-queue-barrier', mutationType: 'UPDATE' }], serverCursor: 'queue-barrier-pushed' };
+          },
+          async pullChanges() {
+            coreRequests.push({ type: 'pull' });
+            return { changes: [], nextCursor: 'queue-barrier-after', hasMore: false, resetRequired: false };
+          },
+          async getSnapshot() { assert.fail('the repository already has a cursor'); },
+        },
+      }),
+    );
+
     const outcome = await Promise.race([
       coreRun.then(() => 'completed'),
       new Promise((resolve) => setTimeout(() => resolve('blocked-by-asset-queue'), 300)),
@@ -1696,81 +1708,89 @@ test('core push and pull finish while the asset upload queue is still pending', 
   } finally {
     queueWake.resolve();
     await coreRun;
+    sql.close();
   }
 });
 
 test('a Source released after upload is sent by the next core cycle', async () => {
   const { runCoreSyncWithAssetQueueWakeup } = await import('../src/store/useSyncStore.ts');
   const { runSyncCycle } = await import('../src/services/syncCycle.ts');
-  const { LocalRepository, createMemoryStorage } = await import('../src/services/localRepository.ts');
-  const repository = new LocalRepository('user-queue-source', 'device-queue-source', { storage: createMemoryStorage() });
-  await repository.saveCursor('queue-source-before');
-  const queueSource = fs.readFileSync(new URL('../src/services/localAssetSyncQueue.ts', import.meta.url), 'utf8');
-  const draftSource = fs.readFileSync(new URL('../src/services/localSourceDraftService.ts', import.meta.url), 'utf8');
-  const createDraftBody = draftSource.slice(draftSource.indexOf('async createDraft'), draftSource.indexOf('async releaseDraftsForAsset'));
-  assert.doesNotMatch(createDraftBody, /enqueueMutation/, 'creating a local draft must not make a Source syncable before Asset completion');
-  assert.match(queueSource, /if\s*\(released\.length\s*>\s*0\s*&&\s*this\.onWakeup\s*&&\s*!this\.disposed\)\s*\{\s*this\.assertNotDisposed\(\)\s*this\.onWakeup\(\)/,
-    'the existing queue requests a later sync only after it releases at least one draft');
+  const { LocalRepository } = await import('../src/services/localRepository.ts');
+  const sql = await createTestSqlDatabase();
   const queueWake = createDeferred();
-  const sourceReleased = createDeferred();
-  const calls = [];
-  let released = false;
-  let followupCycle;
-  const sourceCreate = async () => {
-    await repository.upsert('SOURCE', 'source-after-upload', { id: 'source-after-upload', name: 'Uploaded PDF' }, { version: 0 });
-    await repository.enqueueMutation({
-      resourceType: 'SOURCE', resourceId: 'source-after-upload', clientMutationId: 'source-after-upload-create',
-      mutationType: 'CREATE', baseVersion: 0, payload: { id: 'source-after-upload', name: 'Uploaded PDF' },
-    });
-    sourceReleased.resolve();
-  };
-  const queue = {
-    async wakeUp() {
-      if (released) return;
-      await queueWake.promise;
-      released = true;
-      await sourceCreate();
-      followupCycle = sync();
-    },
-  };
-  const sync = () => runCoreSyncWithAssetQueueWakeup(queue, () => true, () => runSyncCycle({
-    repository,
-    serverDeviceId: 'device-queue-source',
-    api: {
-      async pushChanges({ mutations }) {
-        calls.push(...mutations);
-        return {
-          results: mutations.map((mutation) => ({
-            clientMutationId: mutation.clientMutationId, decision: 'APPLIED',
-            resourceType: mutation.resourceType, resourceId: mutation.resourceId, mutationType: mutation.mutationType,
-          })),
-          serverCursor: 'queue-source-pushed',
-        };
+  try {
+    const repository = new LocalRepository('user-queue-source', 'device-queue-source', { sql });
+    await repository.saveCursor('queue-source-before');
+    const queueSource = fs.readFileSync(new URL('../src/services/localAssetSyncQueue.ts', import.meta.url), 'utf8');
+    const draftSource = fs.readFileSync(new URL('../src/services/localSourceDraftService.ts', import.meta.url), 'utf8');
+    const createDraftBody = draftSource.slice(draftSource.indexOf('async createDraft'), draftSource.indexOf('async releaseDraftsForAsset'));
+    assert.doesNotMatch(createDraftBody, /enqueueMutation/, 'creating a local draft must not make a Source syncable before Asset completion');
+    assert.match(queueSource, /if\s*\(released\.length\s*>\s*0\s*&&\s*this\.onWakeup\s*&&\s*!this\.disposed\)\s*\{\s*this\.assertNotDisposed\(\)\s*this\.onWakeup\(\)/,
+      'the existing queue requests a later sync only after it releases at least one draft');
+    const sourceReleased = createDeferred();
+    const calls = [];
+    let released = false;
+    let followupCycle;
+    const sourceCreate = async () => {
+      await repository.upsert('SOURCE', 'source-after-upload', { id: 'source-after-upload', name: 'Uploaded PDF' }, { version: 0 });
+      await repository.enqueueMutation({
+        resourceType: 'SOURCE', resourceId: 'source-after-upload', clientMutationId: 'source-after-upload-create',
+        mutationType: 'CREATE', baseVersion: 0, payload: { id: 'source-after-upload', name: 'Uploaded PDF' },
+      });
+      sourceReleased.resolve();
+    };
+    const queue = {
+      async wakeUp() {
+        if (released) return;
+        await queueWake.promise;
+        released = true;
+        await sourceCreate();
+        followupCycle = sync();
       },
-      async pullChanges() { return { changes: [], nextCursor: 'queue-source-after', hasMore: false, resetRequired: false }; },
-      async getSnapshot() { assert.fail('the repository already has a cursor'); },
-    },
-  }));
+    };
+    const sync = () => runCoreSyncWithAssetQueueWakeup(queue, () => true, () => runSyncCycle({
+      repository,
+      serverDeviceId: 'device-queue-source',
+      api: {
+        async pushChanges({ mutations }) {
+          calls.push(...mutations);
+          return {
+            results: mutations.map((mutation) => ({
+              clientMutationId: mutation.clientMutationId, decision: 'APPLIED',
+              resourceType: mutation.resourceType, resourceId: mutation.resourceId, mutationType: mutation.mutationType,
+            })),
+            serverCursor: 'queue-source-pushed',
+          };
+        },
+        async pullChanges() { return { changes: [], nextCursor: 'queue-source-after', hasMore: false, resetRequired: false }; },
+        async getSnapshot() { assert.fail('the repository already has a cursor'); },
+      },
+    }));
 
-  await sync();
-  assert.deepEqual(calls, [], 'a local draft must not create a Source mutation before Asset completion');
-  queueWake.resolve();
-  await waitForSignal(sourceReleased.promise, 'the Asset completion Source release');
-  await followupCycle;
-  assert.deepEqual(calls.map((mutation) => mutation.clientMutationId), ['source-after-upload-create']);
+    await sync();
+    assert.deepEqual(calls, [], 'a local draft must not create a Source mutation before Asset completion');
+    queueWake.resolve();
+    await waitForSignal(sourceReleased.promise, 'the Asset completion Source release');
+    await followupCycle;
+    assert.deepEqual(calls.map((mutation) => mutation.clientMutationId), ['source-after-upload-create']);
+  } finally {
+    queueWake.resolve();
+    sql.close();
+  }
 });
 
 test('a current-scope asset queue rejection is consumed without failing core sync', async () => {
   const { runCoreSyncWithAssetQueueWakeup } = await import('../src/store/useSyncStore.ts');
   const { runSyncCycle } = await import('../src/services/syncCycle.ts');
-  const { LocalRepository, createMemoryStorage } = await import('../src/services/localRepository.ts');
-  const repository = new LocalRepository('user-queue-error', 'device-queue-error', { storage: createMemoryStorage() });
-  await repository.saveCursor('queue-error-before');
+  const { LocalRepository } = await import('../src/services/localRepository.ts');
+  const sql = await createTestSqlDatabase();
   const queueWake = createDeferred();
   const warnings = [];
   const originalWarn = console.warn;
   console.warn = (...args) => warnings.push(args);
   try {
+    const repository = new LocalRepository('user-queue-error', 'device-queue-error', { sql });
+    await repository.saveCursor('queue-error-before');
     await runCoreSyncWithAssetQueueWakeup(
       { wakeUp: () => queueWake.promise },
       () => true,
@@ -1792,21 +1812,23 @@ test('a current-scope asset queue rejection is consumed without failing core syn
   } finally {
     queueWake.resolve();
     console.warn = originalWarn;
+    sql.close();
   }
 });
 
 test('late asset queue rejection from an old scope is consumed without a sync error', async () => {
   const { runCoreSyncWithAssetQueueWakeup } = await import('../src/store/useSyncStore.ts');
   const { runSyncCycle } = await import('../src/services/syncCycle.ts');
-  const { LocalRepository, createMemoryStorage } = await import('../src/services/localRepository.ts');
-  const repository = new LocalRepository('user-queue-stale', 'device-queue-stale', { storage: createMemoryStorage() });
-  await repository.saveCursor('queue-stale-before');
+  const { LocalRepository } = await import('../src/services/localRepository.ts');
+  const sql = await createTestSqlDatabase();
   const queueWake = createDeferred();
   let scopeIsCurrent = true;
   const warnings = [];
   const originalWarn = console.warn;
   console.warn = (...args) => warnings.push(args);
   try {
+    const repository = new LocalRepository('user-queue-stale', 'device-queue-stale', { sql });
+    await repository.saveCursor('queue-stale-before');
     await runCoreSyncWithAssetQueueWakeup(
       { wakeUp: () => queueWake.promise },
       () => scopeIsCurrent,
@@ -1828,6 +1850,7 @@ test('late asset queue rejection from an old scope is consumed without a sync er
   } finally {
     queueWake.resolve();
     console.warn = originalWarn;
+    sql.close();
   }
 });
 
@@ -1917,192 +1940,30 @@ test('an A refresh failure followed by B setSession before the outer catch canno
 
 test('ordinary TASK UPDATE conflict and null-snapshot rejection auto-converge in runSyncCycle without blocking later pulls', async () => {
   const { runSyncCycle } = await import('../src/services/syncCycle.ts');
-  const { LocalRepository, createMemoryStorage } = await import('../src/services/localRepository.ts');
-  const repository = new LocalRepository('task-race-converge', 'device', { storage: createMemoryStorage() });
-  await repository.saveCursor('cursor-0');
-  await repository.upsert('TASK', 't-race', { id: 't-race', title: 'Scheduled Task', status: 'IN_PROGRESS', version: 1 }, { version: 1 });
-  await repository.commitMutation({
-    resourceType: 'TASK',
-    resourceId: 't-race',
-    value: { id: 't-race', title: 'Scheduled Task', status: 'DONE', version: 1 },
-    version: 1,
-    deletedAt: null,
-    mutation: {
-      clientMutationId: 'pc-overdue-complete',
+  const { LocalRepository } = await import('../src/services/localRepository.ts');
+  const sql = await createTestSqlDatabase();
+  try {
+    const repository = new LocalRepository('task-race-converge', 'device', { sql });
+    await repository.saveCursor('cursor-0');
+    await repository.upsert('TASK', 't-race', { id: 't-race', title: 'Scheduled Task', status: 'IN_PROGRESS', version: 1 }, { version: 1 });
+    await repository.commitMutation({
       resourceType: 'TASK',
       resourceId: 't-race',
-      mutationType: 'UPDATE',
-      baseVersion: 1,
-      payload: { status: 'DONE', baseVersion: 1 },
-    },
-  });
-
-  let pullPass = 0;
-  const firstCycle = await runSyncCycle({
-    repository,
-    serverDeviceId: 'device',
-    api: {
-      async pushChanges({ mutations }) {
-        return {
-          results: [{
-            clientMutationId: mutations[0].clientMutationId,
-            decision: 'CONFLICT',
-            resourceType: 'TASK',
-            resourceId: 't-race',
-            mutationType: 'UPDATE',
-            code: 'RESOURCE_VERSION_CONFLICT',
-            current: { id: 't-race', title: 'Mobile Won', status: 'DONE', version: 2, deletedAt: null },
-          }],
-          serverCursor: 'cursor-1',
-        };
+      value: { id: 't-race', title: 'Scheduled Task', status: 'DONE', version: 1 },
+      version: 1,
+      deletedAt: null,
+      mutation: {
+        clientMutationId: 'pc-overdue-complete',
+        resourceType: 'TASK',
+        resourceId: 't-race',
+        mutationType: 'UPDATE',
+        baseVersion: 1,
+        payload: { status: 'DONE', baseVersion: 1 },
       },
-      async pullChanges() {
-        pullPass += 1;
-        return {
-          changes: [{
-            cursor: 'cursor-2',
-            resourceType: 'TASK',
-            resourceId: 't-race',
-            mutationType: 'UPDATE',
-            version: 3,
-            deletedAt: null,
-            payload: { id: 't-race', title: 'Later Cloud Edit', status: 'DONE', version: 3 },
-            createdAt: null,
-          }],
-          nextCursor: 'cursor-2',
-          hasMore: false,
-          resetRequired: false,
-        };
-      },
-      async getSnapshot() {
-        assert.fail('valid CONFLICT current must converge without snapshot fallback');
-      },
-    },
-  });
+    });
 
-  assert.equal(pullPass, 1);
-  assert.equal(firstCycle.changedResourceTypes.has('TASK'), true);
-  assert.deepEqual(await repository.listUnresolved('TASK'), []);
-  const pulledRow = await repository.read('TASK', 't-race');
-  assert.equal(pulledRow.version, 3);
-  assert.equal(pulledRow.syncStatus, 'synced');
-  assert.equal(pulledRow.value.title, 'Later Cloud Edit');
-
-  // Ordinary non-CREATE TASK rejection with null current falls back to snapshot while preserving unrelated pending writes
-  await repository.upsert('TASK', 't-keep', { id: 't-keep', title: 'Pending Local', status: 'TODO', version: 1 }, { version: 1 });
-  await repository.commitMutation({
-    resourceType: 'TASK',
-    resourceId: 't-keep',
-    value: { id: 't-keep', title: 'Pending Local Edit', status: 'DONE', version: 1 },
-    version: 1,
-    deletedAt: null,
-    mutation: {
-      clientMutationId: 'pc-keep-proc',
-      resourceType: 'TASK',
-      resourceId: 't-keep',
-      mutationType: 'UPDATE',
-      baseVersion: 1,
-      payload: { title: 'Pending Local Edit', baseVersion: 1 },
-    },
-  });
-  await repository.commitMutation({
-    resourceType: 'TASK',
-    resourceId: 't-race',
-    value: { id: 't-race', title: 'Invalid Edit', status: 'DONE', version: 3 },
-    version: 3,
-    deletedAt: null,
-    mutation: {
-      clientMutationId: 'pc-val-fail',
-      resourceType: 'TASK',
-      resourceId: 't-race',
-      mutationType: 'UPDATE',
-      baseVersion: 3,
-      payload: { title: 'Invalid Edit', baseVersion: 3 },
-    },
-  });
-
-  let snapshotCalls = 0;
-  await runSyncCycle({
-    repository,
-    serverDeviceId: 'device',
-    api: {
-      async pushChanges({ mutations }) {
-        return {
-          results: mutations.map((m) => (m.clientMutationId === 'pc-val-fail'
-            ? {
-                clientMutationId: m.clientMutationId,
-                decision: 'REJECTED',
-                resourceType: 'TASK',
-                resourceId: 't-race',
-                mutationType: 'UPDATE',
-                code: 'VALIDATION_FAILED',
-                current: null,
-              }
-            : {
-                clientMutationId: m.clientMutationId,
-                decision: 'PROCESSING',
-                resourceType: m.resourceType,
-                resourceId: m.resourceId,
-                mutationType: m.mutationType,
-              })),
-          serverCursor: 'cursor-3',
-        };
-      },
-      async getSnapshot() {
-        snapshotCalls += 1;
-        return {
-          snapshotCursor: 'cursor-snap',
-          subjects: [],
-          sources: [],
-          knowledgeBlocks: [],
-          relations: [],
-          tasks: [
-            { id: 't-race', title: 'Authoritative Task', status: 'DONE', version: 4 },
-            { id: 't-keep', title: 'Server Older Task', status: 'TODO', version: 1 },
-          ],
-        };
-      },
-      async pullChanges({ cursor }) {
-        assert.equal(cursor, 'cursor-snap');
-        return { changes: [], nextCursor: 'cursor-snap', hasMore: false, resetRequired: false };
-      },
-    },
-  });
-
-  assert.equal(snapshotCalls, 1);
-  assert.equal((await repository.read('TASK', 't-race')).value.title, 'Authoritative Task');
-  assert.equal((await repository.read('TASK', 't-race')).syncStatus, 'synced');
-  assert.equal((await repository.read('TASK', 't-keep')).value.title, 'Pending Local Edit');
-  assert.equal((await repository.listUnresolved('TASK')).length, 1);
-});
-
-test('runSyncCycle defers settlement until snapshot succeeds, preserves mid-snapshot successors, and recovers stale-version CONFLICT', async () => {
-  const { runSyncCycle } = await import('../src/services/syncCycle.ts');
-  const { LocalRepository, createMemoryStorage } = await import('../src/services/localRepository.ts');
-  const repository = new LocalRepository('task-deferred-snapshot', 'device', { storage: createMemoryStorage() });
-  await repository.saveCursor('c-0');
-  await repository.upsert('TASK', 't-err', { id: 't-err', title: 'Initial', status: 'TODO', version: 2 }, { version: 2 });
-  await repository.commitMutation({
-    resourceType: 'TASK',
-    resourceId: 't-err',
-    value: { id: 't-err', title: 'Rejected Update', status: 'DONE', version: 2 },
-    version: 2,
-    deletedAt: null,
-    mutation: {
-      clientMutationId: 'm-err-1',
-      resourceType: 'TASK',
-      resourceId: 't-err',
-      mutationType: 'UPDATE',
-      baseVersion: 2,
-      payload: { title: 'Rejected Update', baseVersion: 2 },
-    },
-  });
-
-  // 1. Transient getSnapshot() failure must keep m-err-1 inflight so the retry reclaims and reconciles it
-  let snapshotAttempts = 0;
-  let midSnapshotEnqueue = false;
-  await assert.rejects(
-    runSyncCycle({
+    let pullPass = 0;
+    const firstCycle = await runSyncCycle({
       repository,
       serverDeviceId: 'device',
       api: {
@@ -2110,6 +1971,208 @@ test('runSyncCycle defers settlement until snapshot succeeds, preserves mid-snap
           return {
             results: [{
               clientMutationId: mutations[0].clientMutationId,
+              decision: 'CONFLICT',
+              resourceType: 'TASK',
+              resourceId: 't-race',
+              mutationType: 'UPDATE',
+              code: 'RESOURCE_VERSION_CONFLICT',
+              current: { id: 't-race', title: 'Mobile Won', status: 'DONE', version: 2, deletedAt: null },
+            }],
+            serverCursor: 'cursor-1',
+          };
+        },
+        async pullChanges() {
+          pullPass += 1;
+          return {
+            changes: [{
+              cursor: 'cursor-2',
+              resourceType: 'TASK',
+              resourceId: 't-race',
+              mutationType: 'UPDATE',
+              version: 3,
+              deletedAt: null,
+              payload: { id: 't-race', title: 'Later Cloud Edit', status: 'DONE', version: 3 },
+              createdAt: null,
+            }],
+            nextCursor: 'cursor-2',
+            hasMore: false,
+            resetRequired: false,
+          };
+        },
+        async getSnapshot() {
+          assert.fail('valid CONFLICT current must converge without snapshot fallback');
+        },
+      },
+    });
+
+    assert.equal(pullPass, 1);
+    assert.equal(firstCycle.changedResourceTypes.has('TASK'), true);
+    assert.deepEqual(await repository.listUnresolved('TASK'), []);
+    const pulledRow = await repository.read('TASK', 't-race');
+    assert.equal(pulledRow.version, 3);
+    assert.equal(pulledRow.syncStatus, 'synced');
+    assert.equal(pulledRow.value.title, 'Later Cloud Edit');
+
+    // Ordinary non-CREATE TASK rejection with null current falls back to snapshot while preserving unrelated pending writes
+    await repository.upsert('TASK', 't-keep', { id: 't-keep', title: 'Pending Local', status: 'TODO', version: 1 }, { version: 1 });
+    await repository.commitMutation({
+      resourceType: 'TASK',
+      resourceId: 't-keep',
+      value: { id: 't-keep', title: 'Pending Local Edit', status: 'DONE', version: 1 },
+      version: 1,
+      deletedAt: null,
+      mutation: {
+        clientMutationId: 'pc-keep-proc',
+        resourceType: 'TASK',
+        resourceId: 't-keep',
+        mutationType: 'UPDATE',
+        baseVersion: 1,
+        payload: { title: 'Pending Local Edit', baseVersion: 1 },
+      },
+    });
+    await repository.commitMutation({
+      resourceType: 'TASK',
+      resourceId: 't-race',
+      value: { id: 't-race', title: 'Invalid Edit', status: 'DONE', version: 3 },
+      version: 3,
+      deletedAt: null,
+      mutation: {
+        clientMutationId: 'pc-val-fail',
+        resourceType: 'TASK',
+        resourceId: 't-race',
+        mutationType: 'UPDATE',
+        baseVersion: 3,
+        payload: { title: 'Invalid Edit', baseVersion: 3 },
+      },
+    });
+
+    let snapshotCalls = 0;
+    await runSyncCycle({
+      repository,
+      serverDeviceId: 'device',
+      api: {
+        async pushChanges({ mutations }) {
+          return {
+            results: mutations.map((m) => (m.clientMutationId === 'pc-val-fail'
+              ? {
+                  clientMutationId: m.clientMutationId,
+                  decision: 'REJECTED',
+                  resourceType: 'TASK',
+                  resourceId: 't-race',
+                  mutationType: 'UPDATE',
+                  code: 'VALIDATION_FAILED',
+                  current: null,
+                }
+              : {
+                  clientMutationId: m.clientMutationId,
+                  decision: 'PROCESSING',
+                  resourceType: m.resourceType,
+                  resourceId: m.resourceId,
+                  mutationType: m.mutationType,
+                })),
+            serverCursor: 'cursor-3',
+          };
+        },
+        async getSnapshot() {
+          snapshotCalls += 1;
+          return {
+            snapshotCursor: 'cursor-snap',
+            subjects: [],
+            sources: [],
+            knowledgeBlocks: [],
+            relations: [],
+            tasks: [
+              { id: 't-race', title: 'Authoritative Task', status: 'DONE', version: 4 },
+              { id: 't-keep', title: 'Server Older Task', status: 'TODO', version: 1 },
+            ],
+          };
+        },
+        async pullChanges({ cursor }) {
+          assert.equal(cursor, 'cursor-snap');
+          return { changes: [], nextCursor: 'cursor-snap', hasMore: false, resetRequired: false };
+        },
+      },
+    });
+
+    assert.equal(snapshotCalls, 1);
+    assert.equal((await repository.read('TASK', 't-race')).value.title, 'Authoritative Task');
+    assert.equal((await repository.read('TASK', 't-race')).syncStatus, 'synced');
+    assert.equal((await repository.read('TASK', 't-keep')).value.title, 'Pending Local Edit');
+    assert.equal((await repository.listUnresolved('TASK')).length, 1);
+  } finally {
+    sql.close();
+  }
+});
+
+test('runSyncCycle defers settlement until snapshot succeeds, preserves mid-snapshot successors, and recovers stale-version CONFLICT', async () => {
+  const { runSyncCycle } = await import('../src/services/syncCycle.ts');
+  const { LocalRepository } = await import('../src/services/localRepository.ts');
+  const sql = await createTestSqlDatabase();
+  try {
+    const repository = new LocalRepository('task-deferred-snapshot', 'device', { sql });
+    await repository.saveCursor('c-0');
+    await repository.upsert('TASK', 't-err', { id: 't-err', title: 'Initial', status: 'TODO', version: 2 }, { version: 2 });
+    await repository.commitMutation({
+      resourceType: 'TASK',
+      resourceId: 't-err',
+      value: { id: 't-err', title: 'Rejected Update', status: 'DONE', version: 2 },
+      version: 2,
+      deletedAt: null,
+      mutation: {
+        clientMutationId: 'm-err-1',
+        resourceType: 'TASK',
+        resourceId: 't-err',
+        mutationType: 'UPDATE',
+        baseVersion: 2,
+        payload: { title: 'Rejected Update', baseVersion: 2 },
+      },
+    });
+
+    // 1. Transient getSnapshot() failure must keep m-err-1 inflight so the retry reclaims and reconciles it
+    let snapshotAttempts = 0;
+    let midSnapshotEnqueue = false;
+    await assert.rejects(
+      runSyncCycle({
+        repository,
+        serverDeviceId: 'device',
+        api: {
+          async pushChanges({ mutations }) {
+            return {
+              results: [{
+                clientMutationId: mutations[0].clientMutationId,
+                decision: 'REJECTED',
+                resourceType: 'TASK',
+                resourceId: 't-err',
+                mutationType: 'UPDATE',
+                code: 'VALIDATION_FAILED',
+                current: null,
+              }],
+            };
+          },
+          async getSnapshot() {
+            snapshotAttempts += 1;
+            throw new Error('snapshot unreachable');
+          },
+          async pullChanges() {
+            assert.fail('pull must not run when snapshot reconcile failed');
+          },
+        },
+      }),
+      /snapshot unreachable/,
+    );
+    assert.equal(snapshotAttempts, 1);
+    assert.deepEqual((await repository.listUnresolved('TASK')).map(m => [m.clientMutationId, m.status]), [['m-err-1', 'inflight']]);
+
+    // 2. Retry succeeds while a successor m-succ-2 arrives mid-snapshot -> m-err-1 archives without clobbering m-succ-2
+    const retryResult = await runSyncCycle({
+      repository,
+      serverDeviceId: 'device',
+      api: {
+        async pushChanges({ mutations }) {
+          assert.equal(mutations[0].clientMutationId, 'm-err-1');
+          return {
+            results: [{
+              clientMutationId: 'm-err-1',
               decision: 'REJECTED',
               resourceType: 'TASK',
               resourceId: 't-err',
@@ -2120,159 +2183,129 @@ test('runSyncCycle defers settlement until snapshot succeeds, preserves mid-snap
           };
         },
         async getSnapshot() {
-          snapshotAttempts += 1;
-          throw new Error('snapshot unreachable');
+          if (!midSnapshotEnqueue) {
+            midSnapshotEnqueue = true;
+            await repository.commitMutation({
+              resourceType: 'TASK',
+              resourceId: 't-err',
+              value: { id: 't-err', title: 'Newer Successor Edit', status: 'IN_PROGRESS', version: 2 },
+              version: 2,
+              deletedAt: null,
+              mutation: {
+                clientMutationId: 'm-succ-2',
+                resourceType: 'TASK',
+                resourceId: 't-err',
+                mutationType: 'UPDATE',
+                baseVersion: 2,
+                payload: { title: 'Newer Successor Edit', baseVersion: 2 },
+              },
+            });
+          }
+          return {
+            snapshotCursor: 'c-snap-1',
+            subjects: [],
+            sources: [],
+            knowledgeBlocks: [],
+            relations: [],
+            tasks: [{ id: 't-err', title: 'Server V3', status: 'TODO', version: 3 }],
+          };
         },
-        async pullChanges() {
-          assert.fail('pull must not run when snapshot reconcile failed');
+        async pullChanges({ cursor }) {
+          return { changes: [], nextCursor: cursor, hasMore: false, resetRequired: false };
         },
       },
-    }),
-    /snapshot unreachable/,
-  );
-  assert.equal(snapshotAttempts, 1);
-  assert.deepEqual((await repository.listUnresolved('TASK')).map(m => [m.clientMutationId, m.status]), [['m-err-1', 'inflight']]);
+    });
 
-  // 2. Retry succeeds while a successor m-succ-2 arrives mid-snapshot -> m-err-1 archives without clobbering m-succ-2
-  const retryResult = await runSyncCycle({
-    repository,
-    serverDeviceId: 'device',
-    api: {
-      async pushChanges({ mutations }) {
-        assert.equal(mutations[0].clientMutationId, 'm-err-1');
-        return {
-          results: [{
-            clientMutationId: 'm-err-1',
-            decision: 'REJECTED',
-            resourceType: 'TASK',
-            resourceId: 't-err',
-            mutationType: 'UPDATE',
-            code: 'VALIDATION_FAILED',
-            current: null,
-          }],
-        };
-      },
-      async getSnapshot() {
-        if (!midSnapshotEnqueue) {
-          midSnapshotEnqueue = true;
-          await repository.commitMutation({
-            resourceType: 'TASK',
-            resourceId: 't-err',
-            value: { id: 't-err', title: 'Newer Successor Edit', status: 'IN_PROGRESS', version: 2 },
-            version: 2,
-            deletedAt: null,
-            mutation: {
+    assert.deepEqual(retryResult.rejectedTaskIds, ['t-err']);
+    assert.equal((await repository.read('TASK', 't-err')).value.title, 'Newer Successor Edit');
+    assert.equal((await repository.read('TASK', 't-err')).syncStatus, 'pending');
+    assert.deepEqual((await repository.listUnresolved('TASK')).map(m => [m.clientMutationId, m.status]), [['m-succ-2', 'pending']]);
+
+    // Settle m-succ-2 cleanly first, then test stale-version inline CONFLICT fallback to getSnapshot
+    await runSyncCycle({
+      repository,
+      serverDeviceId: 'device',
+      api: {
+        async pushChanges({ mutations }) {
+          assert.equal(mutations[0].clientMutationId, 'm-succ-2');
+          return {
+            results: [{
               clientMutationId: 'm-succ-2',
+              decision: 'APPLIED',
               resourceType: 'TASK',
               resourceId: 't-err',
               mutationType: 'UPDATE',
-              baseVersion: 2,
-              payload: { title: 'Newer Successor Edit', baseVersion: 2 },
-            },
-          });
-        }
-        return {
-          snapshotCursor: 'c-snap-1',
-          subjects: [],
-          sources: [],
-          knowledgeBlocks: [],
-          relations: [],
-          tasks: [{ id: 't-err', title: 'Server V3', status: 'TODO', version: 3 }],
-        };
+              current: { id: 't-err', title: 'Newer Successor Edit', status: 'IN_PROGRESS', version: 4 },
+            }],
+          };
+        },
+        async pullChanges({ cursor }) {
+          return { changes: [], nextCursor: cursor, hasMore: false, resetRequired: false };
+        },
+        async getSnapshot() { assert.fail('unexpected snapshot'); },
       },
-      async pullChanges({ cursor }) {
-        return { changes: [], nextCursor: cursor, hasMore: false, resetRequired: false };
-      },
-    },
-  });
+    });
 
-  assert.deepEqual(retryResult.rejectedTaskIds, ['t-err']);
-  assert.equal((await repository.read('TASK', 't-err')).value.title, 'Newer Successor Edit');
-  assert.equal((await repository.read('TASK', 't-err')).syncStatus, 'pending');
-  assert.deepEqual((await repository.listUnresolved('TASK')).map(m => [m.clientMutationId, m.status]), [['m-succ-2', 'pending']]);
-
-  // Settle m-succ-2 cleanly first, then test stale-version inline CONFLICT fallback to getSnapshot
-  await runSyncCycle({
-    repository,
-    serverDeviceId: 'device',
-    api: {
-      async pushChanges({ mutations }) {
-        assert.equal(mutations[0].clientMutationId, 'm-succ-2');
-        return {
-          results: [{
-            clientMutationId: 'm-succ-2',
-            decision: 'APPLIED',
-            resourceType: 'TASK',
-            resourceId: 't-err',
-            mutationType: 'UPDATE',
-            current: { id: 't-err', title: 'Newer Successor Edit', status: 'IN_PROGRESS', version: 4 },
-          }],
-        };
-      },
-      async pullChanges({ cursor }) {
-        return { changes: [], nextCursor: cursor, hasMore: false, resetRequired: false };
-      },
-      async getSnapshot() { assert.fail('unexpected snapshot'); },
-    },
-  });
-
-  await repository.commitMutation({
-    resourceType: 'TASK',
-    resourceId: 't-err',
-    value: { id: 't-err', title: 'Concurrent Local', status: 'DONE', version: 4 },
-    version: 4,
-    deletedAt: null,
-    mutation: {
-      clientMutationId: 'm-stale-conf',
+    await repository.commitMutation({
       resourceType: 'TASK',
       resourceId: 't-err',
-      mutationType: 'UPDATE',
-      baseVersion: 4,
-      payload: { title: 'Concurrent Local', baseVersion: 4 },
-    },
-  });
+      value: { id: 't-err', title: 'Concurrent Local', status: 'DONE', version: 4 },
+      version: 4,
+      deletedAt: null,
+      mutation: {
+        clientMutationId: 'm-stale-conf',
+        resourceType: 'TASK',
+        resourceId: 't-err',
+        mutationType: 'UPDATE',
+        baseVersion: 4,
+        payload: { title: 'Concurrent Local', baseVersion: 4 },
+      },
+    });
 
-  let staleFallbackCalls = 0;
-  await runSyncCycle({
-    repository,
-    serverDeviceId: 'device',
-    api: {
-      async pushChanges({ mutations }) {
-        return {
-          results: [{
-            clientMutationId: mutations[0].clientMutationId,
-            decision: 'CONFLICT',
-            resourceType: 'TASK',
-            resourceId: 't-err',
-            mutationType: 'UPDATE',
-            code: 'RESOURCE_VERSION_CONFLICT',
-            current: { id: 't-err', title: 'Stale Inline Payload', status: 'TODO', version: 2 },
-          }],
-        };
+    let staleFallbackCalls = 0;
+    await runSyncCycle({
+      repository,
+      serverDeviceId: 'device',
+      api: {
+        async pushChanges({ mutations }) {
+          return {
+            results: [{
+              clientMutationId: mutations[0].clientMutationId,
+              decision: 'CONFLICT',
+              resourceType: 'TASK',
+              resourceId: 't-err',
+              mutationType: 'UPDATE',
+              code: 'RESOURCE_VERSION_CONFLICT',
+              current: { id: 't-err', title: 'Stale Inline Payload', status: 'TODO', version: 2 },
+            }],
+          };
+        },
+        async getSnapshot() {
+          staleFallbackCalls += 1;
+          return {
+            snapshotCursor: 'c-snap-2',
+            subjects: [],
+            sources: [],
+            knowledgeBlocks: [],
+            relations: [],
+            tasks: [{ id: 't-err', title: 'Snapshot V5 Winner', status: 'DONE', version: 5 }],
+          };
+        },
+        async pullChanges({ cursor }) {
+          return { changes: [], nextCursor: cursor, hasMore: false, resetRequired: false };
+        },
       },
-      async getSnapshot() {
-        staleFallbackCalls += 1;
-        return {
-          snapshotCursor: 'c-snap-2',
-          subjects: [],
-          sources: [],
-          knowledgeBlocks: [],
-          relations: [],
-          tasks: [{ id: 't-err', title: 'Snapshot V5 Winner', status: 'DONE', version: 5 }],
-        };
-      },
-      async pullChanges({ cursor }) {
-        return { changes: [], nextCursor: cursor, hasMore: false, resetRequired: false };
-      },
-    },
-  });
+    });
 
-  assert.equal(staleFallbackCalls, 1);
-  const finalRow = await repository.read('TASK', 't-err');
-  assert.equal(finalRow.version, 5);
-  assert.equal(finalRow.syncStatus, 'synced');
-  assert.equal(finalRow.value.title, 'Snapshot V5 Winner');
-  assert.deepEqual(await repository.listUnresolved('TASK'), []);
+    assert.equal(staleFallbackCalls, 1);
+    const finalRow = await repository.read('TASK', 't-err');
+    assert.equal(finalRow.version, 5);
+    assert.equal(finalRow.syncStatus, 'synced');
+    assert.equal(finalRow.value.title, 'Snapshot V5 Winner');
+    assert.deepEqual(await repository.listUnresolved('TASK'), []);
+  } finally {
+    sql.close();
+  }
 });
 
 test('useSyncStore.resetOfflineData clears current scope recent learning history and preserves other scopes', async (t) => {
@@ -2338,92 +2371,97 @@ test('useSyncStore.resetOfflineData clears current scope recent learning history
 });
 
 test('runSyncCycle converges rejected SUBJECT UPDATE without inline current via snapshot', async () => {
-  const { LocalRepository, createMemoryStorage } = await import('../src/services/localRepository.ts');
+  const { LocalRepository } = await import('../src/services/localRepository.ts');
   const { runSyncCycle } = await import('../src/services/syncCycle.ts');
-  const repository = new LocalRepository('subj-reject-user', 'subj-reject-device', {
-    storage: createMemoryStorage(),
-    now: () => '2026-11-19T02:00:00Z',
-  });
-  await repository.saveCursor('cursor-subj-1', false);
-  await repository.upsert('SUBJECT', 'subj-err', {
-    id: 'subj-err',
-    name: 'Original Valid Name',
-    description: 'Orig',
-    iconKey: 'book',
-    version: 2,
-  }, { version: 2, syncStatus: 'synced' });
-  await repository.commitMutation({
-    resourceType: 'SUBJECT',
-    resourceId: 'subj-err',
-    value: {
+  const sql = await createTestSqlDatabase();
+  try {
+    const repository = new LocalRepository('subj-reject-user', 'subj-reject-device', {
+      sql,
+      now: () => '2026-11-19T02:00:00Z',
+    });
+    await repository.saveCursor('cursor-subj-1', false);
+    await repository.upsert('SUBJECT', 'subj-err', {
       id: 'subj-err',
-      name: 'Rejected Local Edit',
-      description: 'Local edit',
+      name: 'Original Valid Name',
+      description: 'Orig',
       iconKey: 'book',
       version: 2,
-    },
-    version: 2,
-    deletedAt: null,
-    expectedLocalVersion: 2,
-    requireActiveResource: true,
-    mutation: {
-      clientMutationId: 'm-subj-rejected',
+    }, { version: 2, syncStatus: 'synced' });
+    await repository.commitMutation({
       resourceType: 'SUBJECT',
       resourceId: 'subj-err',
-      mutationType: 'UPDATE',
-      baseVersion: 2,
-      payload: { name: 'Rejected Local Edit', baseVersion: 2 },
-    },
-  });
+      value: {
+        id: 'subj-err',
+        name: 'Rejected Local Edit',
+        description: 'Local edit',
+        iconKey: 'book',
+        version: 2,
+      },
+      version: 2,
+      deletedAt: null,
+      expectedLocalVersion: 2,
+      requireActiveResource: true,
+      mutation: {
+        clientMutationId: 'm-subj-rejected',
+        resourceType: 'SUBJECT',
+        resourceId: 'subj-err',
+        mutationType: 'UPDATE',
+        baseVersion: 2,
+        payload: { name: 'Rejected Local Edit', baseVersion: 2 },
+      },
+    });
 
-  let snapshotCalls = 0;
-  const result = await runSyncCycle({
-    repository,
-    serverDeviceId: 'subj-reject-device',
-    api: {
-      async pushChanges({ mutations }) {
-        return {
-          results: [{
-            clientMutationId: mutations[0].clientMutationId,
-            decision: 'REJECTED',
-            resourceType: 'SUBJECT',
-            resourceId: 'subj-err',
-            mutationType: 'UPDATE',
-            code: 'VALIDATION_FAILED',
-            current: null,
-          }],
-        };
+    let snapshotCalls = 0;
+    const result = await runSyncCycle({
+      repository,
+      serverDeviceId: 'subj-reject-device',
+      api: {
+        async pushChanges({ mutations }) {
+          return {
+            results: [{
+              clientMutationId: mutations[0].clientMutationId,
+              decision: 'REJECTED',
+              resourceType: 'SUBJECT',
+              resourceId: 'subj-err',
+              mutationType: 'UPDATE',
+              code: 'VALIDATION_FAILED',
+              current: null,
+            }],
+          };
+        },
+        async getSnapshot() {
+          snapshotCalls += 1;
+          return {
+            snapshotCursor: 'cursor-subj-2',
+            subjects: [{
+              id: 'subj-err',
+              name: 'Server Valid Name',
+              description: 'From server',
+              iconKey: 'book',
+              version: 3,
+            }],
+            sources: [],
+            knowledgeBlocks: [],
+            tasks: [],
+            relations: [],
+            notes: [],
+          };
+        },
+        async pullChanges({ cursor }) {
+          return { changes: [], nextCursor: cursor, hasMore: false, resetRequired: false };
+        },
       },
-      async getSnapshot() {
-        snapshotCalls += 1;
-        return {
-          snapshotCursor: 'cursor-subj-2',
-          subjects: [{
-            id: 'subj-err',
-            name: 'Server Valid Name',
-            description: 'From server',
-            iconKey: 'book',
-            version: 3,
-          }],
-          sources: [],
-          knowledgeBlocks: [],
-          tasks: [],
-          relations: [],
-          notes: [],
-        };
-      },
-      async pullChanges({ cursor }) {
-        return { changes: [], nextCursor: cursor, hasMore: false, resetRequired: false };
-      },
-    },
-  });
+    });
 
-  assert.equal(snapshotCalls, 1);
-  assert.equal(result.changedResourceTypes.has('SUBJECT'), true);
-  assert.equal(result.cursor, 'cursor-subj-2');
-  const finalRow = await repository.read('SUBJECT', 'subj-err');
-  assert.equal(finalRow?.version, 3);
-  assert.equal(finalRow?.syncStatus, 'synced');
-  assert.equal(finalRow?.value.name, 'Server Valid Name');
-  assert.deepEqual(await repository.listUnresolved('SUBJECT'), []);
+    assert.equal(snapshotCalls, 1);
+    assert.equal(result.changedResourceTypes.has('SUBJECT'), true);
+    assert.equal(result.cursor, 'cursor-subj-2');
+    const finalRow = await repository.read('SUBJECT', 'subj-err');
+    assert.equal(finalRow?.version, 3);
+    assert.equal(finalRow?.syncStatus, 'synced');
+    assert.equal(finalRow?.value.name, 'Server Valid Name');
+    assert.deepEqual(await repository.listUnresolved('SUBJECT'), []);
+  } finally {
+    sql.close();
+  }
 });

@@ -1,19 +1,5 @@
 import type { LocalSqlDatabase, LocalReviewRecordRow, LocalReviewIntentRow } from '@/services/localSchema'
 import type { LifecycleStateView, LifecycleAction, LifecycleHistoryCommandView, EffectiveReviewView } from '@/api/useReviewApi'
-import type { LocalRepository } from '@/services/localRepository'
-
-function storagePart(value: string): string {
-  return encodeURIComponent(value).replace(/%/g, '_')
-}
-
-function browserReviewStorageKey(userId: string, deviceId: string): string {
-  return `auralis:v2:${storagePart(userId)}:${storagePart(deviceId)}:review-store`
-}
-
-interface BrowserReviewStore {
-  records: LocalReviewRecord[]
-  intents: LocalReviewIntent[]
-}
 
 export interface LocalReviewCanonicalAnchor {
   knowledgeBlockVersion: number
@@ -187,52 +173,12 @@ function validateCanonicalAnchor(value: unknown, knowledgeBlockId: string): void
   }
 }
 
-function validateBrowserStore(value: unknown, userId: string, deviceId: string): asserts value is BrowserReviewStore {
-  if (!isObject(value) || !Array.isArray(value.records) || !Array.isArray(value.intents)) {
-    invalidLocalReviewData('records and intents must both be arrays')
-  }
-  for (const record of value.records) validateRecord(record)
-  for (const intent of value.intents) validateIntent(intent, userId, deviceId)
-}
-
-function readBrowserStore(userId: string, deviceId: string): BrowserReviewStore {
-  const stored = localStorage.getItem(browserReviewStorageKey(userId, deviceId))
-  if (stored) {
-    const parsed = JSON.parse(stored)
-    validateBrowserStore(parsed, userId, deviceId)
-    return parsed
-  }
-  return { records: [], intents: [] }
-}
-
-function writeBrowserStore(userId: string, deviceId: string, value: BrowserReviewStore): void {
-  validateBrowserStore(value, userId, deviceId)
-  // One localStorage write is the browser fallback's commit boundary.
-  localStorage.setItem(browserReviewStorageKey(userId, deviceId), JSON.stringify(value))
-}
-
-const browserCommitTails = new Map<string, Promise<void>>()
-
 function compareIntentOrder(left: LocalReviewIntent, right: LocalReviewIntent): number {
   // baseVersion is a server concurrency token, not a local queue sequence:
   // absent-state insert and its next command can both legitimately use 0.
   return left.preparation.sequence - right.preparation.sequence
     || left.createdAt.localeCompare(right.createdAt)
     || left.clientCommandId.localeCompare(right.clientCommandId)
-}
-
-function withBrowserReviewLock<T>(userId: string, deviceId: string, operation: () => Promise<T>): Promise<T> {
-  const key = `${userId}\u0000${deviceId}`
-  const previous = browserCommitTails.get(key) ?? Promise.resolve()
-  const run = previous.then(async () => {
-    const locks = typeof navigator === 'undefined' ? undefined : navigator.locks
-    if (locks) return locks.request(`auralis-review:${storagePart(userId)}:${storagePart(deviceId)}`, { mode: 'exclusive' }, operation)
-    return operation()
-  })
-  const tail = run.then(() => undefined, () => undefined)
-  browserCommitTails.set(key, tail)
-  void tail.finally(() => { if (browserCommitTails.get(key) === tail) browserCommitTails.delete(key) })
-  return run
 }
 
 function parseHistory(raw: string | null, knowledgeBlockId: string): { commands: LifecycleHistoryCommandView[]; effectiveReviews: EffectiveReviewView[]; historyImported: boolean; canonicalAnchor: LocalReviewCanonicalAnchor | null } {
@@ -296,11 +242,9 @@ export interface LocalReviewRecord {
 }
 
 export class ReviewRepository {
-  private db: LocalSqlDatabase | 'localstorage'
-  private localRepository?: LocalRepository
-  constructor(db: LocalSqlDatabase | 'localstorage', localRepository?: LocalRepository) {
-    this.db = db;
-    this.localRepository = localRepository
+  private readonly db: LocalSqlDatabase
+  constructor(db: LocalSqlDatabase) {
+    this.db = db
   }
 
   private mapReviewRecordRow(row: LocalReviewRecordRow): LocalReviewRecord {
@@ -322,10 +266,6 @@ export class ReviewRepository {
   }
 
   async getReviewRecord(userId: string, deviceId: string, knowledgeBlockId: string): Promise<LocalReviewRecord | null> {
-    if (this.db === 'localstorage') {
-      const records = readBrowserStore(userId, deviceId).records
-      return records.find(r => r.knowledgeBlockId === knowledgeBlockId) || null;
-    }
     const rows = await this.db.select<LocalReviewRecordRow>(
       `SELECT * FROM local_review_records WHERE user_id = ? AND device_id = ? AND knowledge_block_id = ?`,
       [userId, deviceId, knowledgeBlockId]
@@ -341,16 +281,6 @@ export class ReviewRepository {
     const uniqueIds = [...new Set(knowledgeBlockIds.filter(Boolean))]
     const result = new Map<string, LocalReviewRecord>()
     if (uniqueIds.length === 0) return result
-
-    if (this.db === 'localstorage') {
-      const targetIds = new Set(uniqueIds)
-      for (const record of readBrowserStore(userId, deviceId).records) {
-        if (targetIds.has(record.knowledgeBlockId)) {
-          result.set(record.knowledgeBlockId, record)
-        }
-      }
-      return result
-    }
 
     const chunkSize = 400
     for (let index = 0; index < uniqueIds.length; index += chunkSize) {
@@ -372,23 +302,6 @@ export class ReviewRepository {
     deviceId: string,
   ): Promise<Map<string, LocalReviewStateSummary>> {
     const summaries = new Map<string, LocalReviewStateSummary>()
-    if (this.db === 'localstorage') {
-      for (const record of readBrowserStore(userId, deviceId).records) {
-        const pendingReviewId = record.state?.pendingReviewId ?? null
-        const pending = pendingReviewId
-          ? record.effectiveReviews.find((item) => item.reviewId === pendingReviewId) ?? null
-          : null
-        summaries.set(record.knowledgeBlockId, {
-          knowledgeBlockId: record.knowledgeBlockId,
-          subjectId: record.subjectId,
-          contentHash: record.contentHash,
-          state: record.state,
-          hasValidPendingSelection: Boolean(pending?.selectedRating && pending?.schedulingBaseline),
-        })
-      }
-      return summaries
-    }
-
     type SummaryRow = Pick<LocalReviewRecordRow, 'knowledge_block_id' | 'subject_id' | 'content_hash' | 'state_json'>
     const rows = await this.db.select<SummaryRow>(
       `SELECT knowledge_block_id, subject_id, content_hash, state_json
@@ -435,10 +348,6 @@ export class ReviewRepository {
   }
 
   async getSubjectRecords(userId: string, deviceId: string, subjectId: string): Promise<LocalReviewRecord[]> {
-    if (this.db === 'localstorage') {
-      const records = readBrowserStore(userId, deviceId).records
-      return records.filter(r => r.subjectId === subjectId);
-    }
     const rows = await this.db.select<LocalReviewRecordRow>(
       `SELECT * FROM local_review_records WHERE user_id = ? AND device_id = ? AND subject_id = ?`,
       [userId, deviceId, subjectId]
@@ -447,10 +356,6 @@ export class ReviewRepository {
   }
 
   async getPendingIntents(userId: string, deviceId: string, knowledgeBlockId: string): Promise<LocalReviewIntent[]> {
-    if (this.db === 'localstorage') {
-      const intents = readBrowserStore(userId, deviceId).intents
-      return intents.filter(i => i.deviceId === deviceId && i.knowledgeBlockId === knowledgeBlockId && ['pending', 'inflight', 'error'].includes(i.status)).sort(compareIntentOrder)
-    }
     const rows = await this.db.select<LocalReviewIntentRow>(
       `SELECT * FROM local_review_intents WHERE user_id = ? AND device_id = ? AND knowledge_block_id = ? AND status IN ('pending', 'inflight', 'error') ORDER BY created_at ASC, client_command_id ASC`,
       [userId, deviceId, knowledgeBlockId]
@@ -458,10 +363,7 @@ export class ReviewRepository {
     return rows.map(parseLocalReviewIntentRow).sort(compareIntentOrder)
   }
 
-  async getIntent(tx: LocalSqlDatabase | 'localstorage', userId: string, deviceId: string, clientCommandId: string): Promise<LocalReviewIntent | null> {
-    if (tx === 'localstorage') {
-      return readBrowserStore(userId, deviceId).intents.find(item => item.clientCommandId === clientCommandId) ?? null
-    }
+  async getIntent(tx: LocalSqlDatabase, userId: string, deviceId: string, clientCommandId: string): Promise<LocalReviewIntent | null> {
     const rows = await tx.select<LocalReviewIntentRow>(
       `SELECT * FROM local_review_intents WHERE user_id = ? AND device_id = ? AND client_command_id = ?`,
       [userId, deviceId, clientCommandId],
@@ -471,10 +373,6 @@ export class ReviewRepository {
   }
 
   async getAllPendingIntents(userId: string, deviceId: string): Promise<LocalReviewIntent[]> {
-    if (this.db === 'localstorage') {
-      const intents = readBrowserStore(userId, deviceId).intents
-      return intents.filter(i => i.deviceId === deviceId && ['pending', 'inflight', 'error'].includes(i.status)).sort(compareIntentOrder)
-    }
     const rows = await this.db.select<LocalReviewIntentRow>(
       `SELECT * FROM local_review_intents WHERE user_id = ? AND device_id = ? AND status IN ('pending', 'inflight', 'error') ORDER BY created_at ASC, client_command_id ASC`,
       [userId, deviceId]
@@ -484,13 +382,6 @@ export class ReviewRepository {
 
   async getUnresolvedIntents(userId: string, deviceId: string, knowledgeBlockIds?: string[]): Promise<LocalReviewIntent[]> {
     if (knowledgeBlockIds && knowledgeBlockIds.length === 0) return []
-    if (this.db === 'localstorage') {
-      const allowed = knowledgeBlockIds ? new Set(knowledgeBlockIds) : null
-      return readBrowserStore(userId, deviceId).intents
-        .filter(item => item.deviceId === deviceId && ['pending', 'inflight', 'error', 'conflict'].includes(item.status)
-          && (!allowed || allowed.has(item.knowledgeBlockId)))
-        .sort(compareIntentOrder)
-    }
     const idsClause = knowledgeBlockIds ? ` AND knowledge_block_id IN (${knowledgeBlockIds.map(() => '?').join(', ')})` : ''
     const rows = await this.db.select<LocalReviewIntentRow>(
       `SELECT * FROM local_review_intents WHERE user_id = ? AND device_id = ?
@@ -500,13 +391,7 @@ export class ReviewRepository {
     return rows.map(parseLocalReviewIntentRow).sort(compareIntentOrder)
   }
 
-  async getKbResource(tx: LocalSqlDatabase | 'localstorage', userId: string, kbId: string) {
-    if (tx === 'localstorage') {
-      const resource = await this.localRepository?.read<Record<string, unknown>>('KNOWLEDGE_BLOCK', kbId)
-      return resource?.userId === userId
-        ? { version: resource.version, deleted_at: resource.deletedAt, payload: JSON.stringify(resource.value) }
-        : null
-    }
+  async getKbResource(tx: LocalSqlDatabase, userId: string, kbId: string) {
     const rows = await tx.select<any>(
       `SELECT version, deleted_at, payload FROM local_resource_records WHERE user_id = ? AND resource_type = 'KNOWLEDGE_BLOCK' AND resource_id = ?`,
       [userId, kbId]
@@ -514,13 +399,7 @@ export class ReviewRepository {
     return rows[0] || null
   }
 
-  async getSubjectResource(tx: LocalSqlDatabase | 'localstorage', userId: string, subjectId: string) {
-    if (tx === 'localstorage') {
-      const resource = await this.localRepository?.read<Record<string, unknown>>('SUBJECT', subjectId)
-      return resource?.userId === userId
-        ? { version: resource.version, deleted_at: resource.deletedAt }
-        : null
-    }
+  async getSubjectResource(tx: LocalSqlDatabase, userId: string, subjectId: string) {
     const rows = await tx.select<any>(
       `SELECT version, deleted_at FROM local_resource_records WHERE user_id = ? AND resource_type = 'SUBJECT' AND resource_id = ?`,
       [userId, subjectId]
@@ -529,14 +408,10 @@ export class ReviewRepository {
   }
 
   async hasUnresolvedCoreMutation(
-    tx: LocalSqlDatabase | 'localstorage',
+    tx: LocalSqlDatabase,
     userId: string,
     knowledgeBlockId: string,
   ): Promise<boolean> {
-    if (tx === 'localstorage') {
-      const mutations = await this.localRepository?.listUnresolved('KNOWLEDGE_BLOCK') ?? []
-      return mutations.some(mutation => mutation.userId === userId && mutation.resourceId === knowledgeBlockId)
-    }
     // Use the transaction handle directly. Calling LocalRepository here would
     // enqueue a second operation behind the active SQLite transaction.
     const rows = await tx.select<{ client_mutation_id: string }>(
@@ -550,14 +425,10 @@ export class ReviewRepository {
   }
 
   async getUnresolvedCoreMutationType(
-    tx: LocalSqlDatabase | 'localstorage',
+    tx: LocalSqlDatabase,
     userId: string,
     knowledgeBlockId: string,
   ): Promise<string | null> {
-    if (tx === 'localstorage') {
-      const mutations = await this.localRepository?.listUnresolved('KNOWLEDGE_BLOCK') ?? []
-      return mutations.find(mutation => mutation.userId === userId && mutation.resourceId === knowledgeBlockId)?.mutationType ?? null
-    }
     const rows = await tx.select<{ mutation_type: string }>(
       `SELECT mutation_type FROM local_mutations
        WHERE user_id = ? AND resource_type = 'KNOWLEDGE_BLOCK' AND resource_id = ?
@@ -572,37 +443,21 @@ export class ReviewRepository {
     userId: string,
     deviceId: string,
     kbId: string,
-    operation: (tx: LocalSqlDatabase | 'localstorage', currentRecord: LocalReviewRecord | null, kbResource: any, subjectResource: any) => Promise<T>
+    operation: (tx: LocalSqlDatabase, currentRecord: LocalReviewRecord | null, kbResource: any, subjectResource: any) => Promise<T>
   ): Promise<T> {
-    if (this.db === 'localstorage') {
-      // Browser fallback runs each review read/validate/write sequence inside
-      // one owner/device lock; Web Locks also coordinates tabs where supported.
-      return withBrowserReviewLock(userId, deviceId, async () => {
-        const lockedRecord = await this.getReviewRecord(userId, deviceId, kbId)
-        const lockedKb = await this.getKbResource(this.db, userId, kbId)
-        let lockedSubject = null
-        if (lockedKb) {
-          const subjectId = JSON.parse(lockedKb.payload).subjectId
-          if (subjectId) lockedSubject = await this.getSubjectResource(this.db, userId, subjectId)
-        }
-        return operation(this.db, lockedRecord, lockedKb, lockedSubject)
-      })
-    }
-
-    if (!(this.db as LocalSqlDatabase).transaction) {
-      const sql = this.db as LocalSqlDatabase
-      await sql.execute('BEGIN IMMEDIATE')
+    if (!this.db.transaction) {
+      await this.db.execute('BEGIN IMMEDIATE')
       try {
-        const result = await this.executeSqlReviewCommit(sql, userId, deviceId, kbId, operation)
-        await sql.execute('COMMIT')
+        const result = await this.executeSqlReviewCommit(this.db, userId, deviceId, kbId, operation)
+        await this.db.execute('COMMIT')
         return result
       } catch (error) {
-        await sql.execute('ROLLBACK')
+        await this.db.execute('ROLLBACK')
         throw error
       }
     }
 
-    return (this.db as LocalSqlDatabase).transaction!(async (tx: LocalSqlDatabase) =>
+    return this.db.transaction(async (tx: LocalSqlDatabase) =>
       this.executeSqlReviewCommit(tx, userId, deviceId, kbId, operation))
   }
 
@@ -611,7 +466,7 @@ export class ReviewRepository {
     userId: string,
     deviceId: string,
     kbId: string,
-    operation: (tx: LocalSqlDatabase | 'localstorage', currentRecord: LocalReviewRecord | null, kbResource: any, subjectResource: any) => Promise<T>,
+    operation: (tx: LocalSqlDatabase, currentRecord: LocalReviewRecord | null, kbResource: any, subjectResource: any) => Promise<T>,
   ): Promise<T> {
       // Note: for transaction isolation, we must re-read inside the transaction.
       const rows = await tx.select<LocalReviewRecordRow>(
@@ -633,19 +488,9 @@ export class ReviewRepository {
       return operation(tx, currentRecord, kbResource, subjectResource)
   }
 
-  async saveReviewRecord(tx: LocalSqlDatabase | 'localstorage', userId: string, deviceId: string, record: LocalReviewRecord) {
+  async saveReviewRecord(tx: LocalSqlDatabase, userId: string, deviceId: string, record: LocalReviewRecord) {
     validateRecord(record)
-    if (tx === 'localstorage') {
-      const store = readBrowserStore(userId, deviceId)
-      const records = store.records
-      const index = records.findIndex(r => r.knowledgeBlockId === record.knowledgeBlockId)
-      if (index !== -1) records[index] = record
-      else records.push(record)
-      store.records = records
-      writeBrowserStore(userId, deviceId, store)
-      return
-    }
-    await (tx as LocalSqlDatabase).execute(
+    await tx.execute(
       `INSERT INTO local_review_records (
         user_id, device_id, knowledge_block_id, subject_id,
         local_revision, server_knowledge_block_version, content_hash,
@@ -670,98 +515,46 @@ export class ReviewRepository {
   }
 
   async saveReviewCommit(
-    tx: LocalSqlDatabase | 'localstorage',
+    tx: LocalSqlDatabase,
     userId: string,
     deviceId: string,
     record: LocalReviewRecord,
     intent: LocalReviewIntent,
   ): Promise<void> {
-    if (tx === 'localstorage') {
-      const store = readBrowserStore(userId, deviceId)
-      const records = store.records
-      const recordIndex = records.findIndex(item => item.knowledgeBlockId === record.knowledgeBlockId)
-      if (recordIndex >= 0) records[recordIndex] = record
-      else records.push(record)
-      const intents = store.intents
-      const intentIndex = intents.findIndex(item => item.clientCommandId === intent.clientCommandId)
-      if (intentIndex >= 0 && JSON.stringify(intents[intentIndex].payload) !== JSON.stringify(intent.payload)) {
-        throw new Error('IMMUTABLE_REVIEW_INTENT')
-      }
-      if (intentIndex < 0) intents.push(intent)
-      store.records = records
-      store.intents = intents
-      writeBrowserStore(userId, deviceId, store)
-      return
-    }
     await this.saveIntent(tx, userId, deviceId, intent)
     await this.saveReviewRecord(tx, userId, deviceId, record)
   }
 
   async saveReceiptAndAcknowledge(
-    tx: LocalSqlDatabase | 'localstorage',
+    tx: LocalSqlDatabase,
     userId: string,
     deviceId: string,
     record: LocalReviewRecord,
     clientCommandId: string,
   ): Promise<void> {
-    if (tx === 'localstorage') {
-      const store = readBrowserStore(userId, deviceId)
-      const recordIndex = store.records.findIndex(item => item.knowledgeBlockId === record.knowledgeBlockId)
-      if (recordIndex >= 0) store.records[recordIndex] = record
-      else store.records.push(record)
-      store.intents = store.intents.filter(item => item.clientCommandId !== clientCommandId)
-      writeBrowserStore(userId, deviceId, store)
-      return
-    }
     await this.saveReviewRecord(tx, userId, deviceId, record)
     await this.deleteIntent(tx, userId, deviceId, clientCommandId)
   }
 
   async saveInvalidationCommit(
-    tx: LocalSqlDatabase | 'localstorage',
+    tx: LocalSqlDatabase,
     userId: string,
     deviceId: string,
     kbId: string,
     record: LocalReviewRecord,
   ): Promise<void> {
-    if (tx === 'localstorage') {
-      const store = readBrowserStore(userId, deviceId)
-      const recordIndex = store.records.findIndex(item => item.knowledgeBlockId === kbId)
-      if (recordIndex >= 0) store.records[recordIndex] = record
-      else store.records.push(record)
-      for (const intent of store.intents) {
-        if (intent.knowledgeBlockId === kbId && ['pending', 'inflight', 'error', 'conflict'].includes(intent.status)) intent.status = 'archived'
-      }
-      writeBrowserStore(userId, deviceId, store)
-      return
-    }
     await this.archivePendingIntents(tx, userId, deviceId, kbId)
     await this.saveReviewRecord(tx, userId, deviceId, record)
   }
 
   async saveSubjectMoveCommit(
-    tx: LocalSqlDatabase | 'localstorage',
+    tx: LocalSqlDatabase,
     userId: string,
     deviceId: string,
     kbId: string,
     record: LocalReviewRecord,
   ): Promise<void> {
-    if (tx === 'localstorage') {
-      const store = readBrowserStore(userId, deviceId)
-      const index = store.records.findIndex(item => item.knowledgeBlockId === kbId)
-      if (index >= 0) store.records[index] = record
-      else store.records.push(record)
-      // A command frozen under the old parent/version needs explicit
-      // resolution. Keep the selection and audit instead of orphaning it.
-      for (const intent of store.intents) {
-        if (intent.knowledgeBlockId === kbId && ['pending', 'inflight', 'error'].includes(intent.status)) {
-          intent.status = 'conflict'
-        }
-      }
-      writeBrowserStore(userId, deviceId, store)
-      return
-    }
-    await (tx as LocalSqlDatabase).execute(
+    await tx.execute(
       `UPDATE local_review_intents SET status = 'conflict'
        WHERE user_id = ? AND device_id = ? AND knowledge_block_id = ?
          AND status IN ('pending', 'inflight', 'error')`,
@@ -771,26 +564,13 @@ export class ReviewRepository {
   }
 
   async saveCloudAdoption(
-    tx: LocalSqlDatabase | 'localstorage',
+    tx: LocalSqlDatabase,
     userId: string,
     deviceId: string,
     kbId: string,
     record: LocalReviewRecord,
     acceptedCommandIds: Set<string>,
   ): Promise<void> {
-    if (tx === 'localstorage') {
-      const store = readBrowserStore(userId, deviceId)
-      const recordIndex = store.records.findIndex(item => item.knowledgeBlockId === kbId)
-      if (recordIndex >= 0) store.records[recordIndex] = record
-      else store.records.push(record)
-      for (const intent of store.intents) {
-        if (intent.knowledgeBlockId !== kbId) continue
-        if (acceptedCommandIds.has(intent.clientCommandId)) intent.status = 'applied'
-        else if (['pending', 'inflight', 'error', 'conflict'].includes(intent.status)) intent.status = 'archived'
-      }
-      writeBrowserStore(userId, deviceId, store)
-      return
-    }
     for (const clientCommandId of acceptedCommandIds) {
       await tx.execute(
         `UPDATE local_review_intents SET status = 'applied' WHERE user_id = ? AND device_id = ? AND knowledge_block_id = ? AND client_command_id = ?`,
@@ -802,60 +582,28 @@ export class ReviewRepository {
   }
 
   async updateIntentStatus(
-    tx: LocalSqlDatabase | 'localstorage',
+    tx: LocalSqlDatabase,
     userId: string,
     deviceId: string,
     clientCommandId: string,
     status: LocalReviewIntent['status'],
   ): Promise<void> {
-    if (tx === 'localstorage') {
-      const store = readBrowserStore(userId, deviceId)
-      const intents = store.intents
-      const intent = intents.find(item => item.clientCommandId === clientCommandId)
-      if (intent) intent.status = status
-      store.intents = intents
-      writeBrowserStore(userId, deviceId, store)
-      return
-    }
     await tx.execute(
       `UPDATE local_review_intents SET status = ? WHERE user_id = ? AND device_id = ? AND client_command_id = ?`,
       [status, userId, deviceId, clientCommandId],
     )
   }
 
-  async archivePendingIntents(tx: LocalSqlDatabase | 'localstorage', userId: string, deviceId: string, kbId: string): Promise<void> {
-    if (tx === 'localstorage') {
-      const store = readBrowserStore(userId, deviceId)
-      const intents = store.intents
-      for (const intent of intents) {
-        if (intent.knowledgeBlockId === kbId && ['pending', 'inflight', 'error'].includes(intent.status)) intent.status = 'archived'
-      }
-      store.intents = intents
-      writeBrowserStore(userId, deviceId, store)
-      return
-    }
+  async archivePendingIntents(tx: LocalSqlDatabase, userId: string, deviceId: string, kbId: string): Promise<void> {
     await tx.execute(
       `UPDATE local_review_intents SET status = 'archived' WHERE user_id = ? AND device_id = ? AND knowledge_block_id = ? AND status IN ('pending', 'inflight', 'error', 'conflict')`,
       [userId, deviceId, kbId],
     )
   }
 
-  async saveIntent(tx: LocalSqlDatabase | 'localstorage', userId: string, deviceId: string, intent: LocalReviewIntent) {
+  async saveIntent(tx: LocalSqlDatabase, userId: string, deviceId: string, intent: LocalReviewIntent) {
     validateIntent(intent, userId, deviceId)
-    if (tx === 'localstorage') {
-      const store = readBrowserStore(userId, deviceId)
-      const intents = store.intents
-      const index = intents.findIndex(i => i.deviceId === deviceId && i.clientCommandId === intent.clientCommandId)
-      if (index !== -1) {
-        if (JSON.stringify(intents[index].payload) !== JSON.stringify(intent.payload)) throw new Error('IMMUTABLE_REVIEW_INTENT')
-      } else {
-        intents.push(intent)
-      }
-      store.intents = intents
-      writeBrowserStore(userId, deviceId, store)
-      return
-    }
-    await (tx as LocalSqlDatabase).execute(
+    await tx.execute(
       `INSERT INTO local_review_intents (
         client_command_id, user_id, device_id, knowledge_block_id,
         action, occurred_at, payload_json, status, created_at, prepared, preparation_json
@@ -871,24 +619,13 @@ export class ReviewRepository {
   }
 
   async freezePreparedIntent(
-    tx: LocalSqlDatabase | 'localstorage',
+    tx: LocalSqlDatabase,
     userId: string,
     deviceId: string,
     clientCommandId: string,
     originalPayload: Record<string, unknown>,
     preparedPayload: Record<string, unknown>,
   ): Promise<boolean> {
-    if (tx === 'localstorage') {
-      const store = readBrowserStore(userId, deviceId)
-      const intent = store.intents.find(item => item.deviceId === deviceId && item.clientCommandId === clientCommandId)
-      if (!intent || intent.prepared || intent.status !== 'pending'
-        || JSON.stringify(intent.payload) !== JSON.stringify(originalPayload)) return false
-      intent.payload = preparedPayload
-      intent.prepared = true
-      store.intents = store.intents
-      writeBrowserStore(userId, deviceId, store)
-      return true
-    }
     const rows = await tx.select<LocalReviewIntentRow>(
       `SELECT payload_json, prepared, status FROM local_review_intents
        WHERE user_id = ? AND device_id = ? AND client_command_id = ?`,
@@ -909,25 +646,13 @@ export class ReviewRepository {
   }
 
   async recoverConflictIntentToPending(
-    tx: LocalSqlDatabase | 'localstorage',
+    tx: LocalSqlDatabase,
     userId: string,
     deviceId: string,
     clientCommandId: string,
     expectedPayload: Record<string, unknown>,
     expectedPreparation: Record<string, unknown> | LocalReviewPreparation,
   ): Promise<boolean> {
-    if (tx === 'localstorage') {
-      const store = readBrowserStore(userId, deviceId)
-      const intent = store.intents.find(item => item.deviceId === deviceId && item.clientCommandId === clientCommandId)
-      if (!intent || intent.prepared || intent.status !== 'conflict'
-        || JSON.stringify(intent.payload) !== JSON.stringify(expectedPayload)
-        || JSON.stringify(intent.preparation) !== JSON.stringify(expectedPreparation)) {
-        return false
-      }
-      intent.status = 'pending'
-      writeBrowserStore(userId, deviceId, store)
-      return true
-    }
     const rows = await tx.select<LocalReviewIntentRow>(
       `SELECT payload_json, preparation_json, prepared, status FROM local_review_intents
        WHERE user_id = ? AND device_id = ? AND client_command_id = ?`,
@@ -949,14 +674,8 @@ export class ReviewRepository {
     return result !== false
   }
   
-  async deleteIntent(tx: LocalSqlDatabase | 'localstorage', userId: string, deviceId: string, clientCommandId: string) {
-    if (tx === 'localstorage') {
-      const store = readBrowserStore(userId, deviceId)
-      store.intents = store.intents.filter(i => !(i.deviceId === deviceId && i.clientCommandId === clientCommandId))
-      writeBrowserStore(userId, deviceId, store)
-      return
-    }
-    await (tx as LocalSqlDatabase).execute(
+  async deleteIntent(tx: LocalSqlDatabase, userId: string, deviceId: string, clientCommandId: string) {
+    await tx.execute(
       `DELETE FROM local_review_intents WHERE user_id = ? AND device_id = ? AND client_command_id = ?`,
       [userId, deviceId, clientCommandId]
     )

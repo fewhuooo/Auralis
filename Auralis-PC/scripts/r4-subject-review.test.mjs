@@ -288,9 +288,9 @@ async function seedLocalReviewSubject(authStore, reviewStore, subjectId, blocks)
   return { repository, localReviewService, contentHashes }
 }
 
-async function inspectLocalReview(authStore, repository, knowledgeBlockId) {
+async function inspectLocalReview(authStore, _repository, knowledgeBlockId) {
   const { getLocalSqlDatabase } = await import('../src/services/localDb.ts')
-  const reviews = new ReviewRepository(getLocalSqlDatabase(), repository)
+  const reviews = new ReviewRepository(getLocalSqlDatabase())
   return {
     record: await reviews.getReviewRecord(authStore.user.id, authStore.serverDeviceId, knowledgeBlockId),
     pending: await reviews.getPendingIntents(authStore.user.id, authStore.serverDeviceId, knowledgeBlockId),
@@ -435,7 +435,7 @@ test('review state loading reads all local subject blocks without paging the rem
 })
 
 test('a corrupt local review store fails closed instead of exposing an empty complete state set', async () => {
-  const { localDb, getLocalRepository } = await import('../src/services/localDb.ts')
+  const { localDb, getLocalRepository, getLocalSqlDatabase } = await import('../src/services/localDb.ts')
   await localDb.init()
   const { authStore, reviewStore } = fixture('review-corrupt-state-user')
   const subjectId = 'review-corrupt-state-subject'
@@ -443,15 +443,28 @@ test('a corrupt local review store fails closed instead of exposing an empty com
   const repository = await getLocalRepository(authStore.user.id, authStore.serverDeviceId)
   await repository.upsert('SUBJECT', subjectId, { id: subjectId, name: 'Local subject' }, { version: 1, syncStatus: 'synced' })
   await repository.upsert('KNOWLEDGE_BLOCK', blockId, { id: blockId, subjectId, content: 'Body' }, { version: 1, syncStatus: 'synced' })
-  const key = `auralis:v2:${authStore.user.id}:${authStore.serverDeviceId}:review-store`
-  const corrupted = JSON.stringify({ records: [], intents: {} })
-  testStorage.setItem(key, corrupted)
+  const sql = getLocalSqlDatabase()
+  const corruptedState = JSON.stringify({ invalid: true })
+  const corruptedHistory = JSON.stringify({ commands: [], effectiveReviews: [] })
+  await sql.execute(
+    `INSERT INTO local_review_records (
+      user_id, device_id, knowledge_block_id, subject_id,
+      local_revision, server_knowledge_block_version, content_hash,
+      state_json, history_json, is_presence_marker, updated_at
+    ) VALUES ($1, $2, $3, $4, 1, 1, $5, $6, $7, 0, $8)`,
+    [authStore.user.id, authStore.serverDeviceId, blockId, subjectId, 'a'.repeat(64), corruptedState, corruptedHistory, '2026-10-08T00:00:00.000Z'],
+  )
   reviewStore.reconcileSubjectBlocks(subjectId, [blockId])
 
   await assert.rejects(reviewStore.loadSubjectStates(subjectId), /LOCAL_REVIEW_STORE_CORRUPT/)
   assert.equal(reviewStore.isSubjectStatesLoaded(subjectId), false)
   assert.match(reviewStore.subjectStatesErrorBySubjectId[subjectId], /LOCAL_REVIEW_STORE_CORRUPT/)
-  assert.equal(testStorage.getItem(key), corrupted, 'a failed read must not overwrite the malformed persisted history')
+  const rows = await sql.select(
+    'SELECT state_json, history_json FROM local_review_records WHERE user_id = $1 AND device_id = $2 AND knowledge_block_id = $3',
+    [authStore.user.id, authStore.serverDeviceId, blockId],
+  )
+  assert.equal(rows[0]?.state_json, corruptedState, 'a failed read must not overwrite the malformed persisted history')
+  assert.equal(rows[0]?.history_json, corruptedHistory)
 })
 
 test('local state refresh reads a durable lifecycle result and leaves the active round intact', async () => {
@@ -482,7 +495,7 @@ test('local state refresh reads a durable lifecycle result and leaves the active
 
   assert.equal(states[0].needsLearning, false)
   assert.equal(states[0].version, 0, 'local commands preserve the canonical server version until sync acknowledges them')
-  const persisted = await new ReviewRepository(getLocalSqlDatabase(), repository).getReviewRecord(
+  const persisted = await new ReviewRepository(getLocalSqlDatabase()).getReviewRecord(
     authStore.user.id, authStore.serverDeviceId, block.id,
   )
   assert.equal(persisted?.localRevision, 1)
@@ -541,37 +554,41 @@ test('logout and account A to B to A transitions clear rounds and invalidate a p
   await reviewStore.loadSubjectStates(subjectId)
   reviewStore.startLifecycleRound({ subjectId, knowledgeBlocks: [{ id: 'kb-session', version: 0 }], groupSize: 5 })
 
-  const originalList = repository.list.bind(repository)
-  const snapshot = await originalList('KNOWLEDGE_BLOCK', { includeDeleted: true })
+  const originalListUnresolved = repository.listUnresolved.bind(repository)
+  const snapshot = await originalListUnresolved('KNOWLEDGE_BLOCK')
   const readStarted = deferred()
   const readResult = deferred()
-  repository.list = async (resourceType, options) => {
+  repository.listUnresolved = async (resourceType) => {
     if (resourceType === 'KNOWLEDGE_BLOCK') {
       readStarted.resolve()
       return readResult.promise
     }
-    return originalList(resourceType, options)
+    return originalListUnresolved(resourceType)
   }
-  const loading = reviewStore.loadSubjectStates(subjectId)
-  await readStarted.promise
+  try {
+    const loading = reviewStore.loadSubjectStates(subjectId)
+    await readStarted.promise
 
-  authStore.setSession({
-    user: { id: 'review-user-b', email: 'review-user-b@example.test' },
-    tokens: { accessToken: 'b-access', refreshToken: 'b-refresh' },
-    sessionId: 'b-session', serverDeviceId: 'b-device',
-  })
-  readResult.resolve(snapshot)
-  await assert.rejects(loading)
-  assert.equal(reviewStore.getLifecycleRound(subjectId), null)
-  assert.equal(reviewStore.subjectStatesBySubjectId[subjectId], undefined)
+    authStore.setSession({
+      user: { id: 'review-user-b', email: 'review-user-b@example.test' },
+      tokens: { accessToken: 'b-access', refreshToken: 'b-refresh' },
+      sessionId: 'b-session', serverDeviceId: 'b-device',
+    })
+    readResult.resolve(snapshot)
+    await assert.rejects(loading)
+    assert.equal(reviewStore.getLifecycleRound(subjectId), null)
+    assert.equal(reviewStore.subjectStatesBySubjectId[subjectId], undefined)
 
-  authStore.setSession({
-    user: { id: 'review-user-a', email: 'review-user-a@example.test' },
-    tokens: { accessToken: 'review-user-a-access-2', refreshToken: 'review-user-a-refresh-2' },
-    sessionId: 'review-user-a-session-2', serverDeviceId: 'review-user-a-device',
-  })
-  assert.equal(reviewStore.getLifecycleRound(subjectId), null)
-  assert.equal(reviewStore.subjectStatesBySubjectId[subjectId], undefined)
+    authStore.setSession({
+      user: { id: 'review-user-a', email: 'review-user-a@example.test' },
+      tokens: { accessToken: 'review-user-a-access-2', refreshToken: 'review-user-a-refresh-2' },
+      sessionId: 'review-user-a-session-2', serverDeviceId: 'review-user-a-device',
+    })
+    assert.equal(reviewStore.getLifecycleRound(subjectId), null)
+    assert.equal(reviewStore.subjectStatesBySubjectId[subjectId], undefined)
+  } finally {
+    repository.listUnresolved = originalListUnresolved
+  }
 })
 
 test('lifecycle round state survives view unmount and remains isolated by subject', async () => {
@@ -602,25 +619,29 @@ test('normal token rotation within the same owner device and session keeps a loc
   const { repository } = await seedLocalReviewSubject(authStore, reviewStore, subjectId, [
     { id: 'kb-token', localCreate: true },
   ])
-  const originalList = repository.list.bind(repository)
-  const snapshot = await originalList('KNOWLEDGE_BLOCK', { includeDeleted: true })
+  const originalListUnresolved = repository.listUnresolved.bind(repository)
+  const snapshot = await originalListUnresolved('KNOWLEDGE_BLOCK')
   const readStarted = deferred()
   const readResult = deferred()
-  repository.list = async (resourceType, options) => {
+  repository.listUnresolved = async (resourceType) => {
     if (resourceType === 'KNOWLEDGE_BLOCK') {
       readStarted.resolve()
       return readResult.promise
     }
-    return originalList(resourceType, options)
+    return originalListUnresolved(resourceType)
   }
-  const loading = reviewStore.loadSubjectStates(subjectId)
-  await readStarted.promise
-  authStore.applyRefresh({ accessToken: 'rotated-access', refreshToken: 'rotated-refresh' }, 'rotated-sid')
-  readResult.resolve(snapshot)
+  try {
+    const loading = reviewStore.loadSubjectStates(subjectId)
+    await readStarted.promise
+    authStore.applyRefresh({ accessToken: 'rotated-access', refreshToken: 'rotated-refresh' }, 'rotated-sid')
+    readResult.resolve(snapshot)
 
-  await loading
-  assert.equal(reviewStore.isSubjectStatesLoaded(subjectId), true)
-  assert.deepEqual(reviewStore.subjectStatesBySubjectId[subjectId].map((state) => state.knowledgeBlockId), ['kb-token'])
+    await loading
+    assert.equal(reviewStore.isSubjectStatesLoaded(subjectId), true)
+    assert.deepEqual(reviewStore.subjectStatesBySubjectId[subjectId].map((state) => state.knowledgeBlockId), ['kb-token'])
+  } finally {
+    repository.listUnresolved = originalListUnresolved
+  }
 })
 
 test('a late local state read cannot overwrite a newer complete read or its loading flag', async () => {
@@ -629,14 +650,14 @@ test('a late local state read cannot overwrite a newer complete read or its load
   const { repository } = await seedLocalReviewSubject(authStore, reviewStore, subjectId, [
     { id: 'kb-older', localCreate: true },
   ])
-  const originalList = repository.list.bind(repository)
-  const olderSnapshot = await originalList('KNOWLEDGE_BLOCK', { includeDeleted: true })
+  const originalListUnresolved = repository.listUnresolved.bind(repository)
+  const olderSnapshot = await originalListUnresolved('KNOWLEDGE_BLOCK')
   const oldReadStarted = deferred()
   const newReadStarted = deferred()
   const oldRead = deferred()
   const newRead = deferred()
   let readCount = 0
-  repository.list = async (resourceType, options) => {
+  repository.listUnresolved = async (resourceType) => {
     if (resourceType === 'KNOWLEDGE_BLOCK') {
       readCount += 1
       if (readCount === 1) {
@@ -648,25 +669,28 @@ test('a late local state read cannot overwrite a newer complete read or its load
         return newRead.promise
       }
     }
-    return originalList(resourceType, options)
+    return originalListUnresolved(resourceType)
   }
+  try {
+    const oldLoad = reviewStore.loadSubjectStates(subjectId)
+    await oldReadStarted.promise
+    await repository.upsert('KNOWLEDGE_BLOCK', 'kb-newer', {
+      id: 'kb-newer', subjectId, title: 'Newer block', content: 'newer body', version: 1,
+    }, { version: 1, syncStatus: 'synced' })
+    reviewStore.reconcileSubjectBlocks(subjectId, ['kb-newer'])
+    const newerSnapshot = await originalListUnresolved('KNOWLEDGE_BLOCK')
+    const newLoad = reviewStore.loadSubjectStates(subjectId)
+    await newReadStarted.promise
+    newRead.resolve(newerSnapshot)
+    await newLoad
+    oldRead.resolve(olderSnapshot)
 
-  const oldLoad = reviewStore.loadSubjectStates(subjectId)
-  await oldReadStarted.promise
-  await repository.upsert('KNOWLEDGE_BLOCK', 'kb-newer', {
-    id: 'kb-newer', subjectId, title: 'Newer block', content: 'newer body', version: 1,
-  }, { version: 1, syncStatus: 'synced' })
-  reviewStore.reconcileSubjectBlocks(subjectId, ['kb-newer'])
-  const newerSnapshot = await originalList('KNOWLEDGE_BLOCK', { includeDeleted: true })
-  const newLoad = reviewStore.loadSubjectStates(subjectId)
-  await newReadStarted.promise
-  newRead.resolve(newerSnapshot)
-  await newLoad
-  oldRead.resolve(olderSnapshot)
-
-  await assert.rejects(oldLoad)
-  assert.deepEqual(reviewStore.subjectStatesBySubjectId[subjectId].map((state) => state.knowledgeBlockId), ['kb-newer'])
-  assert.equal(reviewStore.subjectStatesLoadingBySubjectId[subjectId], false)
+    await assert.rejects(oldLoad)
+    assert.deepEqual(reviewStore.subjectStatesBySubjectId[subjectId].map((state) => state.knowledgeBlockId), ['kb-newer'])
+    assert.equal(reviewStore.subjectStatesLoadingBySubjectId[subjectId], false)
+  } finally {
+    repository.listUnresolved = originalListUnresolved
+  }
 })
 
 test('subject history reloads lifecycle audit only', async () => {
@@ -974,8 +998,10 @@ test('review history follows the current card and the round summary shows first 
   ])
   await reviewStore.loadSubjectStates(subjectId)
   const { root } = await mountReviewPane(pinia, subjectId)
-  await waitFor(() => reviewStore.isSubjectStatesLoaded(subjectId) && findButton(root, '10 个'),
-    'local review state should load before the pane exposes group-size controls')
+  await waitFor(() => reviewStore.isSubjectStatesLoaded(subjectId)
+    && findButton(root, '10 个')
+    && findButton(root, '进入复习')?.props.disabled === false,
+  'local review state and blocks should load before starting review')
   await findButton(root, '10 个').props.onClick()
   await findButton(root, '进入复习').props.onClick()
   await settleVue()
@@ -1470,7 +1496,7 @@ for (const resolution of [
     assert.equal(initial.record.state.pendingReviewId, reviewId)
     assert.ok(Date.parse(initial.record.state.dueAt) > Date.now())
     await findButton(root, '结束本轮').props.onClick()
-    await waitFor(() => findButton(root, '进入复习'), 'the pane should return to planning')
+    await waitFor(() => findButton(root, '进入复习')?.props.disabled === false, 'the pane should return to planning')
     assert.equal(findButton(root, '进入复习').props.disabled, false)
     assert.match(collectText(root), /待核对 1/)
     await findButton(root, '进入复习').props.onClick()
@@ -1695,9 +1721,8 @@ test('lifecycle retry preserves the exact local command and late A responses can
   await assert.rejects(lateRequest)
   assert.deepEqual(reviewStore.lifecycleRoundsBySubjectId, {})
   assert.deepEqual(reviewStore.subjectStatesBySubjectId, {})
-  const { getLocalSqlDatabase, getLocalRepository } = await import('../src/services/localDb.ts')
-  const userARepository = await getLocalRepository('lifecycle-user-a', 'lifecycle-user-a-device')
-  const persisted = new ReviewRepository(getLocalSqlDatabase(), userARepository)
+  const { getLocalSqlDatabase } = await import('../src/services/localDb.ts')
+  const persisted = new ReviewRepository(getLocalSqlDatabase())
   const localAfterSwitch = await persisted.getReviewRecord('lifecycle-user-a', 'lifecycle-user-a-device', otherBlock)
   assert.equal(localAfterSwitch.history[0].clientCommandId, dispatched.args[3])
   assert.equal(localAfterSwitch.state.pendingReviewId, localAfterSwitch.history[0].reviewId)
@@ -1729,7 +1754,7 @@ test('a stale local command response cannot roll back newer lifecycle state or c
   const localCommit = await responseReady
   const { getLocalSqlDatabase, getLocalRepository } = await import('../src/services/localDb.ts')
   const localRepository = await getLocalRepository(authStore.user.id, authStore.serverDeviceId)
-  const reviewRepository = new ReviewRepository(getLocalSqlDatabase(), localRepository)
+  const reviewRepository = new ReviewRepository(getLocalSqlDatabase())
   await reviewRepository.updateIntentStatus(
     getLocalSqlDatabase(), authStore.user.id, authStore.serverDeviceId, localCommit.args[3], 'applied',
   )
@@ -1776,7 +1801,7 @@ test('reconfirmation clears a local confirmation when persisted state carries an
   await reviewStore.selectLifecycleRating(subjectId, 'GOOD', contentHashes[blockId])
   const { getLocalSqlDatabase, getLocalRepository } = await import('../src/services/localDb.ts')
   const localRepository = await getLocalRepository(authStore.user.id, authStore.serverDeviceId)
-  const reviewRepository = new ReviewRepository(getLocalSqlDatabase(), localRepository)
+  const reviewRepository = new ReviewRepository(getLocalSqlDatabase())
   const selected = (await reviewRepository.getPendingIntents(authStore.user.id, authStore.serverDeviceId, blockId))[0]
   await reviewRepository.updateIntentStatus(getLocalSqlDatabase(), authStore.user.id, authStore.serverDeviceId, selected.clientCommandId, 'applied')
   LocalReviewService.prototype.executeCommand = async () => {
@@ -1814,7 +1839,7 @@ test('reconfirmation accepts locally persisted same-review progress after a lost
   await reviewStore.selectLifecycleRating(subjectId, 'GOOD', contentHashes[blockId])
   const selected = (await inspectLocalReview(authStore, repository, blockId)).pending[0]
   const { getLocalSqlDatabase } = await import('../src/services/localDb.ts')
-  const reviewRepository = new ReviewRepository(getLocalSqlDatabase(), repository)
+  const reviewRepository = new ReviewRepository(getLocalSqlDatabase())
   await reviewRepository.updateIntentStatus(getLocalSqlDatabase(), authStore.user.id, authStore.serverDeviceId, selected.clientCommandId, 'applied')
   const originalExecute = LocalReviewService.prototype.executeCommand
   LocalReviewService.prototype.executeCommand = async function (...args) {
@@ -1899,7 +1924,7 @@ test('reconfirmation consults persisted lifecycle history when a concurrent upda
     (error) => error instanceof ApiProblemError && error.problem.code === 'RESOURCE_VERSION_CONFLICT')
   const { getLocalSqlDatabase, getLocalRepository } = await import('../src/services/localDb.ts')
   const localRepository = await getLocalRepository(authStore.user.id, authStore.serverDeviceId)
-  const reviewRepository = new ReviewRepository(getLocalSqlDatabase(), localRepository)
+  const reviewRepository = new ReviewRepository(getLocalSqlDatabase())
   const selectedRecord = await reviewRepository.getReviewRecord(authStore.user.id, authStore.serverDeviceId, blockId)
   const selectedIntent = (await reviewRepository.getPendingIntents(authStore.user.id, authStore.serverDeviceId, blockId))[0]
   await reviewRepository.updateIntentStatus(getLocalSqlDatabase(), authStore.user.id, authStore.serverDeviceId, selectedIntent.clientCommandId, 'applied')
@@ -2489,8 +2514,9 @@ test('voluntary review skips version-mismatched blocks directly in both store an
 
   // UI-level VOLUNTARY entry excludes the mismatched block and runs the matched card without locking
   const { root } = await mountReviewPane(pinia, subjectId)
-  await waitFor(() => reviewStore.isSubjectStatesLoaded(subjectId) && Boolean(findButton(root, '自测复习')),
-    'voluntary review button should enable for matched card')
+  await waitFor(() => reviewStore.isSubjectStatesLoaded(subjectId)
+    && findButton(root, '自测复习')?.props.disabled === false,
+  'voluntary review button should enable for matched card')
   await findButton(root, '自测复习').props.onClick()
   await settleVue()
 

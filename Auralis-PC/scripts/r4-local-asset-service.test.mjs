@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { register } from 'node:module'
-import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
+import { createTestSqlDatabase } from './helpers/sqliteTestAdapter.mjs'
 
 const srcRootUrl = new URL('../src/', import.meta.url).href
 const loaderCode = `
@@ -17,31 +17,12 @@ export async function resolve(specifier, context, nextResolve) {
 `
 register(`data:text/javascript;base64,${Buffer.from(loaderCode).toString('base64')}`, import.meta.url)
 
-const { createVersionedLocalSchema } = await import('../src/services/localSchema.ts')
 const { LocalAssetRepository, computeLocalAssetRelativePath } = await import('../src/services/localAssetRepository.ts')
 const {
   LocalAssetService,
   TauriLocalAssetNativeAdapter,
   TransientBrowserAssetAdapter,
 } = await import('../src/services/localAssetService.ts')
-
-class TemporarySqlite {
-  constructor() {
-    this.database = new DatabaseSync(':memory:')
-  }
-
-  async execute(sql, bindValues = []) {
-    this.database.prepare(sql.replace(/\$\d+/g, '?')).run(...bindValues)
-  }
-
-  async select(sql, bindValues = []) {
-    return this.database.prepare(sql.replace(/\$\d+/g, '?')).all(...bindValues)
-  }
-
-  close() {
-    this.database.close()
-  }
-}
 
 const sampleSha = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
 
@@ -65,9 +46,8 @@ function setupTauriInvokeMock(handler) {
 }
 
 test('offline import validates exact Rust payload (serde camelCase) and establishes ready local asset with descriptor', async () => {
-  const sqlite = new TemporarySqlite()
+  const sqlite = await createTestSqlDatabase()
   try {
-    await createVersionedLocalSchema(sqlite)
     const repository = new LocalAssetRepository('user-a', 'device-1', { sql: sqlite })
 
     const filesOnDisk = new Map()
@@ -143,7 +123,7 @@ test('offline import validates exact Rust payload (serde camelCase) and establis
         assert.equal('absolutePath' in assetRow, false, 'SQLite record must never persist absolutePath')
 
         // Verify raw SQL row has no absolute_path column
-        const rawRow = sqlite.database
+        const rawRow = sqlite.raw
           .prepare('SELECT * FROM local_asset_files WHERE user_id = ? AND device_id = ? AND local_asset_id = ?')
           .get('user-a', 'device-1', handle.localAssetId)
         assert.equal(rawRow.relative_path, `assets/user-a/${handle.localAssetId}/content.pdf`)
@@ -169,9 +149,8 @@ test('offline import validates exact Rust payload (serde camelCase) and establis
 })
 
 test('native import requires sourcePath, expectedSize, expectedSha256, and safeExtension before calling native', async () => {
-  const sqlite = new TemporarySqlite()
+  const sqlite = await createTestSqlDatabase()
   try {
-    await createVersionedLocalSchema(sqlite)
     const repository = new LocalAssetRepository('user-a', 'device-1', { sql: sqlite })
 
     let tauriInvoked = false
@@ -227,9 +206,8 @@ test('native import requires sourcePath, expectedSize, expectedSha256, and safeE
 })
 
 test('browser fallback explicitly declares transient storage and non-persistent handle and computes hash', async () => {
-  const sqlite = new TemporarySqlite()
+  const sqlite = await createTestSqlDatabase()
   try {
-    await createVersionedLocalSchema(sqlite)
     const repository = new LocalAssetRepository('user-a', 'device-1', { sql: sqlite })
     const browserAdapter = new TransientBrowserAssetAdapter()
     const service = new LocalAssetService(repository, { nativeAdapter: browserAdapter })
@@ -254,9 +232,8 @@ test('browser fallback explicitly declares transient storage and non-persistent 
 })
 
 test('resolve local asset checks native disk presence with exact payload and marks CORRUPT when native throws FILE_MISSING', async () => {
-  const sqlite = new TemporarySqlite()
+  const sqlite = await createTestSqlDatabase()
   try {
-    await createVersionedLocalSchema(sqlite)
     const repository = new LocalAssetRepository('user-a', 'device-1', { sql: sqlite })
 
     const filesOnDisk = new Map()
@@ -335,9 +312,8 @@ test('resolve local asset checks native disk presence with exact payload and mar
 })
 
 test('delete unreferenced asset verifies void return and exact payload, blocked when references exist', async () => {
-  const sqlite = new TemporarySqlite()
+  const sqlite = await createTestSqlDatabase()
   try {
-    await createVersionedLocalSchema(sqlite)
     const repository = new LocalAssetRepository('user-a', 'device-1', { sql: sqlite })
 
     const filesOnDisk = new Map()
@@ -413,9 +389,8 @@ test('delete unreferenced asset verifies void return and exact payload, blocked 
 })
 
 test('last-reference deletion preserves the managed file until every Source tombstone is synced', async () => {
-  const sqlite = new TemporarySqlite()
+  const sqlite = await createTestSqlDatabase()
   try {
-    await createVersionedLocalSchema(sqlite)
     const repository = new LocalAssetRepository('user-refs', 'device-refs', { sql: sqlite })
     const adapter = new TransientBrowserAssetAdapter()
     const service = new LocalAssetService(repository, { nativeAdapter: adapter })
@@ -466,9 +441,8 @@ test('last-reference deletion preserves the managed file until every Source tomb
 })
 
 test('startup reconciliation retries a crash-window DELETING row idempotently', async () => {
-  const sqlite = new TemporarySqlite()
+  const sqlite = await createTestSqlDatabase()
   try {
-    await createVersionedLocalSchema(sqlite)
     const repository = new LocalAssetRepository('user-crash', 'device-crash', { sql: sqlite })
     const adapter = new TransientBrowserAssetAdapter()
     const originalDelete = adapter.deleteAsset.bind(adapter)
@@ -498,9 +472,8 @@ test('startup reconciliation retries a crash-window DELETING row idempotently', 
 })
 
 test('owner lifecycle lock serializes concurrent new Source reference versus last-reference delete', async () => {
-  const sqlite = new TemporarySqlite()
+  const sqlite = await createTestSqlDatabase()
   try {
-    await createVersionedLocalSchema(sqlite)
     const repository = new LocalAssetRepository('user-race', 'device-race', { sql: sqlite })
     const adapter = new TransientBrowserAssetAdapter()
     const service = new LocalAssetService(repository, { nativeAdapter: adapter })
@@ -533,9 +506,8 @@ test('owner lifecycle lock serializes concurrent new Source reference versus las
 })
 
 test('downloadRemoteAsset verifies exact Rust download payload and return descriptor', async () => {
-  const sqlite = new TemporarySqlite()
+  const sqlite = await createTestSqlDatabase()
   try {
-    await createVersionedLocalSchema(sqlite)
     const repository = new LocalAssetRepository('user-a', 'device-1', { sql: sqlite })
 
     const tauriMock = setupTauriInvokeMock(async (cmd, args) => {
@@ -591,9 +563,8 @@ test('downloadRemoteAsset verifies exact Rust download payload and return descri
 })
 
 test('reconciliation sends exact scope payload and TS compares returned files with DB records', async () => {
-  const sqlite = new TemporarySqlite()
+  const sqlite = await createTestSqlDatabase()
   try {
-    await createVersionedLocalSchema(sqlite)
     const repository = new LocalAssetRepository('user-a', 'device-1', { sql: sqlite })
 
     const filesOnDisk = new Map()
@@ -681,9 +652,8 @@ test('reconciliation sends exact scope payload and TS compares returned files wi
 })
 
 test('readAssetFile resolves local and server Asset identities without exposing a managed path', async () => {
-  const sqlite = new TemporarySqlite()
+  const sqlite = await createTestSqlDatabase()
   try {
-    await createVersionedLocalSchema(sqlite)
     const repository = new LocalAssetRepository('user-read', 'device-read', { sql: sqlite })
     const adapter = new TransientBrowserAssetAdapter()
     const service = new LocalAssetService(repository, { nativeAdapter: adapter })
