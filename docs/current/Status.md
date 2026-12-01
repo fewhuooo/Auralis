@@ -1,6 +1,6 @@
 # Auralis 当前状态
 
-更新时间：2026-11-27
+更新时间：2026-12-01
 
 文档状态：现行状态快照
 
@@ -18,12 +18,19 @@
 
 | 模块 | 当前实现摘要 | 验证与验收边界 |
 | --- | --- | --- |
-| PC | Vue/Tauri 客户端；本地资源与 outbox、同步、资料处理、复习、排期及协议 1 Chat 已有实现；2026-11-19～20 收口 `TASK` 冲突收敛与 AI 过程流修复：极简无框竖向步骤行（去除工具胶囊，完成 `#6E8552` 对勾/失败 `#9C500C`/运行 `#556B3D`）、严格按平滑字数预算交错披露思考与工具、平缓连续 `smoothStreamBuffer` 调速曲线与空池见底冷却复位、`useChatStore` HMR (`acceptHMRUpdate`) 与 `reconcileProcessMetadata` 断线过程态对账，以及 `ChatProcessArea`/`ChatContentRenderer`/`SubjectWorkspace`（`resolveStreamTextDrainAction` / `canFinishStreamSettling` / `restartSettleTimer(450)`）防瞬跳防重排协同升级；2026-11-25 将学科工作区 AI 空态欢迎区与移动端/平板端统一对齐为左对齐标题、当前参考范围副标题与 3 张双行引导卡（移除居中徽标与胶囊按钮，同步更新三语文案） | 11-25 `type-check`、`check:r4-pc`（125 文件）、`test:r4-pc`（901/901）全部退出码 0（11-20 已通过 `r4-chat-recovery-handoff.test.mjs` 13/13 与 `vite build`）；Compose `auralis-backend` (`:8080`) / `auralis-db` (`:5432`) / `auralis-minio` (`:9000`) 均已构建并 `healthy`，`auralis-frontend` (`:80`) 在线；Tauri、真实已登录 Provider 流式及双设备并发仍待实测验收 |
+| PC | Vue/Tauri **纯桌面原生 SQLite 客户端**（2026-12-01 在 `refactor/unified-sync-and-sqlite` 分支移除浏览器/`localStorage` 降级分支，未处于 Tauri/Node 运行时时显式报 `DESKTOP_TAURI_REQUIRED`）；引入共享包 `packages/local-core`（`@auralis/local-core` schema **v15** 结构化镜像表与 `LocalQueryService`），全量切换至 `GET /api/sync/snapshot/pages`、`GET /api/focus-sessions`（Option A 全设备今日完成 + 本机运行秒数，全局累计专注汇总）及两阶段 `GET /api/reviews/lifecycle/changes` + 按块 `history` 下行；移除 `useStatsApi` 与 `/api/stats/*` 调用；并收敛 `upsertFromSync` 全资源单调版本/防复活守卫、离线重置全清理、`SubjectStatsPane` 提示横幅可见性与 `WorkspaceNoteEditor` 文件/学科总览冲突解决 | 12-01 基于本地提交 `9ad81ea`（含本轮修复与回归测试）通过 `vue-tsc -b`、`vite build`、`check:r4-pc`、`test:r4-pc`（891/891，0 失败/0 跳过）与 7 份独立 `.test.mjs` 脚本（22/22）；经唯一只读代码审查（`5d31919~1..fcc12b5`：0 `BLOCKER`、1 `IMPORTANT` 已在 `9ad81ea` 修复并加测）与第 2 轮 UX 端到端自检确认 **0 `BLOCKING_UX`**；真实 Tauri 桌面 GUI、安装包与双设备并发仍待实测验收 |
 | Overview | Markdown v2：CLEAN → OUTLINE → SUMMARY；超容量自动分批；文件和学科直接入口支持三种模式，正式保存保留 CAS/来源修订校验 | 11-13 有定向回归、真实文件生成及学科桌面保存回读记录；持久后台作业按用户要求退役；复杂材料质量和完整桌面走查仍开放 |
 | Chat | 原生工具与公开 parts；会话读取范围绑定、Catalog/定向检索、来源总览读取、UNKNOWN 显式恢复、12 轮/20 次工具上限；2026-11-19 新增 `ChatToolPresentation` 在 `tool.*`/SSE 与 `toolTrace` 输出中文工具名与安全摘要 `label` 并收敛思考提示词，全端统一交叉时间轴与排版规范 | 11-19 Server 定向 8 个测试类（`ChatAgentProtocolPublicationTests` 等）Maven 测试通过；11-20 `auralis-backend` 容器已重建并 `healthy`；真实登录态下 Provider 流式重放、取消/断流真实链路仍待验收 |
-| Server 核心 | Identity、Subject、Source/Asset、Knowledge、Task、Review、Stats、Sync/Realtime 与 AI 服务已实现 | 11-16 最近全量 884/884、打包通过；随后 11-19 Chat 工具展示与提示词定向 8 个测试类通过；不等于部署或生产验收 |
-| Mobile / Tablet | Vue 3.5 + Vite 8 + Pinia 3 + vue-router 4 + Tauri 2 双目标 Android 原生客户端（竖屏手机 **Auralis** `com.auralis.mobile` 7 路由 + 横屏平板 **Auralis HD** `com.auralis.hd` 8 路由）；2026-11-26～27 完成 Uni-app 原地迁移：`src/platform/` 适配层 + `tauri-plugin-sql` 真 SQLite + `MainActivity.kt` 返回键/WindowInsets/前后台桥接 + `touchFeedback.ts` 委托按压动效 + 原生 `1.0` 视口与平板紧凑令牌（微信小程序与 Mobile H5 已退出发布范围，原 Uni-app 快照已归档） | 11-27 基于提交 `3dc3285` 通过 `vue-tsc -b`、`check:r4-mobile`（138 文件）、`test:r4-mobile`（152/152）、`test:tablet`、`check-tablet-sidebar-transition.mjs`、`build:phone`/`build:tablet` 与双端 Debug / Release-unsigned APK 构建；MuMu 15（Android 15）完成手机登录全宽/滑块与平板仪表盘/学科页清晰 `1.0` 视口实测；物理手机与横屏平板真机全流程、正式签名包、真实 MinIO 直传与多设备并发同步仍开放 |
-| 基础设施 | Compose 使用 PostgreSQL/pgvector、MinIO、backend/frontend；平台生成与 Embedding 配置分组 | 11-12/13 有本机部署健康和部分真实生成记录；生产凭据、异常专项、监控、备份恢复及发布演练未由这些记录关闭 |
+| Server 核心 | 2026-12-01 完成统一同步账本重构（`c333fd1`、`2d526e0`）：消除 GET 端点写锁与 N+1 查询；新增 Flyway `V49__focus_and_review_sync_sequences.sql`、分页快照 `GET /api/sync/snapshot/pages`、`GET /api/focus-sessions?afterSeq=` 与 `GET /api/reviews/lifecycle/changes?afterSeq=`；下线移除 `StatsController`（`/api/stats/*`）、`Subject`/`Task`/`Note`/`Relation` 独立 REST CRUD（含 `/api/tasks/schedule-swaps` 与 `schedule-insertions` 独立路由，统一经 `/api/sync/push`）、`GET /api/reviews/states`、`GET /api/reviews/queue`、整库 `GET /api/sync/snapshot` 及集合 list 路由（保留 `GET /api/sources/{id}`、`POST /api/sources/{id}/reingest`、`GET /api/knowledge-blocks/{id}` 与 Overview 端点） | 12-01 `2d526e0` 通过 Server Maven H2 编译与全量 H2 测试及 `scripts/check-openapi.ps1`（OpenAPI 产物与 PC/Mobile `generated/schema.ts` 同步）；因本机 Docker Desktop 未启动，基于 PostgreSQL 17 Testcontainers 的全量集成测试未执行；未重建或部署运行中容器 |
+| Mobile / Tablet | Vue 3.5 + Vite 8 + Pinia 3 + vue-router 4 + Tauri 2 双目标 Android 原生客户端（竖屏手机 **Auralis** `com.auralis.mobile` 7 路由 + 横屏平板 **Auralis HD** `com.auralis.hd` 8 路由）；2026-11-26～27 完成 Uni-app 原地迁移（详情见 `FrontendMobileTablet.md`） | **当前存在跨端接口滞后**：按用户授权本轮仅同步 `generated/schema.ts`，未修改 Mobile 业务代码，仍引用已于 12-01 下线的 `/api/stats/*`、`/api/reviews/states`、`/api/reviews/queue`、`/api/sync/snapshot` 与资源 CRUD 路由；待独立分支切换至 `@auralis/local-core` 与统一同步流后重新验证与真机验收 |
+| 基础设施 | Compose 使用 PostgreSQL/pgvector、MinIO、backend；PC 已停止作为生产浏览器目标，仅保留 Tauri 桌面运行时 | 11-12/13 有本机部署健康和部分真实生成记录；12-01 Docker Desktop 处于停止状态，未执行新版后端镜像构建与容器部署 |
+
+## 统一同步账本与纯 Tauri 原生 SQLite 重构（2026-12-01）
+
+在分支 `refactor/unified-sync-and-sqlite` 分步完成后端同步账本收口、共享 `@auralis/local-core` schema v15 + `LocalQueryService` 抽离、PC 纯 Tauri 原生 SQLite 切换与客户端同步/统计/复习全量切换（`c333fd1`、`2d526e0`、`3154c2f`、`9e2422d`、`fcc12b5`、`9ad81ea`，另保留此前任务前缀提交 `5d31919`）：
+1. **服务端唯一同步账本化**：`GET` 请求去写锁与去 N+1（`c333fd1`）；Flyway `V49` 新增 `focus_sessions.user_seq`、`review_sync_high_water` 与 `review_states.sync_seq`；新增 `GET /api/sync/snapshot/pages`、`GET /api/focus-sessions`、`GET /api/reviews/lifecycle/changes`；彻底下线 `Stats`、`Subject`/`Task`/`Note`/`Relation` REST 控制器、`GET /api/reviews/states`/`queue` 与整库 `/api/sync/snapshot` 并重生成 `docs/contracts/openapi/auralis-openapi.json` 与双端 `generated/schema.ts`。
+2. **PC 纯 Tauri SQLite 与本地查询统一**：删除生产路径 `localStorage` 降级分支与浏览器兼容假设（启动非 Tauri/Node 环境抛出 `DESKTOP_TAURI_REQUIRED`），Node 测试全面迁至 `node:sqlite`；`LocalQueryService` 统一承接 Dashboard、Weekly（含无学科任务与 Option A `todayFocus`）及 SubjectStats 聚合；`useSyncStore`/`usePomodoroStore`/`reviewSyncService` 切换至分页快照、跨设备专注增量拉取与两阶段不阻塞的复习增量补全；并按唯一只读审查与 2 轮 UX 自检完成 0 `BLOCKING_UX` 收口（`9ad81ea`）。
+3. **验证与未覆盖边界**：H2/MockMvc 后端校验、OpenAPI 一致性与 PC 端全量类型/构建/891+22 行为回归全部通过；**未执行项**包括 PostgreSQL 17 集成测试（Docker Desktop 未运行）、`Auralis-Mobile` 业务层适配构建与真机验收，以及真实 Windows Tauri 桌面端交互 Walkthrough 与后端镜像重建部署。
 
 ## Mobile / Tablet：设计范围与迁移收口（2026-11-27）
 

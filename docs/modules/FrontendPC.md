@@ -1,16 +1,16 @@
 # PC 前端模块
 
-更新时间：2026-11-19
+更新时间：2026-12-01
 
 文档状态：现行模块说明
 
 权威范围：PC 的目录、页面、状态与服务边界、开发命令及验收限制
 
-事实来源：`Auralis-PC/package.json`、`src/router/index.ts`、`src/store/`、`src/services/`、`src-tauri/` 与现行契约
+事实来源：`Auralis-PC/package.json`、`packages/local-core/`、`src/router/index.ts`、`src/store/`、`src/services/`、`src-tauri/` 与现行契约
 
 ## 模块定位与阅读入口
 
-`Auralis-PC` 是桌面与 Web 共用的 Vue 客户端，浏览器构建由 Vite 提供，桌面能力由 Tauri 2 提供。本文维护当前实现结构与行为；验证结果和未关闭问题分别维护在[当前状态](../current/Status.md)与[问题登记](../current/IssuesAndReview.md)，视觉细节见[前端设计](../project/FrontendDesign.md)。
+`Auralis-PC` 是基于 Vue + Vite + Tauri 2 的**纯桌面原生 SQLite 客户端**（自 2026-12-01 起正式放弃浏览器 / `localStorage` 降级运行目标，非 Tauri/Node 测试运行时在启动阶段抛出 `DESKTOP_TAURI_REQUIRED`）。核心结构化存储与统计查询内核抽离至共享包 `@auralis/local-core`（`packages/local-core/`）。本文维护当前实现结构与行为；验证结果和未关闭问题分别维护在[当前状态](../current/Status.md)与[问题登记](../current/IssuesAndReview.md)，视觉细节见[前端设计](../project/FrontendDesign.md)。
 
 逐轮实施、测试数字和当时部署状态保存在[整理前原文](../archive/snapshots/maintenance-2026-11-13/FrontendPC.md)，仅供追溯，不代表当前运行版本。新增变更应更新对应章节，不再在文件顶部追加任务流水。
 
@@ -79,27 +79,28 @@ UI 使用语义字体、颜色和字重令牌；图标解析集中在 `src/utils
 | `useSourceStore` | Source、本地资料目录、Asset 元数据和删除 |
 | `useKnowledgeStore` | 知识块内容、本地读取与 mutation |
 | `useAssetStore` | 本地资产、upload-intent/PUT/complete、下载地址 |
-| `useSyncStore` | cursor、push/pull/snapshot 和后台调度 |
-| `useReviewStore` | 学科本地复习生命周期、队列、核对与补传 |
-| `useStatsStore` | 服务端个人统计与本地学科统计展示 |
+| `useSyncStore` | cursor、push/pull/`GET /api/sync/snapshot/pages`、专注流调度与离线重置 |
+| `useReviewStore` | 学科本地复习生命周期、两阶段 `lifecycle/changes` 增量拉取与 outbox 补传 |
+| `useStatsStore` | 基于 `@auralis/local-core` `LocalQueryService` 的本地 Dashboard/Weekly/Subject 统计计算（不再请求服务端 `/api/stats/*`） |
 | `useChatStore` | 会话、run/attempt、流式投影、`reconcileProcessMetadata` 断线过程态/标签对账、`acceptHMRUpdate` 与显式恢复 |
-| `usePomodoroStore` | 用户/设备隔离的计时状态与专注事件 |
+| `usePomodoroStore` | 设备隔离计时状态与本地 `pendingSessions` outbox、全账号多设备 `localSessions` 与 `FOCUS_UPDATED` 增量同步 |
 | `useSettingsStore` | 主题和偏好 |
 | `useDocumentProcessingStore` | 文档任务、OCR 进度与手动恢复 |
 
-API 包装集中在 `src/api/`：`request.ts` 管理普通请求；`aiClient.ts` 与 `src/types/chatProtocol.ts` 管理 Chat；`useReviewApi.ts` 使用生命周期接口；`useOverviewResultsApi.ts` 读写独立总览结果；`useFocusSessionApi.ts` 上传稳定 `clientSessionId` 的最终专注事件。完整字段和端点见 [API](../contracts/API.md)与 [Chat Runtime API](../contracts/chat-runtime-api.md)。
+API 包装集中在 `src/api/`：`request.ts` 管理普通请求；`aiClient.ts` 与 `src/types/chatProtocol.ts` 管理 Chat；`useReviewApi.ts` 使用生命周期写入与 `history`/`changes` 接口；`useOverviewResultsApi.ts` 读写独立总览结果；`useFocusSessionApi.ts` 提供 `POST/GET /api/focus-sessions` 幂等上传与增量序列拉取；`useSyncApi.ts` 对接 `push`/`pull`/`snapshot/pages`。完整字段和端点见 [API](../contracts/API.md)与 [Chat Runtime API](../contracts/chat-runtime-api.md)。
 
 `api/generated/schema.ts` 来自冻结 OpenAPI，禁止手改。仓库根目录的 `scripts/generate-openapi-sdk.ps1` 生成两端类型，`scripts/check-openapi.ps1` 核对产物。共享类型更新不能作为调用端完成接入的证据。
 
 ## 本地仓储与同步
 
-- `localSchema.ts` 当前版本为 **14**，启动直接创建现行完整 schema；不再执行旧表搬迁、旧字段清洗或旧版本升级。既有当前版本数据库正常打开，清理代码不删除已有表和数据。Web 使用自身本地存储；完整字段和迁移边界见[数据库契约](../contracts/Database.md)。
+- 端侧数据库统一由 `@auralis/local-core`（`packages/local-core/src/schema.ts` + `src/services/localSchema.ts`）管理，当前版本为 **15**（结构化镜像表 `subjects`/`sources`/`knowledge_blocks`/`tasks`/`notes`/`relations`/`assets`/`review_*`/`focus_sessions`，扩展 `sync_metadata` 增加 `focus_sync_seq` 与 `review_sync_seq`）；遇到 `< 15` 旧表时执行 clean-break 重置并在下一轮同步重建，移除浏览器 `localstorage` 降级分支；Node 自动化测试统一经 `nodeSqliteAdapter.ts` 运行真实 SQLite。完整字段与边界见[数据库契约](../contracts/Database.md)。
+- `LocalRepository.upsertFromSync()` 对全资源类型执行单调版本防倒退保护，并阻止未伴随版本递增（非 `RESTORE`）的旧同步载荷意外清除已有墓碑。
 - Subject、Source、KnowledgeBlock、Task 常规写入通过 `commitMutation()` 原子持久化资源投影和 immutable outbox，提交成功后才更新 Pinia 并请求后台同步。列表先 hydration 本地投影，不在 loading 中等待网络。
-- 普通命令首次领取后固定 ID、版本与载荷；丢包或重启原样重放。队首在本地事务结算，重复回执不会重复写投影；同资源有未解决本地写入时，push/pull/snapshot 不覆盖该投影。普通 `TASK` CRUD 在遇到 `CONFLICT`（带有效云端快照）、`MUTATION_REJECTED`（含同版本冲突或有效快照）、`RESOURCE_NOT_FOUND`/`RESOURCE_DELETED` 或 `CREATE` 失败时直接按服务端权威状态或墓碑归档收敛，存在队列后继时先归档失效前驱而不覆盖后继；缺失有效内联快照的 `TASK` 拒绝（如 `VALIDATION_FAILED`）推迟到 `getSnapshot()` 成功并经 `resolveRejectedTaskMutation` 对齐后才结算，且 `useTaskStore` 通过版本/排期指纹令牌抑制同一拒收过期任务的无限重试循环（任务属性或版本变更后自动解除）。
+- 普通命令首次领取后固定 ID、版本与载荷；丢包或重启原样重放。队首在本地事务结算，重复回执不会重复写投影；同资源有未解决本地写入时，push/pull/snapshot 不覆盖该投影。普通 `TASK` CRUD 在遇到 `CONFLICT`（带有效云端快照）、`MUTATION_REJECTED`（含同版本冲突或有效快照）、`RESOURCE_NOT_FOUND`/`RESOURCE_DELETED` 或 `CREATE` 失败时直接按服务端权威状态或墓碑归档收敛，存在队列后继时先归档失效前驱而不覆盖后继；缺失有效内联快照的 `TASK` 拒绝（如 `VALIDATION_FAILED`）推迟到 `getSnapshot()`（内部循环分页拉取 `snapshot/pages` 并锚定首页 `latestCursor`）成功并经 `resolveRejectedTaskMutation` 对齐后才结算，且 `useTaskStore` 通过版本/排期指纹令牌抑制同一拒收过期任务的无限重试循环（任务属性或版本变更后自动解除）。
 - `syncScheduler` 合并后台请求；共享 cursor cycle 串行处理同步。用户“立即同步”和 FILE 处理前确认 Source 已同步属于显式等待边界。
-- `localDatabaseRuntime` 缓存初始化和 scope 仓储，`localSqlQueue` 串行 SQL 插件访问；`LocalRepository.replaceSnapshotPreservingPending` 在同一事务替换快照并保留待同步修改，桌面端 SQLite 单连接池启用 `PRAGMA journal_mode = WAL`、`PRAGMA synchronous = NORMAL`、`PRAGMA temp_store = MEMORY` 与 `busy_timeout = 5000`。
+- `localDatabaseRuntime` 缓存初始化和 scope 仓储，`localSqlQueue` 串行 SQL 插件访问；`LocalRepository.replaceSnapshotPreservingPending` 在同一事务替换结构化快照并保留待同步修改，桌面端 SQLite 单连接池启用 `PRAGMA journal_mode = WAL`、`PRAGMA synchronous = NORMAL`、`PRAGMA temp_store = MEMORY` 与 `busy_timeout = 5000`。
 - Subject 删除由 durable DELETE marker 与 `subjectDeletionCoordinator` 协调：先隐藏子投影及清理其 outbox，后续重放 Overview、任务、草稿和资产清理；pending/rejected 保留可恢复资料，最后引用释放才删除共享资产。
-- Profile 的离线重置通过 Sync Store 的当前账号仓储。不再扫描或备份旧未分配账号的数据。
+- Profile 的离线重置通过 `useSyncStore.resetOfflineData()` 清空核心同步镜像/outbox、复习表、专注记录、AI 概览缓存/出箱（`ai_overview_cache` / `overview_sync_states` / `overview_sync_outbox`）及最近访问记录，重置 `usePomodoroStore` 状态并发布含 `'STATS'` 的投影事件，在离线时安全收敛且不再调用网络同步。
 
 ## 搜索、学科与资料编辑
 
@@ -168,16 +169,16 @@ API 包装集中在 `src/api/`：`request.ts` 管理普通请求；`aiClient.ts`
 - 已完成排期任务保留原槽位并固定，禁止移动、替换或取消；恢复为未完成后才允许调整。仅接受 `TODO/IN_PROGRESS/DONE/CANCELLED` 领域状态。
 - 取消排期返回匹配源任务的 `REJECTED/RESOURCE_NOT_FOUND` 且无 current 时，使用快照恢复受影响任务、结算队首并撤回未发送后继；快照缺失则按原 mutation ID 重试。
 - 专注任务列表和当前任务说明显示具体月、日与时间；跨年补全年份，按界面语言格式化。
-- 专注计时生命周期独立于 TimerCore 挂载，支持排期任务和自由学习。活动状态与最终 focus event 按账号/设备原子保存，上传使用稳定 clientSessionId，ACK 后保留本地今日统计。
+- 专注计时生命周期独立于 TimerCore 挂载，支持排期任务和自由学习。活动状态与最终 focus event 按账号/设备原子保存，上传使用稳定 `clientSessionId`；本地 SQLite `focus_sessions` 区分本设备待上传 `pendingSessions` outbox 与全账号多设备 `localSessions`（由 `GET /api/focus-sessions?afterSeq=` 及 `FOCUS_UPDATED` 实时事件增量拉取）。`todayFocus` 采用全设备今日已完成记录 + 本机运行中实时秒数（Option A），全局 `overview.focusSeconds`/`focusCompletedCount` 采用全账号累计已完成总和，防止同一会话在本地和云端回传后重复叠加。
 
 ## 复习、统计与个人中心
 
-- 学科复习从本地正式状态和生命周期历史恢复，新提交仅走 lifecycle 命令；PC 不再调用旧 due/events/history 接口。
-- `reviewRepository`、`localReviewService`、`reviewLifecycleEngine` 和 `reviewSyncService` 分离持久状态、队列与独立补传，核心 Sync 不阻塞复习本地读取。
+- 学科复习从本地结构化表（`review_states`、`review_lifecycle_reviews`、`review_lifecycle_commands`）和两阶段增量拉取（先 `GET /api/reviews/lifecycle/changes` 写存在标记，再按块按需并行受控拉取 `/api/reviews/lifecycle/history`）恢复，新提交仅走 lifecycle 命令；PC 不再调用旧 due/events/history 或已下线的 `states`/`queue` 接口。
+- `reviewRepository`、`localReviewService`、`reviewLifecycleEngine` 和 `reviewSyncService` 分离持久状态、队列与独立补传，核心 Sync 不阻塞复习本地读取；未同步复习记录或未完整导入历史时，`SubjectStatsPane` 显式展示本地状态横幅，不再被隐藏。
 - 计划复习包含普通到期与可恢复未核对初选，按知识块去重；待核对优先，继续使用原 reviewId，不重复提交初选。确认/纠正后退出待核对集合。
 - 未固化请求核对完整云端状态/历史后绑定当前修订；已固化请求保留原 ID 与载荷。移科保留调度/学习/掌握状态，原学科初选失效但审计保留，旧待同步意图进入显式冲突处理。
 - 复习操作失败时在轮次内提供重试、重新确认或返回规划。`LocalReviewService` 在同一 SQLite 事务中复核知识块版本和正文，拒绝过期的冻结请求，再计算并原子写入复习状态与补传队列。
-- 学科统计以现行本地学习/复习数据为基础；个人概览和 AI 额度使用对应 API，额度仅展示实际返回值并按当地时间显示重置点。
+- `useStatsStore`（含首页总览、7 日趋势与学科统计）统一由 `@auralis/local-core` `LocalQueryService` 与 `localSubjectStats` 在本地 SQLite 直接计算（兼容无学科任务的趋势统计，彻底移除 `useStatsApi` 与 `/api/stats/*` 调用）；AI 额度使用对应 API，仅展示实际返回值并按当地时间显示重置点。工作区 `WorkspaceNoteEditor` 对 `SUBJECT_AI` 与 `FILE_AI` 笔记均转发 `activeOverviewConflicts` 并提供行内保留/采用操作。
 - 左栏「账号与安全凭证」分为账号资料、登录设备管理、数据与账户重置，退出登录位于设备区。右栏「AI 设置」顶部为自动生成概览偏好，其下分为模型与服务、使用额度两区，分区内容向内缩进。模型配置依次为服务商、Base URL、API Key 和对话模型，服务商通过输入框填写。同步和文件处理入口仍在 Profile。`hasAvatar=false` 不发头像请求；缓存及异步回包按账号隔离。
 - 个人资料卡展示用户名与当前设备，登录账号在「账号与安全凭证」查看。设置面板保留会话和同步状态、配置要求与操作反馈，分组标题和设置项标签采用 Tabler 图标。「立即同步」位于「同步状态」行。
 - 改密成功后当前设备自动续期并刷新设备列表，其他设备需用新密码登录。原密码错误显示在改密表单。

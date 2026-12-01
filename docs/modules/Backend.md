@@ -1,6 +1,6 @@
 # Spring Boot 后端模块
 
-更新时间：2026-11-16
+更新时间：2026-12-01
 
 文档状态：现行模块说明
 
@@ -18,27 +18,29 @@
 
 - Java 21、Spring Boot 4.1.0、Spring Modulith 2.1.0，Maven Wrapper 为仓库构建入口。
 - Spring MVC、Bean Validation、Actuator、springdoc OpenAPI；生产 profile 关闭 API docs 和 Swagger UI。
-- Spring Data JPA 与 Flyway；迁移目录当前包含 V1–V45。PostgreSQL 17 / pgvector 使用 JDBC 向量仓储，向量维度为 1024；测试环境另有 H2 路径。
+- Spring Data JPA 与 Flyway；迁移目录当前包含 V1–V49。PostgreSQL 17 / pgvector 使用 JDBC 向量仓储，向量维度为 1024；测试环境另有 H2 路径。
 - JSON 使用 Jackson 3 `tools.jackson`；注解允许 `com.fasterxml.jackson.annotation`，命名空间守卫防止其它 Jackson 2 类型混入。
-- 公共配置关闭 JPA Open-in-View；服务层完成事务与 DTO 映射。
+- 公共配置关闭 JPA Open-in-View；服务层完成事务与 DTO 映射；只读 `GET` 接口不持有写锁且消除 N+1 查询。
 
 基础包为 `com.auralis.app`：
 
 | 模块 | 当前职责 |
 | --- | --- |
 | `identity` | 用户、密码、JWT、refresh session、设备、账号删除 |
-| `subject` | 学科及所属资源边界 |
-| `source` | Source、Asset、MinIO、ParsedDocument 接收及保留清理 |
-| `knowledge` | 知识块、来源关联及正文变更事件 |
-| `task` | 任务、排期冲突、原子换位和插入顺延 |
-| `relation` | 跨对象关系、端点校验和删除事件处理 |
-| `review` | 学习与复习生命周期、回执、状态及有效历史 |
-| `focus` | 用户范围幂等专注会话 |
-| `sync` | mutation、change log、cursor、snapshot、墓碑和保留清理 |
-| `ai` | Provider/BYOK、Chat、用量治理、摄入/检索、Overview |
-| `stats` | 用户及学科统计读取模型 |
-| `realtime` | 一次性 WebSocket ticket 与用户级变更通知 |
+| `subject` | 学科领域写入与级联事件边界（无独立 REST 控制器，统一经 Sync） |
+| `source` | Source（保留单查 `GET /api/sources/{id}` 与 `POST /api/sources/{id}/reingest`）、Asset、MinIO、ParsedDocument 接收及保留清理 |
+| `knowledge` | 知识块领域写入、单查冲突回查（`GET /api/knowledge-blocks/{id}`）与正文变更事件 |
+| `task` | 任务领域写入、排期冲突、原子换位和插入顺延（统一经 Sync `push`/`pull`） |
+| `note` | 笔记领域写入与同步持久化（统一经 Sync `push`/`pull`） |
+| `relation` | 跨对象关系、端点校验和删除事件处理（统一经 Sync `push`/`pull`） |
+| `review` | 学习与复习生命周期、冻结回执、状态递增 `sync_seq` 变更流与有效历史（`states`/`queue` 路由已下线） |
+| `focus` | 用户范围幂等专注会话（`POST` 写入 + 递增 `user_seq` 分页 `GET /api/focus-sessions`） |
+| `sync` | mutation、change log、cursor、`GET /api/sync/snapshot/pages` 分页快照、墓碑和保留清理 |
+| `ai` | Provider/BYOK、Chat、用量治理、摄入/检索、Overview 与正式结果 |
+| `realtime` | 一次性 WebSocket ticket 与用户级变更通知（含 `FOCUS_UPDATED`、`REVIEW_UPDATED`、`SYNC_CHANGED`、`OVERVIEW_UPDATED` 等） |
 | `shared` | 错误、认证主体、领域事件和最小公共设施 |
+
+注意：原 `stats` 模块（`/api/stats/*`）及 `Subject` / `Task` / `Note` / `Relation` 独立 REST 控制器已于 2026-12-01 下线移除，服务端专注统一作为权威同步账本、资产、实时与 AI 服务中心。
 
 业务模块通过根包公开 API、DTO 与 `shared.domain` 事件协作，不跨模块引用 `internal` 持久化实现。`source` 通过自身的 `ParsedDocumentIngestionPort` 调用摄入能力，避免反向依赖 `ai` 内部服务。Relation 监听删除事件，不反向依赖资源实现。
 
@@ -68,13 +70,9 @@ Sync 按用户、设备、mutation ID 和指纹幂等处理，批次逐条执行
 
 Review 使用独立生命周期命令、冻结回执和有效结果投影。命令指纹采用包含可空 occurredAt/expectedStateAbsent 的统一结构，省略字段仍允许；不保留旧回执指纹格式。owner、活动知识块、正文 hash、版本及因果目标共同约束写入；同块锁序为 Subject → KnowledgeBlock → ReviewState。正文变化失效对应学习进度；同正文元信息更新保留有效目标，移科保留已生效历史但清除旧因果 ID 和未确认初选。复习统计只读取生命周期有效结果，不再读取旧事件表。离线补传、首次学习判定和协议版本详见 API 契约。
 
-`GET /api/reviews/lifecycle/history` 在只读 `REPEATABLE_READ` 事务中读取知识块、状态、命令和有效结果。另一事务提交核对时，本次响应仍以同一数据库快照构成。
+`GET /api/reviews/lifecycle/history` 在只读 `REPEATABLE_READ` 事务中读取知识块、状态、命令和有效结果。另一事务提交核对时，本次响应仍以同一数据库快照构成；`GET /api/reviews/lifecycle/changes` 基于 `ReviewSyncSequenceAllocator` 分配的递增 `sync_seq` 增量下行状态变更摘要，供端侧按块补齐完整历史（`GET /api/reviews/states` 与 `GET /api/reviews/queue` 已下线）。
 
-Focus 通过稳定 session ID 在用户范围内幂等记录实际秒数及自然完成标记。Stats 按 owner 聚合；全局完成次数、每周复习次数与耗时只计 effective_rating 非空的生命周期结果，日期归属 selected_at。学科统计使用同一读取快照与 IANA 自然日，学习完成从独立命令计量，不通过多表 fanout 重复计数。
-
-用户级统计概览和周统计在可重复读事务中计算。同一响应的专注时长、完成轮次和其他计数使用同一数据库快照。
-
-到期复习队列可跨学科读取或限定一个活动学科，使用数据库过滤及按到期时间的键集分页。继续分页时使用同一截止时刻。
+Focus 通过稳定 session ID 在用户范围内幂等记录实际秒数及自然完成标记，并在写入事务内分配单调递增 `user_seq`（由 `GET /api/focus-sessions?afterSeq=&limit=` 分页下行）并发布 `FOCUS_UPDATED` 实时通知。原服务端 `Stats` 控制器与查询仓储（`/api/stats/*`）已于 2026-12-01 下线移除，统计汇总统一交由端侧本地 SQLite 查询引擎承担；同步快照改用 `GET /api/sync/snapshot/pages` 按资源类型分页拉取并锁定统一 `latestCursor`。
 
 ## 资料、对象存储与摄入
 

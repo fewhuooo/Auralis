@@ -1,10 +1,19 @@
 # Auralis 数据库与端侧数据契约
 
+### 2026-12-01 V47–V49 统一同步序列与端侧 `@auralis/local-core` Schema v15（Clean-Break）
+
+- **服务端 Flyway V47–V49**：
+  - `V47__notes_and_sync_resource.sql`、`V48__task_location_and_optional_subject.sql` 引入 `notes`（纳入 Core Sync `NOTE` 资源）以及可空 `subject_id` 与任务 `location`。
+  - `V49__focus_and_review_sync_sequences.sql` 为 `focus_sessions` 新增用户级单调序列 `user_seq`（`(user_id, user_seq)` 唯一索引），并创建 `review_sync_high_water` 与 `review_states.sync_seq`（`(user_id, sync_seq)` 唯一索引），由 `ReviewSyncSequenceAllocator` 与 `FocusSessionService` 在事务内分配递增序号以支撑 `/api/focus-sessions?afterSeq=` 与 `/api/reviews/lifecycle/changes?afterSeq=` 增量游标下行；服务端不再维护或暴露统计聚合读取模型。
+- **共享端侧内核与 Schema v15（`packages/local-core/src/schema.ts`）**：
+  - 端侧本地库升级至 **schema v15**，以规范化结构表 `subjects`、`sources`、`knowledge_blocks`、`tasks`、`notes`、`relations`、`assets`、`review_states`、`review_lifecycle_reviews`、`review_lifecycle_commands`、`focus_sessions` 取代 v14 的大 JSON 投影表（`local_resource_records`、`local_review_records`、`pomodoro_focus_sessions`），并在 `sync_metadata` 增加 `focus_sync_seq` 与 `review_sync_seq` 游标；同步扩展 `local_mutations`、`local_review_intents`、`ai_overview_cache`、`overview_sync_states`、`overview_sync_outbox`、`document_processing_jobs`、`local_asset_files`、`local_asset_sync_jobs`、`local_source_drafts`、`local_parsed_documents`。
+  - **Clean-Break 策略**：放弃 PC 浏览器 `localstorage` 降级分支；启动检测到 `< v15` 版本或存在 v14 旧表时，按当前实现丢弃旧本地投影表并以 `LOCAL_CORE_SCHEMA_VERSION = 15` 重建（待后续同步重建结构化镜像）。统计与检索统一由共享包 `@auralis/local-core` 的 `LocalQueryService` 在端侧 SQLite 上执行。
+
 ### 2026-11-16 当前格式初始化与兼容分支收口
 
 PC Overview outbox 的来源标记为 `LOCAL_WRITE` / `LOCAL_CACHE_SEED`；后者表示当前完整缓存尚未建立云端同步状态时的上传意图。旧来源标记不双读、不转换；本次只修改应用契约，不操作已有数据。
 
-本轮以无需旧数据兼容为前提。PC 保留 schema 14 的当前完整建表定义与幂等初始化，移除旧表搬迁、旧任务字段清洗、旧文档任务复制和无账号数据备份。新建 Overview 缓存只包含 Markdown v2 字段，版本约束为 2；已有当前 schema 数据库继续使用原表，不执行 DROP、清库或用户数据转换。早期 schema 不提供自动升级支持，下方历史迁移说明仅作追溯。
+以下为 v14 阶段历史登记（保留追溯，当前端侧存储与字段以后方/上方现行 Schema v15 说明为准）：PC 原采用 schema 14 建表与 Markdown v2 字段；自 2026-12-01 起现行 PC 存储已切至 schema v15。早期 schema 不提供自动升级支持。
 
 Subject 的 `is_default`、Conversation 的 `purpose/source_id` 不再参与运行映射和公开 DTO；Chat 范围仅使用 UNBOUND/BOUND，Overview 不再提供 v1 版本元数据覆盖路径。服务端 Flyway 历史脚本、表列及记录不因本次源码清理而删除或回改；本轮不连接业务数据库执行迁移。
 

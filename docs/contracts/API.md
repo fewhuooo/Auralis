@@ -1,8 +1,8 @@
 # Auralis API 契约
 
-更新时间：2026-11-16
+更新时间：2026-12-01
 
-文档状态：现行契约；下方旧日期的生成算法描述由现行 Markdown 契约覆盖。
+文档状态：现行契约；下方旧日期的生成算法描述由现行 Markdown 契约与 2026-12-01 路由收敛规则覆盖。
 
 权威范围：后端 REST、SSE、WebSocket 路径、鉴权及请求响应规则。
 
@@ -212,28 +212,33 @@ New internal Provider invocations carry a server-resolved credential source with
 
 ## 目标路由总览
 
-以下路由是已批准目标契约；Auth、Subject、Knowledge、Task、Source、Asset、Relation、Review、Stats、Sync、Realtime 已分别在阶段 1/2A/2B/3/4 构建，AI 已完成阶段 5 后端基线：
+以下路由反映 2026-12-01 统一同步账本与端侧本地查询重构后的现行契约（Core Sync、Focus 序列下行、Review 生命周期变更下行与独立 Overview/Chat/Asset 通道）；Auth、Asset、Sync、Review 生命周期、Overview/Chat AI、Realtime 已实现：
 
 | 模块 | 目标路径 | 状态 |
 | --- | --- | --- |
-| Auth | /api/auth/register、/login、/refresh、/logout、/me、/sessions | implemented-phase-1 |
-| Subject | /api/subjects、/api/subjects/{id}、/api/subjects/{id}/restore | implemented-phase-2a |
-| Asset | /api/assets/upload-intents、/api/assets/{id}/complete、/api/assets/{id}/download-url | implemented-phase-2b |
-| Source | /api/sources、/api/sources/{id}、/api/sources/{id}/restore、/api/sources/{id}/reingest | implemented-phase-2b |
-| Knowledge | /api/knowledge-blocks、/api/knowledge-blocks/{id}、/api/knowledge-blocks/{id}/restore | implemented-phase-2a |
-| Task | /api/tasks、/api/tasks/{id}、/api/tasks/{id}/restore、/api/tasks/schedule-swaps、/api/tasks/schedule-insertions | implemented-phase-2a |
-| Relation | /api/relations、/api/relations/{id}、/api/relations/{id}/restore | implemented-phase-2b |
-| Review | /api/reviews/states、/api/reviews/queue、/api/reviews/lifecycle/* | implemented-phase-4 |
-| Stats | /api/stats/overview、/api/stats/weekly、/api/stats/subjects/{subjectId} | implemented-phase-4 |
-| Sync | /api/sync/push、/api/sync/pull、/api/sync/snapshot | implemented-phase-3 |
-| AI | /api/ai/settings、/api/ai/conversations、/api/ai/messages/stream、Chat run/text-generation routes、建议类接口、/api/ai/source-overviews、/api/ai/subject-overviews | chat-protocol-1-backend-candidate; focused backend tests/package pass; full/PG/client acceptance pending |
-| Realtime | /api/realtime/ticket；WebSocket 地址 /ws/events | implemented-phase-4 |
+| Auth | /api/auth/register、/login、/refresh、/logout、/me、/sessions | implemented |
+| Asset | /api/assets/upload-intents、/api/assets/{id}/complete、/api/assets/{id}/download-url | implemented |
+| Source | /api/sources/{id}（实时解析状态检查）、/api/sources/{id}/reingest（列表/CRUD 已移除，统一走 Sync） | implemented |
+| Knowledge | /api/knowledge-blocks/{id}（冲突回查单查；列表/CRUD 已移除，统一走 Sync） | implemented |
+| Subject / Task / Note / Relation | 无独立 REST 控制器（原 `/api/subjects*`、`/api/tasks*`、`/api/notes*`、`/api/relations*` 与 `/api/tasks/schedule-swaps`、`/api/tasks/schedule-insertions` 已移除，统一通过 `/api/sync/push`、`pull`、`snapshot/pages` 读写） | implemented |
+| Focus | GET /api/focus-sessions?afterSeq=&limit=、POST /api/focus-sessions | implemented |
+| Review | POST /api/reviews/lifecycle/*、GET /api/reviews/lifecycle/history、GET /api/reviews/lifecycle/changes?afterSeq=&limit=（`GET /api/reviews/states` 与 `GET /api/reviews/queue` 已移除） | implemented |
+| Stats | **已下线移除**（原 `/api/stats/overview`、`/api/stats/weekly`、`/api/stats/subjects/{subjectId}` 已删除，统计全部由客户端共享 SQLite 查询层计算） | removed-2026-12-01 |
+| Sync | POST /api/sync/push、GET /api/sync/pull、GET /api/sync/snapshot/pages?resourceType=&cursor=&limit=（原整库 `GET /api/sync/snapshot` 已替换为按资源分批拉取） | implemented |
+| AI | /api/ai/settings、/api/ai/conversations、/api/ai/messages/stream、Chat run/text-generation routes、建议类接口、/api/ai/source-overviews、/api/ai/subject-overviews、/api/overview-results/* | implemented |
+| Realtime | /api/realtime/ticket；WebSocket 地址 /ws/events | implemented |
+
+### 2026-12-01 统一同步账本与接口收敛说明
+
+- 服务端不再对外暴露 `/api/stats/*`、`/api/subjects*`、`/api/tasks*`（含独立 `schedule-swaps`/`schedule-insertions` 路由）、`/api/notes*`、`/api/relations*`、`/api/reviews/states`、`/api/reviews/queue`、整库 `GET /api/sync/snapshot` 以及 `Source` / `KnowledgeBlock` 的集合 CRUD 路由。
+- 新增并启用：`GET /api/sync/snapshot/pages`（按 `resourceType` = `SUBJECT | SOURCE | KNOWLEDGE_BLOCK | TASK | RELATION | NOTE` 分页返回 `{latestCursor, resourceType, items, nextCursor, hasMore}`，第一页 `latestCursor` 作为全量快照的增量游标起点）、`GET /api/focus-sessions?afterSeq=&limit=`（返回 `{items, nextSeq, hasMore}`）、`GET /api/reviews/lifecycle/changes?afterSeq=&limit=`（返回 `{items, nextSeq, hasMore}`，按需搭配 `GET /api/reviews/lifecycle/history` 分块补齐）。
+- 保留 `GET /api/sources/{id}` 与 `POST /api/sources/{id}/reingest`（供 PC 解析调度器/总览刷新与重摄入使用）、`GET /api/knowledge-blocks/{id}`（冲突回查），以及 `POST /api/overview-results/subjects/statuses` 等全部 Overview 结果端点；所有 `GET` 端点不持有写锁，无 N+1 查询。
+- **已知跨端滞后**：`Auralis-Mobile` 尚未切换至新同步与本地查询层，仍引用已移除的旧服务端路径，见 [问题和审查](../current/IssuesAndReview.md#p1-mobile-unified-sync-lag)。
 
 ### 2026-10-11 复习旧接口移除
 
 - `GET /api/reviews/due`、`POST /api/reviews/events`、`GET /api/reviews/history` 已从服务端路由和当前 OpenAPI 契约移除；`ReviewScheduler` / FSRS Lite 动态间隔实现已删除。
-- 当前复习使用 `GET /api/reviews/states`、`/api/reviews/lifecycle/*` 和下方 lifecycle history。PC 不再调用旧接口或导入旧事件历史。数据库参数集标识仍由 `review_states.parameter_set_id` 引用，事件表仍供现有统计查询使用；本次未更改数据库结构。
-- Mobile / Tablet 页面调用方未在本次修改，仍引用上述已删除路由，待单独迁移；此次不包含非 PC 页面改动。
+- 原 `GET /api/reviews/states`、`GET /api/reviews/queue` 已于 2026-12-01 一并下线；现行复习读取使用 `GET /api/reviews/lifecycle/changes` 与 `/api/reviews/lifecycle/history`。
 
 ## 阶段 1 Auth 已实现契约
 
@@ -306,7 +311,7 @@ PC 连续排期使用原有 `SCHEDULE_INSERTION` / `SCHEDULE_SWAP` wire 契约�
 - PC 的本地 `SCHEDULE_UNSCHEDULE` 发送为 `TASK/UPDATE`，请求 `scheduledAt: null`。目标 Task 已删除时，该请求返回 `REJECTED / RESOURCE_NOT_FOUND`，`current` 为空；客户端可从含 Task 软删除记录的快照恢复。
 - 领域写入遇到版本冲突、资源不存在或已删除、业务校验或业务拒绝时，先回滚该项写入，再记录可回放的 `CONFLICT` 或 `REJECTED` 回执。同批后续项继续处理。PC 重试未确认的请求使用原 ID 和原载荷；仅首次结算的成功回执可为尚未派发的直接后继推进基版本。
 - `GET /api/sync/pull?cursor=<opaque>&limit=<1..200>` 返回 `changes`、`nextCursor`、`hasMore`、`resetRequired`；省略 cursor 从 0 开始。cursor 为 Base64URL 不透明值，资源变更由 REST 直接写入和 push 共同记录。
-- `GET /api/sync/snapshot` 返回 `snapshotCursor` 以及当前用户 subjects、sources、knowledgeBlocks、tasks、relations 的完整视图，包含 `deletedAt` 非空的墓碑记录；快照 cursor 与这些列表在同一可重复读事务中确定。快照与同步数据不暴露 JPA Entity，Asset 不进入普通 mutation。
+- `GET /api/sync/snapshot/pages?resourceType=<SUBJECT|SOURCE|KNOWLEDGE_BLOCK|TASK|RELATION|NOTE>&cursor=<opaque>&limit=<1..500>` 分页返回 `{latestCursor, resourceType, items, nextCursor, hasMore}`，包含 `deletedAt` 非空的墓碑记录；原一次性整库 `GET /api/sync/snapshot` 已移除。客户端按各资源类型拉取首页时记录统一 `latestCursor` 作为本次全量恢复结束后的增量拉取起点。快照与同步数据不暴露 JPA Entity，Asset 不进入普通 mutation。
 - 同步设备必须属于当前用户且未撤销；所有资源、change log 和幂等记录均执行 userId 隔离。默认保留窗口为 30 天，`SyncRetentionService` 按 `auralis.sync.retention-cleanup-delay-millis` 定时清理，并通过 Micrometer 记录清理行数、失败数和 `resetRequired` 次数；高水位 cursor 不随清理回退。省略 cursor 或 cursor=0 时，若该用户无历史变更或从 1 起的日志仍完整，可正常 pull；若早期日志已部分或全部清理，则返回 `resetRequired=true`。所有过期 cursor 均要求客户端执行完整 snapshot。PostgreSQL、双设备断网重连和生产调度验收仍未执行。
 
 ## 阶段 4 Review、Stats、Realtime 已实现契约
@@ -346,7 +351,12 @@ PC 连续排期使用原有 `SCHEDULE_INSERTION` / `SCHEDULE_SWAP` wire 契约�
 - 同一次 `lifecycle/history` 响应的知识块版本、状态、命令和有效结果来自同一数据库快照。并发提交初选、核对或纠正时，该响应中的各字段对应同一个时间点。
 - 学科overview新增 `pendingLearningCount,reviewingCount,masteredCount`，三类互斥且和为activeKnowledgeBlockCount。dueReviewCount为reviewing已到期子集；newLearningCount仅统计无state，scheduledReviewCount统计reviewing未来到期子集，这两个保留字段不用于新PC三态分区。daily新增 `learningCompletionCount,distinctStudiedKnowledgeBlockCount`；复习量/不同KB/反馈分布只统计生命周期最终有效结果，确认与纠正归初选本地日期，学习完成归完成日期。专注仍只在个人页。
 
-### 学科复习状态与统计（2026-10-08，代码、相关自动验证与只读审查通过；真实联调待验收）
+### 2026-12-01 复习变更流、专注序列流与端侧统计（现行契约）
+
+- 原 `GET /api/reviews/states`、`GET /api/reviews/queue` 以及 `/api/stats/overview`、`/api/stats/weekly`、`/api/stats/subjects/{subjectId}` 已于 2026-12-01 下线移除。端侧统一通过 `@auralis/local-core` `LocalQueryService` 基于本地 SQLite 计算统计、周趋势、学科掌握度与到期复习队列。
+- 新增 `GET /api/reviews/lifecycle/changes?afterSeq=<long>&limit=<1..100>`，按 `review_states.sync_seq` 升序返回 `{items, nextSeq, hasMore}`；新增 `GET /api/focus-sessions?afterSeq=<long>&limit=<1..500>`，按 `focus_sessions.user_seq` 升序分页返回 `{items, nextSeq, hasMore}`（其中每项携带 `id/userSeq/clientSessionId/taskId/startedAt/endedAt/durationSeconds/completed/createdAt`）。
+
+### 学科复习状态与统计（2026-10-08 原设计口径；原服务端读路由已于 2026-12-01 下线）
 
 - `GET /api/reviews/states?subjectId=<UUID>&cursor=<opaque>&limit=<1..200>` 使用现行 `{items,nextCursor,hasMore}`，默认 limit 为 50。items 为完整 `ReviewStateView`，包含当前用户、活动学科中活动知识块的到期及未来状态；无状态知识块不注入虚构行。按 knowledgeBlockId 升序 keyset 分页，过滤发生在 limit 前，游标绑定用户与学科范围；跨范围或非法游标返回 `400 VALIDATION_FAILED`，不存在或跨用户学科按未找到处理。
 - `GET /api/reviews/queue?at=<RFC3339>&subjectId=<UUID>&cursor=<opaque>&limit=<1..200>` 分页返回当前用户活动学科中已到期的 `ReviewStateView`。`at` 必填，`subjectId` 可选，默认跨学科，limit 默认 50。过滤发生在分页前，待学习、已掌握、未到期及已删除内容不入队。按 `dueAt ASC, knowledgeBlockId ASC` 排序，状态与知识块版本来自同一查询。继续分页时重复使用同一个 `at` 和学科范围，跨用户、学科或截止时间使用游标返回 `400 VALIDATION_FAILED`。生命周期写入仍使用原有命令接口。

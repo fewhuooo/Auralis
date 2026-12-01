@@ -1,6 +1,6 @@
 # Auralis 系统架构
 
-更新时间：2026-11-27
+更新时间：2026-12-01
 
 文档状态：现行系统架构
 
@@ -14,11 +14,11 @@
 
 ```mermaid
 flowchart LR
-  PC["PC：Vue + Tauri"] --> API["Server：Spring Boot / Modulith"]
-  PC --> Local["本机 SQLite / 文件缓存"]
+  PC["PC：Vue + Tauri (纯原生 SQLite)"] --> API["Server：Spring Boot / Modulith"]
+  PC --> Local["本机 SQLite (@auralis/local-core v15) / 文件缓存"]
   PC --> OCR["Rust 任务控制 / OCR Sidecar"]
   Mobile["Mobile / Tablet：Vue + Tauri 2 (Android)"] --> API
-  Mobile --> MLocal["端侧 SQLite / IndexedDB 缓存"]
+  Mobile --> MLocal["端侧 SQLite"]
   API --> PG[(PostgreSQL + pgvector)]
   API --> Objects[(MinIO)]
   API --> Provider["外部 AI Provider"]
@@ -27,14 +27,14 @@ flowchart LR
   Events --> Mobile
 ```
 
-PC 是 Windows x64 Tauri 客户端，Web 模式用于内部开发。Mobile 与 Tablet 共用 `Auralis-Mobile` 工程（Vue 3 + Vite + Tauri 2），构建时按 `VITE_APP_TARGET` 拆分为两个独立 Android 应用（竖屏 `Auralis` 与横屏 `Auralis HD`），各自只包含本端路由与资源；微信小程序与 Mobile H5 已退出发布范围。Server 管理认证、资源归属、同步、文件摄入、AI 调用与正式结果。客户端不直接访问数据库或服务端密钥；对象上传通过服务端签发、限定资源和用途的预签名 URL 完成。
+PC 是 Windows x64 Tauri 原生客户端（2026-12-01 起正式放弃浏览器 / `localStorage` 运行目标，`Auralis-PC` 与未来多端复用共享包 `packages/local-core` 的本地 SQLite 查询与结构化表定义）。Mobile 与 Tablet 共用 `Auralis-Mobile` 工程（Vue 3 + Vite + Tauri 2），构建时按 `VITE_APP_TARGET` 拆分为两个独立 Android 应用（竖屏 `Auralis` 与横屏 `Auralis HD`），各自只包含本端路由与资源；微信小程序与 Mobile H5 已退出发布范围（注：`Auralis-Mobile` 对 2026-12-01 后端统一同步流改造的适配尚未跟进，见问题登记）。Server 作为唯一同步账本与认证/AI/资产/实时中心，不再提供 `/api/stats/*` 或通用资源集合 REST CRUD。
 
 | 组件 | 职责 | 详细说明 |
 | --- | --- | --- |
-| PC | Vue Router / Pinia、端侧仓储和 outbox、Tauri SQLite、文件解析和 OCR、AI 阅读与本地复习 | [PC 模块](../modules/FrontendPC.md) |
-| Mobile / Tablet | 手机和平板页面、共享 API / Store / 本地服务、独立手写数据 | [Mobile / Tablet 模块](../modules/FrontendMobileTablet.md) |
-| Server | identity、subject、source、knowledge、task、relation、review、focus、sync、ai、stats、realtime 等领域模块 | [后端模块](../modules/Backend.md) |
-| 基础设施 | PostgreSQL 17 + pgvector、MinIO、后端及开发用途前端容器 | [基础设施](../modules/Infrastructure.md) |
+| PC | Vue Router / Pinia、端侧结构化 SQLite（`@auralis/local-core` v15）与 `LocalQueryService` 本地统计、outbox 同步、文件解析与 OCR | [PC 模块](../modules/FrontendPC.md) |
+| Mobile / Tablet | 手机和平板页面、共享 API / Store / 本地服务、独立手写数据（待接入统一同步流与 `@auralis/local-core`） | [Mobile / Tablet 模块](../modules/FrontendMobileTablet.md) |
+| Server | identity、subject、source、knowledge、task、note、relation、review、focus、sync、ai、realtime 等领域模块（已移除 `stats` 模块） | [后端模块](../modules/Backend.md) |
+| 基础设施 | PostgreSQL 17 + pgvector、MinIO、后端容器 | [基础设施](../modules/Infrastructure.md) |
 
 Server 使用 Java 21、Spring Boot、Spring Modulith、JPA / Flyway。向量与业务记录同在 PostgreSQL，pgvector 承担检索。MinIO 保存原始 Asset 和私有派生文档。Compose 不包含 Redis、Milvus、etcd 或 OCR 服务；OCR 位于 PC 本机。
 
@@ -79,9 +79,9 @@ Tauri SQL 插件使用单连接池，JS 队列串行处理跨调用事务；Rust
 
 ### Review、Focus 与 Stats
 
-Review 使用独立生命周期接口、状态、不可变回执和历史，不扩展核心 Sync 资源。服务端按 subject → knowledge → review state 锁序核对版本、正文 hash 和因果目标；正文修改使旧复习资格失效。PC 持久保存复习投影和独立 outbox，在知识块同步收敛后顺序补传；进程内轮次不是正式业务状态。
+Review 使用独立生命周期命令与冻结回执，并新增按递增 `sync_seq` 增量下行的 `GET /api/reviews/lifecycle/changes` 配合按块 `lifecycle/history` 补齐；服务端按 subject → knowledge → review state 锁序核对版本、正文 hash 和因果目标；正文修改使旧复习资格失效。PC 持久保存结构化复习投影（`review_states` / `review_lifecycle_reviews` / `review_lifecycle_commands`）和独立 outbox，在知识块同步收敛后顺序补传；进程内轮次不是正式业务状态。
 
-Focus 以稳定 session ID 独立幂等上传，不生成 ReviewEvent。Stats 依当前 owner 和时区聚合权威记录，不能在服务器已计入后重复叠加本机 pending。Mobile 与 Tablet 复习页面均已接入现行生命周期 API（`useMobileLifecycleReview`），离线待确认命令按用户与设备范围持久化并支持幂等重试；物理真机与多设备并发仍须单独验收。
+Focus 以稳定 session ID 独立幂等上传，按递增 `user_seq` 分页下行全设备专注记录并发布 `FOCUS_UPDATED` 实时通知。原服务端 `Stats` 控制器已下线，全部总览、周趋势、学科统计与今日专注统计由共享端侧包 `@auralis/local-core` 的 `LocalQueryService` 直接基于本地 SQLite 镜像计算（`todayFocus` 取全设备今日已完成 + 本机实时运行秒数，全局累计取全账号已完成汇总，不重复叠加待同步本地记录）。Mobile 与 Tablet 客户端后续需迁至同一同步流与 `@auralis/local-core` 查询内核以恢复统计与列表能力。
 
 ### 文件上传、解析与摄入
 
@@ -110,7 +110,7 @@ Chat 使用持久 conversation / run / attempt 与协议 1。每次 attempt 捕�
 
 当前详细生成算法为 `overview-markdown-v2`。生成流程由来源输入准备、CLEAN、OUTLINE、SUMMARY 组成；超容量输入由有界分批路径处理，共享原任务预算、期限及 owner / revision 围栏。容量须由有效模型配置确定，不凭空假设上下文大小。清理副本不改原解析资产。
 
-公开成果使用 schemaVersion 2 的 `outlineMarkdown` / `summaryMarkdown`。生成与正式保存分离：完整成功内容由独立结果服务以输入描述、来源修订、指纹、真实 baseVersion 和 clientWriteId 回执保存；PC 缓存与待写意图同事务持久化。Overview 不进入核心 Sync，更新事件只提示重拉。PC SQLite schema 14 保存 Markdown 字段。
+公开成果使用 schemaVersion 2 的 `outlineMarkdown` / `summaryMarkdown`。生成与正式保存分离：完整成功内容由独立结果服务以输入描述、来源修订、指纹、真实 baseVersion 和 clientWriteId 回执保存；PC 缓存与待写意图同事务持久化。Overview 不进入核心 Sync，更新事件只提示重拉。PC SQLite schema 15 保存 Markdown 字段及结构化同步表。
 
 历史 schema 1 内容保留但不作为当前 Markdown 读取、不自动转换；替换按旧行真实版本提交完整 ALL。旧私有 INDEX / ROUTE / WRITER、preview / publication 和持久后台 Overview jobs 不属于当前生成或公开接口。Overview 通过文件、学科直接生成接口执行；PC 自动生成文件概览也使用该路径。历史作业表和元数据保留，不恢复执行或自动转换；历史私有载荷仍受保留期和来源撤销清理约束；直接生成所需的调用账本与安全重试校验继续保留。详细契约见 [API](../contracts/API.md)。
 
@@ -129,7 +129,7 @@ Chat 使用持久 conversation / run / attempt 与协议 1。每次 attempt 捕�
 | 原始 Asset | MinIO 对象与 Server 元数据；PC 可持有当前设备的原始文件副本 |
 | ParsedDocument / RAG | 私有对象、元数据、成功 generation 的 chunks / 向量；不开放客户端直连 |
 | Overview | Server 正式结果与写回执；PC owner / device / scope / revision 隔离缓存及待写队列 |
-| Review / Focus | 独立服务端业务记录；PC 对应本地投影及补传队列 |
+| Review / Focus / Stats | Server 保存生命周期命令/状态序列与全设备专注事件；PC 基于本地结构化投影与 `@auralis/local-core` `LocalQueryService` 本地计算全部统计 |
 | Tablet 手写笔记 | 本地独立数据域；已确认自由画布仅本机自动保存与手动导出，不进入 Server 同步；完整画布能力待实施 |
 
 运行配置分别由 application 配置、Compose 和环境变量承担；生产数据库、JWT、MinIO、邮件与 AI 凭据不能沿用开发默认值。PostgreSQL 与 MinIO 使用命名卷，仓库根目录中的普通目录不代表容器实际数据卷。配置与备份操作见 [基础设施](../modules/Infrastructure.md)。
