@@ -323,7 +323,8 @@ export const useStatsStore = defineStore('stats', () => {
     const activeKnowledgeBlocks = blockRows.filter((row) => !row.deletedAt && Boolean(row.value)).length
     const activeTasks = taskRows.filter((row) => {
       if (row.deletedAt || !row.value) return false
-      return String(row.value.status ?? '').toUpperCase() !== 'CANCELLED'
+      const status = String(row.value.status ?? '').toUpperCase()
+      return status === 'TODO' || status === 'IN_PROGRESS'
     }).length
     const activeSources = dedupeActiveSubjectSources(
       sourceRows

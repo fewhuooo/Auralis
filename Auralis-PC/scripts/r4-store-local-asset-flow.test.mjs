@@ -2178,3 +2178,97 @@ test('useSourceStore dedupes alias sources in readLocal and keeps activeSourceFi
     syncStore.requestBackgroundSync = originalBackgroundSync
   }
 });
+
+test('useSourceStore.loadSources and projection listener fence account switches and stale reads', async () => {
+  setActivePinia(createPinia())
+  const authStore = useAuthStore()
+  const syncStore = useSyncStore()
+  const originalBackgroundSync = syncStore.requestBackgroundSync
+  let backgroundSyncCalls = 0
+  syncStore.requestBackgroundSync = () => {
+    backgroundSyncCalls += 1
+  }
+
+  const { localDb, getLocalRepository } = await import('../src/services/localDb.ts')
+  await localDb.init()
+  const { publishProjectionChange } = await import('../src/services/localProjectionEvents.ts')
+
+  authStore.setSession({
+    user: { id: 'user-source-fence-a', email: 'a@example.test' },
+    tokens: { accessToken: 'tok-a', refreshToken: 'ref-a' },
+    sessionId: 'sess-a',
+    serverDeviceId: 'dev-a',
+  })
+  const repoA = await getLocalRepository('user-source-fence-a', 'dev-a')
+  await repoA.upsert('SOURCE', 'src-a-1', {
+    id: 'src-a-1', subjectId: 'subj-a', type: 'FILE', title: 'A File', ingestionStatus: 'READY',
+  }, { version: 1, syncStatus: 'synced' })
+
+  const originalListA = repoA.list.bind(repoA)
+  let releaseReadA = null
+  repoA.list = async (...args) => {
+    await new Promise((resolve) => {
+      releaseReadA = resolve
+    })
+    return originalListA(...args)
+  }
+
+  const sourceStore = useSourceStore()
+  try {
+    const staleLoadA = sourceStore.loadSources()
+    for (let attempt = 0; attempt < 20 && !releaseReadA; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+    assert.equal(typeof releaseReadA, 'function')
+
+    authStore.setSession({
+      user: { id: 'user-source-fence-b', email: 'b@example.test' },
+      tokens: { accessToken: 'tok-b', refreshToken: 'ref-b' },
+      sessionId: 'sess-b',
+      serverDeviceId: 'dev-b',
+    })
+    const repoB = await getLocalRepository('user-source-fence-b', 'dev-b')
+    await repoB.upsert('SOURCE', 'src-b-1', {
+      id: 'src-b-1', subjectId: 'subj-b', type: 'FILE', title: 'B File', ingestionStatus: 'READY',
+    }, { version: 1, syncStatus: 'synced' })
+    await sourceStore.loadSources()
+    assert.deepEqual(sourceStore.sources.map((s) => s.id), ['src-b-1'])
+
+    const syncCallsBeforeStaleRelease = backgroundSyncCalls
+    releaseReadA()
+    await staleLoadA
+    assert.deepEqual(sourceStore.sources.map((s) => s.id), ['src-b-1'])
+    assert.equal(sourceStore.isLoading, false)
+    assert.equal(backgroundSyncCalls, syncCallsBeforeStaleRelease)
+
+    // In-session stale loadSources must not clobber a newer deleteSourceFile mutation.
+    const originalListB = repoB.list.bind(repoB)
+    let releaseReadB = null
+    repoB.list = async (...args) => {
+      await new Promise((resolve) => {
+        releaseReadB = resolve
+      })
+      return originalListB(...args)
+    }
+    const staleLoadB = sourceStore.loadSources()
+    for (let attempt = 0; attempt < 20 && !releaseReadB; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+    await sourceStore.deleteSourceFile('src-b-1')
+    assert.deepEqual(sourceStore.sources, [])
+
+    releaseReadB()
+    await staleLoadB
+    assert.deepEqual(sourceStore.sources, [])
+
+    // Logged-out SOURCE projection events must be ignored safely.
+    authStore.clearSession()
+    publishProjectionChange({ resourceTypes: new Set(['SOURCE']) })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    assert.deepEqual(sourceStore.sources, [])
+  } finally {
+    repoA.list = originalListA
+    syncStore.requestBackgroundSync = originalBackgroundSync
+    authStore.clearSession()
+  }
+});

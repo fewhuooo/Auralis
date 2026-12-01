@@ -410,3 +410,41 @@ test('processing center and dot exclude soft-deleted sources and stale jobs whil
   assert.deepEqual(JSON.parse(evalDot('file-active-draft')), { visible: true, failed: false })
   assert.deepEqual(JSON.parse(evalDot('file-active-job')), { visible: true, failed: false })
 })
+
+test('shared processing dot polling starts when runner attaches after dot mounts and stops cleanly', async (t) => {
+  const { setImmediate: nextTurn } = await import('node:timers/promises')
+  t.mock.timers.enable({ apis: ['setInterval'] })
+  setActivePinia(createPinia())
+  const store = useDocumentProcessingStore()
+  const dotKey = Symbol('pre-runner-dot')
+  let listCalls = 0
+
+  try {
+    store.setProcessingDotActive(dotKey, true, false)
+    t.mock.timers.tick(5000)
+    await nextTurn()
+    assert.equal(listCalls, 0)
+
+    store.attachRunner({
+      list: async () => {
+        listCalls += 1
+        return []
+      },
+    })
+
+    t.mock.timers.tick(2500)
+    await nextTurn()
+    assert.equal(listCalls, 1)
+
+    t.mock.timers.tick(2500)
+    await nextTurn()
+    assert.equal(listCalls, 2)
+
+    store.setProcessingDotActive(dotKey, false, false)
+    t.mock.timers.tick(5000)
+    await nextTurn()
+    assert.equal(listCalls, 2)
+  } finally {
+    store.attachRunner(null)
+  }
+})

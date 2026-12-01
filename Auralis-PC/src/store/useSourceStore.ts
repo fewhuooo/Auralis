@@ -59,14 +59,19 @@ export const useSourceStore = defineStore('source', () => {
   // subject has no first row from which to infer focus during hydration.
   const activeSubjectId = ref<string | null>(null)
   let sourceLoadGeneration = 0
+  let projectionEpoch = 0
+  let loadRequestSeq = 0
   const isLoading = ref(false)
   const lastError = ref<string | null>(null)
 
   watch(() => useAuthStore().loginGeneration, () => {
     ++sourceLoadGeneration
+    ++projectionEpoch
+    ++loadRequestSeq
     sources.value = []
     activeSourceFiles.value = []
     activeSubjectId.value = null
+    isLoading.value = false
     lastError.value = null
   }, { flush: 'sync' })
 
@@ -145,8 +150,21 @@ export const useSourceStore = defineStore('source', () => {
   }
 
   async function hydrateSources(): Promise<SourceFileModel[]> {
+    const authStore = useAuthStore()
+    const userId = authStore.user?.id
+    const serverDeviceId = authStore.serverDeviceId
+    const generation = authStore.loginGeneration
+    if (!userId || !serverDeviceId) return []
+    const epoch = ++projectionEpoch
+    const isCurrent = (): boolean => authStore.loginGeneration === generation
+      && authStore.user?.id === userId
+      && authStore.serverDeviceId === serverDeviceId
+      && epoch === projectionEpoch
+
     const local = await readLocal()
+    if (!isCurrent()) return []
     await reactivateRestoredOverviewScopes(local)
+    if (!isCurrent()) return []
     replaceSources(local)
     scheduleAwaitingClientDocuments(local)
     // A restart may be the first opportunity to finish a physical delete
@@ -222,14 +240,27 @@ export const useSourceStore = defineStore('source', () => {
   }
 
   async function loadSources(): Promise<SourceFileModel[]> {
+    const authStore = useAuthStore()
+    const userId = authStore.user?.id
+    const serverDeviceId = authStore.serverDeviceId
+    const generation = authStore.loginGeneration
+    const requestSeq = ++loadRequestSeq
+    if (!userId || !serverDeviceId) return []
+    const isCurrentScope = (): boolean => authStore.loginGeneration === generation
+      && authStore.user?.id === userId
+      && authStore.serverDeviceId === serverDeviceId
+
     isLoading.value = true
     lastError.value = null
     try {
       const local = await hydrateSources()
+      if (!isCurrentScope()) return []
       useSyncStore().requestBackgroundSync('read')
       return local
     } finally {
-      isLoading.value = false
+      if (requestSeq === loadRequestSeq && authStore.loginGeneration === generation) {
+        isLoading.value = false
+      }
     }
   }
 
@@ -240,7 +271,9 @@ export const useSourceStore = defineStore('source', () => {
   async function refreshLocalProjection(scope?: { userId: string; serverDeviceId: string }): Promise<SourceFileModel[]> {
     const authStore = useAuthStore()
     const generation = authStore.loginGeneration
+    const epoch = ++projectionEpoch
     const isCurrentScope = (): boolean => authStore.loginGeneration === generation
+      && epoch === projectionEpoch
       && (!scope || (authStore.user?.id === scope.userId && authStore.serverDeviceId === scope.serverDeviceId))
     if (!isCurrentScope()) return []
     const local = await readLocal()
@@ -251,6 +284,8 @@ export const useSourceStore = defineStore('source', () => {
 
   subscribeProjectionChange((change) => {
     if (change.origin === 'source') return
+    const authStore = useAuthStore()
+    if (!authStore.isAuthenticated || !authStore.user?.id || !authStore.serverDeviceId) return
     if (change.resourceTypes.has('SOURCE')) void hydrateSources()
       .catch((error) => console.warn('[SourceStore] projection hydration failed', error))
   })
@@ -262,13 +297,15 @@ export const useSourceStore = defineStore('source', () => {
   }
 
   async function loadLocalSourceFiles(subjectId: string): Promise<SourceFileModel[]> {
+    const authStore = useAuthStore()
+    const generation = authStore.loginGeneration
     const requestGeneration = ++sourceLoadGeneration
     activeSubjectId.value = subjectId
     // Scope the visible projection immediately. This prevents the previous
     // subject from being rendered while the requested rows are being read.
     activeSourceFiles.value = sources.value.filter((source) => source.subjectId === subjectId)
     const local = await readLocal(subjectId)
-    if (requestGeneration !== sourceLoadGeneration || activeSubjectId.value !== subjectId) {
+    if (requestGeneration !== sourceLoadGeneration || activeSubjectId.value !== subjectId || authStore.loginGeneration !== generation) {
       // A superseded route caller must not consume another subject's rows.
       return []
     }
@@ -362,6 +399,7 @@ export const useSourceStore = defineStore('source', () => {
     })
 
     requireCurrentScope()
+    ++projectionEpoch
     const model = mapSourceView(view)
     replaceSources([model, ...sources.value.filter((source) => source.id !== model.id)], activeSubjectId.value ?? subjectId)
     publishProjectionChange({ resourceTypes: new Set(['SOURCE']), origin: 'source', subjectId })
@@ -479,6 +517,7 @@ export const useSourceStore = defineStore('source', () => {
     requireCurrentScope()
     const model = mapSourceView(result.view)
     if (result.changed) {
+      ++projectionEpoch
       replaceSources(sources.value.map((item) => (item.id === id ? model : item)))
       publishProjectionChange({
         resourceTypes: new Set(['SOURCE']),
@@ -496,10 +535,13 @@ export const useSourceStore = defineStore('source', () => {
     const authStore = useAuthStore()
     const userId = authStore.user?.id
     const serverDeviceId = authStore.serverDeviceId
+    const loginGeneration = authStore.loginGeneration
     if (!userId || !serverDeviceId) throw new Error('Sources require an authenticated user and device')
     const deletionTicket = beginOverviewScopeDeletion(userId,serverDeviceId,'FILE',id)
     let tombstoneCommitted = false
-    const isCurrentScope = (): boolean => authStore.user?.id === userId && authStore.serverDeviceId === serverDeviceId
+    const isCurrentScope = (): boolean => authStore.loginGeneration === loginGeneration
+      && authStore.user?.id === userId
+      && authStore.serverDeviceId === serverDeviceId
     try {
       const repo = await getLocalRepository(userId,serverDeviceId)
       const existing = await repo.read<SourceView>('SOURCE', id)
@@ -532,6 +574,7 @@ export const useSourceStore = defineStore('source', () => {
         })
       }
       if (!isCurrentScope()) return
+      ++projectionEpoch
       sources.value = sources.value.filter((item) => item.id !== id)
       activeSourceFiles.value = activeSourceFiles.value.filter((item) => item.id !== id)
       publishProjectionChange({
@@ -603,18 +646,29 @@ export const useSourceStore = defineStore('source', () => {
   }
 
   async function retrySourceProcessing(sourceId: string): Promise<SourceFileModel> {
-    if (!useAuthStore().isAuthenticated) throw new Error('AUTHENTICATION_REQUIRED')
+    const authStore = useAuthStore()
+    const userId = authStore.user?.id
+    const serverDeviceId = authStore.serverDeviceId
+    const loginGeneration = authStore.loginGeneration
+    if (!authStore.isAuthenticated || !userId || !serverDeviceId) throw new Error('AUTHENTICATION_REQUIRED')
+    const isCurrentScope = (): boolean => authStore.loginGeneration === loginGeneration
+      && authStore.user?.id === userId
+      && authStore.serverDeviceId === serverDeviceId
     const repo = await repository()
     const local = await repo.read<SourceView>('SOURCE', sourceId)
+    if (!isCurrentScope()) throw new SyncScopeChangedError()
     const inMemory = sources.value.find((source) => source.id === sourceId)
     const baseVersion = local?.version ?? inMemory?.version ?? 0
 
     const updated = await useSourceApi.reingest(sourceId, { baseVersion })
+    if (!isCurrentScope()) throw new SyncScopeChangedError()
     await repo.upsertFromSync('SOURCE', sourceId, updated, {
       version: updated.version ?? baseVersion,
       deletedAt: updated.deletedAt ?? null,
       syncStatus: 'synced',
     })
+    if (!isCurrentScope()) throw new SyncScopeChangedError()
+    ++projectionEpoch
     const model = mapSourceView(updated)
     replaceSources(sources.value.map((source) => (source.id === sourceId ? model : source)))
 

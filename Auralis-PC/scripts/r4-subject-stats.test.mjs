@@ -1397,7 +1397,7 @@ test('useStatsStore populates local offline fallback overview and weekly counts 
   assert.equal(statsStore.lastError, 'network offline')
   assert.equal(statsStore.isLoading, false)
   assert.equal(statsStore.overview.activeKnowledgeBlocks, 2)
-  assert.equal(statsStore.overview.activeTasks, 3)
+  assert.equal(statsStore.overview.activeTasks, 2, 'offline activeTasks must match Server StatsQueryRepository (TODO + IN_PROGRESS only)')
   assert.equal(statsStore.overview.activeSources, 1)
   assert.equal(statsStore.weekly.days.length, 7)
   assert.equal(
