@@ -197,6 +197,7 @@ public class AccountDeletionCleanupService {
         jdbcTemplate.update("delete from ai_credentials where user_id = ?", userId);
         jdbcTemplate.update("delete from change_log where user_id = ?", userId);
         jdbcTemplate.update("delete from inbound_mutations where user_id = ?", userId);
+        jdbcTemplate.update("delete from review_sync_high_water where user_id = ?", userId);
         jdbcTemplate.update("delete from sync_cursor_high_water where user_id = ?", userId);
         jdbcTemplate.update("delete from realtime_tickets where user_id = ?", userId);
         jdbcTemplate.update("delete from user_avatars where user_id = ?", userId);

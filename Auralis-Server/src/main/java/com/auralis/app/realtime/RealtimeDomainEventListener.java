@@ -1,5 +1,6 @@
 package com.auralis.app.realtime;
 
+import com.auralis.app.shared.domain.FocusSessionRecordedEvent;
 import com.auralis.app.shared.domain.ResourceChangeRecordedEvent;
 import com.auralis.app.shared.domain.ReviewChangedEvent;
 import com.auralis.app.shared.domain.OverviewResultChangedEvent;
@@ -43,6 +44,16 @@ public class RealtimeDomainEventListener {
                 event.scopeType(),
                 event.scopeId(),
                 event.version(),
+                event.occurredAt()));
+    }
+
+    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
+    public void onFocusSessionRecorded(FocusSessionRecordedEvent event) {
+        eventPublisher.publish(event.userId(), new RealtimeEventView(
+                RealtimeEventType.FOCUS_UPDATED,
+                "FOCUS_SESSION",
+                event.sessionId(),
+                event.userSeq(),
                 event.occurredAt()));
     }
 }

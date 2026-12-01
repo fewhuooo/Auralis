@@ -6,7 +6,10 @@ import com.auralis.app.knowledge.KnowledgeBlockView;
 import com.auralis.app.review.ReviewLifecycleDtos.CommandHistory;
 import com.auralis.app.review.ReviewLifecycleDtos.CommandResponse;
 import com.auralis.app.review.ReviewLifecycleDtos.EffectiveReview;
+import com.auralis.app.review.ReviewLifecycleDtos.LifecycleChangeItem;
+import com.auralis.app.review.ReviewLifecycleDtos.LifecycleChangesResponse;
 import com.auralis.app.review.ReviewLifecycleDtos.LifecycleHistory;
+import com.auralis.app.review.internal.ReviewSyncSequenceAllocator;
 import com.auralis.app.review.internal.persistence.ReviewLifecycleCommandEntity;
 import com.auralis.app.review.internal.persistence.ReviewLifecycleCommandRepository;
 import com.auralis.app.review.internal.persistence.ReviewLifecycleReviewEntity;
@@ -21,6 +24,7 @@ import com.auralis.app.shared.domain.ReviewChangedEvent;
 import com.auralis.app.shared.error.DomainException;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.event.EventListener;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
@@ -33,13 +37,23 @@ import java.time.Instant;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
+/**
+ * Authoritative review lifecycle state machine.
+ *
+ * <p>Global lock DAG across write paths: subjects (UUID asc) -> knowledge_blocks ->
+ * review_states -> review_sync_high_water -> sync_cursor_high_water.</p>
+ */
 @Service
 public class ReviewLifecycleService {
     private static final String PARAMETER_SET_SCHEDULER = "FSRS_LITE";
     private static final int PARAMETER_VERSION = 1;
+    private static final int MAX_CHANGES_LIMIT = 100;
     private static final Duration MAX_FUTURE_OCCURRENCE = Duration.ofMinutes(5);
     private static final UUID DEFAULT_PARAMETER_ID = UUID.nameUUIDFromBytes(
             "auralis-review-fsrs-lite-v1".getBytes(java.nio.charset.StandardCharsets.UTF_8));
@@ -49,6 +63,7 @@ public class ReviewLifecycleService {
     private final ReviewLifecycleReviewRepository lifecycleReviewRepository;
     private final ReviewParameterSetRepository parameterSetRepository;
     private final KnowledgeBlockService knowledgeBlockService;
+    private final ReviewSyncSequenceAllocator sequenceAllocator;
     private final ObjectMapper objectMapper;
     private final ApplicationEventPublisher eventPublisher;
     private final Clock clock;
@@ -60,6 +75,7 @@ public class ReviewLifecycleService {
                                   ReviewLifecycleReviewRepository lifecycleReviewRepository,
                                   ReviewParameterSetRepository parameterSetRepository,
                                   KnowledgeBlockService knowledgeBlockService,
+                                  ReviewSyncSequenceAllocator sequenceAllocator,
                                   ObjectMapper objectMapper,
                                   ApplicationEventPublisher eventPublisher,
                                   Clock clock) {
@@ -68,6 +84,7 @@ public class ReviewLifecycleService {
         this.lifecycleReviewRepository = lifecycleReviewRepository;
         this.parameterSetRepository = parameterSetRepository;
         this.knowledgeBlockService = knowledgeBlockService;
+        this.sequenceAllocator = sequenceAllocator;
         this.objectMapper = objectMapper;
         this.eventPublisher = eventPublisher;
         this.clock = clock;
@@ -106,6 +123,7 @@ public class ReviewLifecycleService {
         String nextStage = firstLearning ? "CROSS_DAY" : "EARLY_RECALL";
         current.applyLifecycle(current.getStability(), occurredAt.plus(intervalMinutes, ChronoUnit.MINUTES),
                 occurredAt, false, false, 0, nextStage, current.getLastReviewId(), null, request.contentHash());
+        current.setSyncSeq(sequenceAllocator.nextSeq(userId));
         current = stateRepository.saveAndFlush(current);
         return saveCommand(userId, block, request.clientCommandId(), "LEARNING_COMPLETED", occurredAt,
                 request.baseVersion(), request.contentHash(), request.reviewId(), null, null, payload,
@@ -152,6 +170,7 @@ public class ReviewLifecycleService {
         lifecycleReviewRepository.save(lifecycleReview);
         current.applyLifecycle(current.getStability(), schedule.dueAt(), occurredAt, needsLearning,
                 mastered, stable, stage, request.reviewId(), again ? null : request.reviewId(), request.contentHash());
+        current.setSyncSeq(sequenceAllocator.nextSeq(userId));
         current = stateRepository.saveAndFlush(current);
         return saveCommand(userId, block, request.clientCommandId(), "REVIEW_SELECTED", occurredAt,
                 request.baseVersion(), request.contentHash(), request.reviewId(), rating,
@@ -198,6 +217,7 @@ public class ReviewLifecycleService {
         }
         lifecycleReview.confirm(selectedRating.name(), occurredAt);
         lifecycleReviewRepository.save(lifecycleReview);
+        current.setSyncSeq(sequenceAllocator.nextSeq(userId));
         current = stateRepository.saveAndFlush(current);
         return saveCommand(userId, block, request.clientCommandId(), "REVIEW_CONFIRMED", occurredAt,
                 request.baseVersion(), request.contentHash(), reviewId, selectedRating, null, payload,
@@ -253,6 +273,7 @@ public class ReviewLifecycleService {
                 lifecycleReviewRepository.save(lifecycleReview);
             }
         }
+        current.setSyncSeq(sequenceAllocator.nextSeq(userId));
         current = stateRepository.saveAndFlush(current);
         return saveCommand(userId, block, request.clientCommandId(), "REVIEW_CORRECTED", occurredAt,
                 request.baseVersion(), request.contentHash(), reviewId, ReviewLifecycleRating.AGAIN, null, payload,
@@ -283,6 +304,7 @@ public class ReviewLifecycleService {
         }
         current.applyLifecycle(current.getStability(), occurredAt, current.getLastPracticeAt(), true,
                 false, 0, "EARLY_RECALL", request.reviewId(), null, request.contentHash());
+        current.setSyncSeq(sequenceAllocator.nextSeq(userId));
         current = stateRepository.saveAndFlush(current);
         return saveCommand(userId, block, request.clientCommandId(), "LEARNING_REOPENED", occurredAt,
                 request.baseVersion(), request.contentHash(), request.reviewId(), null, null, payload,
@@ -309,6 +331,46 @@ public class ReviewLifecycleService {
                 commands, reviews);
     }
 
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public LifecycleChangesResponse changes(UUID userId, long afterSeq, int requestedLimit) {
+        int limit = Math.max(1, Math.min(requestedLimit, MAX_CHANGES_LIMIT));
+        List<ReviewStateRepository.ChangeRow> rows = stateRepository.findChangesAfterSeq(
+                userId, afterSeq, PageRequest.of(0, limit + 1));
+        boolean hasMore = rows.size() > limit;
+        List<ReviewStateRepository.ChangeRow> page = hasMore ? rows.subList(0, limit) : rows;
+        if (page.isEmpty()) {
+            return new LifecycleChangesResponse(List.of(), afterSeq, false);
+        }
+        List<UUID> blockIds = page.stream().map(row -> row.getState().getKnowledgeBlockId()).toList();
+        Map<UUID, List<CommandHistory>> commandsByBlock = new HashMap<>();
+        for (ReviewLifecycleCommandEntity command : commandRepository
+                .findAllByUserIdAndKnowledgeBlockIdInOrderByKnowledgeBlockIdAscOccurredAtAscIdAsc(userId, blockIds)) {
+            commandsByBlock.computeIfAbsent(command.getKnowledgeBlockId(), unused -> new ArrayList<>())
+                    .add(new CommandHistory(command.getId(), command.getClientCommandId(), command.getAction(),
+                            command.getOccurredAt(), command.getReviewId(), parseRating(command.getRating()),
+                            command.getDurationSeconds(), command.getBaseVersion(), command.getKnowledgeBlockVersion()));
+        }
+        Map<UUID, List<EffectiveReview>> reviewsByBlock = new HashMap<>();
+        for (ReviewLifecycleReviewEntity review : lifecycleReviewRepository
+                .findAllByUserIdAndKnowledgeBlockIdInOrderByKnowledgeBlockIdAscSelectedAtAscReviewIdAsc(userId, blockIds)) {
+            reviewsByBlock.computeIfAbsent(review.getKnowledgeBlockId(), unused -> new ArrayList<>())
+                    .add(view(review));
+        }
+        List<LifecycleChangeItem> items = page.stream().map(row -> {
+            ReviewStateEntity state = row.getState();
+            UUID blockId = state.getKnowledgeBlockId();
+            long blockVersion = row.getKnowledgeBlockVersion() == null ? 0L : row.getKnowledgeBlockVersion();
+            LifecycleHistory history = new LifecycleHistory(
+                    blockId, blockVersion, 2,
+                    stateView(state, blockVersion),
+                    commandsByBlock.getOrDefault(blockId, List.of()),
+                    reviewsByBlock.getOrDefault(blockId, List.of()));
+            return new LifecycleChangeItem(state.getSyncSeq(), history);
+        }).toList();
+        long nextSeq = page.getLast().getState().getSyncSeq();
+        return new LifecycleChangesResponse(items, nextSeq, hasMore);
+    }
+
     @EventListener
     @Transactional
     public void onContentChanged(KnowledgeBlockContentChangedEvent event) {
@@ -317,6 +379,7 @@ public class ReviewLifecycleService {
         if (current == null) return;
         lifecycleReviewRepository.supersedeUnresolved(event.userId(), event.knowledgeBlockId());
         current.invalidateForContent(event.contentHash());
+        current.setSyncSeq(sequenceAllocator.nextSeq(event.userId()));
         current = stateRepository.saveAndFlush(current);
         eventPublisher.publishEvent(new ReviewChangedEvent(event.userId(), event.knowledgeBlockId(),
                 current.getVersion(), now()));
@@ -329,6 +392,7 @@ public class ReviewLifecycleService {
         if (current == null || (current.getLastReviewId() == null && current.getPendingReviewId() == null)) return;
         lifecycleReviewRepository.supersedeUnresolved(event.userId(), event.knowledgeBlockId());
         current.clearCausalReview();
+        current.setSyncSeq(sequenceAllocator.nextSeq(event.userId()));
         current = stateRepository.saveAndFlush(current);
         eventPublisher.publishEvent(new ReviewChangedEvent(event.userId(), event.knowledgeBlockId(),
                 current.getVersion(), now()));

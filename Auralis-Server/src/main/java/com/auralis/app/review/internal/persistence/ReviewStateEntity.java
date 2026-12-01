@@ -1,5 +1,6 @@
 package com.auralis.app.review.internal.persistence;
 
+import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
@@ -30,6 +31,8 @@ public class ReviewStateEntity {
     private UUID lastReviewId;
     private UUID pendingReviewId;
     private String contentHash;
+    @Column(name = "sync_seq", nullable = false)
+    private long syncSeq;
     @Version
     private long version;
     private Instant createdAt;
@@ -101,6 +104,8 @@ public class ReviewStateEntity {
     public UUID getLastReviewId() { return lastReviewId; }
     public UUID getPendingReviewId() { return pendingReviewId; }
     public String getContentHash() { return contentHash; }
+    public long getSyncSeq() { return syncSeq; }
+    public void setSyncSeq(long syncSeq) { this.syncSeq = syncSeq; }
     public long getVersion() { return version; }
     public Instant getCreatedAt() { return createdAt; }
     public Instant getUpdatedAt() { return updatedAt; }

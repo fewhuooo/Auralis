@@ -89,4 +89,12 @@ public class ReviewController {
             @RequestParam UUID knowledgeBlockId) {
         return lifecycleService.history(user.userId(), knowledgeBlockId);
     }
+
+    @GetMapping("/lifecycle/changes")
+    public ReviewLifecycleDtos.LifecycleChangesResponse lifecycleChanges(
+            @AuthenticationPrincipal AuthenticatedUser user,
+            @RequestParam(defaultValue = "0") @Min(0) long afterSeq,
+            @RequestParam(defaultValue = "50") @Min(1) @Max(100) int limit) {
+        return lifecycleService.changes(user.userId(), afterSeq, limit);
+    }
 }

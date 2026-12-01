@@ -112,6 +112,15 @@ public class NoteService {
     }
 
     @Transactional(readOnly = true)
+    public List<NoteView> listSnapshotPage(UUID userId, UUID lastId, int limit) {
+        var pageRequest = PageRequest.of(0, Math.max(1, limit));
+        var rows = lastId == null
+                ? noteRepository.findByUserIdOrderByIdAsc(userId, pageRequest)
+                : noteRepository.findByUserIdAndIdGreaterThanOrderByIdAsc(userId, lastId, pageRequest);
+        return rows.stream().map(this::view).toList();
+    }
+
+    @Transactional(readOnly = true)
     public NoteView get(UUID userId, UUID id) {
         return view(active(userId, id));
     }

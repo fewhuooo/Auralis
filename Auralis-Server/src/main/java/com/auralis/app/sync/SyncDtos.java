@@ -123,4 +123,17 @@ public final class SyncDtos {
             notes = notes == null ? List.of() : List.copyOf(notes);
         }
     }
+
+    public record SnapshotPageResponse(
+            String latestCursor,
+            SyncResourceType resourceType,
+            @Schema(description = "Page of resource views for resourceType.")
+            List<?> items,
+            @Schema(nullable = true, types = {"string", "null"})
+            String nextCursor,
+            boolean hasMore) {
+        public SnapshotPageResponse {
+            items = items == null ? List.of() : List.copyOf(items);
+        }
+    }
 }

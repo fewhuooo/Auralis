@@ -21,6 +21,9 @@ public class FocusSessionEntity {
     @Column(name = "user_id", nullable = false)
     private UUID userId;
 
+    @Column(name = "user_seq", nullable = false)
+    private long userSeq;
+
     @Column(name = "client_session_id", nullable = false)
     private UUID clientSessionId;
 
@@ -45,9 +48,10 @@ public class FocusSessionEntity {
     protected FocusSessionEntity() {
     }
 
-    public FocusSessionEntity(UUID id, UUID userId, FocusSessionCommand command) {
+    public FocusSessionEntity(UUID id, UUID userId, long userSeq, FocusSessionCommand command) {
         this.id = id;
         this.userId = userId;
+        this.userSeq = userSeq;
         this.clientSessionId = command.clientSessionId();
         this.taskId = command.taskId();
         this.startedAt = command.startedAt().truncatedTo(ChronoUnit.MICROS);
@@ -63,6 +67,7 @@ public class FocusSessionEntity {
     }
 
     public UUID getId() { return id; }
+    public long getUserSeq() { return userSeq; }
     public UUID getClientSessionId() { return clientSessionId; }
     public UUID getTaskId() { return taskId; }
     public Instant getStartedAt() { return startedAt; }

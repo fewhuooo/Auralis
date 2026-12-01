@@ -5,6 +5,7 @@ import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -15,6 +16,9 @@ public interface ReviewLifecycleReviewRepository extends JpaRepository<ReviewLif
 
     List<ReviewLifecycleReviewEntity> findAllByUserIdAndKnowledgeBlockIdOrderBySelectedAtAscReviewIdAsc(
             UUID userId, UUID knowledgeBlockId);
+
+    List<ReviewLifecycleReviewEntity> findAllByUserIdAndKnowledgeBlockIdInOrderByKnowledgeBlockIdAscSelectedAtAscReviewIdAsc(
+            UUID userId, Collection<UUID> knowledgeBlockIds);
 
     @Modifying
     @Query("update ReviewLifecycleReviewEntity review set review.resolution = 'SUPERSEDED' "

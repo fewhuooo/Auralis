@@ -138,6 +138,15 @@ public class SourceService {
     }
 
     @Transactional(readOnly = true)
+    public List<SourceView> listSnapshotPage(UUID userId, UUID lastId, int limit) {
+        var pageRequest = PageRequest.of(0, Math.max(1, limit));
+        var rows = lastId == null
+                ? sourceRepository.findByUserIdOrderByIdAsc(userId, pageRequest)
+                : sourceRepository.findByUserIdAndIdGreaterThanOrderByIdAsc(userId, lastId, pageRequest);
+        return views(rows);
+    }
+
+    @Transactional(readOnly = true)
     public List<SourceView> findActiveViewsByIds(UUID userId, Collection<UUID> ids) {
         if (ids == null || ids.isEmpty()) {
             return List.of();

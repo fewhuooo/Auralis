@@ -2,22 +2,32 @@ package com.auralis.app.sync;
 
 import com.auralis.app.identity.IdentityService;
 import com.auralis.app.knowledge.KnowledgeBlockService;
+import com.auralis.app.knowledge.KnowledgeBlockView;
 import com.auralis.app.note.NoteService;
+import com.auralis.app.note.NoteView;
 import com.auralis.app.relation.RelationService;
+import com.auralis.app.relation.RelationView;
 import com.auralis.app.shared.domain.CoreResourceInsert;
 import com.auralis.app.shared.error.DomainException;
+import com.auralis.app.shared.pagination.CursorCodec;
 import com.auralis.app.source.SourceService;
+import com.auralis.app.source.SourceView;
 import com.auralis.app.subject.SubjectService;
+import com.auralis.app.subject.SubjectView;
 import com.auralis.app.task.TaskService;
+import com.auralis.app.task.TaskView;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Instant;
 import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
 
 @Service
 public class SyncService {
+    private static final int MAX_SNAPSHOT_PAGE_LIMIT = 500;
 
     private final IdentityService identityService;
     private final ChangeLogService changeLogService;
@@ -73,6 +83,50 @@ public class SyncService {
                 taskService.listIncludingDeleted(userId),
                 relationService.listIncludingDeleted(userId),
                 noteService.listIncludingDeleted(userId));
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public SyncDtos.SnapshotPageResponse snapshotPage(
+            UUID userId, SyncResourceType resourceType, String encodedCursor, int requestedLimit) {
+        if (resourceType == null) {
+            throw new DomainException("VALIDATION_FAILED", "resourceType is required");
+        }
+        int limit = Math.max(1, Math.min(requestedLimit, MAX_SNAPSHOT_PAGE_LIMIT));
+        // Read latestCursor BEFORE the resource query inside REPEATABLE_READ so subsequent pulls never miss concurrent changes.
+        String latestCursor = changeLogService.latestCursor(userId).encode();
+        String scope = "snapshot-" + resourceType.name().toLowerCase(Locale.ROOT);
+        UUID cursorId = encodedCursor == null || encodedCursor.isBlank()
+                ? null
+                : CursorCodec.decode(scope, encodedCursor).id();
+        return switch (resourceType) {
+            case SUBJECT -> pageResponse(latestCursor, resourceType, scope,
+                    subjectService.listSnapshotPage(userId, cursorId, limit + 1), limit, SubjectView::id);
+            case SOURCE -> pageResponse(latestCursor, resourceType, scope,
+                    sourceService.listSnapshotPage(userId, cursorId, limit + 1), limit, SourceView::id);
+            case KNOWLEDGE_BLOCK -> pageResponse(latestCursor, resourceType, scope,
+                    knowledgeBlockService.listSnapshotPage(userId, cursorId, limit + 1), limit, KnowledgeBlockView::id);
+            case TASK -> pageResponse(latestCursor, resourceType, scope,
+                    taskService.listSnapshotPage(userId, cursorId, limit + 1), limit, TaskView::id);
+            case RELATION -> pageResponse(latestCursor, resourceType, scope,
+                    relationService.listSnapshotPage(userId, cursorId, limit + 1), limit, RelationView::id);
+            case NOTE -> pageResponse(latestCursor, resourceType, scope,
+                    noteService.listSnapshotPage(userId, cursorId, limit + 1), limit, NoteView::id);
+        };
+    }
+
+    private <T> SyncDtos.SnapshotPageResponse pageResponse(
+            String latestCursor,
+            SyncResourceType resourceType,
+            String scope,
+            List<T> rows,
+            int limit,
+            java.util.function.Function<T, UUID> idExtractor) {
+        boolean hasMore = rows.size() > limit;
+        List<T> page = hasMore ? rows.subList(0, limit) : rows;
+        String nextCursor = hasMore
+                ? CursorCodec.encode(scope, "", Instant.EPOCH, idExtractor.apply(page.getLast()))
+                : null;
+        return new SyncDtos.SnapshotPageResponse(latestCursor, resourceType, page, nextCursor, hasMore);
     }
 
     @Transactional(readOnly = true)

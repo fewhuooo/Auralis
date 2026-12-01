@@ -104,6 +104,15 @@ public class SubjectService {
     }
 
     @Transactional(readOnly = true)
+    public List<SubjectView> listSnapshotPage(UUID userId, UUID lastId, int limit) {
+        var pageRequest = PageRequest.of(0, Math.max(1, limit));
+        var rows = lastId == null
+                ? subjectRepository.findByUserIdOrderByIdAsc(userId, pageRequest)
+                : subjectRepository.findByUserIdAndIdGreaterThanOrderByIdAsc(userId, lastId, pageRequest);
+        return rows.stream().map(this::view).toList();
+    }
+
+    @Transactional(readOnly = true)
     public SubjectView get(UUID userId, UUID id) {
         return view(active(userId, id));
     }

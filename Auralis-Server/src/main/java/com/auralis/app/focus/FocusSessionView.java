@@ -5,6 +5,7 @@ import java.util.UUID;
 
 public record FocusSessionView(
         UUID id,
+        long userSeq,
         UUID clientSessionId,
         UUID taskId,
         Instant startedAt,

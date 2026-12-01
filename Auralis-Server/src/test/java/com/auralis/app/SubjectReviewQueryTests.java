@@ -220,6 +220,8 @@ class SubjectReviewQueryTests {
         return id;
     }
 
+    private final java.util.concurrent.atomic.AtomicLong reviewSyncSeq = new java.util.concurrent.atomic.AtomicLong(1);
+
     private void insertBlockAndState(UUID userId, UUID subjectId, UUID blockId, UUID parameterSetId, Instant deletedAt) {
         Instant now = Instant.now();
         jdbcTemplate.update(
@@ -227,9 +229,9 @@ class SubjectReviewQueryTests {
                         + "values (?, ?, ?, ?, 'body', 0, ?, ?, ?)",
                 blockId, userId, subjectId, "Block " + blockId, now, now, deletedAt);
         jdbcTemplate.update(
-                "insert into review_states(id, user_id, knowledge_block_id, parameter_set_id, difficulty, stability, due_at, version, created_at, updated_at) "
-                        + "values (?, ?, ?, ?, 5, 1, ?, 0, ?, ?)",
-                UUID.randomUUID(), userId, blockId, parameterSetId, now, now, now);
+                "insert into review_states(id, user_id, knowledge_block_id, parameter_set_id, difficulty, stability, due_at, sync_seq, version, created_at, updated_at) "
+                        + "values (?, ?, ?, ?, 5, 1, ?, ?, 0, ?, ?)",
+                UUID.randomUUID(), userId, blockId, parameterSetId, now, reviewSyncSeq.getAndIncrement(), now, now);
     }
 
     private UUID blockId(long namespace, int group, int sequence) {

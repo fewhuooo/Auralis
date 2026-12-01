@@ -108,6 +108,15 @@ public class RelationService {
     }
 
     @Transactional(readOnly = true)
+    public List<RelationView> listSnapshotPage(UUID userId, UUID lastId, int limit) {
+        var pageRequest = PageRequest.of(0, Math.max(1, limit));
+        var rows = lastId == null
+                ? relationRepository.findByUserIdOrderByIdAsc(userId, pageRequest)
+                : relationRepository.findByUserIdAndIdGreaterThanOrderByIdAsc(userId, lastId, pageRequest);
+        return rows.stream().map(this::view).toList();
+    }
+
+    @Transactional(readOnly = true)
     public RelationView get(UUID userId, UUID id) {
         return view(active(userId, id));
     }

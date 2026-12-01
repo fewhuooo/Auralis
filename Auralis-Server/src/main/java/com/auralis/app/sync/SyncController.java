@@ -5,6 +5,7 @@ import com.auralis.app.shared.security.AuthenticatedUser;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.NotNull;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -49,6 +50,15 @@ public class SyncController {
     @GetMapping("/snapshot")
     public SyncDtos.SnapshotResponse snapshot(@AuthenticationPrincipal AuthenticatedUser principal) {
         return syncService.snapshot(principal.userId());
+    }
+
+    @GetMapping("/snapshot/pages")
+    public SyncDtos.SnapshotPageResponse snapshotPages(
+            @AuthenticationPrincipal AuthenticatedUser principal,
+            @RequestParam @NotNull SyncResourceType resourceType,
+            @RequestParam(required = false) String cursor,
+            @RequestParam(defaultValue = "500") @Min(1) @Max(500) int limit) {
+        return syncService.snapshotPage(principal.userId(), resourceType, cursor, limit);
     }
 
     private SyncDtos.MutationResponse toResponse(SyncDtos.MutationResponse response) {

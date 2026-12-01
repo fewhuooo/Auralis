@@ -69,4 +69,8 @@ public interface KnowledgeBlockRepository extends JpaRepository<KnowledgeBlockEn
             Pageable pageable);
 
     List<KnowledgeBlockEntity> findAllByUserIdOrderByUpdatedAtDescIdAsc(UUID userId);
+
+    List<KnowledgeBlockEntity> findByUserIdOrderByIdAsc(UUID userId, Pageable pageable);
+
+    List<KnowledgeBlockEntity> findByUserIdAndIdGreaterThanOrderByIdAsc(UUID userId, UUID id, Pageable pageable);
 }

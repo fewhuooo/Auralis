@@ -50,5 +50,9 @@ public interface SubjectRepository extends JpaRepository<SubjectEntity, UUID> {
 
     List<SubjectEntity> findAllByUserIdOrderBySortKeyAscUpdatedAtDescIdAsc(UUID userId);
 
+    List<SubjectEntity> findByUserIdOrderByIdAsc(UUID userId, Pageable pageable);
+
+    List<SubjectEntity> findByUserIdAndIdGreaterThanOrderByIdAsc(UUID userId, UUID id, Pageable pageable);
+
     boolean existsByUserIdAndNameIgnoreCaseAndDeletedAtIsNull(UUID userId, String name);
 }

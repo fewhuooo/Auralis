@@ -246,16 +246,16 @@ class SubjectStatsTests {
         insertBlock(owner.userId(), subjectId, masteredBlockId, now, false);
 
         jdbcTemplate.update(
-                "insert into review_states(id, user_id, knowledge_block_id, parameter_set_id, difficulty, stability, due_at, needs_learning, mastered, pending_review_id, version, created_at, updated_at) "
-                        + "values (?, ?, ?, ?, 5, 1, ?, false, false, ?, 0, ?, ?)",
+                "insert into review_states(id, user_id, knowledge_block_id, parameter_set_id, difficulty, stability, due_at, needs_learning, mastered, pending_review_id, sync_seq, version, created_at, updated_at) "
+                        + "values (?, ?, ?, ?, 5, 1, ?, false, false, ?, 1, 0, ?, ?)",
                 UUID.randomUUID(), owner.userId(), pendingBlockId, parameterSetId, futureDue, UUID.randomUUID(), now, now);
         jdbcTemplate.update(
-                "insert into review_states(id, user_id, knowledge_block_id, parameter_set_id, difficulty, stability, due_at, needs_learning, mastered, pending_review_id, version, created_at, updated_at) "
-                        + "values (?, ?, ?, ?, 5, 1, ?, false, false, null, 0, ?, ?)",
+                "insert into review_states(id, user_id, knowledge_block_id, parameter_set_id, difficulty, stability, due_at, needs_learning, mastered, pending_review_id, sync_seq, version, created_at, updated_at) "
+                        + "values (?, ?, ?, ?, 5, 1, ?, false, false, null, 2, 0, ?, ?)",
                 UUID.randomUUID(), owner.userId(), futureBlockId, parameterSetId, futureDue, now, now);
         jdbcTemplate.update(
-                "insert into review_states(id, user_id, knowledge_block_id, parameter_set_id, difficulty, stability, due_at, needs_learning, mastered, stable_success_count, pending_review_id, version, created_at, updated_at) "
-                        + "values (?, ?, ?, ?, 5, 1, ?, false, true, 3, null, 0, ?, ?)",
+                "insert into review_states(id, user_id, knowledge_block_id, parameter_set_id, difficulty, stability, due_at, needs_learning, mastered, stable_success_count, pending_review_id, sync_seq, version, created_at, updated_at) "
+                        + "values (?, ?, ?, ?, 5, 1, ?, false, true, 3, null, 3, 0, ?, ?)",
                 UUID.randomUUID(), owner.userId(), masteredBlockId, parameterSetId, now.minusSeconds(3600), now, now);
 
         JsonNode overview = stats(owner, subjectId, 7, "UTC").path("overview");
@@ -296,12 +296,14 @@ class SubjectStatsTests {
                 blockId, userId, subjectId, "Stats block " + blockId, createdAt, createdAt, deletedAt);
     }
 
+    private final java.util.concurrent.atomic.AtomicLong nextReviewSyncSeq = new java.util.concurrent.atomic.AtomicLong(1);
+
     private void insertReviewState(UUID userId, UUID blockId, UUID parameterSetId, Instant dueAt) {
         Instant now = Instant.now();
         jdbcTemplate.update(
-                "insert into review_states(id, user_id, knowledge_block_id, parameter_set_id, difficulty, stability, due_at, version, created_at, updated_at) "
-                        + "values (?, ?, ?, ?, 5, 1, ?, 0, ?, ?)",
-                UUID.randomUUID(), userId, blockId, parameterSetId, dueAt, now, now);
+                "insert into review_states(id, user_id, knowledge_block_id, parameter_set_id, difficulty, stability, due_at, sync_seq, version, created_at, updated_at) "
+                        + "values (?, ?, ?, ?, 5, 1, ?, ?, 0, ?, ?)",
+                UUID.randomUUID(), userId, blockId, parameterSetId, dueAt, nextReviewSyncSeq.getAndIncrement(), now, now);
     }
 
     private void insertReview(UUID userId, UUID blockId, String rating, Instant reviewedAt) {

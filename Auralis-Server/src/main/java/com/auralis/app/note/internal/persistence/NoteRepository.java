@@ -85,4 +85,8 @@ public interface NoteRepository extends JpaRepository<NoteEntity, UUID> {
             Pageable pageable);
 
     List<NoteEntity> findAllByUserIdOrderByUpdatedAtDescIdAsc(UUID userId);
+
+    List<NoteEntity> findByUserIdOrderByIdAsc(UUID userId, Pageable pageable);
+
+    List<NoteEntity> findByUserIdAndIdGreaterThanOrderByIdAsc(UUID userId, UUID id, Pageable pageable);
 }

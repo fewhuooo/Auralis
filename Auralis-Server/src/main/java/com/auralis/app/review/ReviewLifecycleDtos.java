@@ -95,4 +95,12 @@ public final class ReviewLifecycleDtos {
             effectiveReviews = List.copyOf(effectiveReviews);
         }
     }
+
+    public record LifecycleChangeItem(long seq, LifecycleHistory history) { }
+
+    public record LifecycleChangesResponse(List<LifecycleChangeItem> items, long nextSeq, boolean hasMore) {
+        public LifecycleChangesResponse {
+            items = items == null ? List.of() : List.copyOf(items);
+        }
+    }
 }

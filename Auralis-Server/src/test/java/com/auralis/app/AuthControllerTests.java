@@ -697,10 +697,11 @@ class AuthControllerTests {
         UUID overviewResultId = UUID.randomUUID();
         UUID overviewWriteReceiptId = UUID.randomUUID();
         jdbcTemplate.update("insert into focus_sessions "
-                        + "(id, user_id, client_session_id, task_id, started_at, ended_at, duration_seconds, completed) "
-                        + "values (?, ?, ?, ?, ?, ?, 120, false)",
+                        + "(id, user_id, user_seq, client_session_id, task_id, started_at, ended_at, duration_seconds, completed) "
+                        + "values (?, ?, 1, ?, ?, ?, ?, 120, false)",
                 focusSessionId, userId, UUID.randomUUID(), taskId,
                 Instant.parse("2026-09-01T10:00:00Z"), Instant.parse("2026-09-01T10:02:00Z"));
+        jdbcTemplate.update("insert into review_sync_high_water (user_id, seq) values (?, 1)", userId);
         jdbcTemplate.update("insert into overview_results "
                         + "(id, user_id, scope_type, scope_id, subject_id, source_id, ingestion_revision, "
                         + "version, outline_version, summary_version, title, schema_version, outline, summary, "
@@ -740,6 +741,8 @@ class AuthControllerTests {
                 overviewResultId)).isZero();
         assertThat(jdbcTemplate.queryForObject("select count(*) from overview_write_receipts where id = ?", Integer.class,
                 overviewWriteReceiptId)).isZero();
+        assertThat(jdbcTemplate.queryForObject("select count(*) from review_sync_high_water where user_id = ?",
+                Integer.class, userId)).isZero();
         assertThat(jdbcTemplate.queryForObject(
                 "select status from account_deletion_jobs where id = ?", String.class, UUID.fromString(jobId)))
                 .isEqualTo("COMPLETED");

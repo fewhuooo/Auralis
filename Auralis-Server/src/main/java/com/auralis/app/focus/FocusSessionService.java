@@ -3,30 +3,37 @@ package com.auralis.app.focus;
 import com.auralis.app.focus.internal.persistence.FocusSessionEntity;
 import com.auralis.app.focus.internal.persistence.FocusSessionRepository;
 import com.auralis.app.identity.IdentityService;
+import com.auralis.app.shared.domain.FocusSessionRecordedEvent;
 import com.auralis.app.shared.error.DomainException;
 import com.auralis.app.task.TaskService;
+import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 
 @Service
 public class FocusSessionService {
     private static final Duration FUTURE_TOLERANCE = Duration.ofMinutes(5);
+    private static final int MAX_PAGE_LIMIT = 500;
 
     private final FocusSessionRepository repository;
     private final IdentityService identityService;
     private final TaskService taskService;
+    private final ApplicationEventPublisher eventPublisher;
     private final Clock clock;
 
     public FocusSessionService(FocusSessionRepository repository, IdentityService identityService,
-                               TaskService taskService, Clock clock) {
+                               TaskService taskService, ApplicationEventPublisher eventPublisher, Clock clock) {
         this.repository = repository;
         this.identityService = identityService;
         this.taskService = taskService;
+        this.eventPublisher = eventPublisher;
         this.clock = clock;
     }
 
@@ -51,7 +58,22 @@ public class FocusSessionService {
                 throw new DomainException("RESOURCE_NOT_FOUND", "Task was not found");
             }
         }
-        return view(repository.saveAndFlush(new FocusSessionEntity(UUID.randomUUID(), userId, command)));
+        long nextSeq = repository.findMaxUserSeqByUserId(userId) + 1L;
+        FocusSessionEntity saved = repository.saveAndFlush(new FocusSessionEntity(UUID.randomUUID(), userId, nextSeq, command));
+        eventPublisher.publishEvent(new FocusSessionRecordedEvent(
+                userId, saved.getId(), saved.getUserSeq(), saved.getCreatedAt()));
+        return view(saved);
+    }
+
+    @Transactional(readOnly = true)
+    public FocusSessionPage listAfterSeq(UUID userId, long afterSeq, int requestedLimit) {
+        int limit = Math.max(1, Math.min(requestedLimit, MAX_PAGE_LIMIT));
+        List<FocusSessionEntity> rows = repository.findByUserIdAndUserSeqGreaterThanOrderByUserSeqAsc(
+                userId, afterSeq, PageRequest.of(0, limit + 1));
+        boolean hasMore = rows.size() > limit;
+        List<FocusSessionEntity> page = hasMore ? rows.subList(0, limit) : rows;
+        long nextSeq = page.isEmpty() ? afterSeq : page.getLast().getUserSeq();
+        return new FocusSessionPage(page.stream().map(this::view).toList(), nextSeq, hasMore);
     }
 
     private void validateTime(FocusSessionCommand command) {
@@ -73,7 +95,7 @@ public class FocusSessionService {
     }
 
     private FocusSessionView view(FocusSessionEntity entity) {
-        return new FocusSessionView(entity.getId(), entity.getClientSessionId(), entity.getTaskId(),
+        return new FocusSessionView(entity.getId(), entity.getUserSeq(), entity.getClientSessionId(), entity.getTaskId(),
                 entity.getStartedAt(), entity.getEndedAt(), entity.getDurationSeconds(), entity.isCompleted(), entity.getCreatedAt());
     }
 }

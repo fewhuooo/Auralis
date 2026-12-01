@@ -80,6 +80,10 @@ public interface SourceRepository extends JpaRepository<SourceEntity, UUID> {
 
     List<SourceEntity> findAllByUserIdOrderByUpdatedAtDescIdAsc(UUID userId);
 
+    List<SourceEntity> findByUserIdOrderByIdAsc(UUID userId, Pageable pageable);
+
+    List<SourceEntity> findByUserIdAndIdGreaterThanOrderByIdAsc(UUID userId, UUID id, Pageable pageable);
+
     List<SourceEntity> findAllByDeletedAtBefore(Instant cutoff);
 
     boolean existsByAssetIdAndDeletedAtIsNull(UUID assetId);

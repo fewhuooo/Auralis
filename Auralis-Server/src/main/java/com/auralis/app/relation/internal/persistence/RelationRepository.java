@@ -56,6 +56,10 @@ public interface RelationRepository extends JpaRepository<RelationEntity, UUID> 
 
     List<RelationEntity> findAllByUserIdOrderByUpdatedAtDescIdAsc(UUID userId);
 
+    List<RelationEntity> findByUserIdOrderByIdAsc(UUID userId, Pageable pageable);
+
+    List<RelationEntity> findByUserIdAndIdGreaterThanOrderByIdAsc(UUID userId, UUID id, Pageable pageable);
+
     @Query("""
             select count(r) > 0 from RelationEntity r
             where r.userId = :userId and r.deletedAt is null and r.type = :type
