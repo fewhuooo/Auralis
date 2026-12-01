@@ -582,7 +582,7 @@ export class ReviewRepository {
         const lockedKb = await this.getKbResource(this.db, userId, kbId)
         let lockedSubject = null
         if (lockedKb) {
-          const subjectId = JSON.parse(lockedKb.payload).subject_id || JSON.parse(lockedKb.payload).subjectId
+          const subjectId = JSON.parse(lockedKb.payload).subjectId
           if (subjectId) lockedSubject = await this.getSubjectResource(this.db, userId, subjectId)
         }
         return operation(this.db, lockedRecord, lockedKb, lockedSubject)
@@ -624,7 +624,7 @@ export class ReviewRepository {
       let subjectResource = null
       if (kbResource) {
         const payload = JSON.parse(kbResource.payload)
-        const subjectId = payload.subject_id || payload.subjectId
+        const subjectId = payload.subjectId
         if (subjectId) {
           subjectResource = await this.getSubjectResource(tx, userId, subjectId)
         }

@@ -76,8 +76,9 @@ function classifyStatus(error: unknown): number | null {
 
 async function currentContentHash(payload: Record<string, unknown>): Promise<string | null> {
   if (typeof payload.content === 'string') return sha256Hex(payload.content)
-  const value = payload.content_hash ?? payload.contentHash
-  return typeof value === 'string' && /^[0-9a-f]{64}$/i.test(value) ? value.toLowerCase() : null
+  return typeof payload.contentHash === 'string' && /^[0-9a-f]{64}$/i.test(payload.contentHash)
+    ? payload.contentHash.toLowerCase()
+    : null
 }
 
 function stableJson(value: unknown): string {
@@ -311,7 +312,7 @@ export class ReviewSyncService {
       if (await this.repository.hasUnresolvedCoreMutation(tx, userId, kbId)) return
 
       const payload = JSON.parse(kbResource.payload) as Record<string, unknown>
-      const actualSubjectId = payload.subject_id ?? payload.subjectId
+      const actualSubjectId = payload.subjectId
       const actualHash = await currentContentHash(payload)
       if (actualSubjectId !== subjectId || !actualHash
         || Number(kbResource.version) !== history.knowledgeBlockVersion
@@ -383,7 +384,7 @@ export class ReviewSyncService {
         || !kbResource || kbResource.deleted_at || !subjectResource || subjectResource.deleted_at) return
       if (await this.repository.hasUnresolvedCoreMutation(tx, userId, kbId)) return
       const payload = JSON.parse(kbResource.payload) as Record<string, unknown>
-      const actualSubjectId = payload.subject_id ?? payload.subjectId
+      const actualSubjectId = payload.subjectId
       const actualHash = await currentContentHash(payload)
       if (actualSubjectId !== subjectId || !actualHash
         || Number(kbResource.version) !== history.knowledgeBlockVersion
@@ -648,7 +649,7 @@ export class ReviewSyncService {
           || !kbResource || kbResource.deleted_at || !subjectResource || subjectResource.deleted_at) return false
         if (await this.repository.hasUnresolvedCoreMutation(tx, userId, kbId)) return false
         const corePayload = JSON.parse(kbResource.payload) as Record<string, unknown>
-        const actualSubjectId = corePayload.subject_id ?? corePayload.subjectId
+        const actualSubjectId = corePayload.subjectId
         const actualHash = await currentContentHash(corePayload)
         if (actualSubjectId !== subjectId || kbResource.version !== history.knowledgeBlockVersion
           || kbResource.version < Number(intent.payload.knowledgeBlockVersion)
@@ -672,7 +673,7 @@ export class ReviewSyncService {
           if (!latest || !latest.prepared || latest.status !== 'inflight' || stableJson(latest.payload) !== stableJson(intent.payload)
             || !kbResource || kbResource.deleted_at || !subjectResource || subjectResource.deleted_at) return
           const corePayload = JSON.parse(kbResource.payload) as Record<string, unknown>
-          const actualSubjectId = corePayload.subject_id ?? corePayload.subjectId
+          const actualSubjectId = corePayload.subjectId
           const actualHash = await currentContentHash(corePayload)
           if (!actualHash || actualSubjectId !== subjectId
             || kbResource.version !== history.knowledgeBlockVersion
@@ -749,7 +750,7 @@ export class ReviewSyncService {
             ])
             if (!kbResource || kbResource.deleted_at || !subjectResource || subjectResource.deleted_at) return
             const corePayload = JSON.parse(kbResource.payload) as Record<string, unknown>
-            const actualSubjectId = corePayload.subject_id ?? corePayload.subjectId
+            const actualSubjectId = corePayload.subjectId
             const actualHash = await currentContentHash(corePayload)
             if (actualSubjectId !== subjectId || !actualHash
               || kbResource.version !== history.knowledgeBlockVersion

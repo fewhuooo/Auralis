@@ -944,21 +944,15 @@ export class LocalRepository {
     const ownedSubjectId = (value: unknown): string | null => {
       if (!value || typeof value !== 'object' || Array.isArray(value)) return null
       const record = value as Record<string, unknown>
-      if (typeof record.subjectId === 'string') return record.subjectId
-      if (typeof record.subject_id === 'string') return record.subject_id
-      return null
+      return typeof record.subjectId === 'string' ? record.subjectId : null
     }
     const relationTouchesEndpoints = (value: unknown, endpoints: ReadonlySet<string>): boolean => {
       if (!value || typeof value !== 'object' || Array.isArray(value)) return false
       const record = value as Record<string, unknown>
-      const sourceType = record.sourceType ?? record.source_type
-      const sourceId = record.sourceId ?? record.source_id
-      const targetType = record.targetType ?? record.target_type
-      const targetId = record.targetId ?? record.target_id
-      const sourceMatched = typeof sourceType === 'string' && typeof sourceId === 'string'
-        && endpoints.has(endpointKey(sourceType, sourceId))
-      const targetMatched = typeof targetType === 'string' && typeof targetId === 'string'
-        && endpoints.has(endpointKey(targetType, targetId))
+      const sourceMatched = typeof record.sourceType === 'string' && typeof record.sourceId === 'string'
+        && endpoints.has(endpointKey(record.sourceType, record.sourceId))
+      const targetMatched = typeof record.targetType === 'string' && typeof record.targetId === 'string'
+        && endpoints.has(endpointKey(record.targetType, record.targetId))
       return sourceMatched || targetMatched
     }
     const selectImpactedEntities = <T extends LocalEntity<unknown>>(entities: T[]): T[] => {
@@ -1853,7 +1847,7 @@ export class LocalRepository {
       )
       const row = rows[0]
       return row
-        ? { cursor: row.cursor == null ? null : String(row.cursor), resetRequired: Boolean(row.reset_required), schemaVersion: Number(row.schema_version ?? 2) }
+        ? { cursor: row.cursor == null ? null : String(row.cursor), resetRequired: Boolean(row.reset_required), schemaVersion: Number(row.schema_version ?? LOCAL_SCHEMA_VERSION) }
         : { ...DEFAULT_SYNC_STATE }
     }
     return clone(this.readBrowserState().sync)

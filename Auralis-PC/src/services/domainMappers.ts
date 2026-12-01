@@ -113,8 +113,6 @@ export interface NoteModel {
   createdAt?: string
   updatedAt?: string
   deletedAt: string | null
-  serverSourceId?: string
-  localSourceId?: string
 }
 
 export interface ReviewStateModel {
@@ -148,10 +146,6 @@ export interface SubjectDtoLike {
   createdAt?: string
   updatedAt?: string
   deletedAt?: string | null
-  serverSourceId?: string
-  server_source_id?: string
-  localSourceId?: string
-  local_source_id?: string
 }
 
 export interface SourceDtoLike {
@@ -173,9 +167,7 @@ export interface SourceDtoLike {
   updatedAt?: string
   deletedAt?: string | null
   serverSourceId?: string
-  server_source_id?: string
   localSourceId?: string
-  local_source_id?: string
 }
 
 export interface KnowledgeBlockDtoLike {
@@ -189,10 +181,6 @@ export interface KnowledgeBlockDtoLike {
   createdAt?: string
   updatedAt?: string
   deletedAt?: string | null
-  serverSourceId?: string
-  server_source_id?: string
-  localSourceId?: string
-  local_source_id?: string
 }
 
 export interface AssetDtoLike {
@@ -237,10 +225,6 @@ export interface NoteDtoLike {
   createdAt?: string
   updatedAt?: string
   deletedAt?: string | null
-  serverSourceId?: string
-  server_source_id?: string
-  localSourceId?: string
-  local_source_id?: string
 }
 
 export interface ReviewStateDtoLike {
@@ -294,8 +278,8 @@ function fileTypeForSource(view: SourceDtoLike): string {
 
 export function mapSourceView(view: SourceDtoLike): SourceFileModel {
   const name = view.title || '未命名资料'
-  const serverSourceId = view.serverSourceId || view.server_source_id
-  const localSourceId = view.localSourceId || view.local_source_id
+  const serverSourceId = view.serverSourceId
+  const localSourceId = view.localSourceId
   return {
     id: requiredId(view.id, 'Source'),
     subjectId: view.subjectId || '',

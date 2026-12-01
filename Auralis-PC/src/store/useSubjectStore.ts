@@ -31,8 +31,7 @@ function asRecord(value: unknown): Record<string, unknown> | null {
 }
 
 function recordSubjectId(value: unknown): unknown {
-  const record = asRecord(value)
-  return record?.subjectId ?? record?.subject_id
+  return asRecord(value)?.subjectId
 }
 
 interface AuthScopeSnapshot {
@@ -131,7 +130,7 @@ export const useSubjectStore = defineStore('subject', () => {
             id: row.id,
             subjectId: typeof recordSubjectId(val) === 'string' ? String(recordSubjectId(val)) : undefined,
             deletedAt: row.deletedAt,
-            type: (val?.type ?? val?.sourceType) as string | undefined,
+            type: typeof val?.type === 'string' ? val.type : undefined,
             localSourceId: typeof val?.localSourceId === 'string'
               ? val.localSourceId
               : (rawId && rawId !== row.id ? rawId : undefined),

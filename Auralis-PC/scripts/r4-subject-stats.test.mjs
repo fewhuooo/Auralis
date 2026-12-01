@@ -1115,7 +1115,7 @@ test('statsMetrics unifies largest-remainder mastery rounding, floored focus dur
   const deduped = dedupeActiveSubjectSources([
     { id: 'src-local-1', subjectId: 'sub-a', type: 'FILE', serverSourceId: 'srv-1' },
     { id: 'srv-1', subjectId: 'sub-a', type: 'FILE' },
-    { id: 'src-alias-2', subjectId: 'sub-a', type: 'url', local_source_id: 'src-local-1' },
+    { id: 'src-alias-2', subjectId: 'sub-a', type: 'url', localSourceId: 'src-local-1' },
     { id: 'src-deleted', subjectId: 'sub-a', type: 'FILE', deletedAt: '2026-11-30T00:00:00Z' },
     { id: 'src-unknown', subjectId: 'sub-a', type: 'NOTE' },
     { id: 'src-other-sub', subjectId: 'sub-b', type: 'TEXT' },

@@ -509,15 +509,6 @@ export const useChatStore = defineStore('chat', () => {
     activeSessionId.value = sessionId
     const isCurrent = conversationGuard()
 
-    if (!session.chatSupported || session.chatProtocolVersion !== 1) {
-      messages.value = []
-      activeRun.value = null
-      isStreaming.value = false
-      lastError.value = '此历史会话不可继续。请开始新会话。'
-      lastErrorCode.value = 'CHAT_PROTOCOL_UNSUPPORTED'
-      return messages.value
-    }
-
     const detail = await getConversation(session.remoteId)
     if (!isCurrent()) throw new SyncScopeChangedError()
     if (detail.chatScopeState) {
@@ -653,9 +644,7 @@ export const useChatStore = defineStore('chat', () => {
         await loadSessions().catch(() => undefined)
         if (!isCurrent()) throw new SyncScopeChangedError()
       }
-      const existing = sessions.value.find(
-        (session) => session.id === mappedId && session.chatSupported && session.chatProtocolVersion === 1
-      )
+      const existing = sessions.value.find((session) => session.id === mappedId)
       if (existing) {
         return loadMessages(existing.id).then(() => existing.id)
       }
@@ -701,8 +690,8 @@ export const useChatStore = defineStore('chat', () => {
     requestId = uuidv7()
   ): ChatMessage {
     const session = activeSession.value
-    if (!session || !session.chatSupported || session.chatProtocolVersion !== 1) {
-      throw new Error('Select a protocol-1 conversation first')
+    if (!session) {
+      throw new Error('Select a conversation first')
     }
     const message: ChatMessage = {
       id,

@@ -1,5 +1,4 @@
 import {
-  isDocumentCacheReceiptV1,
   isLocalCacheReceiptV1,
   documentLocalCacheBind,
   type DocumentCacheReceipt,
@@ -127,7 +126,7 @@ function staleFailurePhase(phase: DocumentProcessingJob['phase']): 'FAILED_LOCAL
   return isUploadPhase(phase) ? 'FAILED_SERVER' : 'FAILED_LOCAL'
 }
 
-function legacyCacheId(job: DocumentProcessingJob): string | null {
+function validatedJobCacheId(job: DocumentProcessingJob): string | null {
   return validatedDocumentCacheId(job.payloadCacheId, job.payloadReceipt?.cacheId)
 }
 
@@ -266,7 +265,7 @@ export class SourceJobScheduler {
     const remainingJobs = (await this.repository.list()).filter((job) => job.sourceId === sourceId)
     for (const job of remainingJobs) {
       try {
-        const cacheId = legacyCacheId(job)
+        const cacheId = validatedJobCacheId(job)
         if (cacheId) await this.deleteCache?.(cacheId)
         await this.repository.remove(job.jobId)
       } catch (error) {
@@ -384,7 +383,7 @@ export class SourceJobScheduler {
       await this.notifyJobChanged()
     }
     try {
-      legacyCacheId(job)
+      validatedJobCacheId(job)
     } catch (error) {
       const reason = error instanceof Error && error.message === 'DOCUMENT_CACHE_OWNERSHIP_MISMATCH'
         ? 'DOCUMENT_CACHE_OWNERSHIP_MISMATCH'
@@ -412,39 +411,6 @@ export class SourceJobScheduler {
       })
     }
     if (job.phase === 'FAILED_LOCAL' || job.phase === 'FAILED_SERVER') return { status: job.phase, jobId: job.jobId }
-
-    // Receipts produced before schema v1 are not uploadable. Rebuild exactly
-    // once, after deleting only the derived encrypted cache and before any
-    // server intent is created.
-    if (job.payloadReceipt && !isDocumentCacheReceiptV1(job.payloadReceipt)) {
-      try {
-        const cacheId = legacyCacheId(job)
-        if (cacheId) await this.deleteCache?.(cacheId)
-        job = await this.repository.transition(job.jobId, 'QUEUED', {
-          attempt: 0,
-          payloadCacheId: null,
-          payloadReceipt: null,
-          errorCode: null,
-          errorDetail: null,
-        })
-      } catch (error) {
-        const current = await this.repository.get(job.jobId)
-        if (current && !TERMINAL_PHASES.has(current.phase)) {
-          await this.repository.transition(job.jobId, 'FAILED_LOCAL', {
-            payloadCacheId: current.payloadCacheId,
-            payloadReceipt: current.payloadReceipt,
-            errorCode: error instanceof Error && error.message === 'DOCUMENT_CACHE_OWNERSHIP_MISMATCH'
-              ? 'DOCUMENT_CACHE_OWNERSHIP_MISMATCH'
-              : 'DOCUMENT_LEGACY_CACHE_REBUILD_FAILED',
-            errorDetail: 'Legacy document cache could not be safely rebuilt',
-          })
-        }
-        const reason = error instanceof Error && error.message === 'DOCUMENT_CACHE_OWNERSHIP_MISMATCH'
-          ? 'DOCUMENT_CACHE_OWNERSHIP_MISMATCH'
-          : 'DOCUMENT_LEGACY_CACHE_REBUILD_FAILED'
-        return { status: 'FAILED_LOCAL', jobId: job.jobId, reason }
-      }
-    }
 
     if (
       localRecord
@@ -689,7 +655,7 @@ export class SourceJobScheduler {
   private async supersedeStaleJobs(jobs: DocumentProcessingJob[], sourceId: string, revision: string): Promise<void> {
     for (const job of jobs.filter((candidate) => candidate.sourceId === sourceId && candidate.ingestionRevision !== revision)) {
       try {
-        const cacheId = legacyCacheId(job)
+        const cacheId = validatedJobCacheId(job)
         if (cacheId) await this.deleteCache?.(cacheId)
         if (TERMINAL_PHASES.has(job.phase)) {
           await this.repository.transition(job.jobId, job.phase, {
@@ -725,7 +691,7 @@ export class SourceJobScheduler {
   }
 
   private async cleanupDerivedCache(job: DocumentProcessingJob): Promise<void> {
-    const cacheId = legacyCacheId(job)
+    const cacheId = validatedJobCacheId(job)
     if (!cacheId || !this.deleteCache) return
     await this.deleteCache(cacheId)
     await this.repository.transition(job.jobId, job.phase, {

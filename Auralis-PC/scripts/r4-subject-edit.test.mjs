@@ -1044,12 +1044,12 @@ test('SubjectHall delete impact summary isolates active linked sources, blocks, 
 
   await fixture.repo.upsert('SOURCE', 'src-target-1', { id: 'src-target-1', subjectId: fixture.subjectId, type: 'FILE', serverSourceId: 'src-srv-alias' }, { version: 1, syncStatus: 'synced' })
   await fixture.repo.upsert('SOURCE', 'src-srv-alias', { id: 'src-srv-alias', subjectId: fixture.subjectId, type: 'FILE' }, { version: 1, syncStatus: 'synced' })
-  await fixture.repo.upsert('SOURCE', 'src-target-2', { id: 'src-target-2', subject_id: fixture.subjectId }, { version: 1, syncStatus: 'synced' })
+  await fixture.repo.upsert('SOURCE', 'src-target-2', { id: 'src-target-2', subjectId: fixture.subjectId }, { version: 1, syncStatus: 'synced' })
   await fixture.repo.upsert('SOURCE', 'src-target-deleted', { id: 'src-target-deleted', subjectId: fixture.subjectId }, { version: 1, deletedAt, syncStatus: 'synced' })
   await fixture.repo.upsert('SOURCE', 'src-other', { id: 'src-other', subjectId: otherSubjectId }, { version: 1, syncStatus: 'synced' })
 
   await fixture.repo.upsert('KNOWLEDGE_BLOCK', 'kb-target-1', { id: 'kb-target-1', subjectId: fixture.subjectId }, { version: 1, syncStatus: 'synced' })
-  await fixture.repo.upsert('KNOWLEDGE_BLOCK', 'kb-target-2', { id: 'kb-target-2', subject_id: fixture.subjectId }, { version: 1, syncStatus: 'synced' })
+  await fixture.repo.upsert('KNOWLEDGE_BLOCK', 'kb-target-2', { id: 'kb-target-2', subjectId: fixture.subjectId }, { version: 1, syncStatus: 'synced' })
   await fixture.repo.upsert('KNOWLEDGE_BLOCK', 'kb-target-3', { id: 'kb-target-3', subjectId: fixture.subjectId }, { version: 1, syncStatus: 'synced' })
   await fixture.repo.upsert('KNOWLEDGE_BLOCK', 'kb-target-deleted', { id: 'kb-target-deleted', subjectId: fixture.subjectId }, { version: 1, deletedAt, syncStatus: 'synced' })
   await fixture.repo.upsert('KNOWLEDGE_BLOCK', 'kb-other', { id: 'kb-other', subjectId: otherSubjectId }, { version: 1, syncStatus: 'synced' })
@@ -1061,7 +1061,7 @@ test('SubjectHall delete impact summary isolates active linked sources, blocks, 
   await fixture.repo.upsert('TASK', 'task-other-2', { id: 'task-other-2', subjectId: otherSubjectId }, { version: 1, syncStatus: 'synced' })
 
   await fixture.repo.upsert('NOTE', 'note-target-1', { id: 'note-target-1', subjectId: fixture.subjectId }, { version: 1, syncStatus: 'synced' })
-  await fixture.repo.upsert('NOTE', 'note-target-2', { id: 'note-target-2', subject_id: fixture.subjectId }, { version: 1, syncStatus: 'synced' })
+  await fixture.repo.upsert('NOTE', 'note-target-2', { id: 'note-target-2', subjectId: fixture.subjectId }, { version: 1, syncStatus: 'synced' })
   await fixture.repo.upsert('NOTE', 'note-target-deleted', { id: 'note-target-deleted', subjectId: fixture.subjectId }, { version: 1, deletedAt, syncStatus: 'synced' })
   await fixture.repo.upsert('NOTE', 'note-other', { id: 'note-other', subjectId: otherSubjectId }, { version: 1, syncStatus: 'synced' })
 

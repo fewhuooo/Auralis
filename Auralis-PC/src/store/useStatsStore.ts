@@ -310,11 +310,7 @@ export const useStatsStore = defineStore('stats', () => {
     const createdByDate = new Map(weekDates.map((date) => [date, 0]))
     for (const row of blockRows) {
       if (row.deletedAt || !row.value) continue
-      const createdRaw = typeof row.value.createdAt === 'string'
-        ? row.value.createdAt
-        : typeof row.value.created_at === 'string'
-          ? row.value.created_at
-          : null
+      const createdRaw = typeof row.value.createdAt === 'string' ? row.value.createdAt : null
       if (!createdRaw) continue
       const parsed = new Date(createdRaw)
       if (!Number.isFinite(parsed.getTime())) continue

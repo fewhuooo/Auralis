@@ -12,23 +12,6 @@ export class ApiProblemError extends Error {
   }
 }
 
-function isLegacyResponseEnvelope(value: unknown): boolean {
-  if (!value || typeof value !== 'object') return false;
-  const candidate = value as Record<string, unknown>;
-  return candidate.code === 200 && Object.prototype.hasOwnProperty.call(candidate, 'data');
-}
-
-export function assertDirectDto<T>(value: T): T {
-  if (isLegacyResponseEnvelope(value)) {
-    throw new ApiProblemError({
-      title: 'Legacy response envelope is not supported',
-      status: 500,
-      detail: 'The API must return a direct DTO.',
-    });
-  }
-  return value;
-}
-
 interface FailedResponse {
   response?: {
     status?: unknown;

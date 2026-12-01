@@ -678,9 +678,9 @@ const initialRatings: Array<{ value: LifecycleRating; label: string }> = [
   { value: 'AGAIN', label: '忘记了' },
 ]
 
-function categoryFor(blockId: string): 'pending-learning' | 'reviewing' | 'mastered' {
+function categoryFor(blockId: string): 'learning' | 'reviewing' | 'mastered' {
   const state = stateById.value.get(blockId)
-  if (!state || state.needsLearning) return 'pending-learning'
+  if (!state || state.needsLearning) return 'learning'
   if (state.mastered) return 'mastered'
   return 'reviewing'
 }
@@ -692,7 +692,7 @@ const pendingReviewIds = computed(() => new Set(activeBlocks.value.flatMap((bloc
 })))
 
 const counts = computed(() => {
-  const pendingLearning = activeBlocks.value.filter((block) => categoryFor(block.id) === 'pending-learning').length
+  const pendingLearning = activeBlocks.value.filter((block) => categoryFor(block.id) === 'learning').length
   const reviewingBlocks = activeBlocks.value.filter((block) => categoryFor(block.id) === 'reviewing')
   const mastered = activeBlocks.value.filter((block) => categoryFor(block.id) === 'mastered').length
   const due = reviewingBlocks.filter((block) => {
@@ -707,7 +707,7 @@ const counts = computed(() => {
 const learningBlocks = computed(() => {
   if (!statesLoaded.value) return []
   return activeBlocks.value.filter((block) => {
-    return categoryFor(block.id) === 'pending-learning'
+    return categoryFor(block.id) === 'learning'
   })
 })
 
@@ -731,7 +731,7 @@ const canStartLearning = computed(() => {
 const voluntaryReviewBlocks = computed(() => {
   if (!statesLoaded.value) return []
   return activeBlocks.value.filter((block) => {
-    if (categoryFor(block.id) === 'pending-learning') return false
+    if (categoryFor(block.id) === 'learning') return false
     return stateById.value.get(block.id)?.knowledgeBlockVersion === block.version
   })
 })
@@ -960,7 +960,7 @@ async function startVoluntaryReview(): Promise<void> {
     return
   }
   if (!voluntaryReviewBlocks.value.length) {
-    localActionError.value = activeBlocks.value.some((block) => categoryFor(block.id) !== 'pending-learning')
+    localActionError.value = activeBlocks.value.some((block) => categoryFor(block.id) !== 'learning')
       ? '当前已学习知识块版本尚未与复习状态同步，请先同步后再自测。'
       : '当前学科暂无可供自主抽查复习的知识块。'
     return

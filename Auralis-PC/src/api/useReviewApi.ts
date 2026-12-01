@@ -119,12 +119,6 @@ export type LifecycleHistoryResponse = Omit<GeneratedLifecycleHistory, 'state' |
   effectiveReviews: LifecycleEffectiveReviewHistoryView[]
 }
 
-export interface SubjectReviewStatesQuery {
-  subjectId: string
-  cursor?: string
-  limit?: number
-}
-
 function scopedConfig(scope?: SyncRequestScopeTicket): SyncScopedAxiosRequestConfig | undefined {
   return scope ? { __auralisSyncScope: scope } : undefined
 }

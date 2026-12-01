@@ -21,8 +21,4 @@ test('chat sessions persist across file switches and restore full history from c
   // Switching files updates readingContext but preserves active session
   assert.match(workspace, /selectedAiSourceIds\.value\s*=\s*\[id\]/)
   assert.match(workspace, /aiReferenceScope\.value\s*=\s*'AUTO'/)
-
-  // Unsupported legacy protocol handling
-  assert.match(store, /CHAT_PROTOCOL_UNSUPPORTED/)
-  assert.match(store, /chatProtocolVersion\s*!==\s*1/)
 })

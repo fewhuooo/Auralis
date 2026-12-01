@@ -17,9 +17,7 @@ export interface CanonicalSourceCandidate {
   deletedAt?: string | null
   type?: string
   serverSourceId?: string
-  server_source_id?: string
   localSourceId?: string
-  local_source_id?: string
 }
 
 /**
@@ -152,9 +150,7 @@ export function dedupeActiveSubjectSources<T extends CanonicalSourceCandidate>(
     const aliases = [
       nonEmptyString(source.id),
       nonEmptyString(source.serverSourceId),
-      nonEmptyString(source.server_source_id),
       nonEmptyString(source.localSourceId),
-      nonEmptyString(source.local_source_id),
     ].filter((alias): alias is string => Boolean(alias))
     if (aliases.some((alias) => seen.has(alias))) continue
     for (const alias of aliases) seen.add(alias)

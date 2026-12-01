@@ -133,7 +133,6 @@ const messages = {
   shaInvalid: { 'zh-CN': '本机资料校验失败，请重新同步后重试。', en: 'Local material validation failed. Sync again and retry.', ja: 'ローカルの資料を検証できませんでした。再同期してから再試行してください。' },
   cacheOwnerMismatch: { 'zh-CN': '本机处理记录与资料不匹配，无法继续。', en: 'The local processing record does not match this material. Processing cannot continue.', ja: '処理記録が資料と一致しないため、続行できません。' },
   cleanupFailed: { 'zh-CN': '本机处理缓存清理失败，请重试。', en: 'Failed to clear the local processing cache. Try again.', ja: 'ローカルの処理キャッシュを削除できませんでした。再試行してください。' },
-  rebuildFailed: { 'zh-CN': '本机处理缓存无法重建，请重试。', en: 'Failed to rebuild the local processing cache. Try again.', ja: 'ローカルの処理キャッシュを再構築できませんでした。再試行してください。' },
   receiptMissing: { 'zh-CN': '本机处理结果暂不可用，请重试。', en: 'Local processing results are temporarily unavailable. Try again.', ja: 'ローカルの処理結果は現在利用できません。再試行してください。' },
   notStarted: { 'zh-CN': '本机处理未启动，请刷新后重试。', en: 'Local processing did not start. Refresh and try again.', ja: 'ローカル処理は開始されませんでした。更新して再試行してください。' },
 }
@@ -255,7 +254,6 @@ const resumeResultMessage = (result: { status?: string; reason?: string }): Mess
   if (result.reason === 'SOURCE_ASSET_SHA_INVALID') return messages.shaInvalid
   if (result.reason === 'DOCUMENT_CACHE_OWNERSHIP_MISMATCH') return messages.cacheOwnerMismatch
   if (result.reason === 'DOCUMENT_CACHE_CLEANUP_FAILED') return messages.cleanupFailed
-  if (result.reason === 'DOCUMENT_LEGACY_CACHE_REBUILD_FAILED') return messages.rebuildFailed
   if (result.reason === 'DOCUMENT_CACHE_RECEIPT_UNAVAILABLE') return messages.receiptMissing
   return messages.notStarted
 }

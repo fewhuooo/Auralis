@@ -408,7 +408,7 @@ test('tombstoneSubjectChildren cascades child-endpoint RELATIONs and NOTEs acros
       await repo.upsert('KNOWLEDGE_BLOCK', 'kb-2', { id: 'kb-2', subjectId: 's-target' }, { version: 1 })
       await repo.upsert('SOURCE', 'src-1', { id: 'src-1', subjectId: 's-target' }, { version: 1 })
       await repo.upsert('NOTE', 'note-1', { id: 'note-1', subjectId: 's-target' }, { version: 1 })
-      await repo.upsert('NOTE', 'note-2', { id: 'note-2', subject_id: 's-target' }, { version: 1 })
+      await repo.upsert('NOTE', 'note-2', { id: 'note-2', subjectId: 's-target' }, { version: 1 })
       await repo.upsert('KNOWLEDGE_BLOCK', 'kb-other', { id: 'kb-other', subjectId: 's-other' }, { version: 1 })
       await repo.upsert('NOTE', 'note-other', { id: 'note-other', subjectId: 's-other' }, { version: 1 })
 
@@ -429,10 +429,10 @@ test('tombstoneSubjectChildren cascades child-endpoint RELATIONs and NOTEs acros
       }, { version: 1 })
       await repo.upsert('RELATION', 'rel-snake', {
         id: 'rel-snake',
-        source_type: 'KNOWLEDGE_BLOCK',
-        source_id: 'kb-2',
-        target_type: 'NOTE',
-        target_id: 'note-other',
+        sourceType: 'KNOWLEDGE_BLOCK',
+        sourceId: 'kb-2',
+        targetType: 'NOTE',
+        targetId: 'note-other',
       }, { version: 1 })
       await repo.upsert('RELATION', 'rel-other', {
         id: 'rel-other',

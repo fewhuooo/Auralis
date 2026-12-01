@@ -533,18 +533,6 @@ export const useSyncStore = defineStore('sync', () => {
     scheduler.request()
   }
 
-  async function triggerSync(): Promise<void> {
-    await flushNow()
-  }
-
-  async function pushChanges(): Promise<void> {
-    await flushNow()
-  }
-
-  async function pullChanges(): Promise<void> {
-    await flushNow()
-  }
-
   async function resetOfflineData(): Promise<void> {
     const recentScope = authStore.user?.id && authStore.serverDeviceId
       ? { userId: authStore.user.id, serverDeviceId: authStore.serverDeviceId }
@@ -572,9 +560,6 @@ export const useSyncStore = defineStore('sync', () => {
     getUnfinishedAssetUploadStatus,
     flushBackground,
     flushNow,
-    triggerSync,
-    pullChanges,
-    pushChanges,
     resetOfflineData,
   }
 })

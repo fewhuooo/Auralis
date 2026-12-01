@@ -130,9 +130,6 @@ test('useAssetStore.upload: offline-first persists to LocalAssetRepository, crea
     )
     assert.equal(model.originalName, 'offline_doc.pdf')
     assert.equal(model.uploadStatus, 'UPLOADING')
-
-    // Verify no long-term File retained in Map
-    assert.equal(assetStore.getLocalFile(model.id), null, 'Store must not retain long-term File map')
   } finally {
     releaseLocalAssetSyncQueue('user-test-1', 'device-test-1')
   }
@@ -997,9 +994,6 @@ test('useSyncStore: does not expose test seams or getAssetQueue in production st
   // Verify production methods exist
   assert.equal(typeof syncStore.requestBackgroundSync, 'function')
   assert.equal(typeof syncStore.flushNow, 'function')
-  assert.equal(typeof syncStore.triggerSync, 'function')
-  assert.equal(typeof syncStore.pushChanges, 'function')
-  assert.equal(typeof syncStore.pullChanges, 'function')
 })
 
 test('useSyncStore: identity switch during queue init releases/disposes old queue A, rejects old flushNow promise with QUEUE_RELEASED_DURING_INIT, and allows user B flushNow to succeed', async () => {

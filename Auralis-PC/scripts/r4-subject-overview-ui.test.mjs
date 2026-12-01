@@ -265,6 +265,9 @@ test('workspace mounts and switches local files and knowledge blocks while Chat 
     startProcessingRefresh() {},
     startBlockReviewClock() {},
     stopAllManualOverviews() {},
+    subscribeProjectionChange: () => () => {},
+    unsubscribeWorkspaceProjection: null,
+    reviewStore: { loadSubjectStates: async () => [] },
   }
   for (const name of [
     'selectionPosition', 'selectedAiSourceIds', 'aiReferenceScope',

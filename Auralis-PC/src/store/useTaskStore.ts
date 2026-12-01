@@ -29,7 +29,7 @@ export type DayCode = typeof DAY_CODES[number]
 
 export const getTodayDayCode = (): DayCode => DAY_CODES[new Date().getDay()] || 'Mon'
 
-export type TaskPresentationStatus = 'pending' | 'scheduled' | 'completed' | 'learning' | 'to_review' | 'cancelled'
+export type TaskPresentationStatus = 'pending' | 'scheduled' | 'completed' | 'learning' | 'cancelled'
 
 type TaskWritePreconditions = Pick<LocalCommitInput,
   'expectedLocalVersion' | 'rejectIfNonPendingMutation' | 'requireActiveResource'>

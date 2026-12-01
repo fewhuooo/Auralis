@@ -10,9 +10,7 @@ export function normalizeChatCitations(raw: unknown): ChatCitationView[] {
     if (!entry || typeof entry !== 'object') continue
     const item = entry as Record<string, unknown>
     const sourceId = typeof item.sourceId === 'string' ? item.sourceId.trim() : ''
-    const title = typeof item.title === 'string' && item.title.trim()
-      ? item.title.trim()
-      : (typeof item.sourceTitle === 'string' ? item.sourceTitle.trim() : '')
+    const title = typeof item.title === 'string' && item.title.trim() ? item.title.trim() : ''
     if (!sourceId || !title) continue
     const chunkId = typeof item.chunkId === 'string' && item.chunkId.trim() ? item.chunkId.trim() : null
     const chunkIndex = typeof item.chunkIndex === 'number' && Number.isInteger(item.chunkIndex) ? item.chunkIndex : null

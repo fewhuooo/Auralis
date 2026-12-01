@@ -519,48 +519,6 @@ test('retrying a paused upload with a durable receipt uses the real repository t
   assert.equal((await repository.get(created.jobId)).phase, 'READY')
 })
 
-test('legacy receipt is deleted and cleared before exactly one rebuild', async () => {
-  const legacy = { ...receipt, payloadFormat: undefined, sourceAssetSha256: undefined }
-  const repository = createRepository([{
-    jobId: 'legacy-upload', userId: 'user-1', serverDeviceId: 'device-1', sourceId: 'source-1', ingestionRevision: 'revision-1',
-    phase: 'UPLOADING', attempt: 1, checkpoint: { pageNumber: 1, blockOrdinal: 1 }, payloadCacheId: legacy.cacheId, payloadReceipt: legacy,
-    errorCode: 'NETWORK_OFFLINE', errorDetail: 'offline', createdAt: '2026-08-24', updatedAt: '2026-08-24',
-  }])
-  const order = []
-  const scheduler = new SourceJobScheduler({
-    repository,
-    sourceApi: { async get() { return source() } },
-    resolveLocalInput: async () => input(), downloadAsset: async () => input(),
-    hashFile: async () => { order.push('hash'); return 'f'.repeat(64) }, expectedAssetSha256: async () => null,
-    prepareInput: async () => { order.push('prepare') }, runJob: async (jobId) => {
-      order.push('run'); await repository.transition(jobId, 'PACKAGING', { payloadCacheId: receipt.cacheId, payloadReceipt: receipt })
-    }, upload: { async upload(jobId, receivedReceipt, metadata) {
-      order.push('upload'); assert.equal(metadata.sourceAssetSha256, receipt.sourceAssetSha256)
-      await repository.transition(jobId, 'READY', { payloadCacheId: receivedReceipt.cacheId, payloadReceipt: receivedReceipt }); return { status: 'ACCEPTED' }
-    } }, deleteCache: async () => { order.push('delete') },
-  })
-  const result = await scheduler.schedule('source-1')
-  assert.equal(result.status, 'READY')
-  assert.deepEqual(order, ['delete', 'hash', 'prepare', 'run', 'upload', 'delete'])
-  const current = await repository.get('legacy-upload')
-  assert.equal(current.payloadReceipt, null)
-  assert.equal(current.payloadCacheId, null)
-})
-
-test('legacy receipt-only cache is deleted before rebuild when the column is null', async () => {
-  const legacy = { ...receipt, payloadFormat: undefined, sourceAssetSha256: undefined, cacheId: 'receipt-only-cache' }
-  const repository = createRepository([{
-    jobId: 'receipt-only', userId: 'user-1', serverDeviceId: 'device-1', sourceId: 'source-1', ingestionRevision: 'revision-1',
-    phase: 'UPLOADING', attempt: 1, checkpoint: { pageNumber: 1, blockOrdinal: 1 }, payloadCacheId: null, payloadReceipt: legacy,
-    errorCode: 'NETWORK_OFFLINE', errorDetail: 'offline', createdAt: '2026-08-24', updatedAt: '2026-08-24',
-  }])
-  const deleted = []
-  const harness = schedulerHarness({ repository, currentSource: source({ ingestionStatus: 'READY' }), deleteCacheOverride: async (id) => deleted.push(id) })
-  const result = await harness.scheduler.schedule('source-1')
-  assert.equal(result.status, 'READY')
-  assert.deepEqual(deleted, ['receipt-only-cache', receipt.cacheId])
-})
-
 test('mismatched receipt and column cache ids fail locally and preserve evidence', async () => {
   const legacy = { ...receipt, payloadFormat: undefined, sourceAssetSha256: undefined, cacheId: 'receipt-cache' }
   const repository = createRepository([{
@@ -695,21 +653,6 @@ test('stale corrupt job does not block a valid current revision with the real re
   assert.deepEqual(deleted, [receipt.cacheId])
   assert.equal(deleted.includes('stale-column'), false)
   assert.equal(deleted.includes('stale-receipt'), false)
-})
-
-test('legacy cache deletion failure preserves receipt and stable local failure', async () => {
-  const legacy = { ...receipt, payloadFormat: undefined, sourceAssetSha256: undefined }
-  const repository = createRepository([{
-    jobId: 'delete-failure', userId: 'user-1', serverDeviceId: 'device-1', sourceId: 'source-1', ingestionRevision: 'revision-1',
-    phase: 'UPLOADING', attempt: 1, checkpoint: { pageNumber: 1, blockOrdinal: 1 }, payloadCacheId: legacy.cacheId, payloadReceipt: legacy,
-    errorCode: null, errorDetail: null, createdAt: '2026-08-24', updatedAt: '2026-08-24',
-  }])
-  const harness = schedulerHarness({ repository, deleteCacheOverride: async () => { throw new Error('CACHE_DELETE_FAILED') } })
-  const result = await harness.scheduler.schedule('source-1')
-  const current = await repository.get('delete-failure')
-  assert.equal(result.reason, 'DOCUMENT_LEGACY_CACHE_REBUILD_FAILED')
-  assert.equal(current.phase, 'FAILED_LOCAL')
-  assert.equal(current.payloadReceipt.cacheId, legacy.cacheId)
 })
 
 test('retry scheduling with the real repository parses a queued job that has no receipt', async () => {

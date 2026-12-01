@@ -36,15 +36,14 @@ function safeJson<T>(value: string | null | undefined, fallback: T): T {
 }
 
 function subjectIdOf(payload: Record<string, unknown>): string | null {
-  const value = payload.subject_id ?? payload.subjectId
-  return typeof value === 'string' && value ? value : null
+  return typeof payload.subjectId === 'string' && payload.subjectId ? payload.subjectId : null
 }
 
 export async function computeKnowledgeBlockContentHash(payload: Record<string, unknown>): Promise<string | null> {
   if (typeof payload.content === 'string') return sha256Hex(payload.content)
-  const value = payload.content_hash ?? payload.contentHash
-  if (typeof value === 'string' && /^[0-9a-f]{64}$/i.test(value)) return value.toLowerCase()
-  return null
+  return typeof payload.contentHash === 'string' && /^[0-9a-f]{64}$/i.test(payload.contentHash)
+    ? payload.contentHash.toLowerCase()
+    : null
 }
 
 function canonicalVersion(state: LifecycleStateView | null): number {

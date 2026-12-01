@@ -51,18 +51,10 @@ export const useStatsApi = {
   getOverview(params?: StatsQuery): Promise<FocusStatsOverviewView> {
     return request.get('/api/stats/overview', { params }) as unknown as Promise<FocusStatsOverviewView>
   },
-  getStatsOverview(params?: StatsQuery): Promise<FocusStatsOverviewView> {
-    return request.get('/api/stats/overview', { params }) as unknown as Promise<FocusStatsOverviewView>
-  },
   getWeekly(params?: WeeklyStatsQuery): Promise<FocusWeeklyStatsView> {
-    return request.get('/api/stats/weekly', { params }) as unknown as Promise<FocusWeeklyStatsView>
-  },
-  getWeeklyStats(params?: WeeklyStatsQuery): Promise<FocusWeeklyStatsView> {
     return request.get('/api/stats/weekly', { params }) as unknown as Promise<FocusWeeklyStatsView>
   },
 }
 
 export const getOverview = useStatsApi.getOverview
-export const getStatsOverview = useStatsApi.getStatsOverview
 export const getWeekly = useStatsApi.getWeekly
-export const getWeeklyStats = useStatsApi.getWeeklyStats

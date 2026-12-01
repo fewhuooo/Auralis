@@ -55,13 +55,13 @@ function recentDates(days: number, timeZone: string): string[] {
 }
 
 function subjectOf(value: LocalValue): string | null {
-  return stringValue(value.subjectId ?? value.subject_id)
+  return stringValue(value.subjectId)
 }
 
 function taskStatus(value: LocalValue): 'TODO' | 'IN_PROGRESS' | 'DONE' | 'CANCELLED' | null {
   const status = value.status
   if (status === 'TODO' || status === 'pending' || status === 'scheduled') return 'TODO'
-  if (status === 'IN_PROGRESS' || status === 'learning' || status === 'to_review') return 'IN_PROGRESS'
+  if (status === 'IN_PROGRESS' || status === 'learning') return 'IN_PROGRESS'
   if (status === 'DONE' || status === 'completed') return 'DONE'
   if (status === 'CANCELLED' || status === 'cancelled') return 'CANCELLED'
   return null
@@ -115,7 +115,7 @@ export class LocalSubjectStats {
           id: source.id,
           subjectId,
           deletedAt: source.deletedAt,
-          type: (source.value.type ?? source.value.sourceType) as string | undefined,
+          type: typeof source.value.type === 'string' ? source.value.type : undefined,
           localSourceId: stringValue(source.value.localSourceId) ?? (valueId && valueId !== source.id ? valueId : undefined),
         }
       }),
@@ -204,7 +204,7 @@ export class LocalSubjectStats {
     }
 
     for (const block of subjectBlocks) {
-      const createdAt = stringValue(block.value.createdAt ?? block.value.created_at ?? block.value.time)
+      const createdAt = stringValue(block.value.createdAt)
       if (createdAt) {
         const date = dateOnly(createdAt, timeZone)
         const day = date ? dailyByDate.get(date) : null
@@ -212,7 +212,7 @@ export class LocalSubjectStats {
       }
     }
     for (const task of completedTasks) {
-      const completedAt = stringValue(task.value.completedAt ?? task.value.completed_at)
+      const completedAt = stringValue(task.value.completedAt)
       if (!completedAt) {
         historyComplete = false
         continue

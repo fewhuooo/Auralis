@@ -208,23 +208,4 @@ export function streamAiMessage(data: Protocol1MessageCommand, signal?: AbortSig
   return streamChatRequest('/api/ai/messages/stream', data, signal)
 }
 
-export const useAiApi = {
-  getAiSettings,
-  getAiUsage,
-  updateAiSettings,
-  listAiModels,
-  testAiConnection,
-  normalizeProvider,
-  listConversations,
-  createConversation,
-  getConversation,
-  renameConversation,
-  deleteConversation,
-  streamAiMessage,
-  getChatRunStatus,
-  cancelChatRun,
-  recoverChatRunAttempt,
-  retryChatRun,
-}
-
 export { parseSseStream, type SseEvent }

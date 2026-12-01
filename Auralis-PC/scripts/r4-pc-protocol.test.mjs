@@ -8,7 +8,7 @@ import {
   normalizeCursor,
   parseProblemDetails,
 } from '../src/api/protocol.ts';
-import { ApiProblemError, assertDirectDto, toApiProblem } from '../src/api/httpError.ts';
+import { ApiProblemError, toApiProblem } from '../src/api/httpError.ts';
 import { getRuntimeConfig, resolveWebsocketUrl } from '../src/config/runtime.ts';
 import {
   formatDeviceName,
@@ -56,9 +56,7 @@ const {
 const {
   useStatsApi,
   getOverview,
-  getStatsOverview,
   getWeekly,
-  getWeeklyStats,
 } = await import('../src/api/useStatsApi.ts');
 const {
   createUploadIntent,
@@ -67,7 +65,6 @@ const {
   validateFileSize,
 } = await import('../src/api/useAssetApi.ts');
 const {
-  useAiApi,
   getAiSettings,
   updateAiSettings,
   listConversations,
@@ -184,16 +181,6 @@ test('resolves Web and Tauri runtime addresses from environment values', () => {
   });
   assert.equal(tauri.isTauri, true);
   assert.equal(resolveWebsocketUrl('/ws/events?ticket=ticket-1', tauri), 'wss://api.example.test/ws/events?ticket=ticket-1');
-});
-
-test('accepts direct DTOs, preserves empty 204 payloads, and rejects legacy wrappers', () => {
-  const dto = { id: 'subject-1', name: 'Math' };
-  assert.deepEqual(assertDirectDto(dto), dto);
-  assert.equal(assertDirectDto(undefined), undefined);
-  assert.throws(
-    () => assertDirectDto({ code: 200, data: dto }),
-    (error) => error instanceof ApiProblemError && error.status === 500,
-  );
 });
 
 test('normalizes Problem Details from a failed HTTP response', () => {
@@ -841,15 +828,15 @@ test('Stats API routes and parameters adhere to OpenAPI direct DTO contract', as
       return { days: [{ date: '2026-08-20', studySeconds: 1800 }] };
     };
 
-    // getStatsOverview
-    const overview = await getStatsOverview({ at: '2026-08-20T12:00:00Z' });
+    // useStatsApi.getOverview
+    const overview = await useStatsApi.getOverview({ at: '2026-08-20T12:00:00Z' });
     assert.equal(calls[0].method, 'GET');
     assert.equal(calls[0].url, '/api/stats/overview');
     assert.deepEqual(calls[0].config?.params, { at: '2026-08-20T12:00:00Z' });
     assert.equal(overview.activeKnowledgeBlocks, 12);
 
-    // getWeeklyStats
-    const weekly = await getWeeklyStats({ from: '2026-08-14', to: '2026-08-20' });
+    // useStatsApi.getWeekly
+    const weekly = await useStatsApi.getWeekly({ from: '2026-08-14', to: '2026-08-20' });
     assert.equal(calls[1].method, 'GET');
     assert.equal(calls[1].url, '/api/stats/weekly');
     assert.deepEqual(calls[1].config?.params, { from: '2026-08-14', to: '2026-08-20' });

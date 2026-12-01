@@ -566,12 +566,11 @@ test('canonical FAILED history keeps server run identity so the interrupted turn
   assert.ok(requests[1].endsWith('/api/ai/conversations/A/runs/run-A/attempts'))
 })
 
-test('loginGeneration change synchronously clears chat state and abortStream/unsupported protocol/cross-subject createSession fail cleanly', async (t) => {
+test('loginGeneration change synchronously clears chat state and abortStream/cross-subject createSession fail cleanly', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const { store, auth } = setup()
   store.sessions = [
     { ...session('A'), subjectId: 'sub-A' },
-    { ...session('legacy'), subjectId: 'sub-A', chatSupported: false, chatProtocolVersion: 0 },
   ]
   store.activeSessionId = 'A'
   store.activeRun = { conversationId: 'A', runId: 'run-A', requestId: 'req-A', executionActive: true, status: 'RUNNING' }
@@ -593,15 +592,6 @@ test('loginGeneration change synchronously clears chat state and abortStream/uns
   assert.equal(store.streamingContent, '')
   t.mock.timers.tick(1500)
   await nextTurn()
-
-  // Unsupported protocol session must reset streaming/run state cleanly
-  store.isStreaming = true
-  store.streamingContent = 'leftover'
-  store.activeRun = { conversationId: 'A', runId: 'run-A', requestId: 'req-A', executionActive: true, status: 'RUNNING' }
-  await store.loadMessages('legacy')
-  assert.equal(store.isStreaming, false)
-  assert.equal(store.activeRun, null)
-  assert.equal(store.lastErrorCode, 'CHAT_PROTOCOL_UNSUPPORTED')
 
   // Auth loginGeneration reset must synchronously clear all chat data, drafts, errors and streaming flags
   store.messages = [{ id: 'm1', conversationId: 'legacy', role: 'USER', status: 'COMPLETED', content: 'hi', parts: [] }]

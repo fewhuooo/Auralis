@@ -1034,21 +1034,19 @@ const collectDeleteImpactCounts = async (
   ])
   const matchesSubject = (row: { deletedAt: string | null; value: Record<string, unknown> }): boolean => {
     if (row.deletedAt || !row.value) return false
-    const raw = row.value.subjectId ?? row.value.subject_id
-    return raw === subjectId
+    return row.value.subjectId === subjectId
   }
   const canonicalSources = dedupeActiveSubjectSources(
     sourceRows
       .filter((row) => !row.deletedAt && row.value)
       .map((row) => {
         const value = row.value
-        const rawSubjectId = value.subjectId ?? value.subject_id
         return {
           ...value,
           id: typeof value.id === 'string' && value.id.trim() ? value.id : '',
-          subjectId: typeof rawSubjectId === 'string' ? rawSubjectId : undefined,
+          subjectId: typeof value.subjectId === 'string' ? value.subjectId : undefined,
           deletedAt: row.deletedAt,
-          type: (value.type ?? value.sourceType) as string | undefined,
+          type: typeof value.type === 'string' ? value.type : undefined,
         }
       }),
     subjectId,

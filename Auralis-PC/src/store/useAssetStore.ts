@@ -240,14 +240,6 @@ export const useAssetStore = defineStore('asset', () => {
     return record?.sha256 ?? null
   }
 
-  function getLocalFile(_assetId: string): File | null {
-    return null
-  }
-
-  function forgetLocalFile(_assetId: string): void {
-    // No-op: Map<string, File> is removed to prevent long-term memory leaks
-  }
-
   function getCachedAsset(assetId: string): AssetModel | null {
     return assets.value.find((asset) => asset.id === assetId) ?? null
   }
@@ -261,8 +253,6 @@ export const useAssetStore = defineStore('asset', () => {
     resolveLocalFile,
     resolveSourceInput,
     getAssetSha256,
-    getLocalFile,
-    forgetLocalFile,
     getCachedAsset,
   }
 })

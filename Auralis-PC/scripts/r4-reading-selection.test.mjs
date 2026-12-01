@@ -78,7 +78,7 @@ test('an opened pending file retains its processing gate and becomes AUTO when R
   const gateEnd = workspace.indexOf('const showFileMenu', gateStart)
   const gate = new Function('computed', 'aiReferenceScope', 'selectedFileId', 'selectedAiSourceIds', 'activeSourceFiles', 'documentProcessingStore', 'chatStore',
     `${workspace.slice(gateStart, gateEnd)}; return showProcessingRequired`)(
-    fn => ({ get value() { return fn() } }), scope, selectedFileId, selectedIds, { value: [file] }, { jobs: [] }, { isLegacySession: false },
+    fn => ({ get value() { return fn() } }), scope, selectedFileId, selectedIds, { value: [file] }, { jobs: [] }, {},
   )
   assert.equal(gate.value, true)
   file.ingestionStatus = 'READY'
@@ -132,14 +132,14 @@ test('last-source removal executes the workspace fallback and produces matching 
     'const aiChatReferenceOptions =',
     'const aiSourceSummaryText =',
     ['activeSourceFiles', 'selectedAiSourceIds', 'selectedFileId', 'aiReferenceScope', 'subjectId', 'chatStore'],
-    [{ value: fileList }, { value: selected }, { value: currentFileId }, { value: scope }, { value: subject }, { isLegacySession: false }],
+    [{ value: fileList }, { value: selected }, { value: currentFileId }, { value: scope }, { value: subject }, {}],
     'aiChatReferenceOptions',
   )
   const summary = (selected, currentFile, scope, fileList) => evaluate(
     'const aiSourceSummaryText =',
     'const aiSourceSummaryTitle =',
     ['computed', 'aiReferenceScope', 'selectedFile', 'selectedAiSourceIds', 'activeSourceFiles', 'chatStore'],
-    [fn => ({ value: fn() }), { value: scope }, { value: currentFile }, { value: selected }, { value: fileList }, { isLegacySession: false }],
+    [fn => ({ value: fn() }), { value: scope }, { value: currentFile }, { value: selected }, { value: fileList }, {}],
     'aiSourceSummaryText.value',
   )
 
@@ -167,7 +167,7 @@ test('last-source removal executes the workspace fallback and produces matching 
   const gate = evaluate(
     'const showProcessingRequired =', 'const showFileMenu',
     ['computed', 'aiReferenceScope', 'selectedFileId', 'selectedAiSourceIds', 'activeSourceFiles', 'documentProcessingStore', 'chatStore'],
-    [fn => ({ get value() { return fn() } }), withPending.scope, withPending.current, withPending.ids, { value: pendingFiles }, { jobs: [] }, { isLegacySession: false }],
+    [fn => ({ get value() { return fn() } }), withPending.scope, withPending.current, withPending.ids, { value: pendingFiles }, { jobs: [] }, {}],
     'showProcessingRequired',
   )
   assert.equal(gate.value, true, 'the pending current-file processing gate must remain active')
@@ -202,7 +202,7 @@ test('whole-subject indicators include only READY sources from the current subje
     const declaration = workspace.slice(start, end).replace('(id: string)', '(id)')
     return new Function('t', 'messages', 'computed', 'aiReferenceScope', 'selectedAiSourceIds', 'activeSourceFiles', 'subjectId', 'selectedFile', 'chatStore',
       `${declaration}; return ${variable}`)(
-      t, messages, fn => ({ value: fn() }), { value: 'SUBJECT' }, { value: [] }, { value: files }, { value: 'subject-a' }, { value: null }, { isLegacySession: false },
+      t, messages, fn => ({ value: fn() }), { value: 'SUBJECT' }, { value: [] }, { value: files }, { value: 'subject-a' }, { value: null }, {},
     )
   }
   const selected = evaluate('const isAiSourceSelected =', 'const toggleAiSource =', 'isAiSourceSelected')
@@ -239,7 +239,7 @@ test('source list changes remove missing or moved selections and retain pending 
       return new Function('t', 'messages', 'computed', 'aiReferenceScope', 'selectedAiSourceIds', 'activeSourceFiles', 'subjectId', 'selectedFileId', 'selectedFile', 'documentProcessingStore', 'chatStore',
         `${declaration}; return ${variable}`)(
         t, messages, fn => ({ value: fn() }), scope, selected, files, { value: 'subject-a' }, current,
-        { value: files.value.find(file => file.id === currentId) }, { jobs: [] }, { isLegacySession: false },
+        { value: files.value.find(file => file.id === currentId) }, { jobs: [] }, {},
       )
     }
     assert.equal(evaluate('const showProcessingRequired =', 'const showFileMenu', 'showProcessingRequired.value'), expectedGate)

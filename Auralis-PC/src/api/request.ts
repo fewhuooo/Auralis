@@ -1,7 +1,7 @@
 import axios, { type AxiosError, type AxiosInstance, type AxiosRequestConfig, type InternalAxiosRequestConfig } from 'axios'
 import { useAuthStore } from '@/store/useAuthStore'
 import type { AuthResult } from '@/api/useAuthApi'
-import { ApiProblemError, assertDirectDto, createApiProblemError } from '@/api/httpError'
+import { ApiProblemError, createApiProblemError } from '@/api/httpError'
 import { getClientRuntimeConfig } from '@/config/runtime'
 import { beginServiceRequest, observeServiceAvailable, observeServiceFailure } from '@/services/serviceAvailability'
 import {
@@ -179,7 +179,7 @@ async function performRefresh(
     assertRequestCurrent(config)
     const responseConfig: RetriableRequestConfig = response.config
     observeServiceAvailable(responseConfig.serviceAvailabilityRequestId)
-    const result = assertDirectDto(response.data)
+    const result = response.data
     if (typeof result?.tokens?.accessToken !== 'string' || typeof result.tokens.refreshToken !== 'string'
       || typeof result.sessionId !== 'string' || !result.sessionId) {
       throw new Error('Refresh response does not contain an auth token pair and session ID')
@@ -275,7 +275,7 @@ function createResponseInterceptor(instance: AxiosInstance): void {
       const config: RetriableRequestConfig = response.config
       assertRequestCurrent(config)
       observeServiceAvailable(config.serviceAvailabilityRequestId)
-      return assertDirectDto(response.data)
+      return response.data
     },
     async (error: AxiosError) => {
       if (error instanceof SyncScopeChangedError) throw error

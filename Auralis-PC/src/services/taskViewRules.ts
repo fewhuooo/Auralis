@@ -201,9 +201,6 @@ export function getTimelineDays(now = new Date()): VisibleDay[] {
   return days
 }
 
-// Kept as a descriptive alias for callers that already use the visible-day name.
-export const getVisibleDays = getTimelineDays
-
 export function getTasksForTimeline(tasks: Task[], now = new Date()): Task[] {
   const { start, end } = getTimelineRange(now)
   const startTimestamp = start.getTime()

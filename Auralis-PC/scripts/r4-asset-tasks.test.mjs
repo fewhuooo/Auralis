@@ -25,14 +25,23 @@ function registerTsHooks() {
 
 test('useSourceStore.updateSourceFile handles synced updates, local drafts, deleted subjects, and deleteSourceFile', async () => {
   const loader = registerTsHooks()
+  let cleanupSync = () => {}
   try {
     const { useAuthStore } = await import('../src/store/useAuthStore.ts')
     const { useSubjectStore } = await import('../src/store/useSubjectStore.ts')
     const { useSourceStore } = await import('../src/store/useSourceStore.ts')
+    const { useSyncStore } = await import('../src/store/useSyncStore.ts')
     const { getLocalRepository, getLocalAssetRepository } = await import('../src/services/localDb.ts')
 
     setActivePinia(createPinia())
+    const syncStore = useSyncStore()
+    const originalRequestBackgroundSync = syncStore.requestBackgroundSync
+    syncStore.requestBackgroundSync = () => {}
     const auth = useAuthStore()
+    cleanupSync = () => {
+      syncStore.requestBackgroundSync = originalRequestBackgroundSync
+      auth.clearSession()
+    }
     auth.setSession({
       user: { id: 'asset-source-user', username: 'asset-tester' },
       tokens: { accessToken: 'access-token', refreshToken: 'refresh-token' },
@@ -173,6 +182,7 @@ test('useSourceStore.updateSourceFile handles synced updates, local drafts, dele
       true,
     )
   } finally {
+    cleanupSync()
     loader.deregister()
   }
 })
@@ -218,6 +228,20 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
       },
       resolveLocalFile: async () => null,
       downloadAssetInfo: async () => ({ url: '', originalName: '' }),
+      resolveSourceInput: async (assetId, options) => {
+        const local = await assetMock.resolveLocalFile(assetId, options)
+        if (local) return local
+        const download = await assetMock.downloadAssetInfo(assetId)
+        const safeUrl = isSafeExternalHttpUrl(download.url)
+        if (!safeUrl) throw new Error('ASSET_UNSAFE_DOWNLOAD_URL')
+        const response = await currentFetch(safeUrl, { signal: options?.signal })
+        if (!response.ok) throw new Error(`ASSET_DOWNLOAD_FAILED_${response.status}`)
+        const blob = await response.blob()
+        return {
+          file: new File([blob], download.originalName, { type: blob.type || 'application/octet-stream' }),
+          cleanup: () => undefined,
+        }
+      },
     }
     const mockFetch = async () => ({ ok: true, blob: async () => new Blob(['cloud-data']) })
     let timerSeq = 1
