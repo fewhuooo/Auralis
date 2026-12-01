@@ -25,7 +25,6 @@ class AiInputTokenEstimatorTests {
         assertThat(plain.byteMessages()).isZero();
         assertThat(plain.strategy()).isEqualTo("category-only");
         assertThat(json.inputTokens()).isEqualTo(plain.inputTokens() + 32);
-        assertThat(json.legacyBytesEstimate()).isEqualTo(plain.legacyBytesEstimate());
         assertThat(AiInputTokenEstimator.estimateOverview(request("provider-two-model", messages, false)))
                 .isEqualTo(plain);
     }

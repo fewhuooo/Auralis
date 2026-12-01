@@ -842,7 +842,7 @@ public class ChatRuntimePersistenceService {
     }
     private DomainException scopeConflict() {
         return new DomainException("CHAT_SCOPE_CONFLICT",
-                "This conversation has a different or legacy reading scope; start a new conversation");
+                "This conversation has a different reading scope; start a new conversation");
     }
     private String answerHash(Object answer) { return requestHash(answer); }
     private Instant deadlineFromNow() { return Instant.now().plusSeconds(properties.attemptDeadlineSeconds()); }

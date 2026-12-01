@@ -22,7 +22,6 @@ public final class AiInputTokenEstimator {
         if (!request.tools().isEmpty()) throw new AiPolicyContractException();
         long margin = 64L + 8L * request.messages().size() + (request.structuredJson() ? 32 : 0);
         long tokens = margin;
-        long legacyBytesEstimate = 4L * request.messages().size();
         int categoryMessages = 0;
         int byteMessages = 0;
         for (AiProviderRequest.Message message : request.messages()) {
@@ -31,13 +30,12 @@ public final class AiInputTokenEstimator {
             }
             TextEstimate text = estimateText(message.content());
             tokens += Math.ceilDiv(text.weightedHundredths(), 100) + text.fallbackBytes();
-            legacyBytesEstimate += utf8Bytes(message.content());
             if (text.weightedHundredths() > 0) categoryMessages++;
             if (text.fallbackBytes() > 0) byteMessages++;
         }
         String strategy = byteMessages == 0 ? "category-only"
                 : categoryMessages == 0 ? "byte-only" : "mixed-category-and-bytes";
-        return new Estimate(tokens, PROFILE_ID, strategy, legacyBytesEstimate,
+        return new Estimate(tokens, PROFILE_ID, strategy,
                 categoryMessages, byteMessages, margin);
     }
 
@@ -120,6 +118,6 @@ public final class AiInputTokenEstimator {
 
     private record TextEstimate(long weightedHundredths, long fallbackBytes) { }
 
-    public record Estimate(long inputTokens, String profileIdentity, String strategy, long legacyBytesEstimate,
+    public record Estimate(long inputTokens, String profileIdentity, String strategy,
                            int categoryMessages, int byteMessages, long safetyMarginTokens) { }
 }

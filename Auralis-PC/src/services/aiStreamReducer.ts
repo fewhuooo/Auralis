@@ -50,9 +50,7 @@ export function projectToolTrace(rawTools: unknown): ChatToolActivity[] {
     const entry = rawTools[i]
     if (!entry || typeof entry !== 'object') continue
     const item = entry as Record<string, unknown>
-    const rawId = typeof item.id === 'string' && item.id
-      ? item.id
-      : (typeof item.toolCallId === 'string' && item.toolCallId ? item.toolCallId : '')
+    const rawId = typeof item.toolCallId === 'string' && item.toolCallId ? item.toolCallId : ''
     const name = typeof item.name === 'string' && item.name.trim() ? item.name.trim() : '工具'
     if (!rawId && typeof item.name !== 'string') continue
     const id = rawId || `trace-${i}`

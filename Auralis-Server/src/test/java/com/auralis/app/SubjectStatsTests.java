@@ -230,6 +230,41 @@ class SubjectStatsTests {
         throw new AssertionError("Missing daily stats for " + date);
     }
 
+    @Test
+    void reviewPlanCountsIncludePendingReviewIdInDueReviewCountAndExcludeMastered() throws Exception {
+        Owner owner = owner("subject-stats-pending-review");
+        UUID subjectId = subject(owner, "Pending review stats");
+        UUID parameterSetId = insertParameterSet();
+        Instant now = Instant.now();
+        Instant futureDue = now.plusSeconds(86400);
+        UUID pendingBlockId = UUID.randomUUID();
+        UUID futureBlockId = UUID.randomUUID();
+        UUID masteredBlockId = UUID.randomUUID();
+
+        insertBlock(owner.userId(), subjectId, pendingBlockId, now, false);
+        insertBlock(owner.userId(), subjectId, futureBlockId, now, false);
+        insertBlock(owner.userId(), subjectId, masteredBlockId, now, false);
+
+        jdbcTemplate.update(
+                "insert into review_states(id, user_id, knowledge_block_id, parameter_set_id, difficulty, stability, due_at, needs_learning, mastered, pending_review_id, version, created_at, updated_at) "
+                        + "values (?, ?, ?, ?, 5, 1, ?, false, false, ?, 0, ?, ?)",
+                UUID.randomUUID(), owner.userId(), pendingBlockId, parameterSetId, futureDue, UUID.randomUUID(), now, now);
+        jdbcTemplate.update(
+                "insert into review_states(id, user_id, knowledge_block_id, parameter_set_id, difficulty, stability, due_at, needs_learning, mastered, pending_review_id, version, created_at, updated_at) "
+                        + "values (?, ?, ?, ?, 5, 1, ?, false, false, null, 0, ?, ?)",
+                UUID.randomUUID(), owner.userId(), futureBlockId, parameterSetId, futureDue, now, now);
+        jdbcTemplate.update(
+                "insert into review_states(id, user_id, knowledge_block_id, parameter_set_id, difficulty, stability, due_at, needs_learning, mastered, stable_success_count, pending_review_id, version, created_at, updated_at) "
+                        + "values (?, ?, ?, ?, 5, 1, ?, false, true, 3, null, 0, ?, ?)",
+                UUID.randomUUID(), owner.userId(), masteredBlockId, parameterSetId, now.minusSeconds(3600), now, now);
+
+        JsonNode overview = stats(owner, subjectId, 7, "UTC").path("overview");
+        assertThat(overview.path("dueReviewCount").intValue()).isEqualTo(1);
+        assertThat(overview.path("scheduledReviewCount").intValue()).isEqualTo(1);
+        assertThat(overview.path("reviewingCount").intValue()).isEqualTo(2);
+        assertThat(overview.path("masteredCount").intValue()).isEqualTo(1);
+    }
+
     private UUID insertParameterSet() {
         var existing = jdbcTemplate.query(
                 "select id from review_parameter_sets where scheduler = 'FSRS_LITE' and version = 1",

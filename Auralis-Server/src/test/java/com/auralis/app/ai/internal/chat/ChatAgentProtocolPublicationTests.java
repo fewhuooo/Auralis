@@ -220,7 +220,7 @@ class ChatAgentProtocolPublicationTests {
         orchestrator.executeAdmission(userId, new ChatRuntimePersistenceService.Admission(firstRun, firstAttempt, firstUserId, false),
                 "request-1", null, events::add);
         firstAttempt.updateSnapshot(firstAttempt.getPublicPartsJson(),
-                "[{\"id\":\"call-1\",\"name\":\"search\",\"status\":\"completed\"}]",
+                "[{\"toolCallId\":\"call-1\",\"name\":\"search\",\"status\":\"completed\"}]",
                 firstAttempt.getLastSequence());
         ChatRunStatusView status = orchestrator.status(userId, conversationId, firstRunId);
         orchestrator.executeAdmission(userId, new ChatRuntimePersistenceService.Admission(secondRun, secondAttempt, secondUserId, false),

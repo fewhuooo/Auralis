@@ -510,9 +510,9 @@ test('projectToolTrace normalizes lowercase server statuses alongside explicit l
   const { projectToolTrace } = await import('../src/services/aiStreamReducer.ts')
 
   const projected = projectToolTrace([
-    { id: 't1', name: '检索资料', label: '检索「MVCC」', status: 'started' },
-    { id: 't2', name: '查看资料总览', label: '查看《数据库》总览', status: 'error' },
-    { id: 't3', name: '生成对比卡片', status: 'completed' },
+    { toolCallId: 't1', name: '检索资料', label: '检索「MVCC」', status: 'started' },
+    { toolCallId: 't2', name: '查看资料总览', label: '查看《数据库》总览', status: 'error' },
+    { toolCallId: 't3', name: '生成对比卡片', status: 'completed' },
   ])
   assert.deepEqual(projected, [
     { id: 't1', name: '检索资料', label: '检索「MVCC」', status: 'RUNNING' },

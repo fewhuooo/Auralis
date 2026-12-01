@@ -810,8 +810,8 @@ test('Chat stream disconnect reconciliation preserves interleaved processTimelin
     userMessageId: 'user-rec-1',
     currentReplyMessageId: 'reply-rec-1',
     toolTrace: [
-      { id: 't-1', name: 'search', status: 'COMPLETED' },
-      { id: 't-2', name: 'read', label: '读取课程节选', status: 'RUNNING' },
+      { toolCallId: 't-1', name: 'search', status: 'COMPLETED' },
+      { toolCallId: 't-2', name: 'read', label: '读取课程节选', status: 'RUNNING' },
     ],
   })
 

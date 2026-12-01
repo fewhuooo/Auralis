@@ -423,10 +423,10 @@ public class AiUsageGatewayService implements AiInvocationGateway {
                                           AiProviderType provider, String model,
                                           AiInputTokenEstimator.Estimate estimate) {
             LOGGER.info("AI_INPUT_TOKEN_ESTIMATE requestId={} feature={} stage={} provider={} model={} "
-                            + "profile={} strategy={} estimatedInput={} legacyBytesEstimate={} "
+                            + "profile={} strategy={} estimatedInput={} "
                             + "categoryMessages={} byteMessages={} safetyMarginTokens={}",
                     call.id(), task.feature(), stage, provider, safeModel(model), estimate.profileIdentity(),
-                    estimate.strategy(), estimate.inputTokens(), estimate.legacyBytesEstimate(),
+                    estimate.strategy(), estimate.inputTokens(),
                     estimate.categoryMessages(), estimate.byteMessages(), estimate.safetyMarginTokens());
         }
 

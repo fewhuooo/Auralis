@@ -1233,7 +1233,7 @@ public class ChatAgentOrchestrator {
         }
     }
     private long countCurrentAttemptTools(List<Map<String, Object>> toolTrace) {
-        return toolTrace.stream().map(item -> item.get("id")).filter(String.class::isInstance)
+        return toolTrace.stream().map(item -> item.get("toolCallId")).filter(String.class::isInstance)
                 .map(String.class::cast).filter(id -> !id.isBlank()).distinct().count();
     }
     private Map<String, Object> toolTraceEntry(
@@ -1241,7 +1241,7 @@ public class ChatAgentOrchestrator {
             ChatToolPresentation.ToolDisplay display,
             String status
     ) {
-        return Map.of("id", toolCallId, "name", display.name(), "label", display.label(), "status", status);
+        return Map.of("toolCallId", toolCallId, "name", display.name(), "label", display.label(), "status", status);
     }
     private Map<String, Object> toolEventPayload(String toolCallId, ChatToolPresentation.ToolDisplay display) {
         return Map.of("toolCallId", toolCallId, "name", display.name(), "label", display.label());

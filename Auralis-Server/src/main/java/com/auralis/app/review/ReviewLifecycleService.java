@@ -117,7 +117,7 @@ public class ReviewLifecycleService {
         require(request);
         KnowledgeBlockView block = lockAndValidateBlockContent(userId, request.knowledgeBlockId(), request.contentHash());
         ReviewStateEntity current = lockState(userId, block.id());
-        ReviewRating rating = ReviewRating.valueOf(request.rating().name());
+        ReviewLifecycleRating rating = request.rating();
         String payload = fingerprint("REVIEW_SELECTED", request.clientCommandId(), request.knowledgeBlockId(),
                 request.knowledgeBlockVersion(), request.baseVersion(), request.contentHash(), request.reviewId(),
                 rating, request.durationSeconds(), request.occurredAt(), request.expectedStateAbsent());
@@ -138,15 +138,15 @@ public class ReviewLifecycleService {
         String beforeState = snapshotText(current);
         lifecycleReviewRepository.supersedeUnresolved(userId, block.id());
         Schedule schedule = selectSchedule(current, rating, occurredAt);
-        boolean again = rating == ReviewRating.AGAIN;
-        boolean hard = rating == ReviewRating.HARD;
+        boolean again = rating == ReviewLifecycleRating.AGAIN;
+        boolean hard = rating == ReviewLifecycleRating.HARD;
         int stable = again || hard ? 0 : current.getStableSuccessCount();
         boolean mastered = again || hard ? false : current.isMastered();
         boolean needsLearning = again;
         String stage = again ? "EARLY_RECALL" : hard ? "CROSS_DAY" : schedule.nextStage();
         ReviewLifecycleReviewEntity lifecycleReview = new ReviewLifecycleReviewEntity(
                 request.reviewId(), userId, block.id(), rating.name(),
-                again ? ReviewRating.AGAIN.name() : null,
+                again ? ReviewLifecycleRating.AGAIN.name() : null,
                 occurredAt, again ? occurredAt : null, again ? "AGAIN_SELECTED" : null,
                 request.durationSeconds(), block.version(), request.contentHash(), beforeState);
         lifecycleReviewRepository.save(lifecycleReview);
@@ -185,8 +185,8 @@ public class ReviewLifecycleService {
             throw rejected("Review attempt no longer matches current content");
         }
         LifecycleSnapshot before = parseSnapshot(lifecycleReview.getBeforeState());
-        ReviewRating selectedRating = ReviewRating.valueOf(lifecycleReview.getSelectedRating());
-        if (selectedRating == ReviewRating.GOOD) {
+        ReviewLifecycleRating selectedRating = ReviewLifecycleRating.valueOf(lifecycleReview.getSelectedRating());
+        if (selectedRating == ReviewLifecycleRating.GOOD) {
             Schedule schedule = confirmedGood(before, lifecycleReview.getSelectedAt());
             current.applyLifecycle(current.getStability(), schedule.dueAt(), lifecycleReview.getSelectedAt(),
                     false, schedule.mastered(), schedule.stableSuccessCount(), schedule.nextStage(), reviewId,
@@ -212,7 +212,7 @@ public class ReviewLifecycleService {
         ReviewStateEntity current = lockState(userId, block.id());
         String payload = fingerprint("REVIEW_CORRECTED", request.clientCommandId(), request.knowledgeBlockId(),
                 request.knowledgeBlockVersion(), request.baseVersion(), request.contentHash(), reviewId,
-                ReviewRating.AGAIN, null, request.occurredAt(), request.expectedStateAbsent());
+                ReviewLifecycleRating.AGAIN, null, request.occurredAt(), request.expectedStateAbsent());
         CommandResponse replay = replay(userId, request.clientCommandId(), payload);
         if (replay != null) return replay;
         requireBlockVersion(block, request.knowledgeBlockVersion(), current);
@@ -237,7 +237,7 @@ public class ReviewLifecycleService {
                 && !reviewId.equals(current.getPendingReviewId())) {
             throw rejected("Review attempt is not available for correction");
         }
-        if (!ReviewRating.AGAIN.name().equals(lifecycleReview.getEffectiveRating())) {
+        if (!ReviewLifecycleRating.AGAIN.name().equals(lifecycleReview.getEffectiveRating())) {
             LifecycleSnapshot before = parseSnapshot(lifecycleReview.getBeforeState());
             current.applyLifecycle(before.stability(), occurredAt.plus(10, ChronoUnit.MINUTES), occurredAt,
                     true, false, 0, "EARLY_RECALL", reviewId, null, request.contentHash());
@@ -255,7 +255,7 @@ public class ReviewLifecycleService {
         }
         current = stateRepository.saveAndFlush(current);
         return saveCommand(userId, block, request.clientCommandId(), "REVIEW_CORRECTED", occurredAt,
-                request.baseVersion(), request.contentHash(), reviewId, ReviewRating.AGAIN, null, payload,
+                request.baseVersion(), request.contentHash(), reviewId, ReviewLifecycleRating.AGAIN, null, payload,
                 current, lifecycleReview);
     }
 
@@ -336,7 +336,7 @@ public class ReviewLifecycleService {
 
     private CommandResponse saveCommand(UUID userId, KnowledgeBlockView block, UUID clientCommandId,
                                         String action, Instant occurredAt, long baseVersion, String contentHash,
-                                        UUID reviewId, ReviewRating rating, Integer durationSeconds, String payload,
+                                        UUID reviewId, ReviewLifecycleRating rating, Integer durationSeconds, String payload,
                                         ReviewStateEntity state, ReviewLifecycleReviewEntity lifecycleReview) {
         // All command paths have flushed the state. Freeze the actual database
         // representation (including timestamp precision), not the managed
@@ -401,7 +401,7 @@ public class ReviewLifecycleService {
             throw rejected("reviewId is not the current causal review attempt");
         }
         ReviewLifecycleReviewEntity review = requireReview(userId, block.id(), reviewId);
-        if (!ReviewRating.AGAIN.name().equals(review.getEffectiveRating())
+        if (!ReviewLifecycleRating.AGAIN.name().equals(review.getEffectiveRating())
                 || !review.getContentHash().equals(KnowledgeBlockContentHash.sha256(block.content()))) {
             throw rejected(reopen
                     ? "Learning reopen must reference the current AGAIN review attempt"
@@ -414,10 +414,10 @@ public class ReviewLifecycleService {
                 .orElseThrow(() -> rejected("Review attempt was not found"));
     }
 
-    private Schedule selectSchedule(ReviewStateEntity current, ReviewRating rating, Instant selectedAt) {
-        if (rating == ReviewRating.AGAIN) return new Schedule(selectedAt.plus(10, ChronoUnit.MINUTES), "EARLY_RECALL", false,
+    private Schedule selectSchedule(ReviewStateEntity current, ReviewLifecycleRating rating, Instant selectedAt) {
+        if (rating == ReviewLifecycleRating.AGAIN) return new Schedule(selectedAt.plus(10, ChronoUnit.MINUTES), "EARLY_RECALL", false,
                 0);
-        if (rating == ReviewRating.HARD) return new Schedule(selectedAt.plus(1, ChronoUnit.DAYS), "CROSS_DAY", false, 0);
+        if (rating == ReviewLifecycleRating.HARD) return new Schedule(selectedAt.plus(1, ChronoUnit.DAYS), "CROSS_DAY", false, 0);
         if (current.isMastered()) {
             return new Schedule(current.getDueAt(), null, true, current.getStableSuccessCount());
         }
@@ -522,7 +522,7 @@ public class ReviewLifecycleService {
     }
 
     private String fingerprint(String action, UUID clientCommandId, UUID blockId, long blockVersion,
-                               long baseVersion, String contentHash, UUID reviewId, ReviewRating rating,
+                               long baseVersion, String contentHash, UUID reviewId, ReviewLifecycleRating rating,
                                Integer durationSeconds, Instant occurredAt, Boolean expectedStateAbsent) {
         Instant normalizedOccurredAt = occurredAt == null ? null : occurredAt.truncatedTo(ChronoUnit.MICROS);
         return json(new CommandFingerprint(action, clientCommandId, blockId, blockVersion, baseVersion,
@@ -624,7 +624,7 @@ public class ReviewLifecycleService {
     private record Schedule(Instant dueAt, String nextStage, boolean mastered, int stableSuccessCount) { }
     private record CommandFingerprint(String action, UUID clientCommandId, UUID knowledgeBlockId,
                                              long knowledgeBlockVersion, long baseVersion, String contentHash,
-                                             UUID reviewId, ReviewRating rating, Integer durationSeconds,
+                                             UUID reviewId, ReviewLifecycleRating rating, Integer durationSeconds,
                                              Instant occurredAt, Boolean expectedStateAbsent) { }
     private record LifecycleSnapshot(boolean exists, double difficulty, double stability, Instant dueAt,
                                      Instant lastReviewedAt, int reps, int lapses, boolean needsLearning,
