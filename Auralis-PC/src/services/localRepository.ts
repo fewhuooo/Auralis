@@ -645,9 +645,13 @@ export class LocalRepository {
         }
         return newer.length > 0
       }
-      if (resourceType === 'KNOWLEDGE_BLOCK') {
-        const current = await readStructuredResource<unknown>(database, this.userId, resourceType, resourceId)
-        if (current && current.version > options.version) return false
+      const current = await readStructuredResource<unknown>(database, this.userId, resourceType, resourceId)
+      if (
+        current
+        && (options.version < current.version
+          || (current.deletedAt !== null && options.deletedAt === null && options.version <= current.version))
+      ) {
+        return false
       }
       await upsertStructuredResource(database, this.userId, resourceType, resourceId, value, {
         version: options.version,
@@ -1341,6 +1345,9 @@ export class LocalRepository {
       await database.execute('DELETE FROM review_lifecycle_commands WHERE user_id = $1', [this.userId])
       await database.execute('DELETE FROM local_review_intents WHERE user_id = $1', [this.userId])
       await database.execute('DELETE FROM focus_sessions WHERE user_id = $1', [this.userId])
+      await database.execute('DELETE FROM ai_overview_cache WHERE user_id = $1 AND device_id = $2', [this.userId, this.serverDeviceId])
+      await database.execute('DELETE FROM overview_sync_states WHERE user_id = $1 AND device_id = $2', [this.userId, this.serverDeviceId])
+      await database.execute('DELETE FROM overview_sync_outbox WHERE user_id = $1 AND device_id = $2', [this.userId, this.serverDeviceId])
       await database.execute(
         `INSERT INTO sync_metadata (user_id, device_id, cursor, focus_sync_seq, review_sync_seq, reset_required, schema_version)
          VALUES ($1, $2, NULL, NULL, NULL, 1, $3)

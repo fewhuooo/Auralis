@@ -233,7 +233,7 @@
             :key="'note-' + (activeEditorNote?.id ?? noteScopeKey)"
             :note="activeEditorNote"
             :pending-ai-update="activePendingAiUpdate"
-            :overview-conflicts="activeNoteScopeResolved === 'SUBJECT' ? (subjectOverviewRecord?.generationConflicts ?? []) : []"
+            :overview-conflicts="activeOverviewConflicts"
             :has-conflict="Boolean(activeEditorNote && noteStore.noteConflicts[activeEditorNote.id])"
             :is-ai-generating="activeNoteAiGenerating"
             :ai-error="activeNoteAiError"
@@ -247,7 +247,7 @@
             @delete-note="handleDeleteNote"
             @apply-ai-update="handleApplyPendingAiUpdate"
             @dismiss-ai-update="handleDismissPendingAiUpdate"
-            @resolve-overview-conflict="resolveSubjectGenerationEditConflict"
+            @resolve-overview-conflict="resolveActiveOverviewConflict"
             @resolve-conflict="handleResolveNoteConflict"
           />
 
@@ -1560,6 +1560,35 @@ const resolveGenerationEditConflict = async (scopeType: 'FILE' | 'SUBJECT', scop
 }
 const resolveSubjectGenerationEditConflict = (payload: { clientWriteId: string; choice: 'KEEP_LOCAL' | 'USE_AI' }) => {
   return resolveGenerationEditConflict('SUBJECT',subjectId.value,'subject-v1',payload.clientWriteId,payload.choice)
+}
+
+const activeOverviewConflicts = computed(() => {
+  if (activeNoteScopeResolved.value === 'SUBJECT') {
+    return subjectOverviewRecord.value?.generationConflicts ?? []
+  }
+  if (activeNoteScopeResolved.value === 'FILE') {
+    const fileId = activeEditorNote.value?.sourceId || noteScopeContext.value?.id
+    if (!fileId) return []
+    const file = activeSourceFiles.value.find(item => item.id === fileId)
+    const record = file ? getFileOverviewRecord(file, true) : fileOverviewRecords.value[fileId]
+    return record?.generationConflicts ?? []
+  }
+  return []
+})
+
+const resolveActiveOverviewConflict = (payload: { clientWriteId: string; choice: 'KEEP_LOCAL' | 'USE_AI' }) => {
+  if (activeNoteScopeResolved.value === 'SUBJECT') {
+    return resolveSubjectGenerationEditConflict(payload)
+  }
+  if (activeNoteScopeResolved.value === 'FILE') {
+    const fileId = activeEditorNote.value?.sourceId || noteScopeContext.value?.id
+    if (!fileId) return
+    const file = activeSourceFiles.value.find(item => item.id === fileId)
+    const record = file ? getFileOverviewRecord(file, true) : fileOverviewRecords.value[fileId]
+    const revisionKey = record?.revisionKey || file?.ingestionRevision || record?.ingestionRevision
+    if (!revisionKey) return
+    return resolveGenerationEditConflict('FILE', fileId, revisionKey, payload.clientWriteId, payload.choice)
+  }
 }
 
 const overviewSkipMessage = (code: string) => {

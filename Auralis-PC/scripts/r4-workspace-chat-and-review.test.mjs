@@ -733,6 +733,56 @@ test('WorkspaceNoteEditor retains dirty status when async save does not persist 
   ])
 })
 
+test('WorkspaceNoteEditor renders inline overview generation conflict banner and emits Keep/Use actions', async () => {
+  const { reactive } = await import('vue')
+  const overviewConflictActions = []
+  const state = reactive({
+    note: {
+      id: 'note-ai-1',
+      subjectId: 'sub-1',
+      sourceId: 'src-1',
+      noteKind: 'FILE_AI',
+      title: '资料总结',
+      contentMarkdown: '用户手动编辑后的摘要',
+      version: 2,
+      sync_status: 'synced',
+    },
+    overviewConflicts: [{
+      clientWriteId: 'cw-overview-1',
+      mode: 'SUMMARY',
+      result: {
+        schemaVersion: 2,
+        title: '资料总结',
+        outlineMarkdown: null,
+        summaryMarkdown: 'AI 新生成的摘要结果',
+      },
+    }],
+  })
+
+  const Wrapper = defineComponent({
+    setup() {
+      return () => h(WorkspaceNoteEditor, {
+        note: state.note,
+        overviewConflicts: state.overviewConflicts,
+        onResolveOverviewConflict: (payload) => overviewConflictActions.push(payload),
+      })
+    },
+  })
+  const { root } = mountComponent(Wrapper, {})
+  await settleVue()
+
+  const banner = findElementByClass(root, 'note-ai-banner')
+  assert.ok(banner, 'overview generation conflict banner must render when overviewConflicts is non-empty')
+  assert.match(collectText(banner), /总览生成结果存在冲突更新，请选择保留当前版本或采用最新版本。/)
+
+  await findButton(banner, '保留').props.onClick()
+  await findButton(banner, '采用最新').props.onClick()
+  assert.deepEqual(overviewConflictActions, [
+    { clientWriteId: 'cw-overview-1', choice: 'KEEP_LOCAL' },
+    { clientWriteId: 'cw-overview-1', choice: 'USE_AI' },
+  ])
+})
+
 test('WorkspaceKnowledgeBlockDialog prompts dirty confirmation only once via ModalShell beforeClose and isolates Ctrl+S from WorkspaceNoteEditor', async () => {
   let confirmCalls = 0
   let resolveConfirm

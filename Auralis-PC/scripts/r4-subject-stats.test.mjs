@@ -430,11 +430,14 @@ test('review update refresh is account-fenced and the pane detaches its listener
   }
 })
 
-test('stats pane exposes incomplete local history and pending sync while excluding focus aggregates', async () => {
+test('stats pane styles never hide notice banners and template excludes focus aggregates', async () => {
   const source = await readFile(new URL('../src/components/subject/SubjectStatsPane.vue', import.meta.url), 'utf8')
-  assert.match(source, /historyCoverage === 'INCOMPLETE'/)
-  assert.match(source, /\(stats\?\.pendingReviewCommandCount \?\? 0\) > 0/)
-  assert.match(source, /等待联网同步/)
+  const { descriptor } = parse(source, { filename: 'SubjectStatsPane.vue' })
+  assert.doesNotMatch(source, /subject-stats__notice--hidden/)
+  for (const styleBlock of descriptor.styles) {
+    const noticeRule = styleBlock.content.match(/\.subject-stats__notice\s*\{[^}]*\}/)
+    assert.ok(!noticeRule || !/display\s*:\s*none/i.test(noticeRule[0]), '.subject-stats__notice must stay visible')
+  }
   assert.doesNotMatch(source, /focusSeconds|focusCompletedCount/)
 })
 
@@ -560,6 +563,57 @@ test('stats pane renders line chart trend, current-subject material cards, and t
   assert.match(rendered, /整理图论笔记/)
   assert.match(rendered, /1 \/ 2 已完成/)
   assert.doesNotMatch(rendered, /其他学科任务/)
+})
+
+test('SubjectStatsPane visibly renders both incomplete-history and pending-review notice banners without hidden CSS classes', async () => {
+  const { authStore, pinia, statsStore } = fixture('stats-notices-visible-user')
+  const subjectId = 'stats-notices-subject'
+  const repository = await seedSubject(authStore.user.id, authStore.serverDeviceId, subjectId)
+  const block = { id: 'kb-notice-1', subjectId, title: 'Incomplete Notice Block', content: 'body' }
+  await repository.upsert('KNOWLEDGE_BLOCK', block.id, block, { version: 1, syncStatus: 'synced' })
+
+  const { LocalReviewService, computeKnowledgeBlockContentHash } = await import('../src/services/localReviewService.ts')
+  const reviewService = new LocalReviewService(getLocalSqlDatabase(), repository)
+  const contentHash = await computeKnowledgeBlockContentHash(block)
+  const nowIso = new Date().toISOString()
+  await reviewService.executeCommand(
+    authStore.user.id,
+    authStore.serverDeviceId,
+    block.id,
+    'cmd-notice-pending-1',
+    'LEARNING_COMPLETED',
+    null,
+    nowIso,
+    0,
+    contentHash,
+    {
+      clientCommandId: 'cmd-notice-pending-1',
+      knowledgeBlockId: block.id,
+      action: 'LEARNING_COMPLETED',
+      occurredAt: nowIso,
+      baseVersion: 0,
+      knowledgeBlockVersion: 1,
+      contentHash,
+      expectedStateAbsent: true,
+    },
+    subjectId,
+  )
+
+  const { root } = await mountStatsPane(pinia, subjectId)
+  await waitFor(
+    () => statsStore.subjectStatsStatus === 'success' && collectText(root).includes('等待联网同步'),
+    'stats pane did not render notice banners',
+  )
+  await settleVue()
+
+  const noticeNodes = findNodes(root, (node) => String(node.props?.class ?? '').includes('subject-stats__notice'))
+  assert.equal(noticeNodes.length, 2)
+  for (const node of noticeNodes) {
+    assert.equal(String(node.props.class).includes('subject-stats__notice--hidden'), false)
+  }
+  const noticeText = noticeNodes.map(collectText).join('\n')
+  assert.match(noticeText, /当前设备历史复习记录未完全同步，趋势图仅统计当前已有记录。/)
+  assert.match(noticeText, /等待联网同步/)
 })
 
 test('standalone material click emits open-source without router replace while embedded mode navigates via router push', async () => {

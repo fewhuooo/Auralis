@@ -27,10 +27,10 @@
       <template v-else-if="stats">
         <div class="subject-stats__stage">
           <div v-if="reviewSyncError" class="subject-stats__notice" role="status">{{ reviewSyncError }}</div>
-        <div v-if="stats?.historyCoverage === 'INCOMPLETE'" class="subject-stats__notice subject-stats__notice--hidden" role="status">
+        <div v-if="stats?.historyCoverage === 'INCOMPLETE'" class="subject-stats__notice" role="status">
           当前设备历史复习记录未完全同步，趋势图仅统计当前已有记录。
         </div>
-        <div v-if="(stats?.pendingReviewCommandCount ?? 0) > 0" class="subject-stats__notice subject-stats__notice--hidden" role="status">
+        <div v-if="(stats?.pendingReviewCommandCount ?? 0) > 0" class="subject-stats__notice" role="status">
           {{ stats?.pendingReviewCommandCount ?? 0 }} 条复习记录已保存在本地，等待联网同步。
         </div>
         <div v-if="subjectStatsError" class="subject-stats__notice subject-stats__notice--error" role="alert">
@@ -1363,10 +1363,6 @@ html.dark .zen-light-tooltip {
   box-shadow: var(--card-shadow-minimal);
   font-size: 13px;
   color: var(--ink-secondary);
-}
-
-.subject-stats__notice--hidden {
-  display: none !important;
 }
 
 .subject-stats__notice--error {

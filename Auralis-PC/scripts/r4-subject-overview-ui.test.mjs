@@ -106,7 +106,7 @@ test('file outline preserves old content with an actionable retry message', asyn
   assert.match(source, /重新生成/)
 })
 
-test('generation edit conflicts appear only with a persisted candidate and expose explicit safe Keep/Use actions', async () => {
+test('generation edit conflicts route SUBJECT and FILE notes in SubjectWorkspace to WorkspaceNoteEditor Keep/Use actions', async () => {
   const file = await read('src/components/subject/FileOutlineList.vue')
   const subject = await read('src/components/subject/SubjectOverviewSection.vue')
   const workspace = await read('src/views/SubjectWorkspace/index.vue')
@@ -118,10 +118,116 @@ test('generation edit conflicts appear only with a persisted candidate and expos
     assert.match(source, /conflict\.result\.summaryMarkdown/)
     assert.doesNotMatch(source, /v-html="(?!renderMarkdown\()/)
   }
+
   assert.match(workspace, /const resolveGenerationEditConflict = async \(scopeType:/)
   assert.match(workspace, /capturedRepository\.isScopeFenceTokenCurrent\(capturedFenceToken\)/)
   assert.match(workspace, /currentSubjectSwitchGen === capturedSwitchGeneration/)
   assert.match(workspace, /capturedRepository\.resolveGenerationEditConflict\(clientWriteId,choice,isCurrent,validateInputs\)/)
+
+  const { descriptor, errors } = parse(workspace, { filename: 'SubjectWorkspace/index.vue' })
+  assert.deepEqual(errors, [])
+  const script = ts.createSourceFile('workspace.ts', descriptor.scriptSetup.content, ts.ScriptTarget.Latest, true)
+  const targetNames = new Set(['resolveSubjectGenerationEditConflict', 'activeOverviewConflicts', 'resolveActiveOverviewConflict'])
+  const declarations = script.statements
+    .filter(statement => ts.isVariableStatement(statement)
+      && statement.declarationList.declarations.some(decl => targetNames.has(decl.name.getText(script))))
+    .map(statement => statement.getText(script))
+    .join('\n')
+  assert.match(declarations, /activeOverviewConflicts/)
+  assert.match(declarations, /resolveActiveOverviewConflict/)
+
+  const resolutions = []
+  const subjectId = ref('sub-1')
+  const selectedFileId = ref(null)
+  const activeEditorNote = ref(null)
+  const noteScopeContext = ref({ kind: 'subject', id: 'sub-1' })
+  const activeSourceFiles = ref([
+    { id: 'file-1', subjectId: 'sub-1', title: 'Doc 1', ingestionRevision: 'rev-1' },
+  ])
+  const subjectConflict = {
+    clientWriteId: 'cw-subj-1',
+    mode: 'SUMMARY',
+    result: { schemaVersion: 2, title: 'Subject AI', outlineMarkdown: null, summaryMarkdown: 'New Subject AI' },
+  }
+  const fileConflict = {
+    clientWriteId: 'cw-file-1',
+    mode: 'ALL',
+    result: { schemaVersion: 2, title: 'File AI', outlineMarkdown: '- O', summaryMarkdown: 'New File AI' },
+  }
+  const subjectOverviewRecord = ref({
+    scopeType: 'SUBJECT',
+    scopeId: 'sub-1',
+    revisionKey: 'subject-v1',
+    generationConflicts: [subjectConflict],
+  })
+  const fileOverviewRecords = ref({
+    'file-1': {
+      scopeType: 'FILE',
+      scopeId: 'file-1',
+      sourceId: 'file-1',
+      ingestionRevision: 'rev-1',
+      revisionKey: 'rev-1',
+      generationConflicts: [fileConflict],
+    },
+  })
+  const selectedFile = computed(() => activeSourceFiles.value.find(f => f.id === selectedFileId.value) || null)
+  const selectedSourceId = computed(() => selectedFile.value?.id)
+  const activeNoteScopeResolved = computed(() => {
+    const current = activeEditorNote.value
+    if (current?.noteKind === 'FILE_AI' && current.sourceId) return 'FILE'
+    if (current?.noteKind === 'SUBJECT_AI') return 'SUBJECT'
+    if (current) return null
+    if (noteScopeContext.value?.kind === 'file') return 'FILE'
+    if (noteScopeContext.value?.kind === 'subject') return 'SUBJECT'
+    return null
+  })
+  const getFileOverviewRecord = (f, allowUnknown = false) => {
+    const record = fileOverviewRecords.value[f.id]
+    return (f.ingestionRevision ? record?.ingestionRevision === f.ingestionRevision : allowUnknown) ? record : undefined
+  }
+  const resolveGenerationEditConflict = (scopeType, scopeId, revisionKey, clientWriteId, choice) => {
+    resolutions.push({ scopeType, scopeId, revisionKey, clientWriteId, choice })
+  }
+  const resolveSubjectOverviewConflict = () => {}
+  const resolveFileOverviewConflict = () => {}
+
+  const { outputText } = ts.transpileModule(`
+    ${declarations}
+    return { activeOverviewConflicts, resolveActiveOverviewConflict }
+  `, { compilerOptions: { target: ts.ScriptTarget.ES2022 } })
+  const scope = effectScope()
+  try {
+    const state = scope.run(() => new Function(
+      'computed', 'subjectId', 'selectedFileId', 'selectedFile', 'selectedSourceId',
+      'activeEditorNote', 'noteScopeContext', 'activeNoteScopeResolved', 'activeSourceFiles',
+      'subjectOverviewRecord', 'fileOverviewRecords', 'getFileOverviewRecord',
+      'resolveGenerationEditConflict', 'resolveSubjectOverviewConflict', 'resolveFileOverviewConflict',
+      `${outputText}`,
+    )(
+      computed, subjectId, selectedFileId, selectedFile, selectedSourceId,
+      activeEditorNote, noteScopeContext, activeNoteScopeResolved, activeSourceFiles,
+      subjectOverviewRecord, fileOverviewRecords, getFileOverviewRecord,
+      resolveGenerationEditConflict, resolveSubjectOverviewConflict, resolveFileOverviewConflict,
+    ))
+
+    activeEditorNote.value = { id: 'note-subj', noteKind: 'SUBJECT_AI', subjectId: 'sub-1' }
+    assert.deepEqual(state.activeOverviewConflicts.value, [subjectConflict])
+    state.resolveActiveOverviewConflict({ clientWriteId: 'cw-subj-1', choice: 'USE_AI' })
+
+    activeEditorNote.value = { id: 'note-file', noteKind: 'FILE_AI', subjectId: 'sub-1', sourceId: 'file-1' }
+    assert.deepEqual(state.activeOverviewConflicts.value, [fileConflict])
+    state.resolveActiveOverviewConflict({ clientWriteId: 'cw-file-1', choice: 'KEEP_LOCAL' })
+
+    activeEditorNote.value = { id: 'note-custom', noteKind: 'CUSTOM', subjectId: 'sub-1' }
+    assert.deepEqual(state.activeOverviewConflicts.value, [])
+
+    assert.deepEqual(resolutions, [
+      { scopeType: 'SUBJECT', scopeId: 'sub-1', revisionKey: 'subject-v1', clientWriteId: 'cw-subj-1', choice: 'USE_AI' },
+      { scopeType: 'FILE', scopeId: 'file-1', revisionKey: 'rev-1', clientWriteId: 'cw-file-1', choice: 'KEEP_LOCAL' },
+    ])
+  } finally {
+    scope.stop()
+  }
 })
 
 test('SubjectWorkspace keeps chat failures in the chat region and retries the pending message', async () => {

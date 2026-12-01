@@ -1264,3 +1264,102 @@ test('sqlite: SUBJECT conflict/rejection settlements converge to cloud state whi
     sqlite.close();
   }
 });
+
+test('sqlite: upsertFromSync enforces monotonic version guard and prevents non-RESTORE tombstone clears across all resource types', async () => {
+  const sqlite = await createTestSqlDatabase();
+  const repository = new LocalRepository('sync-guard-user', 'device-1', { sql: sqlite, now: () => '2026-11-19T02:00:00Z' });
+  try {
+    const cases = [
+      {
+        resourceType: 'SUBJECT',
+        resourceId: 's-guard',
+        v3: { id: 's-guard', name: 'Subject V3', description: 'active', iconKey: 'book', version: 3 },
+        stale: { id: 's-guard', name: 'Subject V2 Stale', description: 'stale', iconKey: 'book', version: 2 },
+        v4: { id: 's-guard', name: 'Subject V4 Restored', description: 'restored', iconKey: 'book', version: 4 },
+        label: (row) => row.value.name,
+      },
+      {
+        resourceType: 'SOURCE',
+        resourceId: 'src-guard',
+        v3: { id: 'src-guard', subjectId: 's-guard', title: 'Source V3', type: 'TEXT', ingestionStatus: 'READY', version: 3 },
+        stale: { id: 'src-guard', subjectId: 's-guard', title: 'Source V2 Stale', type: 'TEXT', ingestionStatus: 'READY', version: 2 },
+        v4: { id: 'src-guard', subjectId: 's-guard', title: 'Source V4 Restored', type: 'TEXT', ingestionStatus: 'READY', version: 4 },
+        label: (row) => row.value.title,
+      },
+      {
+        resourceType: 'TASK',
+        resourceId: 'task-guard',
+        v3: { id: 'task-guard', subjectId: 's-guard', title: 'Task V3', status: 'TODO', version: 3 },
+        stale: { id: 'task-guard', subjectId: 's-guard', title: 'Task V2 Stale', status: 'DONE', version: 2 },
+        v4: { id: 'task-guard', subjectId: 's-guard', title: 'Task V4 Restored', status: 'IN_PROGRESS', version: 4 },
+        label: (row) => row.value.title,
+      },
+      {
+        resourceType: 'NOTE',
+        resourceId: 'note-guard',
+        v3: { id: 'note-guard', subjectId: 's-guard', noteKind: 'CUSTOM', title: 'Note V3', contentMarkdown: 'v3', version: 3 },
+        stale: { id: 'note-guard', subjectId: 's-guard', noteKind: 'CUSTOM', title: 'Note V2 Stale', contentMarkdown: 'v2', version: 2 },
+        v4: { id: 'note-guard', subjectId: 's-guard', noteKind: 'CUSTOM', title: 'Note V4 Restored', contentMarkdown: 'v4', version: 4 },
+        label: (row) => row.value.title,
+      },
+      {
+        resourceType: 'RELATION',
+        resourceId: 'rel-guard',
+        v3: { id: 'rel-guard', fromId: 'kb-1', toId: 'kb-2', relationType: 'DEPENDS_ON', version: 3 },
+        stale: { id: 'rel-guard', fromId: 'kb-1', toId: 'kb-2', relationType: 'STALE', version: 2 },
+        v4: { id: 'rel-guard', fromId: 'kb-1', toId: 'kb-2', relationType: 'RESTORED', version: 4 },
+        label: (row) => row.value.relationType,
+      },
+    ];
+
+    for (const item of cases) {
+      assert.equal(
+        await repository.upsertFromSync(item.resourceType, item.resourceId, item.v3, { version: 3, deletedAt: null, syncStatus: 'synced' }),
+        true,
+      );
+
+      // Older version cannot overwrite newer active row
+      assert.equal(
+        await repository.upsertFromSync(item.resourceType, item.resourceId, item.stale, { version: 2, deletedAt: null, syncStatus: 'synced' }),
+        false,
+      );
+      let stored = await repository.read(item.resourceType, item.resourceId);
+      assert.equal(stored.version, 3);
+      assert.equal(item.label(stored), item.label({ value: item.v3 }));
+
+      // Same-version tombstone (soft delete) succeeds
+      const tombstoneAt = '2026-11-19T02:05:00Z';
+      assert.equal(
+        await repository.upsertFromSync(item.resourceType, item.resourceId, { ...item.v3, deletedAt: tombstoneAt }, { version: 3, deletedAt: tombstoneAt, syncStatus: 'synced' }),
+        true,
+      );
+      stored = await repository.read(item.resourceType, item.resourceId);
+      assert.equal(stored.deletedAt, tombstoneAt);
+
+      // Same-version or stale-version active payload cannot clear tombstone without a RESTORE version bump
+      assert.equal(
+        await repository.upsertFromSync(item.resourceType, item.resourceId, item.v3, { version: 3, deletedAt: null, syncStatus: 'synced' }),
+        false,
+      );
+      assert.equal(
+        await repository.upsertFromSync(item.resourceType, item.resourceId, item.stale, { version: 2, deletedAt: null, syncStatus: 'synced' }),
+        false,
+      );
+      stored = await repository.read(item.resourceType, item.resourceId);
+      assert.equal(stored.deletedAt, tombstoneAt);
+      assert.equal(stored.version, 3);
+
+      // Higher-version RESTORE payload cleanly clears tombstone
+      assert.equal(
+        await repository.upsertFromSync(item.resourceType, item.resourceId, item.v4, { version: 4, deletedAt: null, syncStatus: 'synced' }),
+        true,
+      );
+      stored = await repository.read(item.resourceType, item.resourceId);
+      assert.equal(stored.deletedAt, null);
+      assert.equal(stored.version, 4);
+      assert.equal(item.label(stored), item.label({ value: item.v4 }));
+    }
+  } finally {
+    sqlite.close();
+  }
+});

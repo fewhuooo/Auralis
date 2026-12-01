@@ -233,6 +233,18 @@ export const usePomodoroStore = defineStore('pomodoro', () => {
     applySessions(sessions, expectedScope.deviceId)
   }
 
+  async function refreshSessionsFromStorage(): Promise<void> {
+    const targetScope = currentScope(authStore)
+    if (!targetScope) {
+      applySessions([])
+      return
+    }
+    await initialize()
+    const scopedRepository = repository
+    if (!scopedRepository || !isScopeCurrent(targetScope)) return
+    await refreshLocalSessions(targetScope, scopedRepository)
+  }
+
   async function persistTransition(
     nextRuntime: PomodoroRuntimeState,
     finalizedSession?: FocusSessionEvent,
@@ -781,6 +793,7 @@ export const usePomodoroStore = defineStore('pomodoro', () => {
     setFocusDurationSeconds,
     flushPending,
     pullRemoteSessions,
+    refreshSessionsFromStorage,
     focusStatsForLocalDate,
     getCurrentElapsedFocusSeconds,
   }

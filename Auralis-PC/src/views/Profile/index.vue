@@ -1567,6 +1567,8 @@ const handleResetOfflineData = async () => {
     await loadStats()
   } catch (error: unknown) {
     if (authStore.loginGeneration !== generation) return
+    await loadStats().catch(() => undefined)
+    if (authStore.loginGeneration !== generation) return
     ElNotification({
       title: t(profileMessages.resetFailed),
       message: extractErrorDetail(error, t(profileMessages.offlineResetRetry)),

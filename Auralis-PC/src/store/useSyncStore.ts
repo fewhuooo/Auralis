@@ -548,8 +548,15 @@ export const useSyncStore = defineStore('sync', () => {
     clearRecentLearningHistory(recentScope)
     cursor.value = null
     resetRequired.value = true
-    publishProjectionChange({ resourceTypes: new Set(['SUBJECT', 'SOURCE', 'KNOWLEDGE_BLOCK', 'TASK', 'RELATION', 'NOTE', 'REVIEW_STATE']) })
+    lastSyncError.value = null
+    lastSyncErrorCode.value = null
+    reviewSyncError.value = null
+    await usePomodoroStore().refreshSessionsFromStorage().catch(() => undefined)
+    publishProjectionChange({
+      resourceTypes: new Set(['SUBJECT', 'SOURCE', 'KNOWLEDGE_BLOCK', 'TASK', 'RELATION', 'NOTE', 'REVIEW_STATE', 'STATS']),
+    })
     publishUpdated()
+    if (!isOnline()) return
     await flushNow()
   }
 

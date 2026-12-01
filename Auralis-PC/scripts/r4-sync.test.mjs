@@ -2498,3 +2498,143 @@ test('runSyncCycle converges rejected SUBJECT UPDATE without inline current via 
     sql.close();
   }
 });
+
+test('useSyncStore.resetOfflineData clears overview/focus SQLite tables, refreshes pomodoroStore offline, and emits STATS', async () => {
+  const { createPinia, disposePinia, setActivePinia } = await import('pinia');
+  const { useAuthStore } = await import('../src/store/useAuthStore.ts');
+  const { useSyncStore } = await import('../src/store/useSyncStore.ts');
+  const { usePomodoroStore } = await import('../src/store/usePomodoroStore.ts');
+  const { getLocalRepository, getFocusSessionRepository, getOverviewRepository } = await import('../src/services/localDb.ts');
+  const { subscribeProjectionChange } = await import('../src/services/localProjectionEvents.ts');
+
+  const storageMap = new Map();
+  const originalStorageDesc = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const originalNavigatorDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (key) => storageMap.get(String(key)) ?? null,
+      setItem: (key, value) => storageMap.set(String(key), String(value)),
+      removeItem: (key) => storageMap.delete(String(key)),
+      clear: () => storageMap.clear(),
+      key: (index) => [...storageMap.keys()][index] ?? null,
+      get length() { return storageMap.size; },
+    },
+  });
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { onLine: false } });
+
+  const pinia = createPinia();
+  setActivePinia(pinia);
+  const emittedTypes = [];
+  const unsubscribe = subscribeProjectionChange((change) => {
+    emittedTypes.push(...change.resourceTypes);
+  });
+
+  try {
+    const userId = `offline-reset-user-${Date.now()}`;
+    const deviceId = `offline-reset-device-${Date.now()}`;
+    const authStore = useAuthStore();
+    authStore.setSession({
+      user: { id: userId, email: 'offline-reset@example.test' },
+      tokens: { accessToken: 'tok-reset', refreshToken: 'ref-reset' },
+      sessionId: 'sess-reset',
+      serverDeviceId: deviceId,
+    });
+
+    const repository = await getLocalRepository(userId, deviceId);
+    await repository.commitMutation({
+      resourceType: 'SUBJECT',
+      resourceId: 'sub-reset-offline',
+      value: { id: 'sub-reset-offline', name: 'Local Offline Subject', version: 1 },
+      version: 1,
+      deletedAt: null,
+      mutation: {
+        clientMutationId: 'mut-reset-offline',
+        resourceType: 'SUBJECT',
+        resourceId: 'sub-reset-offline',
+        mutationType: 'CREATE',
+        baseVersion: 0,
+        payload: { name: 'Local Offline Subject' },
+      },
+    });
+
+    const focusRepo = await getFocusSessionRepository(userId, deviceId);
+    const nowMs = Date.now();
+    await focusRepo.finalize({
+      phase: 'focus',
+      completedInCycle: 1,
+      phaseDurationSeconds: 1500,
+      elapsedBeforeRunMs: 0,
+      runStartedAtMs: null,
+      activeSession: null,
+      durations: { focusDurationSeconds: 1500, breakDurationSeconds: 300, longBreakDurationSeconds: 900 },
+    }, {
+      clientSessionId: 'cli-focus-reset-1',
+      taskId: null,
+      startedAt: new Date(nowMs - 1500_000).toISOString(),
+      endedAt: new Date(nowMs).toISOString(),
+      durationSeconds: 1500,
+      completed: true,
+    });
+
+    const overviewRepo = await getOverviewRepository(userId, deviceId);
+    await overviewRepo.saveSubjectOverviewPart({
+      subjectId: 'sub-reset-offline',
+      mode: 'ALL',
+      inputFingerprint: 'fp-reset-1',
+      response: {
+        schemaVersion: 2,
+        title: 'Offline Overview',
+        outlineMarkdown: '- Item 1',
+        summaryMarkdown: 'Offline summary',
+      },
+    });
+    await overviewRepo.saveOverviewSyncState({
+      scopeType: 'SUBJECT',
+      scopeId: 'sub-reset-offline',
+      revisionKey: 'subject-v1',
+      version: 2,
+      outlineVersion: 2,
+      summaryVersion: 2,
+      outlineSourceManifest: null,
+      summarySourceManifest: null,
+      outlineInputFingerprint: 'fp-reset-1',
+      summaryInputFingerprint: 'fp-reset-1',
+      updatedAt: '2026-11-19T00:00:00Z',
+    });
+
+    const pomodoroStore = usePomodoroStore();
+    await pomodoroStore.refreshSessionsFromStorage();
+    assert.equal(pomodoroStore.localSessions.length, 1);
+    assert.equal(pomodoroStore.pendingSessions.length, 1);
+    assert.equal((await overviewRepo.listCachedOverviews()).length, 1);
+    assert.equal((await overviewRepo.listOverviewOutbox()).length, 1);
+    assert.ok(await overviewRepo.getOverviewSyncState('SUBJECT', 'sub-reset-offline', 'subject-v1'));
+
+    const syncStore = useSyncStore();
+    await syncStore.resetOfflineData();
+
+    assert.equal(pomodoroStore.localSessions.length, 0);
+    assert.equal(pomodoroStore.pendingSessions.length, 0);
+    assert.equal(pomodoroStore.focusSecondsToday, 0);
+    assert.equal(pomodoroStore.completedToday, 0);
+    assert.equal(emittedTypes.includes('STATS'), true);
+    assert.equal(emittedTypes.includes('SUBJECT'), true);
+    assert.equal(emittedTypes.includes('REVIEW_STATE'), true);
+    assert.equal(syncStore.resetRequired, true);
+    assert.deepEqual(await focusRepo.listAllAccountSessions(), []);
+    assert.deepEqual(await focusRepo.listPending(), []);
+    assert.deepEqual(await overviewRepo.listCachedOverviews(), []);
+    assert.deepEqual(await overviewRepo.listOverviewOutbox(), []);
+    assert.equal(await overviewRepo.getOverviewSyncState('SUBJECT', 'sub-reset-offline', 'subject-v1'), null);
+    assert.equal(await repository.read('SUBJECT', 'sub-reset-offline'), null);
+    assert.equal((await repository.getSyncState()).resetRequired, true);
+  } finally {
+    unsubscribe();
+    disposePinia(pinia);
+    if (originalStorageDesc) Object.defineProperty(globalThis, 'localStorage', originalStorageDesc);
+    else delete globalThis.localStorage;
+    if (originalNavigatorDesc) Object.defineProperty(globalThis, 'navigator', originalNavigatorDesc);
+    else delete globalThis.navigator;
+  }
+});
