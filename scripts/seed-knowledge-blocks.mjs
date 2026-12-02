@@ -1,10 +1,13 @@
-const baseUrl = 'http://127.0.0.1:8080'
-const testUsername = 'pc-ai-test-20260918@example.com'
-const testPassword = 'AuralisPcTest#2026'
-const deviceKey = 'codex-test-seed-20260918'
+import { randomUUID } from 'node:crypto'
+
+const baseUrl = (process.env.AURALIS_SEED_BASE_URL || 'http://127.0.0.1:8080').replace(/\/$/, '')
+const testUsername = process.env.AURALIS_SEED_USERNAME || 'auralis_dev'
+const testPassword = process.env.AURALIS_SEED_PASSWORD || 'AuralisDev#2026'
+const deviceKey = process.env.AURALIS_SEED_DEVICE_KEY || 'auralis-seed-device-2026'
+const PUSH_BATCH_SIZE = 150
 
 async function postJson(url, body, token) {
-  const headers = { 'Content-Type': 'application/json' }
+  const headers = { 'Content-Type': 'application/json', Accept: 'application/json' }
   if (token) headers['Authorization'] = `Bearer ${token}`
   const res = await fetch(url, {
     method: 'POST',
@@ -19,7 +22,7 @@ async function postJson(url, body, token) {
 }
 
 async function getJson(url, token) {
-  const headers = {}
+  const headers = { Accept: 'application/json' }
   if (token) headers['Authorization'] = `Bearer ${token}`
   const res = await fetch(url, { headers })
   if (!res.ok) {
@@ -825,18 +828,44 @@ function buildCatalog() {
   return catalog
 }
 
-async function getAllItems(path, token) {
+async function getSnapshotItems(resourceType, token) {
   const items = []
   let cursor = null
   do {
-    const url = new URL(path)
-    url.searchParams.set('limit', '200')
+    const url = new URL(`${baseUrl}/api/sync/snapshot/pages`)
+    url.searchParams.set('resourceType', resourceType)
+    url.searchParams.set('limit', '500')
     if (cursor) url.searchParams.set('cursor', cursor)
     const page = await getJson(url.toString(), token)
-    items.push(...page.items)
-    cursor = page.hasMore ? page.nextCursor : null
+    if (Array.isArray(page?.items)) items.push(...page.items)
+    cursor = page?.hasMore && page?.nextCursor ? page.nextCursor : null
   } while (cursor)
-  return items
+  return items.filter((item) => !item?.deletedAt)
+}
+
+async function pushMutationsBatched(token, serverDeviceId, mutations) {
+  if (mutations.length === 0) return []
+  const applied = []
+  for (let i = 0; i < mutations.length; i += PUSH_BATCH_SIZE) {
+    const batch = mutations.slice(i, i + PUSH_BATCH_SIZE)
+    const response = await postJson(`${baseUrl}/api/sync/push`, {
+      serverDeviceId,
+      mutations: batch,
+    }, token)
+    const results = response?.results || []
+    if (results.length !== batch.length) {
+      throw new Error(`Unexpected push response length: expected ${batch.length}, got ${results.length}`)
+    }
+    for (const item of results) {
+      if (item.decision !== 'APPLIED') {
+        throw new Error(
+          `Sync mutation failed: ${item.resourceType}/${item.resourceId} (${item.mutationType}) => ${item.decision} (${item.code || 'NO_CODE'})`,
+        )
+      }
+      applied.push(item)
+    }
+  }
+  return applied
 }
 
 async function main() {
@@ -846,26 +875,28 @@ async function main() {
     username: testUsername,
     password: testPassword,
     clientDeviceKey: deviceKey,
-    deviceName: 'Codex 测试设备',
+    deviceName: 'Auralis Seed Device',
     platform: 'WINDOWS'
   })
   const token = auth.tokens.accessToken
-  console.log(`Authenticated as ${auth.user.id}`)
+  const serverDeviceId = auth.serverDeviceId
+  console.log(`Authenticated as ${auth.user.id} (device=${serverDeviceId})`)
 
-  console.log('2. Fetching subjects...')
-  const subjects = await getAllItems(`${baseUrl}/api/subjects`, token)
+  console.log('2. Fetching subjects via /api/sync/snapshot/pages...')
+  const subjects = await getSnapshotItems('SUBJECT', token)
   const subjectMap = new Map(subjects.map((s) => [s.name, s.id]))
   console.log(`Found ${subjectMap.size} subjects.`)
 
-  const existingBlocks = await getAllItems(`${baseUrl}/api/knowledge-blocks`, token)
+  const existingBlocks = await getSnapshotItems('KNOWLEDGE_BLOCK', token)
   const existingBySubject = new Map()
   for (const block of existingBlocks) {
     if (!existingBySubject.has(block.subjectId)) existingBySubject.set(block.subjectId, [])
     existingBySubject.get(block.subjectId).push(block)
   }
 
-  let createdTotal = 0
+  const pendingMutations = []
   const finalCounts = new Map()
+  const createdBySubject = new Map()
 
   for (const [subjectName, blocks] of catalog) {
     const subjectId = subjectMap.get(subjectName)
@@ -881,27 +912,39 @@ async function main() {
     for (const blk of blocks) {
       if (activeCount >= 30) break
       if (existingTitles.has(blk.title)) continue
-      await postJson(`${baseUrl}/api/knowledge-blocks`, {
+      pendingMutations.push({
+        clientMutationId: randomUUID(),
+        resourceType: 'KNOWLEDGE_BLOCK',
+        resourceId: randomUUID(),
+        mutationType: 'CREATE',
         baseVersion: 0,
-        subjectId,
-        sourceId: null,
-        title: blk.title,
-        content: blk.content,
-        colorOverride: null
-      }, token)
+        payload: {
+          subjectId,
+          sourceId: null,
+          title: blk.title,
+          content: blk.content,
+          colorOverride: null,
+        },
+      })
       existingTitles.add(blk.title)
       activeCount++
       createdForSubject++
-      createdTotal++
     }
 
     if (activeCount < 30) throw new Error(`${subjectName} has only ${activeCount} active knowledge blocks after seeding.`)
+    createdBySubject.set(subjectName, createdForSubject)
     finalCounts.set(subjectName, activeCount)
-    console.log(`${subjectName}: created ${createdForSubject}, final ${activeCount}/30.`)
   }
 
-  const verifiedBlocks = await getAllItems(`${baseUrl}/api/knowledge-blocks`, token)
+  console.log(`3. Pushing ${pendingMutations.length} knowledge block mutations via POST /api/sync/push...`)
+  await pushMutationsBatched(token, serverDeviceId, pendingMutations)
+  for (const [subjectName, count] of finalCounts) {
+    console.log(`${subjectName}: created ${createdBySubject.get(subjectName) || 0}, final ${count}/30.`)
+  }
+
+  const verifiedBlocks = await getSnapshotItems('KNOWLEDGE_BLOCK', token)
   for (const [subjectName, subjectId] of subjectMap) {
+    if (!catalog.has(subjectName)) continue
     const count = verifiedBlocks.filter((block) => block.subjectId === subjectId).length
     if (count < 30) throw new Error(`${subjectName} verification failed: expected at least 30, found ${count}.`)
     finalCounts.set(subjectName, count)
@@ -909,7 +952,7 @@ async function main() {
 
   console.log(`\n========================================`)
   console.log(`Knowledge block seeding complete.`)
-  console.log(`Created ${createdTotal} blocks; verified ${verifiedBlocks.length} total across ${subjectMap.size} subjects.`)
+  console.log(`Created ${pendingMutations.length} blocks; verified ${verifiedBlocks.length} total across ${subjectMap.size} subjects.`)
   console.log([...finalCounts.entries()].map(([name, count]) => `${name}=${count}`).join(', '))
   console.log(`All seed blocks have sourceId=null; no assets or sources were created.`)
   console.log(`========================================`)
