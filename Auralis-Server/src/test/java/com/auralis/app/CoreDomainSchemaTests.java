@@ -46,6 +46,14 @@ class CoreDomainSchemaTests {
         assertThat(columnExists("tasks", "color_override")).isFalse();
     }
 
+    @Test
+    void appliesV51DropsUnusedIsDefaultColumnFromSubjects() {
+        assertThat(jdbcTemplate.queryForObject(
+                "select version from flyway_schema_history where version = '51'", String.class))
+                .isEqualTo("51");
+        assertThat(columnExists("subjects", "is_default")).isFalse();
+    }
+
     private boolean tableExists(String tableName) {
         return Boolean.TRUE.equals(jdbcTemplate.queryForObject(
                 "select count(*) > 0 from information_schema.tables "

@@ -499,6 +499,42 @@ class OverviewResultControllerTests {
                 .andExpect(status().isBadRequest());
     }
 
+    @Test
+    void putSubjectAndPutSourceForDeletedOrMissingResourcesReturnNotFoundWithoutRollbackException() throws Exception {
+        var owner = owner();
+        String token = bearer(owner.tokens().accessToken());
+        UUID subjectId = subjectService.create(owner.user().id(),
+                new SubjectCommand("Deleted overview subject", null, null, "001")).id();
+        SourceEntity source = createReadySource(owner.user().id(), subjectId, "Deleted overview source");
+        subjectService.delete(owner.user().id(), subjectId, 0);
+
+        String sourceBody = objectMapper.writeValueAsString(new OverviewResultCommand(
+                0L, UUID.randomUUID(), OverviewMode.ALL, source.getIngestionRevision(),
+                null, null, null, null, fullResult("Deleted source")));
+        String subjectBody = objectMapper.writeValueAsString(new OverviewResultCommand(
+                0L, UUID.randomUUID(), OverviewMode.ALL, null,
+                List.of(new OverviewSourceManifestEntry(source.getId(), source.getIngestionRevision(), 1L, 1L)),
+                fingerprint(source.getId(), source.getIngestionRevision(), 1L, 1L),
+                null, null, fullResult("Deleted subject")));
+
+        for (UUID missingOrDeletedSubjectId : List.of(subjectId, UUID.randomUUID())) {
+            mockMvc.perform(put("/api/overview-results/subjects/{id}", missingOrDeletedSubjectId)
+                            .header(HttpHeaders.AUTHORIZATION, token)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(subjectBody))
+                    .andExpect(status().isNotFound())
+                    .andExpect(jsonPath("$.code").value("RESOURCE_NOT_FOUND"));
+        }
+        for (UUID missingOrDeletedSourceId : List.of(source.getId(), UUID.randomUUID())) {
+            mockMvc.perform(put("/api/overview-results/sources/{id}", missingOrDeletedSourceId)
+                            .header(HttpHeaders.AUTHORIZATION, token)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(sourceBody))
+                    .andExpect(status().isNotFound())
+                    .andExpect(jsonPath("$.code").value("RESOURCE_NOT_FOUND"));
+        }
+    }
+
     private com.auralis.app.identity.AuthResult owner() {
         return AuthTestAccounts.register(identityService, "overview-" + UUID.randomUUID(), "phase-three-password",
                 new DeviceCommand("overview-device-" + UUID.randomUUID(), "Test Device", DevicePlatform.WEB));

@@ -12,9 +12,12 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.jdbc.datasource.init.ScriptUtils;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import javax.sql.DataSource;
 import java.sql.Connection;
+import java.sql.DatabaseMetaData;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -588,6 +591,40 @@ class OverviewGenerationCoordinatorTests {
         var regenerated = limitedCoordinator.acquire(request(UUID.randomUUID(), HASH_A, HASH_B, HASH_C));
         assertThat(regenerated.state()).isEqualTo(OverviewGenerationCoordinator.AcquisitionState.OWNER);
         assertThat(regenerated.generationId()).isNotEqualTo(owner.generationId());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void postgresMetadataSelectsForNoKeyUpdateLocking() throws Exception {
+        DatabaseMetaData meta = org.mockito.Mockito.mock(DatabaseMetaData.class);
+        org.mockito.Mockito.when(meta.getDatabaseProductName()).thenReturn("PostgreSQL");
+        Connection connection = org.mockito.Mockito.mock(Connection.class);
+        org.mockito.Mockito.when(connection.getMetaData()).thenReturn(meta);
+        DataSource dataSource = org.mockito.Mockito.mock(DataSource.class);
+        org.mockito.Mockito.when(dataSource.getConnection()).thenReturn(connection);
+        JdbcTemplate pgJdbc = org.mockito.Mockito.mock(JdbcTemplate.class);
+        org.mockito.Mockito.when(pgJdbc.getDataSource()).thenReturn(dataSource);
+        PlatformTransactionManager tx = org.mockito.Mockito.mock(PlatformTransactionManager.class);
+        org.mockito.Mockito.when(tx.getTransaction(org.mockito.ArgumentMatchers.any()))
+                .thenReturn(new org.springframework.transaction.support.SimpleTransactionStatus());
+        org.mockito.Mockito.when(pgJdbc.query(
+                org.mockito.ArgumentMatchers.eq("select status from users where id=? for no key update"),
+                org.mockito.ArgumentMatchers.any(org.springframework.jdbc.core.ResultSetExtractor.class),
+                org.mockito.ArgumentMatchers.eq(userId)))
+                .thenReturn("DISABLED");
+
+        OverviewGenerationCoordinator pgCoordinator = new OverviewGenerationCoordinator(
+                pgJdbc, tx, Clock.systemUTC(), 1_000, 100, heartbeat);
+
+        assertThatThrownBy(() -> pgCoordinator.acquire(request(UUID.randomUUID(), HASH_A, HASH_B, HASH_C)))
+                .isInstanceOf(DomainException.class)
+                .extracting(error -> ((DomainException) error).code())
+                .isEqualTo("UNAUTHENTICATED");
+
+        org.mockito.Mockito.verify(pgJdbc).query(
+                org.mockito.ArgumentMatchers.eq("select status from users where id=? for no key update"),
+                org.mockito.ArgumentMatchers.any(org.springframework.jdbc.core.ResultSetExtractor.class),
+                org.mockito.ArgumentMatchers.eq(userId));
     }
 
     private OverviewGenerationCoordinator capacityCoordinator(long maxBytes, int maxGenerations) {

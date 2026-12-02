@@ -65,6 +65,50 @@ class ParsedDocumentCleanupTests {
         verify(storage, never()).deleteObject("deleted-key");
     }
 
+    @Test
+    void purgesParsedDocumentObjectsUnderExpiredSoftDeletedSourcesOnly() {
+        ParsedDocumentRepository repository = mock(ParsedDocumentRepository.class);
+        AssetStoragePort storage = mock(AssetStoragePort.class);
+        Clock clock = Clock.fixed(Instant.parse("2026-08-24T00:00:00Z"), ZoneOffset.UTC);
+        SourceRepository sources = mock(SourceRepository.class);
+        PlatformTransactionManager manager = mock(PlatformTransactionManager.class);
+        when(manager.getTransaction(any())).thenAnswer(invocation -> new SimpleTransactionStatus());
+        ParsedDocumentCleanupService cleanup = new ParsedDocumentCleanupService(
+                repository, storage, clock, sources, manager, 24, 30);
+
+        UUID userId = UUID.randomUUID();
+        UUID deletedSourceId = UUID.randomUUID();
+        SourceEntity expiredDeletedSource = mock(SourceEntity.class);
+        when(expiredDeletedSource.getId()).thenReturn(deletedSourceId);
+        when(expiredDeletedSource.getUserId()).thenReturn(userId);
+        when(expiredDeletedSource.getDeletedAt()).thenReturn(Instant.parse("2026-01-01T00:00:00Z"));
+        when(sources.findAllByDeletedAtBefore(any(Instant.class))).thenReturn(List.of(expiredDeletedSource));
+        when(sources.findForUpdateByIdAndUserId(deletedSourceId, userId))
+                .thenReturn(Optional.of(expiredDeletedSource));
+
+        ParsedDocumentEntity accepted = document(userId, deletedSourceId, ParsedDocumentStatus.ACCEPTED, "accepted-key");
+        ParsedDocumentEntity validating = document(userId, deletedSourceId, ParsedDocumentStatus.VALIDATING, "validating-key");
+        ParsedDocumentEntity failed = document(userId, deletedSourceId, ParsedDocumentStatus.FAILED, "failed-key");
+        when(repository.findAllByStatusInAndUpdatedAtBefore(anyList(), any(Instant.class)))
+                .thenReturn(List.of(), List.of());
+        when(repository.findAllByUserIdAndSourceIdAndObjectDeletedAtIsNull(userId, deletedSourceId))
+                .thenReturn(List.of(accepted, validating, failed));
+        when(repository.findByIdAndUserId(accepted.getId(), userId)).thenReturn(Optional.of(accepted));
+        when(repository.findByIdAndUserId(validating.getId(), userId)).thenReturn(Optional.of(validating));
+        when(repository.findByIdAndUserId(failed.getId(), userId)).thenReturn(Optional.of(failed));
+
+        assertThat(cleanup.purgeExpired(clock.instant())).isEqualTo(3);
+
+        verify(storage).deleteObject("accepted-key");
+        verify(storage).deleteObject("validating-key");
+        verify(storage).deleteObject("failed-key");
+        assertThat(accepted.getStatus()).isEqualTo(ParsedDocumentStatus.SUPERSEDED);
+        assertThat(validating.getStatus()).isEqualTo(ParsedDocumentStatus.REJECTED);
+        assertThat(accepted.getObjectDeletedAt()).isNotNull();
+        assertThat(validating.getObjectDeletedAt()).isNotNull();
+        assertThat(failed.getObjectDeletedAt()).isNotNull();
+    }
+
     private ParsedDocumentCleanupService cleanup(ParsedDocumentRepository repository, AssetStoragePort storage, Clock clock) {
         SourceRepository sources = mock(SourceRepository.class);
         when(sources.findForUpdateByIdAndUserId(any(), any())).thenReturn(Optional.of(mock(SourceEntity.class)));
@@ -74,13 +118,21 @@ class ParsedDocumentCleanupTests {
     }
 
     private ParsedDocumentEntity document(ParsedDocumentStatus status, String key) {
+        return document(UUID.randomUUID(), UUID.randomUUID(), status, key);
+    }
+
+    private ParsedDocumentEntity document(UUID userId, UUID sourceId, ParsedDocumentStatus status, String key) {
         ParsedDocumentEntity entity = new ParsedDocumentEntity(
-                UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(),
+                UUID.randomUUID(), userId, sourceId, UUID.randomUUID(),
                 1, "pdfjs", "1", "1", null, "a".repeat(64), "b".repeat(64), 10, key);
         if (status == ParsedDocumentStatus.SUPERSEDED) {
             entity.supersede();
         } else if (status == ParsedDocumentStatus.REJECTED) {
             entity.reject();
+        } else if (status == ParsedDocumentStatus.ACCEPTED) {
+            entity.accept("c".repeat(64), UUID.randomUUID());
+        } else {
+            ReflectionTestUtils.setField(entity, "status", status);
         }
         ReflectionTestUtils.setField(entity, "updatedAt", Instant.parse("2026-01-01T00:00:00Z"));
         return entity;

@@ -219,7 +219,7 @@ class PgVectorIntegrationTests {
 
     private void insertSubject(UUID id, UUID userId, String name) {
         jdbcTemplate.update(
-                "insert into subjects (id, user_id, name, sort_key, is_default) values (?, ?, ?, '', false)",
+                "insert into subjects (id, user_id, name, sort_key) values (?, ?, ?, '')",
                 id, userId, name);
     }
 

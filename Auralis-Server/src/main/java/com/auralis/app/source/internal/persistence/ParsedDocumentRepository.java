@@ -20,4 +20,6 @@ public interface ParsedDocumentRepository extends JpaRepository<ParsedDocumentEn
 
     List<ParsedDocumentEntity> findAllByStatusInAndUpdatedAtBefore(
             List<ParsedDocumentStatus> statuses, Instant cutoff);
+
+    List<ParsedDocumentEntity> findAllByUserIdAndSourceIdAndObjectDeletedAtIsNull(UUID userId, UUID sourceId);
 }

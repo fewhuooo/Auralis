@@ -142,7 +142,7 @@ class ParsedDocumentSchemaTests {
     private UUID createSubject(UUID userId) {
         UUID id = UUID.randomUUID();
         jdbcTemplate.update(
-                "insert into subjects (id, user_id, name, sort_key, is_default) values (?, ?, ?, '', false)",
+                "insert into subjects (id, user_id, name, sort_key) values (?, ?, ?, '')",
                 id, userId, "Parsed schema subject");
         return id;
     }

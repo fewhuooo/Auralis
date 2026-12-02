@@ -16,6 +16,8 @@ import com.auralis.app.subject.SubjectService;
 import com.auralis.app.subject.SubjectView;
 import com.auralis.app.task.TaskService;
 import com.auralis.app.task.TaskView;
+import org.hibernate.exception.ConstraintViolationException;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
@@ -125,8 +127,10 @@ public class SyncService {
     private SyncDtos.MutationResponse process(UUID userId, UUID serverDeviceId, SyncMutation mutation) {
         try {
             return mutationProcessor.process(userId, serverDeviceId, mutation);
-        } catch (CoreResourceInsert.IdCollision exception) {
-            // The failed INSERT has already rolled back. The rejection needs a new transaction.
+        } catch (CoreResourceInsert.IdCollision
+                | DataIntegrityViolationException
+                | ConstraintViolationException exception) {
+            // The failed INSERT/UPDATE has already rolled back. The rejection needs a new transaction.
             return mutationProcessor.recordRejection(userId, serverDeviceId, mutation, "MUTATION_REJECTED", null);
         } catch (DomainException exception) {
             return switch (exception.code()) {

@@ -795,15 +795,22 @@ public class ChatRuntimePersistenceService {
             return scope;
         }
         ChatConversationScope bound = conversationScope(conversation);
+        if (bound != null && bound.subjectId() != null && readTools != null) {
+            readTools.requireActiveSubject(conversation.getUserId(), bound.subjectId());
+        }
         ChatConversationScope requested = ChatConversationScope.from(command.readingContext());
         if (requested != null && !requested.equals(bound)) throw scopeConflict();
         return bound;
     }
 
     private void requireBoundScopeForRun(ConversationEntity conversation, ChatRunEntity run) {
+        ChatConversationScope bound = conversationScope(conversation);
         if (conversation.getChatScopeState() != ChatConversationScopeState.BOUND
-                || !java.util.Objects.equals(conversationScope(conversation), runScope(run))) {
+                || !java.util.Objects.equals(bound, runScope(run))) {
             throw scopeConflict();
+        }
+        if (bound != null && bound.subjectId() != null && readTools != null) {
+            readTools.requireActiveSubject(conversation.getUserId(), bound.subjectId());
         }
     }
 

@@ -345,6 +345,36 @@ class CoreDomainServiceTests {
         verify(identityService).lockUserForScheduling(userId);
     }
 
+    @Test
+    void subjectDeleteLocksUserBeforeSubjectAndCommandRejectsNulCharacters() {
+        var owner = register("subject-delete-lock-and-nul");
+        UUID userId = owner.user().id();
+        SubjectView created = subjectService.create(userId, new SubjectCommand("Lock Order", "desc", "book", "001"));
+
+        assertThatThrownBy(() -> subjectService.create(userId, new SubjectCommand("Bad\0Name", null, null, "001")))
+                .isInstanceOf(DomainException.class)
+                .extracting(error -> ((DomainException) error).code())
+                .isEqualTo("VALIDATION_FAILED");
+        assertThatThrownBy(() -> subjectService.create(userId, new SubjectCommand("OkName", "Bad\0Desc", null, "001")))
+                .isInstanceOf(DomainException.class)
+                .extracting(error -> ((DomainException) error).code())
+                .isEqualTo("VALIDATION_FAILED");
+        assertThatThrownBy(() -> subjectService.create(userId, new SubjectCommand("OkName", null, "book\0", "001")))
+                .isInstanceOf(DomainException.class)
+                .extracting(error -> ((DomainException) error).code())
+                .isEqualTo("VALIDATION_FAILED");
+        assertThatThrownBy(() -> subjectService.create(userId, new SubjectCommand("OkName", null, null, "001\0")))
+                .isInstanceOf(DomainException.class)
+                .extracting(error -> ((DomainException) error).code())
+                .isEqualTo("VALIDATION_FAILED");
+
+        clearInvocations(identityService, subjectLockCoordinator);
+        subjectService.delete(userId, created.id(), created.version());
+        InOrder deleteOrder = inOrder(identityService, subjectLockCoordinator);
+        deleteOrder.verify(identityService).lockUserForScheduling(userId);
+        deleteOrder.verify(subjectLockCoordinator).lockSubjects(userId, List.of(created.id()));
+    }
+
     private com.auralis.app.identity.AuthResult register(String suffix) {
         return AuthTestAccounts.register(identityService, suffix + "@example.com", "correct horse battery staple",
                 new DeviceCommand("device-" + suffix, "Test", DevicePlatform.WEB));

@@ -77,6 +77,12 @@ public final class ChatReadTools {
                         "{\"type\":\"object\",\"properties\":{\"sourceId\":{\"type\":\"string\",\"format\":\"uuid\"},\"offset\":{\"type\":\"integer\",\"minimum\":0},\"limit\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":8192},\"overviewVersion\":{\"type\":\"integer\",\"minimum\":1}},\"required\":[\"sourceId\"],\"additionalProperties\":false}"));
     }
 
+    public void requireActiveSubject(UUID userId, UUID subjectId) {
+        if (subjectId != null) {
+            subjects.requireActiveSubject(userId, subjectId);
+        }
+    }
+
     public ReadScope begin(UUID userId, ReadingContext requested) {
         if (requested != null) subjects.requireActiveSubject(userId, requested.subjectId());
         if (requested != null && requested.retrievalMode() == ReadingContext.RetrievalMode.SUBJECT
@@ -359,7 +365,12 @@ public final class ChatReadTools {
             this.userId = userId; this.subjectId = subjectId;
             this.revisions = revisions; this.catalog = catalog;
         }
-        public void validateCurrent() { validateSources(revisions.keySet().stream().sorted().toList()); }
+        public void validateCurrent() {
+            if (subjectId != null) {
+                subjects.requireActiveSubject(userId, subjectId);
+            }
+            validateSources(revisions.keySet().stream().sorted().toList());
+        }
         public Map<UUID, UUID> revisionSnapshot() { return revisions; }
         String titleFor(UUID id) {
             if (id == null) return null;

@@ -202,7 +202,7 @@ public class SourceService {
         return current;
     }
 
-    @Transactional
+    @Transactional(noRollbackFor = DomainException.class)
     public SourceView requireActiveSourceForMutation(UUID userId, UUID id) {
         UUID subjectId = ownerSubjectIdForMutation(userId, id);
         subjectLockCoordinator.lockSubjects(userId, List.of(subjectId));
@@ -222,7 +222,7 @@ public class SourceService {
         return view(source);
     }
 
-    @Transactional(readOnly = true)
+    @Transactional(readOnly = true, noRollbackFor = DomainException.class)
     public UUID ownerSubjectIdForMutation(UUID userId, UUID id) {
         return sourceRepository.findSubjectIdByIdAndUserId(id, userId)
                 .orElseThrow(() -> new DomainException("RESOURCE_NOT_FOUND", "Source was not found"));

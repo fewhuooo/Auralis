@@ -34,9 +34,17 @@ public interface RelationRepository extends JpaRepository<RelationEntity, UUID> 
 
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
-    @Query("select relation from RelationEntity relation where relation.userId = :userId "
-            + "and relation.deletedAt is null order by relation.id asc")
-    List<RelationEntity> findAllActiveForUpdateOrderByIdAsc(@Param("userId") UUID userId);
+    @Query("""
+            select relation from RelationEntity relation
+            where relation.userId = :userId and relation.deletedAt is null
+              and ((relation.sourceType = :nodeType and relation.sourceId = :nodeId)
+                or (relation.targetType = :nodeType and relation.targetId = :nodeId))
+            order by relation.id asc
+            """)
+    List<RelationEntity> findAllActiveForEndpointForUpdateOrderByIdAsc(
+            @Param("userId") UUID userId,
+            @Param("nodeType") RelationNodeType nodeType,
+            @Param("nodeId") UUID nodeId);
 
     List<RelationEntity> findAllByUserIdAndDeletedAtIsNullOrderByUpdatedAtDescIdAsc(
             UUID userId, Pageable pageable);
@@ -86,18 +94,4 @@ public interface RelationRepository extends JpaRepository<RelationEntity, UUID> 
             @Param("targetType") RelationNodeType targetType,
             @Param("targetId") UUID targetId,
             @Param("type") RelationType type);
-
-    @Modifying
-    @Query("""
-            update RelationEntity r
-               set r.deletedAt = :deletedAt, r.version = r.version + 1
-             where r.userId = :userId and r.deletedAt is null
-               and ((r.sourceType = :nodeType and r.sourceId = :nodeId)
-                 or (r.targetType = :nodeType and r.targetId = :nodeId))
-            """)
-    int softDeleteForEndpoint(
-            @Param("userId") UUID userId,
-            @Param("nodeType") RelationNodeType nodeType,
-            @Param("nodeId") UUID nodeId,
-            @Param("deletedAt") Instant deletedAt);
 }

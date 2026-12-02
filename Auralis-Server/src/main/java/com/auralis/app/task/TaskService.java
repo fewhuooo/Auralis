@@ -103,7 +103,7 @@ public class TaskService {
         return view(active(userId, id));
     }
 
-    @Transactional
+    @Transactional(noRollbackFor = DomainException.class)
     public TaskView requireActiveTaskForMutation(UUID userId, UUID id) {
         UUID subjectId = ownerSubjectIdForMutation(userId, id);
         lockOptionalSubjects(userId, subjectId);
@@ -119,7 +119,7 @@ public class TaskService {
         return view(task);
     }
 
-    @Transactional(readOnly = true)
+    @Transactional(readOnly = true, noRollbackFor = DomainException.class)
     public UUID ownerSubjectIdForMutation(UUID userId, UUID id) {
         return taskRepository.findByIdAndUserId(id, userId)
                 .orElseThrow(() -> new DomainException("RESOURCE_NOT_FOUND", "Task was not found"))

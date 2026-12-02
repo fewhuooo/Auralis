@@ -579,6 +579,29 @@ class SyncServiceTests {
         });
     }
 
+    @Test
+    void pushRejectsSubjectNulCharacterWithoutAbortingBatch() {
+        AuthResult auth = register("sync-subject-nul");
+        UUID userId = auth.user().id();
+        UUID validId = UUID.randomUUID();
+        var badName = objectMapper.createObjectNode().put("name", "Invalid\0Name");
+        var badDesc = objectMapper.createObjectNode().put("name", "Valid").put("description", "bad\0desc");
+        var validCreate = objectMapper.createObjectNode().put("name", "Geometry").put("sortKey", "001");
+
+        var results = syncService.push(userId, auth.serverDeviceId(), List.of(
+                new SyncMutation("sub-nul-name", SyncResourceType.SUBJECT, UUID.randomUUID(), SyncMutationType.CREATE, 0, badName),
+                new SyncMutation("sub-nul-desc", SyncResourceType.SUBJECT, UUID.randomUUID(), SyncMutationType.CREATE, 0, badDesc),
+                new SyncMutation("sub-nul-valid", SyncResourceType.SUBJECT, validId, SyncMutationType.CREATE, 0, validCreate)));
+
+        assertThat(results).hasSize(3);
+        assertThat(results.subList(0, 2)).allSatisfy(item -> {
+            assertThat(item.decision()).isEqualTo(MutationDecision.REJECTED);
+            assertThat(item.code()).isEqualTo("VALIDATION_FAILED");
+        });
+        assertThat(results.get(2).decision()).isEqualTo(MutationDecision.APPLIED);
+        assertThat(subjectService.get(userId, validId).name()).isEqualTo("Geometry");
+    }
+
     private AuthResult register(String prefix) {
         return AuthTestAccounts.register(identityService, prefix + "-" + UUID.randomUUID(), "phase-three-password",
                 new DeviceCommand("device-" + UUID.randomUUID(), "Test Device", DevicePlatform.WEB));

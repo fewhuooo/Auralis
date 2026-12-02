@@ -9,7 +9,12 @@ import com.auralis.app.ai.internal.persistence.ChatAttemptRepository;
 import com.auralis.app.ai.internal.persistence.ChatAttemptEntity;
 import com.auralis.app.ai.internal.persistence.ChatRunEntity;
 import com.auralis.app.ai.internal.persistence.ChatRunRepository;
+import com.auralis.app.shared.domain.ResourceDeletedEvent;
+import com.auralis.app.shared.domain.ResourceType;
 import com.auralis.app.shared.error.DomainException;
+import org.springframework.context.event.EventListener;
+import org.springframework.core.Ordered;
+import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.core.type.TypeReference;
@@ -147,6 +152,39 @@ public class ConversationService {
         }
         entity.softDelete();
         conversationRepository.saveAndFlush(entity);
+    }
+
+    /**
+     * Runs strictly before SourceService.onSubjectDeleted so Subject deletion
+     * acquires conversation row locks before source row locks, matching ChatRuntimePersistenceService.
+     */
+    @EventListener
+    @Order(Ordered.LOWEST_PRECEDENCE - 2)
+    @Transactional
+    public void onSubjectDeleted(ResourceDeletedEvent event) {
+        if (event.resourceType() != ResourceType.SUBJECT) {
+            return;
+        }
+        conversationRepository.findAllForUpdateByUserIdAndDeletedAtIsNullAndChatScopeStateOrderByIdAsc(
+                        event.userId(), ChatConversationScopeState.BOUND)
+                .forEach(conversation -> {
+                    ChatConversationScope scope = parseScopeLenient(conversation);
+                    if (scope != null && event.resourceId().equals(scope.subjectId())) {
+                        conversation.softDelete();
+                        conversationRepository.saveAndFlush(conversation);
+                    }
+                });
+    }
+
+    private ChatConversationScope parseScopeLenient(ConversationEntity entity) {
+        if (entity.getChatScopeState() != ChatConversationScopeState.BOUND || entity.getChatScopeJson() == null) {
+            return null;
+        }
+        try {
+            return objectMapper.readValue(entity.getChatScopeJson(), ChatConversationScope.class);
+        } catch (RuntimeException exception) {
+            return null;
+        }
     }
 
 

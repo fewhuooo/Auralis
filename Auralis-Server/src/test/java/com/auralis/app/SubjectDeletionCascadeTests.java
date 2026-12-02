@@ -1,6 +1,10 @@
 package com.auralis.app;
 
 import com.auralis.app.support.AuthTestAccounts;
+import com.auralis.app.ai.ConversationCommand;
+import com.auralis.app.ai.ConversationService;
+import com.auralis.app.ai.internal.persistence.ConversationEntity;
+import com.auralis.app.ai.internal.persistence.ConversationRepository;
 import com.auralis.app.identity.DeviceCommand;
 import com.auralis.app.identity.DevicePlatform;
 import com.auralis.app.identity.IdentityService;
@@ -81,6 +85,8 @@ class SubjectDeletionCascadeTests {
     @MockitoSpyBean private SubjectRepository subjectRepository;
     @Autowired private PlatformTransactionManager transactionManager;
     @MockitoSpyBean private SubjectLockCoordinator subjectLockCoordinator;
+    @Autowired private ConversationService conversationService;
+    @Autowired private ConversationRepository conversationRepository;
 
     @BeforeEach
     void cleanData() {
@@ -88,6 +94,7 @@ class SubjectDeletionCascadeTests {
         knowledgeBlockRepository.deleteAll();
         sourceRepository.deleteAll();
         taskRepository.deleteAll();
+        conversationRepository.deleteAll();
     }
 
     @Test
@@ -446,6 +453,36 @@ class SubjectDeletionCascadeTests {
         var restored = taskService.restore(owner.user().id(), updated.id(), updated.version() + 1);
         assertThat(restored.subjectId()).isNull();
         assertThat(restored.location()).isEqualTo("Library");
+    }
+
+    @Test
+    void subjectDeletionSoftDeletesOnlyMatchingBoundConversationsAndUsesEndpointRelationLock() {
+        var owner = register("subject-cascade-conversations");
+        UUID userId = owner.user().id();
+        SubjectView targetSubject = subjectService.create(userId, new SubjectCommand("Target", null, null, "001"));
+        SubjectView otherSubject = subjectService.create(userId, new SubjectCommand("Keep", null, null, "002"));
+
+        var boundTarget = conversationService.create(userId, new ConversationCommand("Target chat", 0L));
+        var boundOther = conversationService.create(userId, new ConversationCommand("Other chat", 0L));
+        var unbound = conversationService.create(userId, new ConversationCommand("Unbound chat", 0L));
+        new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
+            ConversationEntity targetEntity = conversationRepository.findById(boundTarget.id()).orElseThrow();
+            targetEntity.bindChatScope("{\"currentSourceId\":null,\"subjectId\":\"" + targetSubject.id()
+                    + "\",\"retrievalMode\":\"SUBJECT\",\"sourceIds\":[]}");
+            conversationRepository.saveAndFlush(targetEntity);
+            ConversationEntity otherEntity = conversationRepository.findById(boundOther.id()).orElseThrow();
+            otherEntity.bindChatScope("{\"currentSourceId\":null,\"subjectId\":\"" + otherSubject.id()
+                    + "\",\"retrievalMode\":\"SUBJECT\",\"sourceIds\":[]}");
+            conversationRepository.saveAndFlush(otherEntity);
+        });
+
+        subjectService.delete(userId, targetSubject.id(), targetSubject.version());
+
+        assertThat(conversationRepository.findById(boundTarget.id()).orElseThrow().getDeletedAt()).isNotNull();
+        assertThat(conversationRepository.findById(boundOther.id()).orElseThrow().getDeletedAt()).isNull();
+        assertThat(conversationRepository.findById(unbound.id()).orElseThrow().getDeletedAt()).isNull();
+        assertThat(conversationService.list(userId, null)).extracting(item -> item.id())
+                .containsExactlyInAnyOrder(boundOther.id(), unbound.id());
     }
 
     private com.auralis.app.identity.AuthResult register(String suffix) {

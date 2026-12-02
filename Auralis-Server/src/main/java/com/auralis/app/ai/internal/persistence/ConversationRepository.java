@@ -4,6 +4,7 @@ import com.auralis.app.ai.ChatConversationScopeState;
 import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 import org.springframework.data.jpa.repository.JpaRepository;
 
 import java.util.List;
@@ -27,6 +28,17 @@ public interface ConversationRepository extends JpaRepository<ConversationEntity
             """)
     List<ConversationEntity> findAllByUserIdAndDeletedAtIsNullAndChatScopeStateOrderByUpdatedAtDescIdAsc(
             UUID userId, ChatConversationScopeState scopeState);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("""
+            select conversation from ConversationEntity conversation
+            where conversation.userId = :userId and conversation.deletedAt is null
+              and conversation.chatScopeState = :scopeState
+            order by conversation.id asc
+            """)
+    List<ConversationEntity> findAllForUpdateByUserIdAndDeletedAtIsNullAndChatScopeStateOrderByIdAsc(
+            @Param("userId") UUID userId,
+            @Param("scopeState") ChatConversationScopeState scopeState);
 
     Optional<ConversationEntity> findByIdAndUserIdAndDeletedAtIsNull(UUID id, UUID userId);
 

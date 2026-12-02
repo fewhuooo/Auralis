@@ -131,6 +131,7 @@ public class SubjectService {
 
     @Transactional(noRollbackFor = DomainException.class)
     public void delete(UUID userId, UUID id, long baseVersion) {
+        identityService.lockUserForScheduling(userId);
         subjectLockCoordinator.lockSubjects(userId, List.of(id));
         SubjectEntity entity = mutable(userId, id);
         requireActive(entity);
@@ -143,6 +144,10 @@ public class SubjectService {
         });
     }
 
+    /**
+     * Restores only the Subject row; cascade-deleted child resources remain
+     * deleted unless restored explicitly to avoid resurrecting independently deleted items.
+     */
     @Transactional(noRollbackFor = DomainException.class)
     public SubjectView restore(UUID userId, UUID id, long baseVersion) {
         identityService.lockUserForScheduling(userId);
@@ -177,13 +182,13 @@ public class SubjectService {
      * same row lock while it scans and cascades, preventing a late child insert
      * from passing validation after the cascade scan.
      */
-    @Transactional
+    @Transactional(noRollbackFor = DomainException.class)
     public SubjectView requireActiveSubjectForMutation(UUID userId, UUID id) {
         subjectLockCoordinator.lockSubjects(userId, List.of(id));
         return view(active(userId, id));
     }
 
-    @Transactional
+    @Transactional(noRollbackFor = DomainException.class)
     public void requireActiveSubjectsForMutation(UUID userId, Collection<UUID> ids) {
         subjectLockCoordinator.lockSubjects(userId, ids);
     }
@@ -215,17 +220,33 @@ public class SubjectService {
             throw new DomainException("VALIDATION_FAILED", "Subject command is required");
         }
         String trimmedName = requiredName(command.name());
+        rejectNulCharacter(trimmedName, "Subject name");
         if (trimmedName.length() > MAX_NAME_LENGTH) {
             throw new DomainException("VALIDATION_FAILED", "Subject name must be at most 120 characters");
         }
-        if (command.description() != null && command.description().length() > MAX_DESCRIPTION_LENGTH) {
-            throw new DomainException("VALIDATION_FAILED", "Subject description must be at most 2000 characters");
+        if (command.description() != null) {
+            rejectNulCharacter(command.description(), "Subject description");
+            if (command.description().length() > MAX_DESCRIPTION_LENGTH) {
+                throw new DomainException("VALIDATION_FAILED", "Subject description must be at most 2000 characters");
+            }
         }
-        if (command.iconKey() != null && command.iconKey().length() > MAX_ICON_KEY_LENGTH) {
-            throw new DomainException("VALIDATION_FAILED", "Subject iconKey must be at most 64 characters");
+        if (command.iconKey() != null) {
+            rejectNulCharacter(command.iconKey(), "Subject iconKey");
+            if (command.iconKey().length() > MAX_ICON_KEY_LENGTH) {
+                throw new DomainException("VALIDATION_FAILED", "Subject iconKey must be at most 64 characters");
+            }
         }
-        if (command.sortKey() != null && command.sortKey().length() > MAX_SORT_KEY_LENGTH) {
-            throw new DomainException("VALIDATION_FAILED", "Subject sortKey must be at most 128 characters");
+        if (command.sortKey() != null) {
+            rejectNulCharacter(command.sortKey(), "Subject sortKey");
+            if (command.sortKey().length() > MAX_SORT_KEY_LENGTH) {
+                throw new DomainException("VALIDATION_FAILED", "Subject sortKey must be at most 128 characters");
+            }
+        }
+    }
+
+    private void rejectNulCharacter(String value, String fieldName) {
+        if (value.indexOf('\0') >= 0) {
+            throw new DomainException("VALIDATION_FAILED", fieldName + " contains an invalid NUL character");
         }
     }
 

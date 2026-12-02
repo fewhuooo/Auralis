@@ -366,7 +366,7 @@ class AssetRetentionConcurrencyIntegrationTests {
                         + "values (?, ?, ?, ?, 'ACTIVE')",
                 userId, username, username.toUpperCase(), "integration-test");
         jdbcTemplate.update(
-                "insert into subjects (id, user_id, name, sort_key, is_default) values (?, ?, ?, '', false)",
+                "insert into subjects (id, user_id, name, sort_key) values (?, ?, ?, '')",
                 subjectId, userId, "Asset retention fixture");
         return new OwnerSubject(userId, subjectId);
     }

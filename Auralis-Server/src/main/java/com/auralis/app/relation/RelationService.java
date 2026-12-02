@@ -191,9 +191,8 @@ public class RelationService {
             return;
         }
         RelationNodeType nodeType = RelationNodeType.valueOf(event.resourceType().name());
-        relationRepository.findAllActiveForUpdateOrderByIdAsc(event.userId()).stream()
-                .filter(relation -> (relation.getSourceType() == nodeType && relation.getSourceId().equals(event.resourceId()))
-                        || (relation.getTargetType() == nodeType && relation.getTargetId().equals(event.resourceId())))
+        relationRepository.findAllActiveForEndpointForUpdateOrderByIdAsc(
+                        event.userId(), nodeType, event.resourceId())
                 .forEach(relation -> {
                     relation.softDelete();
                     RelationEntity saved = relationRepository.saveAndFlush(relation);

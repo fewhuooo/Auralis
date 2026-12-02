@@ -1,7 +1,10 @@
 package com.auralis.app.ai.internal.chat;
 
+import com.auralis.app.ai.AiMessageCommand;
 import com.auralis.app.ai.AiMessageRole;
 import com.auralis.app.ai.AiMessageStatus;
+import com.auralis.app.ai.AiProviderType;
+import com.auralis.app.ai.retrieval.ReadingContext;
 import com.auralis.app.ai.internal.persistence.ChatActivityEntity;
 import com.auralis.app.ai.internal.persistence.ChatActivityRepository;
 import com.auralis.app.ai.internal.persistence.ChatAttemptEntity;
@@ -253,5 +256,49 @@ class ChatRuntimePersistenceServiceTests {
                         exception -> assertThat(exception.code()).isEqualTo("RESOURCE_NOT_FOUND"));
 
         verify(runs, never()).findByIdAndUserIdAndConversationId(any(), any(), any());
+    }
+
+    @Test
+    void boundAdmitAndRetryRejectDeletedSubjectBeforePersistingNewWork() {
+        ChatReadTools readTools = org.mockito.Mockito.mock(ChatReadTools.class);
+        UUID deletedSubjectId = UUID.randomUUID();
+        ConversationEntity boundConversation = new ConversationEntity(conversationId, userId, "Bound Chat", null);
+        boundConversation.enableChatProtocolOne();
+        boundConversation.bindChatScope("{\"currentSourceId\":null,\"subjectId\":\"" + deletedSubjectId
+                + "\",\"retrievalMode\":\"SUBJECT\",\"sourceIds\":[]}");
+        when(conversations.findForUpdateByIdAndUserIdAndDeletedAtIsNull(conversationId, userId))
+                .thenReturn(Optional.of(boundConversation));
+        org.mockito.Mockito.doThrow(new DomainException("RESOURCE_NOT_FOUND", "Subject was not found"))
+                .when(readTools).requireActiveSubject(userId, deletedSubjectId);
+
+        ChatRuntimePersistenceService guarded = new ChatRuntimePersistenceService(
+                conversations, messages, runs, attempts, activities, sources, readTools,
+                JsonMapper.builder().build(), ChatAgentProperties.defaults(), "worker-b");
+        AiMessageCommand followUp = new AiMessageCommand(1, "turn", conversationId, "req-bound-deleted",
+                "Still there?", new ReadingContext(null, deletedSubjectId, ReadingContext.RetrievalMode.SUBJECT,
+                java.util.List.of()), null, null, null, null, null);
+        ChatRuntimePersistenceService.ExecutionProfile profile =
+                new ChatRuntimePersistenceService.ExecutionProfile(AiProviderType.DEEPSEEK, "model", "hash");
+
+        assertThatThrownBy(() -> guarded.admit(userId, followUp, profile))
+                .isInstanceOfSatisfying(DomainException.class,
+                        exception -> assertThat(exception.code()).isEqualTo("RESOURCE_NOT_FOUND"));
+        verify(messages, never()).saveAndFlush(any());
+        verify(runs, never()).saveAndFlush(any());
+
+        run.mark("FAILED");
+        attempt.completeMessage(replyId, "FAILED", "CHAT_RUN_FAILED");
+        ChatRunEntity boundRun = new ChatRunEntity(runId, userId, conversationId, "request-bound-init", "request-hash",
+                "{\"readingContext\":{\"currentSourceId\":null,\"subjectId\":\"" + deletedSubjectId
+                        + "\",\"retrievalMode\":\"SUBJECT\",\"sourceIds\":[]}}",
+                "turn", UUID.randomUUID(), UUID.randomUUID(), boundConversation.getChatFence());
+        when(runs.findForUpdate(runId, userId, conversationId)).thenReturn(Optional.of(boundRun));
+        when(attempts.findTopByRunIdOrderByAttemptNoDesc(runId)).thenReturn(Optional.of(attempt));
+        when(attempts.findByUserIdAndRequestId(userId, "req-retry-deleted")).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> guarded.retry(userId, conversationId, runId, "req-retry-deleted"))
+                .isInstanceOfSatisfying(DomainException.class,
+                        exception -> assertThat(exception.code()).isEqualTo("RESOURCE_NOT_FOUND"));
+        verify(attempts, never()).saveAndFlush(any());
     }
 }

@@ -378,6 +378,19 @@ class ChatReadToolsCatalogTests {
                 .isEqualTo("CHAT_TOOL_ARGUMENT_INVALID");
     }
 
+    @Test
+    void validateCurrentRejectsDeletedSubjectEvenWhenScopeHasNoReadySources() {
+        when(sources.list(USER_ID)).thenReturn(List.of());
+        ChatReadTools.ReadScope scope = tools.begin(USER_ID,
+                new ReadingContext(null, SUBJECT_ID, ReadingContext.RetrievalMode.SUBJECT, List.of()));
+        when(subjects.requireActiveSubject(USER_ID, SUBJECT_ID))
+                .thenThrow(new DomainException("RESOURCE_NOT_FOUND", "Subject was not found"));
+
+        assertThatThrownBy(scope::validateCurrent)
+                .isInstanceOfSatisfying(DomainException.class,
+                        exception -> assertThat(exception.code()).isEqualTo("RESOURCE_NOT_FOUND"));
+    }
+
     private SourceView source(String id, UUID subjectId, String title,
             SourceIngestionStatus status, String revision) {
         return new SourceView(UUID.fromString(id), subjectId, SourceType.TEXT, title, null, null,

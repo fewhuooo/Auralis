@@ -15,9 +15,11 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import javax.sql.DataSource;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.sql.Connection;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -58,6 +60,7 @@ public class OverviewGenerationCoordinator {
     private static final Pattern SAFE_ACTION = Pattern.compile("[A-Z0-9_]{1,48}");
 
     private final JdbcTemplate jdbc;
+    private final boolean postgres;
     private final TransactionTemplate transactions;
     private final Clock clock;
     private final long leaseMillis;
@@ -98,6 +101,7 @@ public class OverviewGenerationCoordinator {
                                   ScheduledExecutorService heartbeatScheduler, long cacheMaxBytes,
                                   int cacheMaxGenerations, AuralisProperties.OverviewLimits overviewLimits) {
         this.jdbc = Objects.requireNonNull(jdbc);
+        this.postgres = isPostgres(jdbc);
         this.transactions = new TransactionTemplate(Objects.requireNonNull(transactionManager));
         this.transactions.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
         this.clock = Objects.requireNonNull(clock);
@@ -350,9 +354,22 @@ public class OverviewGenerationCoordinator {
     }
 
     private void requireActiveUserLocked(UUID userId) {
-        String state = jdbc.query("select status from users where id=? for update",
+        String sql = postgres
+                ? "select status from users where id=? for no key update"
+                : "select status from users where id=? for update";
+        String state = jdbc.query(sql,
                 rs -> rs.next() ? rs.getString(1) : null, userId);
         if (!"ACTIVE".equals(state)) throw new DomainException("UNAUTHENTICATED", "The account is unavailable");
+    }
+
+    private static boolean isPostgres(JdbcTemplate template) {
+        DataSource dataSource = template.getDataSource();
+        if (dataSource == null) return false;
+        try (Connection connection = dataSource.getConnection()) {
+            return connection.getMetaData().getDatabaseProductName().toLowerCase(Locale.ROOT).contains("postgres");
+        } catch (Exception exception) {
+            return false;
+        }
     }
 
     private RequestRow requestMapping(UUID userId, UUID requestId) {
