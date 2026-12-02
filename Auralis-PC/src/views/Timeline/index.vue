@@ -47,6 +47,7 @@ import {
   isScheduledIntervalEnded,
   isScheduledTaskPast,
 } from '@/services/taskViewRules'
+import { subscribeProjectionChange } from '@/services/localProjectionEvents'
 import { useAuthStore } from '@/store/useAuthStore'
 import { useSubjectStore } from '@/store/useSubjectStore'
 import { useTaskStore, type Task } from '@/store/useTaskStore'
@@ -1259,13 +1260,22 @@ function ghostBlockStyle(ghost: GridGhost): Record<string, string> {
   }
 }
 
+let unsubscribeTimelineProjection: (() => void) | null = null
+
 onMounted(() => {
+  unsubscribeTimelineProjection = subscribeProjectionChange((change) => {
+    if (change.origin === 'reset') {
+      resetTransientState()
+    }
+  })
   void taskStore.fetchTasks()
   void nextTick(() => scrollGridNearCurrentTime())
 })
 
 onBeforeUnmount(() => {
   isUnmounted = true
+  unsubscribeTimelineProjection?.()
+  unsubscribeTimelineProjection = null
   cancelPointerAction()
   clearDragState()
 })

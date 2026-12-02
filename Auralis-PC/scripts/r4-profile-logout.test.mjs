@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
+import ts from 'typescript'
 import { t } from '../src/i18n.ts'
 import { profileMessages } from '../src/views/Profile/profileMessages.ts'
 
@@ -63,4 +64,51 @@ test('auth refresh failure enters re-authentication without recursively calling 
 
   assert.match(requestSource, /authStore\.requireReauthentication\(/)
   assert.doesNotMatch(requestSource, /void useAuthStore\(\)\.logout\(\)\.catch\(/)
+})
+
+test('Profile navigates to /login after deleteAccount clears session and advances loginGeneration', async () => {
+  const profileSource = await readFile(new URL('../src/views/Profile/index.vue', import.meta.url), 'utf8')
+  const handlerSource = profileSource.match(/^const handleDeleteAccount = async \(\) => \{[\s\S]*?^\}/m)?.[0]
+  assert.ok(handlerSource)
+
+  const createHandler = new Function(
+    'isDeletingAccount',
+    'authStore',
+    'ElMessageBox',
+    'useAuthApi',
+    'ElNotification',
+    'extractErrorDetail',
+    'router',
+    't',
+    'profileMessages',
+    ts.transpile(`${handlerSource}\nreturn handleDeleteAccount`, { target: ts.ScriptTarget.ES2022 }),
+  )
+
+  const notifications = []
+  const pushedRoutes = []
+  const initialGen = Symbol('gen-1')
+  const authStore = {
+    loginGeneration: initialGen,
+    isAuthenticated: true,
+    clearSession() {
+      authStore.isAuthenticated = false
+      authStore.loginGeneration = Symbol('gen-cleared')
+    },
+  }
+  const handleDeleteAccount = createHandler(
+    { value: false },
+    authStore,
+    { prompt: async () => ({ value: 'secret-pass' }) },
+    { deleteAccount: async () => ({ id: 'req-12345678' }) },
+    (payload) => notifications.push(payload.title),
+    (_err, fallback) => fallback,
+    { push: async (path) => pushedRoutes.push(path) },
+    t,
+    profileMessages,
+  )
+
+  await handleDeleteAccount()
+  assert.equal(authStore.isAuthenticated, false)
+  assert.deepEqual(pushedRoutes, ['/login'])
+  assert.equal(notifications.length, 1)
 })

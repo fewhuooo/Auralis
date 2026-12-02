@@ -59,7 +59,6 @@ import BackgroundParserHost from '@/components/preview/BackgroundParserHost.vue'
 import StartupSplashScreen from '@/components/StartupSplashScreen.vue'
 import { useAuthStore } from '@/store/useAuthStore'
 import { useSyncStore } from '@/store/useSyncStore'
-import { useChatStore } from '@/store/useChatStore'
 import { useTaskStore } from '@/store/useTaskStore'
 import { useSubjectStore } from '@/store/useSubjectStore'
 import { useSourceStore } from '@/store/useSourceStore'
@@ -91,7 +90,6 @@ const knowledgeStore = useKnowledgeStore()
 const noteStore = useNoteStore()
 const pomodoroStore = usePomodoroStore()
 const syncStore = useSyncStore()
-const chatStore = useChatStore()
 const realtimeStatus = ref<RealtimeStatus>(realtimeController.getStatus())
 const showStartupSplash = ref(authStore.isAuthenticated)
 const startupStage = ref<StartupBootstrapStage>('hydrating')
@@ -106,8 +104,8 @@ const connectionProjection = computed<ConnectionProjection>(() => projectConnect
   realtime: realtimeStatus.value,
   syncing: syncStore.isSyncing,
   autoSyncPaused: !autoSyncEnabled.value,
-  chatError: chatStore.lastError,
-  chatErrorCode: chatStore.lastErrorCode,
+  chatError: null,
+  chatErrorCode: null,
 }, getConnectionStatusMessages()))
 
 const hydrateStartupData = async (): Promise<void> => {
@@ -226,6 +224,9 @@ onMounted(() => {
         showStartupSplash.value = false
         realtimeController.stop()
         documentProcessingRuntime.stop()
+        if (route.meta.requiresAuth) {
+          void router.replace('/login')
+        }
       }
     },
   )

@@ -22,7 +22,7 @@ export async function resolve(specifier, context, nextResolve) {
 `
 register(`data:text/javascript;base64,${Buffer.from(loaderCode).toString('base64')}`, import.meta.url)
 
-const { createPinia, setActivePinia } = await import('pinia')
+const { createPinia, disposePinia, setActivePinia } = await import('pinia')
 const { useAuthStore } = await import('../src/store/useAuthStore.ts')
 const { useSyncStore } = await import('../src/store/useSyncStore.ts')
 const { useTaskStore } = await import('../src/store/useTaskStore.ts')
@@ -32,6 +32,7 @@ const source = await readFile(new URL('../src/store/useTaskStore.ts', import.met
 const taskViewRules = await readFile(new URL('../src/services/taskViewRules.ts', import.meta.url), 'utf8')
 
 let deadlineFixtureNumber = 0
+let activeFixturePinia = null
 
 function deadlineTask(id, overrides = {}) {
   return {
@@ -61,7 +62,11 @@ async function createTaskStoreFixture(records) {
   const suffix = ++deadlineFixtureNumber
   const userId = `task-deadline-user-${suffix}`
   const serverDeviceId = `task-deadline-device-${suffix}`
-  setActivePinia(createPinia())
+  if (activeFixturePinia) {
+    disposePinia(activeFixturePinia)
+  }
+  activeFixturePinia = createPinia()
+  setActivePinia(activeFixturePinia)
 
   const authStore = useAuthStore()
   authStore.user = { id: userId, email: `${userId}@example.test` }
@@ -943,4 +948,55 @@ test('T-H6 & T-M5 & T-L3: monotonic loadSeq prevents stale read overwrite, edits
   // T-L3: fetchTasks / recoverOverdueTasks skips overdueConflictTask because a non-pending mutation follows the pending one
   await fixture.taskStore.fetchTasks()
   assert.equal(commitAttemptsOnConflict, 0)
+})
+
+test('origin=reset projection event clears task store suppression caches, error state, and stale tasks', async () => {
+  const { publishProjectionChange } = await import('../src/services/localProjectionEvents.ts')
+  const overdueTask = deadlineTask('reset-overdue', {
+    status: 'TODO',
+    dueAt: new Date(Date.now() - 60_000).toISOString(),
+    version: 1,
+  })
+  const fixture = await createTaskStoreFixture([overdueTask])
+  try {
+    await fixture.taskStore.loadLocalTasks()
+
+    // Seed a rejected overdue suppression and an error
+    publishProjectionChange({
+      resourceTypes: new Set(['TASK']),
+      rejectedTaskIds: new Set([overdueTask.id]),
+    })
+    await new Promise((resolve) => setTimeout(resolve, 15))
+    fixture.taskStore.lastError = 'stale task error'
+
+    // Simulate offline reset wiping DB rows and emitting origin: 'reset'
+    await fixture.repository.tombstone('TASK', overdueTask.id, {
+      version: 1,
+      deletedAt: new Date().toISOString(),
+      syncStatus: 'synced',
+    })
+    publishProjectionChange({
+      resourceTypes: new Set(['TASK']),
+      origin: 'reset',
+    })
+    await new Promise((resolve) => setTimeout(resolve, 15))
+
+    assert.equal(fixture.taskStore.lastError, null)
+    assert.deepEqual(fixture.taskStore.allTasks, [])
+
+    // After reset, importing a fresh overdue task at the same version 1 is no longer suppressed
+    await fixture.repository.upsert('TASK', 'fresh-after-reset', {
+      ...overdueTask,
+      id: 'fresh-after-reset',
+      version: 1,
+    }, { version: 1, syncStatus: 'synced' })
+    await fixture.taskStore.fetchTasks()
+    const pending = await fixture.repository.listPending('TASK')
+    assert.equal(pending.some((item) => item.resourceId === 'fresh-after-reset'), true)
+  } finally {
+    if (activeFixturePinia) {
+      disposePinia(activeFixturePinia)
+      activeFixturePinia = null
+    }
+  }
 })

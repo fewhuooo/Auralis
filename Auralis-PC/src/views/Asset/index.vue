@@ -831,6 +831,7 @@ import { useDocumentProcessingStore } from '@/store/useDocumentProcessingStore'
 import { useNoteStore } from '@/store/useNoteStore'
 import { useSourceStore } from '@/store/useSourceStore'
 import { useSubjectStore } from '@/store/useSubjectStore'
+import { subscribeProjectionChange } from '@/services/localProjectionEvents'
 import { sourcePhaseLabel } from '@/utils/documentProcessingStatus'
 import {
   getFileExtension,
@@ -963,6 +964,9 @@ const deleteTargets = ref<ExplorerItem[]>([])
 const isDeleting = ref(false)
 
 const isComponentMounted = ref(true)
+const subjectsHydrated = ref(false)
+const assetDotKey = Symbol('asset-processing-dot')
+let unsubscribeAssetProjection: (() => void) | null = null
 const activeExportObjectUrls = new Set<string>()
 const exportRevokeTimers = new Set<number>()
 
@@ -1253,15 +1257,82 @@ watch(
   { deep: true, flush: 'sync' },
 )
 
+watch(
+  [() => activeJobSourceIdSet.value.size, activeSources, pausedDraftIdSet, relevantProcessingJobs],
+  () => {
+    const hasActive = activeJobSourceIdSet.value.size > 0
+      || activeSources.value.some((source) => getIngestionStateKind(source) === 'processing' && !pausedDraftIdSet.value.has(source.id))
+    const hasServerActive = activeSources.value.some((source) =>
+      getIngestionStateKind(source) === 'processing'
+      && !pausedDraftIdSet.value.has(source.id)
+      && Boolean(source.ingestionStatus)
+      && source.ingestionStatus !== 'READY'
+      && source.ingestionStatus !== 'FAILED')
+      || relevantProcessingJobs.value.some((job) =>
+        job.phase === 'UPLOADING' || job.phase === 'SERVER_VALIDATING' || job.phase === 'SERVER_INDEXING')
+    docStore.setProcessingDotActive(assetDotKey, hasActive, hasServerActive)
+  },
+  { immediate: true },
+)
+
+watch([subjectMap, subjectsHydrated], () => {
+  if (subjectsHydrated.value && activeNav.value.kind === 'subject' && !subjectMap.value.has(activeNav.value.subjectId)) {
+    activeNav.value = { kind: 'all' }
+  }
+})
+
+function resetTransientUiState() {
+  closeContextMenu()
+  showSortMenu.value = false
+  isQueueDrawerOpen.value = false
+  activeNav.value = { kind: 'all' }
+  previewTarget.value = null
+  selectedItemKeys.value = []
+  selectionAnchorKey.value = null
+  selectedFolderId.value = null
+  draggedItemKeys.value = []
+  dragOverSubjectId.value = null
+  externalDragDepth.value = 0
+  isExternalDragOver.value = false
+  showRenameModal.value = false
+  renameTarget.value = null
+  showDeleteModal.value = false
+  deleteTargets.value = []
+  showRegisterModal.value = false
+  importDefaultSubjectId.value = ''
+  importQueue.value = []
+  importIndex.value = 0
+  uploadProgress.value = 0
+  uploadStatusText.value = ''
+}
+
+watch(
+  () => authStore.loginGeneration,
+  () => {
+    subjectsHydrated.value = false
+    resetTransientUiState()
+  },
+  { flush: 'sync' },
+)
+
 onMounted(async () => {
   window.addEventListener('keydown', handleWindowKeydown)
   window.addEventListener('mousedown', handleWindowPointerDown)
   window.addEventListener('resize', closeContextMenu)
   window.addEventListener('scroll', handleWindowScroll, true)
+  unsubscribeAssetProjection = subscribeProjectionChange((change) => {
+    if (change.origin === 'reset') {
+      resetTransientUiState()
+    }
+  })
 
   const mountGeneration = authStore.loginGeneration
   await Promise.all([
-    subjectStore.loadSubjects(),
+    subjectStore.loadSubjects().then(() => {
+      if (authStore.loginGeneration === mountGeneration) {
+        subjectsHydrated.value = true
+      }
+    }),
     sourceStore.loadSources(),
     noteStore.loadLocalNotes(),
     docStore.refresh(),
@@ -1271,6 +1342,9 @@ onMounted(async () => {
 
 onUnmounted(() => {
   isComponentMounted.value = false
+  unsubscribeAssetProjection?.()
+  unsubscribeAssetProjection = null
+  docStore.setProcessingDotActive(assetDotKey, false)
   window.removeEventListener('keydown', handleWindowKeydown)
   window.removeEventListener('mousedown', handleWindowPointerDown)
   window.removeEventListener('resize', closeContextMenu)
@@ -1947,13 +2021,47 @@ async function runCtxReparse(file: SourceFileModel) {
   closeContextMenu()
   const reparseGeneration = authStore.loginGeneration
   try {
+    let scheduleResult: unknown
     if (pausedDraftIdSet.value.has(file.id)) {
-      await sourceStore.resumeDocumentProcessing(file.id)
+      scheduleResult = await docStore.resumePausedDraft(file.id)
     } else {
-      await sourceStore.retrySourceProcessing(file.id)
+      const localJob = relevantProcessingJobs.value.find((job) => job.sourceId === file.id)
+      if (localJob && (localJob.phase === 'FAILED_LOCAL' || localJob.phase === 'PAUSED_NETWORK')) {
+        scheduleResult = await docStore.retry(localJob.jobId)
+      } else {
+        await sourceStore.retrySourceProcessing(file.id)
+      }
     }
     if (!isComponentMounted.value || authStore.loginGeneration !== reparseGeneration) return
-    void docStore.refresh()
+    await docStore.refresh().catch(() => undefined)
+    if (!isComponentMounted.value || authStore.loginGeneration !== reparseGeneration) return
+    const status = scheduleResult && typeof scheduleResult === 'object'
+      ? (scheduleResult as { status?: unknown }).status
+      : undefined
+    if (status === 'PAUSED_NETWORK') {
+      ElNotification({
+        title: '网络暂不可用',
+        message: `${file.name} 需联网后继续解析`,
+        type: 'warning',
+      })
+      return
+    }
+    if (status === 'FAILED_LOCAL' || status === 'FAILED_SERVER') {
+      ElNotification({
+        title: '重新解析失败',
+        message: `${file.name} 解析未能重新启动，请稍后重试`,
+        type: 'error',
+      })
+      return
+    }
+    if (status === 'SKIPPED') {
+      ElNotification({
+        title: '当前无需重新解析',
+        message: `${file.name} 当前状态无法重新加入解析`,
+        type: 'warning',
+      })
+      return
+    }
     ElNotification({
       title: '已重新加入解析',
       message: `${file.name} 正在等待解析处理`,

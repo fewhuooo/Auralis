@@ -705,6 +705,21 @@ export class LocalRepository {
     })
   }
 
+  /** Caller must already hold the owner-scoped lifecycle lock for SOURCE writes. */
+  async tombstoneUnlocked<T = unknown>(
+    resourceType: string,
+    resourceId: string,
+    options: Omit<LocalWriteOptions, 'deletedAt'> & { deletedAt?: string } = {},
+  ): Promise<LocalEntity<T>> {
+    const existing = await this.read<T>(resourceType, resourceId)
+    if (!existing) throw new Error(`Cannot tombstone missing ${resourceType}/${resourceId}`)
+    return this.upsertUnlocked(resourceType, resourceId, existing.value, {
+      ...options,
+      deletedAt: options.deletedAt ?? this.now(),
+      syncStatus: options.syncStatus ?? 'pending',
+    })
+  }
+
   /**
    * Locally hides every projection owned by a deleted Subject and discards
    * child outbox entries.  The Subject mutation remains the only server

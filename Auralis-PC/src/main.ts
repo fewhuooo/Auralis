@@ -9,6 +9,9 @@ import './i18n'
 import './styles/index.css'
 import 'katex/dist/katex.min.css'
 import 'element-plus/theme-chalk/el-overlay.css'
+import 'element-plus/theme-chalk/el-message.css'
+import 'element-plus/theme-chalk/el-notification.css'
+import 'element-plus/theme-chalk/el-message-box.css'
 import 'element-plus/theme-chalk/el-icon.css'
 import 'element-plus/theme-chalk/dark/css-vars.css' // Element Plus dark mode
 

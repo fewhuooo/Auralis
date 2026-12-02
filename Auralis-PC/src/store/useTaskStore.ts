@@ -525,15 +525,19 @@ export const useTaskStore = defineStore('task', () => {
     rebuildSchedule(dateKey || day)
   }
 
-  watch(() => useAuthStore().loginGeneration, () => {
+  function resetProjectionState(options: { clearLoading?: boolean } = {}): void {
     loadSeq += 1
     allTasks.value = []
-    isLoading.value = false
+    if (options.clearLoading) isLoading.value = false
     lastError.value = null
     suppressedOverdueFingerprints.clear()
     pendingRejectedOverdueTokens.clear()
     suppressedOverdueScopeKey = ''
     rebuildSchedule()
+  }
+
+  watch(() => useAuthStore().loginGeneration, () => {
+    resetProjectionState({ clearLoading: true })
   }, { flush: 'sync' })
 
   async function loadLocalTasks(): Promise<Task[]> {
@@ -589,6 +593,11 @@ export const useTaskStore = defineStore('task', () => {
   const unsubscribeProjection = subscribeProjectionChange((change) => {
     if (change.origin === 'task') return
     const scope = tryCaptureAuthScope()
+    if (change.origin === 'reset') {
+      resetProjectionState()
+      if (scope) void loadLocalTasks()
+      return
+    }
     if (!scope) return
     if (change.rejectedTaskIds && change.rejectedTaskIds.size > 0) {
       const eventScopeKey = syncOverdueSuppressionScope()

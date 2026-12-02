@@ -547,36 +547,42 @@ export const useSourceStore = defineStore('source', () => {
       && authStore.user?.id === userId
       && authStore.serverDeviceId === serverDeviceId
     try {
-      const repo = await getLocalRepository(userId,serverDeviceId)
-      const existing = await repo.read<SourceView>('SOURCE', id)
-      const assetRepo = await getLocalAssetRepository(userId,serverDeviceId)
-      const draft = await assetRepo.getSourceDraft(id)
-      const localOnlyDraft = draft && !draft.serverSourceId ? draft : null
-      const now = new Date().toISOString()
-      if (!isCurrentScope()) throw new Error('OVERVIEW_SCOPE_CHANGED')
-      if (localOnlyDraft) {
-        await repo.tombstone('SOURCE', id, { version: source.version, deletedAt: now, syncStatus: 'synced' })
-      } else {
-        const localView: SourceView = {
-          ...(existing?.value ?? { id, subjectId: source.subjectId, type: source.type, title: source.name }),
-          id, version: source.version, updatedAt: now, deletedAt: now,
+      const [repo, assetRepo] = await Promise.all([
+        getLocalRepository(userId, serverDeviceId),
+        getLocalAssetRepository(userId, serverDeviceId),
+      ])
+      const isLocalOnlyDraft = await withLocalAssetLifecycleLock(userId, serverDeviceId, async () => {
+        if (!isCurrentScope()) throw new Error('OVERVIEW_SCOPE_CHANGED')
+        const existing = await repo.read<SourceView>('SOURCE', id)
+        const draft = await assetRepo.getSourceDraft(id)
+        const localOnlyDraft = draft && !draft.serverSourceId ? draft : null
+        const now = new Date().toISOString()
+        if (!isCurrentScope()) throw new Error('OVERVIEW_SCOPE_CHANGED')
+        if (localOnlyDraft) {
+          await repo.tombstoneUnlocked('SOURCE', id, { version: source.version, deletedAt: now, syncStatus: 'synced' })
+        } else {
+          const localView: SourceView = {
+            ...(existing?.value ?? { id, subjectId: source.subjectId, type: source.type, title: source.name }),
+            id, version: source.version, updatedAt: now, deletedAt: now,
+          }
+          await repo.commitMutationUnlocked({
+            resourceType: 'SOURCE', resourceId: id, value: localView, version: source.version, deletedAt: now,
+            mutation: createStableMutation({
+              clientMutationId: uuidv7(), resourceType: 'SOURCE', resourceId: id, mutationType: 'DELETE', baseVersion: source.version, payload: { id },
+            }),
+          })
         }
-        await repo.commitMutation({
-          resourceType: 'SOURCE', resourceId: id, value: localView, version: source.version, deletedAt: now,
-          mutation: createStableMutation({
-            clientMutationId: uuidv7(), resourceType: 'SOURCE', resourceId: id, mutationType: 'DELETE', baseVersion: source.version, payload: { id },
-          }),
-        })
-      }
-      tombstoneCommitted = true
-      completeOverviewScopeDeletion(deletionTicket)
-      if (localOnlyDraft && localOnlyDraft.state !== 'DELETED') {
-        // A full snapshot can replace the local-only tombstone. Terminate the
-        // draft before Subject hydration can reconstruct it from DRAFT state.
-        await assetRepo.deleteSourceDraft(id).catch((error: unknown) => {
-          throw new Error('本机草稿删除未完成，请重试', { cause: error })
-        })
-      }
+        tombstoneCommitted = true
+        completeOverviewScopeDeletion(deletionTicket)
+        if (localOnlyDraft && localOnlyDraft.state !== 'DELETED') {
+          // A full snapshot can replace the local-only tombstone. Terminate the
+          // draft before Subject hydration can reconstruct it from DRAFT state.
+          await assetRepo.deleteSourceDraft(id).catch((error: unknown) => {
+            throw new Error('本机草稿删除未完成，请重试', { cause: error })
+          })
+        }
+        return Boolean(localOnlyDraft)
+      })
       if (!isCurrentScope()) return
       ++projectionEpoch
       sources.value = sources.value.filter((item) => item.id !== id)
@@ -586,7 +592,7 @@ export const useSourceStore = defineStore('source', () => {
         origin: 'source',
         subjectId: source.subjectId,
       })
-      if (!localOnlyDraft) scheduleSync()
+      if (!isLocalOnlyDraft) scheduleSync()
       void cleanupDeletedSourceAssets().catch(() => console.warn('[SourceStore] deleted Source asset cleanup deferred'))
     } catch (error) {
       if (!tombstoneCommitted) cancelOverviewScopeDeletion(deletionTicket)

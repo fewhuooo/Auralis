@@ -36,6 +36,7 @@ import { useAuthStore } from '@/store/useAuthStore'
 import { useDocumentProcessingStore } from '@/store/useDocumentProcessingStore'
 import { useSourceStore } from '@/store/useSourceStore'
 import { attachSubjectDeletionRuntime } from '@/services/subjectDeletionCoordinator'
+import { subscribeProjectionChange } from '@/services/localProjectionEvents'
 import { useSyncStore } from '@/store/useSyncStore'
 import { useOverviewApi } from '@/api/useOverviewApi'
 import { OverviewGenerationService } from '@/services/overviewGenerationService'
@@ -230,6 +231,7 @@ export class DocumentProcessingRuntime {
   private parserInputs = new Map<string, RuntimeFile>()
   private sourceReconciliation: Promise<Map<string, ProcessingSourceReconciliationResult>> | null = null
   private sourceReconciliationController: AbortController | null = null
+  private unsubscribeProjection: (() => void) | null = null
   private readonly sourceReconciliationMaxAttempts: number
   private readonly sourceReconciliationWaitMs: number
   private readonly onlineHandler = (): void => {
@@ -280,6 +282,8 @@ export class DocumentProcessingRuntime {
   private clearRuntimeState(): void {
     if (typeof window !== 'undefined') window.removeEventListener('online', this.onlineHandler)
     if (typeof window !== 'undefined') window.removeEventListener('auralis-sync-updated', this.syncHandler)
+    this.unsubscribeProjection?.()
+    this.unsubscribeProjection = null
     if (this.snapshot) {
       this.snapshot.overviewGeneration.cancelAll()
       attachSubjectDeletionRuntime(null)
@@ -367,9 +371,7 @@ export class DocumentProcessingRuntime {
     if (!isCurrent()) return
     void snapshot.overviewGeneration.resumePending(trigger)
       .catch(() => console.warn('[DocumentRuntime] overview resume failed'))
-    const refreshedJobs = await snapshot.repository.list()
-    if (!isCurrent()) return
-    useDocumentProcessingStore().setJobs(refreshedJobs)
+    await useDocumentProcessingStore().refresh()
     if (!isCurrent()) return
     this.startProcessingSourceReconciliations(scope)
   }
@@ -559,6 +561,13 @@ export class DocumentProcessingRuntime {
 
     if (typeof window !== 'undefined') window.addEventListener('online', this.onlineHandler)
     if (typeof window !== 'undefined') window.addEventListener('auralis-sync-updated', this.syncHandler)
+    this.unsubscribeProjection = subscribeProjectionChange((change) => {
+      if (change.origin !== 'reset') return
+      processingStore.resetLocalState()
+      if (this.isCurrentStart(generation, userId, serverDeviceId)) {
+        void processingStore.refresh().catch(() => undefined)
+      }
+    })
   }
 
   private async ensureEncryptionReady(repository: DocumentProcessingJobRepository): Promise<void> {

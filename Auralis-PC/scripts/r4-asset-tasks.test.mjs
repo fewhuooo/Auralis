@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import { createPinia, setActivePinia } from 'pinia'
 import ts from 'typescript'
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, reactive, ref, watch } from 'vue'
 
 const srcRoot = new URL('../src/', import.meta.url)
 
@@ -32,6 +32,7 @@ test('useSourceStore.updateSourceFile handles synced updates, local drafts, dele
     const { useSourceStore } = await import('../src/store/useSourceStore.ts')
     const { useSyncStore } = await import('../src/store/useSyncStore.ts')
     const { getLocalRepository, getLocalAssetRepository } = await import('../src/services/localDb.ts')
+    const { withLocalAssetLifecycleLock } = await import('../src/services/localAssetLifecycleLock.ts')
 
     setActivePinia(createPinia())
     const syncStore = useSyncStore()
@@ -181,6 +182,40 @@ test('useSourceStore.updateSourceFile handles synced updates, local drafts, dele
       pendingAfterDelete.some(item => item.resourceId === 'src-synced' && item.mutationType === 'DELETE'),
       true,
     )
+
+    // 5. deleteSourceFile on a local-only draft serializes under withLocalAssetLifecycleLock without deadlock
+    const trace = []
+    let gateDraftRead = true
+    let releaseDraftRead
+    const origGetSourceDraft = assetRepo.getSourceDraft.bind(assetRepo)
+    assetRepo.getSourceDraft = async (sourceId) => {
+      trace.push(`read-draft:${sourceId}`)
+      if (gateDraftRead && sourceId === 'src-draft') {
+        gateDraftRead = false
+        await new Promise((resolve) => { releaseDraftRead = resolve })
+      }
+      return origGetSourceDraft(sourceId)
+    }
+    const deleteDraftPromise = sourceStore.deleteSourceFile('src-draft').then(() => {
+      trace.push('delete-done')
+    })
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    const concurrentLockPromise = withLocalAssetLifecycleLock(auth.user.id, auth.serverDeviceId, async () => {
+      trace.push('concurrent-lock')
+    })
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    assert.deepEqual(trace, ['read-draft:src-draft'])
+    releaseDraftRead?.()
+    await Promise.all([deleteDraftPromise, concurrentLockPromise])
+    assert.ok(
+      trace.lastIndexOf('read-draft:src-draft') >= 1
+      && trace.indexOf('concurrent-lock') > trace.lastIndexOf('read-draft:src-draft'),
+      `expected both draft reads before concurrent lock, got ${JSON.stringify(trace)}`,
+    )
+    assert.ok(trace.includes('delete-done'))
+    assert.equal((await origGetSourceDraft('src-draft'))?.state, 'DELETED')
+    const tombstoneRow = await repo.read('SOURCE', 'src-draft')
+    assert.ok(tombstoneRow?.deletedAt)
   } finally {
     cleanupSync()
     loader.deregister()
@@ -195,6 +230,7 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
     const { isSafeExternalHttpUrl } = await import('../src/utils/externalLink.ts')
     const { renderMarkdown } = await import('../src/utils/markdown.ts')
     const { dedupeActiveSubjectSources } = await import('../src/utils/statsMetrics.ts')
+    const { subscribeProjectionChange, publishProjectionChange } = await import('../src/services/localProjectionEvents.ts')
 
     const assetSource = await readFile(new URL('../src/views/Asset/index.vue', import.meta.url), 'utf8')
     assert.doesNotMatch(assetSource, /KnowledgeGraph/)
@@ -219,7 +255,7 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
     const exportRevokedUrls = []
     const exportTimers = []
     const exportClearedTimers = []
-    const authMock = { loginGeneration: 1 }
+    const authMock = reactive({ loginGeneration: 1 })
     const assetMock = {
       upload: async (file, onProgress) => {
         onProgress?.(50, '上传中')
@@ -254,6 +290,8 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
       clearTimeout(id) {
         exportClearedTimers.push(id)
       },
+      addEventListener() {},
+      removeEventListener() {},
     }
     const mockDocument = {
       body: { appendChild: () => {} },
@@ -358,7 +396,14 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
     const mockDocJobs = ref([])
     const mockPausedDraftSourceIds = ref([])
     const resumeCalls = []
+    const resumePausedDraftCalls = []
+    const docRetryCalls = []
+    const dotCalls = []
     const retryCalls = []
+    let nextPausedDraftResult = { status: 'STARTED' }
+    let nextDocRetryResult = { status: 'STARTED' }
+    const mountedHooks = []
+    const unmountedHooks = []
 
     const noteStoreMock = {
       notes: mockNotes.value,
@@ -434,6 +479,7 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
       'useNoteStore',
       'useAssetStore',
       'useDocumentProcessingStore',
+      'subscribeProjectionChange',
       'ElNotification',
       'sourcePhaseLabel',
       'isSafeExternalHttpUrl',
@@ -518,13 +564,13 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
     const ctrl = factory(
       computed,
       nextTick,
-      () => {},
-      () => {},
+      fn => mountedHooks.push(fn),
+      fn => unmountedHooks.push(fn),
       ref,
       watch,
       () => ({ push: target => routePushes.push(target) }),
       () => authMock,
-      () => ({ subjects: mockSubjects.value, loadSubjects: async () => mockSubjects.value }),
+      () => ({ get subjects() { return mockSubjects.value }, loadSubjects: async () => mockSubjects.value }),
       () => sourceStoreMock,
       () => noteStoreMock,
       () => assetMock,
@@ -535,7 +581,19 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
         refresh: async () => {
           docRefreshCalls += 1
         },
+        resumePausedDraft: async (id) => {
+          resumePausedDraftCalls.push(id)
+          return nextPausedDraftResult
+        },
+        retry: async (jobId) => {
+          docRetryCalls.push(jobId)
+          return nextDocRetryResult
+        },
+        setProcessingDotActive: (key, active, serverActive) => {
+          dotCalls.push({ key, active, serverActive })
+        },
       }),
+      subscribeProjectionChange,
       note => notifications.push(note),
       sourcePhaseLabel,
       isSafeExternalHttpUrl,
@@ -862,14 +920,53 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
     await ctrl.runCtxReparse(readyStaleFile)
     await ctrl.runCtxReparse(pausedActiveFile)
     assert.deepEqual(retryCalls, ['file-ready-draft-stale'])
-    assert.deepEqual(resumeCalls, ['file-paused-active'])
+    assert.deepEqual(resumePausedDraftCalls, ['file-paused-active'])
+    assert.deepEqual(resumeCalls, [])
+    assert.equal(notifications.at(-1).type, 'success')
+
+    nextPausedDraftResult = { status: 'PAUSED_NETWORK' }
+    await ctrl.runCtxReparse(pausedActiveFile)
+    assert.equal(notifications.at(-1).type, 'warning')
+    nextPausedDraftResult = { status: 'STARTED' }
 
     mockDocJobs.value = [
       { jobId: 'j-ready-fail', sourceId: 'file-ready-draft-stale', phase: 'FAILED_LOCAL', ingestionRevision: 'rev-new' },
     ]
     assert.equal(ctrl.getIngestionStateKind(readyStaleFile), 'failed')
+    await ctrl.runCtxReparse(readyStaleFile)
+    assert.deepEqual(docRetryCalls, ['j-ready-fail'])
+    assert.equal(notifications.at(-1).type, 'success')
+
+    nextDocRetryResult = { status: 'FAILED_LOCAL' }
+    await ctrl.runCtxReparse(readyStaleFile)
+    assert.equal(notifications.at(-1).type, 'error')
+    nextDocRetryResult = { status: 'STARTED' }
+
+    // Dot polling activates on active local/server jobs and clears when idle
+    mockDocJobs.value = [{ jobId: 'j-srv', sourceId: 'file-ready-draft-stale', phase: 'SERVER_INDEXING', ingestionRevision: 'rev-new' }]
+    await nextTick()
+    assert.deepEqual(dotCalls.at(-1)?.active, true)
+    assert.deepEqual(dotCalls.at(-1)?.serverActive, true)
     mockDocJobs.value = []
     mockPausedDraftSourceIds.value = []
+
+    // Mount hooks enable origin=reset cleanup & deleted-subject activeNav fallback
+    for (const hook of mountedHooks) await hook()
+    ctrl.enterSubjectFolder('sub-1')
+    ctrl.showRegisterModal.value = true
+    assert.deepEqual(ctrl.activeNav.value, { kind: 'subject', subjectId: 'sub-1' })
+
+    mockSubjects.value = mockSubjects.value.filter((subject) => subject.id !== 'sub-1')
+    await nextTick()
+    assert.deepEqual(ctrl.activeNav.value, { kind: 'all' })
+
+    ctrl.enterSubjectFolder('sub-2')
+    publishProjectionChange({ origin: 'reset', resourceTypes: new Set(['SOURCE']) })
+    assert.deepEqual(ctrl.activeNav.value, { kind: 'all' })
+    assert.equal(ctrl.showRegisterModal.value, false)
+
+    for (const hook of unmountedHooks) hook()
+    assert.equal(dotCalls.at(-1)?.active, false)
   } finally {
     loader.deregister()
   }

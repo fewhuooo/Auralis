@@ -1628,7 +1628,7 @@ const handleDeleteAccount = async () => {
     isDeletingAccount.value = false
   }
 
-  if (deleted && authStore.loginGeneration === generation) {
+  if (deleted && !authStore.isAuthenticated) {
     await router.push('/login').catch(() => {
       if (!authStore.isAuthenticated && typeof window !== 'undefined' && window.location.pathname !== '/login') {
         window.location.assign('/login')

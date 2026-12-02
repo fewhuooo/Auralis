@@ -546,3 +546,79 @@ test('Office bitmap fallback reports unsupported input when the renderer has no 
   assert.doesNotMatch(runtime, /OFFICE_PAGE_COUNT_UNAVAILABLE/)
   assert.match(runtime, /throw new Error\('DOCUMENT_FILE_TYPE_UNSUPPORTED'\)/)
 })
+
+test('useDocumentProcessingStore clears jobs, OCR progress, and paused drafts on detach/reset and refreshes them on resumePending', async () => {
+  const { useDocumentProcessingStore } = await import('../src/store/useDocumentProcessingStore.ts')
+  const { publishProjectionChange } = await import('../src/services/localProjectionEvents.ts')
+
+  setActivePinia(createPinia())
+  const docStore = useDocumentProcessingStore()
+
+  let currentPhase = 'OCR_RUNNING'
+  let currentPaused = false
+  docStore.attachRunner({
+    list: async () => [{ jobId: 'job-1', sourceId: 'src-1', ingestionRevision: 'rev-1', phase: currentPhase }],
+    pauseForNetwork: async () => {},
+    cancel: async () => {},
+  })
+  docStore.attachScheduler({
+    schedule: async () => ({ status: 'STARTED' }),
+    resume: async () => {},
+    retry: async () => ({ status: 'STARTED' }),
+    resumePausedDraft: async () => ({ status: 'PAUSED_NETWORK' }),
+  })
+  docStore.attachLocalOcrProgressReader({
+    list: async () => [{
+      localSourceId: 'src-1',
+      attempt: 1,
+      localContentRevision: 'local-1',
+      checkpointJson: currentPaused ? null : JSON.stringify({ type: 'before-recognize', pageNumber: 2, totalPages: 5 }),
+      pausedDraft: currentPaused,
+    }],
+  })
+
+  await docStore.refresh()
+  assert.equal(docStore.jobs.length, 1)
+  assert.deepEqual(docStore.localOcrProgressBySource['src-1'], { currentPage: 2, totalPages: 5 })
+  assert.deepEqual(docStore.pausedDraftSourceIds, [])
+
+  currentPaused = true
+  docStore.lastError = 'stale error'
+  const runtime = new DocumentProcessingRuntime({ sourceReconciliationMaxAttempts: 1, sourceReconciliationWaitMs: 0 })
+  const authStore = useAuthStore()
+  authStore.setSession({
+    user: { id: 'doc-reset-user', username: 'doc-tester' },
+    tokens: { accessToken: 'acc', refreshToken: 'ref' },
+    sessionId: 'sess-doc-1',
+    serverDeviceId: 'dev-doc-1',
+  })
+  runtime.snapshot = {
+    userId: 'doc-reset-user',
+    serverDeviceId: 'dev-doc-1',
+    runner: docStore.runner,
+    repository: { list: async () => [{ jobId: 'job-1', sourceId: 'src-1', ingestionRevision: 'rev-1', phase: 'PAUSED_NETWORK' }] },
+    scheduler: { resume: async () => {} },
+    overviewGeneration: { resumePending: async () => {}, cancelAll() {} },
+  }
+  await runtime.resumePending()
+  assert.deepEqual(docStore.pausedDraftSourceIds, ['src-1'])
+  assert.deepEqual(docStore.localOcrProgressBySource, {})
+
+  docStore.resetLocalState()
+  assert.deepEqual(docStore.jobs, [])
+  assert.deepEqual(docStore.pausedDraftSourceIds, [])
+  assert.deepEqual(docStore.localOcrProgressBySource, {})
+  assert.equal(docStore.lastError, null)
+
+  await docStore.refresh()
+  assert.deepEqual(docStore.pausedDraftSourceIds, ['src-1'])
+  docStore.attachRunner(null)
+  assert.deepEqual(docStore.jobs, [])
+  assert.deepEqual(docStore.pausedDraftSourceIds, [])
+  assert.deepEqual(docStore.localOcrProgressBySource, {})
+  assert.equal(docStore.lastError, null)
+
+  publishProjectionChange({ origin: 'reset', resourceTypes: new Set(['SOURCE']) })
+  runtime.stop()
+  authStore.clearSession()
+})

@@ -124,9 +124,19 @@ export const useDocumentProcessingStore = defineStore('document-processing', {
       this.runner = runner
       if (!runner) {
         stopDotPolling(this, true)
+        this.resetLocalState()
         return
       }
       ensureDotPolling(this)
+    },
+    resetLocalState(): void {
+      this.localOcrRefreshSequence += 1
+      this.jobs = []
+      this.loading = false
+      this.lastError = null
+      this.localOcrProgressBySource = {}
+      this.localOcrProgressIdentityBySource = {}
+      this.pausedDraftSourceIds = []
     },
     attachScheduler(scheduler: DocumentSourceScheduler | null): void {
       this.scheduler = scheduler
@@ -277,13 +287,13 @@ export const useDocumentProcessingStore = defineStore('document-processing', {
       if (!this.runner) throw new Error('DOCUMENT_JOB_RUNNER_UNAVAILABLE')
       await this.runner.pauseForNetwork(jobId)
     },
-    async retry(jobId: string): Promise<void> {
+    async retry(jobId: string): Promise<unknown> {
       if (!this.scheduler) throw new Error('DOCUMENT_JOB_SCHEDULER_UNAVAILABLE')
-      await this.scheduler.retry(jobId)
+      return this.scheduler.retry(jobId)
     },
-    async resumePausedDraft(sourceId: string): Promise<void> {
+    async resumePausedDraft(sourceId: string): Promise<unknown> {
       if (!this.scheduler) throw new Error('DOCUMENT_JOB_SCHEDULER_UNAVAILABLE')
-      await this.scheduler.resumePausedDraft(sourceId)
+      return this.scheduler.resumePausedDraft(sourceId)
     },
     async cancel(jobId: string): Promise<void> {
       if (!this.runner) throw new Error('DOCUMENT_JOB_RUNNER_UNAVAILABLE')
