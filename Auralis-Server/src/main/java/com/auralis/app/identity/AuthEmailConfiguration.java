@@ -16,4 +16,14 @@ class AuthEmailConfiguration {
         executor.setThreadNamePrefix("auth-email-");
         return executor;
     }
+
+    @Bean(defaultCandidate = false)
+    ThreadPoolTaskExecutor passwordResetEmailExecutor() {
+        var executor = new ThreadPoolTaskExecutor();
+        executor.setCorePoolSize(2);
+        executor.setMaxPoolSize(2);
+        executor.setQueueCapacity(64);
+        executor.setThreadNamePrefix("auth-email-reset-");
+        return executor;
+    }
 }

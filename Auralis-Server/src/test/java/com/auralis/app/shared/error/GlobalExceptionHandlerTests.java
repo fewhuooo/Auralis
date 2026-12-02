@@ -11,7 +11,13 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.core.task.TaskRejectedException;
+import org.springframework.http.HttpHeaders;
 import org.springframework.web.HttpMediaTypeNotAcceptableException;
+import org.springframework.web.HttpMediaTypeNotSupportedException;
+import org.springframework.web.HttpRequestMethodNotSupportedException;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
+import org.springframework.web.multipart.MultipartException;
+import org.springframework.web.multipart.support.MissingServletRequestPartException;
 
 import java.util.List;
 
@@ -109,5 +115,37 @@ class GlobalExceptionHandlerTests {
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
         assertThat(response.getHeaders().getContentType()).isEqualTo(MediaType.APPLICATION_PROBLEM_JSON);
         assertThat(response.getBody().code()).isEqualTo("SERVICE_UNAVAILABLE");
+    }
+
+    @Test
+    void mapsMultipartAndHttpRequestErrorsToStructuredProblemDetails() {
+        var handler = new GlobalExceptionHandler();
+        var request = new MockHttpServletRequest("POST", "/api/auth/me/avatar");
+
+        var maxUpload = handler.handleMaxUploadSize(new MaxUploadSizeExceededException(5_242_880L), request);
+        assertThat(maxUpload.getStatusCode().value()).isEqualTo(413);
+        assertThat(maxUpload.getBody().code()).isEqualTo("UPLOAD_VALIDATION_FAILED");
+
+        var multipart = handler.handleMultipart(new MultipartException("Malformed boundary"), request);
+        assertThat(multipart.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(multipart.getBody().code()).isEqualTo("UPLOAD_VALIDATION_FAILED");
+
+        var missingPart = handler.handleMissingPart(new MissingServletRequestPartException("file"), request);
+        assertThat(missingPart.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(missingPart.getBody().code()).isEqualTo("VALIDATION_FAILED");
+        assertThat(missingPart.getBody().fieldErrors()).extracting(ApiProblemDetails.FieldError::field)
+                .containsExactly("file");
+
+        var methodNotAllowed = handler.handleMethodNotSupported(
+                new HttpRequestMethodNotSupportedException("PATCH", List.of("GET", "POST")), request);
+        assertThat(methodNotAllowed.getStatusCode()).isEqualTo(HttpStatus.METHOD_NOT_ALLOWED);
+        assertThat(methodNotAllowed.getHeaders().getFirst(HttpHeaders.ALLOW)).isEqualTo("GET, POST");
+        assertThat(methodNotAllowed.getBody().code()).isEqualTo("VALIDATION_FAILED");
+
+        var unsupportedMedia = handler.handleMediaTypeNotSupported(
+                new HttpMediaTypeNotSupportedException(MediaType.TEXT_PLAIN, List.of(MediaType.APPLICATION_JSON)),
+                request);
+        assertThat(unsupportedMedia.getStatusCode()).isEqualTo(HttpStatus.UNSUPPORTED_MEDIA_TYPE);
+        assertThat(unsupportedMedia.getBody().code()).isEqualTo("VALIDATION_FAILED");
     }
 }

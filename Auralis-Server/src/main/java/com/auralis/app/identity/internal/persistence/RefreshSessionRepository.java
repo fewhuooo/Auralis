@@ -26,7 +26,26 @@ public interface RefreshSessionRepository extends JpaRepository<RefreshSessionEn
 
     List<RefreshSessionEntity> findAllByUserIdOrderByLastUsedAtDesc(UUID userId);
 
-    @Modifying
+    @Query("select session from RefreshSessionEntity session where session.userId = :userId "
+            + "and session.revokedAt is null and session.rotatedAt is null and session.expiresAt > :now "
+            + "order by session.lastUsedAt desc")
+    List<RefreshSessionEntity> findActiveByUserIdOrderByLastUsedAtDesc(
+            @Param("userId") UUID userId, @Param("now") Instant now);
+
+    @Query("select count(session) > 0 from RefreshSessionEntity session "
+            + "where session.userId = :userId and session.serverDeviceId = :deviceId "
+            + "and session.revokedAt is null and session.rotatedAt is null and session.expiresAt > :now")
+    boolean existsActiveForDevice(
+            @Param("userId") UUID userId, @Param("deviceId") UUID deviceId, @Param("now") Instant now);
+
+    @Modifying(flushAutomatically = true)
+    @Query("update RefreshSessionEntity session set session.revokedAt = :revokedAt "
+            + "where session.userId = :userId and session.serverDeviceId = :deviceId "
+            + "and session.revokedAt is null")
+    int revokeAllDeviceSessions(@Param("userId") UUID userId, @Param("deviceId") UUID deviceId,
+                                @Param("revokedAt") Instant revokedAt);
+
+    @Modifying(flushAutomatically = true)
     @Query("update RefreshSessionEntity session set session.revokedAt = :revokedAt "
             + "where session.userId = :userId and session.serverDeviceId = :deviceId "
             + "and session.revokedAt is null and session.rotatedAt is null and session.expiresAt > :revokedAt")
@@ -39,12 +58,12 @@ public interface RefreshSessionRepository extends JpaRepository<RefreshSessionEn
             + "where session.rotationFamilyId = :familyId and session.revokedAt is null")
     int revokeFamily(@Param("familyId") UUID familyId, @Param("revokedAt") Instant revokedAt);
 
-    @Modifying
+    @Modifying(flushAutomatically = true)
     @Query("update RefreshSessionEntity session set session.revokedAt = :revokedAt "
             + "where session.userId = :userId and session.revokedAt is null")
     int revokeAllForUser(@Param("userId") UUID userId, @Param("revokedAt") Instant revokedAt);
 
-    @Modifying
+    @Modifying(flushAutomatically = true)
     @Query("update RefreshSessionEntity session set session.revokedAt = :revokedAt "
             + "where session.userId = :userId and session.serverDeviceId <> :currentDeviceId and session.revokedAt is null")
     void revokeForOtherDevices(@Param("userId") UUID userId, @Param("currentDeviceId") UUID currentDeviceId,

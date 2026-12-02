@@ -97,6 +97,7 @@ public class WebConfiguration implements WebMvcConfigurer {
                         .toArray(String[]::new))
                 .allowedMethods("GET", "POST", "PUT", "DELETE", "OPTIONS")
                 .allowedHeaders("Authorization", "Content-Type", "X-Trace-Id", "X-Realtime-Ticket", "X-Overview-Request-Id")
+                .exposedHeaders("X-Trace-Id", "Retry-After", "Location")
                 .allowCredentials(true)
                 .maxAge(3600);
     }

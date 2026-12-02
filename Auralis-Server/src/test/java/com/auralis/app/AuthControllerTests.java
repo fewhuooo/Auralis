@@ -680,14 +680,14 @@ class AuthControllerTests {
                 .andExpect(status().isNotFound());
         mockMvc.perform(multipart("/api/auth/me/avatar")
                         .file(new MockMultipartFile("file", "avatar.png", "image/png", "not an image".getBytes()))
-                        .header(HttpHeaders.AUTHORIZATION, bearer(token)))
+                        .header(HttpHeaders.AUTHORIZATION, bearer(refreshedToken)))
                 .andExpect(status().isBadRequest());
-        mockMvc.perform(delete("/api/auth/me/avatar").header(HttpHeaders.AUTHORIZATION, bearer(token)))
+        mockMvc.perform(delete("/api/auth/me/avatar").header(HttpHeaders.AUTHORIZATION, bearer(refreshedToken)))
                 .andExpect(status().isNoContent());
-        mockMvc.perform(get("/api/auth/me").header(HttpHeaders.AUTHORIZATION, bearer(token)))
+        mockMvc.perform(get("/api/auth/me").header(HttpHeaders.AUTHORIZATION, bearer(refreshedToken)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.hasAvatar").value(false));
-        mockMvc.perform(get("/api/auth/me/avatar").header(HttpHeaders.AUTHORIZATION, bearer(token)))
+        mockMvc.perform(get("/api/auth/me/avatar").header(HttpHeaders.AUTHORIZATION, bearer(refreshedToken)))
                 .andExpect(status().isNotFound());
     }
 
@@ -947,6 +947,101 @@ class AuthControllerTests {
                 .isInstanceOf(RuntimeException.class);
         assertThat(jdbcTemplate.queryForObject("select count(*) from assets where user_id = ?", Integer.class, userId))
                 .isZero();
+    }
+
+    @Test
+    void accessTokensAreRejectedImmediatelyAfterLogoutRevocationOrRefreshReuseAndReloginUpdatesDeviceMetadata() throws Exception {
+        JsonNode dev1 = register("alice-rev", "dev-1", "Device One");
+        JsonNode dev2 = login("alice-rev", "dev-2");
+        JsonNode dev3 = login("alice-rev", "dev-3");
+
+        String dev1Access = dev1.path("tokens").path("accessToken").asText();
+        String dev2Access = dev2.path("tokens").path("accessToken").asText();
+        String dev3OriginalRefresh = dev3.path("tokens").path("refreshToken").asText();
+
+        mockMvc.perform(post("/api/auth/logout").header(HttpHeaders.AUTHORIZATION, bearer(dev1Access)))
+                .andExpect(status().isNoContent());
+        mockMvc.perform(get("/api/auth/me").header(HttpHeaders.AUTHORIZATION, bearer(dev1Access)))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value("UNAUTHENTICATED"));
+        mockMvc.perform(get("/api/auth/sessions").header(HttpHeaders.AUTHORIZATION, bearer(dev1Access)))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(get("/api/auth/me").header(HttpHeaders.AUTHORIZATION, bearer(dev2Access)))
+                .andExpect(status().isOk());
+
+        JsonNode relogin = json(mockMvc.perform(post("/api/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"alice-rev\",\"password\":\"Aa!bcdef\",\"clientDeviceKey\":\"dev-1\","
+                                + "\"deviceName\":\"Renamed Desktop\",\"platform\":\"WINDOWS\"}"))
+                .andExpect(status().isOk())
+                .andReturn());
+        String reloginAccess = relogin.path("tokens").path("accessToken").asText();
+        mockMvc.perform(get("/api/auth/me").header(HttpHeaders.AUTHORIZATION, bearer(dev1Access)))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(get("/api/auth/sessions").header(HttpHeaders.AUTHORIZATION, bearer(reloginAccess)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items[0].deviceName").value("Renamed Desktop"))
+                .andExpect(jsonPath("$.items[0].platform").value("WINDOWS"));
+
+        mockMvc.perform(delete("/api/auth/sessions/{id}", dev2.path("sessionId").asText())
+                        .header(HttpHeaders.AUTHORIZATION, bearer(reloginAccess)))
+                .andExpect(status().isNoContent());
+        mockMvc.perform(get("/api/auth/me").header(HttpHeaders.AUTHORIZATION, bearer(dev2Access)))
+                .andExpect(status().isUnauthorized());
+
+        JsonNode dev3Rotated = refresh(dev3);
+        String dev3RotatedAccess = dev3Rotated.path("tokens").path("accessToken").asText();
+        mockMvc.perform(post("/api/auth/refresh")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"refreshToken\":\"" + dev3OriginalRefresh + "\"}"))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(get("/api/auth/me").header(HttpHeaders.AUTHORIZATION, bearer(dev3RotatedAccess)))
+                .andExpect(status().isUnauthorized());
+
+        JsonNode dev4 = login("alice-rev", "dev-4");
+        mockMvc.perform(delete("/api/auth/sessions/others").header(HttpHeaders.AUTHORIZATION, bearer(reloginAccess)))
+                .andExpect(status().isNoContent());
+        mockMvc.perform(get("/api/auth/me").header(HttpHeaders.AUTHORIZATION, bearer(dev4.path("tokens").path("accessToken").asText())))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(get("/api/auth/me").header(HttpHeaders.AUTHORIZATION, bearer(reloginAccess)))
+                .andExpect(status().isOk());
+    }
+
+    @Test
+    void repeatedFailedLoginsReturn429WithRetryAfterAndPasswordResetClearsRateLimit() throws Exception {
+        String email = AuthTestAccounts.newEmail();
+        String username = "ratelimit-" + UUID.randomUUID().toString().substring(0, 8);
+        registerWithEmail(username, "rate-dev", email);
+
+        for (int attempt = 0; attempt < 10; attempt++) {
+            mockMvc.perform(post("/api/auth/login")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(loginJson(username, "WrongPass1!", "rate-dev")))
+                    .andExpect(status().isUnauthorized())
+                    .andExpect(jsonPath("$.code").value("UNAUTHENTICATED"));
+        }
+
+        mockMvc.perform(post("/api/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(loginJson(username, "Aa!bcdef", "rate-dev")))
+                .andExpect(status().isTooManyRequests())
+                .andExpect(header().string("Retry-After", "60"))
+                .andExpect(jsonPath("$.code").value("RATE_LIMITED"));
+
+        mockMvc.perform(post("/api/auth/password/reset/email-code")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"" + email + "\"}"))
+                .andExpect(status().isNoContent());
+        String code = AuthTestAccounts.awaitCode(email);
+        mockMvc.perform(post("/api/auth/password/reset")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"" + email + "\",\"emailCode\":\"" + code + "\",\"newPassword\":\"Bb!cdefg\"}"))
+                .andExpect(status().isNoContent());
+
+        mockMvc.perform(post("/api/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(loginJson(username, "Bb!cdefg", "rate-dev")))
+                .andExpect(status().isOk());
     }
 
     private JsonNode register(String username, String clientDeviceKey, String deviceName) throws Exception {

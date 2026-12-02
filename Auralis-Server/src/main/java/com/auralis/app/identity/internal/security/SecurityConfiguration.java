@@ -28,13 +28,18 @@ public class SecurityConfiguration {
                                 "/api/auth/password/reset",
                                 "/api/auth/login",
                                 "/api/auth/refresh",
-                                "/actuator/**",
+                                "/ws/events",
+                                "/actuator/health",
+                                "/actuator/health/**",
+                                "/actuator/info",
                                 "/v3/api-docs/**",
                                 "/swagger-ui/**",
                                 "/swagger-ui.html")
                         .permitAll()
                         .requestMatchers("/api/**")
                         .authenticated()
+                        .requestMatchers("/actuator/**")
+                        .denyAll()
                         .anyRequest()
                         .permitAll())
                 .exceptionHandling(exception -> exception

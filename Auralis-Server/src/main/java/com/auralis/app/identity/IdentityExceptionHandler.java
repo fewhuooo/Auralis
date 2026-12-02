@@ -40,6 +40,11 @@ public class IdentityExceptionHandler {
                 null);
         return ResponseEntity.status(status)
                 .contentType(MediaType.APPLICATION_PROBLEM_JSON)
+                .headers(headers -> {
+                    if (code == ApiErrorCode.RATE_LIMITED) {
+                        headers.add("Retry-After", "60");
+                    }
+                })
                 .body(body);
     }
 
@@ -53,12 +58,14 @@ public class IdentityExceptionHandler {
 
     private HttpStatus statusFor(ApiErrorCode code) {
         return switch (code) {
-            case VALIDATION_FAILED -> HttpStatus.BAD_REQUEST;
+            case VALIDATION_FAILED, UPLOAD_VALIDATION_FAILED -> HttpStatus.BAD_REQUEST;
             case UNAUTHENTICATED -> HttpStatus.UNAUTHORIZED;
             case FORBIDDEN -> HttpStatus.FORBIDDEN;
             case RESOURCE_NOT_FOUND, RESOURCE_DELETED -> HttpStatus.NOT_FOUND;
             case MUTATION_REJECTED, RESOURCE_VERSION_CONFLICT -> HttpStatus.CONFLICT;
+            case RATE_LIMITED -> HttpStatus.TOO_MANY_REQUESTS;
             case SERVICE_UNAVAILABLE -> HttpStatus.SERVICE_UNAVAILABLE;
+            case INTERNAL_ERROR -> HttpStatus.INTERNAL_SERVER_ERROR;
             default -> HttpStatus.BAD_REQUEST;
         };
     }

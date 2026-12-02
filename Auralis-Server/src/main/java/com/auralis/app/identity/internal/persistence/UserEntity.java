@@ -101,6 +101,10 @@ public class UserEntity {
         return normalizedUsername;
     }
 
+    public String getEmail() {
+        return email;
+    }
+
     public void setVerifiedEmail(String email) {
         this.email = email;
     }

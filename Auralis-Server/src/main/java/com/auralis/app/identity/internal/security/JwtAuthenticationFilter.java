@@ -2,6 +2,8 @@ package com.auralis.app.identity.internal.security;
 
 import com.auralis.app.shared.security.AuthenticatedUser;
 import com.auralis.app.identity.UserStatus;
+import com.auralis.app.identity.internal.persistence.DeviceRepository;
+import com.auralis.app.identity.internal.persistence.RefreshSessionRepository;
 import com.auralis.app.identity.internal.persistence.UserRepository;
 import org.springframework.core.convert.converter.Converter;
 import org.springframework.security.authentication.AbstractAuthenticationToken;
@@ -17,9 +19,16 @@ import java.util.UUID;
 public class JwtAuthenticationFilter implements Converter<Jwt, AbstractAuthenticationToken> {
 
     private final UserRepository userRepository;
+    private final DeviceRepository deviceRepository;
+    private final RefreshSessionRepository refreshSessionRepository;
 
-    public JwtAuthenticationFilter(UserRepository userRepository) {
+    public JwtAuthenticationFilter(
+            UserRepository userRepository,
+            DeviceRepository deviceRepository,
+            RefreshSessionRepository refreshSessionRepository) {
         this.userRepository = userRepository;
+        this.deviceRepository = deviceRepository;
+        this.refreshSessionRepository = refreshSessionRepository;
     }
 
     @Override
@@ -29,17 +38,22 @@ public class JwtAuthenticationFilter implements Converter<Jwt, AbstractAuthentic
         }
         try {
             UUID userId = UUID.fromString(jwt.getSubject());
+            UUID sessionId = UUID.fromString(requiredClaim(jwt, "sid"));
+            UUID serverDeviceId = UUID.fromString(requiredClaim(jwt, "serverDeviceId"));
             Object generation = jwt.getClaims().get("credentialGeneration");
             if (!(generation instanceof Number value)
                     || userRepository.findById(userId)
                     .filter(user -> user.getStatus() == UserStatus.ACTIVE && user.getCredentialGeneration() == value.longValue())
+                    .isEmpty()
+                    || deviceRepository.findByIdAndUserId(serverDeviceId, userId)
+                    .filter(device -> device.getRevokedAt() == null)
+                    .isEmpty()
+                    || refreshSessionRepository.findByIdAndUserId(sessionId, userId)
+                    .filter(session -> session.getRevokedAt() == null && serverDeviceId.equals(session.getServerDeviceId()))
                     .isEmpty()) {
                 throw new BadCredentialsException("Account is unavailable");
             }
-            AuthenticatedUser principal = new AuthenticatedUser(
-                    userId,
-                    UUID.fromString(requiredClaim(jwt, "sid")),
-                    UUID.fromString(requiredClaim(jwt, "serverDeviceId")));
+            AuthenticatedUser principal = new AuthenticatedUser(userId, sessionId, serverDeviceId);
             return new UsernamePasswordAuthenticationToken(
                     principal,
                     jwt,

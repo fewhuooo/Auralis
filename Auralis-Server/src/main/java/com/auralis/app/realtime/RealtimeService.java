@@ -4,6 +4,7 @@ import com.auralis.app.identity.IdentityService;
 import com.auralis.app.realtime.internal.persistence.RealtimeTicketEntity;
 import com.auralis.app.realtime.internal.persistence.RealtimeTicketRepository;
 import com.auralis.app.shared.error.DomainException;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -44,28 +45,52 @@ public class RealtimeService {
 
     @Transactional
     public RealtimeSubscription consume(UUID userId, String rawTicket) {
+        return consumeInternal(userId, rawTicket);
+    }
+
+    @Transactional
+    public RealtimeSubscription consume(String rawTicket) {
+        return consumeInternal(null, rawTicket);
+    }
+
+    @Scheduled(fixedDelay = 3_600_000L)
+    @Transactional
+    public int purgeExpiredTickets() {
+        return ticketRepository.purgeExpiredOrConsumedBefore(clock.instant().minus(Duration.ofHours(1)));
+    }
+
+    public boolean isSubscriptionActive(RealtimeSubscription subscription) {
+        if (subscription == null) {
+            return false;
+        }
+        try {
+            identityService.requireActiveDevice(subscription.userId(), subscription.serverDeviceId());
+            return true;
+        } catch (RuntimeException exception) {
+            return false;
+        }
+    }
+
+    private RealtimeSubscription consumeInternal(UUID expectedUserId, String rawTicket) {
         if (rawTicket == null || rawTicket.isBlank()) {
             throw invalidTicket();
         }
         RealtimeTicketEntity ticket = ticketRepository.findByTicketHash(hash(rawTicket))
                 .orElseThrow(this::invalidTicket);
         Instant now = clock.instant();
-        if (!ticket.getUserId().equals(userId) || ticket.getConsumedAt() != null || !ticket.getExpiresAt().isAfter(now)) {
+        if ((expectedUserId != null && !ticket.getUserId().equals(expectedUserId))
+                || ticket.getConsumedAt() != null
+                || !ticket.getExpiresAt().isAfter(now)) {
+            throw invalidTicket();
+        }
+        try {
+            identityService.requireActiveDevice(ticket.getUserId(), ticket.getServerDeviceId());
+        } catch (RuntimeException exception) {
             throw invalidTicket();
         }
         ticket.consume(now);
         ticketRepository.saveAndFlush(ticket);
         return new RealtimeSubscription(ticket.getUserId(), ticket.getServerDeviceId());
-    }
-
-    @Transactional
-    public RealtimeSubscription consume(String rawTicket) {
-        if (rawTicket == null || rawTicket.isBlank()) {
-            throw invalidTicket();
-        }
-        RealtimeTicketEntity ticket = ticketRepository.findByTicketHash(hash(rawTicket))
-                .orElseThrow(this::invalidTicket);
-        return consume(ticket.getUserId(), rawTicket);
     }
 
     public String hashForStorage(String rawTicket) {

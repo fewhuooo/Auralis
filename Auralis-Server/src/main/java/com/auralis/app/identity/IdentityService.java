@@ -8,18 +8,22 @@ import com.auralis.app.identity.internal.persistence.UserEntity;
 import com.auralis.app.identity.internal.persistence.UserRepository;
 import com.auralis.app.identity.internal.security.RefreshTokenHasher;
 import com.auralis.app.identity.internal.security.TokenService;
+import com.auralis.app.shared.domain.UserSessionsRevokedEvent;
 import com.auralis.app.shared.error.DomainException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.core.task.TaskExecutor;
 import org.springframework.dao.DataIntegrityViolationException;
 import java.util.concurrent.RejectedExecutionException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
@@ -65,6 +69,11 @@ public class IdentityService {
     private final AuthEmailCodes emailCodes;
     private final AuthEmailDelivery emailDelivery;
     private final TaskExecutor authEmailExecutor;
+    private final TaskExecutor passwordResetEmailExecutor;
+    private final AuthLoginRateLimiter loginRateLimiter;
+    private final ApplicationEventPublisher eventPublisher;
+    private final TransactionTemplate transactionTemplate;
+    private final String dummyPasswordHash;
     private final boolean postgres;
     public IdentityService(
             UserRepository userRepository,
@@ -79,6 +88,10 @@ public class IdentityService {
             AuthEmailCodes emailCodes,
             AuthEmailDelivery emailDelivery,
             @Qualifier("authEmailExecutor") TaskExecutor authEmailExecutor,
+            @Qualifier("passwordResetEmailExecutor") TaskExecutor passwordResetEmailExecutor,
+            AuthLoginRateLimiter loginRateLimiter,
+            ApplicationEventPublisher eventPublisher,
+            PlatformTransactionManager transactionManager,
             @Value("${auralis.upload.storage.presign-ttl-seconds:300}") long uploadIntentTtlSeconds) {
         this.userRepository = userRepository;
         this.deviceRepository = deviceRepository;
@@ -92,6 +105,11 @@ public class IdentityService {
         this.emailCodes = emailCodes;
         this.emailDelivery = emailDelivery;
         this.authEmailExecutor = authEmailExecutor;
+        this.passwordResetEmailExecutor = passwordResetEmailExecutor;
+        this.loginRateLimiter = loginRateLimiter;
+        this.eventPublisher = eventPublisher;
+        this.transactionTemplate = new TransactionTemplate(transactionManager);
+        this.dummyPasswordHash = passwordEncoder.encode("auralis-timing-guard-" + UUID.randomUUID());
         this.uploadIntentTtlSeconds = Math.max(0, uploadIntentTtlSeconds);
         this.postgres = isPostgres(jdbcTemplate);
     }
@@ -183,6 +201,8 @@ public class IdentityService {
         } catch (DataIntegrityViolationException exception) {
             throw new IdentityException("MUTATION_REJECTED", "Username or email is already registered");
         }
+        loginRateLimiter.clear(normalizedUsername);
+        loginRateLimiter.clear(normalizedEmail);
         return issueForUser(saved, device);
     }
 
@@ -194,22 +214,45 @@ public class IdentityService {
                 .filter(found -> found.getStatus() == UserStatus.ACTIVE)
                 .orElseThrow(InvalidEmailCodeException::new);
         emailCodes.consume(normalizedEmail + ":" + user.getId(), AuthEmailCodes.Purpose.PASSWORD_RESET, emailCode);
+        Instant now = clock.instant();
         user.setPasswordHash(passwordEncoder.encode(newPassword));
         user.incrementCredentialGeneration();
-        refreshSessionRepository.revokeAllForUser(user.getId(), clock.instant());
+        refreshSessionRepository.revokeAllForUser(user.getId(), now);
+        deviceRepository.revokeAllForUser(user.getId(), now);
+        loginRateLimiter.clear(normalizedEmail);
+        loginRateLimiter.clear(user.getNormalizedUsername());
+        eventPublisher.publishEvent(new UserSessionsRevokedEvent(
+                user.getId(), UserSessionsRevokedEvent.Scope.ALL_DEVICES, null));
     }
 
-    @Transactional
     public AuthResult login(String username, String password, DeviceCommand device) {
         String identifier = normalizeUsername(username);
-        UserEntity user = (identifier.contains("@")
-                ? userRepository.findForUpdateByEmail(identifier)
-                : userRepository.findForUpdateByNormalizedUsername(identifier)).orElse(null);
-        if (user == null || user.getStatus() != UserStatus.ACTIVE
-                || !passwordEncoder.matches(password, user.getPasswordHash())) {
+        loginRateLimiter.checkAllowed(identifier);
+        UserEntity snapshot = (identifier.contains("@")
+                ? userRepository.findByEmail(identifier)
+                : userRepository.findByNormalizedUsername(identifier)).orElse(null);
+        String hashToCheck = snapshot != null ? snapshot.getPasswordHash() : dummyPasswordHash;
+        boolean matched = passwordEncoder.matches(password, hashToCheck);
+        if (snapshot == null || snapshot.getStatus() != UserStatus.ACTIVE || !matched) {
+            loginRateLimiter.recordFailure(identifier);
             throw invalidCredentials();
         }
-        return issueForUser(user, device);
+        return transactionTemplate.execute(status -> {
+            UserEntity locked = userRepository.findForUpdateById(snapshot.getId())
+                    .orElseThrow(this::invalidCredentials);
+            if (locked.getStatus() != UserStatus.ACTIVE) {
+                throw invalidCredentials();
+            }
+            if (!locked.getPasswordHash().equals(hashToCheck)
+                    && !passwordEncoder.matches(password, locked.getPasswordHash())) {
+                loginRateLimiter.recordFailure(identifier);
+                throw invalidCredentials();
+            }
+            loginRateLimiter.clear(identifier);
+            loginRateLimiter.clear(locked.getNormalizedUsername());
+            loginRateLimiter.clear(locked.getEmail());
+            return issueForUser(locked, device);
+        });
     }
 
     @Transactional(noRollbackFor = IdentityException.class)
@@ -228,6 +271,10 @@ public class IdentityService {
         }
         if (current.isRotatedOrRevoked()) {
             refreshSessionRepository.revokeFamily(current.getRotationFamilyId(), now);
+            deviceRepository.findByIdAndUserId(current.getServerDeviceId(), userId)
+                    .ifPresent(device -> device.revoke(now));
+            eventPublisher.publishEvent(new UserSessionsRevokedEvent(
+                    userId, UserSessionsRevokedEvent.Scope.SINGLE_DEVICE, current.getServerDeviceId()));
             throw invalidCredentials();
         }
         if (current.isExpired(now)) {
@@ -262,7 +309,16 @@ public class IdentityService {
     public void logout(UUID userId, UUID sessionId) {
         userRepository.findForUpdateById(userId);
         refreshSessionRepository.findByIdAndUserId(sessionId, userId)
-                .ifPresent(session -> refreshSessionRepository.revokeFamily(session.getRotationFamilyId(), clock.instant()));
+                .ifPresent(session -> {
+                    Instant now = clock.instant();
+                    refreshSessionRepository.revokeFamily(session.getRotationFamilyId(), now);
+                    if (!refreshSessionRepository.existsActiveForDevice(userId, session.getServerDeviceId(), now)) {
+                        deviceRepository.findByIdAndUserId(session.getServerDeviceId(), userId)
+                                .ifPresent(device -> device.revoke(now));
+                    }
+                    eventPublisher.publishEvent(new UserSessionsRevokedEvent(
+                            userId, UserSessionsRevokedEvent.Scope.SINGLE_DEVICE, session.getServerDeviceId()));
+                });
     }
 
     @Transactional(readOnly = true)
@@ -303,25 +359,31 @@ public class IdentityService {
         if (passwordEncoder.matches(newPassword, user.getPasswordHash())) {
             throw new IdentityException("VALIDATION_FAILED", "New password must differ from the current password");
         }
+        Instant now = clock.instant();
         user.setPasswordHash(passwordEncoder.encode(newPassword));
         user.incrementCredentialGeneration();
-        refreshSessionRepository.revokeForOtherDevices(userId, currentDeviceId, clock.instant());
+        refreshSessionRepository.revokeForOtherDevices(userId, currentDeviceId, now);
+        deviceRepository.revokeOtherDevices(userId, currentDeviceId, now);
+        eventPublisher.publishEvent(new UserSessionsRevokedEvent(
+                userId, UserSessionsRevokedEvent.Scope.OTHER_DEVICES, currentDeviceId));
     }
 
-    @Transactional
     public void putAvatar(UUID userId, byte[] imageBytes) {
-        UserEntity user = userRepository.findForUpdateById(userId)
-                .filter(found -> found.getStatus() == UserStatus.ACTIVE)
-                .orElseThrow(this::unauthenticated);
+        activeUser(userId);
         byte[] safePng = validateAndNormalizeAvatar(imageBytes);
-        int updated = jdbcTemplate.update(
-                "update user_avatars set content_type = 'image/png', image_bytes = ?, updated_at = CURRENT_TIMESTAMP where user_id = ?",
-                safePng, user.getId());
-        if (updated == 0) {
-            jdbcTemplate.update(
-                    "insert into user_avatars (user_id, content_type, image_bytes) values (?, 'image/png', ?)",
-                    user.getId(), safePng);
-        }
+        transactionTemplate.executeWithoutResult(status -> {
+            UserEntity user = userRepository.findForUpdateById(userId)
+                    .filter(found -> found.getStatus() == UserStatus.ACTIVE)
+                    .orElseThrow(this::unauthenticated);
+            int updated = jdbcTemplate.update(
+                    "update user_avatars set content_type = 'image/png', image_bytes = ?, updated_at = CURRENT_TIMESTAMP where user_id = ?",
+                    safePng, user.getId());
+            if (updated == 0) {
+                jdbcTemplate.update(
+                        "insert into user_avatars (user_id, content_type, image_bytes) values (?, 'image/png', ?)",
+                        user.getId(), safePng);
+            }
+        });
     }
 
     @Transactional(readOnly = true)
@@ -362,8 +424,10 @@ public class IdentityService {
         Instant now = clock.instant();
         Instant notBefore = now.plusSeconds(uploadIntentTtlSeconds + 60);
         user.disable();
-        refreshSessionRepository.findAllByUserIdOrderByLastUsedAtDesc(userId)
-                .forEach(session -> session.revoke(now));
+        refreshSessionRepository.revokeAllForUser(userId, now);
+        deviceRepository.revokeAllForUser(userId, now);
+        eventPublisher.publishEvent(new UserSessionsRevokedEvent(
+                userId, UserSessionsRevokedEvent.Scope.ALL_DEVICES, null));
         jdbcTemplate.update(
                 "insert into account_deletion_jobs (id, user_id, status, requested_at, not_before) "
                         + "values (?, ?, 'PENDING', ?, ?)",
@@ -379,8 +443,7 @@ public class IdentityService {
     public List<SessionView> listSessions(UUID userId, UUID currentDeviceId) {
         Instant now = clock.instant();
         Set<UUID> listedDevices = new HashSet<>();
-        List<RefreshSessionEntity> activeSessions = refreshSessionRepository.findAllByUserIdOrderByLastUsedAtDesc(userId).stream()
-                .filter(session -> !session.isRotatedOrRevoked() && !session.isExpired(now))
+        List<RefreshSessionEntity> activeSessions = refreshSessionRepository.findActiveByUserIdOrderByLastUsedAtDesc(userId, now).stream()
                 .sorted(Comparator
                         .comparing((RefreshSessionEntity session) -> !session.getServerDeviceId().equals(currentDeviceId))
                         .thenComparing(RefreshSessionEntity::getLastUsedAt, Comparator.reverseOrder()))
@@ -420,26 +483,26 @@ public class IdentityService {
         RefreshSessionEntity session = refreshSessionRepository.findByIdAndUserId(sessionId, userId)
                 .orElseThrow(this::resourceNotFound);
         Instant now = clock.instant();
-        refreshSessionRepository.revokeActiveDeviceSessions(userId, session.getServerDeviceId(), now);
+        refreshSessionRepository.revokeAllDeviceSessions(userId, session.getServerDeviceId(), now);
         deviceRepository.findByIdAndUserId(session.getServerDeviceId(), userId)
                 .ifPresent(device -> device.revoke(now));
+        eventPublisher.publishEvent(new UserSessionsRevokedEvent(
+                userId, UserSessionsRevokedEvent.Scope.SINGLE_DEVICE, session.getServerDeviceId()));
     }
 
     @Transactional
     public void revokeOtherSessions(UUID userId, UUID currentDeviceId) {
         userRepository.findForUpdateById(userId).orElseThrow(this::resourceNotFound);
         Instant now = clock.instant();
-        refreshSessionRepository.findAllByUserIdOrderByLastUsedAtDesc(userId).stream()
-                .filter(session -> !session.getServerDeviceId().equals(currentDeviceId))
-                .filter(session -> !session.isRotatedOrRevoked() && !session.isExpired(now))
-                .forEach(session -> session.revoke(now));
-        deviceRepository.findAllByUserIdOrderByLastActiveAtDesc(userId).stream()
-                .filter(device -> !device.getId().equals(currentDeviceId) && device.getRevokedAt() == null)
-                .forEach(device -> device.revoke(now));
+        refreshSessionRepository.revokeForOtherDevices(userId, currentDeviceId, now);
+        deviceRepository.revokeOtherDevices(userId, currentDeviceId, now);
+        eventPublisher.publishEvent(new UserSessionsRevokedEvent(
+                userId, UserSessionsRevokedEvent.Scope.OTHER_DEVICES, currentDeviceId));
     }
 
-    @Transactional(readOnly = true)
+    @Transactional(readOnly = true, noRollbackFor = IdentityException.class)
     public void requireActiveDevice(UUID userId, UUID serverDeviceId) {
+        activeUser(userId);
         deviceRepository.findByIdAndUserId(serverDeviceId, userId)
                 .filter(device -> device.getRevokedAt() == null)
                 .orElseThrow(() -> new IdentityException("FORBIDDEN", "Device is not active for this user"));
@@ -449,6 +512,7 @@ public class IdentityService {
         DeviceEntity device = deviceRepository.findByUserIdAndClientDeviceKey(user.getId(), deviceCommand.clientDeviceKey())
                 .map(existing -> {
                     existing.markActive(clock.instant());
+                    existing.updateMetadata(deviceCommand.name(), deviceCommand.platform());
                     return existing;
                 })
                 .orElseGet(() -> deviceRepository.save(new DeviceEntity(
@@ -458,10 +522,7 @@ public class IdentityService {
                         deviceCommand.name(),
                         deviceCommand.platform())));
         Instant now = clock.instant();
-        refreshSessionRepository.findAllByUserIdOrderByLastUsedAtDesc(user.getId()).stream()
-                .filter(session -> session.getServerDeviceId().equals(device.getId()))
-                .filter(session -> !session.isRotatedOrRevoked())
-                .forEach(session -> session.revoke(now));
+        refreshSessionRepository.revokeAllDeviceSessions(user.getId(), device.getId(), now);
         String refreshToken = tokenService.newRefreshToken();
         UUID sessionId = UUID.randomUUID();
         RefreshSessionEntity session = refreshSessionRepository.save(new RefreshSessionEntity(
@@ -556,17 +617,22 @@ public class IdentityService {
 
     private void queueEmailCode(String email, AuthEmailCodes.Purpose purpose) {
         emailDelivery.requireConfigured();
+        TaskExecutor targetExecutor = purpose == AuthEmailCodes.Purpose.PASSWORD_RESET
+                ? passwordResetEmailExecutor
+                : authEmailExecutor;
         try {
-            authEmailExecutor.execute(() -> issueAndDeliverEmailCode(email, purpose));
+            targetExecutor.execute(() -> issueAndDeliverEmailCode(email, purpose));
         } catch (RejectedExecutionException exception) {
             throw new IdentityException("SERVICE_UNAVAILABLE", "Account email delivery is unavailable");
         }
     }
 
     private void issueAndDeliverEmailCode(String email, AuthEmailCodes.Purpose purpose) {
+        String addressKey = null;
+        String code = null;
         try {
             var existing = userRepository.findByEmail(email);
-            String addressKey = email;
+            addressKey = email;
             if (purpose == AuthEmailCodes.Purpose.REGISTRATION) {
                 if (existing.isPresent()) {
                     return;
@@ -578,7 +644,7 @@ public class IdentityService {
                 }
                 addressKey = email + ":" + active.get().getId();
             }
-            String code = emailCodes.issue(addressKey, purpose);
+            code = emailCodes.issue(addressKey, purpose);
             if (code == null) {
                 return;
             }
@@ -588,7 +654,15 @@ public class IdentityService {
             emailDelivery.send(email, "Your Auralis verification code",
                     "Use this code to " + action + ": " + code + "\n\nThis code expires in 10 minutes.");
         } catch (RuntimeException exception) {
-            LOGGER.warn("Account email delivery failed for {}", purpose);
+            if (addressKey != null && code != null) {
+                try {
+                    emailCodes.rollbackFailedSend(addressKey, purpose, code);
+                } catch (RuntimeException rollbackError) {
+                    LOGGER.warn("Failed to rollback email code reservation for {}: {}",
+                            purpose, rollbackError.getClass().getSimpleName());
+                }
+            }
+            LOGGER.warn("Account email delivery failed for {}: {}", purpose, exception.getClass().getSimpleName());
         }
     }
 

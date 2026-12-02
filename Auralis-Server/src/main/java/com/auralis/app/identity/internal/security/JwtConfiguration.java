@@ -38,7 +38,11 @@ public class JwtConfiguration {
     SecretKey jwtSecretKey(AuralisProperties properties, Environment environment) {
         String configuredSecret = properties.identity() == null ? null : properties.identity().jwtSecret();
         if (configuredSecret != null && !configuredSecret.isBlank()) {
-            return new SecretKeySpec(configuredSecret.getBytes(StandardCharsets.UTF_8), "HmacSHA256");
+            byte[] secretBytes = configuredSecret.getBytes(StandardCharsets.UTF_8);
+            if (secretBytes.length < 32) {
+                throw new IllegalStateException("AURALIS_JWT_SECRET must be at least 32 UTF-8 bytes");
+            }
+            return new SecretKeySpec(secretBytes, "HmacSHA256");
         }
         if (environment.matchesProfiles("prod")) {
             throw new IllegalStateException("AURALIS_JWT_SECRET must be configured in prod");

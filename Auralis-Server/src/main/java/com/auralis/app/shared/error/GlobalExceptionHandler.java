@@ -2,24 +2,33 @@ package com.auralis.app.shared.error;
 
 import com.auralis.app.shared.web.TraceIdFilter;
 import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.web.HttpMediaTypeNotAcceptableException;
+import org.springframework.web.HttpMediaTypeNotSupportedException;
+import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.HandlerMethodValidationException;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
-import org.springframework.web.HttpMediaTypeNotAcceptableException;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
+import org.springframework.web.multipart.MultipartException;
+import org.springframework.web.multipart.support.MissingServletRequestPartException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 import org.springframework.core.task.TaskRejectedException;
 
 import java.net.URI;
 import java.util.List;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 import tools.jackson.databind.exc.InvalidFormatException;
 
@@ -205,6 +214,92 @@ public class GlobalExceptionHandler {
                 HttpStatus.NOT_ACCEPTABLE,
                 ApiErrorCode.NOT_ACCEPTABLE,
                 "No acceptable response representation is available",
+                List.of(),
+                null,
+                request
+        );
+    }
+
+    @ExceptionHandler(MaxUploadSizeExceededException.class)
+    ResponseEntity<ApiProblemDetails> handleMaxUploadSize(
+            MaxUploadSizeExceededException exception,
+            HttpServletRequest request
+    ) {
+        return response(
+                HttpStatus.valueOf(413),
+                ApiErrorCode.UPLOAD_VALIDATION_FAILED,
+                "Uploaded payload exceeds the maximum allowed size",
+                List.of(),
+                null,
+                request
+        );
+    }
+
+    @ExceptionHandler(MultipartException.class)
+    ResponseEntity<ApiProblemDetails> handleMultipart(
+            MultipartException exception,
+            HttpServletRequest request
+    ) {
+        return response(
+                HttpStatus.BAD_REQUEST,
+                ApiErrorCode.UPLOAD_VALIDATION_FAILED,
+                "Invalid multipart upload request",
+                List.of(),
+                null,
+                request
+        );
+    }
+
+    @ExceptionHandler(MissingServletRequestPartException.class)
+    ResponseEntity<ApiProblemDetails> handleMissingPart(
+            MissingServletRequestPartException exception,
+            HttpServletRequest request
+    ) {
+        String partName = exception.getRequestPartName();
+        String message = "Missing required multipart part: " + partName;
+        return response(
+                HttpStatus.BAD_REQUEST,
+                ApiErrorCode.VALIDATION_FAILED,
+                message,
+                List.of(new ApiProblemDetails.FieldError(partName, message)),
+                null,
+                request
+        );
+    }
+
+    @ExceptionHandler(HttpRequestMethodNotSupportedException.class)
+    ResponseEntity<ApiProblemDetails> handleMethodNotSupported(
+            HttpRequestMethodNotSupportedException exception,
+            HttpServletRequest request
+    ) {
+        ResponseEntity<ApiProblemDetails> base = response(
+                HttpStatus.METHOD_NOT_ALLOWED,
+                ApiErrorCode.VALIDATION_FAILED,
+                "HTTP method is not supported for this endpoint",
+                List.of(),
+                null,
+                request
+        );
+        Set<HttpMethod> supported = exception.getSupportedHttpMethods();
+        if (supported == null || supported.isEmpty()) {
+            return base;
+        }
+        String allow = supported.stream().map(HttpMethod::name).sorted().collect(Collectors.joining(", "));
+        return ResponseEntity.status(HttpStatus.METHOD_NOT_ALLOWED)
+                .contentType(MediaType.APPLICATION_PROBLEM_JSON)
+                .header(HttpHeaders.ALLOW, allow)
+                .body(base.getBody());
+    }
+
+    @ExceptionHandler(HttpMediaTypeNotSupportedException.class)
+    ResponseEntity<ApiProblemDetails> handleMediaTypeNotSupported(
+            HttpMediaTypeNotSupportedException exception,
+            HttpServletRequest request
+    ) {
+        return response(
+                HttpStatus.UNSUPPORTED_MEDIA_TYPE,
+                ApiErrorCode.VALIDATION_FAILED,
+                "Unsupported request media type",
                 List.of(),
                 null,
                 request

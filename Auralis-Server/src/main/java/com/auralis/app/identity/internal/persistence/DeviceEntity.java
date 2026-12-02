@@ -131,6 +131,15 @@ public class DeviceEntity {
         revokedAt = null;
     }
 
+    public void updateMetadata(String name, DevicePlatform platform) {
+        if (name != null && !name.isBlank()) {
+            this.name = name;
+        }
+        if (platform != null) {
+            this.platform = platform;
+        }
+    }
+
     public void revoke(Instant at) {
         revokedAt = at;
     }

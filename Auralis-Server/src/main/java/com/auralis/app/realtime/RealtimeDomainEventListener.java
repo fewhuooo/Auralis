@@ -4,6 +4,7 @@ import com.auralis.app.shared.domain.FocusSessionRecordedEvent;
 import com.auralis.app.shared.domain.ResourceChangeRecordedEvent;
 import com.auralis.app.shared.domain.ReviewChangedEvent;
 import com.auralis.app.shared.domain.OverviewResultChangedEvent;
+import com.auralis.app.shared.domain.UserSessionsRevokedEvent;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.event.TransactionPhase;
 import org.springframework.transaction.event.TransactionalEventListener;
@@ -55,5 +56,10 @@ public class RealtimeDomainEventListener {
                 event.sessionId(),
                 event.userSeq(),
                 event.occurredAt()));
+    }
+
+    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
+    public void onUserSessionsRevoked(UserSessionsRevokedEvent event) {
+        eventPublisher.disconnect(event.userId(), event.scope(), event.deviceId());
     }
 }

@@ -8,6 +8,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import javax.crypto.Mac;
 import javax.crypto.SecretKey;
+import javax.crypto.spec.SecretKeySpec;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
@@ -31,7 +32,7 @@ class AuthEmailCodes {
     private static final int MAX_SENDS = 5;
     private static final int MAX_ATTEMPTS = 5;
     private static final String GLOBAL_BUCKET = "global-send-rate";
-    private final SecretKey jwtSecretKey;
+    private final SecretKey hmacKey;
     private final JdbcTemplate jdbc;
     private final TransactionTemplate transactions;
     private final Clock clock;
@@ -40,7 +41,7 @@ class AuthEmailCodes {
 
     AuthEmailCodes(SecretKey jwtSecretKey, JdbcTemplate jdbc, TransactionTemplate transactions, Clock clock,
             @Value("${auralis.mail.max-sends-per-minute:60}") int maxSendsPerMinute) {
-        this.jwtSecretKey = jwtSecretKey;
+        this.hmacKey = deriveKey(jwtSecretKey);
         this.jdbc = jdbc;
         this.transactions = transactions;
         this.clock = clock;
@@ -109,6 +110,32 @@ class AuthEmailCodes {
                 """, emailKey, purpose.name());
     }
 
+    void rollbackFailedSend(String addressKey, Purpose purpose, String failedCode) {
+        if (failedCode == null) {
+            return;
+        }
+        String emailKey = digest("email-address:" + addressKey);
+        transactions.executeWithoutResult(status -> {
+            Challenge global = lock(GLOBAL_BUCKET, purpose);
+            Challenge challenge = lock(emailKey, purpose);
+            if (challenge == null || challenge.codeHash() == null
+                    || !MessageDigest.isEqual(challenge.codeHash().getBytes(StandardCharsets.US_ASCII),
+                    codeHash(emailKey, purpose, failedCode).getBytes(StandardCharsets.US_ASCII))) {
+                return;
+            }
+            jdbc.update("""
+                    update auth_email_codes
+                    set code_hash = null, expires_at = null, last_sent_at = null, sends = ?
+                    where email_key = ? and purpose = ?
+                    """, Math.max(0, challenge.sends() - 1), emailKey, purpose.name());
+            if (global != null && global.sends() > 0 && clock.instant().isBefore(global.sendWindowAt().plus(SEND_INTERVAL))) {
+                jdbc.update("""
+                        update auth_email_codes set sends = ? where email_key = ? and purpose = ?
+                        """, global.sends() - 1, GLOBAL_BUCKET, purpose.name());
+            }
+        });
+    }
+
     @Scheduled(fixedDelay = 3_600_000L)
     void purgeExpired() {
         jdbc.update("delete from auth_email_codes where send_window_at < ? and email_key <> ?",
@@ -135,8 +162,19 @@ class AuthEmailCodes {
     private String digest(String value) {
         try {
             Mac mac = Mac.getInstance("HmacSHA256");
-            mac.init(jwtSecretKey);
+            mac.init(hmacKey);
             return HexFormat.of().formatHex(mac.doFinal(value.getBytes(StandardCharsets.UTF_8)));
+        } catch (GeneralSecurityException exception) {
+            throw new IllegalStateException("Could not initialize email verification MAC", exception);
+        }
+    }
+
+    private static SecretKey deriveKey(SecretKey rootKey) {
+        try {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(rootKey);
+            byte[] derived = mac.doFinal("auralis-auth-email-codes-v1".getBytes(StandardCharsets.UTF_8));
+            return new SecretKeySpec(derived, "HmacSHA256");
         } catch (GeneralSecurityException exception) {
             throw new IllegalStateException("Could not initialize email verification MAC", exception);
         }
