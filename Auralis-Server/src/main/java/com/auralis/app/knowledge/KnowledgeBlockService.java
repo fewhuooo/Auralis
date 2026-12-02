@@ -19,8 +19,11 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
 import java.util.ArrayList;
+import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 
@@ -98,6 +101,20 @@ public class KnowledgeBlockService {
     @Transactional(readOnly = true)
     public KnowledgeBlockView get(UUID userId, UUID id) {
         return view(active(userId, id));
+    }
+
+    /** Returns persisted versions (including soft-deleted blocks) within the caller's transaction snapshot. */
+    @Transactional(readOnly = true)
+    public Map<UUID, Long> findVersionsByIds(UUID userId, Collection<UUID> ids) {
+        if (ids == null || ids.isEmpty()) {
+            return Map.of();
+        }
+        Map<UUID, Long> versions = new HashMap<>();
+        for (KnowledgeBlockRepository.BlockVersion row :
+                knowledgeBlockRepository.findVersionsByUserIdAndIdIn(userId, ids)) {
+            versions.put(row.getId(), row.getVersion());
+        }
+        return versions;
     }
 
     @Transactional

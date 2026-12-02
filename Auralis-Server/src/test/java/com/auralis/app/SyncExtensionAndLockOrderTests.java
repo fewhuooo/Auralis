@@ -381,8 +381,12 @@ class SyncExtensionAndLockOrderTests {
                 .containsExactly(block1.id().toString(), block3.id().toString(), updatedBlock2.id().toString());
         assertThat(allItems.get(0).path("history").path("commands").size()).isEqualTo(2);
         assertThat(allItems.get(0).path("history").path("effectiveReviews").size()).isEqualTo(1);
+        assertThat(allItems.get(0).path("history").path("knowledgeBlockVersion").asLong())
+                .isEqualTo(block1.version() + 1L);
         assertThat(allItems.get(0).path("history").path("state").path("pendingReviewId").asText())
                 .isEqualTo(attempt1.state().pendingReviewId().toString());
+        assertThat(allItems.get(1).path("history").path("knowledgeBlockVersion").asLong())
+                .isEqualTo(block3.version() + 1L);
         assertThat(allItems.get(2).path("history").path("state").path("needsLearning").asBoolean()).isTrue();
         assertThat(allItems.get(2).path("history").path("knowledgeBlockVersion").asLong())
                 .isEqualTo(updatedBlock2.version());

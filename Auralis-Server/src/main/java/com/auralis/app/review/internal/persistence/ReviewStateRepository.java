@@ -20,19 +20,6 @@ public interface ReviewStateRepository extends JpaRepository<ReviewStateEntity, 
     Optional<ReviewStateEntity> findForUpdateByUserIdAndKnowledgeBlockId(
             @Param("userId") UUID userId, @Param("knowledgeBlockId") UUID knowledgeBlockId);
 
-    @Query("""
-            select rs as state, kb.version as knowledgeBlockVersion
-            from ReviewStateEntity rs
-            left join KnowledgeBlockEntity kb on kb.id = rs.knowledgeBlockId and kb.userId = rs.userId
-            where rs.userId = :userId and rs.syncSeq > :afterSeq
-            order by rs.syncSeq asc
-            """)
-    List<ChangeRow> findChangesAfterSeq(@Param("userId") UUID userId,
-                                        @Param("afterSeq") long afterSeq,
-                                        Pageable pageable);
-
-    interface ChangeRow {
-        ReviewStateEntity getState();
-        Long getKnowledgeBlockVersion();
-    }
+    List<ReviewStateEntity> findByUserIdAndSyncSeqGreaterThanOrderBySyncSeqAsc(
+            UUID userId, long afterSeq, Pageable pageable);
 }

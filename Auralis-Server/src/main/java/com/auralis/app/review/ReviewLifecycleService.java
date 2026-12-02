@@ -334,14 +334,15 @@ public class ReviewLifecycleService {
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public LifecycleChangesResponse changes(UUID userId, long afterSeq, int requestedLimit) {
         int limit = Math.max(1, Math.min(requestedLimit, MAX_CHANGES_LIMIT));
-        List<ReviewStateRepository.ChangeRow> rows = stateRepository.findChangesAfterSeq(
+        List<ReviewStateEntity> rows = stateRepository.findByUserIdAndSyncSeqGreaterThanOrderBySyncSeqAsc(
                 userId, afterSeq, PageRequest.of(0, limit + 1));
         boolean hasMore = rows.size() > limit;
-        List<ReviewStateRepository.ChangeRow> page = hasMore ? rows.subList(0, limit) : rows;
+        List<ReviewStateEntity> page = hasMore ? rows.subList(0, limit) : rows;
         if (page.isEmpty()) {
             return new LifecycleChangesResponse(List.of(), afterSeq, false);
         }
-        List<UUID> blockIds = page.stream().map(row -> row.getState().getKnowledgeBlockId()).toList();
+        List<UUID> blockIds = page.stream().map(ReviewStateEntity::getKnowledgeBlockId).toList();
+        Map<UUID, Long> blockVersions = knowledgeBlockService.findVersionsByIds(userId, blockIds);
         Map<UUID, List<CommandHistory>> commandsByBlock = new HashMap<>();
         for (ReviewLifecycleCommandEntity command : commandRepository
                 .findAllByUserIdAndKnowledgeBlockIdInOrderByKnowledgeBlockIdAscOccurredAtAscIdAsc(userId, blockIds)) {
@@ -356,10 +357,9 @@ public class ReviewLifecycleService {
             reviewsByBlock.computeIfAbsent(review.getKnowledgeBlockId(), unused -> new ArrayList<>())
                     .add(view(review));
         }
-        List<LifecycleChangeItem> items = page.stream().map(row -> {
-            ReviewStateEntity state = row.getState();
+        List<LifecycleChangeItem> items = page.stream().map(state -> {
             UUID blockId = state.getKnowledgeBlockId();
-            long blockVersion = row.getKnowledgeBlockVersion() == null ? 0L : row.getKnowledgeBlockVersion();
+            long blockVersion = blockVersions.getOrDefault(blockId, 0L);
             LifecycleHistory history = new LifecycleHistory(
                     blockId, blockVersion, 2,
                     stateView(state, blockVersion),
@@ -367,7 +367,7 @@ public class ReviewLifecycleService {
                     reviewsByBlock.getOrDefault(blockId, List.of()));
             return new LifecycleChangeItem(state.getSyncSeq(), history);
         }).toList();
-        long nextSeq = page.getLast().getState().getSyncSeq();
+        long nextSeq = page.getLast().getSyncSeq();
         return new LifecycleChangesResponse(items, nextSeq, hasMore);
     }
 

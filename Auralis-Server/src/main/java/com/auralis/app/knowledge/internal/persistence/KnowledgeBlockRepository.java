@@ -7,6 +7,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import jakarta.persistence.LockModeType;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -71,4 +72,15 @@ public interface KnowledgeBlockRepository extends JpaRepository<KnowledgeBlockEn
     List<KnowledgeBlockEntity> findByUserIdOrderByIdAsc(UUID userId, Pageable pageable);
 
     List<KnowledgeBlockEntity> findByUserIdAndIdGreaterThanOrderByIdAsc(UUID userId, UUID id, Pageable pageable);
+
+    @Query("select block.id as id, block.version as version from KnowledgeBlockEntity block "
+            + "where block.userId = :userId and block.id in :ids")
+    List<BlockVersion> findVersionsByUserIdAndIdIn(
+            @Param("userId") UUID userId, @Param("ids") Collection<UUID> ids);
+
+    interface BlockVersion {
+        UUID getId();
+
+        long getVersion();
+    }
 }
