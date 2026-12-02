@@ -55,6 +55,16 @@
               <span class="drawer-item-meta">{{ (file.fileSize / (1024 * 1024)).toFixed(1) }} MB</span>
             </div>
             <button
+              v-if="file.ingestionStatus === 'READY'"
+              class="drawer-item-note"
+              type="button"
+              title="材料笔记 / AI 概览"
+              aria-label="打开材料笔记"
+              @click.stop="openFileAiNote(file.id)"
+            >
+              <IconNotes :size="14" :stroke-width="1.9" />
+            </button>
+            <button
               class="drawer-item-delete"
               type="button"
               :disabled="deletingFileId === file.id"
@@ -199,6 +209,13 @@
               </button>
             </div>
           </div>
+          <button
+            v-if="centerView === 'preview' && selectedFile && selectedFile.ingestionStatus === 'READY'"
+            type="button"
+            class="preview-status-button preview-status-button-wide"
+            title="打开材料笔记与 AI 概览"
+            @click="openFileAiNote(selectedFile.id)"
+          >材料笔记</button>
           <span class="status-page" v-if="centerView === 'preview'">{{ t(messages.filePreview) }}</span>
         </div>
       </header>
@@ -230,6 +247,7 @@
 
           <WorkspaceNoteEditor
             v-else-if="centerView === 'note'"
+            ref="noteEditorRef"
             :key="'note-' + (activeEditorNote?.id ?? noteScopeKey)"
             :note="activeEditorNote"
             :pending-ai-update="activePendingAiUpdate"
@@ -240,6 +258,7 @@
             :can-trigger-ai-generate="canTriggerActiveNoteAi"
             :context-title="activeNoteContextTitle"
             :is-saving="noteStore.isSaving"
+            :external-sync-version="noteExternalSyncVersion"
             @save="handleSaveNote"
             @create-blank="createBlankNoteFromEditor"
             @trigger-ai="triggerActiveNoteAi"
@@ -454,7 +473,18 @@
               <p class="onboarding-subtitle">{{ activeSubject?.description || t(messages.workspaceDescription) }}</p>
             </div>
 
-            <div class="onboarding-drag-capsule">
+            <div
+              class="onboarding-drag-capsule"
+              :class="{ 'is-dragover': isOnboardingDragOver }"
+              role="button"
+              tabindex="0"
+              @click="openRegisterModal"
+              @keydown.enter.prevent="openRegisterModal"
+              @keydown.space.prevent="openRegisterModal"
+              @dragover.prevent="isOnboardingDragOver = true"
+              @dragleave.prevent="isOnboardingDragOver = false"
+              @drop.prevent="handleOnboardingFileDrop"
+            >
               <IconUpload :size="16" :stroke-width="2" />
               <span>{{ t(messages.dropMaterials) }}</span>
             </div>
@@ -1008,6 +1038,7 @@
       :upload-progress="uploadProgress"
       :upload-stage="uploadStage"
       :default-subject-id="subjectId"
+      :initial-file="droppedFile"
       :accepted-extensions="SUPPORTED_UPLOAD_EXTENSIONS"
       :accept="SUPPORTED_UPLOAD_EXTENSIONS.join(',')"
       :disabled="!registerForm.subjectId || !droppedFile || isUploading"
@@ -1116,7 +1147,8 @@ import { useWorkspaceNavStore } from '@/store/useWorkspaceNavStore'
 import { useDocumentProcessingStore } from '@/store/useDocumentProcessingStore'
 import type { ChatCitationView } from '@/types/chatProtocol'
 import { copyTextSafely } from '@/utils/clipboard'
-import { getLocalRepository, getOverviewRepository } from '@/services/localDb'
+import { LocalQueryService } from '@/services/localCore'
+import { getLocalRepository, getOverviewRepository, localDb } from '@/services/localDb'
 import { LocalConflictError } from '@/services/localRepository'
 import { OverviewGenerationService, hasUsableOverview } from '@/services/overviewGenerationService'
 import { overviewFailureMessage } from '@/services/overviewFailurePolicy'
@@ -1644,10 +1676,9 @@ const refreshOverviewCache = async () => {
     ? repository.getFileOverview(file.id, file.ingestionRevision)
     : repository.getLatestFileOverview(file.id)))
   const subjectOverview = await repository.getSubjectOverview(requestedSubjectId)
-  const usable = records.filter((record, index): record is FileOverviewRecord =>
-    Boolean(record && record.ingestionRevision === requestedFiles[index]?.ingestionRevision && hasUsableOverview(record)))
-  const isStale = Boolean(subjectOverview?.inputFingerprint
-    && await computeSubjectInputFingerprint(usable) !== subjectOverview.inputFingerprint)
+  const staleness = await new LocalQueryService(await localDb.init())
+    .getSubjectOverviewStaleness(repository.userId, repository.serverDeviceId, requestedSubjectId)
+  const isStale = staleness.isStale
   if (!isComponentMounted || generation !== overviewCacheRefreshGeneration || subjectId.value !== requestedSubjectId
     || activeSourceFiles.value !== requestedFiles || authStore.loginGeneration !== loginGeneration
     || overviewRepository !== repository) return false
@@ -1667,7 +1698,10 @@ const ensureOverviewRuntime = async () => {
   const userId = authStore.user?.id
   const serverDeviceId = authStore.serverDeviceId
   if (!userId || !serverDeviceId) return false
-  if (!overviewRepository) overviewRepository = await getOverviewRepository(userId, serverDeviceId)
+  if (!overviewRepository || overviewRepository.userId !== userId || overviewRepository.serverDeviceId !== serverDeviceId) {
+    overviewRepository = await getOverviewRepository(userId, serverDeviceId)
+    overviewGeneration = null
+  }
   const runtime = documentProcessingRuntime.getSnapshot()
   const matchingRuntime = runtime?.userId === userId && runtime.serverDeviceId === serverDeviceId
     ? runtime
@@ -1869,6 +1903,8 @@ const handlePreviewPageChange = (page: number, total: number) => {
 }
 
 // ===== Workspace Markdown Notes & Overview-to-Note Bridge =====
+const noteEditorRef = ref<InstanceType<typeof WorkspaceNoteEditor> | null>(null)
+const noteExternalSyncVersion = ref(0)
 const activeNoteId = ref<string | null>(null)
 const noteScopeContext = ref<{ kind: 'subject' | 'file'; id: string } | null>(null)
 
@@ -2004,6 +2040,14 @@ const openSubjectAiNote = () => {
   closeUnpinnedDrawer()
 }
 
+const openFileAiNote = (fileId: string) => {
+  const existing = noteStore.getFileAiNote(subjectId.value, fileId)
+  activeNoteId.value = existing?.id ?? null
+  noteScopeContext.value = { kind: 'file', id: fileId }
+  centerView.value = 'note'
+  closeUnpinnedDrawer()
+}
+
 const createStandaloneNote = async () => {
   if (!subjectId.value) return
   try {
@@ -2072,12 +2116,19 @@ const handleResolveNoteConflict = async (payload: { noteId: string; mode: 'ACCEP
   const targetSubjectId = subjectId.value
   const loginGeneration = authStore.loginGeneration
   try {
+    if (payload.mode === 'ACCEPT_REMOTE') {
+      noteEditorRef.value?.discardPendingSave()
+    }
     const resolved = await noteStore.resolveNoteConflict(payload.noteId, payload.mode)
     if (!isComponentMounted || subjectId.value !== targetSubjectId || authStore.loginGeneration !== loginGeneration) {
       return
     }
     if (resolved) {
       activeNoteId.value = resolved.id
+      if (payload.mode === 'ACCEPT_REMOTE') {
+        await nextTick()
+        noteExternalSyncVersion.value += 1
+      }
     } else if (activeNoteId.value === payload.noteId) {
       activeNoteId.value = null
       noteScopeContext.value = null
@@ -2137,7 +2188,20 @@ const stopActiveNoteAi = () => {
 
 const handleApplyPendingAiUpdate = async (payload: { noteId: string; mode: 'APPEND' | 'REPLACE' }) => {
   try {
+    if (payload.mode === 'APPEND') {
+      const dirty = noteEditorRef.value?.consumePendingDraft()
+      if (dirty && dirty.noteId === payload.noteId) {
+        await noteStore.updateNote(dirty.noteId, {
+          title: dirty.title,
+          contentMarkdown: dirty.contentMarkdown,
+        })
+      }
+    } else {
+      noteEditorRef.value?.discardPendingSave()
+    }
     await noteStore.applyPendingAiUpdate(payload.noteId, payload.mode)
+    await nextTick()
+    noteExternalSyncVersion.value += 1
     ElMessage.success(payload.mode === 'APPEND' ? '已追加最新生成内容' : '已替换为最新笔记版本')
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : '应用更新失败')
@@ -2271,6 +2335,7 @@ const initialReviewState = computed<'learning' | 'reviewing' | 'due' | 'mastered
 const showRegisterModal = ref(false)
 const registerForm = ref({ name: '', filePath: '', fileType: 'PDF', fileSize: 0, subjectId: '' })
 const droppedFile = ref<File | null>(null)
+const isOnboardingDragOver = ref(false)
 const uploadProgress = ref(0)
 const uploadStage = ref('')
 
@@ -2282,7 +2347,30 @@ const openRegisterModal = () => {
   showRegisterModal.value = true
 }
 
+const handleOnboardingFileDrop = (event: DragEvent) => {
+  isOnboardingDragOver.value = false
+  const file = event.dataTransfer?.files?.[0]
+  if (!file) return
+  try {
+    validateUploadFile(file)
+  } catch (error) {
+    ElMessage.warning(error instanceof Error ? error.message : '不支持该文件格式或超出大小限制')
+    return
+  }
+  droppedFile.value = file
+  registerForm.value = { name: file.name, filePath: '', fileType: 'PDF', fileSize: file.size, subjectId: subjectId.value || '' }
+  uploadProgress.value = 0
+  uploadStage.value = ''
+  showRegisterModal.value = true
+}
+
 const isUploading = ref(false)
+
+watch(showRegisterModal, (open) => {
+  if (!open && !isUploading.value) {
+    droppedFile.value = null
+  }
+})
 
 const handleRegisterFile = async (data: { file: File; name: string; subjectId: string }) => {
   if (isUploading.value) return
@@ -2632,7 +2720,7 @@ const handleResolveBlockConflict = async (action: 'REMOTE' | 'RETRY') => {
 }
 
 const handleDeleteBlock = async (id: string, version: number) => {
-  if (!id || !confirm('确定删除？')) return
+  if (!id) return
   const isCurrent = captureKnowledgeBlockScope()
   try {
     await blockStore.removeBlock(id, version)
@@ -2674,8 +2762,17 @@ const handleCopyCardContent = (block: KnowledgeBlockModel) => {
     ElMessage.success('已复制知识内容')
   })
 }
-const handleDeleteBlockCard = (id: string, version: number) => {
-  void handleDeleteBlock(id, version)
+const handleDeleteBlockCard = async (id: string, version: number) => {
+  try {
+    await ElMessageBox.confirm('确定删除该知识块吗？', '删除提示', {
+      confirmButtonText: '确定',
+      cancelButtonText: '取消',
+      type: 'warning',
+    })
+  } catch {
+    return
+  }
+  await handleDeleteBlock(id, version)
 }
 interface PresetQuestionItem {
   label: Message
@@ -3500,6 +3597,13 @@ const appendAssistantReplyToNote = async (content: string) => {
     if (centerView.value === 'note' && activeNoteId.value) {
       const currentNote = noteStore.getNoteById(activeNoteId.value)
       if (currentNote && currentNote.subjectId === targetSubjectId) {
+        const dirty = noteEditorRef.value?.consumePendingDraft()
+        if (dirty && dirty.noteId === currentNote.id) {
+          await noteStore.updateNote(dirty.noteId, {
+            title: dirty.title,
+            contentMarkdown: dirty.contentMarkdown,
+          })
+        }
         savedNote = await noteStore.appendToNote(currentNote.id, trimmed)
       }
     }
@@ -3516,6 +3620,10 @@ const appendAssistantReplyToNote = async (content: string) => {
     }
     if (savedNote && centerView.value === 'note') {
       activeNoteId.value = savedNote.id
+      if (activeEditorNote.value?.id === savedNote.id || activeNoteId.value === savedNote.id) {
+        await nextTick()
+        noteExternalSyncVersion.value += 1
+      }
     }
     ElMessage.success('已追加到笔记')
   } catch (error) {
@@ -3584,11 +3692,11 @@ const retryChat = async () => {
   }
 }
 
-const handleRetryAssistantMessage = (msgId: string) => {
+const handleRetryAssistantMessage = async (msgId: string) => {
   if (!canSendWorkspaceChat.value) return
   isAutoScrollLocked.value = false
   try {
-    void chatStore.retryPendingMessage(msgId)
+    await chatStore.retryPendingMessage(msgId)
   } catch (error) {
     const safe = classifyClientError(error, 'CHAT')
     logClientError('[SubjectWorkspace] assistant retry failed', error, safe)
@@ -3602,7 +3710,7 @@ const handleRegenerateAssistantMessage = async (msgId: string) => {
   if (idx < 0) return
   const target = chatMessages.value[idx]
   if (target.status === 'FAILED' || target.status === 'INTERRUPTED') {
-    handleRetryAssistantMessage(msgId)
+    await handleRetryAssistantMessage(msgId)
     return
   }
   let promptMsg: ChatMsg | undefined
@@ -4076,6 +4184,31 @@ const handleDocSelectionChange = () => {
   }
 }
 
+const hadActiveSubjectForId = ref<string | null>(null)
+
+watch(
+  [() => subjectId.value, () => activeSubject.value, () => subjectStore.isLoading, () => authStore.isAuthenticated, () => authStore.loginGeneration],
+  ([id, subject, loading, authenticated]) => {
+    if (!id) {
+      hadActiveSubjectForId.value = null
+      return
+    }
+    if (subject && subject.id === id) {
+      hadActiveSubjectForId.value = id
+      return
+    }
+    if (hadActiveSubjectForId.value !== null && hadActiveSubjectForId.value !== id) {
+      hadActiveSubjectForId.value = null
+    }
+    if (isComponentMounted && authenticated && !loading && hadActiveSubjectForId.value === id && !subject) {
+      hadActiveSubjectForId.value = null
+      stopAllManualOverviews()
+      void router.replace('/subjects')
+    }
+  },
+  { immediate: true },
+)
+
 onMounted(async () => {
   if (typeof window !== 'undefined') {
     document.addEventListener('selectionchange', handleDocSelectionChange)
@@ -4102,7 +4235,29 @@ onMounted(async () => {
   }
   isComponentMounted = true
   unsubscribeWorkspaceProjection = subscribeProjectionChange((change) => {
-    if (!isComponentMounted || !authStore.isAuthenticated || change.origin === 'review') return
+    if (!isComponentMounted) return
+    if (change.origin === 'reset') {
+      hadActiveSubjectForId.value = null
+      stopAllManualOverviews()
+      overviewRepository = null
+      overviewGeneration = null
+      subjectOverviewRecord.value = null
+      fileOverviewRecords.value = {}
+      isSubjectOverviewStale.value = false
+      subjectOverviewManualError.value = null
+      fileOverviewManualErrors.value = {}
+      subjectOverviewGenerating.value = false
+      generatingFileIds.value = new Set()
+      selectedFileId.value = null
+      activeNoteId.value = null
+      noteScopeContext.value = null
+      selectedBlockId.value = null
+      blockDialogVisible.value = false
+      selectedSummaryScope.value = null
+      centerView.value = 'overview'
+      return
+    }
+    if (!authStore.isAuthenticated || change.origin === 'review') return
     const currentId = subjectId.value
     if (!currentId || (change.subjectId && change.subjectId !== currentId)) return
     if (
@@ -4254,20 +4409,19 @@ watch(
   [() => route.query.sourceId, () => activeSourceFiles.value, () => subjectId.value, () => selectedFileId.value, () => activeSubject.value],
   ([rawSourceId, files, currentSubjId, currentFileId, subject]) => {
     const targetId = typeof rawSourceId === 'string' ? rawSourceId.trim() : ''
-    if (!targetId || !currentSubjId) return
+    if (!targetId || !currentSubjId || !isComponentMounted) return
+    const matched = files.find((item) => item.id === targetId && item.subjectId === currentSubjId)
     const isEmptySubjectReady = subject?.id === currentSubjId && (subject.fileCount ?? 0) === 0 && files.length === 0
     const isPreviewReady = currentFileId !== null
-    if (!isPreviewReady && !isEmptySubjectReady) return
-
-    if (currentFileId !== targetId) {
-      const matched = files.find((item) => item.id === targetId && item.subjectId === currentSubjId)
-      if (matched) {
-        void selectFile(matched.id)
-      }
-    }
+    if (!matched && !isPreviewReady && !isEmptySubjectReady) return
 
     const query = { ...route.query }
     delete query.sourceId
+    if (matched) {
+      delete query.view
+      void selectFile(matched.id)
+      closeUnpinnedDrawer()
+    }
     void router.replace({ query })
   },
   { immediate: true },
@@ -4350,6 +4504,17 @@ watch(() => route.query.view, (newView) => {
     }
     centerView.value = newView
     closeUnpinnedDrawer()
+    return
+  }
+  if (centerView.value === 'review' || centerView.value === 'stats' || centerView.value === 'blocks') {
+    const prev = lastWorkspaceState.value
+    if (prev.view === 'preview' && selectedFileId.value) {
+      centerView.value = 'preview'
+    } else if (prev.view === 'note' && (activeEditorNote.value || noteScopeContext.value)) {
+      centerView.value = 'note'
+    } else {
+      centerView.value = selectedFileId.value ? 'preview' : 'overview'
+    }
   }
 })
 
@@ -4937,6 +5102,7 @@ html.dark .drawer-item:hover {
 .drawer-item-name { font-size: calc(13.5px + var(--ui-font-size-adjustment)); color: var(--text-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: flex; align-items: center; }
 .drawer-item-meta { font-size: calc(12px + var(--ui-font-size-adjustment)); color: var(--text-muted); font-feature-settings: "tnum"; }
 
+.drawer-item-note,
 .drawer-item-delete {
   display: flex;
   flex: none;
@@ -5175,8 +5341,11 @@ html.dark .quote-remove-btn:hover {
   word-break: break-all;
 }
 
+.drawer-item:hover .drawer-item-note,
 .drawer-item:hover .drawer-item-delete { opacity: 1; }
+.drawer-item-note:focus-visible,
 .drawer-item-delete:focus-visible { opacity: 1; outline: 2px solid var(--color-primary-accent); outline-offset: 2px; }
+.drawer-item-note:hover { color: var(--color-primary-accent); background: rgba(139, 154, 110, 0.12); }
 .drawer-item-delete:hover:not(:disabled) { color: var(--error, #b4534b); background: rgba(239, 68, 68, 0.1); }
 .drawer-item-delete:disabled { cursor: wait; opacity: 0.5; }
 
@@ -6128,7 +6297,8 @@ html.dark .empty-icon-halo {
   cursor: pointer;
 }
 
-.onboarding-drag-capsule:hover {
+.onboarding-drag-capsule:hover,
+.onboarding-drag-capsule.is-dragover {
   background: rgba(139, 154, 110, 0.15);
   border-color: var(--color-primary-accent, #8B9A6E);
   transform: translateY(-2px);
@@ -7242,7 +7412,8 @@ html.dark .outline-inline-input { background: rgba(255,255,255,0.05); }
 html.dark .outline-inline-input:focus { background: #1C1C1C; border-color: rgba(125, 147, 114, 0.4); box-shadow: 0 4px 12px rgba(0,0,0,0.5); }
 html.dark .chapter-input { background: rgba(255,255,255,0.03); }
 html.dark .onboarding-drag-capsule { background: rgba(125,147,114,0.1); border-color: rgba(125,147,114,0.3); color: #9AB08F; }
-html.dark .onboarding-drag-capsule:hover { background: rgba(125,147,114,0.2); border-color: rgba(125,147,114,0.5); }
+html.dark .onboarding-drag-capsule:hover,
+html.dark .onboarding-drag-capsule.is-dragover { background: rgba(125,147,114,0.2); border-color: rgba(125,147,114,0.5); }
 
 /* Custom Zen Dropdown (Unified for el-dropdown & el-select) */
 .zen-dropdown,

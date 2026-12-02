@@ -1033,6 +1033,7 @@ test('SubjectWorkspace honors ?sourceId on mount even when activeSourceFiles sta
       subscribeProjectionChange: () => () => {},
       unsubscribeWorkspaceProjection: null,
       stopAllManualOverviews: () => {},
+      closeUnpinnedDrawer: () => {},
       initSubjectOutlineDraft: () => {},
       initAllFileOutlineDrafts: () => {},
       recordRecentFileVisit: recentTracker.recordRecentFileVisit,
@@ -1132,6 +1133,26 @@ test('SubjectWorkspace honors ?sourceId on mount even when activeSourceFiles sta
     await nextTick()
     assert.equal(selectedFileId.value, 'src-1')
     assert.equal(route.query.sourceId, undefined)
+
+    // In-place ?sourceId works from review/blocks even when selectedFileId is null or already matches targetId
+    centerView.value = 'review'
+    selectedFileId.value = null
+    route.query = { view: 'review', sourceId: 'src-2' }
+    await nextTick()
+    await nextTick()
+    assert.equal(selectedFileId.value, 'src-2')
+    assert.equal(centerView.value, 'preview')
+    assert.equal(route.query.sourceId, undefined)
+    assert.equal(route.query.view, undefined)
+
+    centerView.value = 'blocks'
+    route.query = { view: 'blocks', sourceId: 'src-2' }
+    await nextTick()
+    await nextTick()
+    assert.equal(selectedFileId.value, 'src-2')
+    assert.equal(centerView.value, 'preview')
+    assert.equal(route.query.sourceId, undefined)
+    assert.equal(route.query.view, undefined)
     scope.stop()
   } finally {
     if (originalStorage) Object.defineProperty(globalThis, 'localStorage', originalStorage)

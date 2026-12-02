@@ -733,6 +733,78 @@ test('WorkspaceNoteEditor retains dirty status when async save does not persist 
   ])
 })
 
+test('WorkspaceNoteEditor consumePendingDraft, discardPendingSave, and externalSyncVersion prevent late autosave clobbering', async () => {
+  const { reactive, ref } = await import('vue')
+  const savedPayloads = []
+  const editorRef = ref(null)
+  const state = reactive({
+    note: {
+      id: 'note-ext-1',
+      subjectId: 'sub-1',
+      noteKind: 'SUBJECT_AI',
+      title: '初始标题',
+      contentMarkdown: '第一段',
+      version: 1,
+      sync_status: 'synced',
+    },
+    externalSyncVersion: 0,
+  })
+
+  const Wrapper = defineComponent({
+    setup() {
+      return () => h(WorkspaceNoteEditor, {
+        ref: editorRef,
+        note: state.note,
+        externalSyncVersion: state.externalSyncVersion,
+        onSave: (payload) => savedPayloads.push(payload),
+      })
+    },
+  })
+  const { root } = mountComponent(Wrapper, {})
+  await settleVue()
+
+  // 1. User types draft (starts 800ms auto-save debounce); consumePendingDraft captures it synchronously & cancels timer
+  const textarea = findElementByClass(root, 'note-markdown-textarea')
+  textarea.value = '第一段\n用户补充'
+  textarea.dispatchEvent({ type: 'input', target: textarea })
+  await settleVue()
+  assert.match(collectText(findElementByClass(root, 'note-save-status')), /未保存/)
+
+  const consumed = editorRef.value.consumePendingDraft()
+  assert.deepEqual(consumed, {
+    noteId: 'note-ext-1',
+    title: '初始标题',
+    contentMarkdown: '第一段\n用户补充',
+  })
+
+  // External append updates note and increments externalSyncVersion
+  state.note = { ...state.note, contentMarkdown: '第一段\n用户补充\n\n> AI 追加总结', version: 2 }
+  await settleVue()
+  state.externalSyncVersion += 1
+  await settleVue()
+
+  assert.equal(findElementByClass(root, 'note-markdown-textarea').value, '第一段\n用户补充\n\n> AI 追加总结')
+  assert.match(collectText(findElementByClass(root, 'note-save-status')), /已保存/)
+
+  // Waiting past 800ms debounce must emit zero stale auto-saves
+  await new Promise((resolve) => setTimeout(resolve, 900))
+  assert.deepEqual(savedPayloads, [])
+
+  // 2. Dirty draft discarded before REPLACE / ACCEPT_REMOTE must never overwrite external replacement
+  const textarea2 = findElementByClass(root, 'note-markdown-textarea')
+  textarea2.value = '将被放弃的脏草稿'
+  textarea2.dispatchEvent({ type: 'input', target: textarea2 })
+  await settleVue()
+  editorRef.value.discardPendingSave()
+  state.note = { ...state.note, contentMarkdown: '远端最新权威版本', version: 3 }
+  await settleVue()
+  state.externalSyncVersion += 1
+  await settleVue()
+  await new Promise((resolve) => setTimeout(resolve, 900))
+  assert.deepEqual(savedPayloads, [])
+  assert.equal(findElementByClass(root, 'note-markdown-textarea').value, '远端最新权威版本')
+})
+
 test('WorkspaceNoteEditor renders inline overview generation conflict banner and emits Keep/Use actions', async () => {
   const { reactive } = await import('vue')
   const overviewConflictActions = []

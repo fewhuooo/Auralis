@@ -267,6 +267,7 @@ const props = withDefaults(defineProps<{
   canTriggerAiGenerate?: boolean
   contextTitle?: string
   isSaving?: boolean
+  externalSyncVersion?: number
 }>(), {
   pendingAiUpdate: null,
   overviewConflicts: () => [],
@@ -276,6 +277,7 @@ const props = withDefaults(defineProps<{
   canTriggerAiGenerate: false,
   contextTitle: '',
   isSaving: false,
+  externalSyncVersion: 0,
 })
 
 const emit = defineEmits<{
@@ -351,6 +353,38 @@ const flushSave = () => {
   emitSaveForLoaded()
 }
 
+const consumePendingDraft = () => {
+  clearSaveTimer()
+  const targetId = loadedNoteId.value
+  if (!targetId || !isDirty.value) return null
+  const normalizedTitle = draftTitle.value.trim() || baselineTitle.value || '未命名笔记'
+  if (!draftTitle.value.trim()) {
+    draftTitle.value = normalizedTitle
+  }
+  baselineTitle.value = normalizedTitle
+  baselineContent.value = draftContent.value
+  return {
+    noteId: targetId,
+    title: normalizedTitle,
+    contentMarkdown: draftContent.value,
+  }
+}
+
+const discardPendingSave = () => {
+  clearSaveTimer()
+  if (!props.note || props.note.id !== loadedNoteId.value) return
+  draftTitle.value = props.note.title
+  draftContent.value = props.note.contentMarkdown
+  baselineTitle.value = props.note.title
+  baselineContent.value = props.note.contentMarkdown
+}
+
+defineExpose({
+  flushSave,
+  consumePendingDraft,
+  discardPendingSave,
+})
+
 const scheduleAutoSave = () => {
   clearSaveTimer()
   if (!isDirty.value) return
@@ -396,6 +430,18 @@ watch(
     }
   },
   { deep: true },
+)
+
+watch(
+  () => props.externalSyncVersion,
+  () => {
+    clearSaveTimer()
+    if (!props.note || props.note.id !== loadedNoteId.value) return
+    draftTitle.value = props.note.title
+    draftContent.value = props.note.contentMarkdown
+    baselineTitle.value = props.note.title
+    baselineContent.value = props.note.contentMarkdown
+  },
 )
 
 const handleGlobalKeydown = (event: KeyboardEvent) => {

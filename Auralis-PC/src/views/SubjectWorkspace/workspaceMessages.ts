@@ -63,7 +63,7 @@ export const messages = {
   createManually: { 'zh-CN': "手动录入", en: "Create manually", ja: "手動で作成" },
   linkMaterials: { 'zh-CN': "关联学习材料", en: "Link study materials", ja: "学習資料を関連付ける" },
   viewMaterials: { 'zh-CN': "查看材料", en: "View materials", ja: "資料を見る" },
-  dropMaterials: { 'zh-CN': "将 PDF 或图片文件拖入此处进行关联", en: "Drop a PDF or image here to link it", ja: "PDF や画像ファイルをここにドロップして関連付ける" },
+  dropMaterials: { 'zh-CN': "点击选择或将 PDF、Word、PPT 文件拖入此处进行关联", en: "Click or drop a PDF, Word, or PPT file here to link it", ja: "クリックまたは PDF・Word・PPT ファイルをドロップして関連付ける" },
   expandAi: { 'zh-CN': "展开 AI 助手", en: "Expand AI assistant", ja: "AI アシスタントを展開" },
   collapseAi: { 'zh-CN': "收起 AI 助手", en: "Collapse AI assistant", ja: "AI アシスタントを折りたたむ" },
   referenceScope: { 'zh-CN': "参考范围", en: "Reference scope", ja: "参照範囲" },

@@ -312,6 +312,7 @@ test('SubjectWorkspace falls back after local deletion while Overview refresh is
     'subjectId', 'activeSourceFiles', 'selectedFileId', 'selectedSummaryScope', 'centerView', 'deletingFileId',
     'subjectStore', 'ElMessageBox', 'ElMessage', 'watch', 'overviewRepository', 'fileOverviewRecords',
     'subjectOverviewRecord', 'isSubjectOverviewStale', 'authStore', 'isOutlineComposer', 'isScopeLocked',
+    'LocalQueryService', 'localDb',
   ], ts.transpileModule(`
     let isComponentMounted = true
     let currentSubjectSwitchGen = 0
@@ -360,6 +361,12 @@ test('SubjectWorkspace falls back after local deletion while Overview refresh is
       },
       ref({}), ref(null), ref(false), { user: { id: 'user' }, serverDeviceId: 'device', loginGeneration: 1 },
       ref(false), ref(true),
+      class {
+        async getSubjectOverviewStaleness() {
+          return { isStale: false, reason: 'CURRENT', readyFileCount: 0, currentFingerprint: null, cachedFingerprint: null }
+        }
+      },
+      { init: async () => ({}) },
     )
     try {
       const deleting = handleDeleteFile(first)
