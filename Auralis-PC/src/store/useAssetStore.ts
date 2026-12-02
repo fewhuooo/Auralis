@@ -9,6 +9,7 @@ import { uuidv7 } from '@/utils/uuid'
 import { getOrCreateLocalAssetService } from '@/services/localAssetService'
 import type { LocalAssetFileReadResult } from '@/services/localAssetService'
 import { isSafeExternalHttpUrl } from '@/utils/externalLink'
+import { subscribeProjectionChange } from '@/services/localProjectionEvents'
 import { useSyncStore } from '@/store/useSyncStore'
 
 export interface PendingAssetUpload {
@@ -50,6 +51,14 @@ export const useAssetStore = defineStore('asset', () => {
     },
     { flush: 'sync', deep: true },
   )
+
+  subscribeProjectionChange((change) => {
+    if (change.origin !== 'reset') return
+    ownerGeneration += 1
+    assets.value = []
+    pendingUploads.value = []
+    lastError.value = null
+  })
 
   function requireOwner(): AssetOwnerSnapshot {
     const userId = authStore.user?.id

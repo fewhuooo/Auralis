@@ -245,6 +245,23 @@ export const usePomodoroStore = defineStore('pomodoro', () => {
     await refreshLocalSessions(targetScope, scopedRepository)
   }
 
+  async function resetLocalState(): Promise<void> {
+    const nowMs = Date.now()
+    const activeFlush = flushFlight
+    const activePull = pullFlight
+    clearLiveState(nowMs)
+    detachedSnapshots.length = 0
+    initializing = null
+    syncRevision.value += 1
+    await Promise.allSettled([activeFlush?.promise, activePull?.promise])
+    await serializeTransition(async () => {
+      if (isDisposed) return
+      clearLiveState(Date.now())
+      detachedSnapshots.length = 0
+      syncRevision.value += 1
+    })
+  }
+
   async function persistTransition(
     nextRuntime: PomodoroRuntimeState,
     finalizedSession?: FocusSessionEvent,
@@ -794,6 +811,7 @@ export const usePomodoroStore = defineStore('pomodoro', () => {
     flushPending,
     pullRemoteSessions,
     refreshSessionsFromStorage,
+    resetLocalState,
     focusStatsForLocalDate,
     getCurrentElapsedFocusSeconds,
   }

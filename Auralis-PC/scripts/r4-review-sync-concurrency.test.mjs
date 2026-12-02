@@ -605,3 +605,203 @@ test('cross-KB pool preserves pending command order within each KB', async () =>
     useReviewApi.confirmReview = originals.confirmReview
   }
 })
+
+test('ReviewSyncService recovers restored deleted KB via presence marker Phase 1.5, avoids single-KB conflict HOL freeze, sets historyImported on Phase 2 receipt, and pendingRows tracks conflict predecessors', async () => {
+  const { createTestSqlDatabase } = await import('./helpers/sqliteTestAdapter.mjs')
+  const { createLocalRepository } = await import('../src/services/localRepository.ts')
+  const { LocalReviewService, computeKnowledgeBlockContentHash } = await import('../src/services/localReviewService.ts')
+  const { ReviewRepository } = await import('../src/services/reviewRepository.ts')
+  const { ReviewSyncService } = await import('../src/services/reviewSyncService.ts')
+  const { ReviewLifecycleEngine } = await import('../src/services/reviewLifecycleEngine.ts')
+  const { useReviewApi } = await import('../src/api/useReviewApi.ts')
+
+  const sql = await createTestSqlDatabase()
+  const originals = {
+    getLifecycleChanges: useReviewApi.getLifecycleChanges,
+    getLifecycleHistory: useReviewApi.getLifecycleHistory,
+    completeLearning: useReviewApi.completeLearning,
+  }
+  try {
+    const userId = 'rev-hol-restore-user'
+    const deviceId = 'rev-hol-restore-dev'
+    const subjectId = 'subj-hol'
+    const repo = createLocalRepository(userId, deviceId, { sql })
+    const reviewRepo = new ReviewRepository(sql)
+    const localReview = new LocalReviewService(sql, repo)
+
+    await repo.upsert('SUBJECT', subjectId, { id: subjectId, name: 'Physics' }, { version: 1 })
+    await repo.upsert('KNOWLEDGE_BLOCK', 'kb-deleted', { id: 'kb-deleted', subjectId, title: 'Deleted KB', content: 'Deleted body' }, { version: 1, deletedAt: '2026-10-07T00:00:00.000Z' })
+    await repo.upsert('KNOWLEDGE_BLOCK', 'kb-conflict', { id: 'kb-conflict', subjectId, title: 'Conflict KB', content: 'Conflict body' }, { version: 1 })
+    await repo.upsert('KNOWLEDGE_BLOCK', 'kb-clean', { id: 'kb-clean', subjectId, title: 'Clean KB', content: 'Clean body' }, { version: 1 })
+    await repo.upsert('KNOWLEDGE_BLOCK', 'kb-offline', { id: 'kb-offline', subjectId, title: 'Offline KB', content: 'Offline body' }, { version: 1 })
+
+    const conflictHash = await computeKnowledgeBlockContentHash({ content: 'Conflict body' })
+    await reviewRepo.saveIntent(sql, userId, deviceId, {
+      clientCommandId: 'cmd-conf-1',
+      userId,
+      deviceId,
+      knowledgeBlockId: 'kb-conflict',
+      action: 'LEARNING_COMPLETED',
+      occurredAt: '2026-10-08T01:00:00.000Z',
+      status: 'conflict',
+      createdAt: '2026-10-08T01:00:00.000Z',
+      prepared: false,
+      preparation: {
+        anchorFingerprint: null,
+        anchorSubjectId: null,
+        anchorContentHash: null,
+        anchorCommandIds: [],
+        predecessorClientCommandIds: [],
+        knownLocalCreate: false,
+        allowContentInvalidation: false,
+        sequence: 1,
+      },
+      payload: {
+        clientCommandId: 'cmd-conf-1',
+        knowledgeBlockId: 'kb-conflict',
+        occurredAt: '2026-10-08T01:00:00.000Z',
+        baseVersion: 0,
+        knowledgeBlockVersion: 1,
+        expectedStateAbsent: true,
+        contentHash: conflictHash,
+      },
+    })
+
+    // Verify pendingRows includes 'conflict' predecessor when another local command commits on kb-conflict.
+    const followUp = await localReview.executeCommand(
+      userId,
+      deviceId,
+      'kb-conflict',
+      'cmd-conf-2',
+      'REVIEW_SELECTED',
+      'GOOD',
+      '2026-10-08T01:05:00.000Z',
+      0,
+      conflictHash,
+      {
+        clientCommandId: 'cmd-conf-2',
+        knowledgeBlockId: 'kb-conflict',
+        occurredAt: '2026-10-08T01:05:00.000Z',
+        baseVersion: 0,
+        knowledgeBlockVersion: 1,
+        expectedStateAbsent: true,
+        contentHash: conflictHash,
+        reviewId: 'rev-follow-2',
+        rating: 'GOOD',
+      },
+    )
+    assert.ok(followUp.state)
+    const secondIntent = await reviewRepo.getIntent(sql, userId, deviceId, 'cmd-conf-2')
+    assert.ok(secondIntent?.preparation.predecessorClientCommandIds.includes('cmd-conf-1'))
+
+    // Offline learning on kb-offline (unknown cloud history initially -> historyImported === false)
+    const offlineHash = await computeKnowledgeBlockContentHash({ content: 'Offline body' })
+    const offlineResp = await localReview.executeCommand(
+      userId,
+      deviceId,
+      'kb-offline',
+      'cmd-offline-1',
+      'LEARNING_COMPLETED',
+      null,
+      '2026-10-08T02:00:00.000Z',
+      0,
+      offlineHash,
+      {
+        clientCommandId: 'cmd-offline-1',
+        knowledgeBlockId: 'kb-offline',
+        occurredAt: '2026-10-08T02:00:00.000Z',
+        baseVersion: 0,
+        knowledgeBlockVersion: 1,
+        expectedStateAbsent: true,
+        contentHash: offlineHash,
+      },
+    )
+    assert.equal((await reviewRepo.getReviewRecord(userId, deviceId, 'kb-offline'))?.historyImported, false)
+
+    const cleanHash = await computeKnowledgeBlockContentHash({ content: 'Clean body' })
+    const deletedHash = await computeKnowledgeBlockContentHash({ content: 'Deleted body' })
+    let phase = 1
+    const restoredState = {
+      knowledgeBlockId: 'kb-deleted',
+      dueAt: '2026-10-10T00:00:00.000Z',
+      version: 2,
+      knowledgeBlockVersion: 2,
+      needsLearning: false,
+      mastered: false,
+      stableSuccessCount: 1,
+      nextReviewStage: 'CROSS_DAY',
+      lastPracticeAt: '2026-10-08T00:00:00.000Z',
+      lastReviewId: null,
+      pendingReviewId: null,
+      contentHash: deletedHash,
+    }
+    const cleanState = { ...restoredState, knowledgeBlockId: 'kb-clean', knowledgeBlockVersion: 1, contentHash: cleanHash }
+
+    useReviewApi.getLifecycleChanges = async ({ afterSeq }) => {
+      if (phase === 1 && afterSeq === 0) {
+        return {
+          items: [
+            { seq: 1, history: { knowledgeBlockId: 'kb-deleted', knowledgeBlockVersion: 2, protocolVersion: 2, state: restoredState, commands: [], effectiveReviews: [] } },
+            { seq: 2, history: { knowledgeBlockId: 'kb-conflict', knowledgeBlockVersion: 1, protocolVersion: 2, state: { ...restoredState, knowledgeBlockId: 'kb-conflict', knowledgeBlockVersion: 1, contentHash: conflictHash }, commands: [], effectiveReviews: [] } },
+            { seq: 3, history: { knowledgeBlockId: 'kb-clean', knowledgeBlockVersion: 1, protocolVersion: 2, state: cleanState, commands: [], effectiveReviews: [] } },
+          ],
+          nextSeq: 3,
+          hasMore: false,
+        }
+      }
+      return { items: [], nextSeq: 3, hasMore: false }
+    }
+    useReviewApi.getLifecycleHistory = async ({ knowledgeBlockId }) => {
+      if (knowledgeBlockId === 'kb-deleted') {
+        return { knowledgeBlockId, knowledgeBlockVersion: 2, protocolVersion: 2, state: restoredState, commands: [], effectiveReviews: [] }
+      }
+      if (knowledgeBlockId === 'kb-offline') {
+        return { knowledgeBlockId, knowledgeBlockVersion: 1, protocolVersion: 2, state: null, commands: [], effectiveReviews: [] }
+      }
+      return {
+        knowledgeBlockId,
+        knowledgeBlockVersion: 1,
+        protocolVersion: 2,
+        state: { ...restoredState, knowledgeBlockId, knowledgeBlockVersion: 1, version: 0, contentHash: conflictHash },
+        commands: [],
+        effectiveReviews: [],
+      }
+    }
+    useReviewApi.completeLearning = async (request) => ({
+      ...offlineResp,
+      commandId: 'srv-offline-1',
+      clientCommandId: request.clientCommandId,
+      action: 'LEARNING_COMPLETED',
+      occurredAt: request.occurredAt,
+      knowledgeBlockVersion: 1,
+      state: { ...offlineResp.state, version: 0, knowledgeBlockVersion: 1 },
+    })
+
+    const syncService = new ReviewSyncService(sql, repo)
+    await syncService.syncAllPending(userId, deviceId)
+
+    // Assert seq advanced to 3 without single-KB conflict HOL freeze, kb-clean imported, kb-deleted flagged as presence marker, kb-offline historyImported became true.
+    assert.equal(await reviewRepo.getReviewSyncSeq(userId, deviceId), 3)
+    assert.equal((await reviewRepo.getReviewRecord(userId, deviceId, 'kb-clean'))?.state?.stableSuccessCount, 1)
+    assert.equal((await reviewRepo.getReviewRecord(userId, deviceId, 'kb-deleted'))?.isPresenceMarker, true)
+    assert.equal((await reviewRepo.getReviewRecord(userId, deviceId, 'kb-offline'))?.historyImported, true)
+    assert.equal((await reviewRepo.getReviewRecord(userId, deviceId, 'kb-offline'))?.isPresenceMarker, false)
+
+    // Restore kb-deleted in Core SQLite -> Phase 1.5 automatically fetches & recovers its review state even with empty changes page.
+    phase = 2
+    await repo.upsert('KNOWLEDGE_BLOCK', 'kb-deleted', {
+      id: 'kb-deleted', subjectId, title: 'Restored KB', content: 'Deleted body',
+    }, { version: 2, deletedAt: null, syncStatus: 'synced' })
+    await syncService.syncAllPending(userId, deviceId)
+
+    const recovered = await reviewRepo.getReviewRecord(userId, deviceId, 'kb-deleted')
+    assert.equal(recovered?.historyImported, true)
+    assert.equal(recovered?.isPresenceMarker, false)
+    assert.equal(recovered?.state?.stableSuccessCount, 1)
+  } finally {
+    sql.close()
+    useReviewApi.getLifecycleChanges = originals.getLifecycleChanges
+    useReviewApi.getLifecycleHistory = originals.getLifecycleHistory
+    useReviewApi.completeLearning = originals.completeLearning
+  }
+})

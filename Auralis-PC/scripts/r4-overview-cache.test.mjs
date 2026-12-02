@@ -237,3 +237,56 @@ test('first file generation failure persists bounded diagnostics without success
     assert.equal(stored?.errorDetail, 'retry later')
   } finally { sql.close() }
 })
+
+test('listCachedOverviews batch-hydrates sync status and conflicts in 3 SQL queries regardless of N overviews', async () => {
+  const sql = await createTestSqlDatabase()
+  let selectCount = 0
+  const countedSql = {
+    execute: (statement, bind) => sql.execute(statement, bind),
+    select: (statement, bind) => {
+      selectCount += 1
+      return sql.select(statement, bind)
+    },
+    transaction: sql.transaction ? (op) => sql.transaction(op) : undefined,
+  }
+  try {
+    const repository = new OverviewRepository('user-batch', 'device-batch', { sql: countedSql, now: () => '2026-10-08T00:00:00.000Z' })
+    for (let index = 0; index < 6; index += 1) {
+      await repository.saveFileOverviewPart({
+        sourceId: `src-${index}`,
+        ingestionRevision: 'rev-1',
+        mode: 'ALL',
+        response: { schemaVersion: 2, title: `File ${index}`, outlineMarkdown, summaryMarkdown },
+      })
+    }
+    await repository.saveOverviewSyncState({
+      scopeType: 'FILE',
+      scopeId: 'src-0',
+      revisionKey: 'rev-1',
+      version: 1,
+      outlineVersion: 1,
+      summaryVersion: 1,
+      outlineSourceManifest: null,
+      summarySourceManifest: null,
+      outlineInputFingerprint: null,
+      summaryInputFingerprint: null,
+      updatedAt: '2026-10-08T00:00:00.000Z',
+    })
+    const outbox = await repository.listOverviewOutbox()
+    const firstWrite = outbox.find((item) => item.scopeId === 'src-0')
+    const failedWrite = outbox.find((item) => item.scopeId === 'src-1')
+    assert.ok(firstWrite)
+    assert.ok(failedWrite)
+    await repository.setOverviewIntentState(firstWrite.clientWriteId, 'CONFLICT', 'RESOURCE_VERSION_CONFLICT')
+    await repository.setOverviewIntentState(failedWrite.clientWriteId, 'ERROR', 'PROVIDER_FAIL')
+
+    selectCount = 0
+    const all = await repository.listCachedOverviews()
+    assert.equal(all.length, 6)
+    assert.equal(selectCount, 3)
+    const byId = new Map(all.map((item) => [item.scopeId, item]))
+    assert.equal(byId.get('src-0')?.syncStatus, 'CONFLICT')
+    assert.equal(byId.get('src-1')?.syncStatus, 'ERROR')
+    assert.equal(byId.get('src-2')?.syncStatus, 'PENDING')
+  } finally { sql.close() }
+})

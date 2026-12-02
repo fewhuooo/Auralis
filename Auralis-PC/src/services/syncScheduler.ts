@@ -1,5 +1,6 @@
 export interface SyncScheduler {
   request(): void
+  cancel(): void
   flushNow(): Promise<void>
   dispose(): void
 }
@@ -38,6 +39,10 @@ export function createSyncScheduler(input: { delayMs: number; run: () => Promise
       if (disposed) return
       requested = true
       schedule()
+    },
+    cancel(): void {
+      requested = false
+      clearTimer()
     },
     async flushNow(): Promise<void> {
       if (disposed) return

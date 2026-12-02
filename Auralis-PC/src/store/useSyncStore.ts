@@ -1,4 +1,4 @@
-import { computed, ref, watch } from 'vue'
+import { computed, onScopeDispose, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
 import { useAuthStore } from '@/store/useAuthStore'
 import { usePomodoroStore } from '@/store/usePomodoroStore'
@@ -23,6 +23,7 @@ import { classifyClientError, logClientError } from '@/services/clientErrorPolic
 import { reconcileOverviewResults, type OverviewSyncSource } from '@/services/overviewResultsSyncService'
 import { subscribeOverviewIntentCreated } from '@/services/overviewSyncWakeup'
 import { clearRecentLearningHistory } from '@/services/recentLearningTracker'
+import { resetOverviewScopeLifecycle } from '@/services/overviewRepository'
 
 function encodeKeyPart(value: string): string {
   return encodeURIComponent(value).replace(/%/g, '_')
@@ -144,6 +145,7 @@ export const useSyncStore = defineStore('sync', () => {
     (newVal, oldVal) => {
       if (oldVal && (oldVal.userId !== newVal.userId || oldVal.deviceId !== newVal.deviceId || oldVal.sessionId !== newVal.sessionId)) {
         syncScopeGeneration += 1
+        scheduler.cancel()
         activeSyncScope = createSyncScopeTicket()
         syncRequestedKey = null
         syncRequested = false
@@ -341,10 +343,11 @@ export const useSyncStore = defineStore('sync', () => {
     requestBackgroundSync('realtime')
   }
   const overviewOnlineHandler = (): void => { requestBackgroundSync('online') }
+  let unsubscribeOverviewIntent: (() => void) | null = null
   if (typeof window !== 'undefined') {
     window.addEventListener('auralis-realtime-event',overviewRealtimeHandler)
     window.addEventListener('online',overviewOnlineHandler)
-    subscribeOverviewIntentCreated(window, detail => authStore.isAuthenticated && authStore.user?.id === detail.userId
+    unsubscribeOverviewIntent = subscribeOverviewIntentCreated(window, detail => authStore.isAuthenticated && authStore.user?.id === detail.userId
       && authStore.serverDeviceId === detail.serverDeviceId, () => requestBackgroundSync('write'))
   }
 
@@ -540,25 +543,86 @@ export const useSyncStore = defineStore('sync', () => {
   }
 
   async function resetOfflineData(): Promise<void> {
-    const recentScope = authStore.user?.id && authStore.serverDeviceId
-      ? { userId: authStore.user.id, serverDeviceId: authStore.serverDeviceId }
-      : null
+    const userId = authStore.user?.id
+    const serverDeviceId = authStore.serverDeviceId
+    const sessionId = authStore.sessionId
+    if (!authStore.isAuthenticated || !userId || !serverDeviceId || !sessionId) {
+      throw new Error('Sync requires an authenticated user and device')
+    }
+    const isIdentityCurrent = (): boolean => authStore.isAuthenticated
+      && authStore.user?.id === userId
+      && authStore.serverDeviceId === serverDeviceId
+      && authStore.sessionId === sessionId
+
+    syncScopeGeneration += 1
+    scheduler.cancel()
+    activeSyncScope = null
+    syncRequestedKey = null
+    syncRequested = false
+    cycleMode = null
+    releaseLocalAssetSyncQueue(userId, serverDeviceId)
+    if (assetQueueUserId === userId && assetQueueDeviceId === serverDeviceId) {
+      assetQueueUserId = null
+      assetQueueDeviceId = null
+      assetQueuePromise = null
+      assetQueuePromiseToken = null
+    }
+    const inFlightCycle = cyclePromise
+    if (inFlightCycle) {
+      await inFlightCycle.catch(() => undefined)
+    }
+    if (!isIdentityCurrent()) return
+
+    repository = null
+    repositoryKey = null
     const repositoryForSync = await getRepository()
+    if (!isIdentityCurrent()) return
     await repositoryForSync.resetOfflineStorage()
-    clearRecentLearningHistory(recentScope)
+    if (!isIdentityCurrent()) return
+
+    clearRecentLearningHistory({ userId, serverDeviceId })
+    resetOverviewScopeLifecycle(userId, serverDeviceId)
     cursor.value = null
     resetRequired.value = true
     lastSyncError.value = null
     lastSyncErrorCode.value = null
     reviewSyncError.value = null
-    await usePomodoroStore().refreshSessionsFromStorage().catch(() => undefined)
+    isPulling.value = false
+    isPushing.value = false
+    await usePomodoroStore().resetLocalState().catch(() => undefined)
+    if (!isIdentityCurrent()) return
+
     publishProjectionChange({
-      resourceTypes: new Set(['SUBJECT', 'SOURCE', 'KNOWLEDGE_BLOCK', 'TASK', 'RELATION', 'NOTE', 'REVIEW_STATE', 'STATS']),
+      origin: 'reset',
+      resourceTypes: new Set(['SUBJECT', 'SOURCE', 'KNOWLEDGE_BLOCK', 'TASK', 'RELATION', 'NOTE', 'ASSET', 'REVIEW_STATE', 'STATS']),
     })
     publishUpdated()
-    if (!isOnline()) return
+    activeSyncScope = createSyncScopeTicket()
+    if (!isOnline() || !activeSyncScope?.isCurrent()) return
     await flushNow()
   }
+
+  onScopeDispose(() => {
+    syncScopeGeneration += 1
+    activeSyncScope = null
+    syncRequested = false
+    syncRequestedKey = null
+    cycleMode = null
+    scheduler.dispose()
+    if (assetQueueUserId && assetQueueDeviceId) {
+      releaseLocalAssetSyncQueue(assetQueueUserId, assetQueueDeviceId)
+      assetQueueUserId = null
+      assetQueueDeviceId = null
+      assetQueuePromise = null
+      assetQueuePromiseToken = null
+    }
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('auralis-realtime-event', overviewRealtimeHandler)
+      window.removeEventListener('online', overviewOnlineHandler)
+    }
+    unsubscribeOverviewIntent?.()
+    unsubscribeOverviewIntent = null
+  })
 
   return {
     cursor,

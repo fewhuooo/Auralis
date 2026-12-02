@@ -141,7 +141,7 @@ export class LocalSourceDraftService {
       // The parent marker is committed before the coordinator acquires this
       // lock. Re-reading both the parent projection and its unresolved fence
       // closes that ordering gap even while SOURCE is still active.
-      if (subject?.deletedAt || unresolved.some((mutation) =>
+      if (!subject || subject.deletedAt || unresolved.some((mutation) =>
         mutation.resourceType === 'SUBJECT' && mutation.resourceId === draft.subjectId && mutation.mutationType === 'DELETE')) {
         continue
       }

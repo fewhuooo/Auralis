@@ -312,6 +312,7 @@ export const useStatsStore = defineStore('stats', () => {
       focusSeconds: summary.overview.focusSeconds,
       focusCompletedCount: summary.overview.focusCompletedCount,
     }
+    hasLoadedDashboard = true
     return overview.value
   }
 
@@ -328,6 +329,7 @@ export const useStatsStore = defineStore('stats', () => {
     )
     if (!isCurrent()) return weekly.value
     weekly.value = { days: result.days }
+    hasLoadedDashboard = true
     return weekly.value
   }
 
@@ -462,6 +464,13 @@ export const useStatsStore = defineStore('stats', () => {
   }
 
   subscribeProjectionChange((change) => {
+    if (change.origin === 'reset') {
+      dashboardGeneration += 1
+      subjectStatsGeneration += 1
+      clearDashboardStats()
+      clearSubjectStats()
+      return
+    }
     if (!currentIdentity(authStore)) return
     const affectsCoreStats = change.resourceTypes.has('SOURCE')
       || change.resourceTypes.has('KNOWLEDGE_BLOCK')

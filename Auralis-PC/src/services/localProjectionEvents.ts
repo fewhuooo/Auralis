@@ -1,4 +1,4 @@
-export type ProjectionChangeOrigin = 'sync' | 'knowledge' | 'source' | 'task' | 'note' | 'subject' | 'review'
+export type ProjectionChangeOrigin = 'sync' | 'knowledge' | 'source' | 'task' | 'note' | 'subject' | 'review' | 'reset'
 
 export type ProjectionChange = {
   resourceTypes: ReadonlySet<string>

@@ -500,3 +500,41 @@ test('tombstoneSubjectChildren cascades child-endpoint RELATIONs and NOTEs on SQ
     sqlite.close()
   }
 })
+
+test('LocalSourceDraftService refuses to promote drafts whose parent subject is missing or tombstoned', async () => {
+  const sql = await createTestSqlDatabase()
+  try {
+    const repo = new LocalRepository('user-draft-missing-parent', 'dev-1', { sql, now: () => now })
+    const assetRepo = new LocalAssetRepository('user-draft-missing-parent', 'dev-1', { sql, now: () => now })
+    const draftService = new LocalSourceDraftService(assetRepo, repo, () => now)
+
+    await assetRepo.createAssetFile({ localAssetId: 'a-missing', originalName: 'missing.pdf', mimeType: 'application/pdf', sizeBytes: 10, sha256: sha })
+    await assetRepo.createSourceDraft({
+      localSourceId: 's-missing',
+      localAssetId: 'a-missing',
+      subjectId: 'subj-does-not-exist',
+      title: 'Missing parent',
+      localContentRevision: 'e3b0c442-98fc-1c49-27ae-f4c8996fb924',
+    })
+
+    await repo.upsert('SUBJECT', 'subj-tombstoned', { id: 'subj-tombstoned', name: 'Deleted' }, { version: 1, deletedAt: now })
+    await assetRepo.createAssetFile({ localAssetId: 'a-deleted', originalName: 'deleted.pdf', mimeType: 'application/pdf', sizeBytes: 10, sha256: sha })
+    await assetRepo.createSourceDraft({
+      localSourceId: 's-deleted',
+      localAssetId: 'a-deleted',
+      subjectId: 'subj-tombstoned',
+      title: 'Deleted parent',
+      localContentRevision: 'f3b0c442-98fc-1c49-27ae-f4c8996fb925',
+    })
+
+    const releasedMissing = await draftService.releaseDraftsForAsset('a-missing', 'srv-asset-1')
+    const releasedDeleted = await draftService.releaseDraftsForAsset('a-deleted', 'srv-asset-2')
+    assert.deepEqual(releasedMissing, [])
+    assert.deepEqual(releasedDeleted, [])
+    assert.equal((await assetRepo.getSourceDraft('s-missing'))?.state, 'DRAFT')
+    assert.equal((await assetRepo.getSourceDraft('s-deleted'))?.state, 'DRAFT')
+    assert.deepEqual(await repo.listUnresolved(), [])
+  } finally {
+    sql.close()
+  }
+})

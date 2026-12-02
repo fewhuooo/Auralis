@@ -2638,3 +2638,198 @@ test('useSyncStore.resetOfflineData clears overview/focus SQLite tables, refresh
     else delete globalThis.navigator;
   }
 });
+
+test('replaceSnapshotPreservingPending keeps DRAFT source rows and local assets intact', async () => {
+  const { createLocalRepository } = await import('../src/services/localRepository.ts');
+  const { LocalAssetRepository } = await import('../src/services/localAssetRepository.ts');
+  const sqlite = await createTestSqlDatabase();
+  try {
+    const userId = 'snap-draft-user';
+    const deviceId = 'snap-draft-dev';
+    const repo = createLocalRepository(userId, deviceId, { sql: sqlite, now: () => '2026-10-08T00:00:00.000Z' });
+    const assetRepo = new LocalAssetRepository(userId, deviceId, { sql: sqlite, now: () => '2026-10-08T00:00:00.000Z' });
+
+    await repo.upsert('SUBJECT', 'sub-1', { id: 'sub-1', name: 'S1' }, { version: 1 });
+    await repo.upsert('ASSET', 'asset-1', { id: 'asset-1', originalName: 'local.pdf', sizeBytes: 123, status: 'READY' }, { version: 1 });
+    await repo.upsert('SOURCE', 'draft-src-1', {
+      id: 'draft-src-1', subjectId: 'sub-1', type: 'FILE', title: 'Draft PDF', localAssetId: 'local-asset-1', localSourceId: 'draft-src-1',
+    }, { version: 0, syncStatus: 'pending' });
+    await assetRepo.createAssetFile({ localAssetId: 'local-asset-1', originalName: 'local.pdf', mimeType: 'application/pdf', sizeBytes: 123, sha256: 'a'.repeat(64) });
+    await assetRepo.createSourceDraft({
+      localSourceId: 'draft-src-1', localAssetId: 'local-asset-1', subjectId: 'sub-1', title: 'Draft PDF',
+      localContentRevision: '11111111-1111-4111-8111-111111111111',
+    });
+
+    await repo.replaceSnapshotPreservingPending([
+      { resourceType: 'SUBJECT', resourceId: 'sub-1', version: 2, deletedAt: null, value: { id: 'sub-1', name: 'S1 Cloud' } },
+      { resourceType: 'SOURCE', resourceId: 'cloud-src-1', version: 1, deletedAt: null, value: { id: 'cloud-src-1', subjectId: 'sub-1', type: 'TEXT', title: 'Cloud Note' } },
+    ]);
+
+    const draftSource = await repo.read('SOURCE', 'draft-src-1');
+    const keptAsset = await repo.read('ASSET', 'asset-1');
+    const cloudSource = await repo.read('SOURCE', 'cloud-src-1');
+    assert.ok(draftSource, 'DRAFT source row must survive snapshot replacement without a SOURCE mutation');
+    assert.equal(draftSource.value.title, 'Draft PDF');
+    assert.ok(keptAsset, 'ASSETS rows must not be wiped during snapshot replacement');
+    assert.equal(keptAsset.value.originalName, 'local.pdf');
+    assert.ok(cloudSource);
+  } finally {
+    sqlite.close();
+  }
+});
+
+test('useSyncStore.resetOfflineData cancels/awaits in-flight sync cycle, wipes derived tables, and resets Pinia stores', async (t) => {
+  const { createPinia, disposePinia, setActivePinia } = await import('pinia');
+  const { useAuthStore } = await import('../src/store/useAuthStore.ts');
+  const { useSyncStore } = await import('../src/store/useSyncStore.ts');
+  const { useSubjectStore } = await import('../src/store/useSubjectStore.ts');
+  const { useReviewStore } = await import('../src/store/useReviewStore.ts');
+  const { useAssetStore } = await import('../src/store/useAssetStore.ts');
+  const { useStatsStore } = await import('../src/store/useStatsStore.ts');
+  const { useNoteStore } = await import('../src/store/useNoteStore.ts');
+  const { usePomodoroStore } = await import('../src/store/usePomodoroStore.ts');
+  const { getLocalRepository, getLocalSqlDatabase, getLocalAssetRepository, getDocumentProcessingJobRepository } = await import('../src/services/localDb.ts');
+  const { LocalParsedDocumentRepository } = await import('../src/services/localParsedDocumentRepository.ts');
+
+  const storageMap = new Map();
+  const originalAdapter = activeRequestAdapter;
+  const originalStorageDesc = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const originalNavigatorDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  t.after(() => {
+    activeRequestAdapter = originalAdapter;
+    if (originalStorageDesc) Object.defineProperty(globalThis, 'localStorage', originalStorageDesc);
+    else delete globalThis.localStorage;
+    if (originalNavigatorDesc) Object.defineProperty(globalThis, 'navigator', originalNavigatorDesc);
+    else delete globalThis.navigator;
+  });
+
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (key) => storageMap.get(String(key)) ?? null,
+      setItem: (key, value) => storageMap.set(String(key), String(value)),
+      removeItem: (key) => storageMap.delete(String(key)),
+      clear: () => storageMap.clear(),
+      key: (index) => [...storageMap.keys()][index] ?? null,
+      get length() { return storageMap.size; },
+    },
+  });
+  let online = false;
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    get: () => ({ onLine: online }),
+  });
+
+  const pinia = createPinia();
+  setActivePinia(pinia);
+  let userId = '';
+  let deviceId = '';
+  try {
+    userId = `race-reset-user-${Date.now()}`;
+    deviceId = `race-reset-dev-${Date.now()}`;
+    const authStore = useAuthStore();
+    authStore.setSession({
+      user: { id: userId, email: 'race-reset@example.test' },
+      tokens: { accessToken: 'tok-1', refreshToken: 'ref-1' },
+      sessionId: 'sess-1',
+      serverDeviceId: deviceId,
+    });
+
+    const repo = await getLocalRepository(userId, deviceId);
+    const assetRepo = await getLocalAssetRepository(userId, deviceId);
+    const jobRepo = await getDocumentProcessingJobRepository(userId, deviceId);
+    const sql = getLocalSqlDatabase();
+    const parsedRepo = new LocalParsedDocumentRepository(userId, deviceId, { sql, schemaReady: Promise.resolve() });
+
+    await repo.upsert('SUBJECT', 'sub-r1', { id: 'sub-r1', name: 'Old Subj', version: 1 }, { version: 1 });
+    await repo.saveCursor('cur-stale', false);
+    await assetRepo.createAssetFile({ localAssetId: 'la-1', originalName: 'f.pdf', mimeType: 'application/pdf', sizeBytes: 5, sha256: 'b'.repeat(64) });
+    await assetRepo.createSourceDraft({ localSourceId: 'ls-1', localAssetId: 'la-1', subjectId: 'sub-r1', title: 'f.pdf', localContentRevision: '22222222-2222-4222-8222-222222222222' });
+    await assetRepo.enqueueSyncJob('la-1');
+    await parsedRepo.create({
+      localSourceId: 'ls-1',
+      localAssetId: 'la-1',
+      localContentRevision: '22222222-2222-4222-8222-222222222222',
+      sourceAssetSha256: 'b'.repeat(64),
+      parserId: 'pdf',
+      parserVersion: '1',
+      normalizationVersion: '1',
+    });
+    await jobRepo.create({ jobId: 'job-1', sourceId: 's-1', ingestionRevision: 'rev-1' });
+
+    const subjectStore = useSubjectStore();
+    const reviewStore = useReviewStore();
+    const assetStore = useAssetStore();
+    const statsStore = useStatsStore();
+    const noteStore = useNoteStore();
+    const pomodoroStore = usePomodoroStore();
+
+    await subjectStore.loadSubjects();
+    await noteStore.loadLocalNotes();
+    await noteStore.syncOverviewToInitialNote({ subjectId: 'sub-r1', scope: 'SUBJECT', title: 'Old Subj', outlineMarkdown: 'Out', summaryMarkdown: 'Sum' });
+    await statsStore.loadOverview();
+    await pomodoroStore.start();
+    assert.equal(subjectStore.subjects.length, 1);
+    assert.equal(noteStore.notes.length, 1);
+    assert.equal(pomodoroStore.isRunning, true);
+    reviewStore.subjectStatesBySubjectId['sub-r1'] = [{ id: 'kb-1', dueAt: '2026-10-08T00:00:00.000Z', knowledgeBlockId: 'kb-1', version: 1, knowledgeBlockVersion: 1, needsLearning: false, mastered: false, stableSuccessCount: 1, nextReviewStage: 'CROSS_DAY', lastPracticeAt: null, lastReviewId: null, pendingReviewId: null, contentHash: null }];
+    assetStore.assets.push({ id: 'asset-mem-1', originalName: 'x.pdf', mimeType: 'application/pdf', sizeBytes: 10, sha256: 'c'.repeat(64), status: 'READY' });
+    assert.ok(storageMap.has(`auralis:note-ai-baselines:${userId}:${deviceId}`));
+
+    const pullStarted = createDeferred();
+    const pullRelease = createDeferred();
+    let syncStep = 0;
+    activeRequestAdapter = async (config) => {
+      syncStep += 1;
+      if (config.url?.includes('/api/sync/pull')) {
+        pullStarted.resolve();
+        await pullRelease.promise;
+        return axiosResponse(config, {
+          changes: [{ resourceType: 'SUBJECT', resourceId: 'sub-stale', mutationType: 'CREATE', version: 1, deletedAt: null, payload: { id: 'sub-stale', name: 'Stale' } }],
+          nextCursor: 'cur-stale-win',
+          hasMore: false,
+          resetRequired: false,
+        });
+      }
+      if (config.url?.includes('/api/sync/push')) {
+        return axiosResponse(config, { results: [], serverCursor: 'cur-stale' });
+      }
+      return axiosResponse(config, { items: [], nextSeq: 0, hasMore: false });
+    };
+
+    const syncStore = useSyncStore();
+    online = true;
+    const inFlight = syncStore.flushNow();
+    await waitForSignal(pullStarted.promise, 'in-flight pull start');
+
+    online = false;
+    const resetting = syncStore.resetOfflineData();
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    // Reset waits for in-flight sync cycle to unwind; resolve stale HTTP response now.
+    pullRelease.resolve();
+    await resetting;
+    await inFlight.catch(() => undefined);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    assert.equal(await repo.read('SUBJECT', 'sub-stale'), null, 'interrupted pre-reset sync must not commit stale remote changes after reset');
+    assert.equal(await repo.read('SUBJECT', 'sub-r1'), null);
+    assert.deepEqual(await sql.select('SELECT * FROM local_source_drafts WHERE user_id = $1 AND device_id = $2', [userId, deviceId]), []);
+    assert.deepEqual(await sql.select('SELECT * FROM local_asset_sync_jobs WHERE user_id = $1 AND device_id = $2', [userId, deviceId]), []);
+    assert.deepEqual(await sql.select('SELECT * FROM local_parsed_documents WHERE user_id = $1 AND device_id = $2', [userId, deviceId]), []);
+    assert.deepEqual(await sql.select('SELECT * FROM document_processing_jobs WHERE user_id = $1 AND device_id = $2', [userId, deviceId]), []);
+    assert.deepEqual(await sql.select('SELECT * FROM pomodoro_timer_state WHERE user_id = $1 AND device_id = $2', [userId, deviceId]), []);
+
+    assert.deepEqual(subjectStore.subjects, []);
+    assert.deepEqual(noteStore.notes, []);
+    assert.equal(storageMap.has(`auralis:note-ai-baselines:${userId}:${deviceId}`), false);
+    assert.deepEqual(reviewStore.subjectStatesBySubjectId, {});
+    assert.deepEqual(assetStore.assets, []);
+    assert.equal(statsStore.overview.activeSources, 0);
+    assert.equal(pomodoroStore.isRunning, false);
+    assert.equal(pomodoroStore.runtime.activeSession, null);
+  } finally {
+    const { releaseLocalAssetSyncQueue } = await import('../src/services/localAssetSyncQueue.ts');
+    if (userId && deviceId) releaseLocalAssetSyncQueue(userId, deviceId);
+    disposePinia(pinia);
+  }
+});

@@ -591,50 +591,65 @@ export class ReviewSyncService {
             blockedAdvance = true
             continue
           }
-          const unresolved = await this.repository.getUnresolvedIntents(userId, deviceId, [kbId])
-          if (!isScopeCurrent(scope)) throw new Error('SYNC_SCOPE_CHANGED')
-          if (unresolved.length > 0) {
-            // Preserve local optimistic review intents; Phase 2 reconciles this KB explicitly.
-            blockedAdvance = true
-            continue
-          }
           const kbResource = await this.repository.getKbResource(this.db, userId, kbId)
           if (!kbResource) {
             // Wait for core sync to hydrate the KB before advancing past its review state.
             blockedAdvance = true
             continue
           }
-          if (!kbResource.deleted_at) {
-            if (kbResource.version < history.knowledgeBlockVersion) {
+          const unresolved = await this.repository.getUnresolvedIntents(userId, deviceId, [kbId])
+          if (!isScopeCurrent(scope)) throw new Error('SYNC_SCOPE_CHANGED')
+          const corePayload = JSON.parse(kbResource.payload) as Record<string, unknown>
+          const subjectId = typeof corePayload.subjectId === 'string' ? corePayload.subjectId : ''
+          if (unresolved.length > 0) {
+            if (!kbResource.deleted_at && kbResource.version < history.knowledgeBlockVersion) {
               blockedAdvance = true
               continue
             }
-            const corePayload = JSON.parse(kbResource.payload) as Record<string, unknown>
-            const subjectId = typeof corePayload.subjectId === 'string' ? corePayload.subjectId : null
-            if (subjectId) {
-              await ensureSubjectProjection(subjectId)
-            }
-            let targetHistory = history
-            if (kbResource.version > history.knowledgeBlockVersion) {
-              const latestHistory = await useReviewApi.getLifecycleHistory({ knowledgeBlockId: kbId }, scope)
-              if (!isScopeCurrent(scope)) throw new Error('SYNC_SCOPE_CHANGED')
-              if (!validateHistory(latestHistory, kbId)) {
-                if (latestHistory?.protocolVersion !== 2) {
-                  result.protocolBlocked = true
-                  blockedAdvance = true
-                  break
-                }
-                blockedAdvance = true
-                continue
-              }
-              targetHistory = latestHistory
-            }
-            const imported = await this.localReview.importLifecycleHistory(userId, deviceId, kbId, targetHistory)
+            // Mark presence instead of head-of-line freezing review_sync_seq while Phase 2 handles this KB.
+            await this.repository.markRemotePresenceFlag(userId, deviceId, kbId, subjectId, kbResource.version)
             if (!isScopeCurrent(scope)) throw new Error('SYNC_SCOPE_CHANGED')
-            if (!imported) {
+            if (!blockedAdvance && typeof item.seq === 'number' && Number.isFinite(item.seq)) {
+              safeAdvanceSeq = Math.max(safeAdvanceSeq, Math.floor(item.seq))
+            }
+            continue
+          }
+          if (kbResource.deleted_at) {
+            // Record presence so review state recovers automatically if this deleted KB is restored later.
+            await this.repository.markRemotePresenceFlag(userId, deviceId, kbId, subjectId, kbResource.version)
+            if (!isScopeCurrent(scope)) throw new Error('SYNC_SCOPE_CHANGED')
+            if (!blockedAdvance && typeof item.seq === 'number' && Number.isFinite(item.seq)) {
+              safeAdvanceSeq = Math.max(safeAdvanceSeq, Math.floor(item.seq))
+            }
+            continue
+          }
+          if (kbResource.version < history.knowledgeBlockVersion) {
+            blockedAdvance = true
+            continue
+          }
+          if (subjectId) {
+            await ensureSubjectProjection(subjectId)
+          }
+          let targetHistory = history
+          if (kbResource.version > history.knowledgeBlockVersion) {
+            const latestHistory = await useReviewApi.getLifecycleHistory({ knowledgeBlockId: kbId }, scope)
+            if (!isScopeCurrent(scope)) throw new Error('SYNC_SCOPE_CHANGED')
+            if (!validateHistory(latestHistory, kbId)) {
+              if (latestHistory?.protocolVersion !== 2) {
+                result.protocolBlocked = true
+                blockedAdvance = true
+                break
+              }
               blockedAdvance = true
               continue
             }
+            targetHistory = latestHistory
+          }
+          const imported = await this.localReview.importLifecycleHistory(userId, deviceId, kbId, targetHistory)
+          if (!isScopeCurrent(scope)) throw new Error('SYNC_SCOPE_CHANGED')
+          if (!imported) {
+            blockedAdvance = true
+            continue
           }
           if (!blockedAdvance && typeof item.seq === 'number' && Number.isFinite(item.seq)) {
             safeAdvanceSeq = Math.max(safeAdvanceSeq, Math.floor(item.seq))
@@ -667,7 +682,7 @@ export class ReviewSyncService {
     throwIfFatal(fatalError)
 
     // Mark active clean KBs with no server review row as historyImported locally (0 extra HTTP calls)
-    // once the incremental pull has drained completely without blocked items.
+    // and recover any clean KBs flagged with remote presence (e.g., restored deleted KB or cleared conflict).
     const candidateBlockIds = uniqueBlocks
       .filter(block => !unresolvedCoreIds.has(block.id))
       .map(block => block.id)
@@ -676,20 +691,38 @@ export class ReviewSyncService {
       : []
     if (!isScopeCurrent(scope)) throw new Error('SYNC_SCOPE_CHANGED')
     const blocksWithUnresolvedIds = new Set(unresolvedAll.map(intent => intent.knowledgeBlockId))
+    const cleanCandidateIds = candidateBlockIds.filter(id => !blocksWithUnresolvedIds.has(id))
 
-    if (changesPullSucceeded && !blockedAdvance && !result.protocolBlocked) {
-      for (const block of uniqueBlocks) {
+    const presenceBlocks = await this.repository.listActiveBlocksNeedingPresenceSync(userId, deviceId, cleanCandidateIds)
+    if (!isScopeCurrent(scope)) throw new Error('SYNC_SCOPE_CHANGED')
+    for (const block of presenceBlocks) {
+      if (!isScopeCurrent(scope)) throw new Error('SYNC_SCOPE_CHANGED')
+      try {
+        await ensureSubjectProjection(block.subjectId)
+        const latestHistory = await useReviewApi.getLifecycleHistory({ knowledgeBlockId: block.id }, scope)
         if (!isScopeCurrent(scope)) throw new Error('SYNC_SCOPE_CHANGED')
-        if (unresolvedCoreIds.has(block.id) || blocksWithUnresolvedIds.has(block.id)) continue
-        const existingRecord = await this.repository.getReviewRecord(userId, deviceId, block.id)
-        if (existingRecord && (existingRecord.historyImported || existingRecord.state || (existingRecord.history?.length ?? 0) > 0)) {
+        if (!validateHistory(latestHistory, block.id)) {
+          if (latestHistory?.protocolVersion !== 2) {
+            result.protocolBlocked = true
+            break
+          }
           continue
         }
-        const kbResource = await this.repository.getKbResource(this.db, userId, block.id)
-        if (!kbResource || kbResource.deleted_at) continue
+        await this.localReview.importLifecycleHistory(userId, deviceId, block.id, latestHistory)
+      } catch (error) {
+        if (recordFatalIfNeeded(error)) break
+        console.warn('[ReviewSyncService] presence history recovery deferred', error)
+      }
+    }
+    throwIfFatal(fatalError)
+
+    if (changesPullSucceeded && !blockedAdvance && !result.protocolBlocked) {
+      const emptyBlocks = await this.repository.listActiveBlocksWithoutReviewState(userId, deviceId, cleanCandidateIds)
+      for (const block of emptyBlocks) {
+        if (!isScopeCurrent(scope)) throw new Error('SYNC_SCOPE_CHANGED')
         await this.localReview.importLifecycleHistory(userId, deviceId, block.id, {
           knowledgeBlockId: block.id,
-          knowledgeBlockVersion: kbResource.version,
+          knowledgeBlockVersion: block.version,
           protocolVersion: 2,
           state: null,
           commands: [],
@@ -884,9 +917,9 @@ export class ReviewSyncService {
             state,
             history: mergeCommandHistory(currentRecord?.history ?? [], command),
             effectiveReviews: mergeEffectiveReview(currentRecord?.effectiveReviews ?? [], response.effectiveReview),
-            historyImported: currentRecord?.historyImported ?? false,
+            historyImported: true,
             canonicalAnchor,
-            isPresenceMarker: currentRecord?.isPresenceMarker ?? false,
+            isPresenceMarker: false,
             updatedAt: new Date().toISOString(),
           }
           await this.repository.saveReceiptAndAcknowledge(tx, userId, deviceId, record, intent.clientCommandId)

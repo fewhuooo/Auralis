@@ -173,6 +173,20 @@ export const useSubjectStore = defineStore('subject', () => {
   }
 
   subscribeProjectionChange((change) => {
+    if (change.origin === 'reset') {
+      subjects.value = []
+      activeSubjectId.value = null
+      sourceStore.clearActiveSourceFiles()
+      lastError.value = null
+      hydrationDirty = false
+      const authStore = useAuthStore()
+      if (authStore.isAuthenticated && authStore.user?.id && authStore.serverDeviceId) {
+        void hydrateSubjects().catch((error) => {
+          console.warn('[SubjectStore] projection reset refresh skipped', error)
+        })
+      }
+      return
+    }
     if (change.origin === 'subject' || change.suppressSubjectHydration) return
     const authStore = useAuthStore()
     if (!authStore.isAuthenticated || !authStore.user?.id || !authStore.serverDeviceId) return

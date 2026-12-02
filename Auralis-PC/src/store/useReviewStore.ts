@@ -397,6 +397,11 @@ export const useReviewStore = defineStore('review', () => {
   }
 
   subscribeProjectionChange((change) => {
+    if (change.origin === 'reset') {
+      scopeGeneration += 1
+      clearSessionBoundState()
+      return
+    }
     if (change.origin === 'review' || !currentIdentity(authStore)) return
     if (
       change.resourceTypes.has('REVIEW_STATE')

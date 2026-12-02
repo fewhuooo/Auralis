@@ -104,6 +104,18 @@ function writeBaselines(userId: string, serverDeviceId: string, next: Record<str
   }
 }
 
+function clearBaselines(userId: string, serverDeviceId: string): void {
+  const key = baselineStorageKey(userId, serverDeviceId)
+  memoryBaselines.delete(key)
+  if (typeof localStorage !== 'undefined') {
+    try {
+      localStorage.removeItem(key)
+    } catch {
+      // Non-fatal in quota-limited or SSR environments.
+    }
+  }
+}
+
 function hashMarkdown(value: string): string {
   let hash = 0x811c9dc5
   for (let index = 0; index < value.length; index++) {
@@ -420,6 +432,21 @@ export const useNoteStore = defineStore('note', () => {
   }, { flush: 'sync' })
 
   subscribeProjectionChange((change) => {
+    if (change.origin === 'reset') {
+      noteLoadSeq += 1
+      loadRequestSeq += 1
+      notes.value = []
+      pendingAiUpdates.value = {}
+      noteConflicts.value = {}
+      lastError.value = null
+      isLoading.value = false
+      isSaving.value = false
+      const authStore = useAuthStore()
+      if (authStore.user?.id && authStore.serverDeviceId) {
+        clearBaselines(authStore.user.id, authStore.serverDeviceId)
+      }
+      return
+    }
     if (change.origin === 'note') return
     if (change.resourceTypes.has('NOTE') || change.resourceTypes.has('SUBJECT')) {
       void loadLocalNotes()

@@ -97,6 +97,18 @@ export function reactivateRestoredOverviewScope(userId: string, serverDeviceId: 
   scopeLifecycle.set(key,{ generation: current.generation + 1, state: 'ACTIVE' })
   return true
 }
+export function resetOverviewScopeLifecycle(userId: string, serverDeviceId: string): void {
+  for (const key of scopeLifecycle.keys()) {
+    try {
+      const parsed = JSON.parse(key) as unknown
+      if (Array.isArray(parsed) && parsed[0] === userId && parsed[1] === serverDeviceId) {
+        scopeLifecycle.delete(key)
+      }
+    } catch {
+      // Ignore malformed keys
+    }
+  }
+}
 const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T
 const parse = <T>(value: string | null): T | null => {
   if (value === null) return null
@@ -424,10 +436,12 @@ export class OverviewRepository {
     return rows.map(outboxFromRow)
   }
 
-  private async hydrateSyncStatus(record: OverviewCacheRecord): Promise<OverviewCacheRecord> {
-    const intents = await this.getOutboxForScope(record.scopeType, record.scopeId, record.revisionKey)
+  private attachSyncStatus(
+    record: OverviewCacheRecord,
+    intents: OverviewOutboxRecord[],
+    syncState: OverviewSyncState | null,
+  ): OverviewCacheRecord {
     const active = intents.filter(item => item.state !== 'STALE' && !isGenerationEditConflict(item))
-    const syncState = await this.getOverviewSyncState(record.scopeType, record.scopeId, record.revisionKey)
     let syncStatus: OverviewCacheRecord['syncStatus'] = syncState ? 'SYNCED' : 'LOCAL'
     let syncError: string | null = null
     const error = active.find(item => item.state === 'ERROR')
@@ -448,15 +462,53 @@ export class OverviewRepository {
     }
   }
 
+  private async hydrateSyncStatus(record: OverviewCacheRecord): Promise<OverviewCacheRecord> {
+    const [intents, syncState] = await Promise.all([
+      this.getOutboxForScope(record.scopeType, record.scopeId, record.revisionKey),
+      this.getOverviewSyncState(record.scopeType, record.scopeId, record.revisionKey),
+    ])
+    return this.attachSyncStatus(record, intents, syncState)
+  }
+
   async listCachedOverviews(scopeType?: 'FILE' | 'SUBJECT'): Promise<OverviewCacheRecord[]> {
     await this.ensureSql()
-    const rows = await this.sql.select<Row>(`SELECT scope_type,scope_id,revision_key,schema_version,title,
-      outline_markdown,summary_markdown,outline_generated_at,summary_generated_at,
-      input_fingerprint,status,error_code,error_detail,updated_at
-      FROM ai_overview_cache WHERE user_id=$1 AND device_id=$2 ${scopeType ? 'AND scope_type=$3' : ''}`,
-    scopeType ? [this.userId,this.serverDeviceId,scopeType] : [this.userId,this.serverDeviceId])
-    const records = rows.map(fromRow).filter((r): r is OverviewCacheRecord => r !== null)
-    return Promise.all(records.map(record => this.hydrateSyncStatus(record)))
+    const params = scopeType ? [this.userId, this.serverDeviceId, scopeType] : [this.userId, this.serverDeviceId]
+    const scopeClause = scopeType ? 'AND scope_type=$3' : ''
+    const [cacheRows, outboxRows, stateRows] = await Promise.all([
+      this.sql.select<Row>(`SELECT scope_type,scope_id,revision_key,schema_version,title,
+        outline_markdown,summary_markdown,outline_generated_at,summary_generated_at,
+        input_fingerprint,status,error_code,error_detail,updated_at
+        FROM ai_overview_cache WHERE user_id=$1 AND device_id=$2 ${scopeClause}`, params),
+      this.sql.select<OutboxRow>(`SELECT client_write_id,scope_type,scope_id,revision_key,state,intent_json,request_json,error_code,created_at,updated_at
+        FROM overview_sync_outbox WHERE user_id=$1 AND device_id=$2 ${scopeClause}
+        ORDER BY created_at ASC`, params),
+      this.sql.select<StateRow & { scope_type: 'FILE' | 'SUBJECT'; scope_id: string; revision_key: string }>(
+        `SELECT scope_type,scope_id,revision_key,state_json
+        FROM overview_sync_states WHERE user_id=$1 AND device_id=$2 ${scopeClause}`, params),
+    ])
+
+    const records = cacheRows.map(fromRow).filter((r): r is OverviewCacheRecord => r !== null)
+    if (records.length === 0) return []
+
+    const outboxByKey = new Map<string, OverviewOutboxRecord[]>()
+    for (const row of outboxRows) {
+      const intent = outboxFromRow(row)
+      const key = `${row.scope_type}\0${row.scope_id}\0${row.revision_key}`
+      const list = outboxByKey.get(key)
+      if (list) list.push(intent)
+      else outboxByKey.set(key, [intent])
+    }
+
+    const stateByKey = new Map<string, OverviewSyncState>()
+    for (const row of stateRows) {
+      const state = parse<OverviewSyncState>(row.state_json)
+      if (state) stateByKey.set(`${row.scope_type}\0${row.scope_id}\0${row.revision_key}`, state)
+    }
+
+    return records.map((record) => {
+      const key = `${record.scopeType}\0${record.scopeId}\0${record.revisionKey}`
+      return this.attachSyncStatus(record, outboxByKey.get(key) ?? [], stateByKey.get(key) ?? null)
+    })
   }
 
   async listOverviewOutbox(): Promise<OverviewOutboxRecord[]> {

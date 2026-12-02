@@ -8,6 +8,7 @@ import type { KnowledgeBlockView } from '@/api/useKnowledgeApi'
 import type { NoteView } from '@/api/useNoteApi'
 import {
   clearAllStructuredResources,
+  clearSyncedStructuredResources,
   listStructuredResources,
   readStructuredResource,
   readStructuredResourceRaw,
@@ -1301,12 +1302,19 @@ export class LocalRepository {
       )
       const pending = mutationRows.map(mutationFromRow)
       const pendingKeys = new Set(pending.map((item) => resourceKey(item.resourceType, item.resourceId)))
+      const draftRows = await database.select<{ local_source_id: string }>(
+        `SELECT local_source_id FROM local_source_drafts WHERE user_id = $1 AND state = 'DRAFT'`,
+        [this.userId],
+      )
+      for (const draftRow of draftRows) {
+        pendingKeys.add(resourceKey('SOURCE', draftRow.local_source_id))
+      }
 
       const preserved = (await listStructuredResources<unknown>(database, this.userId, undefined, true))
-        .filter((item) => pendingKeys.has(resourceKey(item.resourceType, item.id)))
+        .filter((item) => item.resourceType !== 'ASSET' && pendingKeys.has(resourceKey(item.resourceType, item.id)))
       const replacement = [
         ...snapshot
-          .filter((item) => !pendingKeys.has(resourceKey(item.resourceType, item.resourceId)))
+          .filter((item) => item.resourceType !== 'ASSET' && !pendingKeys.has(resourceKey(item.resourceType, item.resourceId)))
           .map((item) => ({
             resourceType: item.resourceType,
             resourceId: item.resourceId,
@@ -1325,7 +1333,7 @@ export class LocalRepository {
         })),
       ]
 
-      await clearAllStructuredResources(database, this.userId)
+      await clearSyncedStructuredResources(database, this.userId)
       for (const item of replacement) {
         await upsertStructuredResource(database, this.userId, item.resourceType, item.resourceId, item.value, {
           version: item.version,
@@ -1348,6 +1356,11 @@ export class LocalRepository {
       await database.execute('DELETE FROM ai_overview_cache WHERE user_id = $1 AND device_id = $2', [this.userId, this.serverDeviceId])
       await database.execute('DELETE FROM overview_sync_states WHERE user_id = $1 AND device_id = $2', [this.userId, this.serverDeviceId])
       await database.execute('DELETE FROM overview_sync_outbox WHERE user_id = $1 AND device_id = $2', [this.userId, this.serverDeviceId])
+      await database.execute('DELETE FROM local_source_drafts WHERE user_id = $1 AND device_id = $2', [this.userId, this.serverDeviceId])
+      await database.execute('DELETE FROM local_asset_sync_jobs WHERE user_id = $1 AND device_id = $2', [this.userId, this.serverDeviceId])
+      await database.execute('DELETE FROM local_parsed_documents WHERE user_id = $1 AND device_id = $2', [this.userId, this.serverDeviceId])
+      await database.execute('DELETE FROM document_processing_jobs WHERE user_id = $1 AND device_id = $2', [this.userId, this.serverDeviceId])
+      await database.execute('DELETE FROM pomodoro_timer_state WHERE user_id = $1 AND device_id = $2', [this.userId, this.serverDeviceId])
       await database.execute(
         `INSERT INTO sync_metadata (user_id, device_id, cursor, focus_sync_seq, review_sync_seq, reset_required, schema_version)
          VALUES ($1, $2, NULL, NULL, NULL, 1, $3)

@@ -694,6 +694,106 @@ export class ReviewRepository {
     )
   }
 
+  async markRemotePresenceFlag(
+    userId: string,
+    deviceId: string,
+    kbId: string,
+    subjectId: string,
+    serverKbVersion: number,
+  ): Promise<void> {
+    const nowIso = new Date().toISOString()
+    await this.db.execute(
+      `INSERT INTO review_states (
+         user_id, device_id, knowledge_block_id, subject_id,
+         local_revision, server_knowledge_block_version, content_hash,
+         history_imported, is_presence_marker, has_state, updated_at
+       ) VALUES (?, ?, ?, ?, 0, ?, '', 0, 1, 0, ?)
+       ON CONFLICT(user_id, device_id, knowledge_block_id) DO UPDATE SET
+         is_presence_marker = 1,
+         server_knowledge_block_version = MAX(review_states.server_knowledge_block_version, excluded.server_knowledge_block_version)`,
+      [userId, deviceId, kbId, subjectId, serverKbVersion, nowIso],
+    )
+  }
+
+  async listActiveBlocksNeedingPresenceSync(
+    userId: string,
+    deviceId: string,
+    candidateBlockIds: string[],
+  ): Promise<Array<{ id: string; subjectId: string; version: number }>> {
+    const uniqueIds = [...new Set(candidateBlockIds)]
+    if (!uniqueIds.length) return []
+    const results: Array<{ id: string; subjectId: string; version: number }> = []
+    const chunkSize = 400
+    for (let index = 0; index < uniqueIds.length; index += chunkSize) {
+      const chunk = uniqueIds.slice(index, index + chunkSize)
+      const placeholders = chunk.map(() => '?').join(', ')
+      const rows = await this.db.select<{ knowledge_block_id: string; subject_id: string | null; version: number }>(
+        `SELECT kb.knowledge_block_id, kb.subject_id, kb.version
+         FROM knowledge_blocks kb
+         INNER JOIN subjects s
+           ON s.user_id = kb.user_id AND s.subject_id = kb.subject_id AND s.deleted_at IS NULL
+         INNER JOIN review_states rs
+           ON rs.user_id = kb.user_id AND rs.device_id = ? AND rs.knowledge_block_id = kb.knowledge_block_id
+         WHERE kb.user_id = ?
+           AND kb.deleted_at IS NULL
+           AND kb.knowledge_block_id IN (${placeholders})
+           AND rs.is_presence_marker = 1`,
+        [deviceId, userId, ...chunk],
+      )
+      for (const row of rows) {
+        if (typeof row.subject_id === 'string' && row.subject_id) {
+          results.push({ id: row.knowledge_block_id, subjectId: row.subject_id, version: Number(row.version ?? 0) })
+        }
+      }
+    }
+    return results
+  }
+
+  async listActiveBlocksWithoutReviewState(
+    userId: string,
+    deviceId: string,
+    candidateBlockIds: string[],
+  ): Promise<Array<{ id: string; subjectId: string; version: number }>> {
+    const uniqueIds = [...new Set(candidateBlockIds)]
+    if (!uniqueIds.length) return []
+    const results: Array<{ id: string; subjectId: string; version: number }> = []
+    const chunkSize = 400
+    for (let index = 0; index < uniqueIds.length; index += chunkSize) {
+      const chunk = uniqueIds.slice(index, index + chunkSize)
+      const placeholders = chunk.map(() => '?').join(', ')
+      const rows = await this.db.select<{ knowledge_block_id: string; subject_id: string | null; version: number }>(
+        `SELECT kb.knowledge_block_id, kb.subject_id, kb.version
+         FROM knowledge_blocks kb
+         INNER JOIN subjects s
+           ON s.user_id = kb.user_id AND s.subject_id = kb.subject_id AND s.deleted_at IS NULL
+         LEFT JOIN review_states rs
+           ON rs.user_id = kb.user_id AND rs.device_id = ? AND rs.knowledge_block_id = kb.knowledge_block_id
+         WHERE kb.user_id = ?
+           AND kb.deleted_at IS NULL
+           AND kb.knowledge_block_id IN (${placeholders})
+           AND (
+             rs.knowledge_block_id IS NULL
+             OR (
+               COALESCE(rs.history_imported, 0) = 0
+               AND COALESCE(rs.has_state, 0) = 0
+               AND COALESCE(rs.is_presence_marker, 0) = 0
+               AND NOT EXISTS (
+                 SELECT 1 FROM review_lifecycle_commands c
+                 WHERE c.user_id = rs.user_id AND c.device_id = rs.device_id AND c.knowledge_block_id = rs.knowledge_block_id
+               )
+             )
+           )`,
+        [deviceId, userId, ...chunk],
+      )
+      for (const row of rows) {
+        if (typeof row.subject_id === 'string' && row.subject_id) {
+          results.push({ id: row.knowledge_block_id, subjectId: row.subject_id, version: Number(row.version ?? 0) })
+        }
+      }
+    }
+    return results
+  }
+
   async hasUnresolvedCoreMutation(
     tx: LocalSqlDatabase,
     userId: string,

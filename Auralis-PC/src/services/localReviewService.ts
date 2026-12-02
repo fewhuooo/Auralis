@@ -491,7 +491,7 @@ export class LocalReviewService {
   private async pendingRows(tx: LocalSqlDatabase, userId: string, deviceId: string, kbId: string): Promise<LocalReviewIntent[]> {
     const rows = await tx.select<LocalReviewIntentRow>(
       `SELECT * FROM local_review_intents WHERE user_id = ? AND device_id = ? AND knowledge_block_id = ?
-       AND status IN ('pending', 'inflight', 'error') ORDER BY created_at ASC, client_command_id ASC`,
+       AND status IN ('pending', 'inflight', 'conflict', 'error') ORDER BY created_at ASC, client_command_id ASC`,
       [userId, deviceId, kbId],
     )
     return rows.map(parseLocalReviewIntentRow)
