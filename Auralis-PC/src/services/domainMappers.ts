@@ -266,7 +266,10 @@ export function mapSubjectView(view: SubjectDtoLike, counts: Pick<SubjectModel, 
     createdAt: view.createdAt,
     updatedAt: view.updatedAt,
     deletedAt: view.deletedAt ?? null,
-    ...counts,
+    ...(counts.blockCount !== undefined ? { blockCount: counts.blockCount } : {}),
+    ...(counts.fileCount !== undefined ? { fileCount: counts.fileCount } : {}),
+    ...(counts.taskCount !== undefined ? { taskCount: counts.taskCount } : {}),
+    ...(counts.noteCount !== undefined ? { noteCount: counts.noteCount } : {}),
   }
 }
 

@@ -9,8 +9,8 @@
       <header v-if="!props.embedded" class="subject-stats__header" :data-range="days">
         <div class="subject-stats__title-wrap">
           <div class="subject-stats__title-row">
-            <h2>学科统计</h2>
-            <span class="subject-stats__range-badge">近 {{ days }} 天</span>
+            <h2>{{ t({ 'zh-CN': '学科统计', en: 'Subject statistics', ja: '科目の統計' }) }}</h2>
+            <span class="subject-stats__range-badge">{{ t({ 'zh-CN': '近 {days} 天', en: 'Last {days} days', ja: '直近 {days} 日間' }, { days }) }}</span>
           </div>
         </div>
       </header>
@@ -18,28 +18,28 @@
       <!-- 状态与异常提示 -->
       <div v-if="isSubjectStatsLoading && !stats" class="subject-stats__notice" role="status">
         <div class="subject-stats__spinner"></div>
-        <span>正在加载学科统计…</span>
+        <span>{{ t({ 'zh-CN': '正在加载学科统计…', en: 'Loading subject statistics…', ja: '科目の統計を読み込み中…' }) }}</span>
       </div>
       <div v-else-if="subjectStatsError && !stats" class="subject-stats__notice subject-stats__notice--error" role="alert">
         <span>{{ subjectStatsError }}</span>
-        <button type="button" @click="reload">重试</button>
+        <button type="button" @click="reload">{{ t({ 'zh-CN': '重试', en: 'Retry', ja: '再試行' }) }}</button>
       </div>
       <template v-else-if="stats">
         <div class="subject-stats__stage">
           <div v-if="reviewSyncError" class="subject-stats__notice" role="status">{{ reviewSyncError }}</div>
         <div v-if="stats?.historyCoverage === 'INCOMPLETE'" class="subject-stats__notice" role="status">
-          当前设备历史复习记录未完全同步，趋势图仅统计当前已有记录。
+          {{ t({ 'zh-CN': '当前设备历史复习记录未完全同步，趋势图仅统计当前已有记录。', en: 'Review history on this device is not fully synced yet. The trend chart only includes locally available records.', ja: 'この端末の復習履歴はまだ完全に同期されていません。推移グラフには現在保存されている記録のみが表示されます。' }) }}
         </div>
         <div v-if="(stats?.pendingReviewCommandCount ?? 0) > 0" class="subject-stats__notice" role="status">
-          {{ stats?.pendingReviewCommandCount ?? 0 }} 条复习记录已保存在本地，等待联网同步。
+          {{ t({ 'zh-CN': '{count} 条复习记录已保存在本地，等待联网同步。', en: '{count} review records saved locally, waiting to sync online.', ja: '{count} 件の復習記録がローカルに保存され、オンライン同期を待機しています。' }, { count: stats?.pendingReviewCommandCount ?? 0 }) }}
         </div>
         <div v-if="subjectStatsError" class="subject-stats__notice subject-stats__notice--error" role="alert">
-          <span>统计刷新失败，当前显示上次成功的数据：{{ subjectStatsError }}</span>
-          <button type="button" @click="reload">重试</button>
+          <span>{{ t({ 'zh-CN': '统计刷新失败，当前显示上次成功的数据：{error}', en: 'Failed to refresh statistics. Showing last loaded data: {error}', ja: '統計の更新に失敗しました。前回のデータを表示しています：{error}' }, { error: subjectStatsError }) }}</span>
+          <button type="button" @click="reload">{{ t({ 'zh-CN': '重试', en: 'Retry', ja: '再試行' }) }}</button>
         </div>
 
         <!-- 第一级：学科掌握度与即时行动 -->
-        <section class="subject-stats__section subject-stats__section--hero" aria-label="学科掌握度">
+        <section class="subject-stats__section subject-stats__section--hero" :aria-label="t({ 'zh-CN': '学科掌握度', en: 'Subject mastery', ja: '科目の習熟度' })">
           <div class="subject-stats__hero-card">
             <!-- 左侧：掌握度核心 -->
             <div class="subject-stats__hero-mastery">
@@ -55,17 +55,17 @@
                   >
                     {{ currentSubjectName }}
                   </strong>
-                  <span class="subject-stats__subject-meta">知识库 {{ stats.overview.activeKnowledgeBlockCount }} 个知识块 · 资料 {{ displayedMaterialCount }} 份</span>
+                  <span class="subject-stats__subject-meta">{{ t({ 'zh-CN': '知识库 {blocks} 个知识块 · 资料 {materials} 份', en: 'Knowledge base: {blocks} blocks · {materials} materials', ja: '知識庫 {blocks} 件 · 資料 {materials} 件' }, { blocks: stats.overview.activeKnowledgeBlockCount, materials: displayedMaterialCount }) }}</span>
                 </div>
               </div>
 
-              <div v-else class="subject-stats__card-eyebrow">学科掌握度</div>
+              <div v-else class="subject-stats__card-eyebrow">{{ t({ 'zh-CN': '学科掌握度', en: 'Subject mastery', ja: '科目の習熟度' }) }}</div>
 
               <div class="subject-stats__mastery-display">
                 <span class="subject-stats__mastery-val">{{ displayedMasteredPercent }}<small>%</small></span>
                 <div class="subject-stats__mastery-text-group">
                   <span class="subject-stats__mastery-fraction">
-                    已掌握 <strong>{{ stats.overview.masteredCount }}</strong> / {{ stats.overview.activeKnowledgeBlockCount }} 知识块
+                    {{ t({ 'zh-CN': '已掌握', en: 'Mastered', ja: '習得済み' }) }} <strong>{{ stats.overview.masteredCount }}</strong> {{ t({ 'zh-CN': '/ {total} 知识块', en: '/ {total} blocks', ja: '/ {total} 件' }, { total: stats.overview.activeKnowledgeBlockCount }) }}
                   </span>
                 </div>
               </div>
@@ -86,15 +86,15 @@
                 <div class="subject-stats__bar-legend">
                   <span class="subject-stats__legend-item">
                     <i class="subject-stats__legend-dot subject-stats__legend-dot--new"></i>
-                    待学习 {{ masteryProportions.pendingPct }}%
+                    {{ t({ 'zh-CN': '待学习 {pct}%', en: 'To learn {pct}%', ja: '未学習 {pct}%' }, { pct: masteryProportions.pendingPct }) }}
                   </span>
                   <span class="subject-stats__legend-item">
                     <i class="subject-stats__legend-dot subject-stats__legend-dot--due"></i>
-                    复习中 {{ masteryProportions.reviewingPct }}%
+                    {{ t({ 'zh-CN': '复习中 {pct}%', en: 'Reviewing {pct}%', ja: '復習中 {pct}%' }, { pct: masteryProportions.reviewingPct }) }}
                   </span>
                   <span class="subject-stats__legend-item">
                     <i class="subject-stats__legend-dot subject-stats__legend-dot--mastered"></i>
-                    已掌握 {{ masteryProportions.masteredPct }}%
+                    {{ t({ 'zh-CN': '已掌握 {pct}%', en: 'Mastered {pct}%', ja: '習得済み {pct}%' }, { pct: masteryProportions.masteredPct }) }}
                   </span>
                 </div>
               </div>
@@ -116,9 +116,9 @@
                     </div>
                     <div class="subject-stats__action-meta">
                       <div class="subject-stats__action-title-row">
-                        <span class="subject-stats__action-title">复习中</span>
+                        <span class="subject-stats__action-title">{{ t({ 'zh-CN': '复习中', en: 'Reviewing', ja: '復習中' }) }}</span>
                         <span v-if="stats.overview.dueReviewCount > 0" class="subject-stats__action-tag subject-stats__action-tag--urgent">
-                          今日到期 {{ stats.overview.dueReviewCount }}
+                          {{ t({ 'zh-CN': '今日到期 {count}', en: 'Due today {count}', ja: '今日期限 {count}' }, { count: stats.overview.dueReviewCount }) }}
                         </span>
                       </div>
                     </div>
@@ -140,7 +140,7 @@
                       <IconBook2 :size="16" :stroke-width="1.75" />
                     </div>
                     <div class="subject-stats__action-meta">
-                      <span class="subject-stats__action-title">待学习</span>
+                      <span class="subject-stats__action-title">{{ t({ 'zh-CN': '待学习', en: 'To learn', ja: '未学習' }) }}</span>
                     </div>
                   </div>
                   <div class="subject-stats__action-right">
@@ -160,7 +160,7 @@
                       <IconRosetteDiscountCheck :size="16" :stroke-width="1.75" />
                     </div>
                     <div class="subject-stats__action-meta">
-                      <span class="subject-stats__action-title">已掌握</span>
+                      <span class="subject-stats__action-title">{{ t({ 'zh-CN': '已掌握', en: 'Mastered', ja: '習得済み' }) }}</span>
                     </div>
                   </div>
                   <div class="subject-stats__action-right">
@@ -178,12 +178,12 @@
           <div class="subject-stats__trend-card">
             <div class="subject-stats__trend-head">
               <div class="subject-stats__trend-title-row">
-                <h3 id="subject-stats-trend" class="subject-stats__card-title">学习走势</h3>
+                <h3 id="subject-stats-trend" class="subject-stats__card-title">{{ t({ 'zh-CN': '学习走势', en: 'Study trend', ja: '学習の推移' }) }}</h3>
                 <span class="subject-stats__trend-summary">
-                  今日活跃 {{ todayActivityCount }} · 近 {{ displayedDaysCount }} 天复习 {{ totals.events }} · 完成学习 {{ totals.learningCompletions }}
+                  {{ t({ 'zh-CN': '今日活跃 {today} · 近 {days} 天复习 {reviews} · 完成学习 {learned}', en: 'Active today {today} · {days}d reviews {reviews} · Learned {learned}', ja: '今日の学習 {today} · 直近 {days} 日の復習 {reviews} · 新規学習 {learned}' }, { today: todayActivityCount, days: displayedDaysCount, reviews: totals.events, learned: totals.learningCompletions }) }}
                 </span>
               </div>
-              <div class="subject-stats__range-toggle" role="group" aria-label="统计时间范围">
+              <div class="subject-stats__range-toggle" role="group" :aria-label="t({ 'zh-CN': '统计时间范围', en: 'Time range', ja: '集計期間' })">
                 <button
                   type="button"
                   class="subject-stats__range-btn"
@@ -191,7 +191,7 @@
                   :aria-pressed="days === 7"
                   @click="days = 7"
                 >
-                  7 天
+                  {{ t({ 'zh-CN': '7 天', en: '7 days', ja: '7 日間' }) }}
                 </button>
                 <button
                   type="button"
@@ -200,12 +200,12 @@
                   :aria-pressed="days === 30"
                   @click="days = 30"
                 >
-                  30 天
+                  {{ t({ 'zh-CN': '30 天', en: '30 days', ja: '30 日間' }) }}
                 </button>
               </div>
             </div>
 
-            <div class="subject-stats__chart-shell" role="img" :aria-label="`近 ${displayedDaysCount} 天每日学习折线趋势`">
+            <div class="subject-stats__chart-shell" role="img" :aria-label="t({ 'zh-CN': '近 {days} 天每日学习折线趋势', en: 'Daily study trend chart for the last {days} days', ja: '直近 {days} 日間の日別学習推移グラフ' }, { days: displayedDaysCount })">
               <div class="subject-stats__chart-body">
                 <div class="subject-stats__y-axis" aria-hidden="true">
                   <span>{{ chartGeometry.maxVal }}</span>
@@ -311,7 +311,7 @@
                     }"
                     :style="{ left: `${point.xPct}%` }"
                   >
-                    {{ isDateToday(point.day.date) ? '今天' : shortDate(point.day.date) }}
+                    {{ isDateToday(point.day.date) ? t({ 'zh-CN': '今天', en: 'Today', ja: '今日' }) : shortDate(point.day.date) }}
                   </span>
                 </template>
               </div>
@@ -320,14 +320,14 @@
         </section>
 
         <!-- 第三级：左下角资料卡片 + 右下角关联任务与数量总结 -->
-        <section class="subject-stats__section" aria-label="资料与任务概况">
+        <section class="subject-stats__section" :aria-label="t({ 'zh-CN': '资料与任务概况', en: 'Materials and tasks overview', ja: '資料とタスクの概要' })">
           <div class="subject-stats__support-grid">
             <!-- 左下：学习资料卡片 -->
             <div class="subject-stats__support-card">
               <div class="subject-stats__support-card-head">
                 <div class="subject-stats__support-title-group">
-                  <span class="subject-stats__support-title">学习资料</span>
-                  <span class="subject-stats__support-count">{{ displayedMaterialCount }} 份</span>
+                  <span class="subject-stats__support-title">{{ t({ 'zh-CN': '学习资料', en: 'Study materials', ja: '学習資料' }) }}</span>
+                  <span class="subject-stats__support-count">{{ t({ 'zh-CN': '{count} 份', en: '{count}', ja: '{count} 件' }, { count: displayedMaterialCount }) }}</span>
                 </div>
                 <button
                   v-if="props.embedded"
@@ -336,7 +336,7 @@
                   @click="emit('request-import')"
                 >
                   <IconPlus :size="13" :stroke-width="2.1" />
-                  <span>导入</span>
+                  <span>{{ t({ 'zh-CN': '导入', en: 'Import', ja: '取り込む' }) }}</span>
                 </button>
               </div>
 
@@ -358,13 +358,13 @@
                       v-if="file.ingestionStatus === 'FAILED'"
                       class="subject-stats__file-status is-failed"
                     >
-                      失败
+                      {{ t({ 'zh-CN': '失败', en: 'Failed', ja: '失敗' }) }}
                     </span>
                     <span
                       v-else-if="file.ingestionStatus && file.ingestionStatus !== 'READY'"
                       class="subject-stats__file-status is-processing"
                     >
-                      解析中
+                      {{ t({ 'zh-CN': '解析中', en: 'Parsing', ja: '解析中' }) }}
                     </span>
                   </div>
                   <span class="subject-stats__file-name">{{ file.name }}</span>
@@ -374,11 +374,11 @@
 
               <div v-else-if="sourcesHydrationError" class="subject-stats__card-error" role="alert">
                 <span>{{ sourcesHydrationError }}</span>
-                <button type="button" class="subject-stats__card-retry" @click="reload">重试</button>
+                <button type="button" class="subject-stats__card-retry" @click="reload">{{ t({ 'zh-CN': '重试', en: 'Retry', ja: '再試行' }) }}</button>
               </div>
 
               <div v-else-if="isHydratingCollections && displayedMaterialCount > 0" class="subject-stats__card-empty">
-                正在载入学习资料…
+                {{ t({ 'zh-CN': '正在载入学习资料…', en: 'Loading study materials…', ja: '学習資料を読み込み中…' }) }}
               </div>
 
               <button
@@ -388,21 +388,21 @@
                 @click="emit('request-import')"
               >
                 <IconPlus :size="15" :stroke-width="2" />
-                <span>导入学习资料</span>
+                <span>{{ t({ 'zh-CN': '导入学习资料', en: 'Import study material', ja: '学習資料を取り込む' }) }}</span>
               </button>
 
-              <div v-else class="subject-stats__card-empty">暂无学习资料</div>
+              <div v-else class="subject-stats__card-empty">{{ t({ 'zh-CN': '暂无学习资料', en: 'No study materials yet', ja: '学習資料がありません' }) }}</div>
             </div>
 
             <!-- 右下：关联任务与数量总结 -->
             <div class="subject-stats__support-card">
               <div class="subject-stats__support-card-head">
-                <span class="subject-stats__support-title">关联任务</span>
+                <span class="subject-stats__support-title">{{ t({ 'zh-CN': '关联任务', en: 'Linked tasks', ja: '関連タスク' }) }}</span>
                 <div class="subject-stats__task-head-right">
                   <span v-if="totalTasks > 0" class="subject-stats__support-badge">
-                    {{ stats.overview.doneTaskCount }} / {{ totalTasks }} 已完成
+                    {{ t({ 'zh-CN': '{done} / {total} 已完成', en: '{done} / {total} done', ja: '{done} / {total} 完了' }, { done: stats.overview.doneTaskCount, total: totalTasks }) }}
                   </span>
-                  <span v-else class="subject-stats__support-badge">0 项</span>
+                  <span v-else class="subject-stats__support-badge">{{ t({ 'zh-CN': '0 项', en: '0 tasks', ja: '0 件' }) }}</span>
                   <svg class="subject-stats__ring-svg" viewBox="0 0 18 18" aria-hidden="true">
                     <circle cx="9" cy="9" r="6" class="subject-stats__ring-track" />
                     <circle
@@ -418,11 +418,11 @@
               </div>
 
               <div v-if="totalTasks > 0" class="subject-stats__task-summary-bar">
-                <span>进行中 {{ stats.overview.inProgressTaskCount }}</span>
+                <span>{{ t({ 'zh-CN': '进行中 {count}', en: 'In progress {count}', ja: '進行中 {count}' }, { count: stats.overview.inProgressTaskCount }) }}</span>
                 <span class="subject-stats__summary-dot">·</span>
-                <span>待办 {{ stats.overview.todoTaskCount }}</span>
+                <span>{{ t({ 'zh-CN': '待办 {count}', en: 'To do {count}', ja: '未完了 {count}' }, { count: stats.overview.todoTaskCount }) }}</span>
                 <span class="subject-stats__summary-dot">·</span>
-                <span>已完成 {{ stats.overview.doneTaskCount }}</span>
+                <span>{{ t({ 'zh-CN': '已完成 {count}', en: 'Done {count}', ja: '完了 {count}' }, { count: stats.overview.doneTaskCount }) }}</span>
               </div>
 
               <div v-if="taskActionError" class="subject-stats__task-error" role="alert">
@@ -444,7 +444,7 @@
                       'is-locked': isScheduledCompletionLocked(task, taskStore.currentNow),
                     }"
                     :disabled="togglingTaskIds.has(task.id) || isScheduledCompletionLocked(task, taskStore.currentNow)"
-                    :aria-label="isCompletedTask(task) ? `取消完成 ${task.title}` : `完成 ${task.title}`"
+                    :aria-label="isCompletedTask(task) ? t({ 'zh-CN': '取消完成 {title}', en: 'Mark {title} incomplete', ja: '「{title}」を未完了に戻す' }, { title: task.title }) : t({ 'zh-CN': '完成 {title}', en: 'Complete {title}', ja: '「{title}」を完了にする' }, { title: task.title })"
                     @click="toggleSubjectTask(task)"
                   >
                     <IconCheck v-if="isCompletedTask(task)" :size="11" :stroke-width="2.6" />
@@ -465,22 +465,22 @@
 
               <div v-else-if="tasksHydrationError" class="subject-stats__card-error" role="alert">
                 <span>{{ tasksHydrationError }}</span>
-                <button type="button" class="subject-stats__card-retry" @click="reload">重试</button>
+                <button type="button" class="subject-stats__card-retry" @click="reload">{{ t({ 'zh-CN': '重试', en: 'Retry', ja: '再試行' }) }}</button>
               </div>
 
               <div v-else-if="isHydratingCollections && totalTasks > 0" class="subject-stats__card-empty">
-                正在载入关联任务…
+                {{ t({ 'zh-CN': '正在载入关联任务…', en: 'Loading linked tasks…', ja: '関連タスクを読み込み中…' }) }}
               </div>
 
               <div v-else class="subject-stats__task-empty">
-                <span>暂无关联任务</span>
+                <span>{{ t({ 'zh-CN': '暂无关联任务', en: 'No linked tasks yet', ja: '関連タスクがありません' }) }}</span>
                 <button
                   v-if="props.embedded"
                   type="button"
                   class="subject-stats__timeline-link"
                   @click="openTimeline"
                 >
-                  <span>前往排期</span>
+                  <span>{{ t({ 'zh-CN': '前往排期', en: 'Open schedule', ja: '予定を開く' }) }}</span>
                   <IconChevronRight :size="13" :stroke-width="2" />
                 </button>
               </div>
@@ -517,6 +517,7 @@ import {
   IconCheck,
   IconChevronRight,
 } from '@tabler/icons-vue'
+import { t } from '@/i18n'
 import { useStatsStore, type SubjectStatsModel } from '@/store/useStatsStore'
 import { useAuthStore } from '@/store/useAuthStore'
 import { useSubjectStore } from '@/store/useSubjectStore'
@@ -576,7 +577,7 @@ const chartGradientId = `subject-stats-area-${Math.random().toString(36).slice(2
 const TASK_RING_CIRCUMFERENCE = 2 * Math.PI * 6
 
 const currentSubject = computed(() => subjectStore.subjects.find((s) => s.id === props.subjectId))
-const currentSubjectName = computed(() => currentSubject.value?.name || '当前学科')
+const currentSubjectName = computed(() => currentSubject.value?.name || t({ 'zh-CN': '当前学科', en: 'Current subject', ja: '現在の科目' }))
 
 const lastValidStats = ref<SubjectStatsModel | null>(null)
 let lastValidStatsScope: { accountKey: string; loginGeneration: symbol } | null = null
@@ -722,7 +723,18 @@ watch(
 )
 
 const masteryBarTooltipText = computed(() =>
-  `待学习 ${masteryProportions.value.pendingPct}% · 复习中 ${masteryProportions.value.reviewingPct}% · 已掌握 ${masteryProportions.value.masteredPct}%`,
+  t(
+    {
+      'zh-CN': '待学习 {pending}% · 复习中 {reviewing}% · 已掌握 {mastered}%',
+      en: 'To learn {pending}% · Reviewing {reviewing}% · Mastered {mastered}%',
+      ja: '未学習 {pending}% · 復習中 {reviewing}% · 習得済み {mastered}%',
+    },
+    {
+      pending: masteryProportions.value.pendingPct,
+      reviewing: masteryProportions.value.reviewingPct,
+      mastered: masteryProportions.value.masteredPct,
+    },
+  ),
 )
 
 const totals = computed(() => (stats.value?.daily ?? []).reduce((result, day) => ({
@@ -902,7 +914,18 @@ function shouldShowDateLabel(index: number, total: number): boolean {
 }
 
 function formatDayTooltip(day: DailyStatItem): string {
-  return `${day.date} · 复习 ${day.nonSkipReviewEventCount} 次 · 完成学习 ${day.learningCompletionCount} 次`
+  return t(
+    {
+      'zh-CN': '{date} · 复习 {reviews} 次 · 完成学习 {learned} 次',
+      en: '{date} · Reviews {reviews} · Learned {learned}',
+      ja: '{date} · 復習 {reviews} 回 · 学習完了 {learned} 回',
+    },
+    {
+      date: day.date,
+      reviews: day.nonSkipReviewEventCount,
+      learned: day.learningCompletionCount,
+    },
+  )
 }
 
 function isDateToday(dateStr: string): boolean {
@@ -935,11 +958,11 @@ function formatFileMeta(file: { fileSize?: number; updatedAt?: string; createdAt
 
 function taskMetaLabel(task: Task): string {
   if (isCompletedTask(task)) return ''
-  if (task.status === 'learning') return '进行中'
+  if (task.status === 'learning') return t({ 'zh-CN': '进行中', en: 'In progress', ja: '進行中' })
   if (task.dueAt) {
     const due = new Date(task.dueAt)
     if (!Number.isNaN(due.getTime())) {
-      return `${due.getMonth() + 1}/${due.getDate()} 截止`
+      return t({ 'zh-CN': '{date} 截止', en: 'Due {date}', ja: '期限 {date}' }, { date: `${due.getMonth() + 1}/${due.getDate()}` })
     }
   }
   if (task.startTime) return task.startTime
@@ -966,7 +989,9 @@ async function toggleSubjectTask(task: Task): Promise<void> {
     }
   } catch (error) {
     if (isComponentMounted && loginGeneration === authStore.loginGeneration && props.subjectId === targetSubjectId) {
-      taskActionError.value = error instanceof Error && error.message ? error.message : '任务状态更新失败，请重试'
+      taskActionError.value = error instanceof Error && error.message
+        ? error.message
+        : t({ 'zh-CN': '任务状态更新失败，请重试', en: 'Failed to update task status. Please try again.', ja: 'タスクの状態を更新できませんでした。もう一度お試しください。' })
     }
   } finally {
     togglingTaskIds.value.delete(task.id)
@@ -1064,12 +1089,12 @@ async function hydrateLocalCollections(): Promise<void> {
     const sourcesError = sourcesResult.status === 'rejected'
       ? (sourcesResult.reason instanceof Error && sourcesResult.reason.message
         ? sourcesResult.reason.message
-        : '学习资料加载失败')
+        : t({ 'zh-CN': '学习资料加载失败', en: 'Failed to load study materials', ja: '学習資料を読み込めませんでした' }))
       : null
     const tasksError = tasksResult.status === 'rejected'
       ? (tasksResult.reason instanceof Error && tasksResult.reason.message
         ? tasksResult.reason.message
-        : '关联任务加载失败')
+        : t({ 'zh-CN': '关联任务加载失败', en: 'Failed to load linked tasks', ja: '関連タスクを読み込めませんでした' }))
       : (taskStore.lastError || null)
     if (sourcesError || tasksError) {
       console.warn('[SubjectStatsPane] Local collection hydration error:', { sourcesError, tasksError })

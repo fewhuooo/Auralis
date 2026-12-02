@@ -40,7 +40,7 @@
               type="text"
               :disabled="saving"
               :placeholder="t({ 'zh-CN': '输入学科名称（必填）', en: 'Subject name (required)', ja: '科目名を入力（必須）' })"
-              maxlength="20"
+              maxlength="120"
               required
               class="popover-name-input"
             />
@@ -55,7 +55,7 @@
               v-model="form.description"
               :disabled="saving"
               :placeholder="t({ 'zh-CN': '补充研究方向或课程简述（可选）', en: 'Optional brief description…', ja: '科目の概要を入力（任意）…' })"
-              maxlength="100"
+              maxlength="2000"
               rows="2"
               class="popover-textarea"
             ></textarea>
@@ -314,6 +314,10 @@ const initForm = () => {
 watch(
   () => [props.subjectData, props.anchor],
   (_next, prev) => {
+    if (prev && props.modelValue && isEdit.value && props.subjectData?.id && form.value.id === props.subjectData.id) {
+      form.value.version = props.subjectData.version ?? 0
+      return
+    }
     initForm()
     if (prev && props.modelValue) {
       focusNameInput()

@@ -14,7 +14,7 @@ import { useSourceStore } from '@/store/useSourceStore'
 import { useSyncStore } from '@/store/useSyncStore'
 import { uuidv7 } from '@/utils/uuid'
 import { createStableMutation } from '@/services/offlineWritePolicy'
-import { publishProjectionChange, subscribeProjectionChange } from '@/services/localProjectionEvents'
+import { publishProjectionChange, subscribeProjectionChange, type RejectedSubjectCreate } from '@/services/localProjectionEvents'
 import { beginOverviewScopeDeletion, cancelOverviewScopeDeletion, completeOverviewScopeDeletion } from '@/services/overviewRepository'
 
 export type Subject = SubjectModel
@@ -32,45 +32,50 @@ interface AuthScopeSnapshot {
   serverDeviceId: string
 }
 
-function captureAuthScope(): AuthScopeSnapshot {
-  const authStore = useAuthStore()
-  if (!authStore.user?.id || !authStore.serverDeviceId) {
-    throw new Error('Subjects require an authenticated user and device')
-  }
-  return {
-    loginGeneration: authStore.loginGeneration,
-    userId: authStore.user.id,
-    serverDeviceId: authStore.serverDeviceId,
-  }
-}
-
-function isCurrentAuthScope(scope: AuthScopeSnapshot): boolean {
-  const authStore = useAuthStore()
-  return authStore.loginGeneration === scope.loginGeneration
-    && authStore.user?.id === scope.userId
-    && authStore.serverDeviceId === scope.serverDeviceId
-}
-
 function scheduleSync(): void {
   useSyncStore().requestBackgroundSync('write')
 }
 
 export const useSubjectStore = defineStore('subject', () => {
+  const authStore = useAuthStore()
   const subjects = ref<Subject[]>([])
   const activeSubjectId = ref<string | null>(null)
   const isLoading = ref(false)
+  const hasLoaded = ref(false)
+  const rejectedSubjectCreates = ref<RejectedSubjectCreate[]>([])
   const lastError = ref<string | null>(null)
   let activeHydrationPromise: Promise<void> | null = null
   let hydrationDirty = false
+  let loadedScopeKey: string | null = null
   const sourceStore = useSourceStore()
 
-  watch(() => useAuthStore().loginGeneration, () => {
+  function captureAuthScope(): AuthScopeSnapshot {
+    if (!authStore.user?.id || !authStore.serverDeviceId) {
+      throw new Error('Subjects require an authenticated user and device')
+    }
+    return {
+      loginGeneration: authStore.loginGeneration,
+      userId: authStore.user.id,
+      serverDeviceId: authStore.serverDeviceId,
+    }
+  }
+
+  function isCurrentAuthScope(scope: AuthScopeSnapshot): boolean {
+    return authStore.loginGeneration === scope.loginGeneration
+      && authStore.user?.id === scope.userId
+      && authStore.serverDeviceId === scope.serverDeviceId
+  }
+
+  watch(() => authStore.loginGeneration, () => {
     subjects.value = []
     activeSubjectId.value = null
     sourceStore.clearActiveSourceFiles()
     isLoading.value = false
+    hasLoaded.value = false
+    rejectedSubjectCreates.value = []
     lastError.value = null
     hydrationDirty = false
+    loadedScopeKey = null
     activeHydrationPromise = null
   }, { flush: 'sync' })
 
@@ -128,11 +133,10 @@ export const useSubjectStore = defineStore('subject', () => {
       hydrationDirty = true
       return activeHydrationPromise
     }
-    const startingGeneration = useAuthStore().loginGeneration
+    const startingGeneration = authStore.loginGeneration
     const currentPromise = (async () => {
       do {
         hydrationDirty = false
-        const authStore = useAuthStore()
         if (authStore.loginGeneration !== startingGeneration || !authStore.user?.id || !authStore.serverDeviceId) break
         const scope = captureAuthScope()
         // The Subject tombstone is the crash-recovery marker. Repair any child
@@ -146,8 +150,34 @@ export const useSubjectStore = defineStore('subject', () => {
         if (!isCurrentAuthScope(scope)) break
         const nextSubjects = await localSubjects(scope)
         if (!isCurrentAuthScope(scope)) break
+        const scopeKey = `${scope.userId}\u0000${scope.serverDeviceId}`
+        const previousIds = loadedScopeKey === scopeKey ? subjects.value.map((item) => item.id) : []
+        const nextIds = new Set(nextSubjects.map((item) => item.id))
+        const removedIds = previousIds.filter((id) => !nextIds.has(id))
         replaceSubjects(nextSubjects)
-      } while (hydrationDirty && useAuthStore().loginGeneration === startingGeneration)
+        loadedScopeKey = scopeKey
+        hasLoaded.value = true
+        if (removedIds.length > 0) {
+          if (authStore.isAuthenticated) {
+            const reviewStore = useReviewStore()
+            const reviewScopeTicket = reviewStore.captureScopeTicket()
+            for (const removedId of removedIds) {
+              reviewStore.clearDeletedSubject(removedId, reviewScopeTicket)
+            }
+          }
+          const statsStore = useStatsStore()
+          for (const removedId of removedIds) {
+            statsStore.invalidateSubjectStats(removedId)
+            if (activeSubjectId.value === removedId) setActiveSubject(null)
+          }
+          publishProjectionChange({
+            resourceTypes: new Set(),
+            origin: 'subject',
+            suppressSubjectHydration: true,
+            deletedSubjectIds: new Set(removedIds),
+          })
+        }
+      } while (hydrationDirty && authStore.loginGeneration === startingGeneration)
     })()
     activeHydrationPromise = currentPromise
     try {
@@ -164,7 +194,7 @@ export const useSubjectStore = defineStore('subject', () => {
     try {
       await hydrateSubjects()
     } finally {
-      if (useAuthStore().loginGeneration === scope.loginGeneration) {
+      if (authStore.loginGeneration === scope.loginGeneration) {
         isLoading.value = false
       }
     }
@@ -177,9 +207,11 @@ export const useSubjectStore = defineStore('subject', () => {
       subjects.value = []
       activeSubjectId.value = null
       sourceStore.clearActiveSourceFiles()
+      hasLoaded.value = false
+      rejectedSubjectCreates.value = []
+      loadedScopeKey = null
       lastError.value = null
       hydrationDirty = false
-      const authStore = useAuthStore()
       if (authStore.isAuthenticated && authStore.user?.id && authStore.serverDeviceId) {
         void hydrateSubjects().catch((error) => {
           console.warn('[SubjectStore] projection reset refresh skipped', error)
@@ -187,8 +219,10 @@ export const useSubjectStore = defineStore('subject', () => {
       }
       return
     }
+    if (change.rejectedSubjectCreates?.length && authStore.isAuthenticated) {
+      rejectedSubjectCreates.value = [...rejectedSubjectCreates.value, ...change.rejectedSubjectCreates]
+    }
     if (change.origin === 'subject' || change.suppressSubjectHydration) return
-    const authStore = useAuthStore()
     if (!authStore.isAuthenticated || !authStore.user?.id || !authStore.serverDeviceId) return
     if (
       change.resourceTypes.has('SUBJECT')
@@ -280,7 +314,12 @@ export const useSubjectStore = defineStore('subject', () => {
       }),
     })
     if (!isCurrentAuthScope(scope)) return
-    replaceSubjects(subjects.value.map((item) => item.id === subject.id ? mapSubjectView(localView, item) : item))
+    replaceSubjects(subjects.value.map((item) => item.id === subject.id ? mapSubjectView(localView, {
+      blockCount: item.blockCount,
+      fileCount: item.fileCount,
+      taskCount: item.taskCount,
+      noteCount: item.noteCount,
+    }) : item))
     publishProjectionChange({ resourceTypes: new Set(['SUBJECT']), origin: 'subject', subjectId: subject.id })
     scheduleSync()
   }
@@ -296,16 +335,34 @@ export const useSubjectStore = defineStore('subject', () => {
     try {
       const repo = await getLocalRepository(scope.userId, scope.serverDeviceId)
       const existing = await repo.read<SubjectView>('SUBJECT', id)
+      if (!existing || existing.deletedAt !== null) {
+        cancelOverviewScopeDeletion(deletionTicket)
+        if (!isCurrentAuthScope(scope)) return
+        reviewStore.clearDeletedSubject(id, reviewScopeTicket)
+        useStatsStore().invalidateSubjectStats(id)
+        if (activeSubjectId.value === id) setActiveSubject(null)
+        subjects.value = subjects.value.filter((item) => item.id !== id)
+        publishProjectionChange({
+          resourceTypes: new Set(['SUBJECT']),
+          origin: 'subject',
+          subjectId: id,
+          deletedSubjectIds: new Set([id]),
+        })
+        return
+      }
+      const currentVersion = existing.version
       const now = new Date().toISOString()
       const localView: SubjectView = {
-        ...(existing?.value ?? { id, name: subject.name, description: subject.description, iconKey: subject.iconKey }),
-        id, version: subject.version, updatedAt: now, deletedAt: now,
+        ...(existing.value ?? { id, name: subject.name, description: subject.description, iconKey: subject.iconKey }),
+        id, version: currentVersion, updatedAt: now, deletedAt: now,
       }
       if (!isCurrentAuthScope(scope)) throw new Error('OVERVIEW_SCOPE_CHANGED')
       await repo.commitMutation({
-        resourceType: 'SUBJECT', resourceId: id, value: localView, version: subject.version, deletedAt: now,
+        resourceType: 'SUBJECT', resourceId: id, value: localView, version: currentVersion, deletedAt: now,
+        expectedLocalVersion: currentVersion,
+        requireActiveResource: true,
         mutation: createStableMutation({
-          clientMutationId: uuidv7(), resourceType: 'SUBJECT', resourceId: id, mutationType: 'DELETE', baseVersion: subject.version, payload: { id },
+          clientMutationId: uuidv7(), resourceType: 'SUBJECT', resourceId: id, mutationType: 'DELETE', baseVersion: currentVersion, payload: { id },
         }),
       })
       tombstoneCommitted = true
@@ -315,7 +372,12 @@ export const useSubjectStore = defineStore('subject', () => {
       useStatsStore().invalidateSubjectStats(id)
       if (activeSubjectId.value === id) setActiveSubject(null)
       subjects.value = subjects.value.filter((item) => item.id !== id)
-      publishProjectionChange({ resourceTypes: new Set(['SUBJECT']), origin: 'subject', subjectId: id })
+      publishProjectionChange({
+        resourceTypes: new Set(['SUBJECT']),
+        origin: 'subject',
+        subjectId: id,
+        deletedSubjectIds: new Set([id]),
+      })
       try {
         const coordinator = await deletionCoordinator(scope, repo)
         const impacted = await coordinator.markDeletedSubject(id)
@@ -342,18 +404,28 @@ export const useSubjectStore = defineStore('subject', () => {
     await sourceStore.deleteSourceFile(id)
     void loadSubjects().catch((error) => console.warn('[SubjectStore] background subject refresh failed', error))
   }
+  function consumeRejectedSubjectCreates(): RejectedSubjectCreate[] {
+    if (rejectedSubjectCreates.value.length === 0) return []
+    const queued = rejectedSubjectCreates.value
+    rejectedSubjectCreates.value = []
+    return queued
+  }
+
   return {
     subjects,
     activeSubjectId,
     activeSubject,
     activeSourceFiles,
     isLoading,
+    hasLoaded,
+    rejectedSubjectCreates,
     lastError,
     loadSubjects,
     setActiveSubject,
     addSubject,
     updateSubject,
     deleteSubject,
+    consumeRejectedSubjectCreates,
     loadSourceFiles,
     deleteSourceFile,
   }

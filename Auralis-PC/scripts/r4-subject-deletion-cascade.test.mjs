@@ -538,3 +538,295 @@ test('LocalSourceDraftService refuses to promote drafts whose parent subject is 
     sql.close()
   }
 })
+
+test('tombstoneSubjectChildren and removeSubjectOverview purge review SQLite tables and overview_sync_states without touching bystander subjects', async () => {
+  const sql = await createTestSqlDatabase()
+  try {
+    const repo = new LocalRepository('user-f3', 'device-f3', { sql, now: () => now })
+    const overview = new OverviewRepository('user-f3', 'device-f3', { sql, now: () => now })
+    await repo.upsert('KNOWLEDGE_BLOCK', 'kb-del', { id: 'kb-del', subjectId: 'subj-del' }, { version: 1 })
+    await repo.upsert('KNOWLEDGE_BLOCK', 'kb-keep', { id: 'kb-keep', subjectId: 'subj-keep' }, { version: 1 })
+    await overview.saveSubjectOverviewPart({
+      subjectId: 'subj-del',
+      mode: 'ALL',
+      inputFingerprint: 'fp-del',
+      response: { schemaVersion: 2, title: 'Del', outlineMarkdown: '## O', summaryMarkdown: 'S' },
+    })
+    await overview.saveSubjectOverviewPart({
+      subjectId: 'subj-keep',
+      mode: 'ALL',
+      inputFingerprint: 'fp-keep',
+      response: { schemaVersion: 2, title: 'Keep', outlineMarkdown: '## K', summaryMarkdown: 'K' },
+    })
+
+    await sql.execute(
+      `INSERT INTO overview_sync_states (user_id, device_id, scope_type, scope_id, revision_key, state_json, updated_at)
+       VALUES ($1, $2, 'SUBJECT', $3, 'SUBJECT_OVERVIEW', '{}', $4),
+              ($1, $2, 'SUBJECT', $5, 'SUBJECT_OVERVIEW', '{}', $4)`,
+      ['user-f3', 'device-f3', 'subj-del', now, 'subj-keep'],
+    )
+    for (const [kbId, subjId] of [['kb-del', 'subj-del'], ['kb-orphan', 'subj-del'], ['kb-keep', 'subj-keep']]) {
+      await sql.execute(
+        `INSERT INTO review_states (user_id, device_id, knowledge_block_id, subject_id, content_hash, updated_at)
+         VALUES ($1, $2, $3, $4, 'hash', $5)`,
+        ['user-f3', 'device-f3', kbId, subjId, now],
+      )
+      await sql.execute(
+        `INSERT INTO review_lifecycle_reviews (user_id, device_id, knowledge_block_id, review_id, selected_at)
+         VALUES ($1, $2, $3, $4, $5)`,
+        ['user-f3', 'device-f3', kbId, `rev-${kbId}`, now],
+      )
+      await sql.execute(
+        `INSERT INTO review_lifecycle_commands (user_id, device_id, knowledge_block_id, client_command_id, action, occurred_at)
+         VALUES ($1, $2, $3, $4, 'REVIEW_ATTEMPT', $5)`,
+        ['user-f3', 'device-f3', kbId, `cmd-${kbId}`, now],
+      )
+      await sql.execute(
+        `INSERT INTO local_review_intents (client_command_id, user_id, device_id, knowledge_block_id, action, occurred_at, payload_json, created_at)
+         VALUES ($1, $2, $3, $4, 'REVIEW_ATTEMPT', $5, '{}', $5)`,
+        [`intent-${kbId}`, 'user-f3', 'device-f3', kbId, now],
+      )
+    }
+
+    await repo.tombstoneSubjectChildren('subj-del', now)
+    await overview.removeSubjectOverview('subj-del')
+
+    for (const table of ['review_states', 'review_lifecycle_reviews', 'review_lifecycle_commands', 'local_review_intents']) {
+      const delRows = await sql.select(
+        `SELECT knowledge_block_id FROM ${table} WHERE user_id = $1 AND device_id = $2 AND knowledge_block_id IN ('kb-del', 'kb-orphan')`,
+        ['user-f3', 'device-f3'],
+      )
+      assert.equal(delRows.length, 0, `${table} must delete target and orphan knowledge_block rows`)
+      const keepRows = await sql.select(
+        `SELECT knowledge_block_id FROM ${table} WHERE user_id = $1 AND device_id = $2 AND knowledge_block_id = 'kb-keep'`,
+        ['user-f3', 'device-f3'],
+      )
+      assert.equal(keepRows.length, 1, `${table} must preserve bystander rows`)
+    }
+    const delSyncStates = await sql.select(
+      `SELECT scope_id FROM overview_sync_states WHERE user_id = $1 AND device_id = $2 AND scope_type = 'SUBJECT'`,
+      ['user-f3', 'device-f3'],
+    )
+    assert.deepEqual(delSyncStates.map((row) => row.scope_id), ['subj-keep'])
+  } finally {
+    sql.close()
+  }
+})
+
+test('deleted subject projection cleans chat/review/note caches and subjectStore tracks hasLoaded lifecycle', async () => {
+  const { createPinia, setActivePinia } = await import('pinia')
+  const { useAuthStore } = await import('../src/store/useAuthStore.ts')
+  const { useChatStore } = await import('../src/store/useChatStore.ts')
+  const { useReviewStore } = await import('../src/store/useReviewStore.ts')
+  const { useNoteStore } = await import('../src/store/useNoteStore.ts')
+  const { useSubjectStore } = await import('../src/store/useSubjectStore.ts')
+  const { useSyncStore } = await import('../src/store/useSyncStore.ts')
+  const { publishProjectionChange } = await import('../src/services/localProjectionEvents.ts')
+  const { localDb, getLocalRepository } = await import('../src/services/localDb.ts')
+
+  const originalStorageDesc = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  const storageMap = new Map()
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (k) => storageMap.get(String(k)) ?? null,
+      setItem: (k, v) => storageMap.set(String(k), String(v)),
+      removeItem: (k) => storageMap.delete(String(k)),
+      key: (i) => [...storageMap.keys()][i] ?? null,
+      get length() { return storageMap.size },
+    },
+  })
+
+  try {
+    await localDb.init()
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const authStore = useAuthStore()
+    authStore.setSession({
+      user: { id: 'f3-f7-user', email: 'f3-f7@example.test' },
+      tokens: { accessToken: 'tok-f3', refreshToken: 'ref-f3' },
+      sessionId: 'sess-f3',
+      serverDeviceId: 'dev-f3',
+    })
+    useSyncStore().requestBackgroundSync = () => undefined
+
+    const chatStore = useChatStore()
+    const reviewStore = useReviewStore()
+    const noteStore = useNoteStore()
+    const subjectStore = useSubjectStore()
+
+    assert.equal(subjectStore.hasLoaded, false)
+    const repo = await getLocalRepository('f3-f7-user', 'dev-f3')
+    await repo.upsert('SUBJECT', 'subj-del', { id: 'subj-del', name: 'ToDelete' }, { version: 1 })
+    await repo.upsert('SUBJECT', 'subj-keep', { id: 'subj-keep', name: 'ToKeep' }, { version: 1 })
+    await subjectStore.loadSubjects()
+    assert.equal(subjectStore.hasLoaded, true)
+
+    chatStore.sessions = [
+      {
+        id: 'chat-del',
+        remoteId: 'chat-del-remote',
+        title: 'Deleted Subject Chat',
+        version: 1,
+        chatProtocolVersion: 1,
+        chatSupported: true,
+        subjectId: 'subj-del',
+        chatScopeState: 'BOUND',
+        chatScope: { subjectId: 'subj-del', retrievalMode: 'SUBJECT', currentSourceId: null, sourceIds: [] },
+      },
+      {
+        id: 'chat-keep',
+        remoteId: 'chat-keep-remote',
+        title: 'Kept Subject Chat',
+        version: 1,
+        chatProtocolVersion: 1,
+        chatSupported: true,
+        subjectId: 'subj-keep',
+        chatScopeState: 'BOUND',
+        chatScope: { subjectId: 'subj-keep', retrievalMode: 'SUBJECT', currentSourceId: null, sourceIds: [] },
+      },
+    ]
+    chatStore.activeSessionId = 'chat-del'
+    chatStore.activeRun = { conversationId: 'chat-del', runId: 'run-1', requestId: 'req-1', executionActive: true }
+    chatStore.setActivityDraft('comp-1', 'draft-del', 'chat-del')
+    chatStore.setActivityDraft('comp-1', 'draft-keep', 'chat-keep')
+
+    reviewStore.reviewConflictsBySubjectId['subj-del'] = ['kb-1']
+    reviewStore.reviewConflictsBySubjectId['subj-keep'] = ['kb-keep']
+
+    const ticket = reviewStore.captureScopeTicket()
+    reviewStore.clearDeletedSubject('subj-del', ticket)
+    assert.equal(reviewStore.reviewConflictsBySubjectId['subj-del'], undefined)
+    assert.deepEqual(reviewStore.reviewConflictsBySubjectId['subj-keep'], ['kb-keep'])
+
+    publishProjectionChange({
+      resourceTypes: new Set(['SUBJECT']),
+      deletedSubjectIds: new Set(['subj-del']),
+    })
+    assert.deepEqual(chatStore.sessions.map((s) => s.id), ['chat-keep'])
+    assert.equal(chatStore.activeSessionId, null)
+    assert.equal(chatStore.activeRun, null)
+    assert.equal(chatStore.getActivityDraft('comp-1', 'chat-del'), undefined)
+    assert.equal(chatStore.getActivityDraft('comp-1', 'chat-keep'), 'draft-keep')
+
+    await repo.upsert('NOTE', 'note-keep', {
+      id: 'note-keep',
+      subjectId: 'subj-keep',
+      sourceId: null,
+      noteKind: 'STANDALONE',
+      title: 'Keep Note',
+      contentMarkdown: 'keep',
+    }, { version: 1, syncStatus: 'synced' })
+    await repo.upsert('NOTE', 'note-del', {
+      id: 'note-del',
+      subjectId: 'subj-del',
+      sourceId: null,
+      noteKind: 'STANDALONE',
+      title: 'Deleted Note',
+      contentMarkdown: 'del',
+    }, { version: 1, deletedAt: now, syncStatus: 'synced' })
+    globalThis.localStorage.setItem('auralis:note-ai-baselines:f3-f7-user:dev-f3', JSON.stringify({
+      'note-keep': { baselineMarkdown: 'keep', generatedAt: now, sourceIngestionRevision: null },
+      'note-del': { baselineMarkdown: 'del', generatedAt: now, sourceIngestionRevision: null },
+    }))
+    await noteStore.loadLocalNotes()
+    const prunedBaselines = JSON.parse(globalThis.localStorage.getItem('auralis:note-ai-baselines:f3-f7-user:dev-f3') ?? '{}')
+    assert.deepEqual(Object.keys(prunedBaselines), ['note-keep'])
+
+    publishProjectionChange({ resourceTypes: new Set(['SUBJECT']), origin: 'reset' })
+    assert.equal(subjectStore.hasLoaded, false)
+    await subjectStore.loadSubjects()
+    assert.equal(subjectStore.hasLoaded, true)
+    authStore.setSession({
+      user: { id: 'f3-f7-user-2', email: 'f3-f7-2@example.test' },
+      tokens: { accessToken: 'tok-f3-2', refreshToken: 'ref-f3-2' },
+      sessionId: 'sess-f3-2',
+      serverDeviceId: 'dev-f3-2',
+    })
+    assert.equal(subjectStore.hasLoaded, false)
+  } finally {
+    if (originalStorageDesc) Object.defineProperty(globalThis, 'localStorage', originalStorageDesc)
+    else delete globalThis.localStorage
+  }
+})
+
+test('useSubjectStore.hydrateSubjects detects remotely removed subjects and cleans chat/review/stats caches', async () => {
+  const { createPinia, setActivePinia } = await import('pinia')
+  const { useAuthStore } = await import('../src/store/useAuthStore.ts')
+  const { useChatStore } = await import('../src/store/useChatStore.ts')
+  const { useReviewStore } = await import('../src/store/useReviewStore.ts')
+  const { useStatsStore } = await import('../src/store/useStatsStore.ts')
+  const { useSubjectStore } = await import('../src/store/useSubjectStore.ts')
+  const { useSyncStore } = await import('../src/store/useSyncStore.ts')
+  const { localDb, getLocalRepository } = await import('../src/services/localDb.ts')
+
+  await localDb.init()
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  const authStore = useAuthStore()
+  authStore.setSession({
+    user: { id: 'remote-del-user', email: 'remote-del@example.test' },
+    tokens: { accessToken: 'tok-rd', refreshToken: 'ref-rd' },
+    sessionId: 'sess-rd',
+    serverDeviceId: 'dev-rd',
+  })
+  useSyncStore().requestBackgroundSync = () => undefined
+
+  const repo = await getLocalRepository('remote-del-user', 'dev-rd')
+  await repo.upsert('SUBJECT', 'subj-remote-del', { id: 'subj-remote-del', name: 'RemoteDel' }, { version: 1, syncStatus: 'synced' })
+  await repo.upsert('SUBJECT', 'subj-remote-keep', { id: 'subj-remote-keep', name: 'RemoteKeep' }, { version: 1, syncStatus: 'synced' })
+
+  const chatStore = useChatStore()
+  const reviewStore = useReviewStore()
+  const statsStore = useStatsStore()
+  const subjectStore = useSubjectStore()
+
+  await subjectStore.loadSubjects()
+  assert.deepEqual(subjectStore.subjects.map((s) => s.id).sort(), ['subj-remote-del', 'subj-remote-keep'])
+  await statsStore.loadSubjectStats('subj-remote-del', { days: 7, timeZone: 'UTC' })
+  assert.ok(statsStore.subjectStats)
+
+  chatStore.sessions = [
+    {
+      id: 'chat-remote-del',
+      remoteId: 'chat-remote-del-r',
+      title: 'Bound Remote Del',
+      version: 1,
+      chatProtocolVersion: 1,
+      chatSupported: true,
+      subjectId: 'subj-remote-del',
+      chatScopeState: 'BOUND',
+      chatScope: { subjectId: 'subj-remote-del', retrievalMode: 'SUBJECT', currentSourceId: null, sourceIds: [] },
+    },
+    {
+      id: 'chat-remote-keep',
+      remoteId: 'chat-remote-keep-r',
+      title: 'Bound Remote Keep',
+      version: 1,
+      chatProtocolVersion: 1,
+      chatSupported: true,
+      subjectId: 'subj-remote-keep',
+      chatScopeState: 'BOUND',
+      chatScope: { subjectId: 'subj-remote-keep', retrievalMode: 'SUBJECT', currentSourceId: null, sourceIds: [] },
+    },
+  ]
+  chatStore.activeSessionId = 'chat-remote-del'
+  reviewStore.reviewConflictsBySubjectId['subj-remote-del'] = ['kb-r-1']
+  reviewStore.reviewConflictsBySubjectId['subj-remote-keep'] = ['kb-r-keep']
+
+  // Simulate remote sync tombstone of subj-remote-del without calling store.deleteSubject.
+  await repo.upsertFromSync('SUBJECT', 'subj-remote-del', {
+    id: 'subj-remote-del',
+    name: 'RemoteDel',
+    version: 2,
+    deletedAt: now,
+  }, { version: 2, deletedAt: now, syncStatus: 'synced' })
+  await subjectStore.loadSubjects()
+
+  assert.deepEqual(subjectStore.subjects.map((s) => s.id), ['subj-remote-keep'])
+  assert.deepEqual(chatStore.sessions.map((s) => s.id), ['chat-remote-keep'])
+  assert.equal(chatStore.activeSessionId, null)
+  assert.equal(reviewStore.reviewConflictsBySubjectId['subj-remote-del'], undefined)
+  assert.deepEqual(reviewStore.reviewConflictsBySubjectId['subj-remote-keep'], ['kb-r-keep'])
+  assert.equal(statsStore.subjectStats, null)
+})

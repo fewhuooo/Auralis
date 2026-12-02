@@ -3025,3 +3025,82 @@ test('useSyncStore.resetOfflineData drains in-flight Pomodoro remote pull before
     'focus_sync_seq must remain cleared after resetOfflineStorage()');
   assert.deepEqual(pomodoroStore.localSessions, []);
 });
+
+test('runSyncCycle emits rejectedSubjectCreates and SUBJECT change on rejected or conflicted SUBJECT CREATE', async () => {
+  const { LocalRepository } = await import('../src/services/localRepository.ts');
+  const { runSyncCycle } = await import('../src/services/syncCycle.ts');
+  const sql = await createTestSqlDatabase();
+  try {
+    const repository = new LocalRepository('subj-create-reject-user', 'subj-create-reject-dev', {
+      sql,
+      now: () => '2026-12-02T10:00:00Z',
+    });
+    await repository.saveCursor('cursor-sc-1', false);
+
+    await repository.commitMutation({
+      resourceType: 'SUBJECT',
+      resourceId: 'subj-dup-1',
+      value: { id: 'subj-dup-1', name: 'Calculus Conflict', description: '', iconKey: 'book', version: 0 },
+      version: 0,
+      deletedAt: null,
+      mutation: {
+        clientMutationId: 'm-subj-create-conflict',
+        resourceType: 'SUBJECT',
+        resourceId: 'subj-dup-1',
+        mutationType: 'CREATE',
+        baseVersion: 0,
+        payload: { name: 'Calculus Conflict', iconKey: 'book' },
+      },
+    });
+    await repository.commitMutation({
+      resourceType: 'SUBJECT',
+      resourceId: 'subj-bad-2',
+      value: { id: 'subj-bad-2', name: 'Bad Name\0', description: '', iconKey: 'book', version: 0 },
+      version: 0,
+      deletedAt: null,
+      mutation: {
+        clientMutationId: 'm-subj-create-reject',
+        resourceType: 'SUBJECT',
+        resourceId: 'subj-bad-2',
+        mutationType: 'CREATE',
+        baseVersion: 0,
+        payload: { name: 'Bad Name\0', iconKey: 'book' },
+      },
+    });
+
+    const result = await runSyncCycle({
+      repository,
+      serverDeviceId: 'subj-create-reject-dev',
+      api: {
+        async pushChanges({ mutations }) {
+          return {
+            results: mutations.map((m) => ({
+              clientMutationId: m.clientMutationId,
+              decision: m.resourceId === 'subj-dup-1' ? 'CONFLICT' : 'REJECTED',
+              resourceType: 'SUBJECT',
+              resourceId: m.resourceId,
+              mutationType: 'CREATE',
+              code: m.resourceId === 'subj-dup-1' ? 'SUBJECT_NAME_EXISTS' : 'VALIDATION_FAILED',
+              current: null,
+            })),
+          };
+        },
+        async pullChanges({ cursor }) {
+          return { changes: [], nextCursor: cursor, hasMore: false, resetRequired: false };
+        },
+        async getSnapshot() {
+          throw new Error('unexpected snapshot');
+        },
+      },
+    });
+
+    assert.equal(result.changedResourceTypes.has('SUBJECT'), true);
+    assert.deepEqual(result.rejectedSubjectCreates, [
+      { id: 'subj-dup-1', name: 'Calculus Conflict', code: 'SUBJECT_NAME_EXISTS' },
+      { id: 'subj-bad-2', name: 'Bad Name\0', code: 'VALIDATION_FAILED' },
+    ]);
+    assert.deepEqual(await repository.listUnresolved('SUBJECT'), []);
+  } finally {
+    sql.close();
+  }
+});

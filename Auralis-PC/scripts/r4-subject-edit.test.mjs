@@ -110,7 +110,7 @@ async function createFixture({ includeSubject = true, subjectName = '原学科�
   return { subjectId, createdAt, baseVersion, subjectStore, repo, subject }
 }
 
-function createSaveHarness({ subjectStore, subject, formSubjectData = subject }) {
+function createSaveHarness({ subjectStore, subject, formSubjectData = subject, disposed = false }) {
   const showSubjectModal = ref(true)
   const subjectPopoverAnchor = ref(null)
   const selectedSubjectForEdit = ref(subject)
@@ -147,6 +147,7 @@ function createSaveHarness({ subjectStore, subject, formSubjectData = subject })
     selectedSubjectForEdit,
     isSavingSubject,
     closeCreateSubject,
+    disposed,
     router: { push: (path) => { routes.push(path); return Promise.resolve() } },
     ElNotification: notify,
   })
@@ -1330,4 +1331,497 @@ test('SubjectHall isSelectedSubjectEmpty treats subjects with tasks or notes as 
 
   selectedSubject.value = { id: 's-file', fileCount: 1, blockCount: 0, taskCount: 0, noteCount: 0 }
   assert.equal(isEmpty.value, false)
+})
+
+test('mapSubjectView and useSubjectStore.updateSubject keep updated fields instead of reverting to old subject metadata', async () => {
+  const { mapSubjectView } = await import('../src/services/domainMappers.ts')
+  const prevSubject = {
+    id: 'subj-f1',
+    name: '旧名称',
+    description: '旧描述',
+    icon: 'book',
+    iconKey: 'book',
+    version: 3,
+    createdAt: '2026-09-01T00:00:00.000Z',
+    updatedAt: '2026-09-01T00:00:00.000Z',
+    deletedAt: null,
+    blockCount: 5,
+    fileCount: 2,
+    taskCount: 3,
+    noteCount: 1,
+  }
+  const mapped = mapSubjectView({
+    id: 'subj-f1',
+    name: '新名称',
+    description: '新描述',
+    iconKey: 'math',
+    version: 4,
+    createdAt: '2026-09-01T00:00:00.000Z',
+    updatedAt: '2026-12-02T00:00:00.000Z',
+  }, prevSubject)
+  assert.equal(mapped.name, '新名称')
+  assert.equal(mapped.description, '新描述')
+  assert.equal(mapped.icon, 'math')
+  assert.equal(mapped.iconKey, 'math')
+  assert.equal(mapped.version, 4)
+  assert.equal(mapped.updatedAt, '2026-12-02T00:00:00.000Z')
+  assert.equal(mapped.blockCount, 5)
+  assert.equal(mapped.fileCount, 2)
+  assert.equal(mapped.taskCount, 3)
+  assert.equal(mapped.noteCount, 1)
+
+  const fixture = await createFixture({ subjectName: '旧商店名称' })
+  assert.ok(fixture.subject)
+  await fixture.subjectStore.updateSubject({
+    ...fixture.subject,
+    name: '新商店名称',
+    description: '新商店描述',
+    iconKey: 'chemistry',
+  })
+  const updated = fixture.subjectStore.subjects.find((item) => item.id === fixture.subjectId)
+  assert.equal(updated?.name, '新商店名称')
+  assert.equal(updated?.description, '新商店描述')
+  assert.equal(updated?.iconKey, 'chemistry')
+})
+
+test('SubjectHall uses live existing.version on edit, deleteSubject uses repo version CAS and skips duplicate delete when already deleted', async () => {
+  const { LocalConflictError } = await import('../src/services/localRepository.ts')
+  const fixture = await createFixture({ subjectName: 'Version Target', authenticated: true })
+  assert.ok(fixture.subject)
+  // Bump store subject to latest version 9 while keeping formData stale at version 7.
+  const storeSubject = fixture.subjectStore.subjects.find((item) => item.id === fixture.subjectId)
+  assert.ok(storeSubject)
+  storeSubject.version = 9
+  await fixture.repo.upsert('SUBJECT', fixture.subjectId, {
+    id: fixture.subjectId,
+    name: 'Version Target',
+    description: 'desc',
+    iconKey: 'book',
+    sortKey: 'sort-0042',
+    version: 9,
+    createdAt: fixture.createdAt,
+  }, { version: 9, syncStatus: 'synced' })
+
+  const harness = createSaveHarness({
+    ...fixture,
+    formSubjectData: { ...storeSubject, version: 7 },
+  })
+  harness.form.value.name = '使用最新Store版本'
+  harness.form.value.version = 7
+  await harness.saveFromParent({ ...harness.form.value, version: 7 })
+  const [updateMutation] = await fixture.repo.listUnresolved('SUBJECT')
+  assert.equal(updateMutation.baseVersion, 9)
+
+  // Now use a fresh fixture where repo holds newer version 11 than store's version 9 before deleteSubject.
+  const fixtureLiveRepo = await createFixture({ subjectName: 'Repo Newer Version', authenticated: true })
+  const liveStoreSubject = fixtureLiveRepo.subjectStore.subjects.find((item) => item.id === fixtureLiveRepo.subjectId)
+  assert.ok(liveStoreSubject)
+  liveStoreSubject.version = 9
+  await fixtureLiveRepo.repo.upsert('SUBJECT', fixtureLiveRepo.subjectId, {
+    id: fixtureLiveRepo.subjectId,
+    name: 'Repo Newer Version',
+    description: 'desc',
+    iconKey: 'book',
+    version: 11,
+    createdAt: fixtureLiveRepo.createdAt,
+  }, { version: 11, syncStatus: 'synced' })
+  await fixtureLiveRepo.subjectStore.deleteSubject(fixtureLiveRepo.subjectId)
+  const unresolvedAfterDelete = await fixtureLiveRepo.repo.listUnresolved('SUBJECT')
+  const deleteMutation = unresolvedAfterDelete.find((m) => m.mutationType === 'DELETE')
+  assert.equal(deleteMutation?.baseVersion, 11)
+
+  // Already-deleted subject should clean up memory without queuing another DELETE mutation.
+  const fixtureAlreadyDeleted = await createFixture({ subjectName: 'Already Gone', authenticated: true })
+  await fixtureAlreadyDeleted.repo.upsert('SUBJECT', fixtureAlreadyDeleted.subjectId, {
+    id: fixtureAlreadyDeleted.subjectId,
+    name: 'Already Gone',
+    version: 5,
+    deletedAt: '2026-12-01T00:00:00.000Z',
+  }, { version: 5, deletedAt: '2026-12-01T00:00:00.000Z', syncStatus: 'synced' })
+  await fixtureAlreadyDeleted.subjectStore.deleteSubject(fixtureAlreadyDeleted.subjectId)
+  assert.equal((await fixtureAlreadyDeleted.repo.listUnresolved('SUBJECT')).length, 0)
+  assert.equal(fixtureAlreadyDeleted.subjectStore.subjects.length, 0)
+
+  // If repo advances between read and commitMutation, LocalConflictError is surfaced instead of overwriting.
+  const fixtureCas = await createFixture({ subjectName: 'CAS Delete', authenticated: true })
+  const originalRead = fixtureCas.repo.read.bind(fixtureCas.repo)
+  const originalCommit = fixtureCas.repo.commitMutation.bind(fixtureCas.repo)
+  let bumped = false
+  fixtureCas.repo.read = async (...args) => {
+    const row = await originalRead(...args)
+    if (!bumped && args[0] === 'SUBJECT' && args[1] === fixtureCas.subjectId) {
+      bumped = true
+      await fixtureCas.repo.upsert('SUBJECT', fixtureCas.subjectId, {
+        id: fixtureCas.subjectId,
+        name: 'CAS Delete',
+        version: fixtureCas.baseVersion + 1,
+      }, { version: fixtureCas.baseVersion + 1, syncStatus: 'synced' })
+    }
+    return row
+  }
+  try {
+    await assert.rejects(
+      fixtureCas.subjectStore.deleteSubject(fixtureCas.subjectId),
+      (err) => err instanceof LocalConflictError,
+    )
+  } finally {
+    fixtureCas.repo.read = originalRead
+    fixtureCas.repo.commitMutation = originalCommit
+  }
+})
+
+test('SubjectCreateModal preserves unsaved edit draft while syncing same-id version updates', async () => {
+  const { createRenderer, defineComponent, h, nextTick } = await import('vue')
+  const { compileScript, parse } = await import('@vue/compiler-sfc')
+  const tsModule = (await import('typescript')).default
+  const vue = await import('vue')
+
+  const fixture = await createFixture()
+  const source = await readFile(new URL('../src/components/subject/SubjectCreateModal.vue', import.meta.url), 'utf8')
+  const { descriptor } = parse(source, { filename: 'SubjectCreateModal.vue' })
+  const compiled = compileScript(descriptor, { id: 'subject-popover-sync-draft', inlineTemplate: false })
+  const javascript = tsModule.transpileModule(compiled.content, {
+    compilerOptions: { module: tsModule.ModuleKind.CommonJS, target: tsModule.ScriptTarget.ES2022 },
+  }).outputText
+  const moduleStub = { exports: {} }
+  const mockedRequire = (specifier) => {
+    if (specifier === 'vue') return vue
+    if (specifier === '@/i18n') return { t: (map) => map?.['zh-CN'] ?? map?.en ?? '' }
+    if (specifier === 'element-plus') return { ElIcon: defineComponent({ render: () => null }) }
+    if (specifier === '@tabler/icons-vue') return { IconX: defineComponent({ render: () => null }) }
+    if (specifier === '@/utils/subjectIcon') {
+      const iconLeaf = defineComponent({ render: () => null })
+      return {
+        getSubjectIconComponent: () => iconLeaf,
+        subjectIconOptions: [{ key: 'book', label: '文学传播', component: iconLeaf }],
+      }
+    }
+    throw new Error(`Unexpected module request: ${specifier}`)
+  }
+  new Function('require', 'module', 'exports', javascript)(mockedRequire, moduleStub, moduleStub.exports)
+  const SubjectCreateModal = moduleStub.exports.default
+
+  let latestSetup = null
+  const originalSetup = SubjectCreateModal.setup
+  SubjectCreateModal.setup = (props, ctx) => {
+    const setupState = originalSetup(props, ctx)
+    latestSetup = setupState
+    return setupState
+  }
+  SubjectCreateModal.render = () => null
+
+  const makeNode = (type, text = '') => ({ type, text, props: {}, children: [], parent: null })
+  const renderer = createRenderer({
+    createElement: (type) => makeNode(type),
+    createText: (text) => makeNode('#text', text),
+    createComment: (text) => makeNode('#comment', text),
+    setText: (node, text) => { node.text = text },
+    setElementText: (node, text) => { node.text = text; node.children = [] },
+    patchProp: (node, key, _prev, value) => { node.props[key] = value },
+    insert: (node, parent) => { node.parent = parent; parent.children.push(node) },
+    remove: (node) => { node.parent = null },
+    parentNode: (node) => node.parent,
+    nextSibling: () => null,
+  })
+  const subjectData = ref({ ...fixture.subject, version: 3 })
+  const app = renderer.createApp(defineComponent({
+    setup() {
+      return () => h(SubjectCreateModal, { modelValue: true, saving: false, subjectData: subjectData.value, anchor: null })
+    },
+  }))
+  app.mount(makeNode('root'))
+  try {
+    await nextTick()
+    latestSetup.form.value.name = '未保存草稿名称'
+    latestSetup.form.value.description = '未保存草稿描述'
+    subjectData.value = { ...fixture.subject, version: 5, name: '后台同步新名称' }
+    await nextTick()
+    assert.equal(latestSetup.form.value.version, 5)
+    assert.equal(latestSetup.form.value.name, '未保存草稿名称')
+    assert.equal(latestSetup.form.value.description, '未保存草稿描述')
+  } finally {
+    app.unmount()
+  }
+})
+
+test('SubjectHall clears selectedSubject on empty filter, fences disposed save/login-switched delete, and reports delete impact load failure', async () => {
+  const { computed } = await import('vue')
+  const fixture = await createFixture({ authenticated: true })
+  const allSubjects = ref([fixture.subject])
+  const filteredSubjects = ref([fixture.subject])
+  const selectedSubjectId = ref(fixture.subjectId)
+  const route = { query: {} }
+  const subjectStore = { get subjects() { return allSubjects.value } }
+
+  const selectedSubject = setupCallback(hallScript, 'selectedSubject', {
+    computed,
+    selectedSubjectId,
+    filteredSubjects,
+  })
+  assert.equal(selectedSubject.value?.id, fixture.subjectId)
+
+  // Emptying filter clears selection instead of keeping hidden subject selected.
+  filteredSubjects.value = []
+  assert.equal(selectedSubject.value, null)
+
+  // disposed handleSaveSubject skips closeCreateSubject & router.push
+  const disposedHarness = createSaveHarness({
+    ...fixture,
+    subject: null,
+    formSubjectData: null,
+    disposed: true,
+  })
+  await disposedHarness.saveFromParent({ name: 'Disposed Create', description: '', icon: 'book' })
+  assert.deepEqual(disposedHarness.routes, [])
+  assert.equal(disposedHarness.showSubjectModal.value, true)
+
+  // confirmDeleteSubject sets deleteImpactLoadError when count query fails
+  const authStore = useAuthStore()
+  const deleteImpactCounts = ref({ fileCount: 0, blockCount: 0, taskCount: 0, noteCount: 0 })
+  const isLoadingDeleteImpact = ref(false)
+  const deleteImpactLoadError = ref(false)
+  const isDeletingSubject = ref(false)
+  const showDeleteModal = ref(false)
+  const subjectPendingDelete = ref(null)
+  const confirmDelete = setupCallback(hallScript, 'confirmDeleteSubject', {
+    isDeletingSubject,
+    deleteImpactGeneration: 0,
+    authStore,
+    subjectPendingDelete,
+    deleteImpactLoadError,
+    deleteImpactCounts,
+    showDeleteModal,
+    isLoadingDeleteImpact,
+    collectDeleteImpactCounts: async () => { throw new Error('IMPACT_READ_FAIL') },
+    disposed: false,
+  })
+  await confirmDelete(fixture.subject)
+  assert.equal(deleteImpactLoadError.value, true)
+  assert.equal(isLoadingDeleteImpact.value, false)
+
+  // executeDeleteSubject does not overwrite a new login session's isDeletingSubject flag
+  const gate = deferred()
+  const notifications = []
+  const deleteStoreStub = {
+    deleteSubject: async () => { await gate.promise },
+  }
+  subjectPendingDelete.value = fixture.subject
+  const executeDelete = setupCallback(hallScript, 'executeDeleteSubject', {
+    subjectPendingDelete,
+    isDeletingSubject,
+    authStore,
+    subjectStore: deleteStoreStub,
+    statsStore: { invalidateSubjectStats: () => undefined },
+    showDeleteModal,
+    ElNotification: (item) => notifications.push(item),
+  })
+  const pendingDelete = executeDelete()
+  assert.equal(isDeletingSubject.value, true)
+  authStore.setSession({
+    user: { id: 'next-del-user', email: 'next@example.test' },
+    tokens: { accessToken: 'n-a', refreshToken: 'n-r' },
+    sessionId: 'n-s',
+    serverDeviceId: 'n-d',
+  })
+  isDeletingSubject.value = true
+  gate.resolve()
+  await pendingDelete
+  assert.equal(isDeletingSubject.value, true)
+})
+
+test('F9 useSyncStore -> useSubjectStore buffers rejected SUBJECT CREATE across SubjectHall unmount and warns on return', async () => {
+  const { useSyncApi } = await import('../src/api/useSyncApi.ts')
+  const fixture = await createFixture({ includeSubject: false, authenticated: true })
+  const authStore = useAuthStore()
+  const syncStore = useSyncStore()
+  const subjectStore = fixture.subjectStore
+
+  const originalPushChanges = useSyncApi.pushChanges
+  const originalPullChanges = useSyncApi.pullChanges
+  const originalGetSnapshot = useSyncApi.getSnapshot
+  let cursor = 'c-init'
+  useSyncApi.getSnapshot = async () => ({
+    snapshotCursor: cursor,
+    subjects: [],
+    sources: [],
+    knowledgeBlocks: [],
+    tasks: [],
+    relations: [],
+    notes: [],
+  })
+  useSyncApi.pullChanges = async () => ({ changes: [], nextCursor: cursor, hasMore: false, resetRequired: false })
+  useSyncApi.pushChanges = async ({ mutations }) => ({
+    results: mutations.map((m) => ({
+      clientMutationId: m.clientMutationId,
+      decision: 'CONFLICT',
+      resourceType: 'SUBJECT',
+      resourceId: m.resourceId,
+      mutationType: 'CREATE',
+      code: 'SUBJECT_NAME_EXISTS',
+      current: null,
+    })),
+    serverCursor: 'c-after-reject',
+  })
+
+  try {
+    const createdId = await subjectStore.addSubject('Concurrent Subject', '', 'book')
+    assert.equal(subjectStore.subjects.some((s) => s.id === createdId), true)
+
+    // SubjectHall is not mounted right now (user navigated to SubjectWorkspace).
+    // Background sync rejects the CREATE and must buffer it in useSubjectStore.
+    await syncStore.flushNow()
+    assert.equal(subjectStore.rejectedSubjectCreates.length, 1)
+    assert.equal(subjectStore.rejectedSubjectCreates[0].id, createdId)
+    assert.equal(subjectStore.rejectedSubjectCreates[0].name, 'Concurrent Subject')
+    assert.equal(subjectStore.rejectedSubjectCreates[0].code, 'SUBJECT_NAME_EXISTS')
+
+    // SubjectHall mounts again and drains the queued warning notification once.
+    const notifications = []
+    const notifyRejected = setupCallback(hallScript, 'notifyRejectedSubjectCreates', {
+      disposed: false,
+      authStore,
+      subjectStore,
+      ElNotification: (item) => notifications.push(item),
+    })
+    notifyRejected()
+    assert.equal(notifications.length, 1)
+    assert.equal(notifications[0].type, 'warning')
+    assert.match(notifications[0].message, /Concurrent Subject/)
+    assert.match(notifications[0].message, /SUBJECT_NAME_EXISTS/)
+    assert.equal(subjectStore.rejectedSubjectCreates.length, 0)
+
+    // Second drain does not emit duplicate warnings.
+    notifyRejected()
+    assert.equal(notifications.length, 1)
+  } finally {
+    useSyncApi.pushChanges = originalPushChanges
+    useSyncApi.pullChanges = originalPullChanges
+    useSyncApi.getSnapshot = originalGetSnapshot
+  }
+})
+
+test('F7 SubjectWorkspace redirects missing subjects when hasLoaded is true or becomes true after loadSubjects()', async () => {
+  const { computed, effectScope, nextTick, reactive } = await import('vue')
+  const workspaceSource = await readFile(new URL('../src/views/SubjectWorkspace/index.vue', import.meta.url), 'utf8')
+  const match = workspaceSource.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)
+  assert.ok(match)
+  const workspaceScript = ts.createSourceFile('SubjectWorkspace.ts', match[1], ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
+
+  const snippet = workspaceScript.statements
+    .filter((statement) => {
+      if (ts.isVariableStatement(statement)) {
+        return statement.declarationList.declarations.some((d) => d.name.getText(workspaceScript) === 'hadActiveSubjectForId')
+      }
+      if (!ts.isExpressionStatement(statement) || !ts.isCallExpression(statement.expression)) return false
+      const call = statement.expression
+      const callee = call.expression.getText(workspaceScript)
+      if (callee === 'onMounted') return true
+      if (callee === 'watch') {
+        const arg0 = call.arguments[0]?.getText(workspaceScript) ?? ''
+        return arg0.includes('subjectStore.hasLoaded')
+      }
+      return false
+    })
+    .map((statement) => statement.getText(workspaceScript))
+    .join('\n')
+
+  assert.ok(snippet.includes('router.replace(\'/subjects\')'))
+  assert.ok(snippet.includes('subjectStore.loadSubjects()'))
+
+  async function runMountCase(initialHasLoaded) {
+    const scope = effectScope()
+    const replaced = []
+    let stoppedManual = 0
+    let loadSubjectsCalls = 0
+    const hasLoaded = ref(initialHasLoaded)
+    const isLoading = ref(false)
+    const activeSubject = ref(null)
+    const subjectId = ref('missing-subj')
+    let mountFn = null
+
+    const subjectStore = {
+      get hasLoaded() { return hasLoaded.value },
+      get isLoading() { return isLoading.value },
+      setActiveSubject() {},
+      async loadSourceFiles() {},
+      async loadSubjects() {
+        loadSubjectsCalls += 1
+        hasLoaded.value = true
+      },
+    }
+    const baseScope = {
+      ref, computed, nextTick,
+      watch: (...args) => scope.run(() => (import('vue'), args)),
+    }
+    const vue = await import('vue')
+    const runtimeScope = {
+      ref, computed,
+      watch: (...args) => scope.run(() => vue.watch(...args)),
+      onMounted: (cb) => { mountFn = cb },
+      route: reactive({ params: { id: 'missing-subj' }, query: {} }),
+      router: { replace: async (target) => { replaced.push(target) } },
+      authStore: { isAuthenticated: true, loginGeneration: Symbol('login'), user: { id: 'u1' }, serverDeviceId: 'd1' },
+      subjectStore,
+      activeSubject,
+      subjectId,
+      stopAllManualOverviews: () => { stoppedManual += 1 },
+      subscribeProjectionChange: () => () => undefined,
+      unsubscribeWorkspaceProjection: null,
+      startProcessingRefresh: () => undefined,
+      startBlockReviewClock: () => undefined,
+      startFreshChatSession: async () => null,
+      blockStore: { fetchBlocks: async () => [] },
+      ensureOverviewRuntime: async () => undefined,
+      noteStore: { loadLocalNotes: async () => [], notesForSubject: () => [] },
+      activeSourceFiles: ref([]),
+      centerView: ref('overview'),
+      tier2Open: ref(false),
+      aiReferenceScope: ref('SUBJECT'),
+      selectedAiSourceIds: ref([]),
+      selectedFileId: ref(null),
+      openNoteInEditor: () => undefined,
+      chatStore: { activeSession: null },
+      chatSessionInitialization: null,
+      overviewRepository: null,
+      overviewGeneration: null,
+      subjectOverviewRecord: ref(null),
+      fileOverviewRecords: ref({}),
+      isSubjectOverviewStale: ref(false),
+      subjectOverviewManualError: ref(null),
+      fileOverviewManualErrors: ref({}),
+      subjectOverviewGenerating: ref(false),
+      generatingFileIds: ref(new Set()),
+      activeNoteId: ref(null),
+      noteScopeContext: ref(null),
+      selectedBlockId: ref(null),
+      blockDialogVisible: ref(false),
+      selectedSummaryScope: ref(null),
+      reviewStore: { loadSubjectStates: async () => [] },
+    }
+    const transpiled = ts.transpileModule(`
+      let isComponentMounted = false;
+      let currentSubjectSwitchGen = 0;
+      let fileSelectionGen = 0;
+      ${snippet}
+    `, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText
+    new Function(...Object.keys(runtimeScope), transpiled)(...Object.values(runtimeScope))
+
+    await mountFn()
+    await nextTick()
+    await nextTick()
+    scope.stop()
+    return { replaced, stoppedManual, loadSubjectsCalls }
+  }
+
+  // Case 1: hasLoaded is already true on mount -> immediate redirect without loadSubjects()
+  const immediateCase = await runMountCase(true)
+  assert.deepEqual(immediateCase.replaced, ['/subjects'])
+  assert.equal(immediateCase.stoppedManual, 1)
+  assert.equal(immediateCase.loadSubjectsCalls, 0)
+
+  // Case 2: hasLoaded starts false -> calls loadSubjects(), then watch redirects once hasLoaded flips true
+  const hydratedCase = await runMountCase(false)
+  assert.equal(hydratedCase.loadSubjectsCalls, 1)
+  assert.deepEqual(hydratedCase.replaced, ['/subjects'])
+  assert.equal(hydratedCase.stoppedManual, 1)
 })

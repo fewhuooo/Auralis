@@ -1,9 +1,17 @@
 export type ProjectionChangeOrigin = 'sync' | 'knowledge' | 'source' | 'task' | 'note' | 'subject' | 'review' | 'reset'
 
+export type RejectedSubjectCreate = {
+  id: string
+  name?: string
+  code?: string
+}
+
 export type ProjectionChange = {
   resourceTypes: ReadonlySet<string>
   suppressSubjectHydration?: boolean
   rejectedTaskIds?: ReadonlySet<string>
+  deletedSubjectIds?: ReadonlySet<string>
+  rejectedSubjectCreates?: ReadonlyArray<RejectedSubjectCreate>
   subjectId?: string
   origin?: ProjectionChangeOrigin
 }

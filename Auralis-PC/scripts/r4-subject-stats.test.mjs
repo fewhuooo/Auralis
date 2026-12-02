@@ -72,12 +72,14 @@ const {
 const { localDb, getLocalSqlDatabase, getLocalRepository } = await import('../src/services/localDb.ts')
 const { LocalQueryService } = await import('../src/services/localCore.ts')
 const { publishProjectionChange } = await import('../src/services/localProjectionEvents.ts')
+const { setLocale } = await import('../src/i18n.ts')
 const { routerKey, routeLocationKey } = await import('vue-router')
 
 const originalGet = request.get
 const mountedApps = []
 
 afterEach(() => {
+  setLocale('zh-CN')
   for (const app of mountedApps.splice(0)) app.unmount()
   request.get = originalGet
 })
@@ -1475,5 +1477,56 @@ test('useStatsStore reads local SQLite overview and weekly counts including subj
     1,
     'only current local week active knowledge blocks should contribute to weekly createdKnowledgeCount',
   )
+})
+
+test('SubjectStatsPane renders localized copy across zh-CN, en, and ja locales', async () => {
+  const { authStore, pinia, statsStore } = fixture('stats-i18n-locale-user')
+  useSyncStore().requestBackgroundSync = () => undefined
+  const subjectId = 'stats-i18n-subj'
+  const repository = await seedSubject(authStore.user.id, authStore.serverDeviceId, subjectId)
+  await repository.upsert('KNOWLEDGE_BLOCK', 'kb-i18n-1', {
+    id: 'kb-i18n-1',
+    subjectId,
+    title: 'Locale Block',
+    content: 'body',
+  }, { version: 1, syncStatus: 'synced' })
+  await repository.upsert('SOURCE', 'src-i18n-1', {
+    id: 'src-i18n-1',
+    subjectId,
+    type: 'FILE',
+    title: 'Locale.pdf',
+    ingestionStatus: 'READY',
+  }, { version: 1, syncStatus: 'synced' })
+
+  const { root } = await mountStatsPane(pinia, subjectId)
+  await waitFor(
+    () => statsStore.subjectStatsStatus === 'success' && collectText(root).includes('资料 1 份'),
+    'SubjectStatsPane did not finish initial zh-CN stats render',
+  )
+  await nextTick()
+  const zhText = collectText(root)
+  assert.match(zhText, /学科统计/)
+  assert.match(zhText, /近 7 天/)
+  assert.match(zhText, /资料 1 份/)
+
+  setLocale('en')
+  await nextTick()
+  const enText = collectText(root)
+  assert.match(enText, /Subject statistics/)
+  assert.match(enText, /Last 7 days/)
+  assert.match(enText, /Knowledge base: 1 blocks · 1 materials/)
+  assert.match(enText, /Mastered/)
+
+  setLocale('ja')
+  await nextTick()
+  const jaText = collectText(root)
+  assert.match(jaText, /科目の統計/)
+  assert.match(jaText, /直近 7 日間/)
+  assert.match(jaText, /知識庫 1 件 · 資料 1 件/)
+  assert.match(jaText, /習得済み/)
+
+  setLocale('zh-CN')
+  await nextTick()
+  assert.match(collectText(root), /资料 1 份/)
 })
 

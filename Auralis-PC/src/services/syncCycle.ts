@@ -1,6 +1,7 @@
 import type { LocalEntity, LocalMutation } from '@/types/api'
 import { asSubjectConflictSnapshot, asTaskConflictSnapshot, type LocalRepository } from '@/services/localRepository'
 import type { SyncRequestScopeTicket } from '@/api/request'
+import type { RejectedSubjectCreate } from '@/services/localProjectionEvents'
 import { orderMutationsForPush } from '@/services/syncOrdering'
 import type {
   SyncChange,
@@ -37,6 +38,7 @@ export interface SyncCycleResult {
   cursor: string | null
   ordinarySettled: number
   rejectedTaskIds: string[]
+  rejectedSubjectCreates?: RejectedSubjectCreate[]
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -219,6 +221,7 @@ export async function runSyncCycle(input: SyncCycleInput): Promise<SyncCycleResu
   checkCurrent()
   const changedResourceTypes = new Set<SyncResourceType>()
   const rejectedTaskIds = new Set<string>()
+  const rejectedSubjectCreates: RejectedSubjectCreate[] = []
   let ordinarySettled = 0
   const claimed = orderMutationsForPush(await input.repository.claimPending(200))
   checkCurrent()
@@ -297,11 +300,21 @@ export async function runSyncCycle(input: SyncCycleInput): Promise<SyncCycleResu
       if (!await settlePushResult(input.repository, claimedMutation, result, checkCurrent)) continue
       ordinarySettled += 1
       if (result.decision === 'APPLIED' || result.resourceType === 'TASK'
-        || (result.resourceType === 'SUBJECT' && result.decision === 'REJECTED' && claimedMutation.mutationType !== 'DELETE')
+        || (result.resourceType === 'SUBJECT' && (result.decision === 'REJECTED' || result.decision === 'CONFLICT') && claimedMutation.mutationType !== 'DELETE')
         || ((result.resourceType === 'KNOWLEDGE_BLOCK' || result.resourceType === 'NOTE')
           && (claimedMutation.mutationType === 'UPDATE' || claimedMutation.mutationType === 'DELETE'))
         || (result.resourceType === 'NOTE' && claimedMutation.mutationType === 'CREATE')) {
         changedResourceTypes.add(result.resourceType)
+      }
+      if (claimedMutation.resourceType === 'SUBJECT' && claimedMutation.mutationType === 'CREATE'
+        && (result.decision === 'REJECTED' || result.decision === 'CONFLICT')) {
+        rejectedSubjectCreates.push({
+          id: claimedMutation.resourceId,
+          name: isRecord(claimedMutation.payload) && typeof claimedMutation.payload.name === 'string'
+            ? claimedMutation.payload.name
+            : undefined,
+          code: result.code,
+        })
       }
       const rejectedSubjectDelete = claimedMutation.resourceType === 'SUBJECT'
         && claimedMutation.mutationType === 'DELETE'
@@ -343,5 +356,6 @@ export async function runSyncCycle(input: SyncCycleInput): Promise<SyncCycleResu
     cursor: pulled.cursor,
     ordinarySettled,
     rejectedTaskIds: [...rejectedTaskIds],
+    ...(rejectedSubjectCreates.length > 0 ? { rejectedSubjectCreates } : {}),
   }
 }

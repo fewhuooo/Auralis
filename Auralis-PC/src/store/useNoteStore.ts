@@ -519,6 +519,17 @@ export const useNoteStore = defineStore('note', () => {
         if (activeIds.has(id)) nextPending[id] = pending
       }
       pendingAiUpdates.value = nextPending
+      const baselines = readBaselines(userId, serverDeviceId)
+      const nextBaselines: Record<string, AiBaselineEntry> = {}
+      let prunedBaselines = false
+      for (const [id, entry] of Object.entries(baselines)) {
+        if (activeIds.has(id)) {
+          nextBaselines[id] = entry
+        } else {
+          prunedBaselines = true
+        }
+      }
+      if (prunedBaselines) writeBaselines(userId, serverDeviceId, nextBaselines)
       lastError.value = null
       return sorted
     } catch (error) {

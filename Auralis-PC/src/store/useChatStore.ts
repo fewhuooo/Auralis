@@ -1,4 +1,4 @@
-import { computed, ref, watch } from 'vue'
+import { computed, onScopeDispose, ref, watch } from 'vue'
 import { acceptHMRUpdate, defineStore } from 'pinia'
 import {
   cancelChatRun,
@@ -17,6 +17,7 @@ import {
 } from '@/api/aiClient'
 import { useAuthStore } from '@/store/useAuthStore'
 import { SyncScopeChangedError } from '@/api/request'
+import { subscribeProjectionChange } from '@/services/localProjectionEvents'
 import { uuidv7 } from '@/utils/uuid'
 import { AiStreamController } from '@/services/aiStreamController'
 import {
@@ -1357,6 +1358,50 @@ export const useChatStore = defineStore('chat', () => {
     activityDrafts.value = next
   }
 
+  function clearDeletedSubject(subjectId: string): void {
+    if (!subjectId) return
+    sessionsLoadGeneration += 1
+    const removedSessions = sessions.value.filter(
+      (session) => session.subjectId === subjectId || session.chatScope?.subjectId === subjectId,
+    )
+    if (removedSessions.length === 0) return
+    const removedSessionIds = new Set(removedSessions.map((session) => session.id))
+    const removedRunConversationIds = new Set(
+      removedSessions.flatMap((session) => [session.id, session.remoteId]),
+    )
+    sessions.value = sessions.value.filter((session) => !removedSessionIds.has(session.id))
+    const nextDrafts: Record<string, ChatActivityDraft> = {}
+    let prunedDrafts = false
+    for (const [key, draft] of Object.entries(activityDrafts.value)) {
+      if ([...removedSessionIds].some((id) => key.startsWith(`${id}:`))) {
+        prunedDrafts = true
+      } else {
+        nextDrafts[key] = draft
+      }
+    }
+    if (prunedDrafts) activityDrafts.value = nextDrafts
+    const activeRemoved = activeSessionId.value !== null && removedSessionIds.has(activeSessionId.value)
+    const runRemoved = activeRun.value !== null && removedRunConversationIds.has(activeRun.value.conversationId)
+    if (activeRemoved || runRemoved) {
+      conversationGeneration += 1
+      abortStream()
+      activeSessionId.value = null
+      messages.value = []
+      lastError.value = null
+      lastErrorCode.value = null
+      activeRun.value = null
+    }
+  }
+
+  const unsubscribeProjection = subscribeProjectionChange((change) => {
+    if (!change.deletedSubjectIds?.size) return
+    for (const id of change.deletedSubjectIds) clearDeletedSubject(id)
+  })
+
+  onScopeDispose(() => {
+    unsubscribeProjection()
+  })
+
   return {
     sessions,
     activeSessionId,
@@ -1368,6 +1413,7 @@ export const useChatStore = defineStore('chat', () => {
     getActivityDraft,
     setActivityDraft,
     clearActivityDraft,
+    clearDeletedSubject,
     isStreaming,
     streamingContent,
     streamingReasoning,

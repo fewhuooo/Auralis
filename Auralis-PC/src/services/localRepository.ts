@@ -766,11 +766,41 @@ export class LocalRepository {
         ...entity,
         resourceType: entity.resourceType as LocalSubjectCascadeResource['resourceType'],
       }))
+      const reviewStateRows = await database.select<{ knowledge_block_id: string }>(
+        `SELECT knowledge_block_id FROM review_states WHERE user_id = $1 AND device_id = $2 AND subject_id = $3`,
+        [this.userId, this.serverDeviceId, subjectId],
+      )
+      const blockIds = Array.from(new Set([
+        ...impacted.filter((entity) => entity.resourceType === 'KNOWLEDGE_BLOCK').map((entity) => entity.id),
+        ...reviewStateRows.map((row) => row.knowledge_block_id).filter(Boolean),
+      ]))
       for (const entity of impacted) {
         await tombstoneStructuredResource(database, this.userId, entity.resourceType, entity.id, deletedAt, 'synced')
         await database.execute(
           `DELETE FROM local_mutations WHERE user_id = $1 AND resource_type = $2 AND resource_id = $3`,
           [this.userId, entity.resourceType, entity.id],
+        )
+      }
+      await database.execute(
+        `DELETE FROM review_states WHERE user_id = $1 AND device_id = $2 AND subject_id = $3`,
+        [this.userId, this.serverDeviceId, subjectId],
+      )
+      for (const blockId of blockIds) {
+        await database.execute(
+          `DELETE FROM review_states WHERE user_id = $1 AND device_id = $2 AND knowledge_block_id = $3`,
+          [this.userId, this.serverDeviceId, blockId],
+        )
+        await database.execute(
+          `DELETE FROM review_lifecycle_reviews WHERE user_id = $1 AND device_id = $2 AND knowledge_block_id = $3`,
+          [this.userId, this.serverDeviceId, blockId],
+        )
+        await database.execute(
+          `DELETE FROM review_lifecycle_commands WHERE user_id = $1 AND device_id = $2 AND knowledge_block_id = $3`,
+          [this.userId, this.serverDeviceId, blockId],
+        )
+        await database.execute(
+          `DELETE FROM local_review_intents WHERE user_id = $1 AND device_id = $2 AND knowledge_block_id = $3`,
+          [this.userId, this.serverDeviceId, blockId],
         )
       }
       return impacted

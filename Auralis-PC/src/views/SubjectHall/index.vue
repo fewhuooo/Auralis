@@ -306,6 +306,27 @@
             @request-import="openFirstImportDialog"
           />
         </template>
+
+        <div v-else-if="subjectStore.subjects.length > 0" class="empty-subject-card">
+          <div class="empty-subject-icon" aria-hidden="true">
+            <IconSearch :size="24" :stroke-width="1.7" />
+          </div>
+          <h3 class="empty-subject-title">
+            {{ activeFilter === 'due' && !searchQuery.trim()
+              ? t({ 'zh-CN': '暂无待复习学科', en: 'No due subjects', ja: '復習待ちの科目はありません' })
+              : t({ 'zh-CN': '未找到匹配学科', en: 'No matching subjects', ja: '該当する科目がありません' }) }}
+          </h3>
+          <p class="empty-subject-desc">
+            {{ activeFilter === 'due' && !searchQuery.trim()
+              ? t({ 'zh-CN': '当前没有到期的复习卡片，可清空筛选查看全部学科。', en: 'No review cards are due now. Reset filters to view all subjects.', ja: '期限切れの復習カードはありません。条件をクリアして全科目を表示できます。' })
+              : t({ 'zh-CN': '当前筛选条件下没有可展示的学科，试试其他关键词或清空筛选。', en: 'No subjects match the current filter. Try another keyword or reset filters.', ja: '現在の条件に一致する科目がありません。別のキーワードを試すか条件をクリアしてください。' }) }}
+          </p>
+          <div class="empty-subject-actions">
+            <button type="button" class="hall-reset-filter-btn" @click="resetFilters">
+              {{ t({ 'zh-CN': '清空筛选', en: 'Reset filters', ja: '条件をクリア' }) }}
+            </button>
+          </div>
+        </div>
       </main>
     </div>
 
@@ -348,28 +369,31 @@
           <div class="delete-impact-item">
             <span class="delete-impact-label">{{ t({ 'zh-CN': '学习资料', en: 'Materials', ja: '資料' }) }}</span>
             <strong class="delete-impact-value">
-              {{ isLoadingDeleteImpact ? '…' : t({ 'zh-CN': '{count} 份', en: '{count}', ja: '{count}件' }, { count: deleteImpactCounts.fileCount }) }}
+              {{ isLoadingDeleteImpact ? '…' : deleteImpactLoadError ? '—' : t({ 'zh-CN': '{count} 份', en: '{count}', ja: '{count}件' }, { count: deleteImpactCounts.fileCount }) }}
             </strong>
           </div>
           <div class="delete-impact-item">
             <span class="delete-impact-label">{{ t({ 'zh-CN': '知识块', en: 'Blocks', ja: '知識ブロック' }) }}</span>
             <strong class="delete-impact-value">
-              {{ isLoadingDeleteImpact ? '…' : t({ 'zh-CN': '{count} 个', en: '{count}', ja: '{count}件' }, { count: deleteImpactCounts.blockCount }) }}
+              {{ isLoadingDeleteImpact ? '…' : deleteImpactLoadError ? '—' : t({ 'zh-CN': '{count} 个', en: '{count}', ja: '{count}件' }, { count: deleteImpactCounts.blockCount }) }}
             </strong>
           </div>
           <div class="delete-impact-item">
             <span class="delete-impact-label">{{ t({ 'zh-CN': '关联任务', en: 'Tasks', ja: 'タスク' }) }}</span>
             <strong class="delete-impact-value">
-              {{ isLoadingDeleteImpact ? '…' : t({ 'zh-CN': '{count} 项', en: '{count}', ja: '{count}件' }, { count: deleteImpactCounts.taskCount }) }}
+              {{ isLoadingDeleteImpact ? '…' : deleteImpactLoadError ? '—' : t({ 'zh-CN': '{count} 项', en: '{count}', ja: '{count}件' }, { count: deleteImpactCounts.taskCount }) }}
             </strong>
           </div>
           <div class="delete-impact-item">
             <span class="delete-impact-label">{{ t({ 'zh-CN': '学习笔记', en: 'Notes', ja: 'ノート' }) }}</span>
             <strong class="delete-impact-value">
-              {{ isLoadingDeleteImpact ? '…' : t({ 'zh-CN': '{count} 篇', en: '{count}', ja: '{count}件' }, { count: deleteImpactCounts.noteCount }) }}
+              {{ isLoadingDeleteImpact ? '…' : deleteImpactLoadError ? '—' : t({ 'zh-CN': '{count} 篇', en: '{count}', ja: '{count}件' }, { count: deleteImpactCounts.noteCount }) }}
             </strong>
           </div>
         </div>
+        <p v-if="deleteImpactLoadError" class="delete-confirm-warn">
+          {{ t({ 'zh-CN': '关联统计加载失败，删除仍会一并移除该学科关联数据。', en: 'Failed to load linked counts; deleting still removes all linked data.', ja: '関連件数の取得に失敗しましたが、削除時は関連データも一括削除されます。' }) }}
+        </p>
       </div>
 
       <template #footer>
@@ -639,7 +663,7 @@ const filteredSubjects = computed(() => {
 
 const selectedSubject = computed(() => {
   if (!selectedSubjectId.value) return null
-  return subjectStore.subjects.find((item) => item.id === selectedSubjectId.value) ?? null
+  return filteredSubjects.value.find((item) => item.id === selectedSubjectId.value) ?? null
 })
 
 const isSelectedSubjectEmpty = computed(() => {
@@ -755,7 +779,7 @@ watch(
       return
     }
     const requested = typeof route.query.subjectId === 'string' ? route.query.subjectId.trim() : ''
-    if (requested && allSubjects.some((item) => item.id === requested) && !selectedSubjectId.value) {
+    if (requested && visible.some((item) => item.id === requested) && !selectedSubjectId.value) {
       selectedSubjectId.value = requested
       return
     }
@@ -765,9 +789,7 @@ watch(
       }
       return
     }
-    if (!selectedSubjectId.value || !allSubjects.some((item) => item.id === selectedSubjectId.value)) {
-      selectedSubjectId.value = null
-    }
+    selectedSubjectId.value = null
   },
   { immediate: true },
 )
@@ -858,6 +880,32 @@ const refreshDueMasteryOnTick = () => {
   void loadSubjectMasteryData()
 }
 
+const notifyRejectedSubjectCreates = () => {
+  if (disposed || !authStore.isAuthenticated) return
+  const rejectedList = typeof subjectStore.consumeRejectedSubjectCreates === 'function'
+    ? subjectStore.consumeRejectedSubjectCreates()
+    : []
+  for (const rejected of rejectedList) {
+    const rejectedName = rejected.name?.trim()
+    ElNotification({
+      title: t({ 'zh-CN': '新建学科未同步成功', en: 'Subject create could not sync', ja: '新規科目の同期に失敗しました' }),
+      message: rejectedName
+        ? t({
+          'zh-CN': '「{name}」未能保存到云端（{code}），已从列表移除。',
+          en: '“{name}” could not be synced ({code}) and was removed.',
+          ja: '「{name}」をクラウドに保存できず（{code}）、一覧から削除されました。',
+        }, { name: rejectedName, code: rejected.code ?? 'REJECTED' })
+        : t({
+          'zh-CN': '新建学科未能保存到云端（{code}），已从列表移除。',
+          en: 'The new subject could not be synced ({code}) and was removed.',
+          ja: '新規科目をクラウドに保存できず（{code}）、一覧から削除されました。',
+        }, { code: rejected.code ?? 'REJECTED' }),
+      type: 'warning',
+      position: 'top-right',
+    })
+  }
+}
+
 onMounted(async () => {
   window.addEventListener(RECENT_LEARNING_EVENT, handleRecentLearningUpdated)
   window.addEventListener('focus', refreshDueMasteryOnTick)
@@ -874,9 +922,11 @@ onMounted(async () => {
       void loadSubjectMasteryData()
     }
   })
+  notifyRejectedSubjectCreates()
   refreshRecentEntries()
   const subjectsBeforeLoad = subjectStore.subjects
   await subjectStore.loadSubjects()
+  notifyRejectedSubjectCreates()
   if (!disposed && subjectStore.subjects === subjectsBeforeLoad) {
     await loadSubjectMasteryData()
   }
@@ -904,6 +954,13 @@ onUnmounted(() => {
   window.removeEventListener('keydown', handleKeydown)
   window.removeEventListener('resize', syncActiveIndicator)
 })
+
+watch(
+  () => subjectStore.rejectedSubjectCreates?.length ?? 0,
+  (count) => {
+    if (count > 0) notifyRejectedSubjectCreates()
+  },
+)
 
 watch(
   () => subjectStore.subjects,
@@ -991,7 +1048,7 @@ const handleSaveSubject = async (formData: SubjectFormSubmission) => {
         name: formData.name,
         description: formData.description,
         iconKey: formData.icon,
-        version: formData.version ?? existing.version,
+        version: existing.version,
       })
       if (authStore.loginGeneration !== loginGeneration) return
       closeAfterSave = true
@@ -1001,7 +1058,7 @@ const handleSaveSubject = async (formData: SubjectFormSubmission) => {
       closeAfterSave = true
     }
   } catch (e) {
-    if (authStore.loginGeneration !== loginGeneration) return
+    if (disposed || authStore.loginGeneration !== loginGeneration) return
     const duplicateName = e instanceof Error && e.message === 'SUBJECT_NAME_ALREADY_EXISTS'
     if (!duplicateName) console.error('Failed to save subject:', e)
     ElNotification({
@@ -1015,7 +1072,7 @@ const handleSaveSubject = async (formData: SubjectFormSubmission) => {
       isSavingSubject.value = false
     }
   }
-  if (closeAfterSave && authStore.loginGeneration === loginGeneration) {
+  if (!disposed && closeAfterSave && authStore.loginGeneration === loginGeneration) {
     closeCreateSubject()
     if (createdSubjectId) router.push(`/subject/${encodeURIComponent(createdSubjectId)}`)
   }
@@ -1068,6 +1125,7 @@ const showDeleteModal = ref(false)
 const subjectPendingDelete = ref<Subject | null>(null)
 const deleteImpactCounts = ref<SubjectDeleteImpactCounts>({ fileCount: 0, blockCount: 0, taskCount: 0, noteCount: 0 })
 const isLoadingDeleteImpact = ref(false)
+const deleteImpactLoadError = ref(false)
 const isDeletingSubject = ref(false)
 let deleteImpactGeneration = 0
 
@@ -1077,6 +1135,7 @@ const closeDeleteModal = () => {
   showDeleteModal.value = false
   subjectPendingDelete.value = null
   isLoadingDeleteImpact.value = false
+  deleteImpactLoadError.value = false
 }
 
 const confirmDeleteSubject = async (subject: Subject) => {
@@ -1087,6 +1146,7 @@ const confirmDeleteSubject = async (subject: Subject) => {
   const deviceId = authStore.serverDeviceId
 
   subjectPendingDelete.value = subject
+  deleteImpactLoadError.value = false
   deleteImpactCounts.value = {
     fileCount: subject.fileCount || 0,
     blockCount: subject.blockCount || 0,
@@ -1113,6 +1173,11 @@ const confirmDeleteSubject = async (subject: Subject) => {
     deleteImpactCounts.value = counts
   } catch (error) {
     console.warn('[SubjectHall] Failed to collect subject delete impact:', error)
+    if (!disposed && generation === deleteImpactGeneration && loginGeneration === authStore.loginGeneration
+      && userId === authStore.user?.id && deviceId === authStore.serverDeviceId
+      && subjectPendingDelete.value?.id === subject.id) {
+      deleteImpactLoadError.value = true
+    }
   } finally {
     if (generation === deleteImpactGeneration && loginGeneration === authStore.loginGeneration) {
       isLoadingDeleteImpact.value = false
@@ -1151,7 +1216,9 @@ const executeDeleteSubject = async () => {
       position: 'top-right',
     })
   } finally {
-    isDeletingSubject.value = false
+    if (authStore.loginGeneration === loginGeneration) {
+      isDeletingSubject.value = false
+    }
   }
 }
 
@@ -1326,6 +1393,8 @@ watch(
     showDeleteModal.value = false
     subjectPendingDelete.value = null
     isLoadingDeleteImpact.value = false
+    deleteImpactLoadError.value = false
+    isDeletingSubject.value = false
     showSubjectModal.value = false
     subjectPopoverAnchor.value = null
     selectedSubjectForEdit.value = null

@@ -297,6 +297,7 @@ export const useReviewStore = defineStore('review', () => {
     delete subjectStatesLoadingBySubjectId.value[subjectId]
     delete subjectStatesErrorBySubjectId.value[subjectId]
     delete groupSizeBySubjectId.value[subjectId]
+    delete reviewConflictsBySubjectId.value[subjectId]
     delete lifecycleRoundsBySubjectId.value[subjectId]
     activeBlockIdsBySubject.delete(subjectId)
     pendingLifecycleRequestBySubject.delete(subjectId)

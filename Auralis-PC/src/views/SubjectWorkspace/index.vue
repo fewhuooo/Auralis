@@ -4187,8 +4187,8 @@ const handleDocSelectionChange = () => {
 const hadActiveSubjectForId = ref<string | null>(null)
 
 watch(
-  [() => subjectId.value, () => activeSubject.value, () => subjectStore.isLoading, () => authStore.isAuthenticated, () => authStore.loginGeneration],
-  ([id, subject, loading, authenticated]) => {
+  [() => subjectId.value, () => activeSubject.value, () => subjectStore.isLoading, () => subjectStore.hasLoaded, () => authStore.isAuthenticated, () => authStore.loginGeneration],
+  ([id, subject, loading, hasLoaded, authenticated]) => {
     if (!id) {
       hadActiveSubjectForId.value = null
       return
@@ -4200,7 +4200,7 @@ watch(
     if (hadActiveSubjectForId.value !== null && hadActiveSubjectForId.value !== id) {
       hadActiveSubjectForId.value = null
     }
-    if (isComponentMounted && authenticated && !loading && hadActiveSubjectForId.value === id && !subject) {
+    if (isComponentMounted && authenticated && !loading && !subject && (hadActiveSubjectForId.value === id || Boolean(hasLoaded))) {
       hadActiveSubjectForId.value = null
       stopAllManualOverviews()
       void router.replace('/subjects')
@@ -4234,6 +4234,11 @@ onMounted(async () => {
     )
   }
   isComponentMounted = true
+  if (subjectId.value && authStore.isAuthenticated && !subjectStore.isLoading && subjectStore.hasLoaded === true && !activeSubject.value) {
+    stopAllManualOverviews()
+    void router.replace('/subjects')
+    return
+  }
   unsubscribeWorkspaceProjection = subscribeProjectionChange((change) => {
     if (!isComponentMounted) return
     if (change.origin === 'reset') {
@@ -4276,6 +4281,9 @@ onMounted(async () => {
   const id = subjectId.value
   if (id) {
     if (!isComponentMounted || currentSubjectSwitchGen !== mountGen || subjectId.value !== id) return
+    if (authStore.isAuthenticated && subjectStore.hasLoaded === false && !subjectStore.isLoading) {
+      void subjectStore.loadSubjects().catch(() => undefined)
+    }
     subjectStore.setActiveSubject(id, { skipSourceLoad: true })
     const blocksPromise = blockStore.fetchBlocks(undefined, id).catch((error) => {
       console.warn('[SubjectWorkspace] blocks load deferred', error)
@@ -4348,6 +4356,15 @@ watch(subjectId, async (newId) => {
     fileOverviewManualErrors.value = {}
     subjectOverviewGenerating.value = false
     generatingFileIds.value = new Set()
+
+    if (isComponentMounted && authStore.isAuthenticated && !subjectStore.isLoading && subjectStore.hasLoaded === true && !activeSubject.value) {
+      stopAllManualOverviews()
+      void router.replace('/subjects')
+      return
+    }
+    if (authStore.isAuthenticated && subjectStore.hasLoaded === false && !subjectStore.isLoading) {
+      void subjectStore.loadSubjects().catch(() => undefined)
+    }
 
     subjectStore.setActiveSubject(newId, { skipSourceLoad: true })
 

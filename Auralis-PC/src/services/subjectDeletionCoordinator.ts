@@ -108,6 +108,7 @@ export class SubjectDeletionCoordinator {
       publishProjectionChange({
         resourceTypes: new Set(['SUBJECT', 'SOURCE', 'KNOWLEDGE_BLOCK', 'TASK', 'RELATION', 'NOTE']),
         suppressSubjectHydration: !changed,
+        deletedSubjectIds: new Set([subjectId]),
       })
     }
     return impacted

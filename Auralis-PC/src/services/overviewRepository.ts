@@ -912,7 +912,8 @@ export class OverviewRepository {
   private async removeScope(scopeType: 'FILE' | 'SUBJECT', scopeId: string, database?: LocalSqlDatabase): Promise<void> {
     if (!database) await this.ensureSql()
     const targetDb = database ?? this.sql
-    await targetDb.execute('DELETE FROM ai_overview_cache WHERE user_id=$1 AND device_id=$2 AND scope_type=$3 AND scope_id=$4', [this.userId,this.serverDeviceId,scopeType,scopeId])
+    await targetDb.execute('DELETE FROM ai_overview_cache WHERE user_id=$1 AND device_id=$2 AND scope_type=$3 AND scope_id=$4', [this.userId, this.serverDeviceId, scopeType, scopeId])
+    await targetDb.execute('DELETE FROM overview_sync_states WHERE user_id=$1 AND device_id=$2 AND scope_type=$3 AND scope_id=$4', [this.userId, this.serverDeviceId, scopeType, scopeId])
     const rows = await targetDb.select<OutboxRow>(
       `SELECT client_write_id,scope_type,scope_id,revision_key,state,intent_json,request_json,error_code,created_at,updated_at
        FROM overview_sync_outbox WHERE user_id=$1 AND device_id=$2 AND scope_type=$3 AND scope_id=$4 AND state <> 'STALE'`,

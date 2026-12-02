@@ -382,6 +382,7 @@ export const useSyncStore = defineStore('sync', () => {
         publishProjectionChange({
           resourceTypes: result.changedResourceTypes,
           ...(result.rejectedTaskIds.length > 0 ? { rejectedTaskIds: new Set(result.rejectedTaskIds) } : {}),
+          ...(result.rejectedSubjectCreates?.length ? { rejectedSubjectCreates: result.rejectedSubjectCreates } : {}),
         })
         publishUpdated()
       }
