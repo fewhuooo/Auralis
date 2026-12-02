@@ -484,6 +484,7 @@ async function setupTimeline(testContext, storeOverrides) {
   testContext.after(() => scope.stop())
   const notifications = []
   const windowListeners = new Map()
+  const mountedHandlers = []
   const beforeUnmountHandlers = []
   const mockWindow = {
     innerWidth: 1280,
@@ -513,10 +514,11 @@ async function setupTimeline(testContext, storeOverrides) {
     pendingCount: ref(0),
     pendingTasks: ref([]),
     fetchTasks: async () => [],
+    loadLocalTasks: async () => [],
     ...resolvedOverrides,
   })
   const authStore = reactive({ loginGeneration: 1 })
-  const route = reactive({ path: '/timeline', query: { ...(storeOverrides?.routeQuery ?? {}) } })
+  const route = reactive({ path: '/timeline', query: { ...(storeOverrides?.routeQuery ?? {}) }, hash: '' })
   const modules = {
     vue: {
       computed,
@@ -525,11 +527,19 @@ async function setupTimeline(testContext, storeOverrides) {
       reactive,
       ref,
       watch,
-      onMounted() {},
+      onMounted(fn) { mountedHandlers.push(fn) },
       onBeforeUnmount(fn) { beforeUnmountHandlers.push(fn) },
       onUnmounted() {},
     },
-    'vue-router': { useRouter: () => ({ push: async () => {} }), useRoute: () => route },
+    'vue-router': {
+      useRouter: () => ({
+        push: async () => {},
+        replace: async (next) => {
+          if (next?.query !== undefined) route.query = { ...next.query }
+        },
+      }),
+      useRoute: () => route,
+    },
     pinia: { storeToRefs },
     '@/i18n': { locale, t },
     'element-plus': { ElNotification: (notification) => notifications.push(notification) },
@@ -543,6 +553,7 @@ async function setupTimeline(testContext, storeOverrides) {
     '@/store/useTaskStore': { useTaskStore: () => store },
     '@/services/taskViewRules': await import('../src/services/taskViewRules.ts'),
     '@/services/taskSchedulePlanner': await import('../src/services/taskSchedulePlanner.ts'),
+    '@/services/localProjectionEvents': { subscribeProjectionChange: () => () => {} },
   }
   const load = (content) => {
     const { outputText } = ts.transpileModule(content, {
@@ -565,6 +576,7 @@ async function setupTimeline(testContext, storeOverrides) {
     setup,
     mockWindow,
     windowListeners,
+    triggerMounted: () => mountedHandlers.forEach((fn) => fn()),
     triggerBeforeUnmount: () => beforeUnmountHandlers.forEach((fn) => fn()),
   }
 }
@@ -2389,4 +2401,69 @@ test('TimelineMonthView and Timeline exclude cancelled scheduled tasks from cale
     (page.positionedEventsByDay.value['2026-11-14'] ?? []).map((ev) => ev.id),
     ['sched-active', 'sched-done'],
   )
+})
+
+test('Timeline opens task edit popover from ?taskId= after sharing initial fetchTasks with onMounted and ignores stale login transitions', async (t) => {
+  const scheduledAt = new Date(2026, 11, 2, 14, 0).toISOString()
+  const targetTask = {
+    id: 'task-jump-1',
+    title: 'Jump target task',
+    status: 'scheduled',
+    scheduledAt,
+    durationMinutes: 60,
+  }
+  let resolveFetch
+  let fetchCount = 0
+  let loadLocalCount = 0
+  const loadedTasks = ref([])
+  const { page, route, triggerMounted } = await setupTimeline(t, {
+    currentNow: new Date(2026, 10, 13, 8, 0),
+    allTasks: loadedTasks,
+    routeQuery: { taskId: 'task-jump-1' },
+    fetchTasks: () => {
+      fetchCount += 1
+      return new Promise((resolve) => { resolveFetch = resolve })
+    },
+    loadLocalTasks: () => {
+      loadLocalCount += 1
+      return Promise.resolve([])
+    },
+  })
+
+  triggerMounted()
+  assert.equal(fetchCount, 1, 'initial ?taskId= watcher and onMounted share one fetchTasks call')
+  assert.equal(loadLocalCount, 0)
+  assert.equal(page.popoverVisible.value, false)
+  loadedTasks.value = [targetTask]
+  resolveFetch([targetTask])
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  await nextTick()
+
+  assert.equal(page.popoverVisible.value, true)
+  assert.equal(page.popoverMode.value, 'edit')
+  assert.equal(page.popoverTask.value?.id, 'task-jump-1')
+  assert.equal(page.selectedAnchorDate.value.getMonth(), 11)
+  assert.equal(page.selectedAnchorDate.value.getDate(), 2)
+  assert.equal(route.query.taskId, undefined)
+
+  // Stale login transition during async task load must abort without opening popover
+  let resolveStale
+  const staleTasks = ref([])
+  const staleFixture = await setupTimeline(t, {
+    currentNow: new Date(2026, 10, 13, 8, 0),
+    allTasks: staleTasks,
+    routeQuery: { taskId: 'task-stale-1' },
+    fetchTasks: () => new Promise((resolve) => { resolveStale = resolve }),
+  })
+  staleFixture.triggerMounted()
+  staleFixture.authStore.loginGeneration = 2
+  await nextTick()
+  const staleTask = { id: 'task-stale-1', title: 'Stale', status: 'pending', durationMinutes: 30 }
+  staleTasks.value = [staleTask]
+  resolveStale([staleTask])
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  await nextTick()
+
+  assert.equal(staleFixture.page.popoverVisible.value, false)
+  assert.equal(staleFixture.route.query.taskId, 'task-stale-1')
 })

@@ -14,6 +14,7 @@ import {
   nextPageCursor,
 } from '../src/services/domainMappers.ts'
 import { readFile } from 'node:fs/promises'
+import { resolveGlobalSearchRoute } from '../src/services/globalSearch.ts'
 
 test('SubjectCreateModal preserves subject version for edit operations', async () => {
   const root = new URL('../src/', import.meta.url)
@@ -136,7 +137,20 @@ test('SearchPalette keeps knowledge navigation and removes AI shortcut wiring', 
     readFile(new URL('views/Dashboard/index.vue', root), 'utf8'),
   ])
 
-  assert.match(searchPalette, /router\.push\(\{\s*path:\s*['"]\/['"],\s*query:\s*\{\s*openBlock:\s*block\.id\s*\}\s*\}\)/)
+  assert.deepEqual(
+    resolveGlobalSearchRoute({
+      resourceType: 'KNOWLEDGE_BLOCK',
+      id: 'search-block',
+      subjectId: 'search-subject',
+      subjectName: 'Sub',
+      title: 'Algorithms',
+      snippet: null,
+      updatedAt: null,
+    }),
+    { path: '/', query: { openBlock: 'search-block' } },
+  )
+  assert.match(searchPalette, /resolveGlobalSearchRoute\(item\)/)
+  assert.match(searchPalette, /router\.push\(target\)/)
   assert.doesNotMatch(searchPalette, /search-trigger-ai-chat|triggerAiChat|快捷操作/)
   assert.match(dashboard, /watch\(\s*\(\) => route\.query\.openBlock[\s\S]*?await knowledgeStore\.loadLocalBlocks\(\)[\s\S]*?openBlockDetail\(block\)[\s\S]*?delete query\.openBlock/)
   assert.match(dashboard, /<KnowledgeBlockViewDialog/)

@@ -6,14 +6,45 @@ import { runInNewContext } from 'node:vm'
 import { createPinia, disposePinia, setActivePinia } from 'pinia'
 import { compileScript, parse } from 'vue/compiler-sfc'
 import ts from 'typescript'
-import { t } from '../src/i18n.ts'
+import { locale, setLocale, t } from '../src/i18n.ts'
 import { computed, defineComponent, effectScope, nextTick, ref, watch } from 'vue'
+import {
+  GLOBAL_SEARCH_TYPE_ORDER,
+  resolveGlobalSearchRoute,
+} from '../src/services/globalSearch.ts'
 
 const searchPalette = await readFile(new URL('../src/components/SearchPalette.vue', import.meta.url), 'utf8')
 const dashboard = await readFile(new URL('../src/views/Dashboard/index.vue', import.meta.url), 'utf8')
+const stubIcons = {
+  IconBooks: {},
+  IconChecklist: {},
+  IconFileText: {},
+  IconHexagon: {},
+  IconNotes: {},
+  IconSearch: {},
+}
 
-test('search result navigation carries its block id through the Dashboard route lifecycle', () => {
-  assert.match(searchPalette, /router\.push\(\{\s*path:\s*'\/'\s*,\s*query:\s*\{\s*openBlock:\s*block\.id\s*\}\s*\}\)/)
+test('search result navigation resolves routes across all 5 resource types and carries block id through Dashboard', () => {
+  assert.deepEqual(
+    resolveGlobalSearchRoute({ resourceType: 'SUBJECT', id: 'sub-1', subjectId: 'sub-1', subjectName: null, title: 'Sub', snippet: null, updatedAt: null }),
+    { path: '/subject/sub-1' },
+  )
+  assert.deepEqual(
+    resolveGlobalSearchRoute({ resourceType: 'KNOWLEDGE_BLOCK', id: 'kb-1', subjectId: 'sub-1', subjectName: 'Sub', title: 'KB', snippet: null, updatedAt: null }),
+    { path: '/', query: { openBlock: 'kb-1' } },
+  )
+  assert.deepEqual(
+    resolveGlobalSearchRoute({ resourceType: 'NOTE', id: 'note-1', subjectId: 'sub-1', subjectName: 'Sub', title: 'Note', snippet: null, updatedAt: null }),
+    { path: '/subject/sub-1', query: { noteId: 'note-1' } },
+  )
+  assert.deepEqual(
+    resolveGlobalSearchRoute({ resourceType: 'SOURCE', id: 'src-1', subjectId: 'sub-1', subjectName: 'Sub', title: 'File', snippet: 'FILE', updatedAt: null }),
+    { path: '/subject/sub-1', query: { sourceId: 'src-1' } },
+  )
+  assert.deepEqual(
+    resolveGlobalSearchRoute({ resourceType: 'TASK', id: 'task-1', subjectId: 'sub-1', subjectName: 'Sub', title: 'Task', snippet: 'TODO', updatedAt: null }),
+    { path: '/timeline', query: { taskId: 'task-1' } },
+  )
 
   const watchStart = dashboard.indexOf("() => route.query.openBlock")
   const watchEnd = dashboard.indexOf("onUnmounted(() => {", watchStart)
@@ -34,45 +65,54 @@ test('Dashboard retains the detail event listener used by direct in-page callers
   assert.match(dashboard, /window\.removeEventListener\('open-block-detail', handleOpenBlockDetailEvent\)/)
 })
 
-test('the search palette accepts only current results after debounce and local reads', async () => {
+test('the search palette accepts only current results after debounce, supports type filtering, and navigates all resource types', async () => {
   const timers = new Map()
   const navigations = []
-  const reads = []
+  const searches = []
   const scope = effectScope()
   const search = scope.run(() => setupComponent(searchPalette, {}, {
-    '@/store/useAuthStore': { useAuthStore: () => ({ isAuthenticated: true, loginGeneration: Symbol() }) },
-    '@/store/useKnowledgeStore': {
-      useKnowledgeStore: () => ({ readLocalBlocks: () => new Promise(resolve => reads.push(resolve)) }),
+    '@/store/useAuthStore': {
+      useAuthStore: () => ({ isAuthenticated: true, loginGeneration: Symbol(), user: { id: 'user-1' } }),
     },
-    'vue-router': { useRouter: () => ({ push: location => navigations.push(location.query.openBlock) }) },
+    '@/services/localCore': {},
+    '@/services/globalSearch': {
+      GLOBAL_SEARCH_TYPE_ORDER,
+      resolveGlobalSearchRoute,
+      searchGlobalLocal: (_userId, q, filter) => new Promise((resolve) => searches.push({ q, filter, resolve })),
+    },
+    '@tabler/icons-vue': stubIcons,
+    'vue-router': { useRouter: () => ({ push: (location) => navigations.push(location) }) },
   }, {
-    setTimeout: callback => {
+    setTimeout: (callback) => {
       const id = Symbol()
       timers.set(id, callback)
       return id
     },
-    clearTimeout: id => timers.delete(id),
+    clearTimeout: (id) => timers.delete(id),
   }))
-  const startRead = () => {
+  const startSearch = () => {
     assert.equal(timers.size, 1)
     const [id, callback] = timers.entries().next().value
     timers.delete(id)
     return callback()
   }
   const enter = () => search.handleKeyNav({ key: 'Enter', preventDefault() {} })
-  const blocks = [
-    { id: 'a', title: 'Alpha', subject: '', content: '' },
-    { id: 'b', title: 'Beta', subject: '', content: '' },
-    { id: 'c', title: 'Gamma', subject: '', content: '' },
+  const down = () => search.handleKeyNav({ key: 'ArrowDown', preventDefault() {} })
+  const items = [
+    { resourceType: 'SUBJECT', id: 'sub-1', subjectId: 'sub-1', subjectName: null, title: 'Alpha Subject', snippet: 'desc', updatedAt: null },
+    { resourceType: 'KNOWLEDGE_BLOCK', id: 'a', subjectId: 'sub-1', subjectName: 'Alpha Subject', title: 'Alpha Block', snippet: 'body', updatedAt: null },
+    { resourceType: 'NOTE', id: 'note-1', subjectId: 'sub-1', subjectName: 'Alpha Subject', title: 'Beta Note', snippet: 'body', updatedAt: null },
+    { resourceType: 'SOURCE', id: 'src-1', subjectId: 'sub-1', subjectName: 'Alpha Subject', title: 'Beta.pdf', snippet: 'FILE', updatedAt: null },
+    { resourceType: 'TASK', id: 'task-1', subjectId: 'sub-1', subjectName: 'Alpha Subject', title: 'Gamma Task', snippet: 'TODO', updatedAt: null },
   ]
   try {
     search.open()
     search.query.value = 'alpha'
-    const alphaRead = startRead()
-    reads[0](blocks)
-    await alphaRead
+    const alphaSearch = startSearch()
+    searches[0].resolve(items.filter((entry) => entry.resourceType === 'SUBJECT' || entry.id === 'a'))
+    await alphaSearch
     const oldResult = search.searchResults.value[0]
-    assert.equal(oldResult.id, 'a')
+    assert.equal(oldResult.id, 'sub-1')
     search.handleKeyNav({ key: 'Enter', isComposing: true, preventDefault: assert.fail })
     assert.deepEqual(navigations, [])
 
@@ -80,45 +120,81 @@ test('the search palette accepts only current results after debounce and local r
     enter()
     search.selectResult(oldResult)
     assert.deepEqual(navigations, [])
-    const betaRead = startRead()
+    const betaSearch = startSearch()
     enter()
     search.selectResult(oldResult)
     assert.deepEqual(navigations, [])
 
     search.query.value = 'gamma'
-    const gammaRead = startRead()
-    reads[2](blocks)
-    await gammaRead
-    reads[1](blocks)
-    await betaRead
+    const gammaSearch = startSearch()
+    searches[2].resolve([items[4]])
+    await gammaSearch
+    searches[1].resolve([items[2], items[3]])
+    await betaSearch
     search.selectResult(oldResult)
     assert.deepEqual(navigations, [])
     enter()
-    assert.deepEqual(navigations, ['c'])
+    assert.deepEqual(navigations, [{ path: '/timeline', query: { taskId: 'task-1' } }])
+
+    search.open()
+    search.query.value = 'all'
+    search.activeFilter.value = 'NOTE'
+    const noteSearch = startSearch()
+    assert.equal(searches[3].filter, 'NOTE')
+    searches[3].resolve(items)
+    await noteSearch
+    down()
+    assert.equal(search.selectedIndex.value, 0)
+    search.selectResult(items[2])
+    assert.deepEqual(navigations.at(-1), { path: '/subject/sub-1', query: { noteId: 'note-1' } })
+
+    search.open()
+    search.selectResult(items[0])
+    assert.equal(navigations.length, 2, 'must not select when search results are empty')
+    search.query.value = 'all'
+    const selectAllSearch = startSearch()
+    searches[4].resolve(items)
+    await selectAllSearch
+    search.selectResult(items[3])
+    assert.deepEqual(navigations.at(-1), { path: '/subject/sub-1', query: { sourceId: 'src-1' } })
 
     search.open()
     search.query.value = 'alpha'
-    const clearedRead = startRead()
+    const clearedSearch = startSearch()
     search.query.value = ''
-    reads[3](blocks)
-    await clearedRead
+    searches[5].resolve(items)
+    await clearedSearch
     assert.equal(search.searchResults.value.length, 0)
     assert.equal(search.isSearching.value, false)
 
     search.query.value = 'beta'
-    const closedRead = startRead()
+    const closedSearch = startSearch()
     search.close()
     search.open()
-    reads[4](blocks)
-    await closedRead
+    searches[6].resolve(items)
+    await closedSearch
     assert.equal(search.searchResults.value.length, 0)
     assert.equal(search.isSearching.value, false)
+
+    const previousLocale = locale.value
+    try {
+      setLocale('zh-CN')
+      assert.equal(search.formatSubtitle({ ...items[3], snippet: 'FILE' }), 'Alpha Subject · 文件')
+      assert.equal(search.formatSubtitle({ ...items[3], snippet: 'URL' }), 'Alpha Subject · 网页')
+      assert.equal(search.formatSubtitle({ ...items[3], snippet: 'TEXT' }), 'Alpha Subject · 文本')
+      setLocale('en')
+      assert.equal(search.formatSubtitle({ ...items[3], snippet: 'FILE' }), 'Alpha Subject · File')
+      assert.equal(search.formatSubtitle({ ...items[3], snippet: 'URL' }), 'Alpha Subject · Web')
+      assert.equal(search.formatSubtitle({ ...items[3], snippet: 'TEXT' }), 'Alpha Subject · Text')
+    } finally {
+      setLocale(previousLocale)
+    }
   } finally {
     scope.stop()
   }
 })
 
-test('the palette and shared knowledge projection discard reads from a replaced login', async (t) => {
+test('the palette searches all 5 local SQLite tables and discards reads from a replaced login', async (t) => {
   const root = new URL('../src/', import.meta.url)
   const loader = registerHooks({
     resolve(specifier, context, nextResolve) {
@@ -139,7 +215,8 @@ test('the palette and shared knowledge projection discard reads from a replaced 
   })
   const { useAuthStore } = await import('../src/store/useAuthStore.ts')
   const { useKnowledgeStore } = await import('../src/store/useKnowledgeStore.ts')
-  const { getLocalRepository } = await import('../src/services/localDb.ts')
+  const globalSearch = await import('../src/services/globalSearch.ts')
+  const { getLocalRepository, localDb } = await import('../src/services/localDb.ts')
   setActivePinia(pinia)
   const auth = useAuthStore()
   const knowledge = useKnowledgeStore()
@@ -152,10 +229,12 @@ test('the palette and shared knowledge projection discard reads from a replaced 
   let timer
   const createPalette = () => scope.run(() => setupComponent(searchPalette, {}, {
     '@/store/useAuthStore': { useAuthStore },
-    '@/store/useKnowledgeStore': { useKnowledgeStore },
+    '@/services/localCore': {},
+    '@/services/globalSearch': globalSearch,
+    '@tabler/icons-vue': stubIcons,
     'vue-router': { useRouter: () => ({ push: assert.fail }) },
   }, {
-    setTimeout: callback => { timer = callback; return 1 },
+    setTimeout: (callback) => { timer = callback; return 1 },
     clearTimeout: () => { timer = undefined },
   }))
   const anonymous = createPalette()
@@ -165,35 +244,47 @@ test('the palette and shared knowledge projection discard reads from a replaced 
 
   logIn('search-user-a')
   const repoA = await getLocalRepository(auth.user.id, auth.serverDeviceId)
-  for (const id of ['a', 'b']) {
-    await repoA.upsert('KNOWLEDGE_BLOCK', id, { id, title: id, subjectId: id, content: 'fixture body' }, { version: 1 })
-  }
-  const scopedBlocks = await knowledge.loadLocalBlocks(undefined, 'a')
+  await repoA.upsert('SUBJECT', 'sub-a', { id: 'sub-a', name: 'Linear Algebra', description: 'fixture subject' }, { version: 1 })
+  await repoA.upsert('KNOWLEDGE_BLOCK', 'kb-a', { id: 'kb-a', subjectId: 'sub-a', title: 'Eigenvalues', content: 'fixture block' }, { version: 1 })
+  await repoA.upsert('NOTE', 'note-a', { id: 'note-a', subjectId: 'sub-a', noteKind: 'STANDALONE', title: 'Lecture 1', contentMarkdown: 'fixture note' }, { version: 1 })
+  await repoA.upsert('SOURCE', 'src-a', { id: 'src-a', subjectId: 'sub-a', type: 'FILE', title: 'fixture syllabus.pdf', ingestionStatus: 'READY' }, { version: 1 })
+  await repoA.upsert('TASK', 'task-a', { id: 'task-a', subjectId: 'sub-a', title: 'Review proof', description: 'fixture task', status: 'TODO' }, { version: 1 })
+
   const palette = createPalette()
   palette.openEvent()
   palette.query.value = 'fixture'
   await timer()
-  assert.deepEqual(Array.from(palette.searchResults.value, (block) => block.id).sort(), ['a', 'b'])
-  assert.deepEqual(scopedBlocks.map(block => block.id), ['a'])
-  assert.deepEqual(knowledge.recentBlocks.map(block => block.id).sort(), ['a', 'b'])
+  assert.deepEqual(
+    palette.searchResults.value.map((item) => item.resourceType),
+    ['SUBJECT', 'KNOWLEDGE_BLOCK', 'NOTE', 'SOURCE', 'TASK'],
+  )
+  assert.equal(palette.searchResults.value[0].subjectName, null)
+  assert.equal(palette.searchResults.value[1].subjectName, 'Linear Algebra')
+  assert.equal(palette.searchResults.value[2].subjectName, 'Linear Algebra')
+  assert.equal(palette.searchResults.value[3].subjectName, 'Linear Algebra')
+  assert.equal(palette.searchResults.value[4].subjectName, 'Linear Algebra')
+  assert.equal(palette.groupedResults.value.length, 5)
 
   auth.applyRefresh({ accessToken: 'rotated', refreshToken: 'rotated-refresh' }, 'rotated-session-id')
   assert.equal(palette.isVisible.value, true)
-  assert.equal(palette.searchResults.value.length, 2)
+  assert.equal(palette.searchResults.value.length, 5)
 
+  const db = await localDb.init()
+  const originalSelect = db.select.bind(db)
   const started = Promise.withResolvers()
   const pending = Promise.withResolvers()
-  const list = repoA.list.bind(repoA)
-  t.mock.method(repoA, 'list', async (resource, options) => {
-    if (resource === 'KNOWLEDGE_BLOCK') {
+  let blockedFirstSelect = false
+  t.mock.method(db, 'select', async (sql, params) => {
+    if (!blockedFirstSelect && sql.includes('FROM subjects') && Array.isArray(params) && params[0] === 'search-user-a') {
+      blockedFirstSelect = true
       started.resolve()
       await pending.promise
     }
-    return list(resource, options)
+    return originalSelect(sql, params)
   })
+
   palette.query.value = 'body'
   const search = timer()
-  const projection = knowledge.fetchBlocks()
   await started.promise
   logIn('search-user-b')
   assert.equal(auth.isAuthenticated, true)
@@ -203,15 +294,14 @@ test('the palette and shared knowledge projection discard reads from a replaced 
   assert.deepEqual(knowledge.recentBlocks, [])
 
   const repoB = await getLocalRepository(auth.user.id, auth.serverDeviceId)
-  const blockB = { id: 'c', title: 'c', subjectId: 'c', content: 'fixture body' }
-  await repoB.upsert('KNOWLEDGE_BLOCK', blockB.id, blockB, { version: 1 })
+  await repoB.upsert('SUBJECT', 'sub-b', { id: 'sub-b', name: 'User B Subject' }, { version: 1 })
+  await repoB.upsert('KNOWLEDGE_BLOCK', 'c', { id: 'c', subjectId: 'sub-b', title: 'c', content: 'fixture body' }, { version: 1 })
   await knowledge.loadLocalBlocks()
   pending.resolve()
   await search
-  assert.deepEqual(await projection, [])
   assert.equal(palette.searchResults.value.length, 0)
   assert.equal(palette.isSearching.value, false)
-  assert.deepEqual(knowledge.recentBlocks.map(block => block.id), ['c'])
+  assert.deepEqual(knowledge.recentBlocks.map((block) => block.id), ['c'])
 })
 
 test('the Dashboard detail copies raw text or reports an unsuccessful write', async () => {

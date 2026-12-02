@@ -1010,18 +1010,49 @@ export class LocalQueryService {
         clauses.push('src.subject_id = $3')
         params.push(subjectFilter)
       }
-      const rows = await this.db.select<{ source_id: string; subject_id: string | null; title: string; type: string | null; updated_at: string | null }>(
-        `SELECT src.source_id, src.subject_id, src.title, src.type, src.updated_at
+      const rows = await this.db.select<{
+        source_id: string
+        subject_id: string | null
+        title: string
+        type: string | null
+        server_source_id: string | null
+        local_source_id: string | null
+        payload_server_source_id: string | null
+        payload_local_source_id: string | null
+        raw_id: string | null
+        created_at: string | null
+        updated_at: string | null
+      }>(
+        `SELECT src.source_id, src.subject_id, src.title, src.type,
+                src.server_source_id, src.local_source_id,
+                json_extract(src.payload, '$.serverSourceId') AS payload_server_source_id,
+                json_extract(src.payload, '$.localSourceId') AS payload_local_source_id,
+                json_extract(src.payload, '$.id') AS raw_id,
+                COALESCE(src.created_at, json_extract(src.payload, '$.createdAt')) AS created_at,
+                src.updated_at
          FROM sources src
          INNER JOIN subjects s
            ON s.user_id = src.user_id AND s.subject_id = src.subject_id AND s.deleted_at IS NULL
-         WHERE ${clauses.join(' AND ')}
-         ORDER BY src.updated_at DESC, src.source_id ASC
-         LIMIT $${params.length + 1}`,
-        [...params, limit],
+         WHERE ${clauses.join(' AND ')}`,
+        params,
       )
-      for (const row of rows) {
-        pushRow('SOURCE', row.source_id, row.subject_id, row.title, row.type, row.updated_at)
+      const sortedForDedupe = [...rows].sort((a, b) => {
+        const aTime = a.created_at ? Date.parse(a.created_at) : 0
+        const bTime = b.created_at ? Date.parse(b.created_at) : 0
+        const diff = (Number.isFinite(bTime) ? bTime : 0) - (Number.isFinite(aTime) ? aTime : 0)
+        if (diff !== 0) return diff
+        return b.source_id.localeCompare(a.source_id)
+      })
+      const dedupedRows = dedupeSources(sortedForDedupe)
+        .sort((a, b) => {
+          const aUpdated = a.updated_at ?? ''
+          const bUpdated = b.updated_at ?? ''
+          if (aUpdated !== bUpdated) return bUpdated.localeCompare(aUpdated)
+          return a.source_id.localeCompare(b.source_id)
+        })
+        .slice(0, limit)
+      for (const row of dedupedRows) {
+        pushRow('SOURCE', row.source_id, row.subject_id, row.title, normalizeSourceType(row.type), row.updated_at)
       }
     }
 
@@ -1058,7 +1089,7 @@ export class LocalQueryService {
         't.user_id = $1',
         't.deleted_at IS NULL',
         `(t.subject_id IS NULL OR t.subject_id = '' OR (s.subject_id IS NOT NULL AND s.deleted_at IS NULL))`,
-        `LOWER(t.title) LIKE $2 ESCAPE '\\'`,
+        `(LOWER(t.title) LIKE $2 ESCAPE '\\' OR LOWER(COALESCE(t.description, '')) LIKE $2 ESCAPE '\\')`,
       ]
       const params: unknown[] = [userId, pattern]
       if (subjectFilter) {

@@ -1000,3 +1000,64 @@ test('origin=reset projection event clears task store suppression caches, error 
     }
   }
 })
+
+test('concurrent loadLocalTasks resolves superseded calls with the newer scope load instead of stale empty state', async () => {
+  const firstTask = deadlineTask('overlap-1', { scheduledAt: undefined, dueAt: undefined })
+  const secondTask = deadlineTask('overlap-2', { scheduledAt: undefined, dueAt: undefined })
+  const fixture = await createTaskStoreFixture([firstTask])
+  try {
+    const origList = fixture.repository.list.bind(fixture.repository)
+    let releaseFirstRead
+    let firstReadStartedResolve
+    const firstReadStarted = new Promise((resolve) => { firstReadStartedResolve = resolve })
+    let listCallCount = 0
+    fixture.repository.list = async (...args) => {
+      listCallCount += 1
+      if (listCallCount === 1) {
+        firstReadStartedResolve()
+        await new Promise((resolve) => { releaseFirstRead = resolve })
+      }
+      return origList(...args)
+    }
+
+    const firstLoad = fixture.taskStore.loadLocalTasks()
+    await firstReadStarted
+    await fixture.repository.upsert('TASK', secondTask.id, secondTask, {
+      version: secondTask.version,
+      syncStatus: 'synced',
+    })
+    const secondLoad = fixture.taskStore.loadLocalTasks()
+    const secondResult = await secondLoad
+    assert.deepEqual(secondResult.map((t) => t.id).sort(), ['overlap-1', 'overlap-2'])
+
+    releaseFirstRead?.()
+    const firstResult = await firstLoad
+    assert.deepEqual(firstResult.map((t) => t.id).sort(), ['overlap-1', 'overlap-2'])
+    assert.deepEqual(fixture.taskStore.allTasks.map((t) => t.id).sort(), ['overlap-1', 'overlap-2'])
+
+    // Auth switch during an in-flight read must still resolve promptly to empty without waiting on cleared load state
+    let releaseSwitchedRead
+    let switchedReadStartedResolve
+    const switchedReadStarted = new Promise((resolve) => { switchedReadStartedResolve = resolve })
+    let gateSwitchedRead = true
+    fixture.repository.list = async (...args) => {
+      if (gateSwitchedRead) {
+        gateSwitchedRead = false
+        switchedReadStartedResolve()
+        await new Promise((resolve) => { releaseSwitchedRead = resolve })
+      }
+      return origList(...args)
+    }
+    const switchedRead = fixture.taskStore.loadLocalTasks()
+    await switchedReadStarted
+    useAuthStore().loginGeneration = Symbol('switched-auth')
+    releaseSwitchedRead?.()
+    const resultAfterReset = await switchedRead
+    assert.deepEqual(resultAfterReset, [])
+  } finally {
+    if (activeFixturePinia) {
+      disposePinia(activeFixturePinia)
+      activeFixturePinia = null
+    }
+  }
+})

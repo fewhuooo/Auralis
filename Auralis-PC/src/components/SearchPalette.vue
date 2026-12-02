@@ -16,36 +16,53 @@
             />
             <button class="close-btn" :aria-label="t(messages.close)" @click="close">ESC</button>
           </div>
-          
-          <div class="palette-body" v-if="query">
+
+          <div class="palette-filters" role="tablist" :aria-label="t(messages.filterLabel)">
+            <button
+              v-for="option in filterOptions"
+              :key="option.value"
+              type="button"
+              role="tab"
+              class="filter-tab"
+              :class="{ 'is-active': activeFilter === option.value }"
+              :aria-selected="activeFilter === option.value"
+              @click="activeFilter = option.value"
+            >
+              {{ option.label }}
+            </button>
+          </div>
+
+          <div v-if="query.trim()" class="palette-body">
             <div v-if="isSearching" class="search-loading">
               <span class="loading-spinner"></span> {{ t(messages.loading) }}
             </div>
             <template v-else>
-              <div class="result-group" v-if="searchResults.length > 0">
-                <div class="group-title">{{ t(messages.blocks) }}</div>
+              <div v-for="group in groupedResults" :key="group.type" class="result-group">
+                <div class="group-title">{{ group.label }}</div>
                 <div
-                  v-for="(block, idx) in searchResults"
-                  :key="block.id"
+                  v-for="entry in group.entries"
+                  :key="`${entry.item.resourceType}:${entry.item.id}`"
                   class="result-item"
-                  :class="{ 'is-selected': selectedIndex === idx }"
-                  @click="selectResult(block)"
+                  :class="{ 'is-selected': selectedIndex === entry.flatIndex }"
+                  @click="selectResult(entry.item)"
                 >
-                  <span class="icon">⬡</span>
+                  <span class="icon">
+                    <component :is="typeIcons[entry.item.resourceType]" :size="18" :stroke-width="1.8" />
+                  </span>
                   <div class="text">
-                    <span class="title">{{ block.title }}</span>
-                    <span class="desc">{{ block.subject }} · {{ block.content.slice(0, 50) }}{{ block.content.length > 50 ? '...' : '' }}</span>
+                    <span class="title">{{ entry.item.title }}</span>
+                    <span v-if="entry.subtitle" class="desc">{{ entry.subtitle }}</span>
                   </div>
                 </div>
               </div>
-              
-              <div v-if="searchResults.length === 0" class="no-result">
+
+              <div v-if="groupedResults.length === 0" class="no-result">
                 {{ t(messages.noMatches) }}
               </div>
             </template>
           </div>
-          
-          <div class="palette-footer" v-else>
+
+          <div v-else class="palette-footer">
             <div class="hint-item"><kbd>↑</kbd> <kbd>↓</kbd> {{ t(messages.navigate) }}</div>
             <div class="hint-item"><kbd>Enter</kbd> {{ t(messages.confirm) }}</div>
             <div class="hint-item"><kbd>Esc</kbd> {{ t(messages.cancel) }}</div>
@@ -57,61 +74,179 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch, onMounted, onUnmounted, nextTick } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch, type Component } from 'vue'
 import { useRouter } from 'vue-router'
-import { IconSearch } from '@tabler/icons-vue'
-import { t } from '@/i18n'
+import { IconBooks, IconChecklist, IconFileText, IconHexagon, IconNotes, IconSearch } from '@tabler/icons-vue'
+import { t, type Message } from '@/i18n'
 import { useAuthStore } from '@/store/useAuthStore'
-import { useKnowledgeStore } from '@/store/useKnowledgeStore'
-import type { KnowledgeBlockModel } from '@/services/domainMappers'
+import type { LocalSearchResourceType } from '@/services/localCore'
+import {
+  GLOBAL_SEARCH_TYPE_ORDER,
+  resolveGlobalSearchRoute,
+  searchGlobalLocal,
+  type GlobalSearchFilter,
+  type GlobalSearchItem,
+} from '@/services/globalSearch'
 
 const messages = {
-  search: { 'zh-CN': '唤醒个人知识库... (Personal Context)', en: 'Search your knowledge base…', ja: 'ナレッジベースを検索…' },
+  search: { 'zh-CN': '搜索学科、知识块、笔记、资料、任务...', en: 'Search subjects, blocks, notes, materials, tasks…', ja: '科目・知識ブロック・ノート・資料・タスクを検索…' },
   close: { 'zh-CN': '关闭搜索', en: 'Close search', ja: '検索を閉じる' },
-  loading: { 'zh-CN': '正在为您检索个人知识库...', en: 'Searching your knowledge base…', ja: 'ナレッジベースを検索中…' },
-  blocks: { 'zh-CN': '知识块', en: 'Knowledge blocks', ja: '知識ブロック' },
-  noMatches: { 'zh-CN': '未匹配到合适的本地知识块', en: 'No matching local knowledge blocks', ja: '一致するローカルの知識ブロックはありません' },
+  filterLabel: { 'zh-CN': '筛选资源类型', en: 'Filter resource types', ja: '種別で絞り込み' },
+  filterAll: { 'zh-CN': '全部', en: 'All', ja: 'すべて' },
+  typeSubject: { 'zh-CN': '学科', en: 'Subjects', ja: '科目' },
+  typeBlock: { 'zh-CN': '知识块', en: 'Knowledge blocks', ja: '知識ブロック' },
+  typeNote: { 'zh-CN': '笔记', en: 'Notes', ja: 'ノート' },
+  typeSource: { 'zh-CN': '资料', en: 'Materials', ja: '資料' },
+  typeTask: { 'zh-CN': '任务', en: 'Tasks', ja: 'タスク' },
+  loading: { 'zh-CN': '正在本地检索全部学习资源...', en: 'Searching local study resources…', ja: 'ローカルの学習リソースを検索中…' },
+  noMatches: { 'zh-CN': '未匹配到本地学习资源', en: 'No matching local study resources', ja: '一致するローカルの学習リソースはありません' },
   navigate: { 'zh-CN': '导航', en: 'Navigate', ja: '移動' },
   confirm: { 'zh-CN': '确认', en: 'Confirm', ja: '決定' },
   cancel: { 'zh-CN': '取消', en: 'Cancel', ja: 'キャンセル' },
+  sourceFile: { 'zh-CN': '文件', en: 'File', ja: 'ファイル' },
+  sourceText: { 'zh-CN': '文本', en: 'Text', ja: 'テキスト' },
+  sourceWeb: { 'zh-CN': '网页', en: 'Web', ja: 'Web' },
+  taskTodo: { 'zh-CN': '待办', en: 'To do', ja: '未着手' },
+  taskInProgress: { 'zh-CN': '进行中', en: 'In progress', ja: '進行中' },
+  taskDone: { 'zh-CN': '已完成', en: 'Done', ja: '完了' },
+  taskCancelled: { 'zh-CN': '已取消', en: 'Cancelled', ja: 'キャンセル' },
+} satisfies Record<string, Message>
+
+const typeIcons: Record<LocalSearchResourceType, Component> = {
+  SUBJECT: IconBooks,
+  KNOWLEDGE_BLOCK: IconHexagon,
+  NOTE: IconNotes,
+  SOURCE: IconFileText,
+  TASK: IconChecklist,
+}
+
+const typeMessages: Record<LocalSearchResourceType, Message> = {
+  SUBJECT: messages.typeSubject,
+  KNOWLEDGE_BLOCK: messages.typeBlock,
+  NOTE: messages.typeNote,
+  SOURCE: messages.typeSource,
+  TASK: messages.typeTask,
+}
+
+const taskStatusMessages: Record<string, Message> = {
+  TODO: messages.taskTodo,
+  IN_PROGRESS: messages.taskInProgress,
+  DONE: messages.taskDone,
+  CANCELLED: messages.taskCancelled,
+}
+
+const sourceKindMessages: Record<string, Message> = {
+  FILE: messages.sourceFile,
+  TEXT: messages.sourceText,
+  URL: messages.sourceWeb,
 }
 
 const router = useRouter()
 const authStore = useAuthStore()
-const knowledgeStore = useKnowledgeStore()
 const loginGeneration = authStore.loginGeneration
 const canSearch = computed(() => authStore.isAuthenticated && authStore.loginGeneration === loginGeneration)
 
 const isVisible = ref(false)
 const query = ref('')
+const activeFilter = ref<GlobalSearchFilter>('ALL')
 const searchInput = ref<HTMLInputElement | null>(null)
 
-const searchResults = ref<KnowledgeBlockModel[]>([])
+const searchResults = ref<GlobalSearchItem[]>([])
 const isSearching = ref(false)
 const selectedIndex = ref(-1)
 
-watch([query, isVisible], ([value, visible], _, onCleanup) => {
+const filterOptions = computed<Array<{ value: GlobalSearchFilter; label: string }>>(() => [
+  { value: 'ALL', label: t(messages.filterAll) },
+  ...GLOBAL_SEARCH_TYPE_ORDER.map((type) => ({ value: type, label: t(typeMessages[type]) })),
+])
+
+const groupedResults = computed(() => {
+  const buckets = new Map<LocalSearchResourceType, GlobalSearchItem[]>()
+  for (const item of searchResults.value) {
+    const bucket = buckets.get(item.resourceType) ?? []
+    bucket.push(item)
+    buckets.set(item.resourceType, bucket)
+  }
+
+  const groups: Array<{
+    type: LocalSearchResourceType
+    label: string
+    entries: Array<{ item: GlobalSearchItem; subtitle: string; flatIndex: number }>
+  }> = []
+  let flatIndex = 0
+  for (const type of GLOBAL_SEARCH_TYPE_ORDER) {
+    const items = buckets.get(type)
+    if (!items || items.length === 0) continue
+    groups.push({
+      type,
+      label: t(typeMessages[type]),
+      entries: items.map((item) => ({
+        item,
+        subtitle: formatSubtitle(item),
+        flatIndex: flatIndex++,
+      })),
+    })
+  }
+  return groups
+})
+
+const flatResults = computed(() =>
+  groupedResults.value.flatMap((group) => group.entries.map((entry) => entry.item)),
+)
+
+function formatExcerpt(text: string | null, maxLength: number): string {
+  if (!text) return ''
+  const compact = text.replace(/\s+/g, ' ').trim()
+  if (!compact) return ''
+  return compact.length > maxLength ? `${compact.slice(0, maxLength)}...` : compact
+}
+
+function formatSourceKind(raw: string | null): string {
+  if (!raw) return ''
+  const matched = sourceKindMessages[raw.trim().toUpperCase()]
+  return matched ? t(matched) : raw
+}
+
+function formatTaskStatus(raw: string | null): string {
+  if (!raw) return ''
+  const matched = taskStatusMessages[raw]
+  return matched ? t(matched) : raw
+}
+
+function formatSubtitle(item: GlobalSearchItem): string {
+  if (item.resourceType === 'SUBJECT') return formatExcerpt(item.snippet, 60)
+  if (item.resourceType === 'SOURCE') {
+    return [item.subjectName, formatSourceKind(item.snippet)].filter(Boolean).join(' · ')
+  }
+  if (item.resourceType === 'TASK') {
+    return [item.subjectName, formatTaskStatus(item.snippet)].filter(Boolean).join(' · ')
+  }
+  return [item.subjectName, formatExcerpt(item.snippet, 50)].filter(Boolean).join(' · ')
+}
+
+watch([query, isVisible, activeFilter], ([value, visible, filter], _, onCleanup) => {
   selectedIndex.value = -1
-  if (!visible || !value.trim()) {
+  if (!visible || !value.trim() || !canSearch.value) {
     searchResults.value = []
     isSearching.value = false
     return
   }
-  const keyword = value.toLowerCase()
+  const userId = authStore.user?.id
+  if (!userId) {
+    searchResults.value = []
+    isSearching.value = false
+    return
+  }
   isSearching.value = true
   let active = true
   const searchTimeout = setTimeout(async () => {
     try {
-      const blocks = await knowledgeStore.readLocalBlocks()
+      const items = await searchGlobalLocal(userId, value, filter)
+      if (!active || !canSearch.value) return
+      searchResults.value = items
+    } catch (error) {
       if (!active) return
-      searchResults.value = blocks.filter((block) =>
-        block.title.toLowerCase().includes(keyword) ||
-        block.subject.toLowerCase().includes(keyword) ||
-        block.content.toLowerCase().includes(keyword)
-      ).slice(0, 6)
-    } catch (e) {
-      if (!active) return
-      console.error(e)
+      console.error(error)
       searchResults.value = []
     } finally {
       if (active) isSearching.value = false
@@ -126,6 +261,7 @@ watch([query, isVisible], ([value, visible], _, onCleanup) => {
 const open = () => {
   if (!canSearch.value) return
   query.value = ''
+  activeFilter.value = 'ALL'
   isVisible.value = true
   nextTick(() => {
     searchInput.value?.focus()
@@ -142,15 +278,18 @@ watch(canSearch, (allowed) => {
   query.value = ''
 }, { flush: 'sync' })
 
-const selectResult = (block: KnowledgeBlockModel) => {
-  if (!isVisible.value || isSearching.value || !searchResults.value.includes(block)) return
+const selectResult = (item: GlobalSearchItem) => {
+  if (!isVisible.value || isSearching.value || !searchResults.value.includes(item)) return
+  const target = resolveGlobalSearchRoute(item)
+  if (!target) return
   close()
-  void router.push({ path: '/', query: { openBlock: block.id } })
+  void router.push(target)
 }
 
 const handleKeyNav = (e: KeyboardEvent) => {
   if (e.isComposing || !isVisible.value || isSearching.value) return
-  const resultCount = searchResults.value.length
+  const items = flatResults.value
+  const resultCount = items.length
   if (resultCount === 0) return
   if (e.key === 'ArrowDown') {
     e.preventDefault()
@@ -161,7 +300,8 @@ const handleKeyNav = (e: KeyboardEvent) => {
   } else if (e.key === 'Enter') {
     e.preventDefault()
     const index = selectedIndex.value < 0 ? 0 : selectedIndex.value
-    selectResult(searchResults.value[index])
+    const selected = items[index]
+    if (selected) selectResult(selected)
   }
 }
 
@@ -224,6 +364,40 @@ onUnmounted(() => {
   padding: 16px 20px;
   border-bottom: 1px solid var(--border-subtle);
   gap: 16px;
+}
+
+.palette-filters {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 20px;
+  border-bottom: 1px solid var(--border-subtle);
+  overflow-x: auto;
+}
+
+.filter-tab {
+  border: 1px solid var(--border-subtle);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.2;
+  padding: 5px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background var(--transition-fast), color var(--transition-fast), border-color var(--transition-fast);
+}
+
+.filter-tab:hover {
+  color: var(--text-primary);
+  border-color: var(--border-default);
+}
+
+.filter-tab.is-active {
+  background: rgba(163, 177, 155, 0.16);
+  border-color: var(--text-accent);
+  color: var(--text-primary);
 }
 
 .search-icon {
@@ -317,6 +491,10 @@ onUnmounted(() => {
 }
 
 .result-item .icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
   font-size: 18px;
   color: var(--text-secondary);
   width: 24px;
@@ -324,6 +502,8 @@ onUnmounted(() => {
 }
 
 .result-item .text {
+  flex: 1;
+  min-width: 0;
   display: flex;
   flex-direction: column;
 }
@@ -332,12 +512,18 @@ onUnmounted(() => {
   font-size: 14px;
   font-weight: 500;
   color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .result-item .desc {
   font-size: 12px;
   color: var(--text-muted);
   margin-top: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .palette-footer {

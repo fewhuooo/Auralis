@@ -500,6 +500,7 @@ test('getDashboardSummary, searchLocal, and getSubjectOverviewStaleness work on 
       id: 'subjectless-done',
       subjectId: null,
       title: 'Finished Errand',
+      description: 'Submit lab safety receipt to department',
       status: 'DONE',
       completedAt: '2026-10-08T08:00:00.000Z',
     }, { version: 1 })
@@ -509,6 +510,9 @@ test('getDashboardSummary, searchLocal, and getSubjectOverviewStaleness work on 
       subjectlessSearch.items.map((item) => item.id).sort(),
       ['subjectless-done', 'subjectless-todo'],
     )
+
+    const taskDescriptionSearch = await query.searchLocal(userId, { query: 'safety receipt', types: ['TASK'] })
+    assert.deepEqual(taskDescriptionSearch.items.map((item) => item.id), ['subjectless-done'])
 
     const dashboard = await query.getDashboardSummary(userId, deviceId, {
       timeZone: 'UTC',
@@ -523,6 +527,71 @@ test('getDashboardSummary, searchLocal, and getSubjectOverviewStaleness work on 
     assert.equal(dashboard.weekly.days.length, 7)
     const oct8 = dashboard.weekly.days.find((day) => day.date === '2026-10-08')
     assert.equal(oct8?.completedTaskCount, 1)
+  } finally {
+    sqlite.close()
+  }
+})
+
+test('LocalQueryService.searchLocal deduplicates alias sources, excludes unsupported types, and normalizes source snippets', async () => {
+  const sqlite = await createTestSqlDatabase()
+  try {
+    const userId = 'search-source-user'
+    const deviceId = 'search-source-dev'
+    const repo = new LocalRepository(userId, deviceId, { sql: sqlite })
+    const query = new LocalQueryService(sqlite)
+
+    await repo.upsert('SUBJECT', 'sub-1', { id: 'sub-1', name: 'Physics' }, { version: 1 })
+    await repo.upsert('SOURCE', 'src-local-1', {
+      id: 'src-local-1',
+      subjectId: 'sub-1',
+      type: 'FILE',
+      title: 'Canonical Paper.pdf',
+      localSourceId: 'alias-paper',
+      createdAt: '2026-10-08T01:00:00.000Z',
+      updatedAt: '2026-10-08T02:00:00.000Z',
+    }, { version: 1 })
+    await repo.upsert('SOURCE', 'src-server-alias', {
+      id: 'src-server-alias',
+      subjectId: 'sub-1',
+      type: 'file',
+      title: 'Canonical Paper.pdf',
+      localSourceId: 'alias-paper',
+      createdAt: '2026-10-08T01:00:00.000Z',
+      updatedAt: '2026-10-08T02:00:00.000Z',
+    }, { version: 2 })
+    await repo.upsert('SOURCE', 'src-url-1', {
+      id: 'src-url-1',
+      subjectId: 'sub-1',
+      type: 'URL',
+      title: 'Canonical Reference Link',
+      createdAt: '2026-10-08T01:10:00.000Z',
+      updatedAt: '2026-10-08T03:00:00.000Z',
+    }, { version: 1 })
+    await repo.upsert('SOURCE', 'src-text-1', {
+      id: 'src-text-1',
+      subjectId: 'sub-1',
+      type: 'TEXT',
+      title: 'Canonical Text Extract',
+      createdAt: '2026-10-08T01:05:00.000Z',
+      updatedAt: '2026-10-08T02:30:00.000Z',
+    }, { version: 1 })
+    await sqlite.execute(
+      `INSERT INTO sources
+        (user_id, source_id, subject_id, type, title, version, sync_status, deleted_at, created_at, updated_at, payload)
+       VALUES
+        ($1, 'src-invalid-1', 'sub-1', 'UNSUPPORTED', 'Canonical Unsupported', 1, 'synced', NULL, '2026-10-08T01:20:00.000Z', '2026-10-08T04:00:00.000Z', '{"id":"src-invalid-1","subjectId":"sub-1","type":"UNSUPPORTED","title":"Canonical Unsupported"}')`,
+      [userId],
+    )
+
+    const result = await query.searchLocal(userId, { query: 'Canonical', types: ['SOURCE'], limit: 5 })
+    assert.deepEqual(
+      result.items.map((item) => ({ id: item.id, snippet: item.snippet })),
+      [
+        { id: 'src-url-1', snippet: 'URL' },
+        { id: 'src-text-1', snippet: 'TEXT' },
+        { id: 'src-server-alias', snippet: 'FILE' },
+      ],
+    )
   } finally {
     sqlite.close()
   }

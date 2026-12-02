@@ -113,6 +113,26 @@ const { allTasks, pendingTasks, currentNow, isLoading } = storeToRefs(taskStore)
 const viewMode = ref<'day' | 'week' | 'month'>('week')
 const selectedAnchorDate = ref<Date>(new Date(currentNow.value.getTime()))
 
+let routeTaskIntentGeneration = 0
+let pendingTimelineFetch: Promise<Task[]> | null = null
+let pendingTimelineFetchGeneration: symbol | null = null
+
+function ensureTimelineTasksLoaded(): Promise<Task[]> {
+  const generation = authStore.loginGeneration
+  if (pendingTimelineFetch && pendingTimelineFetchGeneration === generation) {
+    return pendingTimelineFetch
+  }
+  const run = taskStore.fetchTasks().finally(() => {
+    if (pendingTimelineFetch === run) {
+      pendingTimelineFetch = null
+      pendingTimelineFetchGeneration = null
+    }
+  })
+  pendingTimelineFetch = run
+  pendingTimelineFetchGeneration = generation
+  return run
+}
+
 watch(
   () => [route.query.date, route.query.view] as const,
   ([dateParam, viewParam]) => {
@@ -125,6 +145,53 @@ watch(
     if (viewParam === 'day' || viewParam === 'week' || viewParam === 'month') {
       viewMode.value = viewParam
     }
+  },
+  { immediate: true },
+)
+
+watch(
+  () => route.query.taskId,
+  async (rawTaskId) => {
+    const taskId = typeof rawTaskId === 'string' ? rawTaskId.trim() : ''
+    if (!taskId) return
+
+    const expectedGeneration = authStore.loginGeneration
+    const intentGeneration = ++routeTaskIntentGeneration
+    let target = allTasks.value.find((candidate) => candidate.id === taskId)
+    if (!target) {
+      await ensureTimelineTasksLoaded()
+      if (
+        isUnmounted
+        || authStore.loginGeneration !== expectedGeneration
+        || routeTaskIntentGeneration !== intentGeneration
+        || route.query.taskId !== taskId
+      ) {
+        return
+      }
+      target = allTasks.value.find((candidate) => candidate.id === taskId)
+    }
+
+    if (target) {
+      if (target.scheduledAt) {
+        const scheduledDate = new Date(target.scheduledAt)
+        if (Number.isFinite(scheduledDate.getTime())) {
+          selectedAnchorDate.value = scheduledDate
+        }
+      }
+      openEditPopover(target)
+    }
+
+    if (
+      isUnmounted
+      || authStore.loginGeneration !== expectedGeneration
+      || routeTaskIntentGeneration !== intentGeneration
+      || route.query.taskId !== taskId
+    ) {
+      return
+    }
+    const query = { ...route.query }
+    delete query.taskId
+    await router.replace({ path: route.path, query, hash: route.hash })
   },
   { immediate: true },
 )
@@ -199,6 +266,9 @@ const dragConfirm = ref<DragConfirmState>({
 })
 
 function resetTransientState(): void {
+  routeTaskIntentGeneration += 1
+  pendingTimelineFetch = null
+  pendingTimelineFetchGeneration = null
   quickAddSeq += 1
   savePopoverSeq += 1
   dragConfirmSeq += 1
@@ -1268,12 +1338,13 @@ onMounted(() => {
       resetTransientState()
     }
   })
-  void taskStore.fetchTasks()
+  void ensureTimelineTasksLoaded()
   void nextTick(() => scrollGridNearCurrentTime())
 })
 
 onBeforeUnmount(() => {
   isUnmounted = true
+  routeTaskIntentGeneration += 1
   unsubscribeTimelineProjection?.()
   unsubscribeTimelineProjection = null
   cancelPointerAction()

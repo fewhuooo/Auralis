@@ -319,6 +319,9 @@ export const useTaskStore = defineStore('task', () => {
   const currentNow = ref<Date>(new Date())
   let scheduleMutationQueue: Promise<void> = Promise.resolve()
   let loadSeq = 0
+  let latestLoadSeq = 0
+  let latestLoadPromise: Promise<Task[]> | null = null
+  let latestLoadScopeKey = ''
 
   function withScheduleMutation<T>(operation: () => Promise<T>): Promise<T> {
     const result = scheduleMutationQueue.then(operation, operation)
@@ -527,6 +530,8 @@ export const useTaskStore = defineStore('task', () => {
 
   function resetProjectionState(options: { clearLoading?: boolean } = {}): void {
     loadSeq += 1
+    latestLoadPromise = null
+    latestLoadScopeKey = ''
     allTasks.value = []
     if (options.clearLoading) isLoading.value = false
     lastError.value = null
@@ -543,31 +548,51 @@ export const useTaskStore = defineStore('task', () => {
   async function loadLocalTasks(): Promise<Task[]> {
     const scope = tryCaptureAuthScope()
     if (!scope) return []
+    const scopeKey = `${scope.userId}:${scope.serverDeviceId}`
     const seq = ++loadSeq
-    try {
-      const repo = await repository(scope)
-      const rows = await repo.list<TaskView>('TASK', { includeDeleted: false })
-      if (!isCurrentAuthScope(scope)) return []
-      if (seq !== loadSeq) return allTasks.value
-      const local = rows.flatMap((row) => {
-        const model = dtoFromLocal(row.value)
-        if (!model) return []
-        const status = row.syncStatus === 'conflict' ? 'conflict'
-          : row.syncStatus === 'pending' || row.syncStatus === 'error' ? 'pending_update'
-          : 'synced'
-        return [toPresentationTask(model, status)]
-      })
-      allTasks.value = local
-      lastError.value = null
-      rebuildSchedule()
-      return local
-    } catch (error) {
-      if (!isCurrentAuthScope(scope)) return []
-      if (seq !== loadSeq) return allTasks.value
-      lastError.value = error instanceof Error ? error.message : '任务本地缓存加载失败'
-      rebuildSchedule()
-      return allTasks.value
-    }
+    const run = (async (): Promise<Task[]> => {
+      try {
+        const repo = await repository(scope)
+        const rows = await repo.list<TaskView>('TASK', { includeDeleted: false })
+        if (!isCurrentAuthScope(scope)) return []
+        if (seq !== loadSeq) {
+          return latestLoadPromise && latestLoadScopeKey === scopeKey && latestLoadSeq === loadSeq
+            ? await latestLoadPromise
+            : allTasks.value
+        }
+        const local = rows.flatMap((row) => {
+          const model = dtoFromLocal(row.value)
+          if (!model) return []
+          const status = row.syncStatus === 'conflict' ? 'conflict'
+            : row.syncStatus === 'pending' || row.syncStatus === 'error' ? 'pending_update'
+            : 'synced'
+          return [toPresentationTask(model, status)]
+        })
+        allTasks.value = local
+        lastError.value = null
+        rebuildSchedule()
+        return local
+      } catch (error) {
+        if (!isCurrentAuthScope(scope)) return []
+        if (seq !== loadSeq) {
+          return latestLoadPromise && latestLoadScopeKey === scopeKey && latestLoadSeq === loadSeq
+            ? await latestLoadPromise
+            : allTasks.value
+        }
+        lastError.value = error instanceof Error ? error.message : '任务本地缓存加载失败'
+        rebuildSchedule()
+        return allTasks.value
+      } finally {
+        if (seq === loadSeq && latestLoadSeq === seq) {
+          latestLoadPromise = null
+          latestLoadScopeKey = ''
+        }
+      }
+    })()
+    latestLoadSeq = seq
+    latestLoadPromise = run
+    latestLoadScopeKey = scopeKey
+    return run
   }
 
   async function fetchTasks(): Promise<Task[]> {
@@ -678,6 +703,8 @@ export const useTaskStore = defineStore('task', () => {
     })
     if (!isCurrentAuthScope(authScope)) return task
     loadSeq += 1
+    latestLoadPromise = null
+    latestLoadScopeKey = ''
     if (mutationType !== 'DELETE') {
       replaceInMemory(task)
     }
