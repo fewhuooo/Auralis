@@ -101,6 +101,7 @@ export const useSyncStore = defineStore('sync', () => {
 
   const authStore = useAuthStore()
   let syncScopeGeneration = 0
+  let isDisposed = false
 
   interface StoreSyncScopeTicket extends SyncRequestScopeTicket {
     userId: string
@@ -555,11 +556,17 @@ export const useSyncStore = defineStore('sync', () => {
       && authStore.sessionId === sessionId
 
     syncScopeGeneration += 1
+    const resetGeneration = syncScopeGeneration
+    const isResetCurrent = (): boolean => !isDisposed
+      && syncScopeGeneration === resetGeneration
+      && isIdentityCurrent()
     scheduler.cancel()
     activeSyncScope = null
     syncRequestedKey = null
     syncRequested = false
     cycleMode = null
+    isPulling.value = false
+    isPushing.value = false
     releaseLocalAssetSyncQueue(userId, serverDeviceId)
     if (assetQueueUserId === userId && assetQueueDeviceId === serverDeviceId) {
       assetQueueUserId = null
@@ -568,41 +575,48 @@ export const useSyncStore = defineStore('sync', () => {
       assetQueuePromiseToken = null
     }
     const inFlightCycle = cyclePromise
-    if (inFlightCycle) {
-      await inFlightCycle.catch(() => undefined)
+    try {
+      if (inFlightCycle) {
+        await inFlightCycle.catch(() => undefined)
+      }
+      if (!isResetCurrent()) return
+
+      await usePomodoroStore().resetLocalState().catch(() => undefined)
+      if (!isResetCurrent()) return
+
+      repository = null
+      repositoryKey = null
+      const repositoryForSync = await getRepository()
+      if (!isResetCurrent()) return
+      await repositoryForSync.resetOfflineStorage()
+      if (!isResetCurrent()) return
+
+      clearRecentLearningHistory({ userId, serverDeviceId })
+      resetOverviewScopeLifecycle(userId, serverDeviceId)
+      cursor.value = null
+      resetRequired.value = true
+      lastSyncError.value = null
+      lastSyncErrorCode.value = null
+      reviewSyncError.value = null
+      isPulling.value = false
+      isPushing.value = false
+
+      publishProjectionChange({
+        origin: 'reset',
+        resourceTypes: new Set(['SUBJECT', 'SOURCE', 'KNOWLEDGE_BLOCK', 'TASK', 'RELATION', 'NOTE', 'ASSET', 'REVIEW_STATE', 'STATS']),
+      })
+      publishUpdated()
+    } finally {
+      if (isResetCurrent() && !activeSyncScope) {
+        activeSyncScope = createSyncScopeTicket()
+      }
     }
-    if (!isIdentityCurrent()) return
-
-    repository = null
-    repositoryKey = null
-    const repositoryForSync = await getRepository()
-    if (!isIdentityCurrent()) return
-    await repositoryForSync.resetOfflineStorage()
-    if (!isIdentityCurrent()) return
-
-    clearRecentLearningHistory({ userId, serverDeviceId })
-    resetOverviewScopeLifecycle(userId, serverDeviceId)
-    cursor.value = null
-    resetRequired.value = true
-    lastSyncError.value = null
-    lastSyncErrorCode.value = null
-    reviewSyncError.value = null
-    isPulling.value = false
-    isPushing.value = false
-    await usePomodoroStore().resetLocalState().catch(() => undefined)
-    if (!isIdentityCurrent()) return
-
-    publishProjectionChange({
-      origin: 'reset',
-      resourceTypes: new Set(['SUBJECT', 'SOURCE', 'KNOWLEDGE_BLOCK', 'TASK', 'RELATION', 'NOTE', 'ASSET', 'REVIEW_STATE', 'STATS']),
-    })
-    publishUpdated()
-    activeSyncScope = createSyncScopeTicket()
-    if (!isOnline() || !activeSyncScope?.isCurrent()) return
+    if (!isResetCurrent() || !isOnline() || !activeSyncScope?.isCurrent()) return
     await flushNow()
   }
 
   onScopeDispose(() => {
+    isDisposed = true
     syncScopeGeneration += 1
     activeSyncScope = null
     syncRequested = false

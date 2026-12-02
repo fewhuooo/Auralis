@@ -249,11 +249,13 @@ export const usePomodoroStore = defineStore('pomodoro', () => {
     const nowMs = Date.now()
     const activeFlush = flushFlight
     const activePull = pullFlight
+    const activeInit = initializing?.promise
+    const activeScopeLoad = scopeQueue
     clearLiveState(nowMs)
     detachedSnapshots.length = 0
     initializing = null
     syncRevision.value += 1
-    await Promise.allSettled([activeFlush?.promise, activePull?.promise])
+    await Promise.allSettled([activeFlush?.promise, activePull?.promise, activeInit, activeScopeLoad])
     await serializeTransition(async () => {
       if (isDisposed) return
       clearLiveState(Date.now())

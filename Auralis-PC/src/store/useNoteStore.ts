@@ -1,4 +1,4 @@
-import { ref, watch } from 'vue'
+import { onScopeDispose, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
 import type { NoteCreateRequest, NoteKind, NoteUpdateRequest, NoteView } from '@/api/useNoteApi'
 import {
@@ -431,7 +431,7 @@ export const useNoteStore = defineStore('note', () => {
     isSaving.value = false
   }, { flush: 'sync' })
 
-  subscribeProjectionChange((change) => {
+  const unsubscribeProjection = subscribeProjectionChange((change) => {
     if (change.origin === 'reset') {
       noteLoadSeq += 1
       loadRequestSeq += 1
@@ -451,6 +451,10 @@ export const useNoteStore = defineStore('note', () => {
     if (change.resourceTypes.has('NOTE') || change.resourceTypes.has('SUBJECT')) {
       void loadLocalNotes()
     }
+  })
+
+  onScopeDispose(() => {
+    unsubscribeProjection()
   })
 
   async function loadLocalNotes(): Promise<NoteItem[]> {

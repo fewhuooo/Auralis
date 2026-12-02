@@ -805,3 +805,185 @@ test('ReviewSyncService recovers restored deleted KB via presence marker Phase 1
     useReviewApi.completeLearning = originals.completeLearning
   }
 })
+
+test('Phase 1.5 clears presence marker when local state is already ahead or marker-only row has mismatched hash at same KB version, while retaining marker on KB version skew', async () => {
+  const { createTestSqlDatabase } = await import('./helpers/sqliteTestAdapter.mjs')
+  const { createLocalRepository } = await import('../src/services/localRepository.ts')
+  const { computeKnowledgeBlockContentHash } = await import('../src/services/localReviewService.ts')
+  const { ReviewRepository } = await import('../src/services/reviewRepository.ts')
+  const { ReviewSyncService } = await import('../src/services/reviewSyncService.ts')
+  const { useReviewApi } = await import('../src/api/useReviewApi.ts')
+
+  const sql = await createTestSqlDatabase()
+  const originals = {
+    getLifecycleChanges: useReviewApi.getLifecycleChanges,
+    getLifecycleHistory: useReviewApi.getLifecycleHistory,
+  }
+  try {
+    const userId = 'rev-presence-converge-user'
+    const deviceId = 'rev-presence-converge-dev'
+    const subjectId = 'subj-presence'
+    const repo = createLocalRepository(userId, deviceId, { sql })
+    const reviewRepo = new ReviewRepository(sql)
+
+    await repo.upsert('SUBJECT', subjectId, { id: subjectId, name: 'Chemistry' }, { version: 1 })
+    await repo.upsert('KNOWLEDGE_BLOCK', 'kb-ahead', { id: 'kb-ahead', subjectId, title: 'Ahead KB', content: 'Ahead body' }, { version: 1 })
+    await repo.upsert('KNOWLEDGE_BLOCK', 'kb-drifted-marker', { id: 'kb-drifted-marker', subjectId, title: 'Drifted KB', content: 'Latest body' }, { version: 1 })
+    await repo.upsert('KNOWLEDGE_BLOCK', 'kb-skew', { id: 'kb-skew', subjectId, title: 'Skew KB', content: 'Skew body' }, { version: 1 })
+
+    const aheadHash = await computeKnowledgeBlockContentHash({ content: 'Ahead body' })
+    const staleHash = await computeKnowledgeBlockContentHash({ content: 'Old body' })
+    const skewHash = await computeKnowledgeBlockContentHash({ content: 'Skew body' })
+
+    await reviewRepo.saveReviewRecord(sql, userId, deviceId, {
+      knowledgeBlockId: 'kb-ahead',
+      subjectId,
+      localRevision: 1,
+      serverKnowledgeBlockVersion: 1,
+      contentHash: aheadHash,
+      state: {
+        knowledgeBlockId: 'kb-ahead',
+        dueAt: '2026-10-15T00:00:00.000Z',
+        version: 3,
+        knowledgeBlockVersion: 1,
+        needsLearning: false,
+        mastered: false,
+        stableSuccessCount: 2,
+        nextReviewStage: 'FINAL_VERIFICATION',
+        lastPracticeAt: '2026-10-08T00:00:00.000Z',
+        lastReviewId: null,
+        pendingReviewId: null,
+        contentHash: aheadHash,
+      },
+      history: [],
+      effectiveReviews: [],
+      historyImported: true,
+      canonicalAnchor: null,
+      isPresenceMarker: true,
+      updatedAt: '2026-10-08T00:00:00.000Z',
+    })
+    await reviewRepo.markRemotePresenceFlag(userId, deviceId, 'kb-drifted-marker', subjectId, 1)
+    await reviewRepo.markRemotePresenceFlag(userId, deviceId, 'kb-skew', subjectId, 1)
+
+    const historyRequestedFor = []
+    useReviewApi.getLifecycleChanges = async () => ({ items: [], nextSeq: 0, hasMore: false })
+    useReviewApi.getLifecycleHistory = async ({ knowledgeBlockId }) => {
+      historyRequestedFor.push(knowledgeBlockId)
+      if (knowledgeBlockId === 'kb-ahead') {
+        return {
+          knowledgeBlockId,
+          knowledgeBlockVersion: 1,
+          protocolVersion: 2,
+          state: {
+            knowledgeBlockId,
+            dueAt: '2026-10-10T00:00:00.000Z',
+            version: 1,
+            knowledgeBlockVersion: 1,
+            needsLearning: false,
+            mastered: false,
+            stableSuccessCount: 0,
+            nextReviewStage: 'EARLY_RECALL',
+            lastPracticeAt: null,
+            lastReviewId: null,
+            pendingReviewId: null,
+            contentHash: aheadHash,
+          },
+          commands: [],
+          effectiveReviews: [],
+        }
+      }
+      if (knowledgeBlockId === 'kb-drifted-marker') {
+        return {
+          knowledgeBlockId,
+          knowledgeBlockVersion: 1,
+          protocolVersion: 2,
+          state: {
+            knowledgeBlockId,
+            dueAt: '2026-10-12T00:00:00.000Z',
+            version: 2,
+            knowledgeBlockVersion: 1,
+            needsLearning: false,
+            mastered: false,
+            stableSuccessCount: 1,
+            nextReviewStage: 'CROSS_DAY',
+            lastPracticeAt: '2026-10-08T00:00:00.000Z',
+            lastReviewId: 'rev-hist-1',
+            pendingReviewId: null,
+            contentHash: staleHash,
+          },
+          commands: [],
+          effectiveReviews: [{
+            reviewId: 'rev-hist-1',
+            selectedRating: 'GOOD',
+            effectiveRating: 'GOOD',
+            selectedAt: '2026-10-08T00:00:00.000Z',
+            resolvedAt: '2026-10-08T00:01:00.000Z',
+            resolution: 'CONFIRMED',
+            knowledgeBlockVersion: 1,
+            contentHash: staleHash,
+          }],
+        }
+      }
+      return {
+        knowledgeBlockId,
+        knowledgeBlockVersion: 2,
+        protocolVersion: 2,
+        state: {
+          knowledgeBlockId,
+          dueAt: '2026-10-14T00:00:00.000Z',
+          version: 1,
+          knowledgeBlockVersion: 2,
+          needsLearning: false,
+          mastered: false,
+          stableSuccessCount: 1,
+          nextReviewStage: 'CROSS_DAY',
+          lastPracticeAt: '2026-10-08T00:00:00.000Z',
+          lastReviewId: null,
+          pendingReviewId: null,
+          contentHash: skewHash,
+        },
+        commands: [],
+        effectiveReviews: [],
+      }
+    }
+
+    const syncService = new ReviewSyncService(sql, repo)
+    await syncService.syncAllPending(userId, deviceId)
+
+    const aheadAfter1 = await reviewRepo.getReviewRecord(userId, deviceId, 'kb-ahead')
+    assert.equal(aheadAfter1?.state?.version, 3)
+    assert.equal(aheadAfter1?.isPresenceMarker, false)
+
+    const driftedAfter1 = await reviewRepo.getReviewRecord(userId, deviceId, 'kb-drifted-marker')
+    assert.equal(driftedAfter1?.isPresenceMarker, false)
+    assert.equal(driftedAfter1?.historyImported, true)
+    assert.equal(driftedAfter1?.state?.needsLearning, true)
+    assert.equal(driftedAfter1?.state?.version, 2)
+    assert.equal(driftedAfter1?.canonicalAnchor, null)
+    assert.equal(driftedAfter1?.effectiveReviews.length, 1)
+
+    const skewAfter1 = await reviewRepo.getReviewRecord(userId, deviceId, 'kb-skew')
+    assert.equal(skewAfter1?.isPresenceMarker, true)
+
+    historyRequestedFor.length = 0
+    await syncService.syncAllPending(userId, deviceId)
+    assert.deepEqual(historyRequestedFor, ['kb-skew'])
+
+    await repo.upsert('KNOWLEDGE_BLOCK', 'kb-skew', { id: 'kb-skew', subjectId, title: 'Skew KB', content: 'Skew body' }, { version: 2 })
+    historyRequestedFor.length = 0
+    await syncService.syncAllPending(userId, deviceId)
+    assert.deepEqual(historyRequestedFor, ['kb-skew'])
+    const skewAfter3 = await reviewRepo.getReviewRecord(userId, deviceId, 'kb-skew')
+    assert.equal(skewAfter3?.isPresenceMarker, false)
+    assert.equal(skewAfter3?.historyImported, true)
+    assert.equal(skewAfter3?.state?.stableSuccessCount, 1)
+
+    historyRequestedFor.length = 0
+    await syncService.syncAllPending(userId, deviceId)
+    assert.deepEqual(historyRequestedFor, [])
+  } finally {
+    sql.close()
+    useReviewApi.getLifecycleChanges = originals.getLifecycleChanges
+    useReviewApi.getLifecycleHistory = originals.getLifecycleHistory
+  }
+})

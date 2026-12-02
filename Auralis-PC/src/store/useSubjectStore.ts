@@ -1,4 +1,4 @@
-import { computed, ref, watch } from 'vue'
+import { computed, onScopeDispose, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
 import { useAuthStore } from '@/store/useAuthStore'
 import { useReviewStore } from '@/store/useReviewStore'
@@ -172,7 +172,7 @@ export const useSubjectStore = defineStore('subject', () => {
     useSyncStore().requestBackgroundSync('read')
   }
 
-  subscribeProjectionChange((change) => {
+  const unsubscribeProjection = subscribeProjectionChange((change) => {
     if (change.origin === 'reset') {
       subjects.value = []
       activeSubjectId.value = null
@@ -201,6 +201,10 @@ export const useSubjectStore = defineStore('subject', () => {
         console.warn('[SubjectStore] projection refresh skipped', error)
       })
     }
+  })
+
+  onScopeDispose(() => {
+    unsubscribeProjection()
   })
 
   function setActiveSubject(id: string | null, options?: { skipSourceLoad?: boolean }): void {

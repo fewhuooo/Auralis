@@ -2833,3 +2833,195 @@ test('useSyncStore.resetOfflineData cancels/awaits in-flight sync cycle, wipes d
     disposePinia(pinia);
   }
 });
+
+test('useSyncStore.resetOfflineData restores activeSyncScope and clears isSyncing when resetOfflineStorage throws', async (t) => {
+  const { createPinia, disposePinia, setActivePinia } = await import('pinia');
+  const { useAuthStore } = await import('../src/store/useAuthStore.ts');
+  const { useSyncStore } = await import('../src/store/useSyncStore.ts');
+  const { LocalRepository } = await import('../src/services/localRepository.ts');
+  const { getLocalRepository } = await import('../src/services/localDb.ts');
+
+  const storageMap = new Map();
+  const originalAdapter = activeRequestAdapter;
+  const originalResetOfflineStorage = LocalRepository.prototype.resetOfflineStorage;
+  const originalStorageDesc = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const originalNavigatorDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  let online = false;
+  let userId = '';
+  let deviceId = '';
+  const pinia = createPinia();
+
+  t.after(async () => {
+    const { releaseLocalAssetSyncQueue } = await import('../src/services/localAssetSyncQueue.ts');
+    if (userId && deviceId) releaseLocalAssetSyncQueue(userId, deviceId);
+    LocalRepository.prototype.resetOfflineStorage = originalResetOfflineStorage;
+    activeRequestAdapter = originalAdapter;
+    disposePinia(pinia);
+    if (originalStorageDesc) Object.defineProperty(globalThis, 'localStorage', originalStorageDesc);
+    else delete globalThis.localStorage;
+    if (originalNavigatorDesc) Object.defineProperty(globalThis, 'navigator', originalNavigatorDesc);
+    else delete globalThis.navigator;
+  });
+
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (key) => storageMap.get(String(key)) ?? null,
+      setItem: (key, value) => storageMap.set(String(key), String(value)),
+      removeItem: (key) => storageMap.delete(String(key)),
+      clear: () => storageMap.clear(),
+      key: (index) => [...storageMap.keys()][index] ?? null,
+      get length() { return storageMap.size; },
+    },
+  });
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    get: () => ({ onLine: online }),
+  });
+
+  setActivePinia(pinia);
+  userId = `reset-err-user-${Date.now()}`;
+  deviceId = `reset-err-dev-${Date.now()}`;
+  useAuthStore().setSession({
+    user: { id: userId, email: 'reset-err@example.test' },
+    tokens: { accessToken: 'tok-err', refreshToken: 'ref-err' },
+    sessionId: 'sess-err',
+    serverDeviceId: deviceId,
+  });
+
+  let shouldFailReset = true;
+  LocalRepository.prototype.resetOfflineStorage = async function (...args) {
+    if (shouldFailReset) {
+      shouldFailReset = false;
+      throw new Error('DISK_IO_BUSY');
+    }
+    return originalResetOfflineStorage.apply(this, args);
+  };
+
+  let pullCalled = false;
+  activeRequestAdapter = async (config) => {
+    if (config.url?.includes('/api/sync/pull')) {
+      pullCalled = true;
+      return axiosResponse(config, {
+        changes: [],
+        nextCursor: 'cur-after-recovery',
+        hasMore: false,
+        resetRequired: false,
+      });
+    }
+    if (config.url?.includes('/api/sync/snapshot/pages')) {
+      return axiosResponse(config, { latestCursor: 'cur-after-recovery', resourceType: config.params?.resourceType ?? 'SUBJECT', items: [], nextCursor: null, hasMore: false });
+    }
+    return axiosResponse(config, { items: [], nextSeq: 0, hasMore: false });
+  };
+
+  const repo = await getLocalRepository(userId, deviceId);
+  await repo.saveCursor('cur-before-fail', false);
+
+  const syncStore = useSyncStore();
+  await assert.rejects(syncStore.resetOfflineData(), /DISK_IO_BUSY/);
+  assert.equal(syncStore.isSyncing, false);
+
+  online = true;
+  await syncStore.flushNow();
+  assert.equal(pullCalled, true, 'activeSyncScope must be restored in finally so subsequent flushes still run');
+});
+
+test('useSyncStore.resetOfflineData drains in-flight Pomodoro remote pull before wiping SQLite', async (t) => {
+  const { createPinia, disposePinia, setActivePinia } = await import('pinia');
+  const { useAuthStore } = await import('../src/store/useAuthStore.ts');
+  const { useSyncStore } = await import('../src/store/useSyncStore.ts');
+  const { usePomodoroStore } = await import('../src/store/usePomodoroStore.ts');
+  const { getFocusSessionRepository } = await import('../src/services/localDb.ts');
+
+  const storageMap = new Map();
+  const originalAdapter = activeRequestAdapter;
+  const originalStorageDesc = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const originalNavigatorDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  let online = true;
+  let userId = '';
+  let deviceId = '';
+  const pinia = createPinia();
+
+  t.after(async () => {
+    const { releaseLocalAssetSyncQueue } = await import('../src/services/localAssetSyncQueue.ts');
+    if (userId && deviceId) releaseLocalAssetSyncQueue(userId, deviceId);
+    activeRequestAdapter = originalAdapter;
+    disposePinia(pinia);
+    if (originalStorageDesc) Object.defineProperty(globalThis, 'localStorage', originalStorageDesc);
+    else delete globalThis.localStorage;
+    if (originalNavigatorDesc) Object.defineProperty(globalThis, 'navigator', originalNavigatorDesc);
+    else delete globalThis.navigator;
+  });
+
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (key) => storageMap.get(String(key)) ?? null,
+      setItem: (key, value) => storageMap.set(String(key), String(value)),
+      removeItem: (key) => storageMap.delete(String(key)),
+      clear: () => storageMap.clear(),
+      key: (index) => [...storageMap.keys()][index] ?? null,
+      get length() { return storageMap.size; },
+    },
+  });
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    get: () => ({ onLine: online }),
+  });
+
+  setActivePinia(pinia);
+  userId = `reset-pomo-drain-user-${Date.now()}`;
+  deviceId = `reset-pomo-drain-dev-${Date.now()}`;
+  useAuthStore().setSession({
+    user: { id: userId, email: 'reset-pomo@example.test' },
+    tokens: { accessToken: 'tok-pomo', refreshToken: 'ref-pomo' },
+    sessionId: 'sess-pomo',
+    serverDeviceId: deviceId,
+  });
+
+  const focusPullStarted = createDeferred();
+  const releaseFocusPull = createDeferred();
+  activeRequestAdapter = async (config) => {
+    if (config.url?.includes('/api/focus-sessions')) {
+      focusPullStarted.resolve();
+      await releaseFocusPull.promise;
+      return axiosResponse(config, {
+        items: [{
+          id: 'srv-focus-stale-7',
+          userSeq: 7,
+          clientSessionId: 'cli-focus-stale-7',
+          taskId: null,
+          startedAt: '2026-10-08T10:00:00.000Z',
+          endedAt: '2026-10-08T10:25:00.000Z',
+          durationSeconds: 1500,
+          completed: true,
+          createdAt: '2026-10-08T10:25:00.000Z',
+        }],
+        nextSeq: 7,
+        hasMore: false,
+      });
+    }
+    return axiosResponse(config, { items: [], nextSeq: 0, hasMore: false });
+  };
+
+  const pomodoroStore = usePomodoroStore();
+  const syncStore = useSyncStore();
+  const inFlightPull = pomodoroStore.pullRemoteSessions().catch(() => 0);
+  await waitForSignal(focusPullStarted.promise, 'in-flight Pomodoro pull start');
+
+  online = false;
+  const resetting = syncStore.resetOfflineData();
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  releaseFocusPull.resolve();
+  await resetting;
+  await inFlightPull;
+  await new Promise((resolve) => setTimeout(resolve, 20));
+
+  const focusRepo = await getFocusSessionRepository(userId, deviceId);
+  assert.deepEqual(await focusRepo.listAllAccountSessions(), [],
+    'in-flight Pomodoro pull must drain before resetOfflineStorage() so stale sessions do not repopulate SQLite');
+  assert.equal(await focusRepo.getFocusSyncSeq(), null,
+    'focus_sync_seq must remain cleared after resetOfflineStorage()');
+  assert.deepEqual(pomodoroStore.localSessions, []);
+});

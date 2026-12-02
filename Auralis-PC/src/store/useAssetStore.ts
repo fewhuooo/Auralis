@@ -1,4 +1,4 @@
-import { ref, watch } from 'vue'
+import { onScopeDispose, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
 import { getDownloadUrl, type AssetView } from '@/api/useAssetApi'
 import { useAuthStore } from '@/store/useAuthStore'
@@ -52,12 +52,16 @@ export const useAssetStore = defineStore('asset', () => {
     { flush: 'sync', deep: true },
   )
 
-  subscribeProjectionChange((change) => {
+  const unsubscribeProjection = subscribeProjectionChange((change) => {
     if (change.origin !== 'reset') return
     ownerGeneration += 1
     assets.value = []
     pendingUploads.value = []
     lastError.value = null
+  })
+
+  onScopeDispose(() => {
+    unsubscribeProjection()
   })
 
   function requireOwner(): AssetOwnerSnapshot {

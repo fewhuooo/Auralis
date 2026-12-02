@@ -1,4 +1,4 @@
-import { ref, watch } from 'vue'
+import { onScopeDispose, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
 import { useAuthStore } from '@/store/useAuthStore'
 import { useSubjectStore } from '@/store/useSubjectStore'
@@ -91,7 +91,7 @@ export const useKnowledgeStore = defineStore('knowledge', () => {
     return recentBlocks.value.filter((block) => block.subjectId === subjectId)
   }
 
-  subscribeProjectionChange((change) => {
+  const unsubscribeProjection = subscribeProjectionChange((change) => {
     if (!authStore.isAuthenticated || change.origin === 'knowledge') return
     if (change.resourceTypes.has('KNOWLEDGE_BLOCK') || change.resourceTypes.has('SOURCE') || change.resourceTypes.has('SUBJECT')) {
       const generation = authStore.loginGeneration
@@ -99,6 +99,10 @@ export const useKnowledgeStore = defineStore('knowledge', () => {
         if (authStore.loginGeneration === generation) console.warn('[Knowledge] Local projection refresh failed', error)
       })
     }
+  })
+
+  onScopeDispose(() => {
+    unsubscribeProjection()
   })
 
   async function refreshKnowledgeBlockSyncStatus(): Promise<void> {

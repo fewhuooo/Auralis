@@ -408,10 +408,8 @@ export class LocalReviewService {
       if (!kbResource || kbResource.deleted_at || (subjectResource && subjectResource.deleted_at)) return false
       const pendingRows = await this.pendingRows(tx, userId, deviceId, kbId)
       if (pendingRows.length) return false
-      if (currentRecord?.state && currentRecord.state.version > (history.state?.version ?? 0)) return false
       const payload = safeJson<Record<string, unknown>>(kbResource.payload, {})
       const hash = await computeKnowledgeBlockContentHash(payload)
-      if (!hash) return false
       const subjectId = subjectIdOf(payload)
       const [reread, rereadSubject] = await Promise.all([
         this.repo.getKbResource(tx, userId, kbId),
@@ -419,10 +417,40 @@ export class LocalReviewService {
       ])
       if (!reread || reread.deleted_at || reread.version !== kbResource.version || reread.payload !== kbResource.payload
         || !rereadSubject || rereadSubject.deleted_at || history.knowledgeBlockVersion !== reread.version) return false
+      if (!hash) {
+        if (currentRecord?.isPresenceMarker) await this.repo.clearRemotePresenceFlag(tx, userId, deviceId, kbId)
+        return false
+      }
+      if (currentRecord?.state && currentRecord.state.version > (history.state?.version ?? 0)) {
+        if (currentRecord.isPresenceMarker) await this.repo.clearRemotePresenceFlag(tx, userId, deviceId, kbId)
+        return false
+      }
       const state = history.state
         ? { ...history.state, canonicalVersion: history.state.version }
         : null
-      if (state && state.contentHash !== hash) return false
+      if (state && state.contentHash !== hash) {
+        if (!currentRecord?.isPresenceMarker) return false
+        if (currentRecord.state) {
+          await this.repo.clearRemotePresenceFlag(tx, userId, deviceId, kbId)
+          return false
+        }
+        const driftedRecord: LocalReviewRecord = {
+          knowledgeBlockId: kbId,
+          subjectId: subjectId ?? '',
+          localRevision: (currentRecord?.localRevision ?? 0) + 1,
+          serverKnowledgeBlockVersion: kbResource.version,
+          contentHash: hash,
+          state: stateForChangedContent(state, kbResource.version, hash),
+          history: history.commands,
+          effectiveReviews: history.effectiveReviews,
+          historyImported: true,
+          canonicalAnchor: null,
+          isPresenceMarker: false,
+          updatedAt: new Date().toISOString(),
+        }
+        await this.repo.saveReviewRecord(tx, userId, deviceId, driftedRecord)
+        return true
+      }
       const record: LocalReviewRecord = {
         knowledgeBlockId: kbId,
         subjectId: subjectId ?? '',

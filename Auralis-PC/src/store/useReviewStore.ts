@@ -1,4 +1,4 @@
-import { ref, watch } from 'vue'
+import { onScopeDispose, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
 import {
   useReviewApi,
@@ -396,7 +396,7 @@ export const useReviewStore = defineStore('review', () => {
     return summary
   }
 
-  subscribeProjectionChange((change) => {
+  const unsubscribeProjection = subscribeProjectionChange((change) => {
     if (change.origin === 'reset') {
       scopeGeneration += 1
       clearSessionBoundState()
@@ -415,6 +415,10 @@ export const useReviewStore = defineStore('review', () => {
         void loadSubjectStates(id).catch(() => undefined)
       }
     }
+  })
+
+  onScopeDispose(() => {
+    unsubscribeProjection()
   })
 
   function subjectBlockKey(subjectId: string, knowledgeBlockId: string): string {

@@ -715,6 +715,19 @@ export class ReviewRepository {
     )
   }
 
+  async clearRemotePresenceFlag(
+    tx: LocalSqlDatabase,
+    userId: string,
+    deviceId: string,
+    kbId: string,
+  ): Promise<void> {
+    await tx.execute(
+      `UPDATE review_states SET is_presence_marker = 0
+       WHERE user_id = ? AND device_id = ? AND knowledge_block_id = ? AND is_presence_marker = 1`,
+      [userId, deviceId, kbId],
+    )
+  }
+
   async listActiveBlocksNeedingPresenceSync(
     userId: string,
     deviceId: string,

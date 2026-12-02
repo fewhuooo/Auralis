@@ -23,7 +23,7 @@
 
 ### P1-Unified-Sync-PG17-And-GUI-Gate：统一同步与纯 Tauri SQLite 的桌面实测门禁（PG17 后端自动化门禁已通过，GUI 实测仍开放）
 
-- **证据与影响**：12-02 已启动 Docker Desktop 并完整通过 `pwsh -File scripts\test-server.ps1`（PostgreSQL 17.11 Testcontainers：876/876，0 失败/0 错误/0 跳过，含 Flyway `V49`～`V50` 真实 Postgres 迁移、`ArchitectureTests` 3/3、`AccountDeletionCleanupPostgresIntegrationTests` 5/5、`SubjectLockCoordinatorPostgresIntegrationTests` 6/6 与 `SyncExtensionAndLockOrderTests` 5/5）、`scripts\check-openapi.ps1`（18/18 + 双端 schema）及 PC 端 `vue-tsc -b` / `vite build` / `check:r4-pc` / `test:r4-pc`（898/898）+ `r4-local-asset-service.test.mjs`（11/11）。尚未执行部分为：桌面端全新 v16 `auralis.db` 初始化/重同步（旧版 `< v16` `auralis.db` 需手动删除）、多设备 `FOCUS_UPDATED`/`lifecycle/changes` 同步与真实 GUI 完整交互，以及容器镜像重建部署。
+- **证据与影响**：12-02 已启动 Docker Desktop 并完整通过 `pwsh -File scripts\test-server.ps1`（PostgreSQL 17.11 Testcontainers：876/876，0 失败/0 错误/0 跳过，含 Flyway `V49`～`V50` 真实 Postgres 迁移、`ArchitectureTests` 3/3、`AccountDeletionCleanupPostgresIntegrationTests` 5/5、`SubjectLockCoordinatorPostgresIntegrationTests` 6/6 与 `SyncExtensionAndLockOrderTests` 5/5）、`scripts\check-openapi.ps1`（18/18 + 双端 schema）及 PC 端 `vue-tsc -b` / `vite build` / `check:r4-pc` / `test:r4-pc`（901/901）+ `r4-local-asset-service.test.mjs`（11/11）。尚未执行部分为：桌面端全新 v16 `auralis.db` 初始化/重同步（旧版 `< v16` `auralis.db` 需手动删除）、多设备 `FOCUS_UPDATED`/`lifecycle/changes` 同步与真实 GUI 完整交互，以及容器镜像重建部署。
 - **处理与关闭条件**：在 Windows 真实 Tauri 桌面与重启后端容器后完成单机初始化/重同步及双设备同步 GUI 验收后关闭。
 
 ### P1-PC-Note-Artifact-Audit：工作台笔记产物跨账号围栏与 AI 追加基线（2026-11-30 登记，待笔记产物重构处理）

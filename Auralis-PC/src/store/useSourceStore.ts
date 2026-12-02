@@ -1,4 +1,4 @@
-import { computed, ref, watch } from 'vue'
+import { computed, onScopeDispose, ref, watch } from 'vue'
 import { acceptHMRUpdate, defineStore } from 'pinia'
 import { useAuthStore } from '@/store/useAuthStore'
 import { useSourceApi, type SourceUpdateRequest, type SourceView } from '@/api/useSourceApi'
@@ -282,12 +282,16 @@ export const useSourceStore = defineStore('source', () => {
     return local
   }
 
-  subscribeProjectionChange((change) => {
+  const unsubscribeProjection = subscribeProjectionChange((change) => {
     if (change.origin === 'source') return
     const authStore = useAuthStore()
     if (!authStore.isAuthenticated || !authStore.user?.id || !authStore.serverDeviceId) return
     if (change.resourceTypes.has('SOURCE')) void hydrateSources()
       .catch((error) => console.warn('[SourceStore] projection hydration failed', error))
+  })
+
+  onScopeDispose(() => {
+    unsubscribeProjection()
   })
 
   async function loadSourceFiles(subjectId: string): Promise<SourceFileModel[]> {

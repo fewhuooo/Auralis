@@ -1,4 +1,4 @@
-import { computed, ref, watch } from 'vue'
+import { computed, onScopeDispose, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
 import { SyncScopeChangedError, type SyncRequestScopeTicket } from '@/api/request'
 import { useAuthStore } from '@/store/useAuthStore'
@@ -463,7 +463,7 @@ export const useStatsStore = defineStore('stats', () => {
     subjectStatsError.value = null
   }
 
-  subscribeProjectionChange((change) => {
+  const unsubscribeProjection = subscribeProjectionChange((change) => {
     if (change.origin === 'reset') {
       dashboardGeneration += 1
       subjectStatsGeneration += 1
@@ -487,6 +487,10 @@ export const useStatsStore = defineStore('stats', () => {
     if ((affectsCoreStats || change.resourceTypes.has('STATS')) && hasLoadedDashboard) {
       void loadDashboard().catch(() => undefined)
     }
+  })
+
+  onScopeDispose(() => {
+    unsubscribeProjection()
   })
 
   const totalStudySeconds = computed(() => weekly.value.days.reduce((sum, day) => sum + day.studySeconds, 0))
