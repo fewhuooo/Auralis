@@ -6,7 +6,7 @@ import { computed, defineComponent, effectScope, nextTick, reactive, ref, watch 
 import { compileScript, parse } from 'vue/compiler-sfc'
 import { storeToRefs } from 'pinia'
 import ts from 'typescript'
-import { locale, t } from '../src/i18n.ts'
+import { locale, setLocale, t } from '../src/i18n.ts'
 import * as localProjectionEvents from '../src/services/localProjectionEvents.ts'
 import * as recentTracker from '../src/services/recentLearningTracker.ts'
 import * as taskSchedulePlanner from '../src/services/taskSchedulePlanner.ts'
@@ -84,7 +84,7 @@ function setupDashboardHarness(testContext, options = {}) {
   const knowledgeStore = reactive({
     recentBlocks: ref(options.blocks ?? []),
     fetchBlocks: options.fetchBlocks ?? (async () => []),
-    loadLocalBlocks: async () => [],
+    loadLocalBlocks: options.loadLocalBlocks ?? (async () => []),
   })
 
   const subjectStore = reactive({
@@ -127,6 +127,8 @@ function setupDashboardHarness(testContext, options = {}) {
     return 'confirm'
   })
 
+  const route = reactive({ path: '/', query: { ...(options.routeQuery ?? {}) }, hash: '' })
+
   const modules = {
     vue: {
       computed,
@@ -143,9 +145,11 @@ function setupDashboardHarness(testContext, options = {}) {
     'vue-router': {
       useRouter: () => ({
         push: async (location) => { navigations.push(location) },
-        replace: async () => {},
+        replace: async (next) => {
+          if (next?.query !== undefined) route.query = { ...next.query }
+        },
       }),
-      useRoute: () => ({ path: '/', query: {}, hash: '' }),
+      useRoute: () => route,
     },
     pinia: { storeToRefs },
     '@/i18n': { locale, t },
@@ -214,6 +218,7 @@ function setupDashboardHarness(testContext, options = {}) {
 
   return {
     page,
+    route,
     authStore,
     knowledgeStore,
     taskStore,
@@ -1952,15 +1957,23 @@ test('Dashboard and Pomodoro share floored focus formatting and Dashboard expose
   dash.pomodoroStore.focusSecondsToday = 7200
   assert.equal(dash.page.todayFocusLabel.value, '2h')
 
-  dash.pomodoroStore.isRunning = true
-  dash.pomodoroStore.isBreakPhase = true
-  assert.equal(dash.page.isPomodoroRunning.value, true)
-  assert.equal(dash.page.isPomodoroBreakRunning.value, true)
-  assert.equal(dash.page.isPomodoroFocusRunning.value, false)
+  const previousLocale = locale.value
+  setLocale('zh-CN')
+  try {
+    dash.pomodoroStore.isRunning = true
+    dash.pomodoroStore.isBreakPhase = true
+    assert.equal(dash.page.isPomodoroRunning.value, true)
+    assert.equal(dash.page.isPomodoroBreakRunning.value, true)
+    assert.equal(dash.page.isPomodoroFocusRunning.value, false)
+    assert.equal(dash.page.heroCalmGreeting.value, '短暂休息中，放松片刻')
 
-  dash.pomodoroStore.isBreakPhase = false
-  assert.equal(dash.page.isPomodoroBreakRunning.value, false)
-  assert.equal(dash.page.isPomodoroFocusRunning.value, true)
+    dash.pomodoroStore.isBreakPhase = false
+    assert.equal(dash.page.isPomodoroBreakRunning.value, false)
+    assert.equal(dash.page.isPomodoroFocusRunning.value, true)
+    assert.equal(dash.page.heroCalmGreeting.value, '专注进行中，保持节奏')
+  } finally {
+    setLocale(previousLocale)
+  }
 
   const pomoStore = reactive({
     runtime: ref({
@@ -2097,4 +2110,212 @@ test('Dashboard openSubjectReview uses due/learning deep links and focus event r
   harness.fakeWindow.dispatchEvent({ type: 'focus' })
   await new Promise((resolve) => setTimeout(resolve, 10))
   assert.equal(summaryCalls, callsAfterMount + 1)
+})
+
+test('Dashboard unschedules from popover, isolates save locks across delete/auth switches, and masks unloaded subject UUIDs', async (testContext) => {
+  const unscheduleCalls = []
+  const saveDeferred = []
+  let unscheduleDeferred
+  const schedTask = {
+    id: 'task-dash-sched-1',
+    title: 'Future Scheduled',
+    status: 'scheduled',
+    subjectId: 'sub-uuid-unloaded',
+    subject: 'sub-uuid-unloaded',
+    scheduledAt: '2026-11-28T09:00:00.000Z',
+    durationMinutes: 30,
+    version: 1,
+    deletedAt: null,
+  }
+  const endedTask = {
+    id: 'task-dash-ended-1',
+    title: 'Past Scheduled',
+    status: 'scheduled',
+    subjectId: 'sub-uuid-unloaded',
+    subject: 'sub-uuid-unloaded',
+    scheduledAt: '2026-11-26T09:00:00.000Z',
+    durationMinutes: 30,
+    version: 1,
+    deletedAt: null,
+  }
+
+  const harness = setupDashboardHarness(testContext, {
+    tasks: [schedTask, endedTask],
+    subjects: [],
+    unscheduleTask: (id) => {
+      unscheduleCalls.push(id)
+      return new Promise((resolve) => { unscheduleDeferred = resolve })
+    },
+    updateTaskDetails: (id, patch) => new Promise((resolve) => {
+      saveDeferred.push({ id, patch, resolve })
+    }),
+  })
+
+  // Subject UUID fallback must not leak while subjectStore.subjects lacks the subject
+  assert.equal(harness.page.resolveTaskSubjectName(schedTask), '')
+  harness.subjectStore.subjects = [
+    { id: 'sub-uuid-unloaded', name: '数值分析', icon: 'book', iconKey: 'book', description: '', version: 1, deletedAt: null },
+  ]
+  assert.equal(harness.page.resolveTaskSubjectName(schedTask), '数值分析')
+
+  // Past-ended scheduled task cannot be unscheduled from popover
+  await harness.page.handlePopoverUnscheduleTask(endedTask)
+  assert.deepEqual(unscheduleCalls, [])
+
+  // Unschedule locks popover busy state, rejects concurrent saves, and closes popover on finish
+  harness.page.openEditTaskDialog(schedTask)
+  assert.equal(harness.page.taskPopoverVisible.value, true)
+  const unschedulePromise = harness.page.handlePopoverUnscheduleTask(schedTask)
+  assert.equal(harness.page.isTaskPopoverBusy.value, true)
+  await harness.page.handleSavePopover({
+    mode: 'edit',
+    taskId: schedTask.id,
+    title: 'Should be blocked while unscheduling',
+    durationMinutes: 30,
+    scheduleChanged: false,
+  })
+  assert.equal(saveDeferred.length, 0)
+  unscheduleDeferred()
+  await unschedulePromise
+  assert.deepEqual(unscheduleCalls, [schedTask.id])
+  assert.equal(harness.page.taskPopoverVisible.value, false)
+  assert.equal(harness.page.isTaskPopoverBusy.value, false)
+
+  // Stale loginGeneration save completion must not clear a newer session's save lock
+  harness.page.openEditTaskDialog(schedTask)
+  const staleSave = harness.page.handleSavePopover({
+    mode: 'edit',
+    taskId: schedTask.id,
+    title: 'Stale Save',
+    durationMinutes: 30,
+    scheduleChanged: false,
+  })
+  assert.equal(harness.page.isSavingTaskPopover.value, true)
+  harness.authStore.loginGeneration = Symbol('gen-switched')
+  assert.equal(harness.page.isSavingTaskPopover.value, false)
+  assert.equal(harness.page.taskPopoverVisible.value, false)
+
+  harness.page.openEditTaskDialog(schedTask)
+  const nextSave = harness.page.handleSavePopover({
+    mode: 'edit',
+    taskId: schedTask.id,
+    title: 'Next Session Save',
+    durationMinutes: 30,
+    scheduleChanged: false,
+  })
+  assert.equal(saveDeferred.length, 2)
+  assert.equal(harness.page.isSavingTaskPopover.value, true)
+
+  saveDeferred[0].resolve()
+  await staleSave
+  assert.equal(harness.page.isSavingTaskPopover.value, true, 'stale save finally must not unlock newer session save')
+
+  saveDeferred[1].resolve()
+  await nextSave
+  assert.equal(harness.page.isSavingTaskPopover.value, false)
+
+  // Non-modal popover openers must not overwrite editingTask/mode while busy
+  const otherTask = {
+    id: 'task-dash-other-2',
+    title: 'Other Task',
+    status: 'pending',
+    durationMinutes: 30,
+    version: 1,
+    deletedAt: null,
+  }
+  harness.page.openEditTaskDialog(schedTask)
+  const slowSaveWhileOpen = harness.page.handleSavePopover({
+    mode: 'edit',
+    taskId: schedTask.id,
+    title: 'Busy Guard Save',
+    durationMinutes: 30,
+    scheduleChanged: false,
+  })
+  assert.equal(harness.page.isTaskPopoverBusy.value, true)
+  harness.page.openCreateTaskDialog()
+  assert.equal(harness.page.taskPopoverMode.value, 'edit')
+  assert.equal(harness.page.editingTask.value?.id, schedTask.id)
+  harness.page.openEditTaskDialog(otherTask)
+  assert.equal(harness.page.editingTask.value?.id, schedTask.id)
+  saveDeferred[2].resolve()
+  await slowSaveWhileOpen
+  assert.equal(harness.page.taskPopoverVisible.value, false)
+
+  // Failing unschedule keeps popover open with error notification and unlocks busy state
+  const failHarness = setupDashboardHarness(testContext, {
+    tasks: [schedTask],
+    unscheduleTask: async () => { throw new Error('unschedule rejected') },
+  })
+  failHarness.page.openEditTaskDialog(schedTask)
+  await failHarness.page.handlePopoverUnscheduleTask(schedTask)
+  assert.equal(failHarness.page.taskPopoverVisible.value, true)
+  assert.equal(failHarness.page.isTaskPopoverBusy.value, false)
+  assert.equal(failHarness.notifications.at(-1)?.type, 'error')
+
+  // Popover delete closes dialog on current session, while auth switch prevents clearing a newer delete/completion lock
+  let deleteDeferred
+  const toggleResolvers = []
+  const lockHarness = setupDashboardHarness(testContext, {
+    tasks: [schedTask, otherTask],
+    deleteTask: () => new Promise((resolve) => { deleteDeferred = resolve }),
+    updateTaskStatus: () => new Promise((resolve) => { toggleResolvers.push(resolve) }),
+  })
+  lockHarness.page.openEditTaskDialog(schedTask)
+  const normalDelete = lockHarness.page.handlePopoverDeleteTask(schedTask)
+  assert.equal(lockHarness.page.isTaskPopoverBusy.value, true)
+  lockHarness.page.openCreateTaskDialog()
+  assert.equal(lockHarness.page.taskPopoverMode.value, 'edit')
+  deleteDeferred()
+  await normalDelete
+  assert.equal(lockHarness.page.taskPopoverVisible.value, false)
+  assert.equal(lockHarness.page.isTaskPopoverBusy.value, false)
+
+  const staleCompletion = lockHarness.page.toggleTaskCompletion(otherTask)
+  assert.equal(lockHarness.page.savingTaskCompletions.value.has(otherTask.id), true)
+  lockHarness.authStore.loginGeneration = Symbol('lock-next-gen')
+  assert.equal(lockHarness.page.savingTaskCompletions.value.has(otherTask.id), false)
+  const activeCompletion = lockHarness.page.toggleTaskCompletion(otherTask)
+  assert.equal(toggleResolvers.length, 2)
+  assert.equal(lockHarness.page.savingTaskCompletions.value.has(otherTask.id), true)
+  toggleResolvers[0]()
+  await staleCompletion
+  assert.equal(lockHarness.page.savingTaskCompletions.value.has(otherTask.id), true, 'stale completion finally must not clear newer session lock')
+  toggleResolvers[1]()
+  await activeCompletion
+  assert.equal(lockHarness.page.savingTaskCompletions.value.has(otherTask.id), false)
+})
+
+test('Dashboard ?openBlock= watcher aborts opening dialog or stripping query after unmount or login switch', async (testContext) => {
+  const blockItem = {
+    id: 'blk-jump-1',
+    subjectId: 'subj-1',
+    title: 'Mounted Block',
+    content: 'Body',
+  }
+
+  let resolveUnmountLoad
+  const unmountHarness = setupDashboardHarness(testContext, {
+    routeQuery: { openBlock: blockItem.id },
+    loadLocalBlocks: () => new Promise((resolve) => { resolveUnmountLoad = resolve }),
+  })
+  unmountHarness.triggerUnmounted()
+  unmountHarness.knowledgeStore.recentBlocks = [blockItem]
+  resolveUnmountLoad([blockItem])
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  await nextTick()
+  assert.equal(unmountHarness.page.blockDialogVisible.value, false)
+  assert.equal(unmountHarness.route.query.openBlock, blockItem.id)
+
+  let resolveSwitchLoad
+  const switchHarness = setupDashboardHarness(testContext, {
+    routeQuery: { openBlock: blockItem.id },
+    loadLocalBlocks: () => new Promise((resolve) => { resolveSwitchLoad = resolve }),
+  })
+  switchHarness.authStore.loginGeneration = Symbol('open-block-next-gen')
+  switchHarness.knowledgeStore.recentBlocks = [blockItem]
+  resolveSwitchLoad([blockItem])
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  await nextTick()
+  assert.equal(switchHarness.page.blockDialogVisible.value, false)
+  assert.equal(switchHarness.route.query.openBlock, blockItem.id)
 })

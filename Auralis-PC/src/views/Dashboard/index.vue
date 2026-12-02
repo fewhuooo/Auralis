@@ -241,7 +241,7 @@
                         }"
                       >
                         <div class="scheduled-task-content">
-                          <div class="scheduled-task-title">{{ formatTodoDisplayTitle(task.title, task.subject) }}</div>
+                          <div class="scheduled-task-title">{{ formatTodoDisplayTitle(task.title, resolveTaskSubjectName(task)) }}</div>
                           <div class="scheduled-task-meta">
                             <span class="scheduled-task-time">{{ formatTaskTimeRange(task) }}</span>
                             <span v-if="overlappingDayTaskIds.has(task.id)" class="scheduled-overlap-tag">
@@ -254,7 +254,7 @@
                               <IconMapPin :size="11" />
                               <span>{{ task.location }}</span>
                             </span>
-                            <span v-if="task.subject" class="scheduled-task-subject">{{ task.subject }}</span>
+                            <span v-if="resolveTaskSubjectName(task)" class="scheduled-task-subject">{{ resolveTaskSubjectName(task) }}</span>
                           </div>
                         </div>
                       </div>
@@ -490,8 +490,8 @@
                   @click.stop
                 />
                 <div class="todo-main" @click="openEditTaskDialog(task, $event.currentTarget as HTMLElement)">
-                  <span class="todo-name">{{ formatTodoDisplayTitle(task.title, task.subject) }}</span>
-                  <div v-if="task.location || task.dueAt || task.subject" class="todo-meta">
+                  <span class="todo-name">{{ formatTodoDisplayTitle(task.title, resolveTaskSubjectName(task)) }}</span>
+                  <div v-if="task.location || task.dueAt || resolveTaskSubjectName(task)" class="todo-meta">
                     <span v-if="task.location" class="todo-location">
                       <IconMapPin :size="11" />
                       <span>{{ task.location }}</span>
@@ -499,7 +499,7 @@
                     <span v-if="task.dueAt" class="todo-due-badge" :class="{ 'is-overdue': isTaskOverdue(task) }">
                       {{ formatTaskDue(task.dueAt) }}
                     </span>
-                    <span v-if="task.subject" class="todo-subject">{{ task.subject }}</span>
+                    <span v-if="resolveTaskSubjectName(task)" class="todo-subject">{{ resolveTaskSubjectName(task) }}</span>
                   </div>
                 </div>
                 <div class="todo-item-actions">
@@ -565,10 +565,11 @@
       :subjects="subjectOptions"
       :all-tasks="allTasks"
       :current-now="taskStore.currentNow"
-      :saving="isSavingTaskPopover"
+      :saving="isTaskPopoverBusy"
       @save="handleSavePopover"
       @toggle-complete="toggleTaskCompletion"
       @start-pomodoro="startFocusForTask"
+      @unschedule="handlePopoverUnscheduleTask"
       @delete="handlePopoverDeleteTask"
     />
 
@@ -633,6 +634,7 @@ import {
   isCompletedScheduledTask,
   isCompletedTask,
   isScheduledCompletionLocked,
+  isScheduledIntervalEnded,
   isScheduledTaskPast,
   comparePendingTasks,
   parseDueTimestamp,
@@ -965,11 +967,18 @@ const heroFullDateLabel = computed(() => {
 })
 
 const heroCalmGreeting = computed(() => {
-  if (isPomodoroRunning.value) {
+  if (isPomodoroFocusRunning.value) {
     return t({
       'zh-CN': '专注进行中，保持节奏',
       en: 'In focus · Stay steady',
       ja: '集中中 · ペースを保って',
+    })
+  }
+  if (isPomodoroBreakRunning.value) {
+    return t({
+      'zh-CN': '短暂休息中，放松片刻',
+      en: 'On a break · Recharge briefly',
+      ja: '休憩中 · 少しリフレッシュ',
     })
   }
   const h = taskStore.currentNow.getHours()
@@ -1428,12 +1437,32 @@ const taskPopoverDefaultScheduled = ref(false)
 const taskPopoverPrefillDateKey = ref<string | undefined>(undefined)
 const editingTask = ref<Task | null>(null)
 const isSavingTaskPopover = ref(false)
+let savePopoverSeq = 0
 
 const subjectOptions = computed(() =>
   subjectStore.subjects
     .filter((subj) => !subj.deletedAt)
     .map((subj) => ({ id: subj.id, name: subj.name })),
 )
+
+const subjectNameMap = computed(() => {
+  const map = new Map<string, string>()
+  for (const subj of subjectStore.subjects ?? []) {
+    if (subj.id && subj.name) map.set(subj.id, subj.name)
+  }
+  return map
+})
+
+const resolveTaskSubjectName = (task?: Task | null): string => {
+  if (!task) return ''
+  if (task.subjectId) {
+    const found = subjectNameMap.value.get(task.subjectId)
+    if (found) return found
+  }
+  const fallback = task.subject?.trim() || ''
+  if (task.subjectId && fallback === task.subjectId) return ''
+  return fallback
+}
 
 const activePopoverTask = computed(() => {
   const id = editingTask.value?.id
@@ -1455,6 +1484,7 @@ const resolvePopoverAnchor = (event?: Event): PopoverAnchor | null => {
 }
 
 const openCreateTaskDialog = (event?: Event) => {
+  if (taskPopoverVisible.value && isTaskPopoverBusy.value) return
   editingTask.value = null
   taskPopoverMode.value = 'create'
   taskPopoverDefaultScheduled.value = false
@@ -1464,6 +1494,7 @@ const openCreateTaskDialog = (event?: Event) => {
 }
 
 const openEditTaskDialog = (task: Task, anchorTarget?: HTMLElement | null) => {
+  if (taskPopoverVisible.value && isTaskPopoverBusy.value) return
   editingTask.value = task
   taskPopoverMode.value = 'edit'
   taskPopoverDefaultScheduled.value = Boolean(task.scheduledAt)
@@ -1504,8 +1535,9 @@ const handleAddTask = async (taskData: {
 }
 
 const handleSavePopover = async (payload: PopoverSavePayload) => {
-  if (isSavingTaskPopover.value || !taskPopoverVisible.value) return
+  if (isTaskPopoverBusy.value || !taskPopoverVisible.value) return
   const loginGeneration = authStore.loginGeneration
+  const seq = ++savePopoverSeq
   isSavingTaskPopover.value = true
   try {
     if (payload.mode === 'create') {
@@ -1565,7 +1597,9 @@ const handleSavePopover = async (payload: PopoverSavePayload) => {
       position: 'top-right',
     })
   } finally {
-    isSavingTaskPopover.value = false
+    if (loginGeneration === authStore.loginGeneration && seq === savePopoverSeq) {
+      isSavingTaskPopover.value = false
+    }
   }
 }
 
@@ -1610,6 +1644,47 @@ const overlappingDayTaskIds = computed(() => {
 })
 
 const deletingTaskIds = ref(new Set<string>())
+const unschedulingTaskIds = ref(new Set<string>())
+
+const handlePopoverUnscheduleTask = async (task: Task) => {
+  if (
+    !task.id
+    || unschedulingTaskIds.value.has(task.id)
+    || isCompletedTask(task)
+    || task.status === 'cancelled'
+    || isScheduledIntervalEnded(task, taskStore.currentNow)
+  ) {
+    return
+  }
+  const loginGeneration = authStore.loginGeneration
+  unschedulingTaskIds.value.add(task.id)
+  try {
+    await taskStore.unscheduleTask(task.id)
+    if (loginGeneration !== authStore.loginGeneration) return
+    if (editingTask.value?.id === task.id) {
+      taskPopoverVisible.value = false
+      editingTask.value = null
+    }
+    ElNotification({
+      title: t({ 'zh-CN': '已移回待办', en: 'Moved to to-do', ja: '未配置へ戻しました' }),
+      type: 'success',
+      position: 'top-right',
+      duration: 2000,
+    })
+  } catch (error: unknown) {
+    if (loginGeneration !== authStore.loginGeneration) return
+    ElNotification({
+      title: t({ 'zh-CN': '移回待办失败', en: 'Unschedule failed', ja: '未配置への移動失敗' }),
+      message: error instanceof Error ? error.message : t({ 'zh-CN': '无法移回待办，请重试', en: 'Could not unschedule task. Try again.', ja: '未配置へ戻せませんでした。もう一度お試しください。' }),
+      type: 'error',
+      position: 'top-right',
+    })
+  } finally {
+    if (loginGeneration === authStore.loginGeneration) {
+      unschedulingTaskIds.value.delete(task.id)
+    }
+  }
+}
 
 const handlePopoverDeleteTask = async (task: Task) => {
   if (!task.id || deletingTaskIds.value.has(task.id)) return
@@ -1638,7 +1713,9 @@ const handlePopoverDeleteTask = async (task: Task) => {
       position: 'top-right',
     })
   } finally {
-    deletingTaskIds.value.delete(task.id)
+    if (loginGeneration === authStore.loginGeneration) {
+      deletingTaskIds.value.delete(task.id)
+    }
   }
 }
 
@@ -1676,7 +1753,9 @@ const handleDeleteTask = async (task: Task) => {
       position: 'top-right',
     })
   } finally {
-    deletingTaskIds.value.delete(task.id)
+    if (loginGeneration === authStore.loginGeneration) {
+      deletingTaskIds.value.delete(task.id)
+    }
   }
 }
 
@@ -1729,6 +1808,7 @@ watch(
 
 onUnmounted(() => {
   isDashboardMounted = false
+  routeBlockIntentGeneration += 1
   if (dueReviewRefreshTimer !== null && typeof window.clearInterval === 'function') {
     window.clearInterval(dueReviewRefreshTimer)
     dueReviewRefreshTimer = null
@@ -1745,6 +1825,15 @@ onUnmounted(() => {
 })
 
 const savingTaskCompletions = ref(new Set<string>())
+
+const isTaskPopoverBusy = computed(() => {
+  if (isSavingTaskPopover.value) return true
+  const id = activePopoverTask.value?.id
+  if (!id) return false
+  return deletingTaskIds.value.has(id)
+    || savingTaskCompletions.value.has(id)
+    || unschedulingTaskIds.value.has(id)
+})
 
 const isTaskChecked = (target: Task): boolean => (
   target.scheduledAt ? isCompletedScheduledTask(target) : isCompletedTask(target)
@@ -1785,8 +1874,8 @@ const toggleTaskCompletion = async (task: Task, event?: Event) => {
       if (latestTask.deletedAt || latestTask.scheduledAt || !isCompletedTask(latestTask)) {
         sessionCompletedTaskIds.value.delete(task.id)
       }
+      savingTaskCompletions.value.delete(task.id)
     }
-    savingTaskCompletions.value.delete(task.id)
   }
 }
 
@@ -1826,6 +1915,8 @@ watch(
   () => authStore.loginGeneration,
   () => {
     dashboardHydrationGeneration += 1
+    routeBlockIntentGeneration += 1
+    savePopoverSeq += 1
     isHydratingDashboard = false
     reviewSummaryGeneration += 1
     importAttemptGeneration += 1
@@ -1833,6 +1924,7 @@ watch(
     showZeroDueSubjects.value = false
     isLoadingDueReviews.value = false
     pageDragDepth.value = 0
+    isSavingTaskPopover.value = false
     taskPopoverVisible.value = false
     editingTask.value = null
     blockDialogVisible.value = false
@@ -1842,6 +1934,7 @@ watch(
     resetImportQueueState()
     savingTaskCompletions.value.clear()
     deletingTaskIds.value.clear()
+    unschedulingTaskIds.value.clear()
     sessionCompletedTaskIds.value.clear()
     hideZenTooltip()
     refreshRecentEntries()

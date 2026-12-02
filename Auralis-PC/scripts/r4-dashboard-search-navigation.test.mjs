@@ -415,6 +415,104 @@ test('useKnowledgeStore loadLocalBlocks(undefined, subjectId) scopes return valu
   assert.deepEqual(store.blocksForSubject('sub-b').map((item) => item.id), ['kb-sub-b'])
 })
 
+test('useKnowledgeStore loadLocalBlocks awaits superseding same-generation load and resolves empty on auth switch', async (t) => {
+  const root = new URL('../src/', import.meta.url)
+  const loader = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      const withExtension = /\.[cm]?[jt]s$/.test(specifier) ? specifier : specifier + '.ts'
+      if (specifier.startsWith('@/')) return nextResolve(new URL(withExtension.slice(2), root).href, context)
+      if (specifier.startsWith('.') && context.parentURL?.startsWith(root.href)) {
+        return nextResolve(new URL(withExtension, context.parentURL).href, context)
+      }
+      return nextResolve(specifier, context)
+    },
+  })
+  const pinia = createPinia()
+  t.after(() => {
+    disposePinia(pinia)
+    loader.deregister()
+  })
+  const { useAuthStore } = await import('../src/store/useAuthStore.ts')
+  const { useKnowledgeStore } = await import('../src/store/useKnowledgeStore.ts')
+  const { getLocalRepository } = await import('../src/services/localDb.ts')
+  setActivePinia(pinia)
+  const auth = useAuthStore()
+  auth.setSession({
+    user: { id: 'kb-race-user' },
+    tokens: { accessToken: 'a', refreshToken: 'r' },
+    sessionId: 'kb-race-session',
+    serverDeviceId: 'kb-race-device',
+  })
+  const repo = await getLocalRepository(auth.user.id, auth.serverDeviceId)
+  await repo.upsert('KNOWLEDGE_BLOCK', 'kb-c', { id: 'kb-c', subjectId: 'sub-c', title: 'Gamma', content: 'C' }, { version: 1 })
+
+  const origList = repo.list.bind(repo)
+  const firstReadStarted = Promise.withResolvers()
+  const releaseFirstRead = Promise.withResolvers()
+  const secondReadStarted = Promise.withResolvers()
+  const releaseSecondRead = Promise.withResolvers()
+  let kbReadCount = 0
+  repo.list = async (resourceType, options) => {
+    if (resourceType === 'KNOWLEDGE_BLOCK') {
+      kbReadCount += 1
+      if (kbReadCount === 1) {
+        firstReadStarted.resolve()
+        await releaseFirstRead.promise
+      } else if (kbReadCount === 2) {
+        secondReadStarted.resolve()
+        await releaseSecondRead.promise
+      }
+    }
+    return origList(resourceType, options)
+  }
+
+  const store = useKnowledgeStore()
+  let firstResolved = false
+  const unscopedFirstLoad = store.loadLocalBlocks().then((items) => {
+    firstResolved = true
+    return items
+  })
+  await firstReadStarted.promise
+
+  const secondScopedLoad = store.loadLocalBlocks(undefined, 'sub-c')
+  await secondReadStarted.promise
+
+  // Release the older read while the newer read is still in flight so call #1 hits `await latestBlockLoadPromise`
+  releaseFirstRead.resolve()
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  assert.equal(firstResolved, false, 'superseded loadLocalBlocks must await the active newer load')
+
+  await repo.upsert('KNOWLEDGE_BLOCK', 'kb-d', { id: 'kb-d', subjectId: 'sub-d', title: 'Delta', content: 'D' }, { version: 1 })
+  releaseSecondRead.resolve()
+  const [secondResult, firstResult] = await Promise.all([secondScopedLoad, unscopedFirstLoad])
+  assert.deepEqual(secondResult.map((item) => item.id), ['kb-c'])
+  assert.deepEqual(firstResult.map((item) => item.id).sort(), ['kb-c', 'kb-d'])
+
+  // Auth switch while a read is in flight resolves promptly to []
+  const switchStarted = Promise.withResolvers()
+  const releaseSwitchRead = Promise.withResolvers()
+  let gatedSwitchRead = true
+  repo.list = async (resourceType, options) => {
+    if (resourceType === 'KNOWLEDGE_BLOCK' && gatedSwitchRead) {
+      gatedSwitchRead = false
+      switchStarted.resolve()
+      await releaseSwitchRead.promise
+    }
+    return origList(resourceType, options)
+  }
+  const inFlightBeforeSwitch = store.loadLocalBlocks()
+  await switchStarted.promise
+  auth.setSession({
+    user: { id: 'kb-race-user-2' },
+    tokens: { accessToken: 'a2', refreshToken: 'r2' },
+    sessionId: 'kb-race-session-2',
+    serverDeviceId: 'kb-race-device-2',
+  })
+  releaseSwitchRead.resolve()
+  const afterSwitchResult = await inFlightBeforeSwitch
+  assert.deepEqual(afterSwitchResult, [])
+})
+
 function setupComponent(source, props, imports, globals) {
   const { descriptor } = parse(source)
   const { content } = compileScript(descriptor, { id: 'dashboard-search-navigation' })

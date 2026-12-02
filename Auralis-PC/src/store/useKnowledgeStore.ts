@@ -33,9 +33,14 @@ export const useKnowledgeStore = defineStore('knowledge', () => {
   const authStore = useAuthStore()
   let syncStatusRead = 0
   let blockLoadSequence = 0
+  let latestBlockLoadSequence = 0
+  let latestBlockLoadGeneration: symbol | null = null
+  let latestBlockLoadPromise: Promise<KnowledgeBlockModel[]> | null = null
 
   watch(() => authStore.loginGeneration, () => {
     blockLoadSequence += 1
+    latestBlockLoadPromise = null
+    latestBlockLoadGeneration = null
     recentBlocks.value = []
     isLoading.value = false
     lastError.value = null
@@ -80,11 +85,35 @@ export const useKnowledgeStore = defineStore('knowledge', () => {
   async function loadLocalBlocks(_subject?: string, subjectId?: string): Promise<KnowledgeBlockModel[]> {
     const generation = authStore.loginGeneration
     const sequence = ++blockLoadSequence
-    const local = await readLocalBlocks()
-    if (authStore.loginGeneration !== generation || sequence !== blockLoadSequence) return []
-    recentBlocks.value = local
-    void refreshKnowledgeBlockSyncStatus()
-    return subjectId ? local.filter((block) => block.subjectId === subjectId) : local
+    const run = (async (): Promise<KnowledgeBlockModel[]> => {
+      try {
+        const local = await readLocalBlocks()
+        if (authStore.loginGeneration !== generation) return []
+        if (sequence !== blockLoadSequence) {
+          if (
+            latestBlockLoadPromise
+            && latestBlockLoadGeneration === generation
+            && latestBlockLoadSequence === blockLoadSequence
+          ) {
+            await latestBlockLoadPromise
+          }
+          if (authStore.loginGeneration !== generation) return []
+          return subjectId ? recentBlocks.value.filter((block) => block.subjectId === subjectId) : recentBlocks.value
+        }
+        recentBlocks.value = local
+        void refreshKnowledgeBlockSyncStatus()
+        return subjectId ? local.filter((block) => block.subjectId === subjectId) : local
+      } finally {
+        if (sequence === blockLoadSequence && latestBlockLoadSequence === sequence) {
+          latestBlockLoadPromise = null
+          latestBlockLoadGeneration = null
+        }
+      }
+    })()
+    latestBlockLoadSequence = sequence
+    latestBlockLoadGeneration = generation
+    latestBlockLoadPromise = run
+    return run
   }
 
   function blocksForSubject(subjectId: string): KnowledgeBlockModel[] {
