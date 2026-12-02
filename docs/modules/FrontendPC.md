@@ -93,14 +93,14 @@ API 包装集中在 `src/api/`：`request.ts` 管理普通请求；`aiClient.ts`
 
 ## 本地仓储与同步
 
-- 端侧数据库统一由 `@auralis/local-core`（`packages/local-core/src/schema.ts` + `src/services/localSchema.ts`）管理，当前版本为 **15**（结构化镜像表 `subjects`/`sources`/`knowledge_blocks`/`tasks`/`notes`/`relations`/`assets`/`review_*`/`focus_sessions`，扩展 `sync_metadata` 增加 `focus_sync_seq` 与 `review_sync_seq`）；遇到 `< 15` 旧表时执行 clean-break 重置并在下一轮同步重建，移除浏览器 `localstorage` 降级分支；Node 自动化测试统一经 `nodeSqliteAdapter.ts` 运行真实 SQLite。完整字段与边界见[数据库契约](../contracts/Database.md)。
+- 端侧数据库统一由 `@auralis/local-core`（`packages/local-core/src/schema.ts` + `src/services/localSchema.ts`）管理，当前版本为 **16**（1:1 对齐 DTO 的结构化镜像表 `subjects`/`sources`/`knowledge_blocks`/`tasks`/`notes`/`relations`/`assets`/`review_*`/`focus_sessions`，扩展 `sync_metadata` 增加 `focus_sync_seq` 与 `review_sync_seq` 及 `local_mutations`/`relations`/`overview_sync_outbox` 索引）；遇到 `< 16` 旧表时执行 clean-break 重置并在下一轮同步重建，移除浏览器 `localstorage` 降级分支；Node 自动化测试统一经 `nodeSqliteAdapter.ts` 运行真实 SQLite。完整字段与边界见[数据库契约](../contracts/Database.md)。
 - `LocalRepository.upsertFromSync()` 对全资源类型执行单调版本防倒退保护，并阻止未伴随版本递增（非 `RESTORE`）的旧同步载荷意外清除已有墓碑。
-- Subject、Source、KnowledgeBlock、Task 常规写入通过 `commitMutation()` 原子持久化资源投影和 immutable outbox，提交成功后才更新 Pinia 并请求后台同步。列表先 hydration 本地投影，不在 loading 中等待网络。
+- Subject、Source、KnowledgeBlock、Task 常规写入通过 `commitMutation()` 原子持久化资源投影和 immutable outbox，提交成功后才更新 Pinia 并请求后台同步。列表先 hydration 本地投影，不在 loading 中等待网络（`useSubjectStore` 通过 `LocalQueryService.getSubjectResourceCounts` 在 SQLite 聚合学科计数而不整库加载正文载荷；`overviewRepository.listCachedOverviews` 使用 3 条批量查询水合同步状态与冲突）。
 - 普通命令首次领取后固定 ID、版本与载荷；丢包或重启原样重放。队首在本地事务结算，重复回执不会重复写投影；同资源有未解决本地写入时，push/pull/snapshot 不覆盖该投影。普通 `TASK` CRUD 在遇到 `CONFLICT`（带有效云端快照）、`MUTATION_REJECTED`（含同版本冲突或有效快照）、`RESOURCE_NOT_FOUND`/`RESOURCE_DELETED` 或 `CREATE` 失败时直接按服务端权威状态或墓碑归档收敛，存在队列后继时先归档失效前驱而不覆盖后继；缺失有效内联快照的 `TASK` 拒绝（如 `VALIDATION_FAILED`）推迟到 `getSnapshot()`（内部循环分页拉取 `snapshot/pages` 并锚定首页 `latestCursor`）成功并经 `resolveRejectedTaskMutation` 对齐后才结算，且 `useTaskStore` 通过版本/排期指纹令牌抑制同一拒收过期任务的无限重试循环（任务属性或版本变更后自动解除）。
-- `syncScheduler` 合并后台请求；共享 cursor cycle 串行处理同步。用户“立即同步”和 FILE 处理前确认 Source 已同步属于显式等待边界。
-- `localDatabaseRuntime` 缓存初始化和 scope 仓储，`localSqlQueue` 串行 SQL 插件访问；`LocalRepository.replaceSnapshotPreservingPending` 在同一事务替换结构化快照并保留待同步修改，桌面端 SQLite 单连接池启用 `PRAGMA journal_mode = WAL`、`PRAGMA synchronous = NORMAL`、`PRAGMA temp_store = MEMORY` 与 `busy_timeout = 5000`。
-- Subject 删除由 durable DELETE marker 与 `subjectDeletionCoordinator` 协调：先隐藏子投影及清理其 outbox，后续重放 Overview、任务、草稿和资产清理；pending/rejected 保留可恢复资料，最后引用释放才删除共享资产。
-- Profile 的离线重置通过 `useSyncStore.resetOfflineData()` 清空核心同步镜像/outbox、复习表、专注记录、AI 概览缓存/出箱（`ai_overview_cache` / `overview_sync_states` / `overview_sync_outbox`）及最近访问记录，重置 `usePomodoroStore` 状态并发布含 `'STATS'` 的投影事件，在离线时安全收敛且不再调用网络同步。
+- `syncScheduler` 合并后台请求（并提供 `cancel()` 与 `useSyncStore` `onScopeDispose` 释放钩子）；共享 cursor cycle 串行处理同步。用户“立即同步”和 FILE 处理前确认 Source 已同步属于显式等待边界。
+- `localDatabaseRuntime` 缓存初始化和 scope 仓储，`localSqlQueue` 串行 SQL 插件访问；`LocalRepository.replaceSnapshotPreservingPending` 在同一事务替换非 `ASSET` 的结构化快照，保留待同步修改及仍处于 `DRAFT` 的 `local_source_drafts` `SOURCE` 行且不误删 `assets` 表；桌面端 SQLite 单连接池启用 `PRAGMA journal_mode = WAL`、`PRAGMA synchronous = NORMAL`、`PRAGMA temp_store = MEMORY` 与 `busy_timeout = 5000`。
+- Subject 删除由 durable DELETE marker 与 `subjectDeletionCoordinator` 协调：先隐藏子投影及清理其 outbox，后续重放 Overview、任务、草稿和资产清理；`LocalSourceDraftService` 仅在父学科存在且未软删除时才释出 `DRAFT`；pending/rejected 保留可恢复资料，最后引用释放才删除共享资产。
+- Profile 的离线重置通过 `useSyncStore.resetOfflineData()` 执行：先递增 sync scope 世代、取消调度器、释放资产上传队列并等待当前在途同步周期结束且复核当前认证身份，再在同一 SQLite 事务中清空核心同步镜像/outbox、复习表、专注记录、AI 概览缓存/出箱（`ai_overview_cache` / `overview_sync_states` / `overview_sync_outbox`）、`local_source_drafts`/`local_asset_sync_jobs`/`local_parsed_documents`/`document_processing_jobs`/`pomodoro_timer_state` 以及内存/localStorage 访问记录与总览生命周期状态；随后通过 `usePomodoroStore.resetLocalState()` 并发布 `origin: 'reset'` 投影事件使各 Pinia Store（`useSubjectStore`、`useReviewStore`、`useAssetStore`、`useStatsStore`、`useNoteStore`）即时回归空态，离线时不再调用网络同步。
 
 ## 搜索、学科与资料编辑
 
@@ -173,12 +173,12 @@ API 包装集中在 `src/api/`：`request.ts` 管理普通请求；`aiClient.ts`
 
 ## 复习、统计与个人中心
 
-- 学科复习从本地结构化表（`review_states`、`review_lifecycle_reviews`、`review_lifecycle_commands`）和两阶段增量拉取（先 `GET /api/reviews/lifecycle/changes` 写存在标记，再按块按需并行受控拉取 `/api/reviews/lifecycle/history`）恢复，新提交仅走 lifecycle 命令；PC 不再调用旧 due/events/history 或已下线的 `states`/`queue` 接口。
+- 学科复习从本地结构化表（`review_states`、`review_lifecycle_reviews`、`review_lifecycle_commands`）和两阶段增量拉取（Phase 1 拉取 `GET /api/reviews/lifecycle/changes`，对已删除或存在未决本地意图的知识块写入 `is_presence_marker = 1` 而不因单块 `conflict` 阻塞 `review_sync_seq`；Phase 1.5 按需对清净活动且带存在标记的知识块补拉 `/api/reviews/lifecycle/history` 完成删后 `RESTORE` 恢复，并用批量查询标记空状态知识块；Phase 2 在收到有效服务端回执后原子置 `historyImported = true`）恢复，新提交仅走 lifecycle 命令；`LocalReviewService.pendingRows` 同步纳入 `'conflict'` 意图以保持前驱链路与失效判据一致；PC 不再调用旧 due/events/history 或已下线的 `states`/`queue` 接口。
 - `reviewRepository`、`localReviewService`、`reviewLifecycleEngine` 和 `reviewSyncService` 分离持久状态、队列与独立补传，核心 Sync 不阻塞复习本地读取；未同步复习记录或未完整导入历史时，`SubjectStatsPane` 显式展示本地状态横幅，不再被隐藏。
 - 计划复习包含普通到期与可恢复未核对初选，按知识块去重；待核对优先，继续使用原 reviewId，不重复提交初选。确认/纠正后退出待核对集合。
 - 未固化请求核对完整云端状态/历史后绑定当前修订；已固化请求保留原 ID 与载荷。移科保留调度/学习/掌握状态，原学科初选失效但审计保留，旧待同步意图进入显式冲突处理。
 - 复习操作失败时在轮次内提供重试、重新确认或返回规划。`LocalReviewService` 在同一 SQLite 事务中复核知识块版本和正文，拒绝过期的冻结请求，再计算并原子写入复习状态与补传队列。
-- `useStatsStore`（含首页总览、7 日趋势与学科统计）统一由 `@auralis/local-core` `LocalQueryService` 与 `localSubjectStats` 在本地 SQLite 直接计算（兼容无学科任务的趋势统计，彻底移除 `useStatsApi` 与 `/api/stats/*` 调用）；AI 额度使用对应 API，仅展示实际返回值并按当地时间显示重置点。工作区 `WorkspaceNoteEditor` 对 `SUBJECT_AI` 与 `FILE_AI` 笔记均转发 `activeOverviewConflicts` 并提供行内保留/采用操作。
+- `useStatsStore`（含首页总览、7 日趋势与学科统计）统一由 `@auralis/local-core` `LocalQueryService` 与 `localSubjectStats` 在本地 SQLite 直接计算（纳入 `'conflict'` 本地复习意图计数、保留已删除知识块/学科的历史已完成复习次数、不限全量专注上限时刻、`searchLocal` 对接 `notes.content_markdown`/`subjects.sort_key`、`getSubjectOverviewStaleness` 要求全部就绪文件具备完整文件概览缓存、彻底移除 `useStatsApi` 与 `/api/stats/*` 调用）；AI 额度使用对应 API，仅展示实际返回值并按当地时间显示重置点。工作区 `WorkspaceNoteEditor` 对 `SUBJECT_AI` 与 `FILE_AI` 笔记均转发 `activeOverviewConflicts` 并提供行内保留/采用操作。
 - 左栏「账号与安全凭证」分为账号资料、登录设备管理、数据与账户重置，退出登录位于设备区。右栏「AI 设置」顶部为自动生成概览偏好，其下分为模型与服务、使用额度两区，分区内容向内缩进。模型配置依次为服务商、Base URL、API Key 和对话模型，服务商通过输入框填写。同步和文件处理入口仍在 Profile。`hasAvatar=false` 不发头像请求；缓存及异步回包按账号隔离。
 - 个人资料卡展示用户名与当前设备，登录账号在「账号与安全凭证」查看。设置面板保留会话和同步状态、配置要求与操作反馈，分组标题和设置项标签采用 Tabler 图标。「立即同步」位于「同步状态」行。
 - 改密成功后当前设备自动续期并刷新设备列表，其他设备需用新密码登录。原密码错误显示在改密表单。

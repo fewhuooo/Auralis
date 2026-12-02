@@ -1,6 +1,6 @@
 # Auralis 当前问题与审查登记
 
-更新时间：2026-12-01
+更新时间：2026-12-02
 
 文档状态：现行风险登记
 
@@ -19,12 +19,12 @@
 ### P1-Mobile-Unified-Sync-Lag：`Auralis-Mobile` 滞后于 2026-12-01 后端统一同步流重构（按用户授权延后单独修复）
 
 - **证据与影响**：`Auralis-Server` 提交 `2d526e0` 已下线移除 `/api/stats/*`、`Subject`/`Task`/`Note`/`Relation` REST 控制器、`GET /api/reviews/states`、`GET /api/reviews/queue` 与整库 `GET /api/sync/snapshot`；`Auralis-Mobile` 在 `refactor/unified-sync-and-sqlite` 分支上仅同步了 `api/generated/schema.ts` 而有意未改业务代码，移动端统计、复习列表/队列及资源同步页面调用当前与新后端不兼容。
-- **处理与关闭条件**：在独立 Mobile 适配任务中接入 `packages/local-core`（`@auralis/local-core` schema v15 + `LocalQueryService`）及分页同步流（`GET /api/sync/snapshot/pages`、`GET /api/focus-sessions`、`GET /api/reviews/lifecycle/changes`），并通过 Mobile/Tablet `vue-tsc`、`test:r4-mobile`、`test:tablet` 与真机联调后关闭。
+- **处理与关闭条件**：在独立 Mobile 适配任务中接入 `packages/local-core`（`@auralis/local-core` schema v16 + `LocalQueryService`）及分页同步流（`GET /api/sync/snapshot/pages`、`GET /api/focus-sessions`、`GET /api/reviews/lifecycle/changes`），并通过 Mobile/Tablet `vue-tsc`、`test:r4-mobile`、`test:tablet` 与真机联调后关闭。
 
-### P1-Unified-Sync-PG17-And-GUI-Gate：统一同步与纯 Tauri SQLite 的 PG17 集成与桌面实测门禁（2026-12-01 登记）
+### P1-Unified-Sync-PG17-And-GUI-Gate：统一同步与纯 Tauri SQLite 的桌面实测门禁（PG17 后端自动化门禁已通过，GUI 实测仍开放）
 
-- **证据与影响**：本轮已完成 Server H2 编译/测试、OpenAPI 一致性与 PC 端 `type-check` / `build` / `check:r4-pc` / `test:r4-pc`（891/891）+ 7 份独立回归脚本（22/22）及 Round-2 UX 自检 0 `BLOCKING_UX`；但因本机 Docker Desktop 未启动，`scripts/test-server.ps1` 的 PostgreSQL 17 Testcontainers（`V49__focus_and_review_sync_sequences.sql` 真实 Postgres 迁移与高并发序列）未运行，且桌面端 Tauri `auralis.db` 升级清理、多设备 `FOCUS_UPDATED`/`lifecycle/changes` 同步与 GUI 完整交互尚未完成真机实测。
-- **处理与关闭条件**：在 Docker Desktop 启动后完整通过 `./scripts/test-server.ps1`（PG17 迁移与全量测试 0 跳过），并在 Windows 真实 Tauri 桌面与重启后端容器完成单机及双设备同步 GUI 验收后关闭。
+- **证据与影响**：12-02 已启动 Docker Desktop 并完整通过 `pwsh -File scripts\test-server.ps1`（PostgreSQL 17.11 Testcontainers：874/874，0 失败/0 错误/0 跳过，含 Flyway `V49` 真实 Postgres 迁移、`SubjectLockCoordinatorPostgresIntegrationTests` 6/6 与 `SyncExtensionAndLockOrderTests` 5/5）、`scripts\check-openapi.ps1`（18/18 + 双端 schema）及 PC 端 `vue-tsc -b` / `vite build` / `check:r4-pc` / `test:r4-pc`（898/898）+ 7 份独立回归脚本（22/22）。尚未执行部分为：桌面端 Tauri `auralis.db` 升级清理、多设备 `FOCUS_UPDATED`/`lifecycle/changes` 同步与真实 GUI 完整交互，以及容器镜像重建部署。
+- **处理与关闭条件**：在 Windows 真实 Tauri 桌面与重启后端容器后完成单机升级及双设备同步 GUI 验收后关闭。
 
 ### P1-PC-Note-Artifact-Audit：工作台笔记产物跨账号围栏与 AI 追加基线（2026-11-30 登记，待笔记产物重构处理）
 
