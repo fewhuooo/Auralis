@@ -78,7 +78,7 @@ test('the search palette accepts only current results after debounce, supports t
     '@/services/globalSearch': {
       GLOBAL_SEARCH_TYPE_ORDER,
       resolveGlobalSearchRoute,
-      searchGlobalLocal: (_userId, q, filter) => new Promise((resolve) => searches.push({ q, filter, resolve })),
+      searchGlobalLocal: (_userId, q) => new Promise((resolve) => searches.push({ q, resolve })),
     },
     '@tabler/icons-vue': stubIcons,
     'vue-router': { useRouter: () => ({ push: (location) => navigations.push(location) }) },
@@ -138,9 +138,8 @@ test('the search palette accepts only current results after debounce, supports t
 
     search.open()
     search.query.value = 'all'
-    search.activeFilter.value = 'NOTE'
     const noteSearch = startSearch()
-    assert.equal(searches[3].filter, 'NOTE')
+    assert.equal(searches[3].q, 'all')
     searches[3].resolve(items)
     await noteSearch
     down()

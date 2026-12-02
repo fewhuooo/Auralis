@@ -17,21 +17,6 @@
             <button class="close-btn" :aria-label="t(messages.close)" @click="close">ESC</button>
           </div>
 
-          <div class="palette-filters" role="tablist" :aria-label="t(messages.filterLabel)">
-            <button
-              v-for="option in filterOptions"
-              :key="option.value"
-              type="button"
-              role="tab"
-              class="filter-tab"
-              :class="{ 'is-active': activeFilter === option.value }"
-              :aria-selected="activeFilter === option.value"
-              @click="activeFilter = option.value"
-            >
-              {{ option.label }}
-            </button>
-          </div>
-
           <div v-if="query.trim()" class="palette-body">
             <div v-if="isSearching" class="search-loading">
               <span class="loading-spinner"></span> {{ t(messages.loading) }}
@@ -84,15 +69,12 @@ import {
   GLOBAL_SEARCH_TYPE_ORDER,
   resolveGlobalSearchRoute,
   searchGlobalLocal,
-  type GlobalSearchFilter,
   type GlobalSearchItem,
 } from '@/services/globalSearch'
 
 const messages = {
   search: { 'zh-CN': '搜索学科、知识块、笔记、资料、任务...', en: 'Search subjects, blocks, notes, materials, tasks…', ja: '科目・知識ブロック・ノート・資料・タスクを検索…' },
   close: { 'zh-CN': '关闭搜索', en: 'Close search', ja: '検索を閉じる' },
-  filterLabel: { 'zh-CN': '筛选资源类型', en: 'Filter resource types', ja: '種別で絞り込み' },
-  filterAll: { 'zh-CN': '全部', en: 'All', ja: 'すべて' },
   typeSubject: { 'zh-CN': '学科', en: 'Subjects', ja: '科目' },
   typeBlock: { 'zh-CN': '知识块', en: 'Knowledge blocks', ja: '知識ブロック' },
   typeNote: { 'zh-CN': '笔记', en: 'Notes', ja: 'ノート' },
@@ -148,17 +130,11 @@ const canSearch = computed(() => authStore.isAuthenticated && authStore.loginGen
 
 const isVisible = ref(false)
 const query = ref('')
-const activeFilter = ref<GlobalSearchFilter>('ALL')
 const searchInput = ref<HTMLInputElement | null>(null)
 
 const searchResults = ref<GlobalSearchItem[]>([])
 const isSearching = ref(false)
 const selectedIndex = ref(-1)
-
-const filterOptions = computed<Array<{ value: GlobalSearchFilter; label: string }>>(() => [
-  { value: 'ALL', label: t(messages.filterAll) },
-  ...GLOBAL_SEARCH_TYPE_ORDER.map((type) => ({ value: type, label: t(typeMessages[type]) })),
-])
 
 const groupedResults = computed(() => {
   const buckets = new Map<LocalSearchResourceType, GlobalSearchItem[]>()
@@ -224,7 +200,7 @@ function formatSubtitle(item: GlobalSearchItem): string {
   return [item.subjectName, formatExcerpt(item.snippet, 50)].filter(Boolean).join(' · ')
 }
 
-watch([query, isVisible, activeFilter], ([value, visible, filter], _, onCleanup) => {
+watch([query, isVisible], ([value, visible], _, onCleanup) => {
   selectedIndex.value = -1
   if (!visible || !value.trim() || !canSearch.value) {
     searchResults.value = []
@@ -241,7 +217,7 @@ watch([query, isVisible, activeFilter], ([value, visible, filter], _, onCleanup)
   let active = true
   const searchTimeout = setTimeout(async () => {
     try {
-      const items = await searchGlobalLocal(userId, value, filter)
+      const items = await searchGlobalLocal(userId, value)
       if (!active || !canSearch.value) return
       searchResults.value = items
     } catch (error) {
@@ -261,7 +237,6 @@ watch([query, isVisible, activeFilter], ([value, visible, filter], _, onCleanup)
 const open = () => {
   if (!canSearch.value) return
   query.value = ''
-  activeFilter.value = 'ALL'
   isVisible.value = true
   nextTick(() => {
     searchInput.value?.focus()
@@ -364,40 +339,6 @@ onUnmounted(() => {
   padding: 16px 20px;
   border-bottom: 1px solid var(--border-subtle);
   gap: 16px;
-}
-
-.palette-filters {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 10px 20px;
-  border-bottom: 1px solid var(--border-subtle);
-  overflow-x: auto;
-}
-
-.filter-tab {
-  border: 1px solid var(--border-subtle);
-  background: transparent;
-  color: var(--text-muted);
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 1.2;
-  padding: 5px 10px;
-  border-radius: 999px;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: background var(--transition-fast), color var(--transition-fast), border-color var(--transition-fast);
-}
-
-.filter-tab:hover {
-  color: var(--text-primary);
-  border-color: var(--border-default);
-}
-
-.filter-tab.is-active {
-  background: rgba(163, 177, 155, 0.16);
-  border-color: var(--text-accent);
-  color: var(--text-primary);
 }
 
 .search-icon {

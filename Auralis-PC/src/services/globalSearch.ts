@@ -9,8 +9,6 @@ export const GLOBAL_SEARCH_TYPE_ORDER: readonly LocalSearchResourceType[] = [
   'TASK',
 ]
 
-export type GlobalSearchFilter = 'ALL' | LocalSearchResourceType
-
 export interface GlobalSearchItem {
   resourceType: LocalSearchResourceType
   id: string
@@ -29,7 +27,6 @@ export interface GlobalSearchRouteTarget {
 export async function searchGlobalLocal(
   userId: string,
   query: string,
-  filter: GlobalSearchFilter = 'ALL',
   database?: LocalSqlDatabase,
 ): Promise<GlobalSearchItem[]> {
   const normalized = query.trim()
@@ -38,12 +35,10 @@ export async function searchGlobalLocal(
   const db = database ?? await (await import('./localDb.ts')).localDb.init()
   const queryService = new LocalQueryService(db)
 
-  const rawItems = filter === 'ALL'
-    ? (await Promise.all(
-        GLOBAL_SEARCH_TYPE_ORDER.map((type) =>
-          queryService.searchLocal(userId, { query: normalized, types: [type], limit: 5 })),
-      )).flatMap((result) => result.items)
-    : (await queryService.searchLocal(userId, { query: normalized, types: [filter], limit: 20 })).items
+  const rawItems = (await Promise.all(
+    GLOBAL_SEARCH_TYPE_ORDER.map((type) =>
+      queryService.searchLocal(userId, { query: normalized, types: [type], limit: 5 })),
+  )).flatMap((result) => result.items)
 
   if (rawItems.length === 0) return []
 
