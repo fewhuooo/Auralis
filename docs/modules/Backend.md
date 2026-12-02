@@ -1,6 +1,6 @@
 # Spring Boot 后端模块
 
-更新时间：2026-12-01
+更新时间：2026-12-02
 
 文档状态：现行模块说明
 
@@ -18,7 +18,7 @@
 
 - Java 21、Spring Boot 4.1.0、Spring Modulith 2.1.0，Maven Wrapper 为仓库构建入口。
 - Spring MVC、Bean Validation、Actuator、springdoc OpenAPI；生产 profile 关闭 API docs 和 Swagger UI。
-- Spring Data JPA 与 Flyway；迁移目录当前包含 V1–V49。PostgreSQL 17 / pgvector 使用 JDBC 向量仓储，向量维度为 1024；测试环境另有 H2 路径。
+- Spring Data JPA 与 Flyway；迁移目录当前包含 V1–V50。PostgreSQL 17 / pgvector 使用 JDBC 向量仓储，向量维度为 1024；测试环境另有 H2 路径。
 - JSON 使用 Jackson 3 `tools.jackson`；注解允许 `com.fasterxml.jackson.annotation`，命名空间守卫防止其它 Jackson 2 类型混入。
 - 公共配置关闭 JPA Open-in-View；服务层完成事务与 DTO 映射；只读 `GET` 接口不持有写锁且消除 N+1 查询。
 
@@ -26,14 +26,14 @@
 
 | 模块 | 当前职责 |
 | --- | --- |
-| `identity` | 用户、密码、JWT、refresh session、设备、账号删除 |
+| `identity` | 用户、密码、JWT、refresh session、设备、基于 V50 级联外键与 `AccountDeletionObjectKeyProvider` SPI 的账号删除 |
 | `subject` | 学科领域写入与级联事件边界（无独立 REST 控制器，统一经 Sync） |
 | `source` | Source（保留单查 `GET /api/sources/{id}` 与 `POST /api/sources/{id}/reingest`）、Asset、MinIO、ParsedDocument 接收及保留清理 |
-| `knowledge` | 知识块领域写入、单查冲突回查（`GET /api/knowledge-blocks/{id}`）与正文变更事件 |
+| `knowledge` | 知识块领域写入、单查冲突回查（`GET /api/knowledge-blocks/{id}`）、批量版本只读查询与正文变更事件 |
 | `task` | 任务领域写入、排期冲突、原子换位和插入顺延（统一经 Sync `push`/`pull`） |
 | `note` | 笔记领域写入与同步持久化（统一经 Sync `push`/`pull`） |
 | `relation` | 跨对象关系、端点校验和删除事件处理（统一经 Sync `push`/`pull`） |
-| `review` | 学习与复习生命周期、冻结回执、状态递增 `sync_seq` 变更流与有效历史（`states`/`queue` 路由已下线） |
+| `review` | 学习与复习生命周期、冻结回执、状态递增 `sync_seq` 变更流（经 `KnowledgeBlockService` 批量查版本）与有效历史（`states`/`queue` 路由已下线） |
 | `focus` | 用户范围幂等专注会话（`POST` 写入 + 递增 `user_seq` 分页 `GET /api/focus-sessions`） |
 | `sync` | mutation、change log、cursor、`GET /api/sync/snapshot/pages` 分页快照、墓碑和保留清理 |
 | `ai` | Provider/BYOK、Chat、用量治理、摄入/检索、Overview 与正式结果 |
@@ -42,13 +42,13 @@
 
 注意：原 `stats` 模块（`/api/stats/*`）及 `Subject` / `Task` / `Note` / `Relation` 独立 REST 控制器已于 2026-12-01 下线移除，服务端专注统一作为权威同步账本、资产、实时与 AI 服务中心。
 
-业务模块通过根包公开 API、DTO 与 `shared.domain` 事件协作，不跨模块引用 `internal` 持久化实现。`source` 通过自身的 `ParsedDocumentIngestionPort` 调用摄入能力，避免反向依赖 `ai` 内部服务。Relation 监听删除事件，不反向依赖资源实现。
+业务模块通过根包公开 API、DTO 与 `shared.domain` 事件协作，不跨模块引用 `internal` 持久化实现（`ArchitectureTests` 同时守护 Spring Modulith 依赖边界与仓储 `@Query` JPQL 不跨模块引用其他模块的 `@Entity`）。`source` 通过自身的 `ParsedDocumentIngestionPort` 调用摄入能力，避免反向依赖 `ai` 内部服务；同时实现 `identity.AccountDeletionObjectKeyProvider` SPI，使 `identity` 无需跨模块 SQL 读取或硬编码清理他模块业务表。Relation 监听删除事件，不反向依赖资源实现。
 
 ## 身份、事务与数据隔离
 
 所有业务读写按当前用户隔离，版本、活动状态与墓碑在服务边界校验。列表采用契约规定的不透明 keyset cursor；不要用未限定 owner 的实体查询替代。
 
-登录设备列表以活动 refresh session 为边界；同一用户/设备重复登录替换旧活动会话。提供登录、刷新、退出、改密、会话管理与异步账号注销。账号删除作业暂未提供进度查询接口。
+登录设备列表以活动 refresh session 为边界；同一用户/设备重复登录替换旧活动会话。提供登录、刷新、退出、改密、会话管理与异步账号注销。异步注销清理通过 `AccountDeletionObjectKeyProvider` SPI 收集对象存储键，清理本模块 `refresh_sessions` 自引用后再删除 `users` 行，由 V50 级联外键自动清理各模块用户数据（保留 `ai_usage_reservations` 并置空 `user_id`）；账号删除作业暂未提供进度查询接口。
 
 注册要求邮箱验证码，登录可使用用户名或已验证邮箱，忘记密码可通过已验证邮箱重置。注册、改密与重置的新密码统一要求至少 8 个 UTF-16 代码单元、最多 72 个 UTF-8 字节，包含 Unicode 大写、小写字母及标点或符号；登录和原密码验证保持原有凭据校验。验证码按用途隔离，带有有效期及发送和校验次数限制。已登录改密在用户行锁内递增凭据代次，并撤销其他设备的刷新会话。当前设备可自动续期。邮箱重置撤销全部刷新会话。两种操作都会使已签发的访问凭证在后续认证时失效。发信使用 [SMTP 配置](../operations/Deployment.md#2026-11-15-验证码邮件配置)。
 
@@ -70,7 +70,7 @@ Sync 按用户、设备、mutation ID 和指纹幂等处理，批次逐条执行
 
 Review 使用独立生命周期命令、冻结回执和有效结果投影。命令指纹采用包含可空 occurredAt/expectedStateAbsent 的统一结构，省略字段仍允许；不保留旧回执指纹格式。owner、活动知识块、正文 hash、版本及因果目标共同约束写入；同块锁序为 Subject → KnowledgeBlock → ReviewState。正文变化失效对应学习进度；同正文元信息更新保留有效目标，移科保留已生效历史但清除旧因果 ID 和未确认初选。复习统计只读取生命周期有效结果，不再读取旧事件表。离线补传、首次学习判定和协议版本详见 API 契约。
 
-`GET /api/reviews/lifecycle/history` 在只读 `REPEATABLE_READ` 事务中读取知识块、状态、命令和有效结果。另一事务提交核对时，本次响应仍以同一数据库快照构成；`GET /api/reviews/lifecycle/changes` 基于 `ReviewSyncSequenceAllocator` 分配的递增 `sync_seq` 增量下行状态变更摘要，供端侧按块补齐完整历史（`GET /api/reviews/states` 与 `GET /api/reviews/queue` 已下线）。
+`GET /api/reviews/lifecycle/history` 在只读 `REPEATABLE_READ` 事务中读取知识块、状态、命令和有效结果。另一事务提交核对时，本次响应仍以同一数据库快照构成；`GET /api/reviews/lifecycle/changes` 同样在 `REPEATABLE_READ` 事务内仅查询本模块 `ReviewStateRepository`（按 `sync_seq` 递增下行），再通过 `KnowledgeBlockService.findVersionsByIds` 在同快照内批量获取对应知识块（含已软删除行）版本，供端侧按块补齐完整历史（`GET /api/reviews/states` 与 `GET /api/reviews/queue` 已下线）。
 
 Focus 通过稳定 session ID 在用户范围内幂等记录实际秒数及自然完成标记，并在写入事务内分配单调递增 `user_seq`（由 `GET /api/focus-sessions?afterSeq=&limit=` 分页下行）并发布 `FOCUS_UPDATED` 实时通知。原服务端 `Stats` 控制器与查询仓储（`/api/stats/*`）已于 2026-12-01 下线移除，统计汇总统一交由端侧本地 SQLite 查询引擎承担；同步快照改用 `GET /api/sync/snapshot/pages` 按资源类型分页拉取并锁定统一 `latestCursor`。
 

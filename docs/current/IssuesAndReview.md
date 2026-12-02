@@ -23,7 +23,7 @@
 
 ### P1-Unified-Sync-PG17-And-GUI-Gate：统一同步与纯 Tauri SQLite 的桌面实测门禁（PG17 后端自动化门禁已通过，GUI 实测仍开放）
 
-- **证据与影响**：12-02 已启动 Docker Desktop 并完整通过 `pwsh -File scripts\test-server.ps1`（PostgreSQL 17.11 Testcontainers：874/874，0 失败/0 错误/0 跳过，含 Flyway `V49` 真实 Postgres 迁移、`SubjectLockCoordinatorPostgresIntegrationTests` 6/6 与 `SyncExtensionAndLockOrderTests` 5/5）、`scripts\check-openapi.ps1`（18/18 + 双端 schema）及 PC 端 `vue-tsc -b` / `vite build` / `check:r4-pc` / `test:r4-pc`（898/898）+ `r4-local-asset-service.test.mjs`（11/11）。尚未执行部分为：桌面端全新 v16 `auralis.db` 初始化/重同步（旧版 `< v16` `auralis.db` 需手动删除）、多设备 `FOCUS_UPDATED`/`lifecycle/changes` 同步与真实 GUI 完整交互，以及容器镜像重建部署。
+- **证据与影响**：12-02 已启动 Docker Desktop 并完整通过 `pwsh -File scripts\test-server.ps1`（PostgreSQL 17.11 Testcontainers：876/876，0 失败/0 错误/0 跳过，含 Flyway `V49`～`V50` 真实 Postgres 迁移、`ArchitectureTests` 3/3、`AccountDeletionCleanupPostgresIntegrationTests` 5/5、`SubjectLockCoordinatorPostgresIntegrationTests` 6/6 与 `SyncExtensionAndLockOrderTests` 5/5）、`scripts\check-openapi.ps1`（18/18 + 双端 schema）及 PC 端 `vue-tsc -b` / `vite build` / `check:r4-pc` / `test:r4-pc`（898/898）+ `r4-local-asset-service.test.mjs`（11/11）。尚未执行部分为：桌面端全新 v16 `auralis.db` 初始化/重同步（旧版 `< v16` `auralis.db` 需手动删除）、多设备 `FOCUS_UPDATED`/`lifecycle/changes` 同步与真实 GUI 完整交互，以及容器镜像重建部署。
 - **处理与关闭条件**：在 Windows 真实 Tauri 桌面与重启后端容器后完成单机初始化/重同步及双设备同步 GUI 验收后关闭。
 
 ### P1-PC-Note-Artifact-Audit：工作台笔记产物跨账号围栏与 AI 追加基线（2026-11-30 登记，待笔记产物重构处理）
@@ -32,13 +32,6 @@
   - `SubjectWorkspace/index.vue` 中 `syncOverviewRecordsToNotes` 在 `N+1` 次串行 `await noteStore.syncOverviewToInitialNote(...)` 之间未复验 `authStore.loginGeneration` / `userId` / `serverDeviceId` / `subjectId` / `isComponentMounted`，而 `useNoteStore.syncOverviewToInitialNote` 在排队时按当前登录态动态解析本地仓储；此外 `useNoteStore` 多数写入口在 `withSerializedKey` 排队内部才捕获 `loginGeneration`（`applyPendingAiUpdate` 未校验），且 `ensureOverviewRuntime` 缓存的 `overviewRepository` / `overviewGeneration` 缺少按当前 `(userId, serverDeviceId)` 与 `loginGeneration` 清理机制。
 - **AI 笔记 `APPEND` 合并覆盖基线（C4，待评估是否下线该合并能力）**：
   - `useNoteStore.ts:805` 在 `applyPendingAiUpdate(..., 'APPEND')` 时把拼接后的 `nextContent`（用户手写内容 + AI 新内容）直接写回 `baselines[noteId].baselineMarkdown`，导致下次 `syncOverviewToInitialNote` 比对判定为“未手动编辑（`isUnedited`）”并静默覆写整篇笔记、抹除用户手写内容。当前用户倾向于在后续笔记产物重构时直接取消“追加合并”语义，改为保持 AI 产物与手写笔记边界独立或单向复制。
-
-### P2-Server-Implicit-Cross-Module-Data-Coupling：后端 SQL / JPQL 隐式跨模块数据耦合（2026-12-02 评估登记，暂不改后端代码）
-
-- **证据与影响**：Spring Modulith `ArchitectureTests` 仅检查 Java import 依赖，以下两处从原生 SQL / JPQL 字符串层面穿透了模块边界：
-  1. `identity` 模块跨模块硬编码读取与清理（`AccountDeletionCleanupService.java:144-152,176-207`、`IdentityService.java:369-374`）：注销清理通过 `JdbcTemplate` 硬编码删除 `users` 及 29 张他模块业务表，并直接查询 `source` 模块内部表 `assets` / `parsed_documents` 的 `object_key`；新增业务表若漏更新清理 SQL，将引发账号注销残留或外键失败。全库 V1–V49 DDL 审计显示 24+ 张表已配置 `REFERENCES users(id) ON DELETE CASCADE`（`ai_usage_reservations` 为 `ON DELETE SET NULL` 保留账本），仅核心 7 表（`subjects`、`knowledge_blocks`、`tasks`、`sources`、`assets`、`relations`、`notes`）、`devices` / `refresh_sessions` 及 `V14` `messages.reply_to_message_id` 仍为 `RESTRICT` 或默认 `NO ACTION`。
-  2. `review` 仓储跨模块 JPQL `JOIN`（`ReviewStateRepository.java:23-37`）：`findChangesAfterSeq` 直接 `left join KnowledgeBlockEntity kb` 绕过 `knowledge.internal.persistence` 封装，仅靠运行期 Hibernate 校验实体及字段名；唯一调用方为 `ReviewLifecycleService.changes(...)`（已持有 `KnowledgeBlockService` 且运行在 `REPEATABLE_READ` 只读快照内）。
-- **收口方向与关闭条件**：在后续后端解耦批次中，① 为 `identity` 抽出 `AccountDeletionObjectKeyProvider` SPI（由 `source` 实现），并在 **方案 A**（Flyway `V50` 将上述残留 `RESTRICT`/`NO ACTION` 外键收口为 `ON DELETE CASCADE` / `SET NULL`，仅保留 `DELETE FROM users`）或 **方案 B**（应用层 `AccountDeletionParticipant` SPI 反转控制）间择一实施，同时补充扫描 PostgreSQL `information_schema` 全库 `user_id` 列零残留的集成测试（明确排除 `account_deletion_jobs` / `ai_usage_reservations` 白名单）；② `KnowledgeBlockService` 暴露按 `(userId, ids)` 批量读取版本（含软删除行）的公开方法，改写 `ReviewStateRepository` / `ReviewLifecycleService.changes` 为同快照内批量查询，并在 `ArchitectureTests` 增加 `@Query` 跨模块 `*Entity` 引用静态守卫。
 
 ### P1-PC-Knowledge-Late-Publish：知识块迟到写入发布（源码修复）
 
