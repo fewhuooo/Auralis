@@ -1,5 +1,6 @@
 package com.auralis.app;
 
+import com.auralis.app.identity.IdentityService;
 import com.auralis.app.subject.SubjectLockCoordinator;
 import com.auralis.app.knowledge.KnowledgeBlockContentHash;
 import com.auralis.app.review.ReviewLifecycleDtos;
@@ -67,6 +68,7 @@ class SubjectLockCoordinatorPostgresIntegrationTests {
     }
 
     @Autowired private JdbcTemplate jdbcTemplate;
+    @Autowired private IdentityService identityService;
     @Autowired private PlatformTransactionManager transactionManager;
     @Autowired private ReviewLifecycleService reviewLifecycleService;
     @MockitoSpyBean private ReviewParameterSetRepository reviewParameterSetRepository;
@@ -385,6 +387,72 @@ class SubjectLockCoordinatorPostgresIntegrationTests {
                 "select parameters from " + upgradeSchema
                         + ".review_parameter_sets where scheduler = 'FSRS_LITE' and version = 1",
                 String.class)).isEqualTo(existingParameters);
+    }
+
+    @Test
+    void schedulingUserLockDoesNotDeadlockWithConcurrentReviewInsertFkCheckOnPostgres() throws Exception {
+        UUID userId = UUID.randomUUID();
+        UUID subjectId = UUID.randomUUID();
+        UUID blockId = UUID.randomUUID();
+        String content = "PG17 user-lock FK non-deadlock body";
+        String contentHash = KnowledgeBlockContentHash.sha256(content);
+        insertUser(userId);
+        insertSubject(userId, subjectId, "Deadlock Check Subject");
+        jdbcTemplate.update("insert into knowledge_blocks (id, user_id, subject_id, title, content) values (?, ?, ?, ?, ?)",
+                blockId, userId, subjectId, "Deadlock Check KB", content);
+
+        CountDownLatch txBHasSubjectLock = new CountDownLatch(1);
+        CountDownLatch releaseTxB = new CountDownLatch(1);
+        doAnswer(invocation -> {
+            Object result = invocation.callRealMethod();
+            if (txBHasSubjectLock.getCount() > 0) {
+                txBHasSubjectLock.countDown();
+                await(releaseTxB);
+            }
+            return result;
+        }).when(coordinator).lockSubjects(eq(userId), eq(List.of(subjectId)));
+
+        TransactionTemplate template = new TransactionTemplate(transactionManager);
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            // Tx B acquires subject lock first, then waits before inserting into review_sync_high_water/review_* (FK FOR KEY SHARE on users).
+            Future<Throwable> txB = executor.submit(() -> {
+                try {
+                    reviewLifecycleService.completeLearning(userId, new ReviewLifecycleDtos.LearningCompletionRequest(
+                            UUID.randomUUID(), blockId, 0L, 0L, contentHash, null, java.time.Instant.now(), true));
+                    return null;
+                } catch (Throwable error) {
+                    return error;
+                }
+            });
+
+            assertThat(txBHasSubjectLock.await(5, TimeUnit.SECONDS)).isTrue();
+
+            // Tx A holds FOR NO KEY UPDATE on users(userId) BEFORE releasing Tx B, then waits for subjects(subjectId).
+            CountDownLatch txAHasUserLock = new CountDownLatch(1);
+            Future<Throwable> txA = executor.submit(() -> {
+                try {
+                    template.executeWithoutResult(status -> {
+                        identityService.lockUserForScheduling(userId);
+                        txAHasUserLock.countDown();
+                        coordinator.lockSubjects(userId, List.of(subjectId));
+                    });
+                    return null;
+                } catch (Throwable error) {
+                    txAHasUserLock.countDown();
+                    return error;
+                }
+            });
+
+            assertThat(txAHasUserLock.await(5, TimeUnit.SECONDS)).isTrue();
+            releaseTxB.countDown();
+
+            assertThat(txB.get(10, TimeUnit.SECONDS)).isNull();
+            assertThat(txA.get(10, TimeUnit.SECONDS)).isNull();
+        } finally {
+            releaseTxB.countDown();
+            executor.shutdownNow();
+        }
     }
 
     private void assertLifecycleCompletionCounts(UUID userId, UUID firstBlockId, UUID secondBlockId) {

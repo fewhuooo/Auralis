@@ -9,8 +9,11 @@ import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.method.annotation.HandlerMethodValidationException;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.HttpMediaTypeNotAcceptableException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 import org.springframework.core.task.TaskRejectedException;
@@ -91,6 +94,66 @@ public class GlobalExceptionHandler {
                 ApiErrorCode.VALIDATION_FAILED,
                 "Request validation failed",
                 fieldErrors,
+                null,
+                request
+        );
+    }
+
+    @ExceptionHandler(HandlerMethodValidationException.class)
+    ResponseEntity<ApiProblemDetails> handleMethodValidation(
+            HandlerMethodValidationException exception,
+            HttpServletRequest request
+    ) {
+        List<ApiProblemDetails.FieldError> fieldErrors = exception.getParameterValidationResults()
+                .stream()
+                .flatMap(result -> {
+                    String name = result.getMethodParameter().getParameterName();
+                    String field = name == null || name.isBlank() ? "parameter" : name;
+                    return result.getResolvableErrors().stream()
+                            .map(error -> new ApiProblemDetails.FieldError(
+                                    field,
+                                    error.getDefaultMessage() == null ? "Invalid parameter value" : error.getDefaultMessage()
+                            ));
+                })
+                .toList();
+        return response(
+                HttpStatus.BAD_REQUEST,
+                ApiErrorCode.VALIDATION_FAILED,
+                "Request validation failed",
+                fieldErrors,
+                null,
+                request
+        );
+    }
+
+    @ExceptionHandler(MissingServletRequestParameterException.class)
+    ResponseEntity<ApiProblemDetails> handleMissingParameter(
+            MissingServletRequestParameterException exception,
+            HttpServletRequest request
+    ) {
+        String message = "Missing required parameter: " + exception.getParameterName();
+        return response(
+                HttpStatus.BAD_REQUEST,
+                ApiErrorCode.VALIDATION_FAILED,
+                message,
+                List.of(new ApiProblemDetails.FieldError(exception.getParameterName(), message)),
+                null,
+                request
+        );
+    }
+
+    @ExceptionHandler(MethodArgumentTypeMismatchException.class)
+    ResponseEntity<ApiProblemDetails> handleTypeMismatch(
+            MethodArgumentTypeMismatchException exception,
+            HttpServletRequest request
+    ) {
+        String field = exception.getName();
+        String message = "Invalid value for " + field;
+        return response(
+                HttpStatus.BAD_REQUEST,
+                ApiErrorCode.VALIDATION_FAILED,
+                message,
+                List.of(new ApiProblemDetails.FieldError(field, message)),
                 null,
                 request
         );

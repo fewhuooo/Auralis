@@ -17,6 +17,7 @@ import com.auralis.app.subject.SubjectService;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.core.JacksonException;
@@ -105,7 +106,7 @@ public class OverviewResultService {
                 ? AuralisProperties.OverviewLimits.withoutAdditionalCaps() : overviewLimits;
     }
 
-    @Transactional(readOnly = true)
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public OverviewResultView getSource(UUID userId, UUID sourceId, UUID expectedRevision) {
         SourceView source = requireReadySourceForRead(userId, sourceId);
         if (expectedRevision != null && !expectedRevision.equals(source.ingestionRevision())) {
@@ -118,7 +119,7 @@ public class OverviewResultService {
         return view(entity, source.subjectId());
     }
 
-    @Transactional(readOnly = true)
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Optional<OverviewResultView> readCurrentSource(UUID userId, UUID sourceId, UUID expectedRevision) {
         SourceView source = requireReadySourceForRead(userId, sourceId);
         if (!Objects.equals(expectedRevision, source.ingestionRevision())) {
@@ -129,7 +130,7 @@ public class OverviewResultService {
                 .map(entity -> view(entity, source.subjectId()));
     }
 
-    @Transactional(readOnly = true)
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Set<UUID> currentSourceOverviewIds(UUID userId, Map<UUID, UUID> expectedRevisions) {
         if (expectedRevisions.isEmpty()) return Set.of();
         Map<UUID, SourceView> currentSources = sourceService.findActiveViewsByIds(userId, expectedRevisions.keySet())
@@ -185,7 +186,7 @@ public class OverviewResultService {
         return response;
     }
 
-    @Transactional(readOnly = true)
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public OverviewResultView getSubject(UUID userId, UUID subjectId) {
         subjectService.requireActiveSubject(userId, subjectId);
         List<OverviewSourceManifestEntry> allInputs = currentSubjectManifest(userId, subjectId);
@@ -477,10 +478,17 @@ public class OverviewResultService {
         if (exceeds(overviewLimits.maxSources(), sources.size())) {
             throw new DomainException("VALIDATION_FAILED", "Subject overview source count exceeds its configured limit");
         }
+        if (sources.isEmpty()) {
+            return List.of();
+        }
+        Map<UUID, OverviewResultEntity> bySourceId = new HashMap<>();
+        for (OverviewResultEntity existing : resultRepository.findAllByUserIdAndScopeTypeAndScopeIdIn(
+                userId, SOURCE_SCOPE, sources.stream().map(SourceView::id).toList())) {
+            bySourceId.put(existing.getScopeId(), existing);
+        }
         List<OverviewSourceManifestEntry> entries = new ArrayList<>(sources.size());
         for (SourceView source : sources) {
-            OverviewResultEntity sourceOverview = resultRepository.findByUserIdAndScopeTypeAndScopeId(
-                    userId, SOURCE_SCOPE, source.id()).orElse(null);
+            OverviewResultEntity sourceOverview = bySourceId.get(source.id());
             boolean current = sourceOverview != null && hasMarkdownSchema(sourceOverview)
                     && Objects.equals(sourceOverview.getIngestionRevision(), source.ingestionRevision());
             Long outlineVersion = current && sourceOverview.getOutline() != null && sourceOverview.getOutlineVersion() > 0

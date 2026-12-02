@@ -56,6 +56,7 @@ public class AiUsageGuard implements AiUsageQueryService {
         this.transactions.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
         this.readOnlyTransactions = new TransactionTemplate(transactionManager);
         this.readOnlyTransactions.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        this.readOnlyTransactions.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
         this.readOnlyTransactions.setReadOnly(true);
         this.clock = Objects.requireNonNull(clock);
         this.limits = Objects.requireNonNull(limits);

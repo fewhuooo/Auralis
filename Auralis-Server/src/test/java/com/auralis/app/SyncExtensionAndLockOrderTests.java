@@ -479,6 +479,25 @@ class SyncExtensionAndLockOrderTests {
         assertThat(page.items().size()).isEqualTo(blockIds.size());
     }
 
+    @Test
+    void invalidQueryParametersOnSyncStreamEndpointsReturn400ValidationFailed() throws Exception {
+        Owner owner = registerOwner("sync-query-validation");
+        String auth = owner.authorization();
+
+        for (var req : List.of(
+                get("/api/focus-sessions").param("afterSeq", "-1"),
+                get("/api/focus-sessions").param("limit", "501"),
+                get("/api/reviews/lifecycle/changes").param("afterSeq", "-1"),
+                get("/api/reviews/lifecycle/changes").param("limit", "101"),
+                get("/api/sync/snapshot/pages"),
+                get("/api/sync/snapshot/pages").param("resourceType", "UNKNOWN_TYPE"),
+                get("/api/sync/snapshot/pages").param("resourceType", "TASK").param("limit", "501"))) {
+            mockMvc.perform(req.header(HttpHeaders.AUTHORIZATION, auth))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"));
+        }
+    }
+
     private String focusBody(UUID clientSessionId, Instant startedAt, Instant endedAt, int durationSeconds, boolean completed) {
         return "{\"clientSessionId\":\"" + clientSessionId + "\",\"taskId\":null,\"startedAt\":\"" + startedAt
                 + "\",\"endedAt\":\"" + endedAt + "\",\"durationSeconds\":" + durationSeconds

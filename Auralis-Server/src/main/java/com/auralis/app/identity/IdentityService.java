@@ -21,6 +21,9 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import javax.sql.DataSource;
+import java.sql.Connection;
+
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
@@ -60,6 +63,7 @@ public class IdentityService {
     private final AuthEmailCodes emailCodes;
     private final AuthEmailDelivery emailDelivery;
     private final TaskExecutor authEmailExecutor;
+    private final boolean postgres;
     public IdentityService(
             UserRepository userRepository,
             DeviceRepository deviceRepository,
@@ -85,24 +89,58 @@ public class IdentityService {
         this.emailDelivery = emailDelivery;
         this.authEmailExecutor = authEmailExecutor;
         this.uploadIntentTtlSeconds = Math.max(0, uploadIntentTtlSeconds);
+        this.postgres = isPostgres(jdbcTemplate);
     }
 
     /**
      * Serializes mutations that enforce a user-wide invariant. Callers must acquire
      * this lock before Subject/resource locks and keep the surrounding transaction
-     * open for the complete mutation.
+     * open for the complete mutation. On PostgreSQL, {@code FOR NO KEY UPDATE} is used
+     * so concurrent inserts referencing {@code users(id)} via FK ({@code FOR KEY SHARE})
+     * do not block or deadlock against callers that acquire Subject locks first.
      */
     @Transactional(noRollbackFor = DomainException.class)
     public void lockUserForScheduling(UUID userId) {
+        if (postgres) {
+            List<UUID> rows = jdbcTemplate.query(
+                    "SELECT id FROM users WHERE id = ? FOR NO KEY UPDATE",
+                    (rs, rowNum) -> rs.getObject(1, UUID.class),
+                    userId);
+            if (rows.isEmpty()) {
+                throw new DomainException("RESOURCE_NOT_FOUND", "User was not found");
+            }
+            return;
+        }
         userRepository.findForUpdateById(userId)
                 .orElseThrow(() -> new DomainException("RESOURCE_NOT_FOUND", "User was not found"));
     }
 
     @Transactional
     public void lockActiveUserForStorage(UUID userId) {
+        if (postgres) {
+            List<String> rows = jdbcTemplate.query(
+                    "SELECT status FROM users WHERE id = ? FOR NO KEY UPDATE",
+                    (rs, rowNum) -> rs.getString(1),
+                    userId);
+            if (rows.isEmpty() || !UserStatus.ACTIVE.name().equals(rows.getFirst())) {
+                throw unauthenticated();
+            }
+            return;
+        }
         userRepository.findForUpdateById(userId)
                 .filter(user -> user.getStatus() == UserStatus.ACTIVE)
                 .orElseThrow(this::unauthenticated);
+    }
+
+    private static boolean isPostgres(JdbcTemplate template) {
+        if (template == null) return false;
+        DataSource dataSource = template.getDataSource();
+        if (dataSource == null) return false;
+        try (Connection connection = dataSource.getConnection()) {
+            return connection.getMetaData().getDatabaseProductName().toLowerCase(Locale.ROOT).contains("postgres");
+        } catch (Exception exception) {
+            throw new IllegalStateException("Database product could not be determined", exception);
+        }
     }
 
     public void sendRegistrationCode(String email) {
