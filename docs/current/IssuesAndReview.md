@@ -21,15 +21,24 @@
 - **证据与影响**：`Auralis-Server` 提交 `2d526e0` 已下线移除 `/api/stats/*`、`Subject`/`Task`/`Note`/`Relation` REST 控制器、`GET /api/reviews/states`、`GET /api/reviews/queue` 与整库 `GET /api/sync/snapshot`；`Auralis-Mobile` 在 `refactor/unified-sync-and-sqlite` 分支上仅同步了 `api/generated/schema.ts` 而有意未改业务代码，移动端统计、复习列表/队列及资源同步页面调用当前与新后端不兼容。
 - **处理与关闭条件**：在独立 Mobile 适配任务中接入 `packages/local-core`（`@auralis/local-core` schema v16 + `LocalQueryService`）及分页同步流（`GET /api/sync/snapshot/pages`、`GET /api/focus-sessions`、`GET /api/reviews/lifecycle/changes`），并通过 Mobile/Tablet `vue-tsc`、`test:r4-mobile`、`test:tablet` 与真机联调后关闭。
 
-### P1-Unified-Sync-PG17-And-GUI-Gate：统一同步与纯 Tauri SQLite 的桌面实测门禁（PG17 后端自动化门禁已通过，GUI 实测仍开放）
+### P1-Unified-Sync-PG17-And-GUI-Gate：统一同步与纯 Tauri SQLite 的桌面实测门禁（PG17 后端与 PC Plan A 自动化门禁已通过，GUI 实测仍开放）
 
-- **证据与影响**：12-02 已启动 Docker Desktop 并完整通过 `pwsh -File scripts\test-server.ps1`（PostgreSQL 17.11 Testcontainers：876/876，0 失败/0 错误/0 跳过，含 Flyway `V49`～`V50` 真实 Postgres 迁移、`ArchitectureTests` 3/3、`AccountDeletionCleanupPostgresIntegrationTests` 5/5、`SubjectLockCoordinatorPostgresIntegrationTests` 6/6 与 `SyncExtensionAndLockOrderTests` 5/5）、`scripts\check-openapi.ps1`（18/18 + 双端 schema）及 PC 端 `vue-tsc -b` / `vite build` / `check:r4-pc` / `test:r4-pc`（901/901）+ `r4-local-asset-service.test.mjs`（11/11）。尚未执行部分为：桌面端全新 v16 `auralis.db` 初始化/重同步（旧版 `< v16` `auralis.db` 需手动删除）、多设备 `FOCUS_UPDATED`/`lifecycle/changes` 同步与真实 GUI 完整交互，以及容器镜像重建部署。
-- **处理与关闭条件**：在 Windows 真实 Tauri 桌面与重启后端容器后完成单机初始化/重同步及双设备同步 GUI 验收后关闭。
+- **证据与影响**：12-02 已启动 Docker Desktop 并完整通过 `pwsh -File scripts\test-server.ps1`（PostgreSQL 17.11 Testcontainers：876/876，0 失败/0 错误/0 跳过，含 Flyway `V49`～`V50` 真实 Postgres 迁移、`ArchitectureTests` 3/3、`AccountDeletionCleanupPostgresIntegrationTests` 5/5、`SubjectLockCoordinatorPostgresIntegrationTests` 6/6 与 `SyncExtensionAndLockOrderTests` 5/5）、`scripts\check-openapi.ps1`（18/18 + 双端 schema）；PC 端在完成方案 A（`f2e8cc0e`、`a207eec2`）后通过 `npm run type-check`、`vue-tsc -b && vite build`、`check:r4-pc`（130 文件）、`test:r4-pc`（**905/905**，0 失败/0 跳过）与 `r4-local-asset-service.test.mjs`（**11/11**），且 `2926f4c7..HEAD` 唯一只读 Reviewer 审查结论为 **0 BLOCKER, 0 IMPORTANT**（3 项 `OPTIONAL` 未改）。尚未执行部分为：桌面端全新 v16 `auralis.db` 初始化/重同步（旧版 `< v16` `auralis.db` 需手动删除）、多设备 `FOCUS_UPDATED`/`lifecycle/changes` 同步、方案 A 页面交互与真实 GUI 完整实测，以及容器镜像重建部署。
+- **处理与关闭条件**：在 Windows 真实 Tauri 桌面与重启后端容器后完成单机初始化/重同步、方案 A 页面流程及双设备同步 GUI 验收后关闭。
+
+### P1-PC-PerPage-PlanA-Audit：PC 逐页接入审查方案 A 收口状态（2026-12-02，源码/构建/单测/审查已完成，真实桌面 GUI 待验收）
+
+- **四级状态分离结论**：
+  - **代码与构建**：本地提交 `f2e8cc0e`、`a207eec2`（保留工作树既有未改动项 `Auralis-PC/src-tauri/Cargo.toml`）；`npm run type-check`、`npm run build`（`vue-tsc -b && vite build`）及 `node scripts/check-r4-pc.mjs`（130 个生产文件）全部通过，并确认 `element-plus/theme-chalk` 下 `el-message.css`、`el-message-box.css`、`el-notification.css` 存在。
+  - **自动化测试**：`npm run test:r4-pc` **905/905**（0 失败/0 跳过）与 `node --experimental-strip-types --test scripts/r4-local-asset-service.test.mjs` **11/11**（0 失败/0 跳过）通过。
+  - **唯一只读审查**：对 `2926f4c7..HEAD` 审查结论为 **0 BLOCKER, 0 IMPORTANT**；3 项 `OPTIONAL` 依 `AGENTS.md` §6 保留不改（`handleApplyPendingAiUpdate` 持久化后增量同步前复验、`origin: 'reset'` 置空 `overviewRepository` 后停留工作区时的惰性重建路径、`watch(centerView)` 与 `router.replace` 二次收敛）。
+  - **真实运行环境 / Tauri GUI 验收**：**尚未执行**；需在真实桌面端实测注销跳登录、Element Plus 全局浮层提示、`/asset` 队列红点/手动重解析、`/subject` 路由恢复/单文件 `FILE_AI` 入口/笔记防覆盖/块删除确认/异步重试与导入胶囊拖放。
+- **独立待办边界**：逐页审计中的结构性重构候选（方案 B/C）及下方 `P1-PC-Note-Artifact-Audit` 继续独立跟踪，不并入本轮关闭。
 
 ### P1-PC-Note-Artifact-Audit：工作台笔记产物跨账号围栏与 AI 追加基线（2026-11-30 登记，待笔记产物重构处理）
 
 - **跨账号异步围栏缺口（C1，延后随笔记产物重构一并收口）**：
-  - `SubjectWorkspace/index.vue` 中 `syncOverviewRecordsToNotes` 在 `N+1` 次串行 `await noteStore.syncOverviewToInitialNote(...)` 之间未复验 `authStore.loginGeneration` / `userId` / `serverDeviceId` / `subjectId` / `isComponentMounted`，而 `useNoteStore.syncOverviewToInitialNote` 在排队时按当前登录态动态解析本地仓储；此外 `useNoteStore` 多数写入口在 `withSerializedKey` 排队内部才捕获 `loginGeneration`（`applyPendingAiUpdate` 未校验），且 `ensureOverviewRuntime` 缓存的 `overviewRepository` / `overviewGeneration` 缺少按当前 `(userId, serverDeviceId)` 与 `loginGeneration` 清理机制。
+  - `SubjectWorkspace/index.vue` 中 `syncOverviewRecordsToNotes` 在 `N+1` 次串行 `await noteStore.syncOverviewToInitialNote(...)` 之间未复验 `authStore.loginGeneration` / `userId` / `serverDeviceId` / `subjectId` / `isComponentMounted`，而 `useNoteStore.syncOverviewToInitialNote` 在排队时按当前登录态动态解析本地仓储；此外 `useNoteStore` 多数写入口在 `withSerializedKey` 排队内部才捕获 `loginGeneration`（`applyPendingAiUpdate` 未校验）。注：`ensureOverviewRuntime` 已在 `a207eec2` 补齐 `(userId, serverDeviceId)` 范围校验并在 `origin: 'reset'` 时重置缓存。
 - **AI 笔记 `APPEND` 合并覆盖基线（C4，待评估是否下线该合并能力）**：
   - `useNoteStore.ts:805` 在 `applyPendingAiUpdate(..., 'APPEND')` 时把拼接后的 `nextContent`（用户手写内容 + AI 新内容）直接写回 `baselines[noteId].baselineMarkdown`，导致下次 `syncOverviewToInitialNote` 比对判定为“未手动编辑（`isUnedited`）”并静默覆写整篇笔记、抹除用户手写内容。当前用户倾向于在后续笔记产物重构时直接取消“追加合并”语义，改为保持 AI 产物与手写笔记边界独立或单向复制。
 
