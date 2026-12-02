@@ -33,6 +33,13 @@
 - **AI 笔记 `APPEND` 合并覆盖基线（C4，待评估是否下线该合并能力）**：
   - `useNoteStore.ts:805` 在 `applyPendingAiUpdate(..., 'APPEND')` 时把拼接后的 `nextContent`（用户手写内容 + AI 新内容）直接写回 `baselines[noteId].baselineMarkdown`，导致下次 `syncOverviewToInitialNote` 比对判定为“未手动编辑（`isUnedited`）”并静默覆写整篇笔记、抹除用户手写内容。当前用户倾向于在后续笔记产物重构时直接取消“追加合并”语义，改为保持 AI 产物与手写笔记边界独立或单向复制。
 
+### P2-Server-Implicit-Cross-Module-Data-Coupling：后端 SQL / JPQL 隐式跨模块数据耦合（2026-12-02 评估登记，暂不改后端代码）
+
+- **证据与影响**：Spring Modulith `ArchitectureTests` 仅检查 Java import 依赖，以下两处从原生 SQL / JPQL 字符串层面穿透了模块边界：
+  1. `identity` 模块跨模块硬编码读取与清理（`AccountDeletionCleanupService.java:144-152,176-207`、`IdentityService.java:369-374`）：注销清理通过 `JdbcTemplate` 硬编码删除 `users` 及 29 张他模块业务表，并直接查询 `source` 模块内部表 `assets` / `parsed_documents` 的 `object_key`；新增业务表若漏更新清理 SQL，将引发账号注销残留或外键失败。全库 V1–V49 DDL 审计显示 24+ 张表已配置 `REFERENCES users(id) ON DELETE CASCADE`（`ai_usage_reservations` 为 `ON DELETE SET NULL` 保留账本），仅核心 7 表（`subjects`、`knowledge_blocks`、`tasks`、`sources`、`assets`、`relations`、`notes`）、`devices` / `refresh_sessions` 及 `V14` `messages.reply_to_message_id` 仍为 `RESTRICT` 或默认 `NO ACTION`。
+  2. `review` 仓储跨模块 JPQL `JOIN`（`ReviewStateRepository.java:23-37`）：`findChangesAfterSeq` 直接 `left join KnowledgeBlockEntity kb` 绕过 `knowledge.internal.persistence` 封装，仅靠运行期 Hibernate 校验实体及字段名；唯一调用方为 `ReviewLifecycleService.changes(...)`（已持有 `KnowledgeBlockService` 且运行在 `REPEATABLE_READ` 只读快照内）。
+- **收口方向与关闭条件**：在后续后端解耦批次中，① 为 `identity` 抽出 `AccountDeletionObjectKeyProvider` SPI（由 `source` 实现），并在 **方案 A**（Flyway `V50` 将上述残留 `RESTRICT`/`NO ACTION` 外键收口为 `ON DELETE CASCADE` / `SET NULL`，仅保留 `DELETE FROM users`）或 **方案 B**（应用层 `AccountDeletionParticipant` SPI 反转控制）间择一实施，同时补充扫描 PostgreSQL `information_schema` 全库 `user_id` 列零残留的集成测试（明确排除 `account_deletion_jobs` / `ai_usage_reservations` 白名单）；② `KnowledgeBlockService` 暴露按 `(userId, ids)` 批量读取版本（含软删除行）的公开方法，改写 `ReviewStateRepository` / `ReviewLifecycleService.changes` 为同快照内批量查询，并在 `ArchitectureTests` 增加 `@Query` 跨模块 `*Entity` 引用静态守卫。
+
 ### P1-PC-Knowledge-Late-Publish：知识块迟到写入发布（源码修复）
 
 - `addBlock` 在创建开始时捕获登录世代，本地提交完成后复核；账号已切换时不更新新账号的共享投影，也不以旧请求唤醒新账号同步。旧账号已提交的数据与 outbox 保留。
