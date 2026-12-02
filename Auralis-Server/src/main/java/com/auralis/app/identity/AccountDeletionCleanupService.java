@@ -26,16 +26,19 @@ public class AccountDeletionCleanupService {
     private static final long RECONCILIATION_RETRY_SECONDS = 5 * 60;
     private final JdbcTemplate jdbcTemplate;
     private final AccountDeletionObjectStoragePort objectStorage;
+    private final List<AccountDeletionObjectKeyProvider> objectKeyProviders;
     private final TransactionTemplate transactionTemplate;
     private final Clock clock;
 
     public AccountDeletionCleanupService(
             JdbcTemplate jdbcTemplate,
             AccountDeletionObjectStoragePort objectStorage,
+            List<AccountDeletionObjectKeyProvider> objectKeyProviders,
             PlatformTransactionManager transactionManager,
             Clock clock) {
         this.jdbcTemplate = jdbcTemplate;
         this.objectStorage = objectStorage;
+        this.objectKeyProviders = objectKeyProviders == null ? List.of() : List.copyOf(objectKeyProviders);
         this.transactionTemplate = new TransactionTemplate(transactionManager);
         this.clock = clock;
     }
@@ -139,30 +142,7 @@ public class AccountDeletionCleanupService {
             return true;
         }
 
-        String lastKey = "";
-        while (true) {
-            List<String> currentKeys = jdbcTemplate.query("""
-                    select object_key from (
-                        select object_key from assets where user_id = ?
-                        union
-                        select object_key from parsed_documents where user_id = ?
-                    ) current_objects
-                    where object_key > ? order by object_key limit ?
-                    """, (resultSet, rowNum) -> resultSet.getString("object_key"),
-                    userId, userId, lastKey, OBJECT_PAGE_SIZE);
-            if (currentKeys.isEmpty()) {
-                break;
-            }
-            for (String objectKey : currentKeys) {
-                jdbcTemplate.update("insert into account_deletion_objects (job_id, object_key) "
-                                + "select ?, ? where not exists (select 1 from account_deletion_objects where job_id = ? and object_key = ?)",
-                        jobId, objectKey, jobId, objectKey);
-            }
-            lastKey = currentKeys.get(currentKeys.size() - 1);
-            if (currentKeys.size() < OBJECT_PAGE_SIZE) {
-                break;
-            }
-        }
+        recordPendingObjectKeys(jdbcTemplate, objectKeyProviders, jobId, userId, OBJECT_PAGE_SIZE);
         Integer pendingObjects = jdbcTemplate.queryForObject(
                 "select count(*) from account_deletion_objects where job_id = ? and deleted_at is null",
                 Integer.class, jobId);
@@ -173,37 +153,7 @@ public class AccountDeletionCleanupService {
             return false;
         }
 
-        jdbcTemplate.update("delete from ingestion_jobs where user_id = ?", userId);
-        jdbcTemplate.update("delete from parsed_documents where user_id = ?", userId);
-        jdbcTemplate.update("delete from source_chunks where user_id = ?", userId);
-        jdbcTemplate.update("delete from review_events where user_id = ?", userId);
-        jdbcTemplate.update("delete from review_states where user_id = ?", userId);
-        jdbcTemplate.update("delete from focus_sessions where user_id = ?", userId);
-        jdbcTemplate.update("delete from overview_write_receipts where user_id = ?", userId);
-        jdbcTemplate.update("delete from overview_results where user_id = ?", userId);
-        jdbcTemplate.update("delete from overview_generation_checkpoints where generation_id in "
-                + "(select id from overview_generations where user_id = ?)", userId);
-        jdbcTemplate.update("delete from overview_generation_requests where user_id = ?", userId);
-        jdbcTemplate.update("delete from overview_generations where user_id = ?", userId);
-        jdbcTemplate.update("delete from messages where user_id = ?", userId);
-        jdbcTemplate.update("delete from conversations where user_id = ?", userId);
-        jdbcTemplate.update("delete from relations where user_id = ?", userId);
-        jdbcTemplate.update("delete from tasks where user_id = ?", userId);
-        jdbcTemplate.update("delete from notes where user_id = ?", userId);
-        jdbcTemplate.update("delete from knowledge_blocks where user_id = ?", userId);
-        jdbcTemplate.update("delete from sources where user_id = ?", userId);
-        jdbcTemplate.update("delete from assets where user_id = ?", userId);
-        jdbcTemplate.update("delete from subjects where user_id = ?", userId);
-        jdbcTemplate.update("delete from ai_credentials where user_id = ?", userId);
-        jdbcTemplate.update("delete from change_log where user_id = ?", userId);
-        jdbcTemplate.update("delete from inbound_mutations where user_id = ?", userId);
-        jdbcTemplate.update("delete from review_sync_high_water where user_id = ?", userId);
-        jdbcTemplate.update("delete from sync_cursor_high_water where user_id = ?", userId);
-        jdbcTemplate.update("delete from realtime_tickets where user_id = ?", userId);
-        jdbcTemplate.update("delete from user_avatars where user_id = ?", userId);
         jdbcTemplate.update("update refresh_sessions set replaced_by_session_id = null where user_id = ?", userId);
-        jdbcTemplate.update("delete from refresh_sessions where user_id = ?", userId);
-        jdbcTemplate.update("delete from devices where user_id = ?", userId);
         int deleted = jdbcTemplate.update("delete from users where id = ? and status = 'DISABLED'", userId);
         if (deleted != 1) {
             throw new IllegalStateException("Disabled account was not removed");
@@ -213,6 +163,32 @@ public class AccountDeletionCleanupService {
                 toUtcOffsetDateTime(clock.instant()),
                 toUtcOffsetDateTime(clock.instant().plusSeconds(RECONCILIATION_INTERVAL_SECONDS)), jobId);
         return true;
+    }
+
+    static void recordPendingObjectKeys(
+            JdbcTemplate jdbcTemplate,
+            List<AccountDeletionObjectKeyProvider> providers,
+            UUID jobId,
+            UUID userId,
+            int pageSize) {
+        for (AccountDeletionObjectKeyProvider provider : providers) {
+            String lastKey = "";
+            while (true) {
+                List<String> currentKeys = provider.listObjectKeysAfter(userId, lastKey, pageSize);
+                if (currentKeys.isEmpty()) {
+                    break;
+                }
+                for (String objectKey : currentKeys) {
+                    jdbcTemplate.update("insert into account_deletion_objects (job_id, object_key) "
+                                    + "select ?, ? where not exists (select 1 from account_deletion_objects where job_id = ? and object_key = ?)",
+                            jobId, objectKey, jobId, objectKey);
+                }
+                lastKey = currentKeys.getLast();
+                if (currentKeys.size() < pageSize) {
+                    break;
+                }
+            }
+        }
     }
 
     private void reconcileCompletedObjects() {

@@ -50,6 +50,7 @@ public class IdentityService {
     private static final Logger LOGGER = LoggerFactory.getLogger(IdentityService.class);
     private static final String INVALID_CREDENTIALS_CODE = "UNAUTHENTICATED";
     private static final String INVALID_CREDENTIALS_MESSAGE = "Invalid credentials";
+    private static final int OBJECT_KEY_PAGE_SIZE = 100;
 
     private final UserRepository userRepository;
     private final DeviceRepository deviceRepository;
@@ -59,6 +60,7 @@ public class IdentityService {
     private final RefreshTokenHasher refreshTokenHasher;
     private final Clock clock;
     private final JdbcTemplate jdbcTemplate;
+    private final List<AccountDeletionObjectKeyProvider> objectKeyProviders;
     private final long uploadIntentTtlSeconds;
     private final AuthEmailCodes emailCodes;
     private final AuthEmailDelivery emailDelivery;
@@ -73,6 +75,7 @@ public class IdentityService {
             RefreshTokenHasher refreshTokenHasher,
             Clock clock,
             JdbcTemplate jdbcTemplate,
+            List<AccountDeletionObjectKeyProvider> objectKeyProviders,
             AuthEmailCodes emailCodes,
             AuthEmailDelivery emailDelivery,
             @Qualifier("authEmailExecutor") TaskExecutor authEmailExecutor,
@@ -85,6 +88,7 @@ public class IdentityService {
         this.refreshTokenHasher = refreshTokenHasher;
         this.clock = clock;
         this.jdbcTemplate = jdbcTemplate;
+        this.objectKeyProviders = objectKeyProviders == null ? List.of() : List.copyOf(objectKeyProviders);
         this.emailCodes = emailCodes;
         this.emailDelivery = emailDelivery;
         this.authEmailExecutor = authEmailExecutor;
@@ -366,16 +370,8 @@ public class IdentityService {
                 jobId, userId,
                 OffsetDateTime.ofInstant(now, ZoneOffset.UTC),
                 OffsetDateTime.ofInstant(notBefore, ZoneOffset.UTC));
-        Set<String> objectKeys = new HashSet<>(jdbcTemplate.query(
-                "select object_key from assets where user_id = ?",
-                (resultSet, rowNum) -> resultSet.getString("object_key"), userId));
-        objectKeys.addAll(jdbcTemplate.query(
-                "select object_key from parsed_documents where user_id = ?",
-                (resultSet, rowNum) -> resultSet.getString("object_key"), userId));
-        for (String objectKey : objectKeys) {
-            jdbcTemplate.update("insert into account_deletion_objects (job_id, object_key) values (?, ?)",
-                    jobId, objectKey);
-        }
+        AccountDeletionCleanupService.recordPendingObjectKeys(
+                jdbcTemplate, objectKeyProviders, jobId, userId, OBJECT_KEY_PAGE_SIZE);
         return new AuthDtos.AccountDeletionResponse(jobId, "PENDING", now);
     }
 
