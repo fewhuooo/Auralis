@@ -10,7 +10,11 @@ import {
 } from '@/api/useAuthApi'
 import { getDeviceIdentity } from '@/auth/deviceIdentity'
 import { isValidSession } from '@/auth/sessionValidation'
-import type { AuthSessionStatus } from '@/auth/authSessionState'
+import {
+  clearReauthenticationNotice,
+  markReauthenticationNotice,
+  type AuthSessionStatus,
+} from '@/auth/authSessionState'
 import { deleteAvatarCache, getAvatarCache, saveAvatarCache } from '@/services/avatarCache'
 
 export { isValidSession }
@@ -132,6 +136,7 @@ export const useAuthStore = defineStore(
       sessionId.value = result.sessionId
       serverDeviceId.value = result.serverDeviceId ?? null
       authStatus.value = 'authenticated'
+      clearReauthenticationNotice()
       void loadAvatar()
     }
 
@@ -147,6 +152,7 @@ export const useAuthStore = defineStore(
       sessionId.value = null
       serverDeviceId.value = null
       authStatus.value = 'anonymous'
+      clearReauthenticationNotice()
       clearAvatarDisplay()
       if (currentUserId) void deleteAvatarCache(currentUserId)
     }
@@ -158,6 +164,7 @@ export const useAuthStore = defineStore(
       sessionId.value = null
       serverDeviceId.value = null
       authStatus.value = 'reauthentication-required'
+      markReauthenticationNotice()
       clearAvatarDisplay()
     }
 

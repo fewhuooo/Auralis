@@ -142,6 +142,10 @@
               />
             </el-form-item>
 
+            <div v-if="showSessionExpiredNotice && !actionError" class="session-expired-banner" role="status">
+              {{ t(messages.sessionExpired) }}
+            </div>
+
             <div v-if="actionError" class="general-error-banner" role="alert">
               {{ actionError }}
             </div>
@@ -163,7 +167,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { IconMinus, IconSquare, IconSquares, IconX } from '@tabler/icons-vue'
@@ -173,9 +177,11 @@ import { t } from '@/i18n'
 import { useAuthStore } from '@/store/useAuthStore'
 import { validateNewPassword } from '@/utils/passwordPolicy'
 import { resolveLoginReturnPath } from '@/auth/authGuard'
+import { clearReauthenticationNotice, hasReauthenticationNotice } from '@/auth/authSessionState'
 import { useAuthApi } from '@/api/useAuthApi'
 import { ApiProblemError } from '@/api/httpError'
 import { normalizeFieldErrors, summarizeFieldErrors } from '@/api/problemFieldErrors'
+import { formatLoginProblem } from './loginProblemPresentation'
 
 const messages = {
   organize: { 'zh-CN': '重塑碎片信息', en: 'Organize scattered information', ja: '散らばった情報を整理する' },
@@ -224,6 +230,11 @@ const messages = {
   close: { 'zh-CN': '关闭', en: 'Close', ja: '閉じる' },
   backToLogin: { 'zh-CN': '返回登录', en: 'Back to sign in', ja: 'ログインに戻る' },
   registered: { 'zh-CN': '注册成功', en: 'Account created', ja: 'アカウントを作成しました' },
+  sessionExpired: {
+    'zh-CN': '登录会话已失效，请重新登录。',
+    en: 'Your session has expired. Please sign in again.',
+    ja: 'ログインセッションの有効期限が切れました。再度ログインしてください。',
+  },
   failed: { 'zh-CN': '操作失败，请重试。', en: 'Something went wrong. Try again.', ja: '操作に失敗しました。もう一度お試しください。' },
 }
 
@@ -240,6 +251,7 @@ const isLogin = computed(() => mode.value === 'login')
 const loading = ref(false)
 const sendingCode = ref(false)
 const busy = computed(() => loading.value || sendingCode.value)
+const showSessionExpiredNotice = ref(false)
 const actionError = ref('')
 const fieldErrors = ref<Record<string, string[]>>({})
 const form = ref({
@@ -278,10 +290,21 @@ const handleWindowResize = () => {
   resizeTimer = setTimeout(() => void syncMaximizedState(), 120)
 }
 
+watch(
+  () => authStore.requiresReauthentication,
+  (required) => {
+    if (required) showSessionExpiredNotice.value = true
+  },
+  { immediate: true },
+)
+
 onMounted(() => {
   if (isDesktopApp) {
     void syncMaximizedState()
     window.addEventListener('resize', handleWindowResize)
+  }
+  if (!authStore.isAuthenticated && (authStore.requiresReauthentication || hasReauthenticationNotice())) {
+    showSessionExpiredNotice.value = true
   }
   if (authStore.isAuthenticated) router.replace(returnPath())
   resendTimer = setInterval(() => { clock.value = Date.now() }, 1000)
@@ -299,6 +322,8 @@ const toggleMode = (next: Mode) => {
   form.value.confirmPassword = ''
   form.value.emailCode = ''
   actionError.value = ''
+  showSessionExpiredNotice.value = false
+  clearReauthenticationNotice()
   fieldErrors.value = {}
 }
 
@@ -310,8 +335,13 @@ const clearFieldError = (field: string) => {
 const showRequestError = (error: unknown) => {
   if (error instanceof ApiProblemError) {
     const problem = error.problem
-    fieldErrors.value = normalizeFieldErrors(problem.fieldErrors)
-    actionError.value = summarizeFieldErrors(problem.fieldErrors) || problem.detail || problem.title
+    const presented = formatLoginProblem(
+      problem,
+      normalizeFieldErrors(problem.fieldErrors),
+      summarizeFieldErrors(problem.fieldErrors),
+    )
+    fieldErrors.value = presented.fieldErrors
+    actionError.value = presented.actionError
     return
   }
   actionError.value = t(messages.failed)
@@ -347,6 +377,8 @@ const sendCode = async () => {
 
 const handleAction = async () => {
   if (busy.value) return
+  showSessionExpiredNotice.value = false
+  clearReauthenticationNotice()
   fieldErrors.value = {}
   actionError.value = ''
 
@@ -635,6 +667,17 @@ function isUsername(value: string): boolean {
   width: 100%;
   padding-top: 4px;
   line-height: 1.3;
+}
+
+.session-expired-banner {
+  background: rgba(217, 119, 6, 0.1);
+  border: 0.5px solid rgba(217, 119, 6, 0.28);
+  color: #b45309;
+  font-size: 13px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  margin-bottom: 16px;
+  text-align: center;
 }
 
 .general-error-banner {

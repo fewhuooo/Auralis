@@ -1,5 +1,48 @@
 export type AuthSessionStatus = 'anonymous' | 'authenticated' | 'reauthentication-required'
 
+const REAUTHENTICATION_NOTICE_KEY = 'auralis_reauth_notice'
+
+interface SessionNoticeStorage {
+  getItem(key: string): string | null
+  setItem(key: string, value: string): void
+  removeItem(key: string): void
+}
+
+function resolveNoticeStorage(storage?: SessionNoticeStorage | null): SessionNoticeStorage | null {
+  if (storage !== undefined) return storage
+  try {
+    return typeof globalThis !== 'undefined' && 'sessionStorage' in globalThis
+      ? (globalThis.sessionStorage as SessionNoticeStorage | undefined) ?? null
+      : null
+  } catch {
+    return null
+  }
+}
+
+export function markReauthenticationNotice(storage?: SessionNoticeStorage | null): void {
+  try {
+    resolveNoticeStorage(storage)?.setItem(REAUTHENTICATION_NOTICE_KEY, '1')
+  } catch {
+    // Restricted WebViews or non-browser test environments may block sessionStorage.
+  }
+}
+
+export function hasReauthenticationNotice(storage?: SessionNoticeStorage | null): boolean {
+  try {
+    return resolveNoticeStorage(storage)?.getItem(REAUTHENTICATION_NOTICE_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+export function clearReauthenticationNotice(storage?: SessionNoticeStorage | null): void {
+  try {
+    resolveNoticeStorage(storage)?.removeItem(REAUTHENTICATION_NOTICE_KEY)
+  } catch {
+    // Ignore storage access errors when clearing transient login notices.
+  }
+}
+
 export class AuthenticationRequiredError extends Error {
   readonly code = 'AUTHENTICATION_REQUIRED'
 
