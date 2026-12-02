@@ -14,6 +14,7 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.Locale;
+import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
 import java.io.InputStream;
@@ -28,6 +29,29 @@ public class AssetService {
     private static final Pattern MIME_TYPE = Pattern.compile(
             "^[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+-]+$");
     private static final Pattern SHA256 = Pattern.compile("^[0-9a-fA-F]{64}$");
+    private static final Set<String> ALLOWED_EXTENSIONS = Set.of(
+            "pdf", "doc", "docx", "ppt", "pptx", "xls", "xlsx",
+            "txt", "md", "csv", "json", "xml",
+            "png", "jpg", "jpeg", "webp", "gif");
+    private static final Set<String> ALLOWED_MIME_TYPES = Set.of(
+            "application/pdf",
+            "application/msword",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "application/vnd.ms-powerpoint",
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            "application/vnd.ms-excel",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "text/plain",
+            "text/markdown",
+            "text/csv",
+            "application/json",
+            "application/xml",
+            "text/xml",
+            "image/png",
+            "image/jpeg",
+            "image/webp",
+            "image/gif",
+            "application/octet-stream");
 
     private final jakarta.persistence.EntityManager entityManager;
     private final AssetRepository assetRepository;
@@ -162,6 +186,17 @@ public class AssetService {
         }
 
         AssetStoragePort.ObjectMetadata metadata = assetStorage.headObject(snapshot.objectKey()).orElse(null);
+        String computedSha256 = null;
+        if (metadata != null
+                && snapshot.asset().sha256() != null
+                && metadata.sizeBytes() == snapshot.asset().sizeBytes()
+                && metadata.mimeType() != null
+                && snapshot.asset().mimeType().equalsIgnoreCase(metadata.mimeType())
+                && metadata.sha256() != null
+                && snapshot.asset().sha256().equalsIgnoreCase(metadata.sha256())) {
+            computedSha256 = hashObject(snapshot.objectKey());
+        }
+        String verifiedSha256 = computedSha256;
         CompletionResult result = transactionTemplate.execute(status -> {
             identityService.lockActiveUserForStorage(userId);
             AssetEntity current = lockAsset(userId, assetId);
@@ -177,7 +212,9 @@ public class AssetService {
                     : metadata.mimeType() == null || !current.getMimeType().equalsIgnoreCase(metadata.mimeType())
                     ? "Uploaded object MIME type does not match"
                     : current.getSha256() != null && (metadata.sha256() == null
-                            || !current.getSha256().equalsIgnoreCase(metadata.sha256()))
+                            || !current.getSha256().equalsIgnoreCase(metadata.sha256())
+                            || verifiedSha256 == null
+                            || !current.getSha256().equalsIgnoreCase(verifiedSha256))
                     ? "Uploaded object checksum does not match" : null;
             if (failure != null) {
                 current.markFailed();
@@ -280,6 +317,8 @@ public class AssetService {
                     digest.update(buffer, 0, read);
                 }
             }
+        } catch (DomainException exception) {
+            throw exception;
         } catch (Exception exception) {
             throw new DomainException("UPLOAD_VALIDATION_FAILED", "Asset checksum could not be verified", null, exception);
         }
@@ -294,6 +333,13 @@ public class AssetService {
         if (name.length() > 255 || name.contains("/") || name.contains("\\") || name.equals(".") || name.equals("..")) {
             throw new DomainException("UPLOAD_VALIDATION_FAILED", "Original file name is invalid");
         }
+        int dot = name.lastIndexOf('.');
+        String extension = dot > 0 && dot < name.length() - 1
+                ? name.substring(dot + 1).toLowerCase(Locale.ROOT)
+                : "";
+        if (!ALLOWED_EXTENSIONS.contains(extension)) {
+            throw new DomainException("UPLOAD_VALIDATION_FAILED", "File extension is not supported");
+        }
         return name;
     }
 
@@ -301,7 +347,11 @@ public class AssetService {
         if (value == null || !MIME_TYPE.matcher(value.trim()).matches()) {
             throw new DomainException("UPLOAD_VALIDATION_FAILED", "MIME type is invalid");
         }
-        return value.trim().toLowerCase(Locale.ROOT);
+        String normalized = value.trim().toLowerCase(Locale.ROOT);
+        if (!ALLOWED_MIME_TYPES.contains(normalized)) {
+            throw new DomainException("UPLOAD_VALIDATION_FAILED", "MIME type is not supported");
+        }
+        return normalized;
     }
 
     private String optionalSha256(String value) {

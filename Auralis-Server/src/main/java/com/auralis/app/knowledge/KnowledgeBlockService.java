@@ -2,6 +2,7 @@ package com.auralis.app.knowledge;
 
 import com.auralis.app.shared.error.DomainException;
 import com.auralis.app.shared.domain.CoreResourceInsert;
+import com.auralis.app.shared.domain.ResourceChangeDeferral;
 import com.auralis.app.shared.domain.ResourceDeletedEvent;
 import com.auralis.app.shared.domain.ResourceChangedEvent;
 import com.auralis.app.shared.domain.ResourceType;
@@ -15,6 +16,8 @@ import com.auralis.app.shared.pagination.CursorCodec;
 import com.auralis.app.shared.pagination.CursorPage;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.event.EventListener;
+import org.springframework.core.Ordered;
+import org.springframework.core.annotation.Order;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -56,6 +59,12 @@ public class KnowledgeBlockService {
 
     @Transactional(noRollbackFor = DomainException.class)
     public KnowledgeBlockView create(UUID userId, UUID blockId, KnowledgeBlockCommand command) {
+        if (command == null || command.subjectId() == null) {
+            throw new DomainException("VALIDATION_FAILED", "subjectId is required");
+        }
+        String title = required(command.title(), "title", 240);
+        String content = required(command.content(), "content");
+        String colorOverride = normalizedColorOverride(command.colorOverride());
         List<UUID> ownerSubjectIds = new ArrayList<>();
         ownerSubjectIds.add(command.subjectId());
         UUID sourceSubjectId = command.sourceId() == null
@@ -64,8 +73,8 @@ public class KnowledgeBlockService {
         subjectLockCoordinator.lockSubjects(userId, ownerSubjectIds);
         validateSource(userId, command.sourceId(), sourceSubjectId);
         KnowledgeBlockView result = view(resourceInsert.insert("knowledge_blocks", new KnowledgeBlockEntity(
-                blockId, userId, command.subjectId(), command.sourceId(), required(command.title(), "title"),
-                required(command.content(), "content"), command.colorOverride())));
+                blockId, userId, command.subjectId(), command.sourceId(), title,
+                content, colorOverride)));
         publishChange(userId, result, "CREATE");
         return result;
     }
@@ -117,7 +126,7 @@ public class KnowledgeBlockService {
         return versions;
     }
 
-    @Transactional
+    @Transactional(noRollbackFor = DomainException.class)
     public KnowledgeBlockView requireActiveKnowledgeBlockForMutation(UUID userId, UUID id) {
         UUID subjectId = ownerSubjectIdForMutation(userId, id);
         subjectLockCoordinator.lockSubjects(userId, List.of(subjectId));
@@ -134,7 +143,7 @@ public class KnowledgeBlockService {
         return view(block);
     }
 
-    @Transactional(readOnly = true)
+    @Transactional(readOnly = true, noRollbackFor = DomainException.class)
     public UUID ownerSubjectIdForMutation(UUID userId, UUID id) {
         return knowledgeBlockRepository.findSubjectIdByIdAndUserId(id, userId)
                 .orElseThrow(() -> new DomainException("RESOURCE_NOT_FOUND", "Knowledge block was not found"));
@@ -142,6 +151,12 @@ public class KnowledgeBlockService {
 
     @Transactional(noRollbackFor = DomainException.class)
     public KnowledgeBlockView update(UUID userId, UUID id, long baseVersion, KnowledgeBlockCommand command) {
+        if (command == null || command.subjectId() == null) {
+            throw new DomainException("VALIDATION_FAILED", "subjectId is required");
+        }
+        String title = required(command.title(), "title", 240);
+        String content = required(command.content(), "content");
+        String colorOverride = normalizedColorOverride(command.colorOverride());
         var currentLinks = knowledgeBlockRepository.findMutationLinks(id, userId)
                 .orElseThrow(() -> new DomainException("RESOURCE_NOT_FOUND", "Knowledge block was not found"));
         UUID currentSubjectId = currentLinks.getSubjectId();
@@ -166,10 +181,9 @@ public class KnowledgeBlockService {
         if (!retainingSource) {
             validateSource(userId, command.sourceId(), sourceSubjectId);
         }
-        String content = required(command.content(), "content");
         boolean contentChanged = !entity.getContent().equals(content);
-        entity.update(command.subjectId(), command.sourceId(), required(command.title(), "title"),
-                content, command.colorOverride());
+        entity.update(command.subjectId(), command.sourceId(), title,
+                content, colorOverride);
         KnowledgeBlockView result = view(knowledgeBlockRepository.saveAndFlush(entity));
         if (contentChanged) {
             eventPublisher.publishEvent(new KnowledgeBlockContentChangedEvent(
@@ -187,14 +201,20 @@ public class KnowledgeBlockService {
         UUID subjectId = ownerSubjectIdForMutation(userId, id);
         subjectLockCoordinator.lockSubjects(userId, List.of(subjectId));
         KnowledgeBlockEntity entity = activeForUpdate(userId, id);
+        if (!Objects.equals(entity.getSubjectId(), subjectId)) {
+            throw new DomainException("RESOURCE_VERSION_CONFLICT", "Knowledge block subject changed while being deleted");
+        }
         requireVersion(entity, baseVersion);
-        entity.softDelete();
-        knowledgeBlockRepository.saveAndFlush(entity);
-        publishChange(userId, view(entity), "DELETE");
-        eventPublisher.publishEvent(new ResourceDeletedEvent(userId, ResourceType.KNOWLEDGE_BLOCK, id));
+        ResourceChangeDeferral.defer(() -> {
+            entity.softDelete();
+            knowledgeBlockRepository.saveAndFlush(entity);
+            publishChange(userId, view(entity), "DELETE");
+            eventPublisher.publishEvent(new ResourceDeletedEvent(userId, ResourceType.KNOWLEDGE_BLOCK, id));
+        });
     }
 
     @EventListener
+    @Order(Ordered.LOWEST_PRECEDENCE - 1)
     @Transactional
     public void onSubjectDeleted(ResourceDeletedEvent event) {
         if (event.resourceType() != ResourceType.SUBJECT) {
@@ -257,6 +277,25 @@ public class KnowledgeBlockService {
             throw new DomainException("VALIDATION_FAILED", field + " is required");
         }
         return value.trim();
+    }
+
+    private String required(String value, String field, int maxLength) {
+        String trimmed = required(value, field);
+        if (trimmed.length() > maxLength) {
+            throw new DomainException("VALIDATION_FAILED", field + " must be at most " + maxLength + " characters");
+        }
+        return trimmed;
+    }
+
+    private String normalizedColorOverride(String value) {
+        if (value == null) {
+            return null;
+        }
+        String trimmed = value.trim();
+        if (trimmed.length() > 32) {
+            throw new DomainException("VALIDATION_FAILED", "colorOverride must be at most 32 characters");
+        }
+        return trimmed;
     }
 
     private void validateSource(UUID userId, UUID sourceId, UUID expectedSubjectId) {

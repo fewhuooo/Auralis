@@ -17,6 +17,8 @@ import com.auralis.app.shared.pagination.CursorCodec;
 import com.auralis.app.shared.pagination.CursorPage;
 import org.springframework.context.event.EventListener;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.core.Ordered;
+import org.springframework.core.annotation.Order;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -182,6 +184,7 @@ public class RelationService {
     }
 
     @EventListener
+    @Order(Ordered.LOWEST_PRECEDENCE)
     @Transactional
     public void onResourceDeleted(ResourceDeletedEvent event) {
         if (event.resourceType() == ResourceType.RELATION || event.resourceType() == ResourceType.NOTE) {

@@ -144,6 +144,7 @@ public class MinioAssetStorage implements AssetStoragePort {
         HttpUrl objectUrl = endpoint.newBuilder()
                 .addPathSegment(storage.bucket())
                 .addPathSegments(objectKey)
+                .addQueryParameter("response-content-disposition", "attachment")
                 .build();
         Request.Builder request = new Request.Builder()
                 .url(objectUrl)
@@ -189,7 +190,7 @@ public class MinioAssetStorage implements AssetStoragePort {
     }
 
     private DomainException storageUnavailable() {
-        return new DomainException("MUTATION_REJECTED", "Object storage is unavailable");
+        return new DomainException("SERVICE_UNAVAILABLE", "Object storage is unavailable");
     }
 
     private boolean isBlank(String value) {

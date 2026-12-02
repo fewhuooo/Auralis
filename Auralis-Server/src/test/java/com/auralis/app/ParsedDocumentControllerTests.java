@@ -52,7 +52,16 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @Import(ParsedDocumentControllerTests.StorageConfiguration.class)
 class ParsedDocumentControllerTests {
 
-    private static final String SHA256 = "a".repeat(64);
+    private static final byte[] ASSET_BYTES = "01234567890123456789".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+    private static final String SHA256 = sha256Hex(ASSET_BYTES);
+
+    private static String sha256Hex(byte[] bytes) {
+        try {
+            return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes));
+        } catch (java.security.NoSuchAlgorithmException exception) {
+            throw new IllegalStateException(exception);
+        }
+    }
 
     @Autowired
     private MockMvc mockMvc;
@@ -245,7 +254,7 @@ class ParsedDocumentControllerTests {
 
         @Override
         public InputStream openObject(String objectKey) {
-            return new ByteArrayInputStream(new byte[0]);
+            return new ByteArrayInputStream(ASSET_BYTES);
         }
 
         @Override

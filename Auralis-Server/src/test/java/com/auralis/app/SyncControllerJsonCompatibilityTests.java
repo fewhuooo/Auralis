@@ -235,4 +235,67 @@ class SyncControllerJsonCompatibilityTests {
         org.assertj.core.api.Assertions.assertThat(updated.subjectId()).isEqualTo(subjectId);
         org.assertj.core.api.Assertions.assertThat(updated.location()).isNull();
     }
+
+    @Test
+    void invalidSourceOrKnowledgeBlockSyncMutationsRejectPerItemInsteadOf500AndDeviceMismatchReturns403() throws Exception {
+        AuthResult auth = AuthTestAccounts.register(identityService,
+                "sync-reject-" + UUID.randomUUID() + "@example.test",
+                "correct horse battery staple",
+                new DeviceCommand("device-" + UUID.randomUUID(), "Test Device", DevicePlatform.WEB));
+        AuthResult secondDevice = identityService.login(
+                auth.user().username(),
+                "correct horse battery staple",
+                new DeviceCommand("device-second-" + UUID.randomUUID(), "Other Device", DevicePlatform.WINDOWS));
+        UUID subjectId = subjectService.create(auth.user().id(),
+                new SubjectCommand("Boundary Subject", null, null, "001")).id();
+
+        String longTitle = "t".repeat(241);
+        String longColor = "c".repeat(33);
+        String invalidBatch = """
+                {"serverDeviceId":"%s","mutations":[
+                  {"clientMutationId":"src-null-subj","resourceType":"SOURCE","resourceId":"%s",
+                   "mutationType":"CREATE","baseVersion":0,
+                   "payload":{"subjectId":null,"type":"TEXT","title":"Valid","rawText":"body"}},
+                  {"clientMutationId":"src-long-title","resourceType":"SOURCE","resourceId":"%s",
+                   "mutationType":"CREATE","baseVersion":0,
+                   "payload":{"subjectId":"%s","type":"TEXT","title":"%s","rawText":"body"}},
+                  {"clientMutationId":"kb-long-title","resourceType":"KNOWLEDGE_BLOCK","resourceId":"%s",
+                   "mutationType":"CREATE","baseVersion":0,
+                   "payload":{"subjectId":"%s","title":"%s","content":"body"}},
+                  {"clientMutationId":"kb-long-color","resourceType":"KNOWLEDGE_BLOCK","resourceId":"%s",
+                   "mutationType":"CREATE","baseVersion":0,
+                   "payload":{"subjectId":"%s","title":"Valid","content":"body","colorOverride":"%s"}}
+                ]}
+                """.formatted(
+                auth.serverDeviceId(),
+                UUID.randomUUID(),
+                UUID.randomUUID(), subjectId, longTitle,
+                UUID.randomUUID(), subjectId, longTitle,
+                UUID.randomUUID(), subjectId, longColor);
+
+        mockMvc.perform(post("/api/sync/push")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + auth.tokens().accessToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(invalidBatch))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.results[0].decision").value("REJECTED"))
+                .andExpect(jsonPath("$.results[0].code").value("VALIDATION_FAILED"))
+                .andExpect(jsonPath("$.results[1].decision").value("REJECTED"))
+                .andExpect(jsonPath("$.results[1].code").value("VALIDATION_FAILED"))
+                .andExpect(jsonPath("$.results[2].decision").value("REJECTED"))
+                .andExpect(jsonPath("$.results[2].code").value("VALIDATION_FAILED"))
+                .andExpect(jsonPath("$.results[3].decision").value("REJECTED"))
+                .andExpect(jsonPath("$.results[3].code").value("VALIDATION_FAILED"));
+
+        String mismatchedDevicePayload = """
+                {"serverDeviceId":"%s","mutations":[]}
+                """.formatted(secondDevice.serverDeviceId());
+
+        mockMvc.perform(post("/api/sync/push")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + auth.tokens().accessToken())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(mismatchedDevicePayload))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("FORBIDDEN"));
+    }
 }

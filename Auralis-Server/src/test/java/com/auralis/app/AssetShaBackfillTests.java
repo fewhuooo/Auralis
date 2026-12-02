@@ -216,6 +216,69 @@ class AssetShaBackfillTests {
         assertThat(assetRepository.findById(intent.assetId()).orElseThrow().getSha256()).isNull();
     }
 
+    @Test
+    void uploadIntentRejectsUnsafeExtensionAndMimeTypes() {
+        AuthResult owner = register("asset-allowlist");
+
+        assertThatThrownBy(() -> assetService.createUploadIntent(owner.user().id(),
+                new AssetUploadIntentCommand(0, UUID.randomUUID(), "payload.html", 10, "text/html", null)))
+                .isInstanceOfSatisfying(DomainException.class,
+                        error -> assertThat(error.code()).isEqualTo("UPLOAD_VALIDATION_FAILED"));
+
+        assertThatThrownBy(() -> assetService.createUploadIntent(owner.user().id(),
+                new AssetUploadIntentCommand(0, UUID.randomUUID(), "vector.svg", 10, "image/svg+xml", null)))
+                .isInstanceOfSatisfying(DomainException.class,
+                        error -> assertThat(error.code()).isEqualTo("UPLOAD_VALIDATION_FAILED"));
+
+        assertThatThrownBy(() -> assetService.createUploadIntent(owner.user().id(),
+                new AssetUploadIntentCommand(0, UUID.randomUUID(), "notes.pdf", 10, "text/html", null)))
+                .isInstanceOfSatisfying(DomainException.class,
+                        error -> assertThat(error.code()).isEqualTo("UPLOAD_VALIDATION_FAILED"));
+
+        assertThatThrownBy(() -> assetService.createUploadIntent(owner.user().id(),
+                new AssetUploadIntentCommand(0, UUID.randomUUID(), "no-extension", 10, "application/pdf", null)))
+                .isInstanceOfSatisfying(DomainException.class,
+                        error -> assertThat(error.code()).isEqualTo("UPLOAD_VALIDATION_FAILED"));
+    }
+
+    @Test
+    void completeRejectsSpoofedUserMetadataSha256WhenStoredBytesMismatch() throws Exception {
+        AuthResult owner = register("asset-spoof-sha");
+        String declaredSha = sha256("expected-content");
+        var intent = assetService.createUploadIntent(owner.user().id(),
+                new AssetUploadIntentCommand(0, UUID.randomUUID(), "notes.pdf", 16, "application/pdf", declaredSha));
+        String key = assetRepository.findById(intent.assetId()).orElseThrow().getObjectKey();
+        storage.put(key, new AssetStoragePort.ObjectMetadata(16, "application/pdf", declaredSha), "corrupted-bytes!");
+
+        assertThatThrownBy(() -> assetService.complete(owner.user().id(), intent.assetId()))
+                .isInstanceOfSatisfying(DomainException.class,
+                        error -> assertThat(error.code()).isEqualTo("UPLOAD_VALIDATION_FAILED"));
+        assertThat(assetRepository.findById(intent.assetId()).orElseThrow().getUploadStatus())
+                .isEqualTo(AssetUploadStatus.FAILED);
+    }
+
+    @Test
+    void minioDownloadUrlEnforcesAttachmentDispositionAndUnavailableStorageMapsServiceUnavailable() {
+        var props = new com.auralis.app.shared.config.AuralisProperties(
+                null,
+                new com.auralis.app.shared.config.AuralisProperties.Upload(
+                        52428800L,
+                        "minio",
+                        new com.auralis.app.shared.config.AuralisProperties.Storage(
+                                "http://localhost:9000", "http://localhost:9000", "auralis-assets",
+                                "minioadmin", "minioadmin123", 300)),
+                null,
+                null);
+        var minio = new com.auralis.app.source.internal.storage.MinioAssetStorage(props);
+        String url = minio.createDownloadUrl("users/u/assets/a").url();
+        assertThat(url).contains("response-content-disposition=attachment");
+
+        var unavailable = new com.auralis.app.source.internal.storage.UnavailableAssetStorage();
+        assertThatThrownBy(() -> unavailable.createUploadIntent("users/u/assets/a", "application/pdf", 10, null))
+                .isInstanceOfSatisfying(DomainException.class,
+                        error -> assertThat(error.code()).isEqualTo("SERVICE_UNAVAILABLE"));
+    }
+
     private void assertOrphanedDuringIo(UUID userId, UUID assetId, AtomicReference<Runnable> hook,
                                        Runnable operation) throws Exception {
         CountDownLatch entered = new CountDownLatch(1);

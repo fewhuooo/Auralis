@@ -93,13 +93,14 @@ public class ReviewLifecycleService {
     @Transactional
     public CommandResponse completeLearning(UUID userId, ReviewLifecycleDtos.LearningCompletionRequest request) {
         require(request);
-        KnowledgeBlockView block = lockAndValidateBlockContent(userId, request.knowledgeBlockId(), request.contentHash());
-        ReviewStateEntity current = lockState(userId, block.id());
         String payload = fingerprint("LEARNING_COMPLETED", request.clientCommandId(), request.knowledgeBlockId(),
                 request.knowledgeBlockVersion(), request.baseVersion(), request.contentHash(), request.reviewId(), null,
                 null, request.occurredAt(), request.expectedStateAbsent());
-        CommandResponse replay = replay(userId, request.clientCommandId(), payload);
-        if (replay != null) return replay;
+        LockedBlockContext locked = lockBlockAndState(
+                userId, request.knowledgeBlockId(), request.contentHash(), request.clientCommandId(), payload);
+        if (locked.replay() != null) return locked.replay();
+        KnowledgeBlockView block = locked.block();
+        ReviewStateEntity current = locked.state();
         requireBlockVersion(block, request.knowledgeBlockVersion(), current);
         requireExpectedStatePresence(current, request.expectedStateAbsent(), block.version());
         requireStateVersion(current, request.baseVersion(), block.version());
@@ -133,14 +134,15 @@ public class ReviewLifecycleService {
     @Transactional
     public CommandResponse startAttempt(UUID userId, ReviewLifecycleDtos.ReviewAttemptRequest request) {
         require(request);
-        KnowledgeBlockView block = lockAndValidateBlockContent(userId, request.knowledgeBlockId(), request.contentHash());
-        ReviewStateEntity current = lockState(userId, block.id());
         ReviewLifecycleRating rating = request.rating();
         String payload = fingerprint("REVIEW_SELECTED", request.clientCommandId(), request.knowledgeBlockId(),
                 request.knowledgeBlockVersion(), request.baseVersion(), request.contentHash(), request.reviewId(),
                 rating, request.durationSeconds(), request.occurredAt(), request.expectedStateAbsent());
-        CommandResponse replay = replay(userId, request.clientCommandId(), payload);
-        if (replay != null) return replay;
+        LockedBlockContext locked = lockBlockAndState(
+                userId, request.knowledgeBlockId(), request.contentHash(), request.clientCommandId(), payload);
+        if (locked.replay() != null) return locked.replay();
+        KnowledgeBlockView block = locked.block();
+        ReviewStateEntity current = locked.state();
         requireBlockVersion(block, request.knowledgeBlockVersion(), current);
         requireExpectedStatePresence(current, request.expectedStateAbsent(), block.version());
         requireStateVersion(current, request.baseVersion(), block.version());
@@ -180,13 +182,14 @@ public class ReviewLifecycleService {
     @Transactional
     public CommandResponse confirm(UUID userId, UUID reviewId, ReviewLifecycleDtos.ReviewResolutionRequest request) {
         require(request);
-        KnowledgeBlockView block = lockAndValidateBlockContent(userId, request.knowledgeBlockId(), request.contentHash());
-        ReviewStateEntity current = lockState(userId, block.id());
         String payload = fingerprint("REVIEW_CONFIRMED", request.clientCommandId(), request.knowledgeBlockId(),
                 request.knowledgeBlockVersion(), request.baseVersion(), request.contentHash(), reviewId, null, null,
                 request.occurredAt(), request.expectedStateAbsent());
-        CommandResponse replay = replay(userId, request.clientCommandId(), payload);
-        if (replay != null) return replay;
+        LockedBlockContext locked = lockBlockAndState(
+                userId, request.knowledgeBlockId(), request.contentHash(), request.clientCommandId(), payload);
+        if (locked.replay() != null) return locked.replay();
+        KnowledgeBlockView block = locked.block();
+        ReviewStateEntity current = locked.state();
         requireBlockVersion(block, request.knowledgeBlockVersion(), current);
         requireExpectedStatePresence(current, request.expectedStateAbsent(), block.version());
         requireStateVersion(current, request.baseVersion(), block.version());
@@ -228,13 +231,14 @@ public class ReviewLifecycleService {
     public CommandResponse correctAgain(UUID userId, UUID reviewId,
                                         ReviewLifecycleDtos.ReviewResolutionRequest request) {
         require(request);
-        KnowledgeBlockView block = lockAndValidateBlockContent(userId, request.knowledgeBlockId(), request.contentHash());
-        ReviewStateEntity current = lockState(userId, block.id());
         String payload = fingerprint("REVIEW_CORRECTED", request.clientCommandId(), request.knowledgeBlockId(),
                 request.knowledgeBlockVersion(), request.baseVersion(), request.contentHash(), reviewId,
                 ReviewLifecycleRating.AGAIN, null, request.occurredAt(), request.expectedStateAbsent());
-        CommandResponse replay = replay(userId, request.clientCommandId(), payload);
-        if (replay != null) return replay;
+        LockedBlockContext locked = lockBlockAndState(
+                userId, request.knowledgeBlockId(), request.contentHash(), request.clientCommandId(), payload);
+        if (locked.replay() != null) return locked.replay();
+        KnowledgeBlockView block = locked.block();
+        ReviewStateEntity current = locked.state();
         requireBlockVersion(block, request.knowledgeBlockVersion(), current);
         requireExpectedStatePresence(current, request.expectedStateAbsent(), block.version());
         requireStateVersion(current, request.baseVersion(), block.version());
@@ -283,13 +287,14 @@ public class ReviewLifecycleService {
     @Transactional
     public CommandResponse reopenLearning(UUID userId, ReviewLifecycleDtos.LearningReopenRequest request) {
         require(request);
-        KnowledgeBlockView block = lockAndValidateBlockContent(userId, request.knowledgeBlockId(), request.contentHash());
-        ReviewStateEntity current = lockState(userId, block.id());
         String payload = fingerprint("LEARNING_REOPENED", request.clientCommandId(), request.knowledgeBlockId(),
                 request.knowledgeBlockVersion(), request.baseVersion(), request.contentHash(), request.reviewId(), null,
                 null, request.occurredAt(), request.expectedStateAbsent());
-        CommandResponse replay = replay(userId, request.clientCommandId(), payload);
-        if (replay != null) return replay;
+        LockedBlockContext locked = lockBlockAndState(
+                userId, request.knowledgeBlockId(), request.contentHash(), request.clientCommandId(), payload);
+        if (locked.replay() != null) return locked.replay();
+        KnowledgeBlockView block = locked.block();
+        ReviewStateEntity current = locked.state();
         requireBlockVersion(block, request.knowledgeBlockVersion(), current);
         requireExpectedStatePresence(current, request.expectedStateAbsent(), block.version());
         requireStateVersion(current, request.baseVersion(), block.version());
@@ -431,13 +436,32 @@ public class ReviewLifecycleService {
         }
     }
 
-    private KnowledgeBlockView lockAndValidateBlockContent(UUID userId, UUID blockId, String contentHash) {
-        KnowledgeBlockView block = knowledgeBlockService.requireActiveKnowledgeBlockForMutation(userId, blockId);
-        if (!KnowledgeBlockContentHash.sha256(block.content()).equals(contentHash)) {
-            throw blockConflict(block, lockState(userId, blockId));
+    private LockedBlockContext lockBlockAndState(
+            UUID userId, UUID blockId, String contentHash, UUID clientCommandId, String payload) {
+        KnowledgeBlockView block;
+        try {
+            block = knowledgeBlockService.requireActiveKnowledgeBlockForMutation(userId, blockId);
+        } catch (DomainException exception) {
+            if ("RESOURCE_NOT_FOUND".equals(exception.code()) || "RESOURCE_DELETED".equals(exception.code())) {
+                CommandResponse replayed = replay(userId, clientCommandId, payload);
+                if (replayed != null) {
+                    return new LockedBlockContext(null, null, replayed);
+                }
+            }
+            throw exception;
         }
-        return block;
+        ReviewStateEntity current = lockState(userId, block.id());
+        if (!KnowledgeBlockContentHash.sha256(block.content()).equals(contentHash)) {
+            throw blockConflict(block, current);
+        }
+        CommandResponse replayed = replay(userId, clientCommandId, payload);
+        if (replayed != null) {
+            return new LockedBlockContext(null, null, replayed);
+        }
+        return new LockedBlockContext(block, current, null);
     }
+
+    private record LockedBlockContext(KnowledgeBlockView block, ReviewStateEntity state, CommandResponse replay) { }
 
     private void requireBlockVersion(KnowledgeBlockView block, long version, ReviewStateEntity current) {
         if (block.version() != version) throw blockConflict(block, current);

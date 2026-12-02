@@ -79,7 +79,16 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 @Import(ParsedDocumentCompleteTests.StorageConfiguration.class)
 class ParsedDocumentCompleteTests {
 
-    private static final String ASSET_SHA = "b".repeat(64);
+    private static final byte[] ASSET_BYTES = "asset-bytes-".getBytes(StandardCharsets.UTF_8);
+    private static final String ASSET_SHA = sha256Hex(ASSET_BYTES);
+
+    private static String sha256Hex(byte[] value) {
+        try {
+            return java.util.HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value));
+        } catch (Exception exception) {
+            throw new IllegalStateException(exception);
+        }
+    }
 
     @Autowired private IdentityService identityService;
     @Autowired private SubjectService subjectService;
@@ -177,7 +186,7 @@ class ParsedDocumentCompleteTests {
         var replacementIntent = assetService.createUploadIntent(fixture.owner().user().id(),
                 new AssetUploadIntentCommand(0, UUID.randomUUID(), "replacement.pdf", 12, "application/pdf", ASSET_SHA));
         String replacementKey = assetRepository.findById(replacementIntent.assetId()).orElseThrow().getObjectKey();
-        storage.put(replacementKey, new AssetStoragePort.ObjectMetadata(12, "application/pdf", ASSET_SHA), "replacement");
+        storage.put(replacementKey, new AssetStoragePort.ObjectMetadata(12, "application/pdf", ASSET_SHA), "asset-bytes-");
         assetService.complete(fixture.owner().user().id(), replacementIntent.assetId());
         sourceService.update(fixture.owner().user().id(), fixture.source().id(), current.version(), new SourceCommand(
                 current.subjectId(), SourceType.FILE, "replacement.pdf", replacementIntent.assetId(), null, null, null));
@@ -611,7 +620,7 @@ class ParsedDocumentCompleteTests {
         var assetIntent = assetService.createUploadIntent(owner.user().id(),
                 new AssetUploadIntentCommand(0, UUID.randomUUID(), "source.pdf", 12, "application/pdf", assetSha256));
         String assetKey = assetRepository.findById(assetIntent.assetId()).orElseThrow().getObjectKey();
-        storage.put(assetKey, new AssetStoragePort.ObjectMetadata(12, "application/pdf", assetSha256), "asset-bytes");
+        storage.put(assetKey, new AssetStoragePort.ObjectMetadata(12, "application/pdf", assetSha256), "asset-bytes-");
         assetService.complete(owner.user().id(), assetIntent.assetId());
         SourceView source = sourceService.create(owner.user().id(), new SourceCommand(
                 subject.id(), SourceType.FILE, "source.pdf", assetIntent.assetId(), null, null, null));

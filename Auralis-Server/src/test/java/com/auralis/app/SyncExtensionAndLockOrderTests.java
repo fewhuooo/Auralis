@@ -502,6 +502,64 @@ class SyncExtensionAndLockOrderTests {
         }
     }
 
+    @Test
+    void deleteCascadesDeferChangeLogCursorRecordingUntilAfterRelationCleanup() throws Exception {
+        Owner owner = registerOwner("sync-delete-deferral");
+        SubjectView subject1 = subjectService.create(owner.userId(), new SubjectCommand("Math", null, null, "001"));
+        SubjectView subject2 = subjectService.create(owner.userId(), new SubjectCommand("Physics", null, null, "002"));
+        TaskView standaloneTask = taskService.create(owner.userId(), new TaskCommand(
+                subject2.id(), "Standalone Problem Set", null, TaskStatus.TODO, null, null, 30, null, "001"));
+        TaskView cascadedTask = taskService.create(owner.userId(), new TaskCommand(
+                subject1.id(), "Cascaded Problem Set", null, TaskStatus.TODO, null, null, 30, null, "002"));
+        SourceView cascadedSource = sourceService.create(owner.userId(), new SourceCommand(
+                subject1.id(), SourceType.TEXT, "Cascaded Text", null, null, "body", "[]"));
+        KnowledgeBlockView cascadedBlock = knowledgeBlockService.create(owner.userId(), new KnowledgeBlockCommand(
+                subject1.id(), cascadedSource.id(), "Cascaded Block", "Block body", null));
+        NoteView cascadedNote = noteService.create(owner.userId(), new NoteCommand(
+                subject1.id(), null, NoteKind.STANDALONE, "Cascaded Note", "Note body", null));
+
+        relationService.create(owner.userId(), new RelationCommand(
+                RelationNodeType.TASK, standaloneTask.id(), RelationNodeType.SUBJECT, subject2.id(),
+                RelationType.RELATED_TO, "linked-standalone"));
+        relationService.create(owner.userId(), new RelationCommand(
+                RelationNodeType.SOURCE, cascadedSource.id(), RelationNodeType.SUBJECT, subject2.id(),
+                RelationType.RELATED_TO, "linked-source"));
+        relationService.create(owner.userId(), new RelationCommand(
+                RelationNodeType.TASK, cascadedTask.id(), RelationNodeType.SUBJECT, subject2.id(),
+                RelationType.RELATED_TO, "linked-task"));
+        relationService.create(owner.userId(), new RelationCommand(
+                RelationNodeType.KNOWLEDGE_BLOCK, cascadedBlock.id(), RelationNodeType.SUBJECT, subject2.id(),
+                RelationType.RELATED_TO, "linked-block"));
+        relationService.create(owner.userId(), new RelationCommand(
+                RelationNodeType.SUBJECT, subject1.id(), RelationNodeType.SUBJECT, subject2.id(),
+                RelationType.RELATED_TO, "pair"));
+
+        String pullBefore = mockMvc.perform(get("/api/sync/pull")
+                        .header(HttpHeaders.AUTHORIZATION, owner.authorization()))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        String cursorBefore = objectMapper.readTree(pullBefore).path("nextCursor").asText();
+
+        taskService.delete(owner.userId(), standaloneTask.id(), standaloneTask.version());
+        subjectService.delete(owner.userId(), subject1.id(), subject1.version());
+        assertThat(relationService.list(owner.userId(), null, 200).items()).isEmpty();
+
+        String pullAfter = mockMvc.perform(get("/api/sync/pull")
+                        .header(HttpHeaders.AUTHORIZATION, owner.authorization())
+                        .param("cursor", cursorBefore))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        JsonNode changes = objectMapper.readTree(pullAfter).path("changes");
+        List<String> deletedPairs = new ArrayList<>();
+        for (JsonNode entry : changes) {
+            deletedPairs.add(entry.path("resourceType").asText() + ":" + entry.path("mutationType").asText());
+        }
+        assertThat(deletedPairs).containsExactlyInAnyOrder(
+                "TASK:DELETE", "RELATION:DELETE",
+                "SUBJECT:DELETE", "SOURCE:DELETE", "KNOWLEDGE_BLOCK:DELETE", "NOTE:DELETE", "TASK:DELETE",
+                "RELATION:DELETE", "RELATION:DELETE", "RELATION:DELETE", "RELATION:DELETE");
+    }
+
     private String focusBody(UUID clientSessionId, Instant startedAt, Instant endedAt, int durationSeconds, boolean completed) {
         return "{\"clientSessionId\":\"" + clientSessionId + "\",\"taskId\":null,\"startedAt\":\"" + startedAt
                 + "\",\"endedAt\":\"" + endedAt + "\",\"durationSeconds\":" + durationSeconds

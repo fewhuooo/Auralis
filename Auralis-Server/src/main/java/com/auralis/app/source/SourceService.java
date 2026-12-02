@@ -1,6 +1,7 @@
 package com.auralis.app.source;
 
 import com.auralis.app.shared.domain.CoreResourceInsert;
+import com.auralis.app.shared.domain.ResourceChangeDeferral;
 import com.auralis.app.shared.domain.ResourceChangedEvent;
 import com.auralis.app.shared.domain.ResourceDeletedEvent;
 import com.auralis.app.shared.domain.ResourceType;
@@ -16,6 +17,8 @@ import com.auralis.app.source.ParsedDocumentStatus;
 import com.auralis.app.source.internal.persistence.ParsedDocumentRepository;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.event.EventListener;
+import org.springframework.core.Ordered;
+import org.springframework.core.annotation.Order;
 import org.springframework.data.domain.PageRequest;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -74,13 +77,17 @@ public class SourceService {
 
     @Transactional(noRollbackFor = DomainException.class)
     public SourceView create(UUID userId, UUID sourceId, SourceCommand command) {
+        if (command == null || command.subjectId() == null) {
+            throw new DomainException("VALIDATION_FAILED", "subjectId is required");
+        }
+        String title = requiredTitle(command.title());
         subjectLockCoordinator.lockSubjects(userId, List.of(command.subjectId()));
         ValidatedSource data = validate(userId, command);
         SourceIngestionStatus initialStatus = data.type() == SourceType.FILE
                 ? SourceIngestionStatus.AWAITING_CLIENT
                 : SourceIngestionStatus.PENDING;
         SourceEntity entity = resourceInsert.insert("sources", new SourceEntity(
-                sourceId, userId, data.type(), command.subjectId(), requiredTitle(command.title()),
+                sourceId, userId, data.type(), command.subjectId(), title,
                 data.assetId(), data.originUrl(), data.rawText(), command.outline(), initialStatus));
         SourceView result = view(entity);
         enqueueServerOwnedIngestionJob(userId, result);
@@ -223,6 +230,10 @@ public class SourceService {
 
     @Transactional(noRollbackFor = DomainException.class)
     public SourceView update(UUID userId, UUID id, long baseVersion, SourceCommand command) {
+        if (command == null || command.subjectId() == null) {
+            throw new DomainException("VALIDATION_FAILED", "subjectId is required");
+        }
+        String title = requiredTitle(command.title());
         UUID currentSubjectId = ownerSubjectIdForMutation(userId, id);
         List<UUID> ownerSubjectIds = new ArrayList<>();
         ownerSubjectIds.add(currentSubjectId);
@@ -253,7 +264,7 @@ public class SourceService {
                 ? (requiresClientParsing ? SourceIngestionStatus.AWAITING_CLIENT : entity.getIngestionStatus())
                 : SourceIngestionStatus.PENDING;
         entity.update(
-                data.type(), command.subjectId(), requiredTitle(command.title()), data.assetId(),
+                data.type(), command.subjectId(), title, data.assetId(),
                 data.originUrl(), data.rawText(), command.outline(), nextStatus,
                 ingestionInputChanged);
         SourceView result = view(sourceRepository.saveAndFlush(entity));
@@ -267,14 +278,20 @@ public class SourceService {
         UUID subjectId = ownerSubjectIdForMutation(userId, id);
         subjectLockCoordinator.lockSubjects(userId, List.of(subjectId));
         SourceEntity entity = activeForUpdate(userId, id);
+        if (!Objects.equals(entity.getSubjectId(), subjectId)) {
+            throw new DomainException("RESOURCE_VERSION_CONFLICT", "Source subject changed while being deleted");
+        }
         requireVersion(entity, baseVersion);
-        entity.softDelete();
-        sourceRepository.saveAndFlush(entity);
-        publishChange(userId, view(entity), "DELETE");
-        eventPublisher.publishEvent(new ResourceDeletedEvent(userId, ResourceType.SOURCE, id));
+        ResourceChangeDeferral.defer(() -> {
+            entity.softDelete();
+            sourceRepository.saveAndFlush(entity);
+            publishChange(userId, view(entity), "DELETE");
+            eventPublisher.publishEvent(new ResourceDeletedEvent(userId, ResourceType.SOURCE, id));
+        });
     }
 
     @EventListener
+    @Order(Ordered.LOWEST_PRECEDENCE - 1)
     @Transactional
     public void onSubjectDeleted(ResourceDeletedEvent event) {
         if (event.resourceType() != ResourceType.SUBJECT) {
@@ -336,6 +353,9 @@ public class SourceService {
         UUID subjectId = ownerSubjectIdForMutation(userId, id);
         subjectLockCoordinator.lockSubjects(userId, List.of(subjectId));
         SourceEntity entity = activeForUpdate(userId, id);
+        if (!Objects.equals(entity.getSubjectId(), subjectId)) {
+            throw new DomainException("RESOURCE_VERSION_CONFLICT", "Source subject changed while being reingested");
+        }
         requireActive(entity);
         requireVersion(entity, baseVersion);
         if (entity.getType() == SourceType.FILE) {
@@ -402,6 +422,9 @@ public class SourceService {
         UUID subjectId = ownerSubjectIdForMutation(userId, id);
         subjectLockCoordinator.lockSubjects(userId, List.of(subjectId));
         SourceEntity entity = activeForUpdate(userId, id);
+        if (!Objects.equals(entity.getSubjectId(), subjectId)) {
+            throw new DomainException("RESOURCE_VERSION_CONFLICT", "Source subject changed while being reingested");
+        }
         requireActive(entity);
         SourceIngestionStatus previousStatus = entity.getIngestionStatus();
         String previousErrorCode = entity.getSafeErrorCode();
@@ -444,7 +467,9 @@ public class SourceService {
         if (subjectId.isEmpty() || !subjectLockCoordinator.lockSubjectIfActive(userId, subjectId.get())) {
             return null;
         }
-        return sourceRepository.findForUpdateByIdAndUserIdAndDeletedAtIsNull(id, userId).orElse(null);
+        return sourceRepository.findForUpdateByIdAndUserIdAndDeletedAtIsNull(id, userId)
+                .filter(entity -> Objects.equals(entity.getSubjectId(), subjectId.get()))
+                .orElse(null);
     }
 
     private ValidatedSource validate(UUID userId, SourceCommand command) {
@@ -493,7 +518,11 @@ public class SourceService {
                     || "https".equalsIgnoreCase(uri.getScheme())) || uri.getHost() == null) {
                 throw new DomainException("VALIDATION_FAILED", "originUrl must be an HTTP or HTTPS URL");
             }
-            return uri.toString();
+            String normalized = uri.toString();
+            if (normalized.length() > 2048) {
+                throw new DomainException("VALIDATION_FAILED", "originUrl must be at most 2048 characters");
+            }
+            return normalized;
         } catch (URISyntaxException exception) {
             throw new DomainException("VALIDATION_FAILED", "originUrl is invalid");
         }
@@ -503,7 +532,11 @@ public class SourceService {
         if (value == null || value.isBlank()) {
             throw new DomainException("VALIDATION_FAILED", "title is required");
         }
-        return value.trim();
+        String trimmed = value.trim();
+        if (trimmed.length() > 240) {
+            throw new DomainException("VALIDATION_FAILED", "title must be at most 240 characters");
+        }
+        return trimmed;
     }
 
     private SourceEntity active(UUID userId, UUID id) {

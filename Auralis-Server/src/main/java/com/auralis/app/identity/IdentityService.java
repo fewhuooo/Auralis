@@ -419,7 +419,10 @@ public class IdentityService {
         userRepository.findForUpdateById(userId).orElseThrow(this::resourceNotFound);
         RefreshSessionEntity session = refreshSessionRepository.findByIdAndUserId(sessionId, userId)
                 .orElseThrow(this::resourceNotFound);
-        refreshSessionRepository.revokeActiveDeviceSessions(userId, session.getServerDeviceId(), clock.instant());
+        Instant now = clock.instant();
+        refreshSessionRepository.revokeActiveDeviceSessions(userId, session.getServerDeviceId(), now);
+        deviceRepository.findByIdAndUserId(session.getServerDeviceId(), userId)
+                .ifPresent(device -> device.revoke(now));
     }
 
     @Transactional
@@ -430,6 +433,9 @@ public class IdentityService {
                 .filter(session -> !session.getServerDeviceId().equals(currentDeviceId))
                 .filter(session -> !session.isRotatedOrRevoked() && !session.isExpired(now))
                 .forEach(session -> session.revoke(now));
+        deviceRepository.findAllByUserIdOrderByLastActiveAtDesc(userId).stream()
+                .filter(device -> !device.getId().equals(currentDeviceId) && device.getRevokedAt() == null)
+                .forEach(device -> device.revoke(now));
     }
 
     @Transactional(readOnly = true)

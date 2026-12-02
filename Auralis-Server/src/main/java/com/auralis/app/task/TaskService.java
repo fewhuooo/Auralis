@@ -3,6 +3,7 @@ package com.auralis.app.task;
 import com.auralis.app.identity.IdentityService;
 import com.auralis.app.shared.error.DomainException;
 import com.auralis.app.shared.domain.CoreResourceInsert;
+import com.auralis.app.shared.domain.ResourceChangeDeferral;
 import com.auralis.app.shared.domain.ResourceDeletedEvent;
 import com.auralis.app.shared.domain.ResourceChangedEvent;
 import com.auralis.app.shared.domain.ResourceType;
@@ -11,6 +12,8 @@ import com.auralis.app.shared.pagination.CursorCodec;
 import com.auralis.app.shared.pagination.CursorPage;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.event.EventListener;
+import org.springframework.core.Ordered;
+import org.springframework.core.annotation.Order;
 import org.springframework.data.domain.PageRequest;
 import com.auralis.app.task.internal.persistence.TaskEntity;
 import com.auralis.app.task.internal.persistence.TaskRepository;
@@ -155,13 +158,16 @@ public class TaskService {
             throw new DomainException("RESOURCE_VERSION_CONFLICT", "Task subject changed while being deleted");
         }
         requireVersion(entity, baseVersion);
-        entity.softDelete();
-        taskRepository.saveAndFlush(entity);
-        publishChange(userId, view(entity), "DELETE");
-        eventPublisher.publishEvent(new ResourceDeletedEvent(userId, ResourceType.TASK, id));
+        ResourceChangeDeferral.defer(() -> {
+            entity.softDelete();
+            taskRepository.saveAndFlush(entity);
+            publishChange(userId, view(entity), "DELETE");
+            eventPublisher.publishEvent(new ResourceDeletedEvent(userId, ResourceType.TASK, id));
+        });
     }
 
     @EventListener
+    @Order(Ordered.LOWEST_PRECEDENCE - 1)
     @Transactional
     public void onSubjectDeleted(ResourceDeletedEvent event) {
         if (event.resourceType() != ResourceType.SUBJECT) {

@@ -99,4 +99,15 @@ class GlobalExceptionHandlerTests {
         assertThat(response.getBody().resetAt()).isNull();
         assertThat(response.getBody().detail()).doesNotContain("sensitive", "executor");
     }
+
+    @Test
+    void mapsServiceUnavailableDomainExceptionTo503() {
+        var request = new MockHttpServletRequest("POST", "/api/assets/upload-intents");
+        var response = new GlobalExceptionHandler().handleDomain(
+                new DomainException("SERVICE_UNAVAILABLE", "Object storage is unavailable"), request);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+        assertThat(response.getHeaders().getContentType()).isEqualTo(MediaType.APPLICATION_PROBLEM_JSON);
+        assertThat(response.getBody().code()).isEqualTo("SERVICE_UNAVAILABLE");
+    }
 }

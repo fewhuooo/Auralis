@@ -61,6 +61,16 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 @Import(SourceAssetRelationServiceTests.StorageConfiguration.class)
 class SourceAssetRelationServiceTests {
 
+    private static final String DEFAULT_20_SHA256 = sha256Hex("01234567890123456789".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+
+    private static String sha256Hex(byte[] bytes) {
+        try {
+            return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes));
+        } catch (java.security.NoSuchAlgorithmException exception) {
+            throw new IllegalStateException(exception);
+        }
+    }
+
     @Autowired
     private IdentityService identityService;
 
@@ -133,11 +143,11 @@ class SourceAssetRelationServiceTests {
     void assetCompletionUsesServerSideObjectMetadataBeforeReady() {
         var owner = register("asset");
         var intent = assetService.createUploadIntent(owner.user().id(), new AssetUploadIntentCommand(
-                0L, UUID.randomUUID(), "notes.md", 20L, "text/markdown", "a".repeat(64)));
+                0L, UUID.randomUUID(), "notes.md", 20L, "text/markdown", DEFAULT_20_SHA256));
         String objectKey = assetRepository.findByIdAndUserId(intent.assetId(), owner.user().id())
                 .orElseThrow()
                 .getObjectKey();
-        assetStorage.put(objectKey, new AssetStoragePort.ObjectMetadata(20L, "text/markdown", "a".repeat(64)));
+        assetStorage.put(objectKey, new AssetStoragePort.ObjectMetadata(20L, "text/markdown", DEFAULT_20_SHA256));
 
         var ready = assetService.complete(owner.user().id(), intent.assetId());
         assertThat(ready.uploadStatus()).isEqualTo(AssetUploadStatus.READY);
@@ -153,7 +163,7 @@ class SourceAssetRelationServiceTests {
         var owner = register("asset-idempotent");
         UUID clientImportId = UUID.randomUUID();
         var command = new AssetUploadIntentCommand(
-                0L, clientImportId, "notes.pdf", 20L, "application/pdf", "a".repeat(64));
+                0L, clientImportId, "notes.pdf", 20L, "application/pdf", DEFAULT_20_SHA256);
 
         var first = assetService.createUploadIntent(owner.user().id(), command);
         var replay = assetService.createUploadIntent(owner.user().id(), command);
@@ -170,10 +180,10 @@ class SourceAssetRelationServiceTests {
         var owner = register("asset-idempotent-conflict");
         UUID clientImportId = UUID.randomUUID();
         assetService.createUploadIntent(owner.user().id(), new AssetUploadIntentCommand(
-                0L, clientImportId, "notes.pdf", 20L, "application/pdf", "a".repeat(64)));
+                0L, clientImportId, "notes.pdf", 20L, "application/pdf", DEFAULT_20_SHA256));
 
         assertThatThrownBy(() -> assetService.createUploadIntent(owner.user().id(), new AssetUploadIntentCommand(
-                0L, clientImportId, "renamed.pdf", 20L, "application/pdf", "a".repeat(64))))
+                0L, clientImportId, "renamed.pdf", 20L, "application/pdf", DEFAULT_20_SHA256)))
                 .isInstanceOf(DomainException.class)
                 .satisfies(error -> assertThat(((DomainException) error).code()).isEqualTo("MUTATION_REJECTED"));
     }
@@ -183,7 +193,7 @@ class SourceAssetRelationServiceTests {
         var owner = register("asset-idempotent-retry");
         UUID clientImportId = UUID.randomUUID();
         var command = new AssetUploadIntentCommand(
-                0L, clientImportId, "notes.pdf", 20L, "application/pdf", "a".repeat(64));
+                0L, clientImportId, "notes.pdf", 20L, "application/pdf", DEFAULT_20_SHA256);
         var first = assetService.createUploadIntent(owner.user().id(), command);
         assertThatThrownBy(() -> assetService.complete(owner.user().id(), first.assetId()))
                 .isInstanceOf(DomainException.class)
@@ -204,7 +214,7 @@ class SourceAssetRelationServiceTests {
         var owner = register("asset-idempotent-signer-failure");
         UUID clientImportId = UUID.randomUUID();
         var command = new AssetUploadIntentCommand(
-                0L, clientImportId, "notes.pdf", 20L, "application/pdf", "a".repeat(64));
+                0L, clientImportId, "notes.pdf", 20L, "application/pdf", DEFAULT_20_SHA256);
         assetStorage.failNextIntent();
 
         assertThatThrownBy(() -> assetService.createUploadIntent(owner.user().id(), command))
@@ -223,12 +233,12 @@ class SourceAssetRelationServiceTests {
         var owner = register("asset-idempotent-ready");
         UUID clientImportId = UUID.randomUUID();
         var command = new AssetUploadIntentCommand(
-                0L, clientImportId, "notes.pdf", 20L, "application/pdf", "a".repeat(64));
+                0L, clientImportId, "notes.pdf", 20L, "application/pdf", DEFAULT_20_SHA256);
         var first = assetService.createUploadIntent(owner.user().id(), command);
         String objectKey = assetRepository.findByIdAndUserId(first.assetId(), owner.user().id())
                 .orElseThrow()
                 .getObjectKey();
-        assetStorage.put(objectKey, new AssetStoragePort.ObjectMetadata(20L, "application/pdf", "a".repeat(64)));
+        assetStorage.put(objectKey, new AssetStoragePort.ObjectMetadata(20L, "application/pdf", DEFAULT_20_SHA256));
         assetService.complete(owner.user().id(), first.assetId());
 
         var replay = assetService.createUploadIntent(owner.user().id(), command);
@@ -244,7 +254,7 @@ class SourceAssetRelationServiceTests {
         var secondOwner = register("asset-idempotent-owner-two");
         UUID clientImportId = UUID.randomUUID();
         var command = new AssetUploadIntentCommand(
-                0L, clientImportId, "notes.pdf", 20L, "application/pdf", "a".repeat(64));
+                0L, clientImportId, "notes.pdf", 20L, "application/pdf", DEFAULT_20_SHA256);
 
         var first = assetService.createUploadIntent(firstOwner.user().id(), command);
         var second = assetService.createUploadIntent(secondOwner.user().id(), command);
@@ -257,7 +267,7 @@ class SourceAssetRelationServiceTests {
         var owner = register("asset-idempotent-concurrent");
         UUID clientImportId = UUID.randomUUID();
         var command = new AssetUploadIntentCommand(
-                0L, clientImportId, "notes.pdf", 20L, "application/pdf", "a".repeat(64));
+                0L, clientImportId, "notes.pdf", 20L, "application/pdf", DEFAULT_20_SHA256);
         var executor = Executors.newFixedThreadPool(2);
         try {
             var first = executor.submit(() -> assetService.createUploadIntent(owner.user().id(), command));
@@ -469,7 +479,9 @@ class SourceAssetRelationServiceTests {
     }
 
     static class TestAssetStorage implements AssetStoragePort {
+        private static final byte[] DEFAULT_20_BYTES = "01234567890123456789".getBytes(java.nio.charset.StandardCharsets.UTF_8);
         private final Map<String, ObjectMetadata> objects = new HashMap<>();
+        private final Map<String, byte[]> contents = new HashMap<>();
         private boolean failNextIntent;
 
         @Override
@@ -498,20 +510,27 @@ class SourceAssetRelationServiceTests {
 
         @Override
         public InputStream openObject(String objectKey) {
-            return new ByteArrayInputStream(new byte[0]);
+            return new ByteArrayInputStream(contents.getOrDefault(objectKey, DEFAULT_20_BYTES));
         }
 
         @Override
         public void deleteObject(String objectKey) {
             objects.remove(objectKey);
+            contents.remove(objectKey);
         }
 
         void put(String objectKey, ObjectMetadata metadata) {
             objects.put(objectKey, metadata);
         }
 
+        void put(String objectKey, ObjectMetadata metadata, byte[] bytes) {
+            objects.put(objectKey, metadata);
+            contents.put(objectKey, bytes.clone());
+        }
+
         void clear() {
             objects.clear();
+            contents.clear();
         }
 
         void failNextIntent() {

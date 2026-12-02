@@ -424,6 +424,12 @@ class AuthControllerTests {
         assertThat(remoteRotated.path("sessionId").asText()).isNotEqualTo(listedRemoteId);
         mockMvc.perform(delete("/api/auth/sessions/{id}", listedRemoteId).header(HttpHeaders.AUTHORIZATION, callerAccess))
                 .andExpect(status().isNoContent());
+        UUID userId = UUID.fromString(caller.path("user").path("id").asText());
+        UUID remoteDeviceId = UUID.fromString(remote.path("serverDeviceId").asText());
+        assertThatThrownBy(() -> identityService.requireActiveDevice(userId, remoteDeviceId))
+                .isInstanceOf(IdentityException.class)
+                .extracting(error -> ((IdentityException) error).code())
+                .isEqualTo("FORBIDDEN");
         mockMvc.perform(post("/api/auth/refresh").contentType(MediaType.APPLICATION_JSON)
                         .content("{\"refreshToken\":\"" + remoteRotated.path("tokens").path("refreshToken").asText() + "\"}"))
                 .andExpect(status().isUnauthorized());
@@ -434,8 +440,13 @@ class AuthControllerTests {
                 .andExpect(jsonPath("$.items[0].current").value(true));
 
         JsonNode remoteNewLogin = login("alice", "browser-2");
+        identityService.requireActiveDevice(userId, remoteDeviceId);
         mockMvc.perform(delete("/api/auth/sessions/others").header(HttpHeaders.AUTHORIZATION, callerAccess))
                 .andExpect(status().isNoContent());
+        assertThatThrownBy(() -> identityService.requireActiveDevice(userId, remoteDeviceId))
+                .isInstanceOf(IdentityException.class)
+                .extracting(error -> ((IdentityException) error).code())
+                .isEqualTo("FORBIDDEN");
         mockMvc.perform(post("/api/auth/refresh").contentType(MediaType.APPLICATION_JSON)
                         .content("{\"refreshToken\":\"" + remoteNewLogin.path("tokens").path("refreshToken").asText() + "\"}"))
                 .andExpect(status().isUnauthorized());
@@ -804,7 +815,7 @@ class AuthControllerTests {
         JsonNode alice = register("alice", "delete-late-write", "Alice's browser");
         UUID userId = UUID.fromString(alice.path("user").path("id").asText());
         AssetUploadIntentCommand command = new AssetUploadIntentCommand(
-                0, UUID.randomUUID(), "late-write.bin", 4, "application/octet-stream", null);
+                0, UUID.randomUUID(), "late-write.txt", 4, "text/plain", null);
         inMemoryAssetStorage.blockNextUploadIntent();
         try (ExecutorService executor = Executors.newFixedThreadPool(2)) {
             Future<?> upload = executor.submit(() -> assetService.createUploadIntent(userId, command));

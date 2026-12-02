@@ -1,5 +1,6 @@
 package com.auralis.app.sync;
 
+import com.auralis.app.shared.domain.ResourceChangeDeferral;
 import com.auralis.app.shared.domain.ResourceChangedEvent;
 import com.auralis.app.shared.domain.ResourceChangeRecordedEvent;
 import org.springframework.context.ApplicationEventPublisher;
@@ -19,6 +20,10 @@ public class ChangeLogEventListener {
 
     @EventListener
     public void onResourceChanged(ResourceChangedEvent event) {
+        ResourceChangeDeferral.runOrDefer(() -> recordNow(event));
+    }
+
+    private void recordNow(ResourceChangedEvent event) {
         var entry = changeLogService.record(
                 event.userId(),
                 SyncResourceType.valueOf(event.resourceType().name()),

@@ -898,6 +898,60 @@ class ReviewLifecycleServiceTests {
         assertThat(changes.path("items").get(0).path("history").path("state").path("needsLearning").booleanValue()).isFalse();
     }
 
+    @Test
+    void idempotentCommandReplaySucceedsAfterTitleEditOrSoftDeleteWhileContentEditConflicts() throws Exception {
+        Owner owner = owner("replay-after-block-change");
+        UUID subjectId = subjectService.create(owner.userId(), new SubjectCommand(
+                "Replay Subject", null, null, "001")).id();
+        var block = knowledgeBlockService.create(owner.userId(), new KnowledgeBlockCommand(
+                subjectId, null, "Replay Block", "initial content", null));
+
+        UUID commandId = UUID.randomUUID();
+        var originalRequest = learningCompletion(commandId, block.id(), block.version(), 0, "initial content", null);
+        JsonNode initialReceipt = postCommand(owner, "/api/reviews/lifecycle/learning-completions",
+                objectMapper.writeValueAsString(originalRequest));
+
+        // Title-only edit (version bumps while contentHash matches) -> same clientCommandId replays original receipt
+        var renamed = knowledgeBlockService.update(owner.userId(), block.id(), block.version(), new KnowledgeBlockCommand(
+                subjectId, null, "Renamed Replay Block", "initial content", null));
+        JsonNode replayAfterTitleEdit = postCommand(owner, "/api/reviews/lifecycle/learning-completions",
+                objectMapper.writeValueAsString(originalRequest));
+        assertThat(replayAfterTitleEdit.path("commandId")).isEqualTo(initialReceipt.path("commandId"));
+
+        // Different commandId with stale block version fails with conflict
+        var conflictRequest = learningCompletion(UUID.randomUUID(), block.id(), block.version(), 0, "initial content", null);
+        mockMvc.perform(post("/api/reviews/lifecycle/learning-completions")
+                        .header("Authorization", owner.authorization())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(conflictRequest)))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("RESOURCE_VERSION_CONFLICT"));
+
+        // Content edit changes contentHash -> old clientCommandId fails with conflict while block is active
+        var edited = knowledgeBlockService.update(owner.userId(), block.id(), renamed.version(), new KnowledgeBlockCommand(
+                subjectId, null, "Renamed Replay Block", "edited content", null));
+        mockMvc.perform(post("/api/reviews/lifecycle/learning-completions")
+                        .header("Authorization", owner.authorization())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(originalRequest)))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("RESOURCE_VERSION_CONFLICT"));
+
+        // Soft-delete block -> same clientCommandId replays original receipt instead of 404 while new commandId fails 404
+        knowledgeBlockService.delete(owner.userId(), edited.id(), edited.version());
+        JsonNode replayAfterDelete = postCommand(owner, "/api/reviews/lifecycle/learning-completions",
+                objectMapper.writeValueAsString(originalRequest));
+        assertThat(replayAfterDelete.path("commandId")).isEqualTo(initialReceipt.path("commandId"));
+
+        var newAfterDelete = learningCompletion(UUID.randomUUID(), block.id(), edited.version(), 0, "edited content", null);
+        mockMvc.perform(post("/api/reviews/lifecycle/learning-completions")
+                        .header("Authorization", owner.authorization())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(newAfterDelete)))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("RESOURCE_NOT_FOUND"));
+    }
+
     private JsonNode postCommand(Owner owner, String path, String json) throws Exception {
         String body = mockMvc.perform(post(path)
                         .header("Authorization", owner.authorization())

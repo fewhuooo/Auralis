@@ -44,6 +44,6 @@ public class UnavailableAssetStorage implements AssetStoragePort {
     }
 
     private DomainException unavailable() {
-        return new DomainException("MUTATION_REJECTED", "Object storage is not configured");
+        return new DomainException("SERVICE_UNAVAILABLE", "Object storage is not configured");
     }
 }

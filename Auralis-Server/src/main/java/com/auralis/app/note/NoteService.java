@@ -3,6 +3,7 @@ package com.auralis.app.note;
 import com.auralis.app.note.internal.persistence.NoteEntity;
 import com.auralis.app.note.internal.persistence.NoteRepository;
 import com.auralis.app.shared.domain.CoreResourceInsert;
+import com.auralis.app.shared.domain.ResourceChangeDeferral;
 import com.auralis.app.shared.domain.ResourceChangedEvent;
 import com.auralis.app.shared.domain.ResourceDeletedEvent;
 import com.auralis.app.shared.domain.ResourceType;
@@ -11,6 +12,8 @@ import com.auralis.app.source.SourceService;
 import com.auralis.app.subject.SubjectLockCoordinator;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.event.EventListener;
+import org.springframework.core.Ordered;
+import org.springframework.core.annotation.Order;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -138,14 +141,20 @@ public class NoteService {
         UUID subjectId = ownerSubjectIdForMutation(userId, id);
         subjectLockCoordinator.lockSubjects(userId, List.of(subjectId));
         NoteEntity entity = activeForUpdate(userId, id);
+        if (!Objects.equals(entity.getSubjectId(), subjectId)) {
+            throw new DomainException("RESOURCE_VERSION_CONFLICT", "Note subject changed while being deleted");
+        }
         requireVersion(entity, baseVersion);
-        entity.softDelete();
-        noteRepository.saveAndFlush(entity);
-        publishChange(userId, view(entity), "DELETE");
-        eventPublisher.publishEvent(new ResourceDeletedEvent(userId, ResourceType.NOTE, id));
+        ResourceChangeDeferral.defer(() -> {
+            entity.softDelete();
+            noteRepository.saveAndFlush(entity);
+            publishChange(userId, view(entity), "DELETE");
+            eventPublisher.publishEvent(new ResourceDeletedEvent(userId, ResourceType.NOTE, id));
+        });
     }
 
     @EventListener
+    @Order(Ordered.LOWEST_PRECEDENCE - 1)
     @Transactional
     public void onSubjectDeleted(ResourceDeletedEvent event) {
         if (event.resourceType() != ResourceType.SUBJECT) {

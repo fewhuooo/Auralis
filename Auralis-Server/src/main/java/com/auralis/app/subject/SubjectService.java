@@ -3,6 +3,7 @@ package com.auralis.app.subject;
 import com.auralis.app.identity.IdentityService;
 import com.auralis.app.shared.error.DomainException;
 import com.auralis.app.shared.domain.CoreResourceInsert;
+import com.auralis.app.shared.domain.ResourceChangeDeferral;
 import com.auralis.app.shared.domain.ResourceDeletedEvent;
 import com.auralis.app.shared.domain.ResourceChangedEvent;
 import com.auralis.app.shared.domain.ResourceType;
@@ -134,10 +135,12 @@ public class SubjectService {
         SubjectEntity entity = mutable(userId, id);
         requireActive(entity);
         requireVersion(entity, baseVersion);
-        entity.softDelete();
-        subjectRepository.saveAndFlush(entity);
-        publishChange(userId, view(entity), "DELETE");
-        eventPublisher.publishEvent(new ResourceDeletedEvent(userId, ResourceType.SUBJECT, id));
+        ResourceChangeDeferral.defer(() -> {
+            entity.softDelete();
+            subjectRepository.saveAndFlush(entity);
+            publishChange(userId, view(entity), "DELETE");
+            eventPublisher.publishEvent(new ResourceDeletedEvent(userId, ResourceType.SUBJECT, id));
+        });
     }
 
     @Transactional(noRollbackFor = DomainException.class)

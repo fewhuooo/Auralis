@@ -1,6 +1,7 @@
 package com.auralis.app.sync;
 
 import tools.jackson.databind.ObjectMapper;
+import com.auralis.app.shared.error.DomainException;
 import com.auralis.app.shared.security.AuthenticatedUser;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
@@ -30,7 +31,10 @@ public class SyncController {
     public SyncDtos.PushResponse push(
             @AuthenticationPrincipal AuthenticatedUser principal,
             @Valid @RequestBody SyncDtos.PushRequest request) {
-        var results = syncService.push(principal.userId(), request.serverDeviceId(), request.toMutations())
+        if (!principal.serverDeviceId().equals(request.serverDeviceId())) {
+            throw new DomainException("FORBIDDEN", "Sync device does not match authenticated device");
+        }
+        var results = syncService.push(principal.userId(), principal.serverDeviceId(), request.toMutations())
                 .stream().map(this::toResponse).toList();
         String cursor = syncService.latestCursor(principal.userId()).encode();
         return new SyncDtos.PushResponse(results, cursor);

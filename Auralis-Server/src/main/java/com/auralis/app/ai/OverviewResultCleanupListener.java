@@ -3,6 +3,8 @@ package com.auralis.app.ai;
 import com.auralis.app.shared.domain.ResourceDeletedEvent;
 import com.auralis.app.shared.domain.ResourceType;
 import org.springframework.context.event.EventListener;
+import org.springframework.core.Ordered;
+import org.springframework.core.annotation.Order;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
@@ -20,6 +22,7 @@ public class OverviewResultCleanupListener {
     }
 
     @EventListener
+    @Order(Ordered.LOWEST_PRECEDENCE - 1)
     @Transactional
     public void onResourceDeleted(ResourceDeletedEvent event) {
         if (event.resourceType() != ResourceType.SUBJECT && event.resourceType() != ResourceType.SOURCE) return;
