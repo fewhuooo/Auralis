@@ -1,6 +1,6 @@
 # Auralis 数据库与端侧数据契约
 
-### 2026-12-02 V47–V49 统一同步序列与端侧 `@auralis/local-core` Schema v16（Clean-Break）
+### 2026-12-02 V47–V49 统一同步序列与端侧 `@auralis/local-core` Schema v16
 
 - **服务端 Flyway V47–V49 与 PG17 并发控制**：
   - `V47__notes_and_sync_resource.sql`、`V48__task_location_and_optional_subject.sql` 引入 `notes`（纳入 Core Sync `NOTE` 资源）以及可空 `subject_id` 与任务 `location`。
@@ -8,7 +8,7 @@
   - PostgreSQL 17 下，`IdentityService.lockUserForScheduling` / `lockActiveUserForStorage` 使用 `FOR NO KEY UPDATE`（替代 `FOR UPDATE`），防止用户行锁与子表外键 `FOR KEY SHARE` 检查发生锁序死锁；`AiUsageGuard` 与 `OverviewResultService` 只读路径使用 `REPEATABLE_READ` 快照隔离。
 - **共享端侧内核与 Schema v16（`packages/local-core/src/schema.ts`）**：
   - 端侧本地库升级至 **schema v16**（`LOCAL_CORE_SCHEMA_VERSION = 16`），以与领域 DTO 1:1 对齐的规范化结构表 `subjects`（`icon_key` / `sort_key`）、`sources`、`knowledge_blocks`（`color_override`）、`tasks`（`description` / `scheduled_at` / `due_at` / `duration_minutes` / `location` / `sort_key`）、`notes`（`source_id` / `note_kind` / `source_ingestion_revision` / `content_markdown`）、`relations`（`label` 与端点索引 `idx_relations_endpoints`）、`assets`、`review_states`、`review_lifecycle_reviews`、`review_lifecycle_commands`、`focus_sessions` 承接端侧投影，并在 `sync_metadata` 维护 `focus_sync_seq` 与 `review_sync_seq` 游标；同时配置 `idx_local_mutations_resource_status` 与 `idx_overview_sync_outbox_scope` 组合索引，扩展 `local_mutations`、`local_review_intents`、`ai_overview_cache`、`overview_sync_states`、`overview_sync_outbox`、`document_processing_jobs`、`local_asset_files`、`local_asset_sync_jobs`、`local_source_drafts`、`local_parsed_documents` 与 `pomodoro_timer_state`。
-  - **Clean-Break 策略**：放弃 PC 浏览器 `localstorage` 降级分支；启动检测到 `< 16` 版本或存在 v14/v15 旧表时，按当前实现丢弃旧结构表并清空 `sync_metadata`、`local_mutations`、`local_review_intents`、`local_source_drafts`、`local_asset_sync_jobs`、`local_parsed_documents`、`document_processing_jobs`、`pomodoro_timer_state`、`ai_overview_cache`、`overview_sync_states`、`overview_sync_outbox`，再以 `LOCAL_CORE_SCHEMA_VERSION = 16` 重建（待后续同步重建结构化镜像）。范围查询与排序时间戳列统一写规范化 UTC ISO-8601（同时保留实体 `deletedAt` 及 `reviewRepository` 扩展时间戳原值回环）；统计与检索统一由共享包 `@auralis/local-core` 的 `LocalQueryService` 在端侧 SQLite 上执行。
+  - **纯 v16 初始化策略（无旧版运行时迁移）**：放弃 PC 浏览器 `localstorage` 降级分支；`createStructuredLocalSchema` 仅以幂等的 `CREATE TABLE/INDEX IF NOT EXISTS` 初始化或核对 v16 表与索引，并在 `local_schema_migrations` 记录版本 `16`，不再在正常运行路径包含 `< v16`（v14/v15）旧表探测、丢表清理或列兼容迁移逻辑；历史 `< v16` 本地 `auralis.db` 需手动删除，重启后由云端同步重建结构化镜像。范围查询与排序时间戳列统一写规范化 UTC ISO-8601（同时保留实体 `deletedAt` 及 `reviewRepository` 扩展时间戳原值回环）；统计与检索统一由共享包 `@auralis/local-core` 的 `LocalQueryService` 在端侧 SQLite 上执行。
 
 ### 2026-11-16 当前格式初始化与兼容分支收口
 

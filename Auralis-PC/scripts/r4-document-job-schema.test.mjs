@@ -20,23 +20,21 @@ const { createRawTestSqlite, createTestSqlDatabase } = await import('./helpers/s
 const { DocumentProcessingJobRepository } = await import('../src/services/localRepository.ts')
 const { createVersionedLocalSchema, LOCAL_SCHEMA_VERSION } = await import('../src/services/localSchema.ts')
 
-test('legacy schema upgrades to the current local asset, document and overview sync schema', async () => {
+test('createVersionedLocalSchema initializes local asset, document and overview sync schema', async () => {
   const sqlite = createRawTestSqlite()
   try {
-    await sqlite.execute('CREATE TABLE local_schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)')
-    await sqlite.execute('INSERT INTO local_schema_migrations (version, applied_at) VALUES ($1, $2)', [2, '2026-08-20T00:00:00.000Z'])
-
     await createVersionedLocalSchema(sqlite)
 
     const table = sqlite.raw.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'document_processing_jobs'").get()
     assert.ok(table)
     const versions = sqlite.raw.prepare('SELECT version FROM local_schema_migrations ORDER BY version').all().map((row) => row.version)
-    assert.deepEqual(versions, [2, LOCAL_SCHEMA_VERSION])
+    assert.deepEqual(versions, [LOCAL_SCHEMA_VERSION])
     const columns = sqlite.raw.prepare('PRAGMA table_info(document_processing_jobs)').all().map((row) => row.name)
     assert.ok(columns.includes('payload_receipt_json'))
     assert.ok(sqlite.raw.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'ai_overview_cache'").get())
     assert.ok(sqlite.raw.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'overview_sync_outbox'").get())
     assert.ok(sqlite.raw.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'overview_sync_states'").get())
+    assert.ok(sqlite.raw.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'local_asset_files'").get())
   } finally {
     sqlite.close()
   }

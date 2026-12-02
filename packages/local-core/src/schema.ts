@@ -61,40 +61,6 @@ export const LOCAL_PARSED_DOCUMENT_PHASES = [
   'CORRUPT',
 ] as const
 
-const LEGACY_V14_TABLES = [
-  'local_resource_records',
-  'local_review_records',
-  'pomodoro_focus_sessions',
-] as const
-
-const STRUCTURED_V16_TABLES = [
-  'sync_metadata',
-  'subjects',
-  'sources',
-  'knowledge_blocks',
-  'tasks',
-  'notes',
-  'relations',
-  'assets',
-  'review_states',
-  'review_lifecycle_reviews',
-  'review_lifecycle_commands',
-  'focus_sessions',
-] as const
-
-const CLEAN_BREAK_WIPE_TABLES = [
-  'local_mutations',
-  'local_review_intents',
-  'local_source_drafts',
-  'local_asset_sync_jobs',
-  'local_parsed_documents',
-  'document_processing_jobs',
-  'pomodoro_timer_state',
-  'ai_overview_cache',
-  'overview_sync_states',
-  'overview_sync_outbox',
-] as const
-
 export const LOCAL_CORE_SCHEMA_SQL: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS local_schema_migrations (
     version INTEGER PRIMARY KEY,
@@ -533,59 +499,7 @@ export const LOCAL_CORE_SCHEMA_SQL: readonly string[] = [
     WHERE server_source_id IS NOT NULL AND server_ingestion_revision IS NOT NULL`,
 ]
 
-async function tableHasColumn(db: LocalSqlDatabase, table: string, column: string): Promise<boolean> {
-  const columns = await db.select<{ name: string }>(`PRAGMA table_info(${table})`)
-  return columns.some((entry) => entry.name === column)
-}
-
 export async function createStructuredLocalSchema(db: LocalSqlDatabase): Promise<void> {
-  await db.execute(
-    `CREATE TABLE IF NOT EXISTS local_schema_migrations (
-      version INTEGER PRIMARY KEY,
-      applied_at TEXT NOT NULL
-    )`,
-  )
-
-  const [appliedRows, tableRows] = await Promise.all([
-    db.select<{ version: number }>('SELECT version FROM local_schema_migrations ORDER BY version'),
-    db.select<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table'"),
-  ])
-  const existingVersions = appliedRows.map((row) => Number(row.version)).filter(Number.isFinite)
-  const existingTables = new Set(tableRows.map((row) => row.name))
-  const hasCurrentVersion = existingVersions.some((version) => version >= LOCAL_CORE_SCHEMA_VERSION)
-  const hasOlderVersion = existingVersions.some((version) => version < LOCAL_CORE_SCHEMA_VERSION)
-  const hasLegacyTables = LEGACY_V14_TABLES.some((table) => existingTables.has(table))
-
-  // Clean-break reset when upgrading from < v16 or encountering pre-v15 tables.
-  if (!hasCurrentVersion && (hasOlderVersion || hasLegacyTables)) {
-    for (const legacyTable of LEGACY_V14_TABLES) {
-      if (existingTables.has(legacyTable)) {
-        await db.execute(`DROP TABLE IF EXISTS ${legacyTable}`)
-      }
-    }
-    for (const table of STRUCTURED_V16_TABLES) {
-      if (existingTables.has(table)) {
-        await db.execute(`DROP TABLE IF EXISTS ${table}`)
-      }
-    }
-    for (const table of CLEAN_BREAK_WIPE_TABLES) {
-      if (existingTables.has(table)) {
-        await db.execute(`DELETE FROM ${table}`)
-      }
-    }
-  } else {
-    if (existingTables.has('sync_metadata')) {
-      const hasFocusSeq = await tableHasColumn(db, 'sync_metadata', 'focus_sync_seq')
-      const hasReviewSeq = await tableHasColumn(db, 'sync_metadata', 'review_sync_seq')
-      if (!hasFocusSeq || !hasReviewSeq) {
-        await db.execute('DROP TABLE IF EXISTS sync_metadata')
-      }
-    }
-    if (existingTables.has('subjects') && !(await tableHasColumn(db, 'subjects', 'sort_key'))) {
-      await db.execute('DROP TABLE IF EXISTS subjects')
-    }
-  }
-
   for (const statement of LOCAL_CORE_SCHEMA_SQL) {
     await db.execute(statement)
   }

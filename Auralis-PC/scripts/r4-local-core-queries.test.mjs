@@ -32,75 +32,9 @@ const { ReviewRepository } = await import('../src/services/reviewRepository.ts')
 const { FocusSessionRepository } = await import('../src/services/focusSessionRepository.ts')
 const { LocalSubjectStats } = await import('../src/services/localSubjectStats.ts')
 
-test('v14 database upgrades to v16 structured schema with clean-break wipe of derived tables and aligns columns', async () => {
+test('createStructuredLocalSchema initializes v16 structured schema tables, columns, indexes, and is idempotent', async () => {
   const sqlite = createRawTestSqlite()
   try {
-    await sqlite.execute('CREATE TABLE local_schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)')
-    await sqlite.execute('INSERT INTO local_schema_migrations (version, applied_at) VALUES ($1, $2)', [14, '2026-10-01T00:00:00.000Z'])
-    await sqlite.execute(
-      `CREATE TABLE sync_metadata (
-        user_id TEXT NOT NULL, device_id TEXT NOT NULL, cursor TEXT, reset_required INTEGER NOT NULL DEFAULT 0, schema_version INTEGER NOT NULL DEFAULT 14,
-        PRIMARY KEY (user_id, device_id)
-      )`,
-    )
-    await sqlite.execute("INSERT INTO sync_metadata VALUES ('user-1', 'dev-1', 'cur-old', 0, 14)")
-    await sqlite.execute(
-      `CREATE TABLE local_resource_records (
-        user_id TEXT NOT NULL, resource_type TEXT NOT NULL, resource_id TEXT NOT NULL,
-        version INTEGER NOT NULL DEFAULT 0, deleted_at TEXT, sync_status TEXT NOT NULL DEFAULT 'synced', payload TEXT NOT NULL,
-        PRIMARY KEY (user_id, resource_type, resource_id)
-      )`,
-    )
-    await sqlite.execute(
-      `CREATE TABLE local_review_records (
-        user_id TEXT NOT NULL, device_id TEXT NOT NULL, knowledge_block_id TEXT NOT NULL, subject_id TEXT NOT NULL,
-        local_revision INTEGER NOT NULL DEFAULT 0, server_knowledge_block_version INTEGER NOT NULL DEFAULT 0, content_hash TEXT NOT NULL,
-        state_json TEXT NOT NULL, history_json TEXT, is_presence_marker INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL,
-        PRIMARY KEY (user_id, device_id, knowledge_block_id)
-      )`,
-    )
-    await sqlite.execute(
-      `CREATE TABLE pomodoro_focus_sessions (
-        user_id TEXT NOT NULL, device_id TEXT NOT NULL, client_session_id TEXT NOT NULL,
-        task_id TEXT, started_at TEXT NOT NULL, ended_at TEXT NOT NULL, duration_seconds INTEGER NOT NULL,
-        completed INTEGER NOT NULL, sync_status TEXT NOT NULL, created_at TEXT NOT NULL, synced_at TEXT,
-        PRIMARY KEY (user_id, device_id, client_session_id)
-      )`,
-    )
-    await sqlite.execute(
-      `CREATE TABLE pomodoro_timer_state (
-        user_id TEXT NOT NULL, device_id TEXT NOT NULL, state_json TEXT NOT NULL, updated_at TEXT NOT NULL,
-        PRIMARY KEY (user_id, device_id)
-      )`,
-    )
-    await sqlite.execute(
-      `INSERT INTO pomodoro_timer_state VALUES ('user-1', 'dev-1', '{}', '2026-10-01T00:00:00.000Z')`,
-    )
-    await sqlite.execute(
-      `CREATE TABLE local_source_drafts (
-        user_id TEXT NOT NULL, device_id TEXT NOT NULL, local_source_id TEXT NOT NULL,
-        subject_id TEXT NOT NULL, asset_id TEXT, local_asset_id TEXT, title TEXT NOT NULL,
-        mime_type TEXT NOT NULL, size_bytes INTEGER NOT NULL, state TEXT NOT NULL,
-        server_source_id TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
-        PRIMARY KEY (user_id, device_id, local_source_id)
-      )`,
-    )
-    await sqlite.execute(
-      `INSERT INTO local_source_drafts VALUES ('user-1', 'dev-1', 'draft-1', 'sub-1', NULL, NULL, 'Draft', 'application/pdf', 12, 'DRAFT', NULL, '2026-10-01T00:00:00.000Z', '2026-10-01T00:00:00.000Z')`,
-    )
-    await sqlite.execute(
-      `CREATE TABLE ai_overview_cache (
-        user_id TEXT NOT NULL, device_id TEXT NOT NULL, scope_type TEXT NOT NULL, scope_id TEXT NOT NULL, revision_key TEXT NOT NULL,
-        schema_version INTEGER NOT NULL DEFAULT 2, title TEXT NOT NULL, outline_markdown TEXT, summary_markdown TEXT,
-        outline_generated_at TEXT, summary_generated_at TEXT, input_fingerprint TEXT, status TEXT NOT NULL, error_code TEXT,
-        error_detail TEXT, updated_at TEXT NOT NULL,
-        PRIMARY KEY (user_id, device_id, scope_type, scope_id, revision_key)
-      )`,
-    )
-    await sqlite.execute(
-      `INSERT INTO ai_overview_cache VALUES ('user-1', 'dev-1', 'SUBJECT', 'sub-1', 'subject-v1', 2, 'Old Overview', 'out', 'sum', NULL, NULL, 'fp-1', 'READY', NULL, NULL, '2026-10-01T00:00:00.000Z')`,
-    )
-
     await createStructuredLocalSchema(sqlite)
 
     const tables = new Set(
@@ -110,6 +44,8 @@ test('v14 database upgrades to v16 structured schema with clean-break wipe of de
     assert.equal(tables.has('local_review_records'), false)
     assert.equal(tables.has('pomodoro_focus_sessions'), false)
     for (const expectedTable of [
+      'local_schema_migrations',
+      'sync_metadata',
       'subjects',
       'sources',
       'knowledge_blocks',
@@ -117,11 +53,21 @@ test('v14 database upgrades to v16 structured schema with clean-break wipe of de
       'notes',
       'relations',
       'assets',
+      'local_mutations',
+      'document_processing_jobs',
+      'ai_overview_cache',
+      'pomodoro_timer_state',
+      'focus_sessions',
+      'overview_sync_states',
+      'overview_sync_outbox',
       'review_states',
       'review_lifecycle_reviews',
       'review_lifecycle_commands',
-      'focus_sessions',
-      'sync_metadata',
+      'local_review_intents',
+      'local_asset_files',
+      'local_asset_sync_jobs',
+      'local_source_drafts',
+      'local_parsed_documents',
     ]) {
       assert.ok(tables.has(expectedTable), `Expected v16 structured table ${expectedTable}`)
     }
@@ -131,8 +77,12 @@ test('v14 database upgrades to v16 structured schema with clean-break wipe of de
     assert.equal(cols('subjects').has('color'), false)
     assert.equal(cols('knowledge_blocks').has('color_override'), true)
     assert.equal(cols('knowledge_blocks').has('summary'), false)
+    assert.equal(cols('tasks').has('description'), true)
     assert.equal(cols('tasks').has('scheduled_at'), true)
+    assert.equal(cols('tasks').has('due_at'), true)
     assert.equal(cols('tasks').has('duration_minutes'), true)
+    assert.equal(cols('tasks').has('location'), true)
+    assert.equal(cols('tasks').has('sort_key'), true)
     assert.equal(cols('tasks').has('priority'), false)
     assert.equal(cols('notes').has('content_markdown'), true)
     assert.equal(cols('notes').has('note_kind'), true)
@@ -145,16 +95,22 @@ test('v14 database upgrades to v16 structured schema with clean-break wipe of de
     )
     assert.ok(indexes.has('idx_local_mutations_resource_status'))
     assert.ok(indexes.has('idx_relations_endpoints'))
+    assert.ok(indexes.has('idx_overview_sync_outbox_scope'))
 
     const syncCols = [...cols('sync_metadata')]
     assert.ok(syncCols.includes('focus_sync_seq'))
     assert.ok(syncCols.includes('review_sync_seq'))
-    assert.equal(sqlite.raw.prepare('SELECT count(*) AS count FROM sync_metadata').get().count, 0)
-    assert.equal(sqlite.raw.prepare('SELECT count(*) AS count FROM ai_overview_cache').get().count, 0)
-    assert.equal(sqlite.raw.prepare('SELECT count(*) AS count FROM local_source_drafts').get().count, 0)
-    assert.equal(sqlite.raw.prepare('SELECT count(*) AS count FROM pomodoro_timer_state').get().count, 0)
+
+    await sqlite.execute(
+      `INSERT INTO sync_metadata (user_id, device_id, cursor, focus_sync_seq, review_sync_seq, reset_required, schema_version)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+      ['user-1', 'dev-1', 'cur-1', 3, 5, 0, LOCAL_CORE_SCHEMA_VERSION],
+    )
+    await createStructuredLocalSchema(sqlite)
+
+    assert.equal(sqlite.raw.prepare('SELECT count(*) AS count FROM sync_metadata').get().count, 1)
     const versions = sqlite.raw.prepare('SELECT version FROM local_schema_migrations ORDER BY version').all().map((row) => row.version)
-    assert.deepEqual(versions, [14, LOCAL_CORE_SCHEMA_VERSION])
+    assert.deepEqual(versions, [LOCAL_CORE_SCHEMA_VERSION])
   } finally {
     sqlite.close()
   }

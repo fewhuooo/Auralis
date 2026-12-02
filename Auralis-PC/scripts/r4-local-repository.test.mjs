@@ -266,7 +266,7 @@ test('saveCursor persists the current local schema version', async () => {
 });
 
 
-test('PC SQLite startup retries failed schema initialization and replaces unversioned retired subjects table with v15 structured schema', async (t) => {
+test('PC SQLite startup retries failed schema initialization and initializes v16 structured schema', async (t) => {
   const sqlite = createRawTestSqlite();
   const previousWindow = globalThis.window;
   t.after(() => {
@@ -274,9 +274,6 @@ test('PC SQLite startup retries failed schema initialization and replaces unvers
     else globalThis.window = previousWindow;
     sqlite.close();
   });
-
-  await sqlite.execute('CREATE TABLE subjects (id TEXT PRIMARY KEY, name TEXT NOT NULL, color TEXT)');
-  await sqlite.execute('INSERT INTO subjects VALUES ($1, $2, $3)', ['old-1', 'Unassigned', '#123456']);
 
   const sqliteBusy = new Error('database is locked');
   let loads = 0;
@@ -310,7 +307,6 @@ test('PC SQLite startup retries failed schema initialization and replaces unvers
   await repository.upsert('SUBJECT', 'current-1', { name: 'Active' }, { version: 1 });
 
   assert.equal((await repository.read('SUBJECT', 'current-1'))?.value.name, 'Active');
-  assert.equal(await repository.read('SUBJECT', 'old-1'), null);
   assert.equal((await sqlite.select('SELECT version FROM local_schema_migrations'))[0]?.version, LOCAL_SCHEMA_VERSION);
   assert.deepEqual(
     (await sqlite.select('SELECT subject_id, name FROM subjects')).map((row) => ({ ...row })),
