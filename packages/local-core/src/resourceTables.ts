@@ -43,11 +43,6 @@ function nullableString(value: unknown): string | null {
   return typeof value === 'string' ? value : null
 }
 
-function integerOrDefault(value: unknown, fallback: number): number {
-  const numeric = Number(value)
-  return Number.isSafeInteger(numeric) ? numeric : fallback
-}
-
 function nullableInteger(value: unknown): number | null {
   if (value === null || value === undefined || value === '') return null
   const numeric = Number(value)
@@ -58,23 +53,17 @@ function timestampOrNull(value: unknown): string | null {
   return typeof value === 'string' ? normalizeIsoTimestamp(value) : null
 }
 
-function textValueOrNull(value: unknown): string | null {
-  if (typeof value === 'string' && value.length > 0) return value
-  if (typeof value === 'number' && Number.isFinite(value)) return String(value)
-  return null
-}
-
 const TABLE_DESCRIPTORS: Record<StructuredResourceType, TableDescriptor> = {
   SUBJECT: {
     resourceType: 'SUBJECT',
     tableName: 'subjects',
     pkColumn: 'subject_id',
-    columns: ['name', 'description', 'color', 'sort_order', 'created_at', 'updated_at'],
+    columns: ['name', 'description', 'icon_key', 'sort_key', 'created_at', 'updated_at'],
     extractValues: (payload) => [
       stringOrEmpty(payload.name),
       nullableString(payload.description),
-      nonEmptyString(payload.color),
-      integerOrDefault(payload.sortOrder, 0),
+      nonEmptyString(payload.iconKey),
+      nonEmptyString(payload.sortKey),
       timestampOrNull(payload.createdAt),
       timestampOrNull(payload.updatedAt),
     ],
@@ -108,17 +97,15 @@ const TABLE_DESCRIPTORS: Record<StructuredResourceType, TableDescriptor> = {
     tableName: 'knowledge_blocks',
     pkColumn: 'knowledge_block_id',
     columns: [
-      'subject_id', 'source_id', 'title', 'content', 'summary',
-      'keywords_json', 'importance', 'content_hash', 'created_at', 'updated_at',
+      'subject_id', 'source_id', 'title', 'content', 'color_override',
+      'content_hash', 'created_at', 'updated_at',
     ],
     extractValues: (payload) => [
       nonEmptyString(payload.subjectId),
       nonEmptyString(payload.sourceId),
       stringOrEmpty(payload.title),
       nullableString(payload.content),
-      nullableString(payload.summary),
-      Array.isArray(payload.keywords) ? JSON.stringify(payload.keywords) : null,
-      nullableInteger(payload.importance),
+      nullableString(payload.colorOverride),
       computeKnowledgeBlockContentHashSync(payload),
       timestampOrNull(payload.createdAt),
       timestampOrNull(payload.updatedAt),
@@ -129,18 +116,20 @@ const TABLE_DESCRIPTORS: Record<StructuredResourceType, TableDescriptor> = {
     tableName: 'tasks',
     pkColumn: 'task_id',
     columns: [
-      'subject_id', 'knowledge_block_id', 'title', 'status', 'priority',
-      'due_at', 'completed_at', 'sort_order', 'created_at', 'updated_at',
+      'subject_id', 'title', 'description', 'status', 'scheduled_at', 'due_at',
+      'duration_minutes', 'location', 'completed_at', 'sort_key', 'created_at', 'updated_at',
     ],
     extractValues: (payload) => [
       nonEmptyString(payload.subjectId),
-      nonEmptyString(payload.knowledgeBlockId),
       stringOrEmpty(payload.title),
+      nullableString(payload.description),
       nonEmptyString(payload.status),
-      textValueOrNull(payload.priority),
-      timestampOrNull(payload.dueAt ?? payload.scheduledAt ?? payload.deadline),
+      timestampOrNull(payload.scheduledAt),
+      timestampOrNull(payload.dueAt ?? payload.deadline),
+      nullableInteger(payload.durationMinutes),
+      nullableString(payload.location),
       timestampOrNull(payload.completedAt),
-      integerOrDefault(payload.sortOrder, 0),
+      nonEmptyString(payload.sortKey),
       timestampOrNull(payload.createdAt),
       timestampOrNull(payload.updatedAt),
     ],
@@ -149,12 +138,17 @@ const TABLE_DESCRIPTORS: Record<StructuredResourceType, TableDescriptor> = {
     resourceType: 'NOTE',
     tableName: 'notes',
     pkColumn: 'note_id',
-    columns: ['subject_id', 'knowledge_block_id', 'title', 'content', 'created_at', 'updated_at'],
+    columns: [
+      'subject_id', 'source_id', 'note_kind', 'source_ingestion_revision',
+      'title', 'content_markdown', 'created_at', 'updated_at',
+    ],
     extractValues: (payload) => [
       nonEmptyString(payload.subjectId),
-      nonEmptyString(payload.knowledgeBlockId),
+      nonEmptyString(payload.sourceId),
+      nonEmptyString(payload.noteKind),
+      nonEmptyString(payload.sourceIngestionRevision),
       stringOrEmpty(payload.title),
-      nullableString(payload.content),
+      nullableString(payload.contentMarkdown ?? payload.content),
       timestampOrNull(payload.createdAt),
       timestampOrNull(payload.updatedAt),
     ],
@@ -164,16 +158,16 @@ const TABLE_DESCRIPTORS: Record<StructuredResourceType, TableDescriptor> = {
     tableName: 'relations',
     pkColumn: 'relation_id',
     columns: [
-      'subject_id', 'source_type', 'source_id', 'target_type', 'target_id',
-      'relation_type', 'created_at', 'updated_at',
+      'source_type', 'source_id', 'target_type', 'target_id',
+      'relation_type', 'label', 'created_at', 'updated_at',
     ],
     extractValues: (payload) => [
-      nonEmptyString(payload.subjectId),
       nonEmptyString(payload.sourceType),
       nonEmptyString(payload.sourceId),
       nonEmptyString(payload.targetType),
       nonEmptyString(payload.targetId),
       nonEmptyString(payload.relationType ?? payload.type),
+      nullableString(payload.label),
       timestampOrNull(payload.createdAt),
       timestampOrNull(payload.updatedAt),
     ],
@@ -373,6 +367,16 @@ export async function clearAllStructuredResources(
   userId: string,
 ): Promise<void> {
   for (const meta of ORDERED_DESCRIPTOR_LIST) {
+    await db.execute(`DELETE FROM ${meta.tableName} WHERE user_id = $1`, [userId])
+  }
+}
+
+export async function clearSyncedStructuredResources(
+  db: LocalSqlDatabase,
+  userId: string,
+): Promise<void> {
+  for (const meta of ORDERED_DESCRIPTOR_LIST) {
+    if (meta.resourceType === 'ASSET') continue
     await db.execute(`DELETE FROM ${meta.tableName} WHERE user_id = $1`, [userId])
   }
 }

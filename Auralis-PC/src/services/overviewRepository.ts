@@ -1,3 +1,4 @@
+import { computeSubjectInputFingerprintSync } from '@/services/localCore'
 import { createVersionedLocalSchema, type LocalSqlDatabase } from '@/services/localSchema'
 import { OVERVIEW_INTENT_CREATED_EVENT, notifyOverviewCacheUpdated } from '@/services/overviewSyncWakeup'
 import type {
@@ -166,20 +167,7 @@ function outboxFromRow(row: OutboxRow): OverviewOutboxRecord {
 }
 
 export async function computeSubjectInputFingerprint(files: FileFingerprintInput[]): Promise<string> {
-  const normalized = [...files].sort((a, b) => a.sourceId.localeCompare(b.sourceId))
-    .map(({ sourceId, ingestionRevision, outlineMarkdown, summaryMarkdown }) => ({ sourceId, ingestionRevision, outlineMarkdown, summaryMarkdown }))
-  const subtle = globalThis.crypto?.subtle
-  if (subtle) {
-    const digest = await subtle.digest('SHA-256', new TextEncoder().encode(canonicalize(normalized)))
-    return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('')
-  }
-  let hash = 0
-  const str = canonicalize(normalized)
-  for (let i = 0; i < str.length; i++) {
-    hash = ((hash << 5) - hash) + str.charCodeAt(i)
-    hash |= 0
-  }
-  return `hash-${Math.abs(hash).toString(16)}`
+  return computeSubjectInputFingerprintSync(files)
 }
 
 function fromRow(row: Row): OverviewCacheRecord | null {

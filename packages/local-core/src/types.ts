@@ -187,6 +187,13 @@ export interface SubjectDueSummaryCounts {
   pendingLearningCount: number
 }
 
+export interface SubjectResourceCounts {
+  blockCount: number
+  fileCount: number
+  taskCount: number
+  noteCount: number
+}
+
 export interface SubjectReviewSummaryCounts extends SubjectDueSummaryCounts {
   reviewingCount: number
   masteredCount: number

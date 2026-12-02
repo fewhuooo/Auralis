@@ -27,6 +27,7 @@ export type {
   SubjectDueSummaryCounts,
   SubjectOverviewStaleness,
   SubjectOverviewStalenessReason,
+  SubjectResourceCounts,
   SubjectReviewSummaryCounts,
   SubjectStatsDaily,
   SubjectStatsOverview,
@@ -56,6 +57,7 @@ export {
 } from './schema.ts'
 export {
   clearAllStructuredResources,
+  clearSyncedStructuredResources,
   getStructuredTableMeta,
   isStructuredResourceType,
   listStructuredResources,

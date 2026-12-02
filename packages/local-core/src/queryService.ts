@@ -7,6 +7,7 @@ import type {
   LocalSqlDatabase,
   SubjectDueSummaryCounts,
   SubjectOverviewStaleness,
+  SubjectResourceCounts,
   SubjectReviewSummaryCounts,
   SubjectStatsDaily,
   SubjectStatsOverview,
@@ -129,7 +130,7 @@ function sqlUnlearnedCondition(kbAlias: string, rsAlias: string): string {
     OR ${rsAlias}.needs_learning = 1
     OR ${kbAlias}.content_hash IS NULL
     OR ${kbAlias}.content_hash = ''
-    OR ${rsAlias}.content_hash <> ${kbAlias}.content_hash)`
+    OR COALESCE(${rsAlias}.content_hash, '') <> ${kbAlias}.content_hash)`
 }
 
 function nonEmptyString(value: unknown): string | null {
@@ -155,17 +156,28 @@ function normalizeSourceType(rawType: unknown): 'FILE' | 'TEXT' | 'URL' | null {
   return null
 }
 
-function dedupeSources(rows: readonly SourceRow[]): SourceRow[] {
+interface DedupeSourceCandidateRow {
+  source_id: string
+  type: string | null
+  server_source_id: string | null
+  local_source_id: string | null
+  payload?: string | null
+  payload_server_source_id?: string | null
+  payload_local_source_id?: string | null
+  raw_id?: string | null
+}
+
+function dedupeSources<T extends DedupeSourceCandidateRow>(rows: readonly T[]): T[] {
   const seen = new Set<string>()
-  const result: SourceRow[] = []
+  const result: T[] = []
   for (const row of rows) {
     if (normalizeSourceType(row.type) === null) continue
-    const payload = safeParseObject(row.payload)
+    const payload = row.payload ? safeParseObject(row.payload) : null
     const aliases = [
       nonEmptyString(row.source_id),
-      nonEmptyString(row.server_source_id) ?? nonEmptyString(payload.serverSourceId),
-      nonEmptyString(row.local_source_id) ?? nonEmptyString(payload.localSourceId),
-      nonEmptyString(payload.id),
+      nonEmptyString(row.server_source_id) ?? (payload ? nonEmptyString(payload.serverSourceId) : nonEmptyString(row.payload_server_source_id)),
+      nonEmptyString(row.local_source_id) ?? (payload ? nonEmptyString(payload.localSourceId) : nonEmptyString(row.payload_local_source_id)),
+      payload ? nonEmptyString(payload.id) : nonEmptyString(row.raw_id),
     ].filter((alias): alias is string => Boolean(alias))
     if (aliases.some((alias) => seen.has(alias))) continue
     for (const alias of aliases) seen.add(alias)
@@ -464,7 +476,7 @@ export class LocalQueryService {
            AND i.device_id = $2
            AND kb.subject_id = $3
            AND kb.deleted_at IS NULL
-           AND i.status IN ('pending', 'inflight', 'error')`,
+           AND i.status IN ('pending', 'inflight', 'conflict', 'error')`,
         [userId, deviceId, subjectId],
       ),
     ])
@@ -742,10 +754,6 @@ export class LocalQueryService {
       this.db.select<{ selected_at: string; resolved_at: string | null; effective_rating: string | null; resolution: string | null }>(
         `SELECT r.selected_at, r.resolved_at, r.effective_rating, r.resolution
          FROM review_lifecycle_reviews r
-         INNER JOIN knowledge_blocks kb
-           ON kb.user_id = r.user_id AND kb.knowledge_block_id = r.knowledge_block_id AND kb.deleted_at IS NULL
-         INNER JOIN subjects s
-           ON s.user_id = kb.user_id AND s.subject_id = kb.subject_id AND s.deleted_at IS NULL
          WHERE r.user_id = $1 AND r.device_id = $2
            AND r.resolved_at IS NOT NULL
            AND r.effective_rating IS NOT NULL
@@ -856,8 +864,8 @@ export class LocalQueryService {
         `SELECT COALESCE(SUM(duration_seconds), 0) AS total_seconds,
                 COALESCE(SUM(CASE WHEN completed = 1 THEN 1 ELSE 0 END), 0) AS completed_count
          FROM focus_sessions
-         WHERE user_id = $1 AND ended_at <= $2`,
-        [userId, new Date(nowMs).toISOString()],
+         WHERE user_id = $1`,
+        [userId],
       ),
       this.getWeeklyStats(userId, deviceId, weekRange.from, weekRange.to, resolvedZone),
       this.db.select<CountRow>(
@@ -882,10 +890,6 @@ export class LocalQueryService {
       this.db.select<CountRow>(
         `SELECT COUNT(*) AS count
          FROM review_lifecycle_reviews r
-         INNER JOIN knowledge_blocks kb
-           ON kb.user_id = r.user_id AND kb.knowledge_block_id = r.knowledge_block_id AND kb.deleted_at IS NULL
-         INNER JOIN subjects s
-           ON s.user_id = kb.user_id AND s.subject_id = kb.subject_id AND s.deleted_at IS NULL
          WHERE r.user_id = $1 AND r.device_id = $2
            AND r.resolved_at IS NOT NULL
            AND r.effective_rating IS NOT NULL
@@ -901,7 +905,7 @@ export class LocalQueryService {
       this.db.select<CountRow>(
         `SELECT COUNT(*) AS count
          FROM local_review_intents
-         WHERE user_id = $1 AND device_id = $2 AND status IN ('pending', 'inflight', 'error')`,
+         WHERE user_id = $1 AND device_id = $2 AND status IN ('pending', 'inflight', 'conflict', 'error')`,
         [userId, deviceId],
       ),
       this.db.select<CountRow>(
@@ -986,7 +990,7 @@ export class LocalQueryService {
         `SELECT subject_id, name, description, updated_at
          FROM subjects
          WHERE ${clauses.join(' AND ')}
-         ORDER BY sort_order ASC, name ASC
+         ORDER BY CASE WHEN sort_key IS NULL OR sort_key = '' THEN 1 ELSE 0 END ASC, sort_key ASC, name ASC
          LIMIT $${params.length + 1}`,
         [...params, limit],
       )
@@ -1026,16 +1030,15 @@ export class LocalQueryService {
         'kb.user_id = $1',
         'kb.deleted_at IS NULL',
         `(LOWER(kb.title) LIKE $2 ESCAPE '\\'
-          OR LOWER(COALESCE(kb.content, '')) LIKE $2 ESCAPE '\\'
-          OR LOWER(COALESCE(kb.summary, '')) LIKE $2 ESCAPE '\\')`,
+          OR LOWER(COALESCE(kb.content, '')) LIKE $2 ESCAPE '\\')`,
       ]
       const params: unknown[] = [userId, pattern]
       if (subjectFilter) {
         clauses.push('kb.subject_id = $3')
         params.push(subjectFilter)
       }
-      const rows = await this.db.select<{ knowledge_block_id: string; subject_id: string | null; title: string; summary: string | null; content: string | null; updated_at: string | null }>(
-        `SELECT kb.knowledge_block_id, kb.subject_id, kb.title, kb.summary, kb.content, kb.updated_at
+      const rows = await this.db.select<{ knowledge_block_id: string; subject_id: string | null; title: string; content: string | null; updated_at: string | null }>(
+        `SELECT kb.knowledge_block_id, kb.subject_id, kb.title, kb.content, kb.updated_at
          FROM knowledge_blocks kb
          INNER JOIN subjects s
            ON s.user_id = kb.user_id AND s.subject_id = kb.subject_id AND s.deleted_at IS NULL
@@ -1045,7 +1048,7 @@ export class LocalQueryService {
         [...params, limit],
       )
       for (const row of rows) {
-        const snippet = row.summary ?? (row.content ? row.content.slice(0, 120) : null)
+        const snippet = row.content ? row.content.slice(0, 120) : null
         pushRow('KNOWLEDGE_BLOCK', row.knowledge_block_id, row.subject_id, row.title, snippet, row.updated_at)
       }
     }
@@ -1081,15 +1084,15 @@ export class LocalQueryService {
       const clauses = [
         'n.user_id = $1',
         'n.deleted_at IS NULL',
-        `(LOWER(n.title) LIKE $2 ESCAPE '\\' OR LOWER(COALESCE(n.content, '')) LIKE $2 ESCAPE '\\')`,
+        `(LOWER(n.title) LIKE $2 ESCAPE '\\' OR LOWER(COALESCE(n.content_markdown, '')) LIKE $2 ESCAPE '\\')`,
       ]
       const params: unknown[] = [userId, pattern]
       if (subjectFilter) {
         clauses.push('n.subject_id = $3')
         params.push(subjectFilter)
       }
-      const rows = await this.db.select<{ note_id: string; subject_id: string | null; title: string; content: string | null; updated_at: string | null }>(
-        `SELECT n.note_id, n.subject_id, n.title, n.content, n.updated_at
+      const rows = await this.db.select<{ note_id: string; subject_id: string | null; title: string; content_markdown: string | null; updated_at: string | null }>(
+        `SELECT n.note_id, n.subject_id, n.title, n.content_markdown, n.updated_at
          FROM notes n
          INNER JOIN subjects s
            ON s.user_id = n.user_id AND s.subject_id = n.subject_id AND s.deleted_at IS NULL
@@ -1099,7 +1102,7 @@ export class LocalQueryService {
         [...params, limit],
       )
       for (const row of rows) {
-        const snippet = row.content ? row.content.slice(0, 120) : null
+        const snippet = row.content_markdown ? row.content_markdown.slice(0, 120) : null
         pushRow('NOTE', row.note_id, row.subject_id, row.title, snippet, row.updated_at)
       }
     }
@@ -1215,7 +1218,9 @@ export class LocalQueryService {
       }
     }
 
-    const matches = Boolean(currentFingerprint) && currentFingerprint === cachedFingerprint
+    const matches = usableFiles.length === readyFileSources.length
+      && Boolean(currentFingerprint)
+      && currentFingerprint === cachedFingerprint
     return {
       subjectId,
       isStale: !matches,
@@ -1224,5 +1229,67 @@ export class LocalQueryService {
       currentFingerprint,
       cachedFingerprint,
     }
+  }
+
+  async getSubjectResourceCounts(userId: string): Promise<Record<string, SubjectResourceCounts>> {
+    const [blockRows, taskRows, noteRows, sourceRows] = await Promise.all([
+      this.db.select<{ subject_id: string; count: number }>(
+        `SELECT subject_id, COUNT(*) AS count
+         FROM knowledge_blocks
+         WHERE user_id = $1 AND deleted_at IS NULL AND subject_id IS NOT NULL AND subject_id <> ''
+         GROUP BY subject_id`,
+        [userId],
+      ),
+      this.db.select<{ subject_id: string; count: number }>(
+        `SELECT subject_id, COUNT(*) AS count
+         FROM tasks
+         WHERE user_id = $1 AND deleted_at IS NULL AND subject_id IS NOT NULL AND subject_id <> ''
+           AND UPPER(COALESCE(status, '')) <> 'CANCELLED'
+         GROUP BY subject_id`,
+        [userId],
+      ),
+      this.db.select<{ subject_id: string; count: number }>(
+        `SELECT subject_id, COUNT(*) AS count
+         FROM notes
+         WHERE user_id = $1 AND deleted_at IS NULL AND subject_id IS NOT NULL AND subject_id <> ''
+         GROUP BY subject_id`,
+        [userId],
+      ),
+      this.db.select<{
+        source_id: string
+        subject_id: string
+        type: string | null
+        server_source_id: string | null
+        local_source_id: string | null
+        payload_server_source_id: string | null
+        payload_local_source_id: string | null
+        raw_id: string | null
+      }>(
+        `SELECT source_id, subject_id, type, server_source_id, local_source_id,
+                json_extract(payload, '$.serverSourceId') AS payload_server_source_id,
+                json_extract(payload, '$.localSourceId') AS payload_local_source_id,
+                json_extract(payload, '$.id') AS raw_id
+         FROM sources
+         WHERE user_id = $1 AND deleted_at IS NULL AND subject_id IS NOT NULL AND subject_id <> ''`,
+        [userId],
+      ),
+    ])
+
+    const counts: Record<string, SubjectResourceCounts> = {}
+    const ensureEntry = (subjectId: string): SubjectResourceCounts => {
+      let entry = counts[subjectId]
+      if (!entry) {
+        entry = { blockCount: 0, fileCount: 0, taskCount: 0, noteCount: 0 }
+        counts[subjectId] = entry
+      }
+      return entry
+    }
+    for (const row of blockRows) ensureEntry(row.subject_id).blockCount = Number(row.count ?? 0)
+    for (const row of taskRows) ensureEntry(row.subject_id).taskCount = Number(row.count ?? 0)
+    for (const row of noteRows) ensureEntry(row.subject_id).noteCount = Number(row.count ?? 0)
+    for (const source of dedupeSources(sourceRows)) {
+      ensureEntry(source.subject_id).fileCount += 1
+    }
+    return counts
   }
 }

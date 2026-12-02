@@ -195,9 +195,32 @@ function parseExtraJson(raw: string | null, detail: string): Record<string, unkn
   return parsed
 }
 
+interface RawTimestampRecord {
+  lastPracticeAt?: string
+  updatedAt?: string
+  recordUpdatedAt?: string
+  selectedAt?: string
+  resolvedAt?: string
+  occurredAt?: string
+  baseUpdatedAt?: string
+}
+
+function normalizeTimestampForSql(value: string | null | undefined): { normalized: string | null; rawIfDifferent?: string } {
+  if (value == null) return { normalized: null }
+  const normalized = normalizeIsoTimestamp(value) ?? value
+  return normalized !== value ? { normalized, rawIfDifferent: value } : { normalized }
+}
+
+function takeRawTimestamps(extra: Record<string, unknown>): RawTimestampRecord {
+  const raw = isObject(extra.__rawTimestamps) ? (extra.__rawTimestamps as RawTimestampRecord) : {}
+  delete extra.__rawTimestamps
+  return raw
+}
+
 function mapStateFromRow(row: ReviewStateRow): LifecycleStateView | null {
   if (Number(row.has_state) === 0) return null
   const extra = parseExtraJson(row.state_extra_json, `invalid state extra payload for ${row.knowledge_block_id}`)
+  const rawTimestamps = takeRawTimestamps(extra)
   const candidate: Record<string, unknown> = {
     ...extra,
     knowledgeBlockId: row.knowledge_block_id,
@@ -208,11 +231,11 @@ function mapStateFromRow(row: ReviewStateRow): LifecycleStateView | null {
     mastered: row.mastered === 1,
     stableSuccessCount: Number(row.stable_success_count),
     nextReviewStage: row.next_review_stage ?? null,
-    lastPracticeAt: row.last_practice_at ?? null,
+    lastPracticeAt: rawTimestamps.lastPracticeAt ?? row.last_practice_at ?? null,
     lastReviewId: row.last_review_id ?? null,
     pendingReviewId: row.pending_review_id ?? null,
     contentHash: row.state_content_hash ?? null,
-    ...(row.state_updated_at !== null ? { updatedAt: row.state_updated_at } : {}),
+    ...((rawTimestamps.updatedAt ?? row.state_updated_at) !== null ? { updatedAt: rawTimestamps.updatedAt ?? row.state_updated_at } : {}),
     ...(row.canonical_version != null ? { canonicalVersion: Number(row.canonical_version) } : {}),
   }
   validateState(candidate, row.knowledge_block_id)
@@ -239,6 +262,7 @@ function mapReviewFromRow(row: ReviewLifecycleReviewRow): EffectiveReviewView {
     invalidLocalReviewData('invalid SQL effective review resolvedAt')
   }
   const extra = parseExtraJson(row.extra_json, `invalid review extra payload for ${row.review_id}`)
+  const rawTimestamps = takeRawTimestamps(extra)
   const omitKeys = new Set(Array.isArray(extra.__omitKeys) ? extra.__omitKeys.map(String) : [])
   delete extra.__omitKeys
   let schedulingBaseline: unknown
@@ -253,10 +277,10 @@ function mapReviewFromRow(row: ReviewLifecycleReviewRow): EffectiveReviewView {
     ...extra,
     reviewId: row.review_id,
     selectedRating: row.selected_rating,
-    selectedAt: row.selected_at,
+    selectedAt: rawTimestamps.selectedAt ?? row.selected_at,
   }
   if (!omitKeys.has('effectiveRating')) candidate.effectiveRating = row.effective_rating ?? null
-  if (!omitKeys.has('resolvedAt')) candidate.resolvedAt = row.resolved_at ?? null
+  if (!omitKeys.has('resolvedAt')) candidate.resolvedAt = rawTimestamps.resolvedAt ?? row.resolved_at ?? null
   if (!omitKeys.has('resolution')) candidate.resolution = row.resolution ?? null
   if (!omitKeys.has('knowledgeBlockVersion')) candidate.knowledgeBlockVersion = Number(row.knowledge_block_version)
   if (!omitKeys.has('contentHash')) candidate.contentHash = row.content_hash ?? null
@@ -276,6 +300,7 @@ function mapCommandFromRow(row: ReviewLifecycleCommandRow): LifecycleHistoryComm
     invalidLocalReviewData('invalid SQL command history')
   }
   const extra = parseExtraJson(row.extra_json, `invalid command extra payload for ${row.client_command_id}`)
+  const rawTimestamps = takeRawTimestamps(extra)
   const nullKeys = new Set(Array.isArray(extra.__nullKeys) ? extra.__nullKeys.map(String) : [])
   delete extra.__nullKeys
   const command: Record<string, unknown> = {
@@ -283,7 +308,7 @@ function mapCommandFromRow(row: ReviewLifecycleCommandRow): LifecycleHistoryComm
     commandId: row.command_id,
     clientCommandId: row.client_command_id,
     action: row.action as LifecycleAction,
-    occurredAt: row.occurred_at,
+    occurredAt: rawTimestamps.occurredAt ?? row.occurred_at,
     baseVersion: Number(row.base_version),
     knowledgeBlockVersion: Number(row.knowledge_block_version),
   }
@@ -293,7 +318,8 @@ function mapCommandFromRow(row: ReviewLifecycleCommandRow): LifecycleHistoryComm
   else if (nullKeys.has('rating')) command.rating = null
   if (row.duration_seconds !== null) command.durationSeconds = Number(row.duration_seconds)
   else if (nullKeys.has('durationSeconds')) command.durationSeconds = null
-  if (row.base_updated_at !== null) command.baseUpdatedAt = row.base_updated_at
+  const baseUpdatedAt = rawTimestamps.baseUpdatedAt ?? row.base_updated_at
+  if (baseUpdatedAt !== null) command.baseUpdatedAt = baseUpdatedAt
   else if (nullKeys.has('baseUpdatedAt')) command.baseUpdatedAt = null
   if (row.content_hash !== null) command.contentHash = row.content_hash
   else if (nullKeys.has('contentHash')) command.contentHash = null
@@ -420,6 +446,10 @@ function assembleReviewRecord(
   effectiveReviews: EffectiveReviewView[],
   commands: LifecycleHistoryCommandView[],
 ): LocalReviewRecord {
+  const extra = row.state_extra_json
+    ? parseExtraJson(row.state_extra_json, `invalid state extra payload for ${row.knowledge_block_id}`)
+    : {}
+  const rawTimestamps = takeRawTimestamps(extra)
   return {
     knowledgeBlockId: row.knowledge_block_id,
     subjectId: row.subject_id,
@@ -432,7 +462,7 @@ function assembleReviewRecord(
     historyImported: Number(row.history_imported) === 1,
     canonicalAnchor: mapCanonicalAnchorFromRow(row),
     isPresenceMarker: Number(row.is_presence_marker) === 1,
-    updatedAt: row.updated_at,
+    updatedAt: rawTimestamps.recordUpdatedAt ?? row.updated_at,
   }
 }
 
@@ -756,12 +786,24 @@ export class ReviewRepository {
     const pendingBaseline = (pendingReview as (EffectiveReviewView & { schedulingBaseline?: unknown }) | null)?.schedulingBaseline
     const pendingHasValidSelection = Boolean(pendingReview?.selectedRating && pendingBaseline)
     const normalizedDueAt = state ? (normalizeIsoTimestamp(state.dueAt) ?? state.dueAt) : null
-    const stateExtraJson = stateRecord ? pickExtraJson(stateRecord, STATE_KNOWN_KEYS) : null
+    const normalizedLastPractice = normalizeTimestampForSql(state?.lastPracticeAt ?? null)
+    const normalizedStateUpdatedAt = normalizeTimestampForSql(typeof stateRecord?.updatedAt === 'string' ? stateRecord.updatedAt : null)
+    const normalizedRecordUpdatedAt = normalizeTimestampForSql(record.updatedAt)
+    const rawStateJson = stateRecord ? pickExtraJson(stateRecord, STATE_KNOWN_KEYS) : null
+    const stateExtraObject: Record<string, unknown> = rawStateJson ? JSON.parse(rawStateJson) as Record<string, unknown> : {}
+    const stateRawTimestamps: RawTimestampRecord = {
+      ...(normalizedLastPractice.rawIfDifferent ? { lastPracticeAt: normalizedLastPractice.rawIfDifferent } : {}),
+      ...(normalizedStateUpdatedAt.rawIfDifferent ? { updatedAt: normalizedStateUpdatedAt.rawIfDifferent } : {}),
+      ...(normalizedRecordUpdatedAt.rawIfDifferent ? { recordUpdatedAt: normalizedRecordUpdatedAt.rawIfDifferent } : {}),
+    }
+    if (Object.keys(stateRawTimestamps).length > 0) {
+      stateExtraObject.__rawTimestamps = stateRawTimestamps
+    }
+    const stateExtraJson = Object.keys(stateExtraObject).length > 0 ? JSON.stringify(stateExtraObject) : null
     const canonicalAnchorJson = record.canonicalAnchor ? JSON.stringify(record.canonicalAnchor) : null
     const intervalSeconds = typeof stateRecord?.intervalSeconds === 'number' && Number.isFinite(stateRecord.intervalSeconds)
       ? Math.max(0, Math.floor(stateRecord.intervalSeconds))
       : 0
-    const stateUpdatedAt = typeof stateRecord?.updatedAt === 'string' ? stateRecord.updatedAt : null
 
     await tx.execute(
       `INSERT INTO review_states (
@@ -819,7 +861,7 @@ export class ReviewRepository {
         intervalSeconds,
         state?.nextReviewStage ?? null,
         state?.stableSuccessCount ?? 0,
-        state?.lastPracticeAt ?? null,
+        normalizedLastPractice.normalized,
         state?.mastered ? 1 : 0,
         state ? (state.needsLearning ? 1 : 0) : 1,
         state?.contentHash ?? null,
@@ -829,8 +871,8 @@ export class ReviewRepository {
         record.isPresenceMarker ? 1 : 0,
         state ? 1 : 0,
         canonicalAnchorJson,
-        stateUpdatedAt,
-        record.updatedAt,
+        normalizedStateUpdatedAt.normalized,
+        normalizedRecordUpdatedAt.normalized ?? record.updatedAt,
       ],
     )
 
@@ -855,6 +897,15 @@ export class ReviewRepository {
         (key) => !Object.prototype.hasOwnProperty.call(review, key) || review[key] === undefined,
       )
       if (omitKeys.length > 0) extraObject.__omitKeys = omitKeys
+      const normalizedSelectedAt = normalizeTimestampForSql(review.selectedAt)
+      const normalizedResolvedAt = normalizeTimestampForSql(review.resolvedAt ?? null)
+      const reviewRawTimestamps: RawTimestampRecord = {
+        ...(normalizedSelectedAt.rawIfDifferent ? { selectedAt: normalizedSelectedAt.rawIfDifferent } : {}),
+        ...(normalizedResolvedAt.rawIfDifferent ? { resolvedAt: normalizedResolvedAt.rawIfDifferent } : {}),
+      }
+      if (Object.keys(reviewRawTimestamps).length > 0) {
+        extraObject.__rawTimestamps = reviewRawTimestamps
+      }
       const reviewExtraJson = Object.keys(extraObject).length > 0 ? JSON.stringify(extraObject) : null
       await tx.execute(
         `INSERT INTO review_lifecycle_reviews (
@@ -871,11 +922,11 @@ export class ReviewRepository {
           typeof review.knowledgeBlockVersion === 'number' ? review.knowledgeBlockVersion : 0,
           typeof review.contentHash === 'string' ? review.contentHash : null,
           review.selectedRating ?? null,
-          review.selectedAt,
+          normalizedSelectedAt.normalized ?? review.selectedAt,
           review.effectiveRating ?? null,
           review.resolution ?? null,
           review.schedulingBaseline !== undefined ? JSON.stringify(review.schedulingBaseline) : null,
-          review.resolvedAt ?? null,
+          normalizedResolvedAt.normalized,
           review.pending === true ? 1 : 0,
           reviewExtraJson,
           index,
@@ -898,6 +949,15 @@ export class ReviewRepository {
         (key) => Object.prototype.hasOwnProperty.call(command, key) && command[key] === null,
       )
       if (nullKeys.length > 0) commandExtraObject.__nullKeys = nullKeys
+      const normalizedOccurredAt = normalizeTimestampForSql(command.occurredAt)
+      const normalizedBaseUpdatedAt = normalizeTimestampForSql(typeof command.baseUpdatedAt === 'string' ? command.baseUpdatedAt : null)
+      const commandRawTimestamps: RawTimestampRecord = {
+        ...(normalizedOccurredAt.rawIfDifferent ? { occurredAt: normalizedOccurredAt.rawIfDifferent } : {}),
+        ...(normalizedBaseUpdatedAt.rawIfDifferent ? { baseUpdatedAt: normalizedBaseUpdatedAt.rawIfDifferent } : {}),
+      }
+      if (Object.keys(commandRawTimestamps).length > 0) {
+        commandExtraObject.__rawTimestamps = commandRawTimestamps
+      }
       const commandExtraJson = Object.keys(commandExtraObject).length > 0 ? JSON.stringify(commandExtraObject) : null
       await tx.execute(
         `INSERT INTO review_lifecycle_commands (
@@ -913,13 +973,13 @@ export class ReviewRepository {
           command.commandId,
           command.clientCommandId,
           command.action,
-          command.occurredAt,
+          normalizedOccurredAt.normalized ?? command.occurredAt,
           command.baseVersion,
           command.knowledgeBlockVersion,
           typeof command.reviewId === 'string' ? command.reviewId : null,
           typeof command.rating === 'string' ? command.rating : null,
           typeof command.durationSeconds === 'number' ? command.durationSeconds : null,
-          typeof command.baseUpdatedAt === 'string' ? command.baseUpdatedAt : null,
+          normalizedBaseUpdatedAt.normalized,
           typeof command.contentHash === 'string' ? command.contentHash : null,
           commandExtraJson,
           index,

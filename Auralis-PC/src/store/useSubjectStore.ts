@@ -4,7 +4,8 @@ import { useAuthStore } from '@/store/useAuthStore'
 import { useReviewStore } from '@/store/useReviewStore'
 import { useStatsStore } from '@/store/useStatsStore'
 import { type SubjectCreateRequest, type SubjectView } from '@/api/useSubjectApi'
-import { getDocumentProcessingJobRepository, getLocalAssetRepository, getLocalRepository, getOverviewRepository } from '@/services/localDb'
+import { getDocumentProcessingJobRepository, getLocalAssetRepository, getLocalRepository, getLocalSqlDatabase, getOverviewRepository } from '@/services/localDb'
+import { LocalQueryService } from '@/services/localCore'
 import type { LocalRepository } from '@/services/localRepository'
 import { SubjectDeletionCoordinator } from '@/services/subjectDeletionCoordinator'
 import { getOrCreateLocalAssetService } from '@/services/localAssetService'
@@ -15,7 +16,6 @@ import { uuidv7 } from '@/utils/uuid'
 import { createStableMutation } from '@/services/offlineWritePolicy'
 import { publishProjectionChange, subscribeProjectionChange } from '@/services/localProjectionEvents'
 import { beginOverviewScopeDeletion, cancelOverviewScopeDeletion, completeOverviewScopeDeletion } from '@/services/overviewRepository'
-import { dedupeActiveSubjectSources, type CanonicalSourceCandidate } from '@/utils/statsMetrics'
 
 export type Subject = SubjectModel
 export type SourceFile = SourceFileModel
@@ -24,14 +24,6 @@ function asSubjectDto(value: unknown): SubjectView | null {
   if (!value || typeof value !== 'object') return null
   const candidate = value as SubjectView
   return typeof candidate.id === 'string' ? candidate : null
-}
-
-function asRecord(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null
-}
-
-function recordSubjectId(value: unknown): unknown {
-  return asRecord(value)?.subjectId
 }
 
 interface AuthScopeSnapshot {
@@ -116,41 +108,18 @@ export const useSubjectStore = defineStore('subject', () => {
 
   async function localSubjects(scope: AuthScopeSnapshot): Promise<Subject[]> {
     const repo = await getLocalRepository(scope.userId, scope.serverDeviceId)
-    const rows = await repo.list<SubjectView>('SUBJECT', { includeDeleted: false })
-    const resources = await repo.list<Record<string, unknown>>('', { includeDeleted: false })
-    const blockRows = resources.filter((row) => row.resourceType === 'KNOWLEDGE_BLOCK')
-    const sourceCandidates = dedupeActiveSubjectSources(
-      resources
-        .filter((row) => row.resourceType === 'SOURCE')
-        .map((row): CanonicalSourceCandidate => {
-          const val = asRecord(row.value)
-          const rawId = typeof val?.id === 'string' && val.id.trim() ? val.id.trim() : undefined
-          return {
-            ...(val ?? {}),
-            id: row.id,
-            subjectId: typeof recordSubjectId(val) === 'string' ? String(recordSubjectId(val)) : undefined,
-            deletedAt: row.deletedAt,
-            type: typeof val?.type === 'string' ? val.type : undefined,
-            localSourceId: typeof val?.localSourceId === 'string'
-              ? val.localSourceId
-              : (rawId && rawId !== row.id ? rawId : undefined),
-          }
-        }),
-    )
-    const taskRows = resources.filter((row) => {
-      if (row.resourceType !== 'TASK') return false
-      const status = String(asRecord(row.value)?.status ?? '').toUpperCase()
-      return status !== 'CANCELLED'
-    })
-    const noteRows = resources.filter((row) => row.resourceType === 'NOTE')
+    const [rows, countsBySubject] = await Promise.all([
+      repo.list<SubjectView>('SUBJECT', { includeDeleted: false }),
+      new LocalQueryService(getLocalSqlDatabase()).getSubjectResourceCounts(scope.userId),
+    ])
     return rows
       .map((row) => asSubjectDto(row.value))
       .filter((value): value is SubjectView => Boolean(value))
-      .map((value) => mapSubjectView(value, {
-        blockCount: blockRows.filter((row) => recordSubjectId(row.value) === value.id).length,
-        fileCount: sourceCandidates.filter((source) => source.subjectId === value.id).length,
-        taskCount: taskRows.filter((row) => recordSubjectId(row.value) === value.id).length,
-        noteCount: noteRows.filter((row) => recordSubjectId(row.value) === value.id).length,
+      .map((value) => mapSubjectView(value, (value.id ? countsBySubject[value.id] : undefined) ?? {
+        blockCount: 0,
+        fileCount: 0,
+        taskCount: 0,
+        noteCount: 0,
       }))
   }
 

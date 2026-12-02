@@ -1,6 +1,6 @@
 import type { LocalSqlDatabase } from './types.ts'
 
-export const LOCAL_CORE_SCHEMA_VERSION = 15
+export const LOCAL_CORE_SCHEMA_VERSION = 16
 
 export const DOCUMENT_JOB_PHASES = [
   'QUEUED',
@@ -67,7 +67,7 @@ const LEGACY_V14_TABLES = [
   'pomodoro_focus_sessions',
 ] as const
 
-const STRUCTURED_V15_TABLES = [
+const STRUCTURED_V16_TABLES = [
   'sync_metadata',
   'subjects',
   'sources',
@@ -80,6 +80,19 @@ const STRUCTURED_V15_TABLES = [
   'review_lifecycle_reviews',
   'review_lifecycle_commands',
   'focus_sessions',
+] as const
+
+const CLEAN_BREAK_WIPE_TABLES = [
+  'local_mutations',
+  'local_review_intents',
+  'local_source_drafts',
+  'local_asset_sync_jobs',
+  'local_parsed_documents',
+  'document_processing_jobs',
+  'pomodoro_timer_state',
+  'ai_overview_cache',
+  'overview_sync_states',
+  'overview_sync_outbox',
 ] as const
 
 export const LOCAL_CORE_SCHEMA_SQL: readonly string[] = [
@@ -102,8 +115,8 @@ export const LOCAL_CORE_SCHEMA_SQL: readonly string[] = [
     subject_id TEXT NOT NULL,
     name TEXT NOT NULL DEFAULT '',
     description TEXT,
-    color TEXT,
-    sort_order INTEGER NOT NULL DEFAULT 0,
+    icon_key TEXT,
+    sort_key TEXT,
     version INTEGER NOT NULL DEFAULT 0,
     sync_status TEXT NOT NULL DEFAULT 'synced',
     deleted_at TEXT,
@@ -113,7 +126,7 @@ export const LOCAL_CORE_SCHEMA_SQL: readonly string[] = [
     PRIMARY KEY (user_id, subject_id)
   )`,
   `CREATE INDEX IF NOT EXISTS idx_subjects_active
-    ON subjects (user_id, deleted_at, sort_order)`,
+    ON subjects (user_id, deleted_at, sort_key, updated_at, subject_id)`,
   `CREATE TABLE IF NOT EXISTS sources (
     user_id TEXT NOT NULL,
     source_id TEXT NOT NULL,
@@ -146,9 +159,7 @@ export const LOCAL_CORE_SCHEMA_SQL: readonly string[] = [
     source_id TEXT,
     title TEXT NOT NULL DEFAULT '',
     content TEXT,
-    summary TEXT,
-    keywords_json TEXT,
-    importance INTEGER,
+    color_override TEXT,
     version INTEGER NOT NULL DEFAULT 0,
     content_hash TEXT,
     sync_status TEXT NOT NULL DEFAULT 'synced',
@@ -164,13 +175,15 @@ export const LOCAL_CORE_SCHEMA_SQL: readonly string[] = [
     user_id TEXT NOT NULL,
     task_id TEXT NOT NULL,
     subject_id TEXT,
-    knowledge_block_id TEXT,
     title TEXT NOT NULL DEFAULT '',
+    description TEXT,
     status TEXT,
-    priority TEXT,
+    scheduled_at TEXT,
     due_at TEXT,
+    duration_minutes INTEGER,
+    location TEXT,
     completed_at TEXT,
-    sort_order INTEGER NOT NULL DEFAULT 0,
+    sort_key TEXT,
     version INTEGER NOT NULL DEFAULT 0,
     sync_status TEXT NOT NULL DEFAULT 'synced',
     deleted_at TEXT,
@@ -185,9 +198,11 @@ export const LOCAL_CORE_SCHEMA_SQL: readonly string[] = [
     user_id TEXT NOT NULL,
     note_id TEXT NOT NULL,
     subject_id TEXT,
-    knowledge_block_id TEXT,
+    source_id TEXT,
+    note_kind TEXT,
+    source_ingestion_revision TEXT,
     title TEXT NOT NULL DEFAULT '',
-    content TEXT,
+    content_markdown TEXT,
     version INTEGER NOT NULL DEFAULT 0,
     sync_status TEXT NOT NULL DEFAULT 'synced',
     deleted_at TEXT,
@@ -201,12 +216,12 @@ export const LOCAL_CORE_SCHEMA_SQL: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS relations (
     user_id TEXT NOT NULL,
     relation_id TEXT NOT NULL,
-    subject_id TEXT,
     source_type TEXT,
     source_id TEXT,
     target_type TEXT,
     target_id TEXT,
     relation_type TEXT,
+    label TEXT,
     version INTEGER NOT NULL DEFAULT 0,
     sync_status TEXT NOT NULL DEFAULT 'synced',
     deleted_at TEXT,
@@ -215,8 +230,8 @@ export const LOCAL_CORE_SCHEMA_SQL: readonly string[] = [
     payload TEXT NOT NULL,
     PRIMARY KEY (user_id, relation_id)
   )`,
-  `CREATE INDEX IF NOT EXISTS idx_relations_subject
-    ON relations (user_id, subject_id, deleted_at)`,
+  `CREATE INDEX IF NOT EXISTS idx_relations_endpoints
+    ON relations (user_id, deleted_at, source_type, source_id, target_type, target_id)`,
   `CREATE TABLE IF NOT EXISTS assets (
     user_id TEXT NOT NULL,
     asset_id TEXT NOT NULL,
@@ -251,6 +266,8 @@ export const LOCAL_CORE_SCHEMA_SQL: readonly string[] = [
   )`,
   `CREATE INDEX IF NOT EXISTS idx_local_mutations_user_status
     ON local_mutations (user_id, status, created_at)`,
+  `CREATE INDEX IF NOT EXISTS idx_local_mutations_resource_status
+    ON local_mutations (user_id, resource_type, resource_id, status)`,
   `CREATE TABLE IF NOT EXISTS document_processing_jobs (
     job_id TEXT PRIMARY KEY,
     user_id TEXT NOT NULL,
@@ -329,7 +346,7 @@ export const LOCAL_CORE_SCHEMA_SQL: readonly string[] = [
     PRIMARY KEY (user_id, device_id, client_write_id)
   )`,
   `CREATE INDEX IF NOT EXISTS idx_overview_sync_outbox_scope
-    ON overview_sync_outbox (user_id, device_id, state, scope_type, scope_id, created_at, client_write_id)`,
+    ON overview_sync_outbox (user_id, device_id, scope_type, scope_id, revision_key, state, created_at, client_write_id)`,
   `CREATE TABLE IF NOT EXISTS review_states (
     user_id TEXT NOT NULL,
     device_id TEXT NOT NULL,
@@ -539,23 +556,22 @@ export async function createStructuredLocalSchema(db: LocalSqlDatabase): Promise
   const hasOlderVersion = existingVersions.some((version) => version < LOCAL_CORE_SCHEMA_VERSION)
   const hasLegacyTables = LEGACY_V14_TABLES.some((table) => existingTables.has(table))
 
-  // Clean-break reset when upgrading from < v15 or encountering pre-v15 tables.
+  // Clean-break reset when upgrading from < v16 or encountering pre-v15 tables.
   if (!hasCurrentVersion && (hasOlderVersion || hasLegacyTables)) {
     for (const legacyTable of LEGACY_V14_TABLES) {
       if (existingTables.has(legacyTable)) {
         await db.execute(`DROP TABLE IF EXISTS ${legacyTable}`)
       }
     }
-    for (const table of STRUCTURED_V15_TABLES) {
+    for (const table of STRUCTURED_V16_TABLES) {
       if (existingTables.has(table)) {
         await db.execute(`DROP TABLE IF EXISTS ${table}`)
       }
     }
-    if (existingTables.has('local_mutations')) {
-      await db.execute('DELETE FROM local_mutations')
-    }
-    if (existingTables.has('local_review_intents')) {
-      await db.execute('DELETE FROM local_review_intents')
+    for (const table of CLEAN_BREAK_WIPE_TABLES) {
+      if (existingTables.has(table)) {
+        await db.execute(`DELETE FROM ${table}`)
+      }
     }
   } else {
     if (existingTables.has('sync_metadata')) {
@@ -565,7 +581,7 @@ export async function createStructuredLocalSchema(db: LocalSqlDatabase): Promise
         await db.execute('DROP TABLE IF EXISTS sync_metadata')
       }
     }
-    if (existingTables.has('subjects') && !(await tableHasColumn(db, 'subjects', 'subject_id'))) {
+    if (existingTables.has('subjects') && !(await tableHasColumn(db, 'subjects', 'sort_key'))) {
       await db.execute('DROP TABLE IF EXISTS subjects')
     }
   }
