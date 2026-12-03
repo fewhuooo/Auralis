@@ -7,12 +7,16 @@ import com.auralis.app.ai.internal.persistence.AiCredentialRepository;
 import com.auralis.app.ai.internal.security.AiKeyCipher;
 import com.auralis.app.ai.internal.security.ProviderEndpointPolicy;
 import com.auralis.app.ai.usage.AiCredentialSource;
+import com.auralis.app.identity.IdentityService;
 import com.auralis.app.shared.config.AuralisProperties;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.UUID;
 
@@ -31,11 +35,20 @@ class AiSettingsByokResolutionTests {
     @Mock
     private AuralisProperties properties;
 
+    @Mock
+    private IdentityService identityService;
+
     @Test
     void resolvesMostRecentlyUpdatedByokProviderWhenCompatibleRequested() {
         UUID userId = UUID.randomUUID();
         AiKeyCipher keyCipher = new AiKeyCipher("0123456789abcdef0123456789abcdef");
-        AiSettingsService service = new AiSettingsService(credentialRepository, keyCipher, endpointPolicy, properties);
+        AiSettingsService service = new AiSettingsService(
+                credentialRepository,
+                keyCipher,
+                endpointPolicy,
+                properties,
+                identityService,
+                Clock.fixed(Instant.parse("2026-10-10T00:00:00Z"), ZoneOffset.UTC));
         AiCredentialEntity siliconFlow = new AiCredentialEntity(
                 UUID.randomUUID(),
                 userId,

@@ -12,9 +12,12 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import javax.sql.DataSource;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.sql.Connection;
+import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -22,6 +25,7 @@ import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.HexFormat;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.Set;
@@ -37,6 +41,7 @@ public class AiUsageGuard implements AiUsageQueryService {
     private final Clock clock;
     private final AuralisProperties.Limits limits;
     private final AiOperationPolicyResolver policies;
+    private final boolean postgres;
 
     @Autowired
     public AiUsageGuard(JdbcTemplate jdbc, PlatformTransactionManager transactionManager,
@@ -61,6 +66,7 @@ public class AiUsageGuard implements AiUsageQueryService {
         this.clock = Objects.requireNonNull(clock);
         this.limits = Objects.requireNonNull(limits);
         this.policies = new AiOperationPolicyResolver(limits, chatAgent);
+        this.postgres = isPostgres(this.jdbc);
     }
 
     public TaskLease beginTask(AiTaskContext context) {
@@ -622,10 +628,25 @@ public class AiUsageGuard implements AiUsageQueryService {
     }
 
     private void requireActiveUserLocked(UUID userId) {
-        String userStatus = jdbc.query("select status from users where id=? for update",
-                rs -> rs.next() ? rs.getString("status") : null, userId);
+        String sql = postgres
+                ? "select status from users where id=? for no key update"
+                : "select status from users where id=? for update";
+        String userStatus = jdbc.query(sql, rs -> rs.next() ? rs.getString("status") : null, userId);
         if (!"ACTIVE".equals(userStatus)) {
             throw new DomainException("UNAUTHENTICATED", "Account is unavailable");
+        }
+    }
+
+    private static boolean isPostgres(JdbcTemplate jdbcTemplate) {
+        DataSource dataSource = jdbcTemplate.getDataSource();
+        if (dataSource == null) {
+            return false;
+        }
+        try (Connection connection = dataSource.getConnection()) {
+            String productName = connection.getMetaData().getDatabaseProductName();
+            return productName != null && productName.toLowerCase(Locale.ROOT).contains("postgres");
+        } catch (SQLException exception) {
+            return false;
         }
     }
 

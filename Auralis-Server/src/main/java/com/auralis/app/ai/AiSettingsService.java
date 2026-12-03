@@ -4,6 +4,7 @@ import com.auralis.app.ai.internal.persistence.AiCredentialEntity;
 import com.auralis.app.ai.internal.persistence.AiCredentialRepository;
 import com.auralis.app.ai.internal.security.AiKeyCipher;
 import com.auralis.app.ai.internal.security.ProviderEndpointPolicy;
+import com.auralis.app.identity.IdentityService;
 import com.auralis.app.shared.config.AuralisProperties;
 import com.auralis.app.ai.usage.AiCredentialSource;
 import com.auralis.app.shared.error.DomainException;
@@ -12,6 +13,9 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Clock;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.UUID;
 
@@ -19,21 +23,28 @@ import java.util.UUID;
 public class AiSettingsService {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(AiSettingsService.class);
+    private static final int MAX_CHAT_MODEL_LENGTH = 240;
 
     private final AiCredentialRepository credentialRepository;
     private final AiKeyCipher keyCipher;
     private final ProviderEndpointPolicy endpointPolicy;
     private final AuralisProperties properties;
+    private final IdentityService identityService;
+    private final Clock clock;
 
     public AiSettingsService(
             AiCredentialRepository credentialRepository,
             AiKeyCipher keyCipher,
             ProviderEndpointPolicy endpointPolicy,
-            AuralisProperties properties) {
+            AuralisProperties properties,
+            IdentityService identityService,
+            Clock clock) {
         this.credentialRepository = credentialRepository;
         this.keyCipher = keyCipher;
         this.endpointPolicy = endpointPolicy;
         this.properties = properties;
+        this.identityService = identityService;
+        this.clock = clock;
     }
 
     @Transactional(readOnly = true)
@@ -47,20 +58,33 @@ public class AiSettingsService {
     public AiSettingsView upsert(UUID userId, AiSettingsCommand command) {
         java.net.URI validatedBaseUrl = validate(command);
         String baseUrl = validatedBaseUrl.toString();
-        AiCredentialEntity entity = credentialRepository
+        String chatModel = command.chatModel().trim();
+        identityService.lockUserForScheduling(userId);
+        Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
+        List<AiCredentialEntity> userCredentials = credentialRepository.findAllByUserIdOrderByUpdatedAtDesc(userId);
+        Instant latestUpdatedAt = userCredentials.isEmpty() ? null : userCredentials.getFirst().getUpdatedAt();
+        Instant targetUpdatedAt = latestUpdatedAt != null && !now.isAfter(latestUpdatedAt)
+                ? latestUpdatedAt.plusNanos(1_000)
+                : now;
+        AiCredentialEntity existing = credentialRepository
                 .findByUserIdAndProvider(userId, command.provider())
-                .orElseGet(() -> new AiCredentialEntity(
-                        UUID.randomUUID(), userId, command.provider(),
-                        baseUrl, command.chatModel(), null));
-        String encryptedApiKey = entity.getEncryptedApiKey();
+                .orElse(null);
+        String encryptedApiKey = existing == null ? null : existing.getEncryptedApiKey();
         if (command.apiKey() != null && !command.apiKey().isBlank()) {
             encryptedApiKey = keyCipher.encrypt(command.apiKey().trim());
         }
         if (encryptedApiKey == null || encryptedApiKey.isBlank()) {
             throw new DomainException("VALIDATION_FAILED", "apiKey is required when configuring a provider");
         }
-        entity.updateChatSettings(baseUrl, command.chatModel(), encryptedApiKey);
-        return toView(credentialRepository.save(entity));
+        AiCredentialEntity entity = existing != null
+                ? existing
+                : new AiCredentialEntity(
+                        UUID.randomUUID(), userId, command.provider(),
+                        baseUrl, chatModel, encryptedApiKey, targetUpdatedAt);
+        if (existing != null) {
+            existing.updateChatSettings(baseUrl, chatModel, encryptedApiKey, targetUpdatedAt);
+        }
+        return toView(credentialRepository.saveAndFlush(entity));
     }
 
     @Transactional(readOnly = true)
@@ -138,8 +162,12 @@ public class AiSettingsService {
         if (command.baseUrl() == null || command.baseUrl().isBlank()) {
             throw new DomainException("VALIDATION_FAILED", "baseUrl is required");
         }
-        if (command.chatModel() == null || command.chatModel().isBlank()) {
+        String trimmedModel = command.chatModel() == null ? "" : command.chatModel().trim();
+        if (trimmedModel.isBlank()) {
             throw new DomainException("VALIDATION_FAILED", "chatModel is required");
+        }
+        if (trimmedModel.indexOf('\0') >= 0 || trimmedModel.length() > MAX_CHAT_MODEL_LENGTH) {
+            throw new DomainException("VALIDATION_FAILED", "chatModel is invalid");
         }
         return endpointPolicy.validate(command.provider(), command.baseUrl());
     }

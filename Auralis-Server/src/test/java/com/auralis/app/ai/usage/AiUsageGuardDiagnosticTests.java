@@ -13,15 +13,22 @@ import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.jdbc.datasource.init.ScriptUtils;
 
+import javax.sql.DataSource;
 import java.sql.Connection;
+import java.sql.DatabaseMetaData;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneId;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 @ExtendWith(OutputCaptureExtension.class)
 class AiUsageGuardDiagnosticTests {
@@ -97,6 +104,43 @@ class AiUsageGuardDiagnosticTests {
         hourly.close();
         daily.close();
         global.close();
+    }
+
+    @Test
+    void usesForNoKeyUpdateOnPostgresAndForUpdateOnH2WhenLockingActiveUser() throws Exception {
+        assertUserLockSql("PostgreSQL", "select status from users where id=? for no key update");
+        assertUserLockSql("H2", "select status from users where id=? for update");
+    }
+
+    @SuppressWarnings("unchecked")
+    private void assertUserLockSql(String productName, String expectedSql) throws Exception {
+        DataSource dataSource = mock(DataSource.class);
+        Connection connection = mock(Connection.class);
+        DatabaseMetaData metaData = mock(DatabaseMetaData.class);
+        when(dataSource.getConnection()).thenReturn(connection);
+        when(connection.getMetaData()).thenReturn(metaData);
+        when(metaData.getDatabaseProductName()).thenReturn(productName);
+
+        JdbcTemplate jdbc = mock(JdbcTemplate.class);
+        when(jdbc.getDataSource()).thenReturn(dataSource);
+        List<String> capturedUserQueries = new ArrayList<>();
+        when(jdbc.query(anyString(), any(org.springframework.jdbc.core.ResultSetExtractor.class), any()))
+                .thenAnswer(invocation -> {
+                    String sql = invocation.getArgument(0, String.class);
+                    if (sql.contains("from users")) {
+                        capturedUserQueries.add(sql);
+                    }
+                    return "ACTIVE";
+                });
+        org.springframework.transaction.PlatformTransactionManager txManager =
+                mock(org.springframework.transaction.PlatformTransactionManager.class);
+        when(txManager.getTransaction(any())).thenReturn(new org.springframework.transaction.support.SimpleTransactionStatus());
+
+        AiUsageGuard guard = new AiUsageGuard(jdbc, txManager, new FixedClock(), limits(4, 3, 100, 200, 500, 1_000));
+        AiTaskContext context = new AiTaskContext(UUID.randomUUID(), AiFeature.CHAT, "lock-check", UUID.randomUUID());
+        assertThatThrownBy(() -> guard.beginTask(context)).isInstanceOf(RuntimeException.class);
+
+        assertThat(capturedUserQueries).containsExactly(expectedSql);
     }
 
     private void consume(Fixture fixture, long tokens) {

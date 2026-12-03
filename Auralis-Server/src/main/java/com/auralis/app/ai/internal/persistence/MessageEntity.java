@@ -41,7 +41,7 @@ public class MessageEntity {
     @Column(nullable = false, columnDefinition = "TEXT")
     private String content;
 
-    @Column(length = 160)
+    @Column(length = 240)
     private String model;
 
     @Column(name = "error_code", length = 64)

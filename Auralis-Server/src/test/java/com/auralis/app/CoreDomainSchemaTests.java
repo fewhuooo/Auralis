@@ -62,6 +62,26 @@ class CoreDomainSchemaTests {
         assertThat(columnExists("assets", "object_deleted_at")).isTrue();
     }
 
+    @Test
+    void appliesV53WidensAiModelColumnsTo240() {
+        assertThat(jdbcTemplate.queryForObject(
+                "select version from flyway_schema_history where version = '53'", String.class))
+                .isEqualTo("53");
+        assertThat(columnLength("ai_credentials", "chat_model")).isEqualTo(240);
+        assertThat(columnLength("messages", "model")).isEqualTo(240);
+        assertThat(columnLength("ai_usage_reservations", "model")).isEqualTo(240);
+    }
+
+    private Integer columnLength(String tableName, String columnName) {
+        return jdbcTemplate.queryForObject(
+                "select character_maximum_length from information_schema.columns "
+                        + "where lower(table_schema) = 'public' and lower(table_name) = ? "
+                        + "and lower(column_name) = ?",
+                Integer.class,
+                tableName.toLowerCase(),
+                columnName.toLowerCase());
+    }
+
     private boolean tableExists(String tableName) {
         return Boolean.TRUE.equals(jdbcTemplate.queryForObject(
                 "select count(*) > 0 from information_schema.tables "

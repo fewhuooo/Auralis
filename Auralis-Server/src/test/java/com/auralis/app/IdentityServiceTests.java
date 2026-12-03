@@ -179,6 +179,37 @@ class IdentityServiceTests {
         assertThat(jwt.getClaims()).doesNotContainKeys("passwordHash", "refreshToken", "tokenHash");
     }
 
+    @Test
+    void corruptOrUncheckedImageDecoderFailureMapsToAvatarValidationError() throws Exception {
+        AuthResult auth = registerAlice();
+        byte[] validOnePixelPng = createMinimalPngBytes();
+        javax.imageio.ImageReader failingReader = org.mockito.Mockito.mock(javax.imageio.ImageReader.class);
+        org.mockito.Mockito.when(failingReader.getFormatName()).thenReturn("png");
+        org.mockito.Mockito.when(failingReader.getWidth(0)).thenReturn(1);
+        org.mockito.Mockito.when(failingReader.getHeight(0)).thenReturn(1);
+        org.mockito.Mockito.when(failingReader.read(0))
+                .thenThrow(new java.awt.color.CMMException("Corrupt ICC profile"));
+
+        try (var imageIoMock = org.mockito.Mockito.mockStatic(javax.imageio.ImageIO.class, org.mockito.Answers.CALLS_REAL_METHODS)) {
+            imageIoMock.when(() -> javax.imageio.ImageIO.getImageReaders(org.mockito.ArgumentMatchers.any()))
+                    .thenReturn(java.util.List.of(failingReader).iterator());
+
+            IdentityException error = catchIdentityException(
+                    () -> identityService.putAvatar(auth.user().id(), validOnePixelPng));
+
+            assertThat(error.code()).isEqualTo("UPLOAD_VALIDATION_FAILED");
+        } finally {
+            org.mockito.Mockito.verify(failingReader).dispose();
+        }
+    }
+
+    private static byte[] createMinimalPngBytes() throws Exception {
+        java.awt.image.BufferedImage image = new java.awt.image.BufferedImage(1, 1, java.awt.image.BufferedImage.TYPE_INT_RGB);
+        java.io.ByteArrayOutputStream output = new java.io.ByteArrayOutputStream();
+        javax.imageio.ImageIO.write(image, "png", output);
+        return output.toByteArray();
+    }
+
     private AuthResult registerAlice() {
         return AuthTestAccounts.register(identityService, "alice", "correct horse battery staple",
                 new DeviceCommand("browser-1", "Browser", DevicePlatform.WEB));

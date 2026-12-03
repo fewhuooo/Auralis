@@ -606,7 +606,9 @@ public class IdentityService {
             } finally {
                 reader.dispose();
             }
-        } catch (IOException exception) {
+        } catch (IdentityException exception) {
+            throw exception;
+        } catch (IOException | RuntimeException exception) {
             throw invalidAvatar();
         }
     }

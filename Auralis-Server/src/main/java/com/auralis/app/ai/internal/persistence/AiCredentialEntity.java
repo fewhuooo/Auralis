@@ -12,6 +12,7 @@ import jakarta.persistence.Table;
 import jakarta.persistence.UniqueConstraint;
 
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.UUID;
 
 @Entity
@@ -65,19 +66,41 @@ public class AiCredentialEntity {
         this.encryptedApiKey = encryptedApiKey;
     }
 
+    public AiCredentialEntity(
+            UUID id,
+            UUID userId,
+            AiProviderType provider,
+            String baseUrl,
+            String chatModel,
+            String encryptedApiKey,
+            Instant createdAt) {
+        this(id, userId, provider, baseUrl, chatModel, encryptedApiKey);
+        if (createdAt != null) {
+            Instant normalized = createdAt.truncatedTo(ChronoUnit.MICROS);
+            this.createdAt = normalized;
+            this.updatedAt = normalized;
+        }
+    }
+
     @PrePersist
     void onCreate() {
-        Instant now = Instant.now();
+        Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
         if (id == null) {
             id = UUID.randomUUID();
         }
-        createdAt = now;
-        updatedAt = now;
+        if (createdAt == null) {
+            createdAt = now;
+        }
+        if (updatedAt == null) {
+            updatedAt = createdAt;
+        }
     }
 
     @PreUpdate
     void onUpdate() {
-        updatedAt = Instant.now();
+        if (updatedAt == null) {
+            updatedAt = Instant.now().truncatedTo(ChronoUnit.MICROS);
+        }
     }
 
     public UUID getId() { return id; }
@@ -89,9 +112,16 @@ public class AiCredentialEntity {
     public int getKeyVersion() { return keyVersion; }
     public Instant getUpdatedAt() { return updatedAt; }
 
-    public void updateChatSettings(String baseUrl, String chatModel, String encryptedApiKey) {
+    public void updateChatSettings(String baseUrl, String chatModel, String encryptedApiKey, Instant updatedAt) {
+        Instant normalized = updatedAt.truncatedTo(ChronoUnit.MICROS);
+        Instant nextUpdatedAt = this.updatedAt != null && !normalized.isAfter(this.updatedAt)
+                ? this.updatedAt.plusNanos(1_000)
+                : normalized;
         this.baseUrl = baseUrl;
         this.chatModel = chatModel;
-        this.encryptedApiKey = encryptedApiKey;
+        if (encryptedApiKey != null) {
+            this.encryptedApiKey = encryptedApiKey;
+        }
+        this.updatedAt = nextUpdatedAt;
     }
 }
