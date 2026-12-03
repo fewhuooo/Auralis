@@ -231,6 +231,8 @@ test('FilePreview uses cloud bytes after a known integrity error on a synced loc
   const { getLocalAssetRepository } = await import('../src/services/localDb.ts')
   const { getPreviewSourceIdentity, resolveFileCapability } = await import('../src/utils/filePreview.ts')
   const { PreviewRequestGate } = await import('../src/components/preview/PreviewRequestGate.ts')
+  const { isSafeExternalHttpUrl } = await import('../src/utils/externalLink.ts')
+  const { t } = await import('../src/i18n.ts')
   const repo = await getLocalAssetRepository(authStore.user.id, authStore.serverDeviceId)
   const syncedRecord = await repo.createAssetFile({
     localAssetId: 'local-synced-preview', serverAssetId: 'server-synced-preview',
@@ -273,7 +275,7 @@ test('FilePreview uses cloud bytes after a known integrity error on a synced loc
     const setupScript = sfc.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)[1].replace(/^import .*$/gm, '')
     const props = reactive({ bare: true, file: { id: 'synced-source', assetId: syncedRecord.serverAssetId } })
     const bindings = {
-      computed, ref, watch, onUnmounted: () => {},
+      computed, ref, watch, onUnmounted: () => {}, t, isSafeExternalHttpUrl,
       useAuthStore, useAssetStore, getPreviewSourceIdentity, resolveFileCapability, PreviewRequestGate,
       withDefaults: input => input, defineProps: () => props, defineEmits: () => () => {}, defineExpose: () => {},
     }
@@ -2257,6 +2259,102 @@ test('useSourceStore.loadSources and projection listener fence account switches 
   } finally {
     repoA.list = originalListA
     syncStore.requestBackgroundSync = originalBackgroundSync
+    authStore.clearSession()
+  }
+});
+
+test('useSourceStore validates titles, deleteSourceFile uses SQLite version idempotently, retrySourceProcessing respects upsertFromSync, and cleanupUnreferencedAsset enforces references (A-F2, A-F4, A-F5)', async () => {
+  setActivePinia(createPinia())
+  const authStore = useAuthStore()
+  const syncStore = useSyncStore()
+  const assetStore = useAssetStore()
+  const sourceStore = useSourceStore()
+  const originalBackgroundSync = syncStore.requestBackgroundSync
+  syncStore.requestBackgroundSync = () => {}
+
+  const { localDb, getLocalRepository, getLocalAssetRepository } = await import('../src/services/localDb.ts')
+  await localDb.init()
+
+  const userId = 'user-source-hardening'
+  const deviceId = 'dev-source-hardening'
+  authStore.setSession({
+    user: { id: userId, email: 'hardening@example.test' },
+    tokens: { accessToken: 'tok-h', refreshToken: 'ref-h' },
+    sessionId: 'sess-h',
+    serverDeviceId: deviceId,
+  })
+
+  const originalPost = request.post
+  try {
+    const repo = await getLocalRepository(userId, deviceId)
+    const assetRepo = await getLocalAssetRepository(userId, deviceId)
+    await repo.upsert('SUBJECT', 'sub-h-1', { id: 'sub-h-1', name: 'Physics', version: 1 }, { version: 1, syncStatus: 'synced' })
+
+    // 1. upload two assets: one bound to a source, one unreferenced
+    const boundFile = new File(['bound bytes'], 'bound.pdf', { type: 'application/pdf' })
+    const orphanFile = new File(['orphan bytes'], 'orphan.pdf', { type: 'application/pdf' })
+    const boundAsset = await assetStore.upload(boundFile)
+    const orphanAsset = await assetStore.upload(orphanFile)
+
+    // 2. Title validation in createFileSource & updateSourceFile
+    await assert.rejects(() => sourceStore.createFileSource('sub-h-1', 'bad\0title', boundAsset.id), /SOURCE_TITLE_INVALID/)
+    await assert.rejects(() => sourceStore.createFileSource('sub-h-1', '\u0001 \u001f', boundAsset.id), /SOURCE_TITLE_INVALID/)
+    await assert.rejects(() => sourceStore.createFileSource('sub-h-1', 'x'.repeat(241), boundAsset.id), /SOURCE_TITLE_INVALID/)
+
+    const createdId = await sourceStore.createFileSource('sub-h-1', '\u0007  Lecture One  \u001f', boundAsset.id)
+    assert.equal(sourceStore.sources.find((s) => s.id === createdId)?.name, 'Lecture One')
+
+    await assert.rejects(() => sourceStore.updateSourceFile(createdId, { title: 'oops\0name' }), /SOURCE_TITLE_INVALID/)
+    await assert.rejects(() => sourceStore.updateSourceFile(createdId, { title: 'y'.repeat(241) }), /SOURCE_TITLE_INVALID/)
+
+    // 3. cleanupUnreferencedAsset refuses bound asset, deletes orphan asset + ASSET projection
+    assert.equal(await assetStore.cleanupUnreferencedAsset(boundAsset.id), false)
+    assert.notEqual(await assetRepo.getAssetFile(boundAsset.id), null)
+
+    assert.equal(await assetStore.cleanupUnreferencedAsset(orphanAsset.id), true)
+    assert.equal(await assetRepo.getAssetFile(orphanAsset.id), null)
+    const orphanProjection = await repo.read('ASSET', orphanAsset.id)
+    assert.notEqual(orphanProjection?.deletedAt, null)
+    assert.equal(assetStore.assets.some((a) => a.id === orphanAsset.id), false)
+
+    // 4. deleteSourceFile uses SQLite version & expectedLocalVersion and is idempotent on already-deleted row
+    await repo.upsert('SOURCE', 'src-ver-1', {
+      id: 'src-ver-1', subjectId: 'sub-h-1', type: 'FILE', title: 'Versioned.pdf',
+      assetId: '01950000-0000-7000-8000-000000000010', version: 4, ingestionStatus: 'READY',
+    }, { version: 4, syncStatus: 'synced' })
+    await sourceStore.loadSources()
+    // Simulate stale in-memory version
+    sourceStore.sources.find((s) => s.id === 'src-ver-1').version = 1
+    await sourceStore.deleteSourceFile('src-ver-1')
+    const delMutation = (await repo.listUnresolved('SOURCE')).find((m) => m.resourceId === 'src-ver-1')
+    assert.equal(delMutation?.mutationType, 'DELETE')
+    assert.equal(delMutation?.baseVersion, 4)
+
+    // Re-seed in-memory reference when SQLite is already tombstoned -> must not enqueue duplicate DELETE
+    sourceStore.sources.push({
+      id: 'src-ver-1', subjectId: 'sub-h-1', type: 'FILE', name: 'Versioned.pdf', fileType: 'pdf', version: 4,
+    })
+    await sourceStore.deleteSourceFile('src-ver-1')
+    assert.equal((await repo.listUnresolved('SOURCE')).filter((m) => m.resourceId === 'src-ver-1').length, 1)
+
+    // 5. retrySourceProcessing respects upsertFromSync === false
+    await repo.upsert('SOURCE', 'src-retry-1', {
+      id: 'src-retry-1', subjectId: 'sub-h-1', type: 'FILE', title: 'NewerSQLite.pdf',
+      assetId: '01950000-0000-7000-8000-000000000020', version: 5, ingestionStatus: 'AWAITING_CLIENT',
+    }, { version: 5, syncStatus: 'synced' })
+    await sourceStore.loadSources()
+    request.post = async () => ({
+      id: 'src-retry-1', subjectId: 'sub-h-1', type: 'FILE', title: 'StaleServer.pdf',
+      assetId: '01950000-0000-7000-8000-000000000020', version: 2, ingestionStatus: 'PENDING', deletedAt: null,
+    })
+    const retryResult = await sourceStore.retrySourceProcessing('src-retry-1')
+    assert.equal(retryResult.version, 5)
+    assert.equal(retryResult.name, 'NewerSQLite.pdf')
+    assert.equal(sourceStore.sources.find((s) => s.id === 'src-retry-1')?.version, 5)
+  } finally {
+    request.post = originalPost
+    syncStore.requestBackgroundSync = originalBackgroundSync
+    releaseLocalAssetSyncQueue(userId, deviceId)
     authStore.clearSession()
   }
 });

@@ -4,12 +4,13 @@
     :class="['processing-dot', { 'processing-dot--error': failed }]"
     :title="label"
     role="status"
-    aria-label="文件解析状态"
+    :aria-label="t({ 'zh-CN': '文件解析状态', en: 'File processing status', ja: 'ファイル処理ステータス' })"
   ></span>
 </template>
 
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, watch } from 'vue'
+import { t } from '@/i18n'
 import { useDocumentProcessingStore } from '@/store/useDocumentProcessingStore'
 import { useSourceStore } from '@/store/useSourceStore'
 import { sourceDetailLabel } from '@/utils/documentProcessingStatus'
@@ -19,7 +20,7 @@ const store = useDocumentProcessingStore()
 const sourceStore = useSourceStore()
 const source = computed(() => sourceStore.sources.find((item) => item.id === props.sourceId && !item.deletedAt))
 const job = computed(() => {
-  if (!source.value) return undefined
+  if (!source.value || source.value.ingestionStatus === 'READY') return undefined
   const revision = source.value.ingestionRevision
   return store.jobs.find((item) => item.sourceId === props.sourceId
     && (!revision || !item.ingestionRevision || item.ingestionRevision === revision))
@@ -37,21 +38,21 @@ const failed = computed(() => Boolean(source.value)
   && (['FAILED_LOCAL', 'FAILED_SERVER'].includes(job.value?.phase || '') || sourcePhase.value === 'FAILED'))
 const label = computed(() => {
   const phase = job.value?.phase
-  if (phase === 'FAILED_LOCAL') return '本地解析失败，请前往个人中心重试'
-  if (phase === 'FAILED_SERVER') return '服务端索引失败，请前往个人中心重试'
-  if (phase === 'OCR_RUNNING') return '正在 OCR 识别'
-  if (phase === 'EXTRACTING') return '正在解析文本'
-  if (phase === 'UPLOADING' || phase === 'SERVER_INDEXING' || phase === 'SERVER_VALIDATING') return '正在上传并建立索引'
-  if (phase === 'PAUSED_NETWORK') return '等待网络恢复'
-  if (phase && phase !== 'READY') return '正在解析文件'
-  if (isPausedDraft.value) return '解析暂停中，可前往文件队列继续'
+  if (phase === 'FAILED_LOCAL') return t({ 'zh-CN': '本地解析失败，请前往个人中心重试', en: 'Local parsing failed. Retry in Profile.', ja: 'ローカル解析に失敗しました。プロフィールから再試行してください' })
+  if (phase === 'FAILED_SERVER') return t({ 'zh-CN': '服务端索引失败，请前往个人中心重试', en: 'Server indexing failed. Retry in Profile.', ja: 'サーバー索引作成に失敗しました。プロフィールから再試行してください' })
+  if (phase === 'OCR_RUNNING') return t({ 'zh-CN': '正在 OCR 识别', en: 'Running OCR', ja: 'OCR 認識中' })
+  if (phase === 'EXTRACTING') return t({ 'zh-CN': '正在解析文本', en: 'Extracting text', ja: 'テキスト抽出中' })
+  if (phase === 'UPLOADING' || phase === 'SERVER_INDEXING' || phase === 'SERVER_VALIDATING') return t({ 'zh-CN': '正在上传并建立索引', en: 'Uploading and indexing', ja: 'アップロードと索引作成中' })
+  if (phase === 'PAUSED_NETWORK') return t({ 'zh-CN': '等待网络恢复', en: 'Waiting for network', ja: 'ネットワーク復旧待ち' })
+  if (phase && phase !== 'READY') return t({ 'zh-CN': '正在解析文件', en: 'Processing file', ja: 'ファイルを解析中' })
+  if (isPausedDraft.value) return t({ 'zh-CN': '解析暂停中，可前往文件队列继续', en: 'Processing paused. Resume in the file queue.', ja: '解析が一時停止中です。ファイルキューから続行できます' })
 
   if (sourcePhase.value) {
     const sharedLabel = sourceDetailLabel(sourcePhase.value)
     if (sourcePhase.value === 'FAILED' && source.value?.safeErrorDetail) return source.value.safeErrorDetail
     return sharedLabel
   }
-  return '正在解析文件'
+  return t({ 'zh-CN': '正在解析文件', en: 'Processing file', ja: 'ファイルを解析中' })
 })
 
 const dotInstanceKey = Symbol('document-processing-dot')

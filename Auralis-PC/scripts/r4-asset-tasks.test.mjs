@@ -231,6 +231,7 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
     const { renderMarkdown } = await import('../src/utils/markdown.ts')
     const { dedupeActiveSubjectSources } = await import('../src/utils/statsMetrics.ts')
     const { subscribeProjectionChange, publishProjectionChange } = await import('../src/services/localProjectionEvents.ts')
+    const { t, locale } = await import('../src/i18n.ts')
 
     const assetSource = await readFile(new URL('../src/views/Asset/index.vue', import.meta.url), 'utf8')
     assert.doesNotMatch(assetSource, /KnowledgeGraph/)
@@ -255,12 +256,17 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
     const exportRevokedUrls = []
     const exportTimers = []
     const exportClearedTimers = []
-    const authMock = reactive({ loginGeneration: 1 })
+    const authMock = reactive({ loginGeneration: 1, user: { id: 'u1' }, serverDeviceId: 'd1' })
+    const cleanedUnreferencedAssets = []
     const assetMock = {
       upload: async (file, onProgress) => {
         onProgress?.(50, '上传中')
         onProgress?.(100, '完成')
         return { id: `asset-${file.name}`, sizeBytes: file.size || 100 }
+      },
+      cleanupUnreferencedAsset: async (id, scope) => {
+        cleanedUnreferencedAssets.push({ id, scope })
+        return true
       },
       resolveLocalFile: async () => null,
       downloadAssetInfo: async () => ({ url: '', originalName: '' }),
@@ -481,6 +487,8 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
       'useDocumentProcessingStore',
       'subscribeProjectionChange',
       'ElNotification',
+      't',
+      'locale',
       'sourcePhaseLabel',
       'isSafeExternalHttpUrl',
       'getFileExtension',
@@ -516,11 +524,20 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
           registerDialogSubmitText,
           activeImportFile,
           importDefaultSubjectId,
+          importQueue,
+          isUploading,
+          isRenaming,
+          isDeleting,
           uploadProgress,
+          reparsingSourceIds,
           queueStats,
           formatFolderMeta,
           getIngestionStateKind,
+          canReparseFile,
+          buildDownloadFilename,
           handleItemClick,
+          handleStageDrop,
+          handleDropOnSubject,
           openItemPreview,
           openFilePreview,
           openNotePreview,
@@ -595,6 +612,8 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
       }),
       subscribeProjectionChange,
       note => notifications.push(note),
+      t,
+      locale,
       sourcePhaseLabel,
       isSafeExternalHttpUrl,
       getFileExtension,
@@ -657,10 +676,13 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
     assert.equal(ctrl.getIngestionStateKind(mockSources.value[2]), 'failed')
     assert.deepEqual(ctrl.queueStats.value, { active: 1, failed: 1, total: 2 })
 
+    // READY sources ignore stale non-READY local jobs (A-F6), while non-READY sources surface FAILED_LOCAL
     mockDocJobs.value = [
-      { jobId: 'j-fail', sourceId: 'file-ready', phase: 'FAILED_LOCAL', ingestionRevision: 'rev-cur' },
+      { jobId: 'j-fail-ready', sourceId: 'file-ready', phase: 'FAILED_LOCAL', ingestionRevision: 'rev-cur' },
+      { jobId: 'j-fail-pending', sourceId: 'file-pending', phase: 'FAILED_LOCAL' },
     ]
-    assert.equal(ctrl.getIngestionStateKind(mockSources.value[0]), 'failed')
+    assert.equal(ctrl.getIngestionStateKind(mockSources.value[0]), null)
+    assert.equal(ctrl.getIngestionStateKind(mockSources.value[1]), 'failed')
     mockDocJobs.value = []
 
     // + 导入 opens FileRegisterDialog directly and validates unsupported selections inside handleRegisterSubmit
@@ -854,7 +876,7 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
     assert.equal(ctrl.isQueueDrawerOpen.value, false)
 
     // Canonical label, orphan subject exclusion, alias source dedup, and 3-way queue parity
-    assert.match(assetSource, /<span class="nav-label">全部资料<\/span>/)
+    assert.match(assetSource, /<span class="nav-label">\{\{ t\(\{ 'zh-CN': '全部资料'/)
     const cleanSourcesCountBefore = ctrl.activeSources.value.length
     const cleanNotesCountBefore = ctrl.activeNotes.value.length
     mockSources.value.push(
@@ -888,6 +910,16 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
         deletedAt: null,
       },
       {
+        id: 'file-awaiting-active',
+        subjectId: 'sub-2',
+        type: 'FILE',
+        name: '待本地解析',
+        fileType: 'pdf',
+        ingestionStatus: 'AWAITING_CLIENT',
+        ingestionRevision: 'rev-await',
+        deletedAt: null,
+      },
+      {
         id: 'file-paused-active',
         subjectId: 'sub-2',
         type: 'FILE',
@@ -905,23 +937,33 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
       contentMarkdown: '# Orphan',
       deletedAt: null,
     })
-    assert.equal(ctrl.activeSources.value.length, cleanSourcesCountBefore + 2)
+    assert.equal(ctrl.activeSources.value.length, cleanSourcesCountBefore + 3)
     assert.equal(ctrl.activeNotes.value.length, cleanNotesCountBefore)
     assert.equal(ctrl.totalItemCount.value, ctrl.activeSources.value.length + ctrl.activeNotes.value.length)
     assert.equal(ctrl.activeSources.value.some((item) => item.id === 'file-orphan-sub'), false)
     assert.equal(ctrl.activeSources.value.some((item) => item.id === 'file-dup-srv-alias'), false)
 
     const readyStaleFile = mockSources.value.find((item) => item.id === 'file-ready-draft-stale')
+    const awaitingActiveFile = mockSources.value.find((item) => item.id === 'file-awaiting-active')
     const pausedActiveFile = mockSources.value.find((item) => item.id === 'file-paused-active')
+    const failedFile = mockSources.value.find((item) => item.id === 'file-failed')
     mockPausedDraftSourceIds.value = ['file-ready-draft-stale', 'file-paused-active', 'file-orphan-sub']
     assert.equal(ctrl.getIngestionStateKind(readyStaleFile), null)
     assert.equal(ctrl.getIngestionStateKind(pausedActiveFile), 'processing')
+    assert.equal(ctrl.canReparseFile(readyStaleFile), false)
+    assert.equal(ctrl.canReparseFile(awaitingActiveFile), true)
+    assert.equal(ctrl.canReparseFile(pausedActiveFile), true)
+    assert.equal(ctrl.canReparseFile(failedFile), true)
 
+    // READY files cannot be re-ingested (A-B1 Option B); AWAITING_CLIENT routes to resumeDocumentProcessing (A-F5); FAILED routes to retrySourceProcessing
     await ctrl.runCtxReparse(readyStaleFile)
+    assert.deepEqual(retryCalls, [])
     await ctrl.runCtxReparse(pausedActiveFile)
-    assert.deepEqual(retryCalls, ['file-ready-draft-stale'])
+    await ctrl.runCtxReparse(awaitingActiveFile)
+    await ctrl.runCtxReparse(failedFile)
     assert.deepEqual(resumePausedDraftCalls, ['file-paused-active'])
-    assert.deepEqual(resumeCalls, [])
+    assert.deepEqual(resumeCalls, ['file-awaiting-active'])
+    assert.deepEqual(retryCalls, ['file-failed'])
     assert.equal(notifications.at(-1).type, 'success')
 
     nextPausedDraftResult = { status: 'PAUSED_NETWORK' }
@@ -929,26 +971,76 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
     assert.equal(notifications.at(-1).type, 'warning')
     nextPausedDraftResult = { status: 'STARTED' }
 
+    // READY sources ignore stale FAILED_LOCAL & SERVER_INDEXING jobs (A-F6), while non-READY sources surface them and retry via docStore.retry
     mockDocJobs.value = [
       { jobId: 'j-ready-fail', sourceId: 'file-ready-draft-stale', phase: 'FAILED_LOCAL', ingestionRevision: 'rev-new' },
+      { jobId: 'j-awaiting-fail', sourceId: 'file-awaiting-active', phase: 'FAILED_LOCAL', ingestionRevision: 'rev-await' },
     ]
-    assert.equal(ctrl.getIngestionStateKind(readyStaleFile), 'failed')
+    assert.equal(ctrl.getIngestionStateKind(readyStaleFile), null)
+    assert.equal(ctrl.getIngestionStateKind(awaitingActiveFile), 'failed')
     await ctrl.runCtxReparse(readyStaleFile)
-    assert.deepEqual(docRetryCalls, ['j-ready-fail'])
+    assert.deepEqual(docRetryCalls, [])
+    await ctrl.runCtxReparse(awaitingActiveFile)
+    assert.deepEqual(docRetryCalls, ['j-awaiting-fail'])
     assert.equal(notifications.at(-1).type, 'success')
 
     nextDocRetryResult = { status: 'FAILED_LOCAL' }
-    await ctrl.runCtxReparse(readyStaleFile)
+    await ctrl.runCtxReparse(awaitingActiveFile)
     assert.equal(notifications.at(-1).type, 'error')
     nextDocRetryResult = { status: 'STARTED' }
 
-    // Dot polling activates on active local/server jobs and clears when idle
-    mockDocJobs.value = [{ jobId: 'j-srv', sourceId: 'file-ready-draft-stale', phase: 'SERVER_INDEXING', ingestionRevision: 'rev-new' }]
+    // Dot polling activates on active local/server jobs for non-READY sources and ignores READY sources (A-F6)
+    const savedStatuses = mockSources.value.map((item) => [item, item.ingestionStatus])
+    for (const item of mockSources.value) item.ingestionStatus = 'READY'
+    mockDocJobs.value = [{ jobId: 'j-srv-ready', sourceId: 'file-ready-draft-stale', phase: 'SERVER_INDEXING', ingestionRevision: 'rev-new' }]
     await nextTick()
-    assert.deepEqual(dotCalls.at(-1)?.active, true)
-    assert.deepEqual(dotCalls.at(-1)?.serverActive, true)
+    assert.equal(dotCalls.at(-1)?.active, false)
+
+    awaitingActiveFile.ingestionStatus = 'AWAITING_CLIENT'
+    mockDocJobs.value = [{ jobId: 'j-srv-await', sourceId: 'file-awaiting-active', phase: 'SERVER_INDEXING', ingestionRevision: 'rev-await' }]
+    await nextTick()
+    assert.equal(dotCalls.at(-1)?.active, true)
+    assert.equal(dotCalls.at(-1)?.serverActive, true)
+    for (const [item, prevStatus] of savedStatuses) item.ingestionStatus = prevStatus
     mockDocJobs.value = []
     mockPausedDraftSourceIds.value = []
+
+    // Failed createFileSource cleans up the uploaded orphan asset (A-F4)
+    const origCreateFileSource = sourceStoreMock.createFileSource
+    sourceStoreMock.createFileSource = async () => { throw new Error('SOURCE_CREATE_FAILED') }
+    await ctrl.handleRegisterSubmit({ file: { name: 'orphan.pdf', size: 120 }, name: 'orphan.pdf', subjectId: 'sub-2' })
+    assert.equal(cleanedUnreferencedAssets.some((entry) => entry.id === 'asset-orphan.pdf'), true)
+    assert.equal(ctrl.uploadProgress.value, 0)
+    assert.equal(ctrl.isUploading.value, false)
+    sourceStoreMock.createFileSource = origCreateFileSource
+
+    // Concurrent drop/import is rejected while uploading, and loginGeneration resets transient locks/flags (A-F7)
+    ctrl.isUploading.value = true
+    ctrl.showRegisterModal.value = false
+    ctrl.importQueue.value = []
+    ctrl.openImportDialog('sub-1')
+    await ctrl.enqueueImportFiles([file1], 'sub-1')
+    await ctrl.handleStageDrop({ dataTransfer: { files: [file1] } })
+    await ctrl.handleDropOnSubject({ dataTransfer: { files: [file1] } }, 'sub-1')
+    assert.equal(ctrl.showRegisterModal.value, false)
+    assert.deepEqual(ctrl.importQueue.value, [])
+
+    ctrl.isRenaming.value = true
+    ctrl.isDeleting.value = true
+    ctrl.isRefreshingQueue.value = true
+    ctrl.reparsingSourceIds.value = new Set(['file-failed'])
+    authMock.loginGeneration = 99
+    assert.equal(ctrl.isUploading.value, false)
+    assert.equal(ctrl.isRenaming.value, false)
+    assert.equal(ctrl.isDeleting.value, false)
+    assert.equal(ctrl.isRefreshingQueue.value, false)
+    assert.equal(ctrl.reparsingSourceIds.value.size, 0)
+
+    // Export filenames sanitize forbidden path/Windows filename characters (A-F8)
+    assert.equal(
+      ctrl.buildDownloadFilename({ id: 'x', name: 'Unit 1: Intro/Plan*?', fileType: 'pdf' }, 'fallback.pdf'),
+      'Unit 1_ Intro_Plan__.pdf',
+    )
 
     // Mount hooks enable origin=reset cleanup & deleted-subject activeNav fallback
     for (const hook of mountedHooks) await hook()

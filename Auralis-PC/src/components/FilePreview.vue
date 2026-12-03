@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { ElButton } from 'element-plus'
+import { t } from '@/i18n'
 import { useAssetStore } from '@/store/useAssetStore'
 import { useAuthStore } from '@/store/useAuthStore'
 import type { SourceFileModel } from '@/services/domainMappers'
@@ -60,7 +61,7 @@ const canDownloadOriginal = computed(() => Boolean(previewFile.value || download
 
 function readableError(error: unknown): string {
   if (error instanceof Error && error.message.trim()) return error.message
-  return '文件预览加载失败'
+  return t({ 'zh-CN': '文件预览加载失败', en: 'Failed to load file preview', ja: 'ファイルプレビューの読み込みに失敗しました' })
 }
 
 function scheduleObjectUrlRevoke(url: string, delayMs: number): void {
@@ -110,7 +111,7 @@ async function loadPreview(): Promise<void> {
   emit('page-change', 1, 1)
 
   if (!assetId) {
-    errorMessage.value = '该资料没有可用的文件资产'
+    errorMessage.value = t({ 'zh-CN': '该资料没有可用的文件资产', en: 'No file asset is available for this material', ja: 'この資料に利用可能なファイルがありません' })
     emit('preview-error', errorMessage.value)
     return
   }
@@ -137,11 +138,16 @@ async function loadPreview(): Promise<void> {
     const download = await assetStore.downloadAssetInfo(assetId)
     if (!previewRequests.isCurrent(requestId)) return
     originalName.value = download.originalName
-    signedUrl.value = download.url
+    const url = isSafeExternalHttpUrl(download.url)
+    if (!url) {
+      throw new Error(t({ 'zh-CN': '无效的文件下载地址', en: 'Invalid file download URL', ja: '無効なファイルダウンロードURLです' }))
+    }
+    signedUrl.value = url
     if (!canPreview.value) return
-    const url = download.url
     const response = await fetch(url, { signal: abort.signal })
-    if (!response.ok) throw new Error(`文件下载失败（${response.status}）`)
+    if (!response.ok) {
+      throw new Error(t({ 'zh-CN': '文件下载失败（{status}）', en: 'File download failed ({status})', ja: 'ファイルのダウンロードに失敗しました（{status}）' }, { status: response.status }))
+    }
     const blob = await response.blob()
     if (!previewRequests.isCurrent(requestId)) return
     const fetchedFile = new File([blob], download.originalName, { type: download.mimeType })
@@ -287,7 +293,7 @@ watch(
 </script>
 
 <template>
-  <section class="file-preview" :class="{ 'is-compact': compact, 'is-bare': bare }" aria-label="文件预览">
+  <section class="file-preview" :class="{ 'is-compact': compact, 'is-bare': bare }" :aria-label="t({ 'zh-CN': '文件预览', en: 'File preview', ja: 'ファイルプレビュー' })">
     <header v-if="!bare" class="file-preview-header">
       <div class="file-preview-header-top">
         <div class="file-preview-title-wrap">
@@ -295,21 +301,21 @@ watch(
         </div>
         <div class="file-preview-header-slot">
           <slot name="header-actions" />
-          <ElButton v-if="compact" text size="small" @click="emit('close')">关闭</ElButton>
+          <ElButton v-if="compact" text size="small" @click="emit('close')">{{ t({ 'zh-CN': '关闭', en: 'Close', ja: '閉じる' }) }}</ElButton>
         </div>
       </div>
       <div v-if="(previewFile && canPreview) || errorMessage" class="file-preview-actions">
         <div v-if="previewFile && canPreview" class="file-preview-tool-group">
-          <button type="button" class="preview-mini-btn" title="缩小" @click="runRendererAction(renderer => renderer.zoomOut())">−</button>
+          <button type="button" class="preview-mini-btn" :title="t({ 'zh-CN': '缩小', en: 'Zoom out', ja: '縮小' })" @click="runRendererAction(renderer => renderer.zoomOut())">−</button>
           <span class="preview-zoom-pill">{{ zoomLabel }}</span>
-          <button type="button" class="preview-mini-btn" title="放大" @click="runRendererAction(renderer => renderer.zoomIn())">+</button>
-          <button type="button" class="preview-mini-btn preview-text-btn" title="适应宽度" @click="runRendererAction(renderer => renderer.fitWidth())">适宽</button>
-          <button type="button" class="preview-mini-btn preview-text-btn" title="适应整页" @click="runRendererAction(renderer => renderer.fitPage())">整页</button>
-          <button type="button" class="preview-mini-btn" title="向左旋转" @click="runRendererAction(renderer => renderer.rotateLeft())">↺</button>
-          <button type="button" class="preview-mini-btn" title="向右旋转" @click="runRendererAction(renderer => renderer.rotateRight())">↻</button>
+          <button type="button" class="preview-mini-btn" :title="t({ 'zh-CN': '放大', en: 'Zoom in', ja: '拡大' })" @click="runRendererAction(renderer => renderer.zoomIn())">+</button>
+          <button type="button" class="preview-mini-btn preview-text-btn" :title="t({ 'zh-CN': '适应宽度', en: 'Fit width', ja: '幅に合わせる' })" @click="runRendererAction(renderer => renderer.fitWidth())">{{ t({ 'zh-CN': '适宽', en: 'Fit W', ja: '幅' }) }}</button>
+          <button type="button" class="preview-mini-btn preview-text-btn" :title="t({ 'zh-CN': '适应整页', en: 'Fit page', ja: 'ページ全体' })" @click="runRendererAction(renderer => renderer.fitPage())">{{ t({ 'zh-CN': '整页', en: 'Page', ja: '全体' }) }}</button>
+          <button type="button" class="preview-mini-btn" :title="t({ 'zh-CN': '向左旋转', en: 'Rotate left', ja: '左に回転' })" @click="runRendererAction(renderer => renderer.rotateLeft())">↺</button>
+          <button type="button" class="preview-mini-btn" :title="t({ 'zh-CN': '向右旋转', en: 'Rotate right', ja: '右に回転' })" @click="runRendererAction(renderer => renderer.rotateRight())">↻</button>
         </div>
         <div v-if="errorMessage" class="file-preview-tool-group">
-          <button type="button" class="preview-mini-btn preview-text-btn" @click="retry">重试</button>
+          <button type="button" class="preview-mini-btn preview-text-btn" @click="retry">{{ t({ 'zh-CN': '重试', en: 'Retry', ja: '再試行' }) }}</button>
         </div>
       </div>
     </header>
@@ -317,13 +323,13 @@ watch(
     <div class="file-preview-body" :aria-busy="isLoading || isRendererLoading" @mouseup="handleSelection" @keyup="handleSelection">
       <div v-if="isLoading" class="file-preview-state" role="status">
         <span class="file-preview-spinner" aria-hidden="true"></span>
-        <span>正在准备预览…</span>
+        <span>{{ t({ 'zh-CN': '正在准备预览…', en: 'Preparing preview…', ja: 'プレビューを準備中…' }) }}</span>
       </div>
 
       <div v-else-if="errorMessage" class="file-preview-state is-error" role="alert">
         <strong>{{ errorMessage }}</strong>
-        <ElButton v-if="bare && file.assetId" text size="small" @click="retry">重试</ElButton>
-        <span v-if="!bare && signedUrl">可以重试，或下载原文件查看。</span>
+        <ElButton v-if="bare && file.assetId" text size="small" @click="retry">{{ t({ 'zh-CN': '重试', en: 'Retry', ja: '再試行' }) }}</ElButton>
+        <span v-if="!bare && signedUrl">{{ t({ 'zh-CN': '可以重试，或下载原文件查看。', en: 'You can retry or download the original file.', ja: '再試行するか、元のファイルをダウンロードしてご確認ください。' }) }}</span>
       </div>
 
       <UnsupportedPreview
@@ -349,20 +355,20 @@ watch(
     </div>
 
     <footer v-if="previewFile && canPreview && !bare" class="file-preview-footer">
-      <button type="button" class="preview-mini-btn preview-text-btn" :disabled="currentPage <= 1" @click="rendererRef?.prevPage()">上一页</button>
+      <button type="button" class="preview-mini-btn preview-text-btn" :disabled="currentPage <= 1" @click="rendererRef?.prevPage()">{{ t({ 'zh-CN': '上一页', en: 'Prev', ja: '前へ' }) }}</button>
       <label class="file-preview-page-count">
         <input
           v-model="pageInput"
           type="text"
           inputmode="numeric"
           class="preview-page-input"
-          aria-label="跳转页码"
+          :aria-label="t({ 'zh-CN': '跳转页码', en: 'Go to page', ja: 'ページ移動' })"
           @keydown.enter.prevent="commitPageInput"
           @blur="commitPageInput"
         />
         <span>/ {{ totalPages }}</span>
       </label>
-      <button type="button" class="preview-mini-btn preview-text-btn" :disabled="currentPage >= totalPages" @click="rendererRef?.nextPage()">下一页</button>
+      <button type="button" class="preview-mini-btn preview-text-btn" :disabled="currentPage >= totalPages" @click="rendererRef?.nextPage()">{{ t({ 'zh-CN': '下一页', en: 'Next', ja: '次へ' }) }}</button>
     </footer>
   </section>
 </template>

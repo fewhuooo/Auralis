@@ -67,6 +67,7 @@
         <input
           v-model="fileName"
           type="text"
+          maxlength="240"
           class="modal-form-input"
           :placeholder="t({ 'zh-CN': '例如: 计算机网络.pdf', en: 'For example: Computer Networks.pdf', ja: '例：コンピューターネットワーク.pdf' })"
           :disabled="isUploading"
@@ -179,7 +180,9 @@ const resolvedSubjects = computed<FileRegisterSubjectItem[]>(() => {
 })
 
 const isSubmitEnabled = computed(() => {
-  return !!selectedFile.value && fileName.value.trim().length > 0 && selectedSubjectId.value.length > 0
+  if (!selectedFile.value || fileName.value.includes('\0') || selectedSubjectId.value.length === 0) return false
+  const normalizedName = fileName.value.replace(/^[\u0000-\u0020\s]+|[\u0000-\u0020\s]+$/g, '')
+  return normalizedName.length >= 1 && normalizedName.length <= 240
 })
 
 // 真实平滑进度步进引擎，真实反映各阶段进度

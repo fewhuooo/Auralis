@@ -167,7 +167,7 @@ const pausedDraftSourceIds = computed(() => {
 })
 const sourceRevisions = computed(() => new Map(
   sourceStore.sources
-    .filter((source) => !source.deletedAt)
+    .filter((source) => !source.deletedAt && source.ingestionStatus !== 'READY')
     .map((source) => [source.id, source.ingestionRevision]),
 ))
 const jobs = computed(() => store.jobs.filter((job) => {
@@ -197,6 +197,7 @@ watch(
     sourceActionErrors.value = {}
     sourceActionResults.value = {}
     resumingSourceIds.value = new Set()
+    retryingSourceIds.value = new Set()
     resumeStages.value = {}
   },
   { flush: 'sync' },
@@ -309,21 +310,36 @@ const resumeSource = async (sourceId: string) => {
   }
 }
 const retrySource = async (sourceId: string) => {
+  if (retryingSourceIds.value.has(sourceId)) return
+  const scopeGeneration = resumeScopeGeneration
+  const userId = authStore.user?.id
+  const serverDeviceId = authStore.serverDeviceId
+  const sessionId = authStore.sessionId
+  const authenticated = authStore.isAuthenticated
+  const isCurrentAction = () => scopeGeneration === resumeScopeGeneration
+    && authStore.isAuthenticated === authenticated
+    && authStore.user?.id === userId
+    && authStore.serverDeviceId === serverDeviceId
+    && authStore.sessionId === sessionId
   const { [sourceId]: _ignored, ...remaining } = sourceActionErrors.value
   sourceActionErrors.value = remaining
   retryingSourceIds.value = new Set(retryingSourceIds.value).add(sourceId)
   try {
     await sourceStore.retrySourceProcessing(sourceId)
   } catch (error) {
-    sourceActionErrors.value = {
-      ...sourceActionErrors.value,
-      [sourceId]: error instanceof Error ? error.message : String(error),
+    if (isCurrentAction()) {
+      sourceActionErrors.value = {
+        ...sourceActionErrors.value,
+        [sourceId]: error instanceof Error ? error.message : String(error),
+      }
     }
   } finally {
-    const next = new Set(retryingSourceIds.value)
-    next.delete(sourceId)
-    retryingSourceIds.value = next
-    await refresh()
+    if (isCurrentAction()) {
+      const next = new Set(retryingSourceIds.value)
+      next.delete(sourceId)
+      retryingSourceIds.value = next
+      await refresh()
+    }
   }
 }
 

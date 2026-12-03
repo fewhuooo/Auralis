@@ -257,6 +257,42 @@ export const useAssetStore = defineStore('asset', () => {
     return assets.value.find((asset) => asset.id === assetId) ?? null
   }
 
+  async function cleanupUnreferencedAsset(
+    assetId: string,
+    scope?: { userId: string; serverDeviceId: string },
+  ): Promise<boolean> {
+    const userId = scope?.userId ?? authStore.user?.id
+    const serverDeviceId = scope?.serverDeviceId ?? authStore.serverDeviceId
+    if (!userId || !serverDeviceId || !assetId.trim()) return false
+
+    const localAssetRepo = await getLocalAssetRepository(userId, serverDeviceId)
+    const assetService = getOrCreateLocalAssetService(localAssetRepo)
+    let result: { deleted: boolean; reason?: string }
+    try {
+      result = await assetService.deleteUnreferencedAsset(assetId)
+    } catch (error) {
+      if (error instanceof Error && error.message.startsWith('ASSET_HAS_ACTIVE_REFERENCES')) {
+        return false
+      }
+      throw error
+    }
+    if (!result.deleted) return false
+
+    const repo = await getLocalRepository(userId, serverDeviceId)
+    const existing = await repo.read('ASSET', assetId)
+    if (existing && !existing.deletedAt) {
+      await repo.tombstone('ASSET', assetId, {
+        version: existing.version,
+        deletedAt: new Date().toISOString(),
+        syncStatus: 'synced',
+      })
+    }
+    if (authStore.user?.id === userId && authStore.serverDeviceId === serverDeviceId) {
+      assets.value = assets.value.filter((asset) => asset.id !== assetId)
+    }
+    return true
+  }
+
   return {
     assets,
     pendingUploads,
@@ -267,5 +303,6 @@ export const useAssetStore = defineStore('asset', () => {
     resolveSourceInput,
     getAssetSha256,
     getCachedAsset,
+    cleanupUnreferencedAsset,
   }
 })

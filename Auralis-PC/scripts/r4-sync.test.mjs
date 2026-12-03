@@ -3104,3 +3104,345 @@ test('runSyncCycle emits rejectedSubjectCreates and SUBJECT change on rejected o
     sql.close();
   }
 });
+
+test('runSyncCycle converges conflicted/rejected SOURCE UPDATE, DELETE, and CREATE mutations to server authority (A-F1)', async () => {
+  const { LocalRepository } = await import('../src/services/localRepository.ts');
+  const { runSyncCycle } = await import('../src/services/syncCycle.ts');
+  const sql = await createTestSqlDatabase();
+  try {
+    const repository = new LocalRepository('source-sync-user', 'source-sync-dev', {
+      sql,
+      now: () => '2026-12-03T10:00:00Z',
+    });
+    await repository.saveCursor('cursor-src-1', false);
+
+    // Seed 1) SOURCE UPDATE conflict with inline snapshot; 2) SOURCE DELETE rejection without inline current; 3) SOURCE CREATE rejection
+    await repository.commitMutation({
+      resourceType: 'SOURCE',
+      resourceId: 'src-inline-upd',
+      value: { id: 'src-inline-upd', subjectId: 'sub-1', type: 'FILE', title: 'Local Rename', version: 2 },
+      version: 2,
+      deletedAt: null,
+      mutation: {
+        clientMutationId: 'm-src-inline-upd',
+        resourceType: 'SOURCE',
+        resourceId: 'src-inline-upd',
+        mutationType: 'UPDATE',
+        baseVersion: 2,
+        payload: { title: 'Local Rename' },
+      },
+    });
+    await repository.commitMutation({
+      resourceType: 'SOURCE',
+      resourceId: 'src-snap-del',
+      value: { id: 'src-snap-del', subjectId: 'sub-1', type: 'FILE', title: 'Keep Alive On Server', version: 4, deletedAt: '2026-12-03T10:00:00Z' },
+      version: 4,
+      deletedAt: '2026-12-03T10:00:00Z',
+      mutation: {
+        clientMutationId: 'm-src-snap-del',
+        resourceType: 'SOURCE',
+        resourceId: 'src-snap-del',
+        mutationType: 'DELETE',
+        baseVersion: 4,
+        payload: { id: 'src-snap-del' },
+      },
+    });
+    await repository.commitMutation({
+      resourceType: 'SOURCE',
+      resourceId: 'src-create-rej',
+      value: { id: 'src-create-rej', subjectId: 'sub-deleted', type: 'FILE', title: 'Orphan Upload', version: 0 },
+      version: 0,
+      deletedAt: null,
+      mutation: {
+        clientMutationId: 'm-src-create-rej',
+        resourceType: 'SOURCE',
+        resourceId: 'src-create-rej',
+        mutationType: 'CREATE',
+        baseVersion: 0,
+        payload: { id: 'src-create-rej', subjectId: 'sub-deleted', type: 'FILE', title: 'Orphan Upload', baseVersion: 0 },
+      },
+    });
+
+    const serverInlineSource = {
+      id: 'src-inline-upd',
+      subjectId: 'sub-1',
+      type: 'FILE',
+      title: 'Server Authority Title',
+      ingestionStatus: 'READY',
+      version: 5,
+      deletedAt: null,
+    };
+    const serverSnapshotSource = {
+      id: 'src-snap-del',
+      subjectId: 'sub-1',
+      type: 'FILE',
+      title: 'Keep Alive On Server',
+      ingestionStatus: 'READY',
+      version: 6,
+      deletedAt: null,
+    };
+    let snapshotCalls = 0;
+
+    const result = await runSyncCycle({
+      repository,
+      serverDeviceId: 'source-sync-dev',
+      api: {
+        async pushChanges({ mutations }) {
+          return {
+            results: mutations.map((m) => {
+              if (m.resourceId === 'src-inline-upd') {
+                return {
+                  clientMutationId: m.clientMutationId,
+                  decision: 'CONFLICT',
+                  resourceType: 'SOURCE',
+                  resourceId: m.resourceId,
+                  mutationType: 'UPDATE',
+                  code: 'RESOURCE_VERSION_CONFLICT',
+                  current: serverInlineSource,
+                };
+              }
+              if (m.resourceId === 'src-snap-del') {
+                return {
+                  clientMutationId: m.clientMutationId,
+                  decision: 'REJECTED',
+                  resourceType: 'SOURCE',
+                  resourceId: m.resourceId,
+                  mutationType: 'DELETE',
+                  code: 'MUTATION_REJECTED',
+                  current: null,
+                };
+              }
+              return {
+                clientMutationId: m.clientMutationId,
+                decision: 'REJECTED',
+                resourceType: 'SOURCE',
+                resourceId: m.resourceId,
+                mutationType: 'CREATE',
+                code: 'RESOURCE_DELETED',
+                current: null,
+              };
+            }),
+          };
+        },
+        async pullChanges({ cursor }) {
+          return { changes: [], nextCursor: cursor, hasMore: false, resetRequired: false };
+        },
+        async getSnapshot() {
+          snapshotCalls += 1;
+          return {
+            snapshotCursor: 'cursor-src-snap-2',
+            subjects: [],
+            sources: [serverInlineSource, serverSnapshotSource],
+            knowledgeBlocks: [],
+            tasks: [],
+            relations: [],
+            notes: [],
+          };
+        },
+      },
+    });
+
+    assert.equal(snapshotCalls, 1);
+    assert.equal(result.changedResourceTypes.has('SOURCE'), true);
+    assert.deepEqual(await repository.listUnresolved('SOURCE'), []);
+
+    const convergedInline = await repository.read('SOURCE', 'src-inline-upd');
+    assert.equal(convergedInline?.syncStatus, 'synced');
+    assert.equal(convergedInline?.version, 5);
+    assert.equal(convergedInline?.value?.title, 'Server Authority Title');
+
+    const convergedSnapshot = await repository.read('SOURCE', 'src-snap-del');
+    assert.equal(convergedSnapshot?.syncStatus, 'synced');
+    assert.equal(convergedSnapshot?.version, 6);
+    assert.equal(convergedSnapshot?.deletedAt, null);
+
+    // After getSnapshot convergence removes stale synced-only rows not in server snapshot,
+    // verify standalone SOURCE CREATE rejection tombstones locally when push settles without a snapshot reset.
+    assert.equal(await repository.read('SOURCE', 'src-create-rej'), null);
+
+    await repository.commitMutation({
+      resourceType: 'SOURCE',
+      resourceId: 'src-create-rej-2',
+      value: { id: 'src-create-rej-2', subjectId: 'sub-deleted', type: 'FILE', title: 'Orphan Upload 2', version: 0 },
+      version: 0,
+      deletedAt: null,
+      mutation: {
+        clientMutationId: 'm-src-create-rej-2',
+        resourceType: 'SOURCE',
+        resourceId: 'src-create-rej-2',
+        mutationType: 'CREATE',
+        baseVersion: 0,
+        payload: { id: 'src-create-rej-2', subjectId: 'sub-deleted', type: 'FILE', title: 'Orphan Upload 2', baseVersion: 0 },
+      },
+    });
+    const pushOnlyResult = await runSyncCycle({
+      repository,
+      serverDeviceId: 'source-sync-dev',
+      api: {
+        async pushChanges({ mutations }) {
+          return {
+            results: mutations.map((m) => ({
+              clientMutationId: m.clientMutationId,
+              decision: 'REJECTED',
+              resourceType: 'SOURCE',
+              resourceId: m.resourceId,
+              mutationType: 'CREATE',
+              code: 'RESOURCE_DELETED',
+              current: null,
+            })),
+          };
+        },
+        async pullChanges({ cursor }) {
+          return { changes: [], nextCursor: cursor, hasMore: false, resetRequired: false };
+        },
+        async getSnapshot() {
+          throw new Error('unexpected snapshot');
+        },
+      },
+    });
+    assert.equal(pushOnlyResult.changedResourceTypes.has('SOURCE'), true);
+    assert.deepEqual(await repository.listUnresolved('SOURCE'), []);
+    const rejectedCreate = await repository.read('SOURCE', 'src-create-rej-2');
+    assert.equal(rejectedCreate?.syncStatus, 'synced');
+    assert.notEqual(rejectedCreate?.deletedAt, null);
+  } finally {
+    sql.close();
+  }
+});
+
+test('runSyncCycle restores live SOURCE on SOURCE UPDATE RESOURCE_NOT_FOUND when target subject was deleted (A-F1)', async () => {
+  const { LocalRepository } = await import('../src/services/localRepository.ts');
+  const { runSyncCycle } = await import('../src/services/syncCycle.ts');
+  const sql = await createTestSqlDatabase();
+  try {
+    const repository = new LocalRepository('source-notfound-user', 'source-notfound-dev', {
+      sql,
+      now: () => '2026-12-03T11:00:00Z',
+    });
+    await repository.saveCursor('cursor-nf-1', false);
+
+    // 1) Move SOURCE to a deleted target subject -> server rejects with RESOURCE_NOT_FOUND, current: null, but SOURCE stays alive in snapshot
+    await repository.commitMutation({
+      resourceType: 'SOURCE',
+      resourceId: 'src-live-move',
+      value: { id: 'src-live-move', subjectId: 'sub-deleted', type: 'FILE', title: 'Live File', version: 3 },
+      version: 3,
+      deletedAt: null,
+      mutation: {
+        clientMutationId: 'm-src-live-move',
+        resourceType: 'SOURCE',
+        resourceId: 'src-live-move',
+        mutationType: 'UPDATE',
+        baseVersion: 3,
+        payload: { subjectId: 'sub-deleted', title: 'Live File', baseVersion: 3 },
+      },
+    });
+
+    const authoritativeSource = {
+      id: 'src-live-move',
+      subjectId: 'sub-original',
+      type: 'FILE',
+      title: 'Live File',
+      ingestionStatus: 'READY',
+      version: 3,
+      deletedAt: null,
+    };
+
+    const resLive = await runSyncCycle({
+      repository,
+      serverDeviceId: 'source-notfound-dev',
+      api: {
+        async pushChanges({ mutations }) {
+          return {
+            results: mutations.map((m) => ({
+              clientMutationId: m.clientMutationId,
+              decision: 'REJECTED',
+              resourceType: 'SOURCE',
+              resourceId: m.resourceId,
+              mutationType: 'UPDATE',
+              code: 'RESOURCE_NOT_FOUND',
+              current: null,
+            })),
+          };
+        },
+        async pullChanges({ cursor }) {
+          return { changes: [], nextCursor: cursor, hasMore: false, resetRequired: false };
+        },
+        async getSnapshot() {
+          return {
+            snapshotCursor: 'cursor-nf-2',
+            subjects: [],
+            sources: [authoritativeSource],
+            knowledgeBlocks: [],
+            tasks: [],
+            relations: [],
+            notes: [],
+          };
+        },
+      },
+    });
+
+    assert.equal(resLive.changedResourceTypes.has('SOURCE'), true);
+    assert.deepEqual(await repository.listUnresolved('SOURCE'), []);
+    const restored = await repository.read('SOURCE', 'src-live-move');
+    assert.equal(restored?.syncStatus, 'synced');
+    assert.equal(restored?.deletedAt, null);
+    assert.equal(restored?.value?.subjectId, 'sub-original');
+
+    // 2) Update SOURCE that truly no longer exists on server -> snapshot lacks it, so local row is cleared/tombstoned
+    await repository.commitMutation({
+      resourceType: 'SOURCE',
+      resourceId: 'src-gone',
+      value: { id: 'src-gone', subjectId: 'sub-original', type: 'FILE', title: 'Renamed Locally', version: 2 },
+      version: 2,
+      deletedAt: null,
+      mutation: {
+        clientMutationId: 'm-src-gone',
+        resourceType: 'SOURCE',
+        resourceId: 'src-gone',
+        mutationType: 'UPDATE',
+        baseVersion: 2,
+        payload: { subjectId: 'sub-original', title: 'Renamed Locally', baseVersion: 2 },
+      },
+    });
+
+    await runSyncCycle({
+      repository,
+      serverDeviceId: 'source-notfound-dev',
+      api: {
+        async pushChanges({ mutations }) {
+          return {
+            results: mutations.map((m) => ({
+              clientMutationId: m.clientMutationId,
+              decision: 'REJECTED',
+              resourceType: 'SOURCE',
+              resourceId: m.resourceId,
+              mutationType: 'UPDATE',
+              code: 'RESOURCE_NOT_FOUND',
+              current: null,
+            })),
+          };
+        },
+        async pullChanges({ cursor }) {
+          return { changes: [], nextCursor: cursor, hasMore: false, resetRequired: false };
+        },
+        async getSnapshot() {
+          return {
+            snapshotCursor: 'cursor-nf-3',
+            subjects: [],
+            sources: [authoritativeSource],
+            knowledgeBlocks: [],
+            tasks: [],
+            relations: [],
+            notes: [],
+          };
+        },
+      },
+    });
+
+    assert.deepEqual(await repository.listUnresolved('SOURCE'), []);
+    assert.equal(await repository.read('SOURCE', 'src-gone'), null);
+  } finally {
+    sql.close();
+  }
+});

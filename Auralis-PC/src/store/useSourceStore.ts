@@ -33,6 +33,13 @@ function asSourceDto(value: unknown): SourceView | null {
   return typeof candidate.id === 'string' ? candidate : null
 }
 
+function normalizeSourceTitle(raw: string): string {
+  if (raw.includes('\0')) throw new Error('SOURCE_TITLE_INVALID')
+  const normalized = raw.replace(/^[\u0000-\u0020\s]+|[\u0000-\u0020\s]+$/g, '')
+  if (!normalized || normalized.length > 240) throw new Error('SOURCE_TITLE_INVALID')
+  return normalized
+}
+
 function scheduleSync(): void {
   useSyncStore().requestBackgroundSync('write')
 }
@@ -334,6 +341,7 @@ export const useSourceStore = defineStore('source', () => {
     assetSizeBytes?: number,
   ): Promise<string> {
     if (!isUuid(assetId)) throw new Error('创建文件资料前必须先完成 Asset 上传')
+    const normalizedTitle = normalizeSourceTitle(title)
     const normalizedAssetSizeBytes = typeof assetSizeBytes === 'number'
       && Number.isFinite(assetSizeBytes)
       && assetSizeBytes >= 0
@@ -369,7 +377,7 @@ export const useSourceStore = defineStore('source', () => {
         id,
         subjectId,
         type: 'FILE',
-        title,
+        title: normalizedTitle,
         assetId: useDraft ? localAsset.localAssetId : localAsset?.serverAssetId ?? assetId,
         outline,
         version: 0,
@@ -384,7 +392,7 @@ export const useSourceStore = defineStore('source', () => {
           localSourceId: id,
           localAssetId: localAsset.localAssetId,
           subjectId,
-          title,
+          title: normalizedTitle,
           outline,
           assetSizeBytes: normalizedAssetSizeBytes,
         })
@@ -446,8 +454,10 @@ export const useSourceStore = defineStore('source', () => {
         throw new Error('RESOURCE_NOT_FOUND')
       }
 
-      const nextTitle = changes.title !== undefined ? changes.title.trim() : existing.value.title
-      if (!nextTitle || nextTitle.length > 240) {
+      const nextTitle = changes.title !== undefined
+        ? normalizeSourceTitle(changes.title)
+        : (existing.value.title ?? '')
+      if (!nextTitle) {
         throw new Error('SOURCE_TITLE_INVALID')
       }
 
@@ -558,17 +568,29 @@ export const useSourceStore = defineStore('source', () => {
         const localOnlyDraft = draft && !draft.serverSourceId ? draft : null
         const now = new Date().toISOString()
         if (!isCurrentScope()) throw new Error('OVERVIEW_SCOPE_CHANGED')
+        if (existing?.deletedAt) {
+          tombstoneCommitted = true
+          completeOverviewScopeDeletion(deletionTicket)
+          if (localOnlyDraft && localOnlyDraft.state !== 'DELETED') {
+            await assetRepo.deleteSourceDraft(id).catch((error: unknown) => {
+              throw new Error('本机草稿删除未完成，请重试', { cause: error })
+            })
+          }
+          return Boolean(localOnlyDraft)
+        }
+        const currentVersion = existing?.version ?? source.version
         if (localOnlyDraft) {
-          await repo.tombstoneUnlocked('SOURCE', id, { version: source.version, deletedAt: now, syncStatus: 'synced' })
+          await repo.tombstoneUnlocked('SOURCE', id, { version: currentVersion, deletedAt: now, syncStatus: 'synced' })
         } else {
           const localView: SourceView = {
             ...(existing?.value ?? { id, subjectId: source.subjectId, type: source.type, title: source.name }),
-            id, version: source.version, updatedAt: now, deletedAt: now,
+            id, version: currentVersion, updatedAt: now, deletedAt: now,
           }
           await repo.commitMutationUnlocked({
-            resourceType: 'SOURCE', resourceId: id, value: localView, version: source.version, deletedAt: now,
+            resourceType: 'SOURCE', resourceId: id, value: localView, version: currentVersion, deletedAt: now,
+            ...(existing ? { expectedLocalVersion: existing.version } : {}),
             mutation: createStableMutation({
-              clientMutationId: uuidv7(), resourceType: 'SOURCE', resourceId: id, mutationType: 'DELETE', baseVersion: source.version, payload: { id },
+              clientMutationId: uuidv7(), resourceType: 'SOURCE', resourceId: id, mutationType: 'DELETE', baseVersion: currentVersion, payload: { id },
             }),
           })
         }
@@ -672,13 +694,29 @@ export const useSourceStore = defineStore('source', () => {
 
     const updated = await useSourceApi.reingest(sourceId, { baseVersion })
     if (!isCurrentScope()) throw new SyncScopeChangedError()
-    await repo.upsertFromSync('SOURCE', sourceId, updated, {
+    const applied = await repo.upsertFromSync('SOURCE', sourceId, updated, {
       version: updated.version ?? baseVersion,
       deletedAt: updated.deletedAt ?? null,
       syncStatus: 'synced',
     })
     if (!isCurrentScope()) throw new SyncScopeChangedError()
     ++projectionEpoch
+    if (!applied) {
+      const latest = await repo.read<SourceView>('SOURCE', sourceId)
+      if (!isCurrentScope()) throw new SyncScopeChangedError()
+      if (latest && !latest.deletedAt && latest.value) {
+        const latestModel = mapSourceView(latest.value)
+        const hasExisting = sources.value.some((source) => source.id === sourceId)
+        replaceSources(hasExisting
+          ? sources.value.map((source) => (source.id === sourceId ? latestModel : source))
+          : [latestModel, ...sources.value])
+        useSyncStore().requestBackgroundSync('read')
+        return latestModel
+      }
+      replaceSources(sources.value.filter((source) => source.id !== sourceId))
+      useSyncStore().requestBackgroundSync('read')
+      return mapSourceView(updated)
+    }
     const model = mapSourceView(updated)
     replaceSources(sources.value.map((source) => (source.id === sourceId ? model : source)))
 

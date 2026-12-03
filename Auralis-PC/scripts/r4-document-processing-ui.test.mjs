@@ -369,6 +369,7 @@ test('processing center and dot exclude soft-deleted sources and stale jobs whil
     sources: [
       { id: 'file-deleted', type: 'FILE', ingestionStatus: 'FAILED', ingestionRevision: 'r1', deletedAt: '2026-11-30T00:00:00Z' },
       { id: 'file-ready-stale-draft', type: 'FILE', ingestionStatus: 'READY', ingestionRevision: 'r2', deletedAt: null },
+      { id: 'file-ready-stale-job', type: 'FILE', ingestionStatus: 'READY', ingestionRevision: 'r4', deletedAt: null },
       { id: 'file-active-draft', type: 'FILE', ingestionStatus: 'AWAITING_CLIENT', ingestionRevision: 'r1', deletedAt: null },
       { id: 'file-active-job', type: 'FILE', ingestionStatus: 'INDEXING', ingestionRevision: 'r3', deletedAt: null },
     ],
@@ -376,6 +377,7 @@ test('processing center and dot exclude soft-deleted sources and stale jobs whil
   const store = {
     jobs: [
       { sourceId: 'file-deleted', ingestionRevision: 'r1', phase: 'FAILED_LOCAL' },
+      { sourceId: 'file-ready-stale-job', ingestionRevision: 'r4', phase: 'FAILED_LOCAL' },
       { sourceId: 'file-active-job', ingestionRevision: 'r2', phase: 'FAILED_LOCAL' },
       { sourceId: 'file-active-job', ingestionRevision: 'r3', phase: 'OCR_RUNNING' },
     ],
@@ -407,6 +409,7 @@ test('processing center and dot exclude soft-deleted sources and stale jobs whil
 
   assert.deepEqual(JSON.parse(evalDot('file-deleted')), { visible: false, failed: false })
   assert.deepEqual(JSON.parse(evalDot('file-ready-stale-draft')), { visible: false, failed: false })
+  assert.deepEqual(JSON.parse(evalDot('file-ready-stale-job')), { visible: false, failed: false })
   assert.deepEqual(JSON.parse(evalDot('file-active-draft')), { visible: true, failed: false })
   assert.deepEqual(JSON.parse(evalDot('file-active-job')), { visible: true, failed: false })
 })
@@ -447,4 +450,71 @@ test('shared processing dot polling starts when runner attaches after dot mounts
   } finally {
     store.attachRunner(null)
   }
+})
+
+test('DocumentProcessingCenter retrySource deduplicates clicks and fences stale auth-scope errors (A-F7)', async () => {
+  const { reactive, ref, watch } = await import('vue')
+  const ts = (await import('typescript')).default
+  const center = await source('src/components/documentProcessing/DocumentProcessingCenter.vue')
+  const scriptMatch = center.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)
+  assert.ok(scriptMatch)
+  const retrySnippet = center.slice(
+    center.indexOf('const sourceActionErrors ='),
+    center.indexOf('const jobViews ='),
+  )
+  const scopeWatch = center.slice(
+    center.indexOf('watch('),
+    center.indexOf('const sourceName ='),
+  )
+  const retryFn = center.slice(
+    center.indexOf('const retrySource ='),
+    center.indexOf('onMounted('),
+  )
+
+  const authStore = reactive({
+    isAuthenticated: true,
+    user: { id: 'user-a' },
+    serverDeviceId: 'dev-a',
+    sessionId: 'sess-a',
+  })
+  let rejectRetry = null
+  let retryCalls = 0
+  let refreshCalls = 0
+  const sourceStore = {
+    retrySourceProcessing: () => {
+      retryCalls += 1
+      return new Promise((_resolve, reject) => {
+        rejectRetry = reject
+      })
+    },
+  }
+
+  const factory = new Function(
+    'ref',
+    'watch',
+    'authStore',
+    'sourceStore',
+    'refresh',
+    ts.transpile(`
+      ${retrySnippet}
+      ${scopeWatch}
+      ${retryFn}
+      return { sourceActionErrors, retryingSourceIds, retrySource }
+    `, { target: ts.ScriptTarget.ES2022 }),
+  )
+  const ctrl = factory(ref, watch, authStore, sourceStore, async () => { refreshCalls += 1 })
+
+  const first = ctrl.retrySource('src-1')
+  const dup = ctrl.retrySource('src-1')
+  assert.equal(retryCalls, 1)
+  assert.equal(ctrl.retryingSourceIds.value.has('src-1'), true)
+
+  // Auth switch clears retryingSourceIds immediately and fences late error/refresh
+  authStore.user = { id: 'user-b' }
+  assert.equal(ctrl.retryingSourceIds.value.has('src-1'), false)
+
+  rejectRetry(new Error('late error from user-a'))
+  await Promise.all([first, dup])
+  assert.equal(ctrl.sourceActionErrors.value['src-1'], undefined)
+  assert.equal(refreshCalls, 0)
 })

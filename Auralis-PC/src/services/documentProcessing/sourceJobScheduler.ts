@@ -372,6 +372,36 @@ export class SourceJobScheduler {
       ? ((localDraft ? await this.localParsedRepo.get(sourceId, localDraft.localContentRevision) : null)
         ?? (await this.localParsedRepo.getByServerRevision(authoritativeSourceId, authoritativeIngestionRevision)))
       : null
+    if (source.ingestionStatus === 'READY') {
+      if (!job) {
+        if (localRecord) await this.markLocalParsedReady(localRecord, authoritativeSourceId, authoritativeIngestionRevision)
+        return { status: 'SKIPPED', reason: 'SOURCE_NOT_AWAITING_CLIENT' }
+      }
+      try {
+        validatedJobCacheId(job)
+      } catch (error) {
+        const reason = error instanceof Error && error.message === 'DOCUMENT_CACHE_OWNERSHIP_MISMATCH'
+          ? 'DOCUMENT_CACHE_OWNERSHIP_MISMATCH'
+          : 'DOCUMENT_CACHE_CLEANUP_FAILED'
+        await this.markCleanupFailure(job, error)
+        const status = job.phase === 'READY'
+          ? 'READY'
+          : job.phase === 'FAILED_SERVER' ? 'FAILED_SERVER' : 'FAILED_LOCAL'
+        return { status, jobId: job.jobId, reason }
+      }
+      if (job.phase !== 'READY') {
+        job = await this.convergeJobToReady(job)
+        if (localRecord) await this.markLocalParsedReady(localRecord, authoritativeSourceId, authoritativeIngestionRevision)
+        await this.notifyJobChanged()
+      }
+      try {
+        await this.cleanupDerivedCache(job)
+      } catch (error) {
+        const current = await this.repository.get(job.jobId)
+        if (current) await this.markCleanupFailure(current, error)
+      }
+      return { status: 'SKIPPED', jobId: job.jobId, reason: 'ALREADY_READY' }
+    }
     if (!options.retryJobId && (job?.phase === 'PAUSED_NETWORK' || localRecord?.phase === 'PAUSED_NETWORK')) {
       return { status: 'PAUSED_NETWORK', jobId: job?.jobId ?? localRecord?.localCacheId ?? undefined }
     }
@@ -641,6 +671,33 @@ export class SourceJobScheduler {
     if (record.phase === 'SERVER_INDEXING') {
       await this.localParsedRepo.updatePhase(record.localSourceId, record.localContentRevision, 'READY')
     }
+  }
+
+  private async convergeJobToReady(job: DocumentProcessingJob): Promise<DocumentProcessingJob> {
+    let current = job
+    const clear = { errorCode: null, errorDetail: null }
+    if (current.phase === 'FAILED_LOCAL' || current.phase === 'FAILED_SERVER') {
+      current = await this.repository.transition(current.jobId, 'QUEUED', { attempt: 0, ...clear })
+    }
+    if (current.phase === 'DOWNLOADING_SOURCE') {
+      current = await this.repository.transition(current.jobId, 'EXTRACTING', clear)
+    }
+    if (current.phase === 'EXTRACTING' || current.phase === 'OCR_RUNNING') {
+      current = await this.repository.transition(current.jobId, 'PACKAGING', clear)
+    }
+    if (current.phase === 'QUEUED' || current.phase === 'PAUSED_NETWORK' || current.phase === 'PACKAGING') {
+      current = await this.repository.transition(current.jobId, 'UPLOADING', clear)
+    }
+    if (current.phase === 'UPLOADING') {
+      current = await this.repository.transition(current.jobId, 'SERVER_VALIDATING', clear)
+    }
+    if (current.phase === 'SERVER_VALIDATING') {
+      current = await this.repository.transition(current.jobId, 'SERVER_INDEXING', clear)
+    }
+    if (current.phase === 'SERVER_INDEXING') {
+      current = await this.repository.transition(current.jobId, 'READY', clear)
+    }
+    return current
   }
 
   private async cleanupDiscardedBoundCache(cacheId: string): Promise<void> {

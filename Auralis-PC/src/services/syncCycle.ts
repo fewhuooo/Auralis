@@ -1,5 +1,5 @@
 import type { LocalEntity, LocalMutation } from '@/types/api'
-import { asSubjectConflictSnapshot, asTaskConflictSnapshot, type LocalRepository } from '@/services/localRepository'
+import { asSourceConflictSnapshot, asSubjectConflictSnapshot, asTaskConflictSnapshot, type LocalRepository } from '@/services/localRepository'
 import type { SyncRequestScopeTicket } from '@/api/request'
 import type { RejectedSubjectCreate } from '@/services/localProjectionEvents'
 import { orderMutationsForPush } from '@/services/syncOrdering'
@@ -17,7 +17,7 @@ const SYNC_RESOURCE_TYPES = new Set<SyncResourceType>(['SUBJECT', 'SOURCE', 'KNO
 type SyncRepository = Pick<LocalRepository,
   'claimPending' | 'settleMutation' | 'releaseInflight' | 'getSyncState' | 'saveCursor'
   | 'listUnresolved' | 'read' | 'upsertFromSync' | 'replaceSnapshotPreservingPending'>
-  & Partial<Pick<LocalRepository, 'resolveRejectedSubjectDelete' | 'resolveRejectedTaskMutation' | 'resolveRejectedSubjectMutation'>>
+  & Partial<Pick<LocalRepository, 'resolveRejectedSubjectDelete' | 'resolveRejectedTaskMutation' | 'resolveRejectedSubjectMutation' | 'resolveRejectedSourceMutation'>>
 
 type SyncApi = {
   pushChanges(input: { serverDeviceId: string; mutations: LocalMutation[] }, scope?: SyncRequestScopeTicket): Promise<SyncPushResponse>
@@ -238,9 +238,11 @@ export async function runSyncCycle(input: SyncCycleInput): Promise<SyncCycleResu
         || result.resourceId !== claimedMutation.resourceId) continue
       const isTaskConflictOrRejection = claimedMutation.resourceType === 'TASK' && claimedMutation.mutationType !== 'CREATE'
         && (result.decision === 'CONFLICT' || result.decision === 'REJECTED')
+      const isSourceConflictOrRejection = claimedMutation.resourceType === 'SOURCE' && claimedMutation.mutationType !== 'CREATE'
+        && (result.decision === 'CONFLICT' || result.decision === 'REJECTED')
       const isSubjectUpdateRejection = claimedMutation.resourceType === 'SUBJECT' && claimedMutation.mutationType === 'UPDATE'
         && result.decision === 'REJECTED'
-      if ((isTaskConflictOrRejection || isSubjectUpdateRejection)
+      if ((isTaskConflictOrRejection || isSourceConflictOrRejection || isSubjectUpdateRejection)
         && result.mutationType === claimedMutation.mutationType) {
         const isNotFoundOrDeleted = result.code === 'RESOURCE_NOT_FOUND' || result.code === 'RESOURCE_DELETED'
         if (claimedMutation.resourceType === 'TASK' && result.decision === 'REJECTED' && !isNotFoundOrDeleted) {
@@ -248,8 +250,12 @@ export async function runSyncCycle(input: SyncCycleInput): Promise<SyncCycleResu
         }
         const canResolveFromSnapshot = claimedMutation.resourceType === 'SUBJECT'
           ? Boolean(input.repository.resolveRejectedSubjectMutation)
-          : Boolean(input.repository.resolveRejectedTaskMutation)
-        if (!isNotFoundOrDeleted && canResolveFromSnapshot) {
+          : claimedMutation.resourceType === 'SOURCE'
+            ? Boolean(input.repository.resolveRejectedSourceMutation)
+            : Boolean(input.repository.resolveRejectedTaskMutation)
+        const skipSnapshotForNotFound = isNotFoundOrDeleted
+          && !(claimedMutation.resourceType === 'SOURCE' && claimedMutation.mutationType === 'UPDATE')
+        if (!skipSnapshotForNotFound && canResolveFromSnapshot) {
           const [currentRow, unresolvedForResource] = await Promise.all([
             input.repository.read(claimedMutation.resourceType, claimedMutation.resourceId),
             input.repository.listUnresolved(claimedMutation.resourceType),
@@ -257,7 +263,9 @@ export async function runSyncCycle(input: SyncCycleInput): Promise<SyncCycleResu
           checkCurrent()
           const inlineSnapshot = claimedMutation.resourceType === 'SUBJECT'
             ? asSubjectConflictSnapshot(result.current, claimedMutation.resourceId)
-            : asTaskConflictSnapshot(result.current, claimedMutation.resourceId)
+            : claimedMutation.resourceType === 'SOURCE'
+              ? asSourceConflictSnapshot(result.current, claimedMutation.resourceId)
+              : asTaskConflictSnapshot(result.current, claimedMutation.resourceId)
           const canConvergeInlineCode = (result.decision === 'CONFLICT' && result.code === 'RESOURCE_VERSION_CONFLICT')
             || (result.decision === 'REJECTED' && result.code === 'MUTATION_REJECTED')
           const hasInlineConvergence = Boolean(
@@ -279,11 +287,17 @@ export async function runSyncCycle(input: SyncCycleInput): Promise<SyncCycleResu
                 error: result.code ?? 'MUTATION_REJECTED',
                 snapshotSubject: snapshotResource,
               })
-              : await input.repository.resolveRejectedTaskMutation!({
-                clientMutationId: claimedMutation.clientMutationId,
-                error: result.code ?? 'MUTATION_REJECTED',
-                snapshotTask: snapshotResource,
-              })
+              : claimedMutation.resourceType === 'SOURCE'
+                ? await input.repository.resolveRejectedSourceMutation!({
+                  clientMutationId: claimedMutation.clientMutationId,
+                  error: result.code ?? 'MUTATION_REJECTED',
+                  snapshotSource: snapshotResource,
+                })
+                : await input.repository.resolveRejectedTaskMutation!({
+                  clientMutationId: claimedMutation.clientMutationId,
+                  error: result.code ?? 'MUTATION_REJECTED',
+                  snapshotTask: snapshotResource,
+                })
             checkCurrent()
             if (reconciled) {
               ordinarySettled += 1
@@ -300,6 +314,7 @@ export async function runSyncCycle(input: SyncCycleInput): Promise<SyncCycleResu
       if (!await settlePushResult(input.repository, claimedMutation, result, checkCurrent)) continue
       ordinarySettled += 1
       if (result.decision === 'APPLIED' || result.resourceType === 'TASK'
+        || (result.resourceType === 'SOURCE' && (result.decision === 'REJECTED' || result.decision === 'CONFLICT'))
         || (result.resourceType === 'SUBJECT' && (result.decision === 'REJECTED' || result.decision === 'CONFLICT') && claimedMutation.mutationType !== 'DELETE')
         || ((result.resourceType === 'KNOWLEDGE_BLOCK' || result.resourceType === 'NOTE')
           && (claimedMutation.mutationType === 'UPDATE' || claimedMutation.mutationType === 'DELETE'))

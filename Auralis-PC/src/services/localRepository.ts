@@ -264,16 +264,19 @@ function projectCrudSettlement(
     }
   }
   const isTaskSettlement = mutation.resourceType === 'TASK' && (input.status === 'conflict' || input.status === 'error')
+  const isSourceSettlement = mutation.resourceType === 'SOURCE' && (input.status === 'conflict' || input.status === 'error')
   const isSubjectCreateSettlement = mutation.resourceType === 'SUBJECT' && mutation.mutationType === 'CREATE'
     && (input.status === 'conflict' || input.status === 'error')
   const isSubjectUpdateRejectionSettlement = mutation.resourceType === 'SUBJECT' && mutation.mutationType === 'UPDATE'
     && input.status === 'error'
-  if (isTaskSettlement || isSubjectCreateSettlement || isSubjectUpdateRejectionSettlement) {
+  if (isTaskSettlement || isSourceSettlement || isSubjectCreateSettlement || isSubjectUpdateRejectionSettlement) {
     if ((input.status === 'conflict' && input.error === 'RESOURCE_VERSION_CONFLICT')
       || (input.status === 'error' && input.error === 'MUTATION_REJECTED')) {
       const remote = mutation.resourceType === 'SUBJECT'
         ? asSubjectConflictSnapshot(value, mutation.resourceId)
-        : asTaskConflictSnapshot(value, mutation.resourceId)
+        : mutation.resourceType === 'SOURCE'
+          ? asSourceConflictSnapshot(value, mutation.resourceId)
+          : asTaskConflictSnapshot(value, mutation.resourceId)
       if (remote && version !== undefined && remote.version === version && version >= (current?.version ?? 0)) {
         if (unresolved.length > 0) return { resource, archiveRejection: true }
         return {
@@ -298,7 +301,7 @@ function projectCrudSettlement(
       }
     }
     if (mutation.mutationType === 'CREATE'
-      && (input.status === 'error' || (mutation.resourceType === 'SUBJECT' && input.status === 'conflict'))) {
+      && (input.status === 'error' || ((mutation.resourceType === 'SUBJECT' || mutation.resourceType === 'SOURCE') && input.status === 'conflict'))) {
       if (unresolved.length > 0) return { resource, archiveRejection: true }
       return {
         resource: current ? { ...current, deletedAt: current.deletedAt ?? nowIso, syncStatus: 'synced' } : null,
@@ -464,6 +467,26 @@ export function asSubjectConflictSnapshot(
     name: subject.name,
     version: subject.version,
     deletedAt: typeof subject.deletedAt === 'string' ? subject.deletedAt : null,
+  }
+}
+
+export function asSourceConflictSnapshot(
+  value: unknown,
+  sourceId: string,
+): { id: string; subjectId: string; type: string; title: string; version: number; deletedAt: string | null; [key: string]: unknown } | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const source = value as Record<string, unknown>
+  if (source.id !== sourceId || typeof source.subjectId !== 'string'
+    || typeof source.type !== 'string' || typeof source.title !== 'string') return null
+  if (typeof source.version !== 'number' || !Number.isSafeInteger(source.version) || source.version < 0) return null
+  return {
+    ...source,
+    id: sourceId,
+    subjectId: source.subjectId,
+    type: source.type,
+    title: source.title,
+    version: source.version,
+    deletedAt: typeof source.deletedAt === 'string' ? source.deletedAt : null,
   }
 }
 
@@ -1348,8 +1371,23 @@ export class LocalRepository {
     })
   }
 
+  async resolveRejectedSourceMutation(input: {
+    clientMutationId: string
+    error?: string
+    snapshotSource?: LocalSnapshotItem | null
+  }): Promise<boolean> {
+    return withLocalAssetLifecycleLock(this.userId, this.serverDeviceId, () =>
+      this.resolveRejectedEntityMutation({
+        resourceType: 'SOURCE',
+        allowedMutationTypes: new Set(['UPDATE', 'DELETE']),
+        clientMutationId: input.clientMutationId,
+        error: input.error,
+        snapshotItem: input.snapshotSource,
+      }))
+  }
+
   private async resolveRejectedEntityMutation(input: {
-    resourceType: 'TASK' | 'SUBJECT'
+    resourceType: 'TASK' | 'SUBJECT' | 'SOURCE'
     allowedMutationTypes: ReadonlySet<LocalMutation['mutationType']>
     clientMutationId: string
     error?: string

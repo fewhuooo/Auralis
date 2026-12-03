@@ -14,6 +14,7 @@ import {
 } from '../src/utils/filePreview.ts'
 import { isSafeExternalHttpUrl } from '../src/utils/externalLink.ts'
 import { PreviewRequestGate } from '../src/components/preview/PreviewRequestGate.ts'
+import { t } from '../src/i18n.ts'
 
 test('rejects Excel before upload intent', () => {
   assert.throws(
@@ -459,7 +460,7 @@ test('Asset view uses FilePreview with assetId and fileType and removes legacy p
   assert.match(assetSource, /fileType/)
 })
 
-test('FilePreview executes downloadOriginal, commitPageInput, and cleanupActiveInput behaviorally and omits openExternal chrome', () => {
+test('FilePreview executes downloadOriginal, commitPageInput, and cleanupActiveInput behaviorally and omits openExternal chrome', async () => {
   const previewSource = fs.readFileSync(path.resolve('src/components/FilePreview.vue'), 'utf8')
   const workspaceSource = fs.readFileSync(path.resolve('src/views/SubjectWorkspace/index.vue'), 'utf8')
   assert.doesNotMatch(previewSource, /openExternal/)
@@ -546,6 +547,7 @@ test('FilePreview executes downloadOriginal, commitPageInput, and cleanupActiveI
       'defineEmits',
       'defineExpose',
       'ElButton',
+      't',
       'useAssetStore',
       'useAuthStore',
       'isSafeExternalHttpUrl',
@@ -566,11 +568,13 @@ test('FilePreview executes downloadOriginal, commitPageInput, and cleanupActiveI
           previewFile,
           originalName,
           signedUrl,
+          errorMessage,
           canPreview,
           canDownloadOriginal,
           currentPage,
           totalPages,
           pageInput,
+          loadPreview,
           downloadOriginal,
           handlePageChange,
           commitPageInput,
@@ -579,6 +583,7 @@ test('FilePreview executes downloadOriginal, commitPageInput, and cleanupActiveI
       `, { target: ts.ScriptTarget.ES2022 }),
     )
 
+    let downloadInfoMock = async () => ({})
     const ctrl = buildController(
       computed,
       () => {},
@@ -589,7 +594,8 @@ test('FilePreview executes downloadOriginal, commitPageInput, and cleanupActiveI
       () => emitFn,
       () => {},
       {},
-      () => ({ downloadAssetInfo: async () => ({}), resolveLocalFile: async () => null }),
+      t,
+      () => ({ downloadAssetInfo: (...args) => downloadInfoMock(...args), resolveLocalFile: async () => null }),
       () => ({ user: { id: 'u1' }, serverDeviceId: 'd1' }),
       isSafeExternalHttpUrl,
       getPreviewSourceIdentity,
@@ -657,6 +663,39 @@ test('FilePreview executes downloadOriginal, commitPageInput, and cleanupActiveI
     ctrl.commitPageInput()
     assert.equal(ctrl.pageInput.value, '3')
     assert.equal(rendererGoToCalls.length, countBeforeInvalid)
+
+    // 6. loadPreview validates download URLs with isSafeExternalHttpUrl before calling fetch (A-F8)
+    const prevFetch = globalThis.fetch
+    const fetchedUrls = []
+    globalThis.fetch = async (url) => {
+      fetchedUrls.push(url)
+      return new Response('pdf-bytes', { status: 200 })
+    }
+    const origSetTimeout = mockWindow.setTimeout
+    mockWindow.setTimeout = (fn) => { fn(); return nextTimerId++ }
+    try {
+      propsObj.file = { id: 'src-pdf', name: 'lecture.pdf', assetId: 'asset-unsafe', fileType: 'pdf' }
+      downloadInfoMock = async () => ({ url: 'javascript:alert(1)', originalName: 'lecture.pdf', mimeType: 'application/pdf' })
+      await ctrl.loadPreview()
+      assert.deepEqual(fetchedUrls, [])
+      assert.equal(ctrl.signedUrl.value, null)
+      assert.equal(ctrl.errorMessage.value, '无效的文件下载地址')
+
+      downloadInfoMock = async () => ({ url: 'file:///etc/passwd', originalName: 'lecture.pdf', mimeType: 'application/pdf' })
+      await ctrl.loadPreview()
+      assert.deepEqual(fetchedUrls, [])
+      assert.equal(ctrl.signedUrl.value, null)
+      assert.equal(ctrl.errorMessage.value, '无效的文件下载地址')
+
+      downloadInfoMock = async () => ({ url: 'https://cdn.example.com/lecture.pdf', originalName: 'lecture.pdf', mimeType: 'application/pdf' })
+      await ctrl.loadPreview()
+      assert.deepEqual(fetchedUrls, ['https://cdn.example.com/lecture.pdf'])
+      assert.equal(ctrl.errorMessage.value, null)
+      assert.equal(ctrl.previewFile.value?.name, 'lecture.pdf')
+    } finally {
+      mockWindow.setTimeout = origSetTimeout
+      globalThis.fetch = prevFetch
+    }
   } finally {
     globalThis.window = prevGlobalWindow
   }

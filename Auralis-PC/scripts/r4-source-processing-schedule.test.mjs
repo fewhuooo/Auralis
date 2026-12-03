@@ -829,3 +829,52 @@ test('terminal stale cache cleanup failure preserves receipt and terminal eviden
   assert.equal(current.payloadCacheId, 'terminal-mismatch-column')
   assert.equal(current.payloadReceipt.cacheId, 'terminal-mismatch-receipt')
 })
+
+test('READY source legally converges same-revision FAILED_LOCAL and PAUSED_NETWORK SQLite jobs to READY and cleans cache (A-F6)', async () => {
+  for (const initialPhase of ['FAILED_LOCAL', 'PAUSED_NETWORK']) {
+    const sql = await createTestSqlDatabase()
+    try {
+      const repository = new DocumentProcessingJobRepository('user-1', 'device-1', { sql })
+      await repository.create({ jobId: `job-${initialPhase}`, sourceId: 'source-1', ingestionRevision: 'revision-1' })
+      await repository.transition(`job-${initialPhase}`, 'EXTRACTING')
+      if (initialPhase === 'FAILED_LOCAL') {
+        await repository.transition(`job-${initialPhase}`, 'PACKAGING', {
+          payloadCacheId: receipt.cacheId,
+          payloadReceipt: receipt,
+        })
+        await repository.transition(`job-${initialPhase}`, 'FAILED_LOCAL', {
+          errorCode: 'OCR_TIMEOUT',
+          errorDetail: 'Worker timed out earlier',
+        })
+      } else {
+        await repository.transition(`job-${initialPhase}`, 'PAUSED_NETWORK', {
+          payloadCacheId: receipt.cacheId,
+          payloadReceipt: receipt,
+          errorCode: 'NETWORK_OFFLINE',
+          errorDetail: 'Offline earlier',
+        })
+      }
+
+      const deletedCaches = []
+      const harness = schedulerHarness({
+        repository,
+        currentSource: source({ ingestionStatus: 'READY', ingestionRevision: 'revision-1' }),
+        deleteCacheOverride: async (cacheId) => { deletedCaches.push(cacheId) },
+      })
+
+      const result = await harness.scheduler.schedule('source-1')
+      assert.deepEqual(result, { status: 'SKIPPED', jobId: `job-${initialPhase}`, reason: 'ALREADY_READY' })
+
+      const converged = await repository.get(`job-${initialPhase}`)
+      assert.equal(converged.phase, 'READY')
+      assert.equal(converged.errorCode, null)
+      assert.equal(converged.errorDetail, null)
+      assert.equal(converged.payloadCacheId, null)
+      assert.equal(converged.payloadReceipt, null)
+      assert.deepEqual(deletedCaches, [receipt.cacheId])
+      assert.equal(harness.calls.run, 0)
+    } finally {
+      sql.close()
+    }
+  }
+})
