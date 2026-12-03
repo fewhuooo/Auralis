@@ -12,6 +12,7 @@ use std::time::Duration;
 use tauri::{ipc::Response, AppHandle};
 
 const ASSETS_DIR: &str = "assets";
+const LOCKS_DIR: &str = "asset-locks";
 const STAGING_DIR: &str = "asset-staging";
 const QUARANTINE_DIR: &str = "asset-quarantine";
 pub const MAX_LOCAL_ASSET_BYTES: u64 = 52_428_800;
@@ -459,7 +460,11 @@ fn descriptor_for(
 fn asset_lock_path(root: &Path, user_scope: &str, local_asset_id: &str) -> Result<PathBuf, String> {
     validate_logical_segment(user_scope)?;
     validate_logical_segment(local_asset_id)?;
-    let scope = root.join(ASSETS_DIR).join(user_scope);
+    let locks = root.join(LOCKS_DIR);
+    fs::create_dir_all(&locks).map_err(|_| "LOCAL_ASSET_LOCK_FAILED".to_string())?;
+    ensure_contained(root, &locks)?;
+    let scope = locks.join(user_scope);
+    fs::create_dir_all(&scope).map_err(|_| "LOCAL_ASSET_LOCK_FAILED".to_string())?;
     ensure_contained(root, &scope)?;
     Ok(scope.join(format!(".{local_asset_id}.lock")))
 }
@@ -583,9 +588,10 @@ fn upload_managed_asset(
 ) -> Result<LocalAssetUploadPutReceipt, String> {
     let url = validate_upload_command(command)?;
     let headers = build_upload_headers(command)?;
-    let scope = existing_asset_scope(root, &command.user_scope)?
+    let _scope = existing_asset_scope(root, &command.user_scope)?
         .ok_or_else(|| "LOCAL_ASSET_FILE_MISSING".to_string())?;
-    let _lock = acquire_asset_lock(&scope.join(format!(".{}.lock", command.local_asset_id)))?;
+    let lock_path = asset_lock_path(root, &command.user_scope, &command.local_asset_id)?;
+    let _lock = acquire_asset_lock(&lock_path)?;
     let path = unique_managed_content_path(root, &command.user_scope, &command.local_asset_id)?;
     let file = File::open(&path).map_err(|_| "LOCAL_ASSET_FILE_MISSING".to_string())?;
     let metadata = file
@@ -676,9 +682,9 @@ fn read_managed_asset(
     if expected_size > MAX_LOCAL_ASSET_BYTES {
         return Err("LOCAL_ASSET_SIZE_LIMIT".to_string());
     }
-    let scope = existing_asset_scope(root, user_scope)?
+    let _scope = existing_asset_scope(root, user_scope)?
         .ok_or_else(|| "LOCAL_ASSET_FILE_MISSING".to_string())?;
-    let lock_path = scope.join(format!(".{local_asset_id}.lock"));
+    let lock_path = asset_lock_path(root, user_scope, local_asset_id)?;
     let _lock = acquire_asset_lock(&lock_path)?;
     let path = unique_managed_content_path(root, user_scope, local_asset_id).map_err(|error| {
         if matches!(
@@ -992,10 +998,11 @@ pub fn delete_file(
 ) -> Result<(), String> {
     validate_logical_segment(device_id)?;
     validate_logical_segment(local_asset_id)?;
-    let Some(scope) = existing_asset_scope(root, user_scope)? else {
+    let Some(_scope) = existing_asset_scope(root, user_scope)? else {
         return Ok(());
     };
-    let _lock = acquire_asset_lock(&scope.join(format!(".{local_asset_id}.lock")))?;
+    let lock_path = asset_lock_path(root, user_scope, local_asset_id)?;
+    let _lock = acquire_asset_lock(&lock_path)?;
     let Some(asset) = existing_asset_dir(root, user_scope, local_asset_id)? else {
         return Ok(());
     };
@@ -1404,10 +1411,11 @@ pub async fn download_local_asset(
 fn delete_local_asset_sync(root: &Path, command: DeleteLocalAssetCommand) -> Result<(), String> {
     validate_logical_segment(&command.device_id)?;
     validate_logical_segment(&command.local_asset_id)?;
-    let Some(scope) = existing_asset_scope(root, &command.user_scope)? else {
+    let Some(_scope) = existing_asset_scope(root, &command.user_scope)? else {
         return Ok(());
     };
-    let _lock = acquire_asset_lock(&scope.join(format!(".{}.lock", command.local_asset_id)))?;
+    let lock_path = asset_lock_path(root, &command.user_scope, &command.local_asset_id)?;
+    let _lock = acquire_asset_lock(&lock_path)?;
     let Some(asset) = existing_asset_dir(root, &command.user_scope, &command.local_asset_id)?
     else {
         return Ok(());
@@ -2150,7 +2158,7 @@ mod tests {
         let root = TempRoot::new();
         let contents = b"verified";
         prepare_managed_asset(&root, contents);
-        let lock = acquire_asset_lock(&root.path().join("assets/user-a/.asset-a.lock")).unwrap();
+        let lock = acquire_asset_lock(&asset_lock_path(root.path(), "user-a", "asset-a").unwrap()).unwrap();
         let command = upload_command("http://127.0.0.1:9/upload".to_string(), contents);
         assert_eq!(
             upload_managed_asset(root.path(), &command).unwrap_err(),
@@ -2291,7 +2299,7 @@ mod tests {
             .unwrap_err(),
             "LOCAL_ASSET_SIZE_MISMATCH"
         );
-        let lock = acquire_asset_lock(&root.path().join("assets/user-a/.asset-a.lock")).unwrap();
+        let lock = acquire_asset_lock(&asset_lock_path(root.path(), "user-a", "asset-a").unwrap()).unwrap();
         let source = source_file(root.path(), "replacement.pdf", contents);
         assert_eq!(
             import_file(
@@ -2382,5 +2390,28 @@ mod tests {
             r#"{"userScope":"user-a","deviceId":"device-a","localAssetId":"asset-a","expectedSize":1,"expectedSha256":"x","relativePath":"C:\\secret"}"#,
         );
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn asset_advisory_locks_stay_outside_assets_directory_and_do_not_trigger_reconcile_quarantine() {
+        let root = TempRoot::new();
+        let contents = b"reconcile safe bytes";
+        prepare_managed_asset(&root, contents);
+        let lock_path = asset_lock_path(root.path(), "user-a", "asset-a").unwrap();
+        let held_lock = acquire_asset_lock(&lock_path).unwrap();
+
+        let report = reconcile_files_with_known(
+            root.path(),
+            "user-a",
+            "device-a",
+            Some(&["asset-a".to_string()]),
+        )
+        .unwrap();
+
+        assert!(report.quarantined_files.is_empty());
+        assert_eq!(report.files.len(), 1);
+        assert!(!root.path().join("assets/user-a/.asset-a.lock").exists());
+        assert!(root.path().join("asset-locks/user-a/.asset-a.lock").exists());
+        drop(held_lock);
     }
 }
