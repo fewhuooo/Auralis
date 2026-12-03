@@ -170,10 +170,63 @@ public class ConversationService {
                 .forEach(conversation -> {
                     ChatConversationScope scope = parseScopeLenient(conversation);
                     if (scope != null && event.resourceId().equals(scope.subjectId())) {
+                        settleActiveRunForDeletedConversation(conversation);
                         conversation.softDelete();
                         conversationRepository.saveAndFlush(conversation);
                     }
                 });
+    }
+
+    private void settleActiveRunForDeletedConversation(ConversationEntity conversation) {
+        UUID activeRunId = conversation.getActiveChatRunId();
+        if (activeRunId == null) {
+            return;
+        }
+        ChatRunEntity run = chatRunRepository
+                .findForUpdate(activeRunId, conversation.getUserId(), conversation.getId())
+                .orElse(null);
+        if (run != null) {
+            UUID currentAttemptId = run.getCurrentAttemptId();
+            if (currentAttemptId != null) {
+                ChatAttemptEntity attempt = chatAttemptRepository
+                        .findForUpdate(currentAttemptId, run.getId(), conversation.getUserId())
+                        .orElse(null);
+                if (attempt != null && isNonTerminalChatStatus(attempt.getStatus())) {
+                    UUID replyId = attempt.getAllocatedReplyMessageId();
+                    if (!messageRepository.existsById(replyId)) {
+                        MessageEntity reply = new MessageEntity(
+                                replyId,
+                                conversation.getId(),
+                                conversation.getUserId(),
+                                conversation.allocateNextMessageSequence(),
+                                AiMessageRole.ASSISTANT,
+                                AiMessageStatus.FAILED,
+                                "",
+                                null,
+                                "CHAT_CONTEXT_UNAVAILABLE",
+                                null,
+                                null,
+                                run.getUserMessageId());
+                        reply.enableChatProtocolOne();
+                        messageRepository.saveAndFlush(reply);
+                    }
+                    attempt.completeMessage(replyId, "FAILED", "CHAT_CONTEXT_UNAVAILABLE");
+                    chatAttemptRepository.saveAndFlush(attempt);
+                }
+            }
+            if (isNonTerminalChatStatus(run.getStatus())) {
+                run.mark("FAILED");
+                chatRunRepository.saveAndFlush(run);
+            }
+        }
+        conversation.releaseChatRun(activeRunId, conversation.getChatFence());
+    }
+
+    private boolean isNonTerminalChatStatus(String status) {
+        return "PENDING".equals(status)
+                || "RUNNING".equals(status)
+                || "CANCEL_REQUESTED".equals(status)
+                || "UNKNOWN".equals(status);
     }
 
     private ChatConversationScope parseScopeLenient(ConversationEntity entity) {

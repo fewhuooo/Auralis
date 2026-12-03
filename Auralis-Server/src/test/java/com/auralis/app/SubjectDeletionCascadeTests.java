@@ -1,10 +1,19 @@
 package com.auralis.app;
 
 import com.auralis.app.support.AuthTestAccounts;
+import com.auralis.app.ai.AiMessageRole;
+import com.auralis.app.ai.AiMessageStatus;
 import com.auralis.app.ai.ConversationCommand;
 import com.auralis.app.ai.ConversationService;
+import com.auralis.app.ai.internal.chat.ChatRuntimeRecoveryService;
+import com.auralis.app.ai.internal.persistence.ChatAttemptEntity;
+import com.auralis.app.ai.internal.persistence.ChatAttemptRepository;
+import com.auralis.app.ai.internal.persistence.ChatRunEntity;
+import com.auralis.app.ai.internal.persistence.ChatRunRepository;
 import com.auralis.app.ai.internal.persistence.ConversationEntity;
 import com.auralis.app.ai.internal.persistence.ConversationRepository;
+import com.auralis.app.ai.internal.persistence.MessageEntity;
+import com.auralis.app.ai.internal.persistence.MessageRepository;
 import com.auralis.app.identity.DeviceCommand;
 import com.auralis.app.identity.DevicePlatform;
 import com.auralis.app.identity.IdentityService;
@@ -87,6 +96,10 @@ class SubjectDeletionCascadeTests {
     @MockitoSpyBean private SubjectLockCoordinator subjectLockCoordinator;
     @Autowired private ConversationService conversationService;
     @Autowired private ConversationRepository conversationRepository;
+    @Autowired private ChatRunRepository chatRunRepository;
+    @Autowired private ChatAttemptRepository chatAttemptRepository;
+    @Autowired private MessageRepository messageRepository;
+    @Autowired private ChatRuntimeRecoveryService chatRuntimeRecoveryService;
 
     @BeforeEach
     void cleanData() {
@@ -94,6 +107,9 @@ class SubjectDeletionCascadeTests {
         knowledgeBlockRepository.deleteAll();
         sourceRepository.deleteAll();
         taskRepository.deleteAll();
+        chatAttemptRepository.deleteAll();
+        chatRunRepository.deleteAll();
+        messageRepository.deleteAll();
         conversationRepository.deleteAll();
     }
 
@@ -483,6 +499,65 @@ class SubjectDeletionCascadeTests {
         assertThat(conversationRepository.findById(unbound.id()).orElseThrow().getDeletedAt()).isNull();
         assertThat(conversationService.list(userId, null)).extracting(item -> item.id())
                 .containsExactlyInAnyOrder(boundOther.id(), unbound.id());
+    }
+
+    @Test
+    void subjectDeletionSettlesActiveBoundChatRunAndRecoveryCompletesCleanly() {
+        var owner = register("subject-cascade-active-chat-run");
+        UUID userId = owner.user().id();
+        SubjectView targetSubject = subjectService.create(userId, new SubjectCommand("ActiveChatTarget", null, null, "001"));
+        var boundTarget = conversationService.create(userId, new ConversationCommand("Running chat", 0L));
+
+        UUID runId = UUID.randomUUID();
+        UUID attemptId = UUID.randomUUID();
+        UUID userMessageId = UUID.randomUUID();
+        UUID allocatedReplyId = UUID.randomUUID();
+        new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
+            ConversationEntity entity = conversationRepository.findById(boundTarget.id()).orElseThrow();
+            entity.bindChatScope("{\"currentSourceId\":null,\"subjectId\":\"" + targetSubject.id()
+                    + "\",\"retrievalMode\":\"SUBJECT\",\"sourceIds\":[]}");
+            long fence = entity.reserveChatRun(runId);
+            MessageEntity userMessage = new MessageEntity(
+                    userMessageId, entity.getId(), userId, entity.allocateNextMessageSequence(),
+                    AiMessageRole.USER, AiMessageStatus.COMPLETED, "Explain chapter 1",
+                    null, null, null, null, null);
+            userMessage.enableChatProtocolOne();
+            conversationRepository.saveAndFlush(entity);
+            messageRepository.saveAndFlush(userMessage);
+
+            ChatRunEntity run = new ChatRunEntity(runId, userId, entity.getId(), "req-active-1", "hash-active-1",
+                    "{}", "turn", userMessageId, UUID.randomUUID(), fence);
+            run.pointToAttempt(attemptId, allocatedReplyId);
+            run.mark("RUNNING");
+            chatRunRepository.saveAndFlush(run);
+
+            ChatAttemptEntity attempt = new ChatAttemptEntity(attemptId, runId, userId, "req-active-1", "hash-active-1",
+                    1, "foreign-worker-dead", fence, allocatedReplyId, "[]", "[]",
+                    java.time.Instant.now().minusSeconds(30));
+            attempt.markRunning();
+            chatAttemptRepository.saveAndFlush(attempt);
+        });
+
+        subjectService.delete(userId, targetSubject.id(), targetSubject.version());
+
+        ConversationEntity deletedConversation = conversationRepository.findById(boundTarget.id()).orElseThrow();
+        assertThat(deletedConversation.getDeletedAt()).isNotNull();
+        assertThat(deletedConversation.getActiveChatRunId()).isNull();
+        assertThat(deletedConversation.getChatFence()).isGreaterThan(1L);
+
+        ChatRunEntity settledRun = chatRunRepository.findById(runId).orElseThrow();
+        assertThat(settledRun.getStatus()).isEqualTo("FAILED");
+
+        ChatAttemptEntity settledAttempt = chatAttemptRepository.findById(attemptId).orElseThrow();
+        assertThat(settledAttempt.getStatus()).isEqualTo("FAILED");
+        assertThat(settledAttempt.getSafeErrorCode()).isEqualTo("CHAT_CONTEXT_UNAVAILABLE");
+        assertThat(settledAttempt.getReplyMessageId()).isEqualTo(allocatedReplyId);
+
+        MessageEntity failureReply = messageRepository.findById(allocatedReplyId).orElseThrow();
+        assertThat(failureReply.getStatus()).isEqualTo(AiMessageStatus.FAILED);
+        assertThat(failureReply.getErrorCode()).isEqualTo("CHAT_CONTEXT_UNAVAILABLE");
+
+        chatRuntimeRecoveryService.reconcileExpiredAttempts();
     }
 
     private com.auralis.app.identity.AuthResult register(String suffix) {

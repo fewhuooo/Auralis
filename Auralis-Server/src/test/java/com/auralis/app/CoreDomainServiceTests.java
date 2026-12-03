@@ -355,6 +355,12 @@ class CoreDomainServiceTests {
                 .isInstanceOf(DomainException.class)
                 .extracting(error -> ((DomainException) error).code())
                 .isEqualTo("VALIDATION_FAILED");
+        for (String invalidName : List.of("\0", "\0Math", "Math\0", "\u0001")) {
+            assertThatThrownBy(() -> subjectService.create(userId, new SubjectCommand(invalidName, null, null, "001")))
+                    .isInstanceOf(DomainException.class)
+                    .extracting(error -> ((DomainException) error).code())
+                    .isEqualTo("VALIDATION_FAILED");
+        }
         assertThatThrownBy(() -> subjectService.create(userId, new SubjectCommand("OkName", "Bad\0Desc", null, "001")))
                 .isInstanceOf(DomainException.class)
                 .extracting(error -> ((DomainException) error).code())

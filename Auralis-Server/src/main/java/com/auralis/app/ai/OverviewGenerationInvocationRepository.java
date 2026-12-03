@@ -7,20 +7,25 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
 
+import javax.sql.DataSource;
+import java.sql.Connection;
 import java.time.Clock;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
 
 @Repository
 public class OverviewGenerationInvocationRepository {
     private final JdbcTemplate jdbc;
     private final Clock clock;
+    private final boolean postgres;
 
     public OverviewGenerationInvocationRepository(JdbcTemplate jdbc, Clock clock) {
         this.jdbc = jdbc;
         this.clock = clock;
+        this.postgres = isPostgres(jdbc);
     }
 
     @Transactional
@@ -58,9 +63,22 @@ public class OverviewGenerationInvocationRepository {
     }
 
     private void lockActiveUser(UUID userId) {
-        String status = jdbc.query("select status from users where id=? for update",
+        String sql = postgres
+                ? "select status from users where id=? for no key update"
+                : "select status from users where id=? for update";
+        String status = jdbc.query(sql,
                 rs -> rs.next() ? rs.getString(1) : null, userId);
         if (!"ACTIVE".equals(status)) throw new DomainException("UNAUTHENTICATED", "The account is unavailable");
+    }
+
+    private static boolean isPostgres(JdbcTemplate template) {
+        DataSource dataSource = template.getDataSource();
+        if (dataSource == null) return false;
+        try (Connection connection = dataSource.getConnection()) {
+            return connection.getMetaData().getDatabaseProductName().toLowerCase(Locale.ROOT).contains("postgres");
+        } catch (Exception exception) {
+            return false;
+        }
     }
 
     private void requireGenerationOwner(OverviewGenerationCoordinator.GenerationLease generation) {

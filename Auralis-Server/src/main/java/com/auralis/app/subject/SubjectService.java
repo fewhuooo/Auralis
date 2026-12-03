@@ -219,8 +219,10 @@ public class SubjectService {
         if (command == null) {
             throw new DomainException("VALIDATION_FAILED", "Subject command is required");
         }
+        if (command.name() != null) {
+            rejectNulCharacter(command.name(), "Subject name");
+        }
         String trimmedName = requiredName(command.name());
-        rejectNulCharacter(trimmedName, "Subject name");
         if (trimmedName.length() > MAX_NAME_LENGTH) {
             throw new DomainException("VALIDATION_FAILED", "Subject name must be at most 120 characters");
         }
@@ -254,7 +256,11 @@ public class SubjectService {
         if (name == null || name.isBlank()) {
             throw new DomainException("VALIDATION_FAILED", "Subject name is required");
         }
-        return name.trim();
+        String trimmed = name.trim();
+        if (trimmed.isEmpty()) {
+            throw new DomainException("VALIDATION_FAILED", "Subject name is required");
+        }
+        return trimmed;
     }
 
     private String defaultSortKey(String sortKey) {

@@ -153,4 +153,64 @@ class Station4BackendUnitTests {
 
         assertThat(results).containsExactly(rejectedResponse, appliedResponse);
     }
+
+    @Test
+    void overviewInvocationRepositoryUsesForNoKeyUpdateOnPostgres() throws Exception {
+        javax.sql.DataSource dataSource = mock(javax.sql.DataSource.class);
+        java.sql.Connection connection = mock(java.sql.Connection.class);
+        java.sql.DatabaseMetaData metaData = mock(java.sql.DatabaseMetaData.class);
+        when(dataSource.getConnection()).thenReturn(connection);
+        when(connection.getMetaData()).thenReturn(metaData);
+        when(metaData.getDatabaseProductName()).thenReturn("PostgreSQL");
+
+        org.springframework.jdbc.core.JdbcTemplate jdbc = mock(org.springframework.jdbc.core.JdbcTemplate.class);
+        when(jdbc.getDataSource()).thenReturn(dataSource);
+
+        UUID userId = UUID.randomUUID();
+        UUID generationId = UUID.randomUUID();
+        UUID ownerId = UUID.randomUUID();
+        UUID budgetTaskId = UUID.randomUUID();
+        UUID reservationId = UUID.randomUUID();
+        var lease = new com.auralis.app.ai.OverviewGenerationCoordinator.GenerationLease(
+                generationId, userId, "SUBJECT", UUID.randomUUID(), null,
+                "fp", "profile", "overview-markdown-v2", budgetTaskId, ownerId, 1L, Instant.now().plusSeconds(60));
+
+        org.mockito.ArgumentCaptor<String> sqlCaptor = org.mockito.ArgumentCaptor.forClass(String.class);
+        when(jdbc.query(
+                sqlCaptor.capture(),
+                org.mockito.ArgumentMatchers.<org.springframework.jdbc.core.ResultSetExtractor<String>>any(),
+                org.mockito.ArgumentMatchers.any()))
+                .thenReturn("ACTIVE");
+        when(jdbc.query(
+                org.mockito.ArgumentMatchers.anyString(),
+                org.mockito.ArgumentMatchers.<org.springframework.jdbc.core.ResultSetExtractor<String>>any(),
+                org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any()))
+                .thenReturn("ACTIVE");
+        when(jdbc.query(
+                org.mockito.ArgumentMatchers.anyString(),
+                org.mockito.ArgumentMatchers.<org.springframework.jdbc.core.ResultSetExtractor<String>>any(),
+                org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any()))
+                .thenReturn("SUBJECT");
+        when(jdbc.queryForObject(
+                org.mockito.ArgumentMatchers.anyString(),
+                org.mockito.ArgumentMatchers.eq(Integer.class),
+                org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any()))
+                .thenReturn(1);
+
+        var repository = new com.auralis.app.ai.OverviewGenerationInvocationRepository(jdbc, java.time.Clock.systemUTC());
+        repository.beforeDispatch(lease, reservationId);
+
+        assertThat(sqlCaptor.getValue())
+                .isEqualTo("select status from users where id=? for no key update");
+    }
 }

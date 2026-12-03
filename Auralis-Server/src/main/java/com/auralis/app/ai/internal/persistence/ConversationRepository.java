@@ -51,4 +51,11 @@ public interface ConversationRepository extends JpaRepository<ConversationEntity
               and conversation.deletedAt is null
             """)
     Optional<ConversationEntity> findForUpdateByIdAndUserIdAndDeletedAtIsNull(UUID id, UUID userId);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("""
+            select conversation from ConversationEntity conversation
+            where conversation.id = :id and conversation.userId = :userId
+            """)
+    Optional<ConversationEntity> findForUpdateByIdAndUserId(UUID id, UUID userId);
 }

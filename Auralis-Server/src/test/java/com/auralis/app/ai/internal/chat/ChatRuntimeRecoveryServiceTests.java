@@ -183,4 +183,60 @@ class ChatRuntimeRecoveryServiceTests {
         assertThat(persistence.requestHash(first)).isEqualTo(persistence.requestHash(replay));
         assertThat(persistence.requestHash(first)).isNotEqualTo(persistence.requestHash(changedBody));
     }
+
+    @Test
+    void recoverAfterRestartSettlesOrphanedAttemptOnSoftDeletedConversation() {
+        conversation.softDelete();
+        when(conversations.findForUpdateByIdAndUserIdAndDeletedAtIsNull(conversationId, userId))
+                .thenReturn(Optional.empty());
+        when(conversations.findForUpdateByIdAndUserId(conversationId, userId))
+                .thenReturn(Optional.of(conversation));
+        when(messages.existsById(attempt.getAllocatedReplyMessageId())).thenReturn(false);
+
+        persistence.recoverAfterRestart(userId, conversationId, runId, attemptId);
+
+        assertThat(attempt.getStatus()).isEqualTo("FAILED");
+        assertThat(attempt.getSafeErrorCode()).isEqualTo("CHAT_CONTEXT_UNAVAILABLE");
+        assertThat(attempt.getReplyMessageId()).isEqualTo(attempt.getAllocatedReplyMessageId());
+        assertThat(run.getStatus()).isEqualTo("FAILED");
+        assertThat(conversation.getActiveChatRunId()).isNull();
+        verify(messages).saveAndFlush(any(MessageEntity.class));
+        verify(attempts).saveAndFlush(attempt);
+        verify(runs).saveAndFlush(run);
+        verify(conversations).saveAndFlush(conversation);
+    }
+
+    @Test
+    void reconcileExpiredAttemptsIsolatesCandidateFailureSoSubsequentCandidatesRecover() {
+        ChatRuntimePersistenceService persistenceMock = org.mockito.Mockito.mock(ChatRuntimePersistenceService.class);
+        when(persistenceMock.workerInstanceId()).thenReturn("node-b");
+
+        UUID failingRunId = UUID.randomUUID();
+        UUID failingAttemptId = UUID.randomUUID();
+        UUID failingConvId = UUID.randomUUID();
+        ChatRunEntity failingRun = new ChatRunEntity(failingRunId, userId, failingConvId, "req-fail", "hash-fail",
+                "{}", "turn", UUID.randomUUID(), UUID.randomUUID(), 1L);
+        ChatAttemptEntity failingAttempt = new ChatAttemptEntity(failingAttemptId, failingRunId, userId, "req-fail",
+                "hash-fail", 1, "node-a", 1L, UUID.randomUUID(), "[]", "[]", Instant.now().minusSeconds(10));
+
+        UUID okRunId = UUID.randomUUID();
+        UUID okAttemptId = UUID.randomUUID();
+        UUID okConvId = UUID.randomUUID();
+        ChatRunEntity okRun = new ChatRunEntity(okRunId, userId, okConvId, "req-ok", "hash-ok",
+                "{}", "turn", UUID.randomUUID(), UUID.randomUUID(), 1L);
+        ChatAttemptEntity okAttempt = new ChatAttemptEntity(okAttemptId, okRunId, userId, "req-ok",
+                "hash-ok", 1, "node-a", 1L, UUID.randomUUID(), "[]", "[]", Instant.now().minusSeconds(5));
+
+        when(attempts.findExpiredForeignAttempts(any(), any(), org.mockito.ArgumentMatchers.eq("node-b"), any()))
+                .thenReturn(java.util.List.of(failingAttempt, okAttempt));
+        when(runs.findById(failingRunId)).thenReturn(Optional.of(failingRun));
+        when(runs.findById(okRunId)).thenReturn(Optional.of(okRun));
+        org.mockito.Mockito.doThrow(new com.auralis.app.shared.error.DomainException("RESOURCE_NOT_FOUND", "missing"))
+                .when(persistenceMock).recoverAfterRestart(userId, failingConvId, failingRunId, failingAttemptId);
+
+        ChatRuntimeRecoveryService service = new ChatRuntimeRecoveryService(attempts, runs, persistenceMock);
+        service.reconcileExpiredAttempts();
+
+        verify(persistenceMock).recoverAfterRestart(userId, okConvId, okRunId, okAttemptId);
+    }
 }

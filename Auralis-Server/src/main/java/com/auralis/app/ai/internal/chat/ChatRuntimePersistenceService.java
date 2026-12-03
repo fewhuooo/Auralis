@@ -428,7 +428,15 @@ public class ChatRuntimePersistenceService {
 
     @Transactional
     public void recoverAfterRestart(UUID userId, UUID conversationId, UUID runId, UUID attemptId) {
-        ConversationEntity conversation = lockConversation(userId, conversationId);
+        ConversationEntity conversation = conversations.findForUpdateByIdAndUserIdAndDeletedAtIsNull(conversationId, userId)
+                .orElseGet(() -> conversations.findForUpdateByIdAndUserId(conversationId, userId).orElse(null));
+        if (conversation == null) {
+            return;
+        }
+        if (conversation.getDeletedAt() != null) {
+            settleDeletedConversationAttempt(conversation, userId, runId, attemptId);
+            return;
+        }
         ChatRunEntity run = lockRun(runId, userId, conversationId);
         ChatAttemptEntity attempt = lockAttempt(attemptId, runId, userId);
         if (!runId.equals(conversation.getActiveChatRunId()) || !run.getCurrentAttemptId().equals(attemptId)) return;
@@ -518,6 +526,39 @@ public class ChatRuntimePersistenceService {
         return activities.findAllByAttemptIdAndRunIdAndUserIdOrderByCreatedAtAsc(attemptId, runId, userId)
                 .stream().anyMatch(activity -> "READY".equals(activity.getState())
                         || "SUBMITTED".equals(activity.getState()));
+    }
+
+    private void settleDeletedConversationAttempt(ConversationEntity conversation, UUID userId, UUID runId, UUID attemptId) {
+        ChatRunEntity run = runs.findForUpdate(runId, userId, conversation.getId()).orElse(null);
+        ChatAttemptEntity attempt = run == null ? null : attempts.findForUpdate(attemptId, runId, userId).orElse(null);
+        if (attempt != null && ("PENDING".equals(attempt.getStatus())
+                || "RUNNING".equals(attempt.getStatus())
+                || "CANCEL_REQUESTED".equals(attempt.getStatus())
+                || "UNKNOWN".equals(attempt.getStatus()))) {
+            UUID replyId = attempt.getAllocatedReplyMessageId();
+            if (!messages.existsById(replyId)) {
+                MessageEntity reply = new MessageEntity(replyId, conversation.getId(), userId,
+                        conversation.allocateNextMessageSequence(), AiMessageRole.ASSISTANT,
+                        AiMessageStatus.FAILED, "", null, "CHAT_CONTEXT_UNAVAILABLE", null, null,
+                        run.getUserMessageId());
+                reply.enableChatProtocolOne();
+                messages.saveAndFlush(reply);
+            }
+            attempt.completeMessage(replyId, "FAILED", "CHAT_CONTEXT_UNAVAILABLE");
+            attempts.saveAndFlush(attempt);
+        }
+        if (run != null && attemptId.equals(run.getCurrentAttemptId())
+                && ("PENDING".equals(run.getStatus())
+                        || "RUNNING".equals(run.getStatus())
+                        || "CANCEL_REQUESTED".equals(run.getStatus())
+                        || "UNKNOWN".equals(run.getStatus()))) {
+            run.mark("FAILED");
+            runs.saveAndFlush(run);
+        }
+        if (runId.equals(conversation.getActiveChatRunId())) {
+            conversation.releaseChatRun(runId, conversation.getChatFence());
+            conversations.saveAndFlush(conversation);
+        }
     }
 
     private void settleCommittedActivity(ConversationEntity conversation, ChatRunEntity run,
