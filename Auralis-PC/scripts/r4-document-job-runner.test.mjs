@@ -368,3 +368,31 @@ test('next page before-recognize preserves the previous cumulative OCR checkpoin
   await runner.cancel('job-1')
   await running
 })
+
+test('cancelAllActive cancels and awaits all active runner tasks', async () => {
+  const repository = new FakeRepository()
+  let parserStarted
+  let releaseParser
+  const waitStarted = new Promise((resolve) => { parserStarted = resolve })
+  const parserBlocked = new Promise((resolve) => { releaseParser = resolve })
+  let settled = false
+  const runner = new DocumentJobRunner({
+    repository,
+    packager: packageAdapter(),
+    parserFactory: async () => async () => {
+      parserStarted()
+      await parserBlocked
+    },
+  })
+
+  const running = runner.start('job-1', packageMetadata()).then(() => { settled = true })
+  await waitStarted
+  const cancellingAll = runner.cancelAllActive()
+  assert.equal(settled, false)
+  releaseParser()
+  await cancellingAll
+  await running
+  assert.equal(settled, true)
+  const stored = await repository.get('job-1')
+  assert.notEqual(stored.phase, phases.READY)
+})

@@ -73,6 +73,7 @@ export class LocalParsedDocumentCoordinator {
   private readonly parserFactory: LocalParsedDocumentCoordinatorOptions['parserFactory']
   private readonly maxAutomaticRetries: number
   private readonly active = new Map<string, Promise<LocalParsedDocumentRecord>>()
+  private readonly activeSourceIds = new Map<string, string>()
   private readonly cancelled = new Set<string>()
 
   constructor(options: LocalParsedDocumentCoordinatorOptions) {
@@ -95,11 +96,13 @@ export class LocalParsedDocumentCoordinator {
 
     const task = this.process(input, resumePaused)
     this.active.set(key, task)
+    this.activeSourceIds.set(key, input.localSourceId)
     try {
       return await task
     } finally {
       if (this.active.get(key) === task) {
         this.active.delete(key)
+        this.activeSourceIds.delete(key)
       }
       this.cancelled.delete(input.localSourceId)
     }
@@ -107,6 +110,15 @@ export class LocalParsedDocumentCoordinator {
 
   async cancel(localSourceId: string): Promise<void> {
     this.cancelled.add(localSourceId)
+  }
+
+  async cancelAllActive(): Promise<void> {
+    if (this.active.size === 0) return
+    const tasks = [...this.active.values()]
+    for (const localSourceId of this.activeSourceIds.values()) {
+      this.cancelled.add(localSourceId)
+    }
+    await Promise.allSettled(tasks)
   }
 
   private assertNotCancelled(localSourceId: string): void {

@@ -2815,6 +2815,7 @@ test('useSyncStore.resetOfflineData cancels/awaits in-flight sync cycle, wipes d
     assert.equal(await repo.read('SUBJECT', 'sub-r1'), null);
     assert.deepEqual(await sql.select('SELECT * FROM local_source_drafts WHERE user_id = $1 AND device_id = $2', [userId, deviceId]), []);
     assert.deepEqual(await sql.select('SELECT * FROM local_asset_sync_jobs WHERE user_id = $1 AND device_id = $2', [userId, deviceId]), []);
+    assert.deepEqual(await sql.select('SELECT * FROM local_asset_files WHERE user_id = $1 AND device_id = $2', [userId, deviceId]), []);
     assert.deepEqual(await sql.select('SELECT * FROM local_parsed_documents WHERE user_id = $1 AND device_id = $2', [userId, deviceId]), []);
     assert.deepEqual(await sql.select('SELECT * FROM document_processing_jobs WHERE user_id = $1 AND device_id = $2', [userId, deviceId]), []);
     assert.deepEqual(await sql.select('SELECT * FROM pomodoro_timer_state WHERE user_id = $1 AND device_id = $2', [userId, deviceId]), []);
@@ -3445,4 +3446,166 @@ test('runSyncCycle restores live SOURCE on SOURCE UPDATE RESOURCE_NOT_FOUND when
   } finally {
     sql.close();
   }
+});
+
+test('resetOverviewScopeLifecycle fences both generation-0 and previously-deleted pre-reset overview tokens', async () => {
+  const { OverviewRepository, resetOverviewScopeLifecycle } = await import('../src/services/overviewRepository.ts');
+  const sql = await createTestSqlDatabase();
+  try {
+    const repo = new OverviewRepository('overview-reset-u', 'overview-reset-dev', { sql });
+    await repo.saveFileOverviewPart({
+      sourceId: 'src-gen0',
+      ingestionRevision: 'rev-1',
+      mode: 'ALL',
+      response: { schemaVersion: 2, title: 'T0', outlineMarkdown: '- a', summaryMarkdown: 's0' },
+    });
+    const gen0Token = repo.captureScopeFenceToken('FILE', 'src-gen0');
+    const ticket = repo.beginScopeDeletion('SUBJECT', 'sub-genN');
+    repo.cancelScopeDeletion(ticket);
+    const genNToken = repo.captureScopeFenceToken('SUBJECT', 'sub-genN');
+
+    assert.equal(repo.isScopeFenceTokenCurrent(gen0Token), true);
+    assert.equal(repo.isScopeFenceTokenCurrent(genNToken), true);
+
+    resetOverviewScopeLifecycle(repo.userId, repo.serverDeviceId);
+
+    assert.equal(repo.isScopeFenceTokenCurrent(gen0Token), false, 'generation-0 token captured before reset must be invalidated');
+    assert.equal(repo.isScopeFenceTokenCurrent(genNToken), false, 'generation-N token captured before reset must be invalidated');
+
+    const postResetToken = repo.captureScopeFenceToken('FILE', 'src-gen0');
+    assert.equal(repo.isScopeFenceTokenCurrent(postResetToken), true, 'post-reset tokens must remain valid');
+  } finally {
+    sql.close();
+  }
+});
+
+test('useSyncStore.resetOfflineData stops document runtime before wiping assets, skips native purge on reset failure, and localizes reviewSyncError', async (t) => {
+  const { createPinia, disposePinia, setActivePinia } = await import('pinia');
+  const { useAuthStore } = await import('../src/store/useAuthStore.ts');
+  const { useSyncStore, attachOfflineResetRuntime } = await import('../src/store/useSyncStore.ts');
+  const { LocalRepository } = await import('../src/services/localRepository.ts');
+  const { LocalAssetService } = await import('../src/services/localAssetService.ts');
+  const { getLocalRepository, getLocalAssetRepository, getLocalSqlDatabase } = await import('../src/services/localDb.ts');
+  const { ReviewSyncService } = await import('../src/services/reviewSyncService.ts');
+  const { setLocale } = await import('../src/i18n.ts');
+
+  const storageMap = new Map();
+  const originalAdapter = activeRequestAdapter;
+  const originalReviewSync = ReviewSyncService.prototype.syncAllPending;
+  const originalResetOfflineStorage = LocalRepository.prototype.resetOfflineStorage;
+  const originalPurgeNative = LocalAssetService.prototype.purgeNativeAssetsForReset;
+  const originalStorageDesc = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const originalNavigatorDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  let online = false;
+  let userId = '';
+  let deviceId = '';
+  const pinia = createPinia();
+
+  t.after(() => {
+    attachOfflineResetRuntime(null);
+    ReviewSyncService.prototype.syncAllPending = originalReviewSync;
+    LocalRepository.prototype.resetOfflineStorage = originalResetOfflineStorage;
+    LocalAssetService.prototype.purgeNativeAssetsForReset = originalPurgeNative;
+    activeRequestAdapter = originalAdapter;
+    setLocale('zh-CN');
+    disposePinia(pinia);
+    if (originalStorageDesc) Object.defineProperty(globalThis, 'localStorage', originalStorageDesc);
+    else delete globalThis.localStorage;
+    if (originalNavigatorDesc) Object.defineProperty(globalThis, 'navigator', originalNavigatorDesc);
+    else delete globalThis.navigator;
+  });
+
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (key) => storageMap.get(String(key)) ?? null,
+      setItem: (key, value) => storageMap.set(String(key), String(value)),
+      removeItem: (key) => storageMap.delete(String(key)),
+      clear: () => storageMap.clear(),
+      key: (index) => [...storageMap.keys()][index] ?? null,
+      get length() { return storageMap.size; },
+    },
+  });
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    get: () => ({ onLine: online }),
+  });
+
+  setActivePinia(pinia);
+  userId = `reset-hooks-user-${Date.now()}`;
+  deviceId = `reset-hooks-dev-${Date.now()}`;
+  useAuthStore().setSession({
+    user: { id: userId, email: 'hooks@example.test' },
+    tokens: { accessToken: 'tok-hooks', refreshToken: 'ref-hooks' },
+    sessionId: 'sess-hooks',
+    serverDeviceId: deviceId,
+  });
+
+  const events = [];
+  attachOfflineResetRuntime({
+    stopForReset: async () => {
+      events.push('stopForReset');
+      return async () => {
+        events.push('restartRuntime');
+      };
+    },
+  });
+
+  const assetRepo = await getLocalAssetRepository(userId, deviceId);
+  await assetRepo.createAssetFile({ localAssetId: 'la-purge-1', originalName: 'doc.pdf', mimeType: 'application/pdf', sizeBytes: 10, sha256: 'a'.repeat(64) });
+  await getLocalRepository(userId, deviceId);
+
+  const purgedBatches = [];
+  LocalAssetService.prototype.purgeNativeAssetsForReset = async function (ids) {
+    events.push(`purgeNative:${ids.join(',')}`);
+    purgedBatches.push([...ids]);
+  };
+
+  // 1. Failing resetOfflineStorage must NOT purge native files and still restarts runtime
+  let throwOnce = true;
+  LocalRepository.prototype.resetOfflineStorage = async function (...args) {
+    events.push('resetOfflineStorage');
+    if (throwOnce) {
+      throwOnce = false;
+      throw new Error('DISK_IO_BUSY');
+    }
+    return originalResetOfflineStorage.apply(this, args);
+  };
+
+  const syncStore = useSyncStore();
+  await assert.rejects(syncStore.resetOfflineData(), /DISK_IO_BUSY/);
+  assert.deepEqual(events, ['stopForReset', 'resetOfflineStorage', 'restartRuntime']);
+  assert.equal(purgedBatches.length, 0);
+
+  // 2. Successful reset stops runtime BEFORE resetOfflineStorage, purges local_asset_files & native files AFTER, then restarts
+  events.length = 0;
+  await syncStore.resetOfflineData();
+  assert.deepEqual(events, ['stopForReset', 'resetOfflineStorage', 'purgeNative:la-purge-1', 'restartRuntime']);
+  assert.deepEqual(
+    await getLocalSqlDatabase().select('SELECT * FROM local_asset_files WHERE user_id = $1 AND device_id = $2', [userId, deviceId]),
+    [],
+  );
+
+  // 3. reviewSyncError updates dynamically across locales
+  activeRequestAdapter = async (config) => {
+    if (config.url?.includes('/api/sync/snapshot/pages')) {
+      return axiosResponse(config, { latestCursor: 'cur-loc', resourceType: config.params?.resourceType ?? 'SUBJECT', items: [], nextCursor: null, hasMore: false });
+    }
+    if (config.url?.includes('/api/sync/pull')) {
+      return axiosResponse(config, { changes: [], nextCursor: 'cur-loc', hasMore: false, resetRequired: false });
+    }
+    if (config.url?.includes('/api/sync/push')) {
+      return axiosResponse(config, { results: [], serverCursor: 'cur-loc' });
+    }
+    return axiosResponse(config, { items: [], nextSeq: 0, hasMore: false });
+  };
+  online = true;
+  ReviewSyncService.prototype.syncAllPending = async () => ({ protocolBlocked: true, conflictCount: 0 });
+  await syncStore.flushNow();
+  setLocale('zh-CN');
+  assert.match(syncStore.reviewSyncError, /复习同步协议 v2/);
+  setLocale('en');
+  assert.match(syncStore.reviewSyncError, /review sync protocol v2/);
+  setLocale('ja');
+  assert.match(syncStore.reviewSyncError, /復習同期プロトコル v2/);
 });

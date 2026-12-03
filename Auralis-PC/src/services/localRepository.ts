@@ -1554,6 +1554,7 @@ export class LocalRepository {
       await database.execute('DELETE FROM overview_sync_outbox WHERE user_id = $1 AND device_id = $2', [this.userId, this.serverDeviceId])
       await database.execute('DELETE FROM local_source_drafts WHERE user_id = $1 AND device_id = $2', [this.userId, this.serverDeviceId])
       await database.execute('DELETE FROM local_asset_sync_jobs WHERE user_id = $1 AND device_id = $2', [this.userId, this.serverDeviceId])
+      await database.execute('DELETE FROM local_asset_files WHERE user_id = $1 AND device_id = $2', [this.userId, this.serverDeviceId])
       await database.execute('DELETE FROM local_parsed_documents WHERE user_id = $1 AND device_id = $2', [this.userId, this.serverDeviceId])
       await database.execute('DELETE FROM document_processing_jobs WHERE user_id = $1 AND device_id = $2', [this.userId, this.serverDeviceId])
       await database.execute('DELETE FROM pomodoro_timer_state WHERE user_id = $1 AND device_id = $2', [this.userId, this.serverDeviceId])

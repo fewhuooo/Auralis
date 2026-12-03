@@ -13,7 +13,7 @@ test('Profile confirms logout and only reports or navigates for the active login
   const handlerSource = profileSource.match(/^const handleLogout = async \(\) => \{[\s\S]*?^\}/m)?.[0]
   assert.ok(handlerSource)
   class SyncScopeChangedError extends Error {}
-  const createHandler = new Function('authStore', 'ElMessageBox', 'ElNotification', 'router', 'SyncScopeChangedError', 'console', 't', 'profileMessages',
+  const createHandler = new Function('authStore', 'isLoggingOut', 'ElMessageBox', 'ElNotification', 'router', 'SyncScopeChangedError', 'console', 't', 'profileMessages',
     `${handlerSource}\nreturn handleLogout`)
   const cases = [
     { label: 'current logout succeeds', authenticated: false, effects: ['已退出登录', '/login'] },
@@ -38,7 +38,8 @@ test('Profile confirms logout and only reports or navigates for the active login
       if (scenario.switchOnConfirm) authStore.loginGeneration = Symbol('new-login')
       return 'confirm'
     }
-    const handleLogout = createHandler(authStore, { confirm }, ({ title }) => effects.push(title), {
+    const isLoggingOut = { value: false }
+    const handleLogout = createHandler(authStore, isLoggingOut, { confirm }, ({ title }) => effects.push(title), {
       async push(path) { effects.push(path) },
     }, SyncScopeChangedError, { warn() {} }, t, profileMessages)
 
@@ -46,7 +47,44 @@ test('Profile confirms logout and only reports or navigates for the active login
 
     assert.equal(logoutCalls, scenario.switchOnConfirm ? 0 : 1, scenario.label)
     assert.deepEqual(effects, scenario.effects, scenario.label)
+    assert.equal(isLoggingOut.value, false, `${scenario.label}: must reset isLoggingOut`)
   }
+
+  let resolveConfirm
+  let confirmCalls = 0
+  let doubleClickLogoutCalls = 0
+  const busyLock = { value: false }
+  const authBusy = {
+    loginGeneration: Symbol('double-click'),
+    isAuthenticated: true,
+    async logout() {
+      doubleClickLogoutCalls += 1
+      authBusy.isAuthenticated = false
+    },
+  }
+  const guardedLogout = createHandler(
+    authBusy,
+    busyLock,
+    {
+      confirm: () => {
+        confirmCalls += 1
+        return new Promise((resolve) => { resolveConfirm = resolve })
+      },
+    },
+    () => {},
+    { async push() {} },
+    SyncScopeChangedError,
+    { warn() {} },
+    t,
+    profileMessages,
+  )
+  const firstClick = guardedLogout()
+  const secondClick = guardedLogout()
+  assert.equal(confirmCalls, 1, 'second click while logout confirmation is pending must be ignored')
+  resolveConfirm('confirm')
+  await Promise.all([firstClick, secondClick])
+  assert.equal(doubleClickLogoutCalls, 1)
+  assert.equal(busyLock.value, false)
 })
 
 test('authStore.logout rethrows errors for the UI to handle', async () => {

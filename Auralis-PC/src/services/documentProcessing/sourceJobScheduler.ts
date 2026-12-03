@@ -101,6 +101,7 @@ const UPLOAD_PHASES = new Set<DocumentProcessingJob['phase']>(['PACKAGING', 'UPL
 const DOCUMENT_JOB_TRANSITIONS_LOCAL_FAILURES = new Set<DocumentProcessingJob['phase']>([
   'QUEUED', 'DOWNLOADING_SOURCE', 'EXTRACTING', 'OCR_RUNNING', 'PACKAGING', 'UPLOADING', 'SERVER_VALIDATING', 'SERVER_INDEXING', 'PAUSED_NETWORK',
 ])
+const STOPPED_RESULT: SourceScheduleResult = { status: 'SKIPPED', reason: 'SCHEDULER_STOPPED' }
 
 function randomJobId(): string {
   if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID()
@@ -152,8 +153,10 @@ export class SourceJobScheduler {
   private readonly onJobChanged?: SourceJobSchedulerOptions['onJobChanged']
   private readonly idFactory: () => string
   private readonly active = new Map<string, Promise<SourceScheduleResult>>()
+  private readonly activeResumes = new Set<Promise<SourceScheduleResult[]>>()
   private readonly discardedSources = new Set<string>()
   private readonly sourceNotFoundSources = new Set<string>()
+  private stopped = false
 
   constructor(options: SourceJobSchedulerOptions) {
     this.repository = options.repository
@@ -179,14 +182,17 @@ export class SourceJobScheduler {
   }
 
   async schedule(sourceId: string, options: SourceScheduleOptions = {}): Promise<SourceScheduleResult> {
+    if (this.stopped) return STOPPED_RESULT
     if (options.revalidateNotFound || options.retryJobId || options.resumePausedDraft) {
       let running = this.active.get(sourceId)
       while (running) {
         await running.catch(() => undefined)
+        if (this.stopped) return STOPPED_RESULT
         if (this.active.get(sourceId) === running) await Promise.resolve()
         running = this.active.get(sourceId)
       }
     }
+    if (this.stopped) return STOPPED_RESULT
     if (options.revalidateNotFound) {
       if (this.discardedSources.has(sourceId) && !this.sourceNotFoundSources.has(sourceId)) {
         return { status: 'SKIPPED', reason: 'SOURCE_DELETED' }
@@ -206,7 +212,7 @@ export class SourceJobScheduler {
       return await task
     } finally {
       if (this.active.get(sourceId) === task) this.active.delete(sourceId)
-      await this.notifyJobChanged()
+      if (!this.stopped) await this.notifyJobChanged()
     }
   }
 
@@ -216,7 +222,9 @@ export class SourceJobScheduler {
    * the upload branch after the queued marker is observed.
    */
   async retry(jobId: string): Promise<SourceScheduleResult> {
+    if (this.stopped) return STOPPED_RESULT
     const job = await this.repository.get(jobId)
+    if (this.stopped) return STOPPED_RESULT
     if (!job || !['FAILED_LOCAL', 'FAILED_SERVER', 'PAUSED_NETWORK'].includes(job.phase)) {
       return { status: job?.phase === 'READY' ? 'READY' : 'SKIPPED', jobId, reason: 'JOB_NOT_RETRYABLE' }
     }
@@ -228,22 +236,40 @@ export class SourceJobScheduler {
   }
 
   async resume(sourceIds: string[]): Promise<SourceScheduleResult[]> {
-    const results: SourceScheduleResult[] = []
-    for (const sourceId of sourceIds) {
-      try {
-        results.push(await this.schedule(sourceId))
-      } catch (error) {
-        // A stale or unreadable Source must not prevent later AWAITING_CLIENT
-        // Sources from reaching the native runner. process() records a local
-        // job failure when a job already exists; this result preserves the
-        // failure for callers when the error happened before job creation.
-        results.push({
-          status: 'FAILED_LOCAL',
-          reason: error instanceof Error ? error.message : String(error),
-        })
+    const run = (async (): Promise<SourceScheduleResult[]> => {
+      const results: SourceScheduleResult[] = []
+      for (const sourceId of sourceIds) {
+        if (this.stopped) break
+        try {
+          results.push(await this.schedule(sourceId))
+        } catch (error) {
+          if (this.stopped) break
+          // A stale or unreadable Source must not prevent later AWAITING_CLIENT
+          // Sources from reaching the native runner. process() records a local
+          // job failure when a job already exists; this result preserves the
+          // failure for callers when the error happened before job creation.
+          results.push({
+            status: 'FAILED_LOCAL',
+            reason: error instanceof Error ? error.message : String(error),
+          })
+        }
       }
+      return results
+    })()
+    this.activeResumes.add(run)
+    try {
+      return await run
+    } finally {
+      this.activeResumes.delete(run)
     }
-    return results
+  }
+
+  async cancelAllActive(): Promise<void> {
+    this.stopped = true
+    await Promise.allSettled([
+      ...this.active.values(),
+      ...this.activeResumes,
+    ])
   }
 
   /**
@@ -287,14 +313,17 @@ export class SourceJobScheduler {
   }
 
   private async process(sourceId: string, options: SourceScheduleOptions): Promise<SourceScheduleResult> {
+    if (this.stopped) return STOPPED_RESULT
     if (this.sourceNotFoundSources.has(sourceId)) return { status: 'SKIPPED', reason: 'SOURCE_NOT_FOUND' }
     if (this.discardedSources.has(sourceId)) return { status: 'SKIPPED', reason: 'SOURCE_DELETED' }
 
     const localDraft = this.localDraftService ? await this.localDraftService.getDraft(sourceId) : null
+    if (this.stopped) return STOPPED_RESULT
     if (localDraft?.state === 'DELETED') return { status: 'SKIPPED', reason: 'SOURCE_DELETED' }
     const draftRecord = localDraft
       ? await this.localParsedRepo?.get(localDraft.localSourceId, localDraft.localContentRevision)
       : null
+    if (this.stopped) return STOPPED_RESULT
     const isUnregisteredDraft = localDraft?.state === 'DRAFT' && !localDraft.serverIngestionRevision
     const isPausedDraftParse = draftRecord?.phase === 'PAUSED_NETWORK' && !draftRecord.localReceipt
     if (isPausedDraftParse && !options.resumePausedDraft) {
@@ -303,6 +332,7 @@ export class SourceJobScheduler {
     if (options.resumePausedDraft && !isPausedDraftParse) return { status: 'SKIPPED', reason: 'JOB_NOT_RETRYABLE' }
     if (localDraft && this.localParsedCoordinator && (isUnregisteredDraft || isPausedDraftParse)) {
       const assetFile = await this.localAssetRepo?.getAssetFile(localDraft.localAssetId)
+      if (this.stopped) return STOPPED_RESULT
       const localRecord = await this.localParsedCoordinator.coordinate({
         localSourceId: localDraft.localSourceId,
         localContentRevision: localDraft.localContentRevision,
@@ -313,6 +343,7 @@ export class SourceJobScheduler {
         sizeBytes: assetFile?.sizeBytes,
       }, options.resumePausedDraft)
 
+      if (this.stopped) return STOPPED_RESULT
       if (this.discardedSources.has(sourceId)) return { status: 'SKIPPED', reason: 'SOURCE_DELETED' }
 
       if (isUnregisteredDraft && (localRecord.phase === 'WAITING_SERVER_REVISION' || localRecord.phase === 'LOCAL_PARSED_READY')) {
@@ -334,10 +365,12 @@ export class SourceJobScheduler {
     try {
       source = await this.sourceApi.get(sourceId)
     } catch (error) {
+      if (this.stopped) return STOPPED_RESULT
       if (!isSourceNotFound(error)) {
         if (isNetworkFailure(error)) {
           const jobs = (await this.repository.list()).filter((job) =>
             job.sourceId === sourceId && !TERMINAL_PHASES.has(job.phase))
+          if (this.stopped) return STOPPED_RESULT
           if (this.discardedSources.has(sourceId)) return { status: 'SKIPPED', reason: 'SOURCE_DELETED' }
           for (const job of jobs) {
             await this.pauseJobForNetwork(job, 'Source lookup interrupted by a network failure')
@@ -356,12 +389,15 @@ export class SourceJobScheduler {
       await this.discard(sourceId, 'NOT_FOUND')
       return { status: 'SKIPPED', reason: 'SOURCE_NOT_FOUND' }
     }
+    if (this.stopped) return STOPPED_RESULT
     if (this.discardedSources.has(sourceId)) return { status: 'SKIPPED', reason: 'SOURCE_DELETED' }
     if (source.type !== 'FILE') return { status: 'SKIPPED', reason: 'NON_FILE_SOURCE' }
     if (!source.assetId || !source.ingestionRevision) return { status: 'SKIPPED', reason: 'FILE_SOURCE_NOT_READY_FOR_CLIENT' }
 
     const jobs = await this.repository.list()
+    if (this.stopped) return STOPPED_RESULT
     await this.supersedeStaleJobs(jobs, sourceId, source.ingestionRevision)
+    if (this.stopped) return STOPPED_RESULT
     let job = jobs.find((candidate) => candidate.sourceId === sourceId && candidate.ingestionRevision === source.ingestionRevision)
     if (options.retryJobId && job?.jobId !== options.retryJobId) {
       return { status: 'SKIPPED', jobId: options.retryJobId, reason: 'JOB_NOT_RETRYABLE' }
@@ -372,6 +408,7 @@ export class SourceJobScheduler {
       ? ((localDraft ? await this.localParsedRepo.get(sourceId, localDraft.localContentRevision) : null)
         ?? (await this.localParsedRepo.getByServerRevision(authoritativeSourceId, authoritativeIngestionRevision)))
       : null
+    if (this.stopped) return STOPPED_RESULT
     if (source.ingestionStatus === 'READY') {
       if (!job) {
         if (localRecord) await this.markLocalParsedReady(localRecord, authoritativeSourceId, authoritativeIngestionRevision)
@@ -454,11 +491,13 @@ export class SourceJobScheduler {
         return { status: 'FAILED_LOCAL', jobId: job.jobId, reason: 'SOURCE_ASSET_SHA_MISMATCH' }
       }
 
+      if (this.stopped) return STOPPED_RESULT
       if (this.discardedSources.has(sourceId)) return { status: 'SKIPPED', reason: 'SOURCE_DELETED' }
 
       if (this.localDraftService) {
         await this.localDraftService.bindServerIngestionRevision(localRecord.localSourceId, authoritativeIngestionRevision)
       }
+      if (this.stopped) return STOPPED_RESULT
 
       localRecord = await this.localParsedRepo!.bindServerRevision({
         localSourceId: localRecord.localSourceId,
@@ -468,6 +507,7 @@ export class SourceJobScheduler {
         sourceAssetSha256: localRecord.sourceAssetSha256,
       })
 
+      if (this.stopped) return STOPPED_RESULT
       if (this.discardedSources.has(sourceId)) return { status: 'SKIPPED', reason: 'SOURCE_DELETED' }
 
       localRecord = await this.localParsedRepo!.updatePhase(
@@ -475,6 +515,7 @@ export class SourceJobScheduler {
         localRecord.localContentRevision,
         'REPACKAGING',
       )
+      if (this.stopped) return STOPPED_RESULT
 
       const serverCacheId = this.idFactory()
       const bindReq = await this.localParsedRepo!.prepareBindRequest(
@@ -485,13 +526,14 @@ export class SourceJobScheduler {
           jobId: job.jobId,
         },
       )
+      if (this.stopped) return STOPPED_RESULT
 
       const bindFn = this.bindLocalCache ?? documentLocalCacheBind
       const serverReceipt = await bindFn(bindReq)
 
-      if (this.discardedSources.has(sourceId)) {
+      if (this.stopped || this.discardedSources.has(sourceId)) {
         await this.cleanupDiscardedBoundCache(serverReceipt.cacheId)
-        return { status: 'SKIPPED', reason: 'SOURCE_DELETED' }
+        return this.stopped ? STOPPED_RESULT : { status: 'SKIPPED', reason: 'SOURCE_DELETED' }
       }
 
       job = await this.repository.transition(job.jobId, 'UPLOADING', {
@@ -501,9 +543,9 @@ export class SourceJobScheduler {
         errorDetail: null,
       })
 
-      if (this.discardedSources.has(sourceId)) {
+      if (this.stopped || this.discardedSources.has(sourceId)) {
         await this.cleanupDiscardedBoundCache(serverReceipt.cacheId)
-        return { status: 'SKIPPED', reason: 'SOURCE_DELETED' }
+        return this.stopped ? STOPPED_RESULT : { status: 'SKIPPED', reason: 'SOURCE_DELETED' }
       }
 
       localRecord = await this.localParsedRepo!.updatePhase(
@@ -516,14 +558,15 @@ export class SourceJobScheduler {
         },
       )
 
-      if (this.discardedSources.has(sourceId)) {
+      if (this.stopped || this.discardedSources.has(sourceId)) {
         await this.cleanupDiscardedBoundCache(serverReceipt.cacheId)
-        return { status: 'SKIPPED', reason: 'SOURCE_DELETED' }
+        return this.stopped ? STOPPED_RESULT : { status: 'SKIPPED', reason: 'SOURCE_DELETED' }
       }
 
       try {
         await this.upload.upload(job.jobId, serverReceipt, { sourceAssetSha256: serverReceipt.sourceAssetSha256 })
       } catch (uploadError) {
+        if (this.stopped) return STOPPED_RESULT
         if (isNetworkFailure(uploadError)) {
           await this.localParsedRepo!.updatePhase(
             localRecord.localSourceId,
@@ -534,6 +577,7 @@ export class SourceJobScheduler {
         }
         throw uploadError
       }
+      if (this.stopped) return STOPPED_RESULT
 
       const completed = await this.repository.get(job.jobId)
       if (completed?.phase === 'READY') {
@@ -573,16 +617,20 @@ export class SourceJobScheduler {
         await this.upload.upload(job.jobId, job.payloadReceipt, {
           sourceAssetSha256: job.payloadReceipt.sourceAssetSha256,
         })
+        if (this.stopped) return STOPPED_RESULT
       } else {
         input = await this.resolveInput(source.assetId, source)
+        if (this.stopped) return STOPPED_RESULT
         if (this.discardedSources.has(sourceId)) return { status: 'SKIPPED', reason: 'SOURCE_DELETED' }
         const assetSha256 = await this.hashFile(input.file)
+        if (this.stopped) return STOPPED_RESULT
         if (this.discardedSources.has(sourceId)) return { status: 'SKIPPED', reason: 'SOURCE_DELETED' }
         if (!/^[a-f0-9]{64}$/i.test(assetSha256)) {
           await this.failJob(job, 'SOURCE_ASSET_SHA_INVALID', 'The local Asset SHA-256 is invalid')
           return { status: 'FAILED_LOCAL', jobId: job.jobId, reason: 'SOURCE_ASSET_SHA_INVALID' }
         }
         const expectedSha256 = await this.expectedAssetSha256?.(source.assetId)
+        if (this.stopped) return STOPPED_RESULT
         if (expectedSha256 && !sameSha(assetSha256, expectedSha256)) {
           await this.failJob(job, 'SOURCE_ASSET_SHA_MISMATCH', 'The local Asset bytes do not match the expected Asset SHA-256')
           return { status: 'FAILED_LOCAL', jobId: job.jobId, reason: 'SOURCE_ASSET_SHA_MISMATCH' }
@@ -590,12 +638,15 @@ export class SourceJobScheduler {
         if (this.discardedSources.has(sourceId)) return { status: 'SKIPPED', reason: 'SOURCE_DELETED' }
         try {
           await this.prepareInput(job, source, input.file)
+          if (this.stopped) return STOPPED_RESULT
           if (this.discardedSources.has(sourceId)) return { status: 'SKIPPED', reason: 'SOURCE_DELETED' }
           await this.runJob(job.jobId, { sourceAssetSha256: assetSha256 })
+          if (this.stopped) return STOPPED_RESULT
         } finally {
           await this.discardPreparedInput?.(job.jobId)
         }
         const packaged = await this.repository.get(job.jobId)
+        if (this.stopped) return STOPPED_RESULT
         if (!packaged) {
           if (this.discardedSources.has(sourceId)) return { status: 'SKIPPED', reason: 'SOURCE_DELETED' }
           throw new Error('DOCUMENT_JOB_NOT_FOUND')
@@ -606,9 +657,11 @@ export class SourceJobScheduler {
           throw new Error('DOCUMENT_PACKAGING_INCOMPLETE')
         }
         await this.upload.upload(job.jobId, packaged.payloadReceipt, { sourceAssetSha256: assetSha256 })
+        if (this.stopped) return STOPPED_RESULT
       }
 
       const completed = await this.repository.get(job.jobId)
+      if (this.stopped) return STOPPED_RESULT
       if (completed?.phase === 'READY') {
         if (localRecord) {
           await this.markLocalParsedReady(localRecord, authoritativeSourceId, authoritativeIngestionRevision)
@@ -624,8 +677,10 @@ export class SourceJobScheduler {
       if (completed?.phase === 'PAUSED_NETWORK') return { status: 'PAUSED_NETWORK', jobId: job.jobId }
       return { status: completed?.phase === 'FAILED_SERVER' ? 'FAILED_SERVER' : 'FAILED_LOCAL', jobId: job.jobId }
     } catch (error) {
+      if (this.stopped) return STOPPED_RESULT
       if (this.discardedSources.has(sourceId)) return { status: 'SKIPPED', reason: 'SOURCE_DELETED' }
       const current = await this.repository.get(job.jobId)
+      if (this.stopped) return STOPPED_RESULT
       if (current?.phase === 'PAUSED_NETWORK') return { status: 'PAUSED_NETWORK', jobId: job.jobId }
       if (current && isNetworkFailure(error) && !TERMINAL_PHASES.has(current.phase)) {
         await this.pauseJobForNetwork(current, 'Source processing interrupted by a network failure')
@@ -634,8 +689,12 @@ export class SourceJobScheduler {
       if (current && !TERMINAL_PHASES.has(current.phase)) await this.failJob(current, 'DOCUMENT_SOURCE_PROCESSING_FAILED', error instanceof Error ? error.message : String(error))
       throw error
     } finally {
-      const current = await this.repository.get(job.jobId)
-      if (current?.phase !== 'PAUSED_NETWORK') await input?.cleanup?.()
+      if (this.stopped) {
+        await input?.cleanup?.()
+      } else {
+        const current = await this.repository.get(job.jobId)
+        if (current?.phase !== 'PAUSED_NETWORK') await input?.cleanup?.()
+      }
     }
   }
 
@@ -770,6 +829,7 @@ export class SourceJobScheduler {
   }
 
   private async notifyJobChanged(): Promise<void> {
+    if (this.stopped) return
     try {
       await this.onJobChanged?.()
     } catch (error) {

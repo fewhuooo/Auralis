@@ -50,6 +50,7 @@ export type GenerationEditConflictResolution = { status: 'KEPT' | 'APPLIED' | 'C
 const SUBJECT_REVISION_KEY = 'subject-v1'
 const sqlWriteQueues = new WeakMap<object, Promise<void>>()
 const scopeLifecycle = new Map<string, { generation: number; state: 'DELETING' | 'DELETED' | 'ACTIVE' }>()
+const accountResetEpoch = new Map<string, number>()
 const SCOPE_FENCE_REJECTED = Symbol('OVERVIEW_SCOPE_FENCE_REJECTED')
 const SAVE_NOT_CURRENT = Symbol('OVERVIEW_SAVE_NOT_CURRENT')
 const GENERATION_EDIT_CONFLICT = 'OVERVIEW_GENERATION_EDIT_CONFLICT'
@@ -59,10 +60,13 @@ export function isOverviewSaveNotCurrent(error: unknown): boolean { return error
 function assertSaveCurrent(isStillCurrent?: () => boolean): void {
   if (isStillCurrent && !isStillCurrent()) throw SAVE_NOT_CURRENT
 }
+const accountScopeKey = (userId: string, serverDeviceId: string): string =>
+  JSON.stringify([userId, serverDeviceId])
 const scopeLifecycleKey = (userId: string, serverDeviceId: string, scopeType: OverviewScopeType, scopeId: string): string =>
   JSON.stringify([userId,serverDeviceId,scopeType,scopeId])
 function currentScopeLifecycle(userId: string, serverDeviceId: string, scopeType: OverviewScopeType, scopeId: string) {
-  return scopeLifecycle.get(scopeLifecycleKey(userId,serverDeviceId,scopeType,scopeId)) ?? { generation: 0, state: 'ACTIVE' as const }
+  const baseline = accountResetEpoch.get(accountScopeKey(userId, serverDeviceId)) ?? 0
+  return scopeLifecycle.get(scopeLifecycleKey(userId,serverDeviceId,scopeType,scopeId)) ?? { generation: baseline, state: 'ACTIVE' as const }
 }
 function tokenAllowsScopeWrite(token: OverviewScopeFenceToken): boolean {
   const current = currentScopeLifecycle(token.userId,token.serverDeviceId,token.scopeType,token.scopeId)
@@ -98,16 +102,20 @@ export function reactivateRestoredOverviewScope(userId: string, serverDeviceId: 
   return true
 }
 export function resetOverviewScopeLifecycle(userId: string, serverDeviceId: string): void {
-  for (const key of scopeLifecycle.keys()) {
+  const accountKey = accountScopeKey(userId, serverDeviceId)
+  let maxGeneration = accountResetEpoch.get(accountKey) ?? 0
+  for (const [key, entry] of scopeLifecycle.entries()) {
     try {
       const parsed = JSON.parse(key) as unknown
       if (Array.isArray(parsed) && parsed[0] === userId && parsed[1] === serverDeviceId) {
+        maxGeneration = Math.max(maxGeneration, entry.generation)
         scopeLifecycle.delete(key)
       }
     } catch {
       // Ignore malformed keys
     }
   }
+  accountResetEpoch.set(accountKey, maxGeneration + 1)
 }
 const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T
 const parse = <T>(value: string | null): T | null => {

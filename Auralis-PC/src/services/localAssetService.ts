@@ -692,6 +692,19 @@ export class LocalAssetService {
     return { deleted: true }
   }
 
+  async purgeNativeAssetsForReset(localAssetIds: readonly string[]): Promise<void> {
+    if (localAssetIds.length === 0) return
+    await withLocalAssetLifecycleLock(this.repository.userId, this.repository.serverDeviceId, async () => {
+      for (const localAssetId of localAssetIds) {
+        await this.adapter.deleteAsset({
+          userId: this.repository.userId,
+          serverDeviceId: this.repository.serverDeviceId,
+          localAssetId,
+        }).catch(() => undefined)
+      }
+    })
+  }
+
   async reconcileLocalAssets(): Promise<ReconciliationReport> {
     const allFiles = await this.repository.listAssetFiles()
     const activeFiles = allFiles.filter(f => f.state !== 'DELETING')

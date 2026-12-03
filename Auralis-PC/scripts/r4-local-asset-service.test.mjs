@@ -679,3 +679,29 @@ test('readAssetFile resolves local and server Asset identities without exposing 
     sqlite.close()
   }
 })
+
+test('purgeNativeAssetsForReset deletes every asset id and continues on individual native errors', async () => {
+  const sqlite = await createTestSqlDatabase()
+  try {
+    const repository = new LocalAssetRepository('user-purge', 'device-purge', { sql: sqlite })
+    const deleted = []
+    const tauriMock = setupTauriInvokeMock(async (cmd, args) => {
+      if (cmd === 'delete_local_asset') {
+        const id = args.command.localAssetId
+        deleted.push(id)
+        if (id === 'asset-fail') throw new Error('IO_BUSY')
+        return undefined
+      }
+      throw new Error(`Unexpected command: ${cmd}`)
+    })
+    try {
+      const service = new LocalAssetService(repository, { nativeAdapter: new TauriLocalAssetNativeAdapter() })
+      await service.purgeNativeAssetsForReset(['asset-1', 'asset-fail', 'asset-2'])
+      assert.deepEqual(deleted, ['asset-1', 'asset-fail', 'asset-2'])
+    } finally {
+      tauriMock.restore()
+    }
+  } finally {
+    sqlite.close()
+  }
+})

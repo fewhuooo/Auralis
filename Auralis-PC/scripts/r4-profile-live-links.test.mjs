@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import axios from 'axios'
 import { readFile } from 'node:fs/promises'
+import { register } from 'node:module'
 import test from 'node:test'
 import { t } from '../src/i18n.ts'
 import { profileMessages } from '../src/views/Profile/profileMessages.ts'
@@ -8,6 +9,41 @@ import { validateNewPassword } from '../src/utils/passwordPolicy.ts'
 import { runInNewContext } from 'node:vm'
 import ts from 'typescript'
 import { computed, reactive, ref, watch } from 'vue'
+
+let activeProfileRequestAdapter = null
+const defaultAxiosAdapter = axios.defaults.adapter
+axios.defaults.adapter = (config) => {
+  if (activeProfileRequestAdapter) return activeProfileRequestAdapter(config)
+  if (typeof defaultAxiosAdapter === 'function') return defaultAxiosAdapter(config)
+  throw new Error('Unexpected Axios network request in test')
+}
+
+const srcRootUrl = new URL('../src/', import.meta.url).href
+const loaderCode = `
+export async function resolve(specifier, context, nextResolve) {
+  if (specifier.startsWith('@/')) {
+    const root = '${srcRootUrl}';
+    const subPath = specifier.slice(2);
+    const withExt = subPath.endsWith('.ts') ? subPath : subPath + '.ts';
+    return nextResolve(new URL(withExt, root).href, context);
+  }
+  if (specifier.startsWith('./') || specifier.startsWith('../')) {
+    const parentUrl = context.parentURL;
+    if (parentUrl && !specifier.endsWith('.ts') && !specifier.endsWith('.js') && !specifier.endsWith('.mjs')) {
+      return nextResolve(new URL(specifier + '.ts', parentUrl).href, context);
+    }
+  }
+  return nextResolve(specifier, context);
+}
+`
+register(`data:text/javascript;base64,${Buffer.from(loaderCode).toString('base64')}`, import.meta.url)
+
+class TestSyncScopeChangedError extends Error {
+  constructor() {
+    super('SYNC_SCOPE_CHANGED')
+    this.code = 'SYNC_SCOPE_CHANGED'
+  }
+}
 
 test('aiClient defines and exports normalizeProvider, listAiModels, and testAiConnection', async () => {
   const aiClientSource = await readFile(new URL('../src/api/aiClient.ts', import.meta.url), 'utf8')
@@ -127,6 +163,8 @@ async function mountAiSettingsForm({
   testAiConnection,
   getAiSettings = async () => [deepseekSettings, compatibleSettings],
   beforeSaveResponse,
+  updateAiSettings: customUpdateAiSettings,
+  authStore = { loginGeneration: Symbol('ai-login-gen') },
 } = {}) {
   const [profile, client] = await Promise.all([
     readFile(new URL('../src/views/Profile/index.vue', import.meta.url), 'utf8'),
@@ -138,7 +176,7 @@ async function mountAiSettingsForm({
     ${normalizeProvider.replace('export ', '')}
     ${form}
     ;({ customProvider, customBaseUrl, customChatModel, customApiKey, detectingModels, detectedModels,
-        testingConnection, aiSettingsLoadError,
+        testingConnection, aiSettingsLoadError, aiSettingsInitializing, aiSettingsLoading, aiSettingsList,
         loadAiSettings, handleSaveAiSettings, handleTestConnection,
         handleDetectModels })
   `, { compilerOptions: { target: ts.ScriptTarget.ES2022 } })
@@ -146,17 +184,19 @@ async function mountAiSettingsForm({
   const notifications = []
   const settings = runInNewContext(outputText, {
     computed, ref, watch, Error, t, profileMessages,
+    authStore,
+    SyncScopeChangedError: TestSyncScopeChangedError,
     getAiSettings,
-    updateAiSettings: async (command) => {
+    updateAiSettings: customUpdateAiSettings ?? (async (command) => {
       updates.push(command)
       await beforeSaveResponse?.()
       return { provider: command.provider, baseUrl: command.baseUrl, chatModel: command.chatModel, hasApiKey: true }
-    },
+    }),
     ElNotification: (notification) => notifications.push(notification),
     listAiModels,
     testAiConnection,
   })
-  return { ...settings, updates, notifications, loading: settings.loadAiSettings() }
+  return { ...settings, authStore, updates, notifications, loading: settings.loadAiSettings() }
 }
 
 test('Profile loads the selected Provider settings and requires an explicit save before probing a draft', async () => {
@@ -533,7 +573,7 @@ test('Profile isolates dashboard stats failure from local subjects, prioritizes 
   ])
   const sessionsLoading = ref(false)
   const sessionsError = ref(null)
-  const revokingSessionId = ref(null)
+  const revokingSessionIds = ref(new Set())
   const continuousStudyDays = ref(0)
   const statsError = ref(null)
   const coreStats = ref([
@@ -567,6 +607,8 @@ test('Profile isolates dashboard stats failure from local subjects, prioritizes 
     t,
     profileMessages,
     Error,
+    Set,
+    SyncScopeChangedError: TestSyncScopeChangedError,
     navigator: { onLine: true },
     locale: ref('zh-CN'),
     autoSyncEnabled: ref(true),
@@ -574,7 +616,7 @@ test('Profile isolates dashboard stats failure from local subjects, prioritizes 
     sessions,
     sessionsLoading,
     sessionsError,
-    revokingSessionId,
+    revokingSessionIds,
     continuousStudyDays,
     statsError,
     coreStats,
@@ -745,7 +787,7 @@ test('Profile coreStats reads unified local SQLite overview and weekly metrics w
     const sessions = ref([])
     const sessionsLoading = ref(false)
     const sessionsError = ref(null)
-    const revokingSessionId = ref(null)
+    const revokingSessionIds = ref(new Set())
     const continuousStudyDays = ref(0)
     const statsError = ref(null)
     const coreStats = ref([
@@ -770,6 +812,8 @@ test('Profile coreStats reads unified local SQLite overview and weekly metrics w
       t,
       profileMessages,
       Error,
+      Set,
+      SyncScopeChangedError: TestSyncScopeChangedError,
       navigator: { onLine: true },
       locale: ref('zh-CN'),
       autoSyncEnabled: ref(true),
@@ -777,7 +821,7 @@ test('Profile coreStats reads unified local SQLite overview and weekly metrics w
       sessions,
       sessionsLoading,
       sessionsError,
-      revokingSessionId,
+      revokingSessionIds,
       continuousStudyDays,
       statsError,
       coreStats,
@@ -829,4 +873,477 @@ test('Profile coreStats reads unified local SQLite overview and weekly metrics w
   const errorCtrl = createProfileCtrl({ shouldRejectStats: true })
   await errorCtrl.loadStats()
   assert.equal(errorCtrl.statsError.value, 'sqlite read failed')
+})
+
+test('Profile loadAiSettings selects the most recently saved provider at index 0 and handleSaveAiSettings promotes saved provider to index 0', async () => {
+  const form = await mountAiSettingsForm({
+    getAiSettings: async () => [compatibleSettings, deepseekSettings],
+  })
+  await form.loading
+
+  assert.equal(form.customProvider.value, 'OPENAI_COMPATIBLE', 'active provider at index 0 must win over default DEEPSEEK')
+  assert.equal(form.customBaseUrl.value, compatibleSettings.baseUrl)
+  assert.equal(form.customChatModel.value, compatibleSettings.chatModel)
+
+  form.customProvider.value = 'DEEPSEEK'
+  await form.handleSaveAiSettings()
+  assert.equal(form.aiSettingsList.value[0].provider, 'DEEPSEEK', 'newly saved provider must become index 0')
+})
+
+test('Profile AI handlers and concurrent session revocations guard loginGeneration, SyncScopeChangedError, and per-session locks', async () => {
+  let resolveSessionsA
+  let resolveSessionsB
+  const authStoreMock = { loginGeneration: 1, serverDeviceId: 'dev-1' }
+  const form = await mountAiSettingsForm({
+    authStore: authStoreMock,
+    listAiModels: async () => {
+      if (authStoreMock.loginGeneration === 1) {
+        throw new TestSyncScopeChangedError()
+      }
+      authStoreMock.loginGeneration = 3
+      return { provider: 'DEEPSEEK', models: ['late-model'] }
+    },
+    testAiConnection: async () => {
+      authStoreMock.loginGeneration = 4
+      return { provider: 'DEEPSEEK', reachable: true, chatModel: 'deepseek-chat' }
+    },
+    updateAiSettings: async () => {
+      authStoreMock.loginGeneration = 5
+      throw new TestSyncScopeChangedError()
+    },
+  })
+  await form.loading
+
+  await form.handleDetectModels()
+  assert.equal(form.notifications.length, 0, 'SyncScopeChangedError on detectModels must be suppressed cleanly')
+  assert.equal(form.detectingModels.value, false)
+
+  // When loginGeneration changes mid-flight, stale completion must not clobber a new generation's active detectingModels flag
+  authStoreMock.loginGeneration = 2
+  const detectStale = form.handleDetectModels()
+  form.detectingModels.value = true
+  await detectStale
+  assert.equal(form.detectingModels.value, true, 'late old-generation finally must not clear active new generation lock')
+  form.detectingModels.value = false
+
+  await form.handleTestConnection()
+  assert.equal(form.notifications.length, 0, 'stale loginGeneration must suppress testConnection notification')
+  form.testingConnection.value = false
+
+  await form.handleSaveAiSettings()
+  assert.equal(form.notifications.length, 0, 'SyncScopeChangedError on saveAiSettings must be suppressed cleanly')
+  form.aiSettingsLoading.value = false
+
+  const profileSource = await readFile(new URL('../src/views/Profile/index.vue', import.meta.url), 'utf8')
+  const extractErrorSlice = profileSource.slice(
+    profileSource.indexOf('function extractErrorDetail('),
+    profileSource.indexOf('const settingsStore = useSettingsStore()'),
+  )
+  const sessionsSlice = profileSource.slice(
+    profileSource.indexOf('const formatSessionDate ='),
+    profileSource.indexOf('// === BYOK AI Settings ==='),
+  )
+  const sessions = ref([
+    { id: 'sess-cur', serverDeviceId: 'dev-1', current: true },
+    { id: 'sess-a', serverDeviceId: 'dev-2', current: false },
+    { id: 'sess-b', serverDeviceId: 'dev-3', current: false },
+  ])
+  const revokingSessionIds = ref(new Set())
+  const revokeNotifications = []
+  const sessionAuthStore = { loginGeneration: Symbol('sess-gen-1'), serverDeviceId: 'dev-1' }
+  const { outputText } = ts.transpileModule(`
+    ${extractErrorSlice}
+    ${sessionsSlice}
+    ;({ handleRevokeSession })
+  `, { compilerOptions: { target: ts.ScriptTarget.ES2022 } })
+
+  let enteredA
+  let enteredB
+  const waitEnteredA = new Promise((resolve) => { enteredA = resolve })
+  const waitEnteredB = new Promise((resolve) => { enteredB = resolve })
+  const ctrl = runInNewContext(outputText, {
+    ref,
+    t,
+    profileMessages,
+    Error,
+    Set,
+    SyncScopeChangedError: TestSyncScopeChangedError,
+    locale: ref('zh-CN'),
+    authStore: sessionAuthStore,
+    sessions,
+    sessionsLoading: ref(false),
+    sessionsError: ref(null),
+    revokingSessionIds,
+    useAuthApi: {
+      listSessions: async () => ({ items: sessions.value }),
+      revokeSession: (id) => new Promise((resolve) => {
+        if (id === 'sess-a') {
+          resolveSessionsA = resolve
+          enteredA()
+        } else if (id === 'sess-b') {
+          resolveSessionsB = resolve
+          enteredB()
+        } else {
+          resolve()
+        }
+      }),
+    },
+    ElMessageBox: { confirm: async () => 'confirm' },
+    ElNotification: (n) => revokeNotifications.push(n),
+  })
+
+  const pA = ctrl.handleRevokeSession(sessions.value[1])
+  const pB = ctrl.handleRevokeSession(sessions.value[2])
+  await Promise.all([waitEnteredA, waitEnteredB])
+  assert.equal(revokingSessionIds.value.has('sess-a'), true)
+  assert.equal(revokingSessionIds.value.has('sess-b'), true)
+
+  resolveSessionsA()
+  await pA
+  assert.equal(revokingSessionIds.value.has('sess-a'), false)
+  assert.equal(revokingSessionIds.value.has('sess-b'), true, 'finishing session A must not unlock still-inflight session B')
+
+  resolveSessionsB()
+  await pB
+  assert.equal(revokingSessionIds.value.has('sess-b'), false)
+  assert.deepEqual(sessions.value.map((s) => s.id), ['sess-cur'])
+
+  // Stale loginGeneration during revoke suppresses error/notification
+  sessions.value.push({ id: 'sess-c', serverDeviceId: 'dev-4', current: false })
+  const staleCtrl = runInNewContext(outputText, {
+    ref,
+    t,
+    profileMessages,
+    Error,
+    Set,
+    SyncScopeChangedError: TestSyncScopeChangedError,
+    locale: ref('zh-CN'),
+    authStore: sessionAuthStore,
+    sessions,
+    sessionsLoading: ref(false),
+    sessionsError: ref(null),
+    revokingSessionIds,
+    useAuthApi: {
+      listSessions: async () => ({ items: sessions.value }),
+      revokeSession: async () => {
+        sessionAuthStore.loginGeneration = Symbol('sess-gen-2')
+        throw new Error('late failure')
+      },
+    },
+    ElMessageBox: { confirm: async () => 'confirm' },
+    ElNotification: (n) => revokeNotifications.push(n),
+  })
+  const noteCountBefore = revokeNotifications.length
+  await staleCtrl.handleRevokeSession({ id: 'sess-c', serverDeviceId: 'dev-4', current: false })
+  assert.equal(revokeNotifications.length, noteCountBefore, 'late failure after loginGeneration change must not surface notification')
+})
+
+test('ChangePasswordDialog prevents ModalShell close while submitting', async () => {
+  const source = await readFile(new URL('../src/components/profile/ChangePasswordDialog.vue', import.meta.url), 'utf8')
+  assert.match(source, /:prevent-close="submitting"/, 'ModalShell must bind :prevent-close="submitting"')
+  const script = source.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)[1]
+  const ast = ts.createSourceFile('ChangePasswordDialogPreventClose.ts', script, ts.ScriptTarget.Latest, true)
+  const stripped = ast.statements
+    .filter((s) => !ts.isImportDeclaration(s) && !ts.isTypeAliasDeclaration(s) && !ts.isInterfaceDeclaration(s))
+    .map((s) => s.getText(ast))
+    .join('\n')
+  const propsDeclaration = stripped.match(/const props = withDefaults\([\s\S]*?\n\)/)[0]
+  const emitsDeclaration = stripped.match(/const emit = defineEmits<[\s\S]*?>\(\)/)[0]
+  const normalizedScript = stripped
+    .replace(propsDeclaration, 'const props = mockProps')
+    .replace(emitsDeclaration, 'const emit = (event, payload) => emitted.push({ event, payload })')
+
+  const emitted = []
+  const mockProps = reactive({ modelValue: true, submitting: true, errorMessage: '' })
+  const { outputText } = ts.transpileModule(`
+    ${normalizedScript}
+    ;({ handleModelValueUpdate })
+  `, { compilerOptions: { target: ts.ScriptTarget.ES2022 } })
+  const ctrl = runInNewContext(outputText, {
+    reactive, ref, computed, watch, t, validateNewPassword, mockProps, emitted,
+  })
+  ctrl.handleModelValueUpdate(false)
+  assert.equal(emitted.filter((e) => e.event === 'update:modelValue').length, 0, 'model-value update(false) must be blocked while submitting')
+  mockProps.submitting = false
+  ctrl.handleModelValueUpdate(false)
+  assert.equal(emitted.filter((e) => e.event === 'update:modelValue' && e.payload === false).length, 1)
+})
+
+test('Profile aiUsage stays stable across token refresh and resets cleanly on loginGeneration change', async () => {
+  const profileSource = await readFile(new URL('../src/views/Profile/index.vue', import.meta.url), 'utf8')
+  const { isCurrentUsageRequest, nextRequestGeneration } = await import('../src/services/aiUsageGuardHelper.ts')
+  const extractErrorSlice = profileSource.slice(
+    profileSource.indexOf('function extractErrorDetail('),
+    profileSource.indexOf('const settingsStore = useSettingsStore()'),
+  )
+  const usageSlice = profileSource.slice(
+    profileSource.indexOf('// === AI Usage Guard B Logic ==='),
+    profileSource.indexOf('watch(() => pomodoroStore.syncRevision'),
+  )
+  const { outputText } = ts.transpileModule(`
+    ${extractErrorSlice}
+    ${usageSlice}
+    ;({ aiUsage, loadingAiUsage, aiUsageError, fetchAiUsage, aiSettingsList, customProvider, customApiKey, detectedModels, aiConnectionGeneration })
+  `, { compilerOptions: { target: ts.ScriptTarget.ES2022 } })
+
+  const authStore = reactive({
+    token: 'access-1',
+    sessionId: 'sid-1',
+    user: { id: 'user-1' },
+    loginGeneration: Symbol('login-1'),
+  })
+  let usageFetchCount = 0
+  const ctrl = runInNewContext(outputText, {
+    ref,
+    watch,
+    Error,
+    Set,
+    t,
+    profileMessages,
+    SyncScopeChangedError: TestSyncScopeChangedError,
+    isCurrentUsageRequest,
+    nextRequestGeneration,
+    authStore,
+    getAiUsage: async () => {
+      usageFetchCount += 1
+      return {
+        hourly: { limitTokens: 1000, chargedTokens: 10, reservedTokens: 0, remainingTokens: 990, resetAt: '2026-10-10T11:00:00Z' },
+        daily: { limitTokens: 5000, chargedTokens: 10, reservedTokens: 0, remainingTokens: 4990, resetAt: '2026-10-11T00:00:00Z' },
+      }
+    },
+    pomodoroStore: {},
+    sessions: ref([]),
+    sessionsError: ref(null),
+    sessionsLoading: ref(false),
+    sessionsLoadGeneration: 0,
+    revokingSessionIds: ref(new Set()),
+    isLoggingOut: ref(false),
+    pwdError: ref(''),
+    pwdSubmitting: ref(false),
+    showPasswordModal: ref(false),
+    aiSettingsList: ref([compatibleSettings]),
+    aiSettingsLoadError: ref('err'),
+    aiSettingsInitializing: ref(true),
+    aiSettingsLoading: ref(true),
+    customProvider: ref('OPENAI_COMPATIBLE'),
+    customBaseUrl: ref('https://gateway.example/v1'),
+    customChatModel: ref('custom-model'),
+    defaultDeepSeekModel: 'deepseek-chat',
+    customApiKey: ref('secret'),
+    showApiKey: ref(true),
+    aiConnectionGeneration: 0,
+    detectedModels: ref(['m1']),
+    detectingModels: ref(true),
+    testingConnection: ref(true),
+    resetCoreStats: () => {},
+    applyDashboardCoreStats: () => {},
+    hasLoadedDashboardStats: ref(false),
+    loadStats: async () => {},
+    statsStore: { overview: {}, weekly: { days: [] } },
+  })
+
+  await ctrl.fetchAiUsage()
+  assert.equal(usageFetchCount, 1)
+  assert.ok(ctrl.aiUsage.value)
+
+  // Routine access token rotation must NOT wipe aiUsage or double-fetch
+  authStore.token = 'access-2'
+  assert.ok(ctrl.aiUsage.value, 'aiUsage must remain populated after token refresh')
+  assert.equal(usageFetchCount, 1, 'token refresh must not trigger duplicate getAiUsage call')
+
+  // Real loginGeneration switch must wipe aiUsage and AI form state and refetch for new session
+  authStore.user = { id: 'user-2' }
+  authStore.loginGeneration = Symbol('login-2')
+  assert.equal(ctrl.aiSettingsList.value.length, 0)
+  assert.equal(ctrl.customApiKey.value, '')
+  assert.equal(ctrl.detectedModels.value.length, 0)
+  await Promise.resolve()
+  await Promise.resolve()
+  assert.equal(usageFetchCount, 2)
+})
+
+test('useAuthStore.applyRefresh and request refresh sync refreshed user version and hasAvatar without bumping loginGeneration', async () => {
+  const { createPinia, disposePinia, setActivePinia } = await import('pinia')
+  const { useAuthStore } = await import('../src/store/useAuthStore.ts')
+  const { refreshAccessToken } = await import('../src/api/request.ts')
+
+  const originalWindowDesc = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  const originalNavigatorDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    value: { location: { origin: 'http://localhost:1420', pathname: '/profile' } },
+  })
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: { userAgent: 'node-test', language: 'zh-CN' },
+  })
+
+  try {
+    const authStore = useAuthStore()
+    authStore.setSession({
+      user: { id: 'u-refresh', username: 'alice', displayName: 'Alice', version: 1, hasAvatar: false },
+      tokens: { accessToken: 'acc-1', refreshToken: 'ref-1' },
+      sessionId: 'sid-1',
+      serverDeviceId: 'dev-1',
+    })
+    const initialGen = authStore.loginGeneration
+    let avatarFetched = 0
+
+    activeProfileRequestAdapter = async (config) => {
+      if (config.url?.includes('/api/auth/refresh')) {
+        return {
+          status: 200,
+          statusText: 'OK',
+          headers: {},
+          config,
+          data: {
+            user: { id: 'u-refresh', username: 'alice', displayName: 'Alice', version: 4, hasAvatar: true },
+            tokens: { accessToken: 'acc-2', refreshToken: 'ref-2' },
+            sessionId: 'sid-2',
+            serverDeviceId: 'dev-1',
+          },
+        }
+      }
+      if (config.url?.includes('/api/auth/me/avatar')) {
+        avatarFetched += 1
+        return { status: 200, statusText: 'OK', headers: {}, config, data: new Blob(['png-bytes']) }
+      }
+      return { status: 200, statusText: 'OK', headers: {}, config, data: {} }
+    }
+
+    const nextAccess = await refreshAccessToken()
+    assert.equal(nextAccess, 'acc-2')
+    assert.equal(authStore.loginGeneration, initialGen, 'token + user refresh must keep loginGeneration stable')
+    assert.equal(authStore.user?.version, 4)
+    assert.equal(authStore.user?.hasAvatar, true)
+    await Promise.resolve()
+    assert.equal(avatarFetched, 1, 'hasAvatar transitioning false -> true on refresh must fetch avatar')
+
+    // fetchMe discards stale response after loginGeneration change
+    activeProfileRequestAdapter = async (config) => {
+      if (config.url?.includes('/api/auth/me')) {
+        authStore.clearSession()
+        return {
+          status: 200,
+          statusText: 'OK',
+          headers: {},
+          config,
+          data: { id: 'u-refresh', username: 'alice', displayName: 'Alice', version: 99, hasAvatar: false },
+        }
+      }
+      return { status: 200, statusText: 'OK', headers: {}, config, data: {} }
+    }
+    await assert.rejects(() => authStore.fetchMe(), (err) => err?.code === 'SYNC_SCOPE_CHANGED')
+    assert.equal(authStore.user, null, 'stale fetchMe response must not overwrite cleared session')
+
+    // Even if transport resolves without throwing SyncScopeChangedError, fetchMe loginGeneration fence still discards late user
+    authStore.setSession({
+      user: { id: 'u-refresh-2', username: 'bob', displayName: 'Bob', version: 1, hasAvatar: false },
+      tokens: { accessToken: 'acc-3', refreshToken: 'ref-3' },
+      sessionId: 'sid-3',
+      serverDeviceId: 'dev-1',
+    })
+    const { useAuthApi } = await import('../src/api/useAuthApi.ts')
+    const originalGetMe = useAuthApi.getMe
+    try {
+      useAuthApi.getMe = async () => {
+        authStore.clearSession()
+        return { id: 'u-refresh-2', username: 'bob', displayName: 'Bob', version: 77, hasAvatar: true }
+      }
+      await authStore.fetchMe()
+      assert.equal(authStore.user, null, 'fetchMe own loginGeneration guard must discard late user payload')
+    } finally {
+      useAuthApi.getMe = originalGetMe
+    }
+  } finally {
+    activeProfileRequestAdapter = null
+    disposePinia(pinia)
+    if (originalWindowDesc) Object.defineProperty(globalThis, 'window', originalWindowDesc)
+    else delete globalThis.window
+    if (originalNavigatorDesc) Object.defineProperty(globalThis, 'navigator', originalNavigatorDesc)
+    else delete globalThis.navigator
+  }
+})
+
+test('useSettingsStore.toggleDark swallows skipped transition.ready rejections and fences isViewTransitioning across rapid toggles', async () => {
+  const { createPinia, disposePinia, setActivePinia } = await import('pinia')
+  const { useSettingsStore } = await import('../src/store/useSettingsStore.ts')
+
+  const originalWindowDesc = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  const originalDocumentDesc = Object.getOwnPropertyDescriptor(globalThis, 'document')
+  const pinia = createPinia()
+  setActivePinia(pinia)
+
+  const classSet = new Set()
+  const unhandled = []
+  const onUnhandled = (reason) => unhandled.push(reason)
+  process.on('unhandledRejection', onUnhandled)
+
+  const transitions = []
+  const makeTransition = (run) => {
+    let resolveReady, rejectReady, resolveFinished
+    const ready = new Promise((res, rej) => { resolveReady = res; rejectReady = rej })
+    const finished = new Promise((res) => { resolveFinished = res })
+    transitions.push({ ready, finished, resolveReady, rejectReady, resolveFinished })
+    void run()
+    return { ready, finished }
+  }
+
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    value: {
+      innerWidth: 1200,
+      innerHeight: 800,
+      matchMedia: () => ({ matches: true }),
+      dispatchEvent: () => true,
+    },
+  })
+  Object.defineProperty(globalThis, 'document', {
+    configurable: true,
+    value: {
+      documentElement: {
+        classList: {
+          contains: (name) => classSet.has(name),
+          toggle: (name, force) => {
+            const add = force === undefined ? !classSet.has(name) : Boolean(force)
+            if (add) classSet.add(name)
+            else classSet.delete(name)
+            return add
+          },
+          add: (name) => classSet.add(name),
+          remove: (name) => classSet.delete(name),
+        },
+        style: { setProperty() {} },
+        animate: () => {},
+      },
+      startViewTransition: makeTransition,
+    },
+  })
+
+  try {
+    const store = useSettingsStore()
+    store.toggleDark({ clientX: 100, clientY: 100 })
+    store.toggleDark({ clientX: 200, clientY: 200 })
+    assert.equal(transitions.length, 2)
+
+    // First transition is skipped when second starts -> ready rejects and finished resolves immediately
+    transitions[0].rejectReady(new DOMException('Transition was skipped', 'AbortError'))
+    transitions[0].resolveFinished()
+    await new Promise((r) => setTimeout(r, 10))
+    assert.equal(unhandled.length, 0, 'skipped ViewTransition ready rejection must never leak as unhandledRejection')
+    assert.equal(classSet.has('theme-in-transition'), false, 'first transition finishing must not clear isViewTransitioning while second is active')
+
+    transitions[1].resolveReady()
+    transitions[1].resolveFinished()
+    await new Promise((r) => setTimeout(r, 10))
+  } finally {
+    process.off('unhandledRejection', onUnhandled)
+    disposePinia(pinia)
+    if (originalWindowDesc) Object.defineProperty(globalThis, 'window', originalWindowDesc)
+    else delete globalThis.window
+    if (originalDocumentDesc) Object.defineProperty(globalThis, 'document', originalDocumentDesc)
+    else delete globalThis.document
+  }
 })

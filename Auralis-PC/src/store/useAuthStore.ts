@@ -140,8 +140,20 @@ export const useAuthStore = defineStore(
       void loadAvatar()
     }
 
-    function applyRefresh(tokens: TokenPair, sessionId: string): void {
-      credentials.value = { tokens, sessionId }
+    function applyRefresh(nextTokens: TokenPair, nextSessionId: string, refreshedUser?: UserView): void {
+      credentials.value = { tokens: nextTokens, sessionId: nextSessionId }
+      if (!refreshedUser || (user.value && user.value.id !== refreshedUser.id)) return
+      const previousHasAvatar = user.value?.hasAvatar
+      user.value = refreshedUser
+      if (refreshedUser.hasAvatar === false) {
+        invalidateAvatarRequest()
+        clearAvatarDisplay()
+        if (refreshedUser.id) void deleteAvatarCache(refreshedUser.id)
+        return
+      }
+      if (refreshedUser.hasAvatar === true && (previousHasAvatar !== true || !avatarUrl.value)) {
+        void loadAvatar()
+      }
     }
 
     function clearSession(): void {
@@ -212,7 +224,9 @@ export const useAuthStore = defineStore(
     }
 
     async function fetchMe(): Promise<UserView> {
+      const generation = loginGeneration.value
       const me = await useAuthApi.getMe()
+      if (loginGeneration.value !== generation) return me
       if (me) {
         user.value = me
         if (me.hasAvatar === false) {

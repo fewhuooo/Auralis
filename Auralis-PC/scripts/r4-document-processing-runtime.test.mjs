@@ -622,3 +622,169 @@ test('useDocumentProcessingStore clears jobs, OCR progress, and paused drafts on
   runtime.stop()
   authStore.clearSession()
 })
+
+test('DocumentProcessingRuntime.stopForReset drains SourceJobScheduler resume loop and fences early startup resets', async () => {
+  const { e2ee } = await import('../src/api/e2ee.ts')
+  const { resetOverviewScopeLifecycle } = await import('../src/services/overviewRepository.ts')
+  const { getLocalRepository } = await import('../src/services/localDb.ts')
+
+  setActivePinia(createPinia())
+  const authStore = useAuthStore()
+  const userId = `runtime-stop-reset-${Date.now()}`
+  const serverDeviceId = `dev-stop-reset-${Date.now()}`
+  authStore.setSession({
+    user: { id: userId, username: 'runtime-stop' },
+    tokens: { accessToken: 'acc', refreshToken: 'ref' },
+    sessionId: 'sess-rt-1',
+    serverDeviceId,
+  })
+  const syncStore = useSyncStore()
+  const storageMap = new Map()
+  const prevStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  const prevWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  const prevNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  const originalIsEnabled = e2ee.isEnabled
+  const originalInit = e2ee.initialize
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (key) => storageMap.get(String(key)) ?? null,
+      setItem: (key, value) => storageMap.set(String(key), String(value)),
+      removeItem: (key) => storageMap.delete(String(key)),
+      clear: () => storageMap.clear(),
+      key: (index) => [...storageMap.keys()][index] ?? null,
+      get length() { return storageMap.size },
+    },
+  })
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: { onLine: false },
+  })
+
+  try {
+    // 1. Active snapshot with SourceJobScheduler.resume(['src-1', 'src-2']) mid-flight on sourceApi.get
+    const scheduledSources = []
+    let src1Started
+    let releaseSrc1Get
+    const waitSrc1Started = new Promise((res) => { src1Started = res })
+    const src1GetBlocked = new Promise((res) => { releaseSrc1Get = res })
+    let repoCreateCalls = 0
+    let failCalls = 0
+    const repository = {
+      list: async () => [],
+      get: async () => null,
+      create: async () => {
+        repoCreateCalls += 1
+        throw new Error('NO_CREATE_AFTER_STOP')
+      },
+      transition: async () => {
+        failCalls += 1
+        throw new Error('NO_TRANSITION_AFTER_STOP')
+      },
+    }
+    const scheduler = new SourceJobScheduler({
+      repository,
+      sourceApi: {
+        get: async (sourceId) => {
+          scheduledSources.push(sourceId)
+          if (sourceId === 'src-1') {
+            src1Started()
+            await src1GetBlocked
+            return sourceModel('src-1', 'AWAITING_CLIENT')
+          }
+          return sourceModel(sourceId, 'AWAITING_CLIENT')
+        },
+      },
+      upload: { async upload() {} },
+      downloadAsset: async () => ({ file: new File(['x'], 'x.pdf') }),
+      hashFile: async () => 'a'.repeat(64),
+      prepareInput: async () => {},
+      runJob: async () => {},
+    })
+    const runner = new DocumentJobRunner({
+      repository,
+      packager: { begin: async () => 'p', append: async () => {}, finish: async () => ({}) },
+      parserFactory: async () => async () => {},
+    })
+    const runtime = new DocumentProcessingRuntime({ sourceReconciliationMaxAttempts: 1, sourceReconciliationWaitMs: 0 })
+    runtime.snapshot = {
+      userId,
+      serverDeviceId,
+      repository,
+      runner,
+      localParsedCoordinator: { cancelAllActive: async () => {} },
+      scheduler,
+      overviewGeneration: { resumePending: async () => {}, cancelAll() {} },
+    }
+
+    const resumePromise = scheduler.resume(['src-1', 'src-2'])
+    await waitSrc1Started
+
+    let stopResolved = false
+    const stopPromise = runtime.stopForReset({ userId, serverDeviceId }).then((restartFn) => {
+      stopResolved = true
+      return restartFn
+    })
+    await Promise.resolve()
+    assert.equal(stopResolved, false, 'stopForReset must wait for in-flight scheduler sourceApi.get to drain')
+
+    releaseSrc1Get()
+    const [resumeResults, restartFn] = await Promise.all([resumePromise, stopPromise])
+    assert.equal(stopResolved, true)
+    assert.deepEqual(scheduledSources, ['src-1'], 'stopped scheduler must NOT proceed to src-2')
+    assert.equal(resumeResults.length, 1)
+    assert.equal(resumeResults[0].reason, 'SCHEDULER_STOPPED')
+    assert.equal(repoCreateCalls, 0)
+    assert.equal(failCalls, 0)
+    assert.equal(typeof restartFn, 'function')
+
+    // 2. Early startInternal phase before this.key is set still registers offlineResetRuntimeHooks
+    let e2eeEntered
+    let releaseE2ee
+    let e2eeInitCalls = 0
+    const waitE2eeEntered = new Promise((res) => { e2eeEntered = res })
+    const e2eeBlocked = new Promise((res) => { releaseE2ee = res })
+    await getLocalRepository(userId, serverDeviceId)
+    Object.defineProperty(globalThis, 'window', {
+      configurable: true,
+      value: {
+        __TAURI__: true,
+        localStorage: globalThis.localStorage,
+        addEventListener() {},
+        removeEventListener() {},
+        dispatchEvent() { return true },
+      },
+    })
+    e2ee.isEnabled = async () => true
+    e2ee.initialize = async () => {
+      e2eeInitCalls += 1
+      if (e2eeInitCalls === 1) {
+        e2eeEntered()
+        await e2eeBlocked
+      }
+      return true
+    }
+
+    const earlyRuntime = new DocumentProcessingRuntime({ sourceReconciliationMaxAttempts: 1, sourceReconciliationWaitMs: 0 })
+    const startPromise = earlyRuntime.start()
+    await waitE2eeEntered
+
+    const earlyResetPromise = syncStore.resetOfflineData()
+    releaseE2ee()
+    await Promise.all([startPromise, earlyResetPromise])
+    await new Promise((res) => setTimeout(res, 10))
+    assert.ok(e2eeInitCalls >= 2, 'resetOfflineData must abort initial early start AND restart runtime afterward')
+    earlyRuntime.stop()
+    resetOverviewScopeLifecycle(userId, serverDeviceId)
+  } finally {
+    e2ee.isEnabled = originalIsEnabled
+    e2ee.initialize = originalInit
+    authStore.clearSession()
+    if (prevWindow) Object.defineProperty(globalThis, 'window', prevWindow)
+    else delete globalThis.window
+    if (prevStorage) Object.defineProperty(globalThis, 'localStorage', prevStorage)
+    else delete globalThis.localStorage
+    if (prevNavigator) Object.defineProperty(globalThis, 'navigator', prevNavigator)
+    else delete globalThis.navigator
+  }
+})

@@ -3,8 +3,9 @@
     :model-value="modelValue"
     :title="t(messages.title)"
     :aria-label="t(messages.title)"
+    :prevent-close="submitting"
     size="sm"
-    @update:model-value="$emit('update:modelValue', $event)"
+    @update:model-value="handleModelValueUpdate"
     @close="handleClose"
   >
     <template #title>
@@ -206,6 +207,11 @@ watch(
     }
   }
 )
+
+const handleModelValueUpdate = (visible: boolean) => {
+  if (!visible && props.submitting) return
+  emit('update:modelValue', visible)
+}
 
 const handleClose = () => {
   if (props.submitting) return

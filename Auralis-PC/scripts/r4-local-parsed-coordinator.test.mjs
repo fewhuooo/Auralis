@@ -577,6 +577,55 @@ test('LocalParsedDocumentCoordinator: cancellation aborts packaging and marks DO
   }
 })
 
+test('LocalParsedDocumentCoordinator: cancelAllActive cancels active local parses and awaits completion', async () => {
+  const sqlite = await createTestSqlDatabase()
+  try {
+    const parsedRepo = new LocalParsedDocumentRepository('user-cancel-all', 'device-cancel-all', { sql: sqlite })
+    let abortedPackageId = null
+    let started
+    let releaseParse
+    const waitStarted = new Promise((resolve) => { started = resolve })
+    const blocked = new Promise((resolve) => { releaseParse = resolve })
+    let resolvedRecord = null
+
+    const coordinator = new LocalParsedDocumentCoordinator({
+      repository: parsedRepo,
+      readAssetBytes: async (id) => ({
+        receipt: { localAssetId: id, safeExtension: 'pdf', sizeBytes: 10, sha256: 'a'.repeat(64) },
+        bytes: new Uint8Array(10),
+      }),
+      packager: {
+        async begin() { return 'pkg-cancel-all' },
+        async append() {},
+        async finish() { throw new Error('SHOULD_NOT_FINISH') },
+        async abort(pkgId) { abortedPackageId = pkgId },
+      },
+      parserFactory: () => async () => {
+        started()
+        await blocked
+      },
+    })
+
+    const running = coordinator.coordinate({
+      localSourceId: 'src-all:with:colon',
+      localContentRevision: 'rev-all-1',
+      localAssetId: 'asset-all-1',
+      sourceAssetSha256: 'a'.repeat(64),
+    }).then((rec) => { resolvedRecord = rec })
+
+    await waitStarted
+    const cancelling = coordinator.cancelAllActive()
+    releaseParse()
+    await cancelling
+    await running
+    assert.equal(abortedPackageId, 'pkg-cancel-all')
+    assert.equal(resolvedRecord?.phase, 'FAILED_LOCAL')
+    assert.equal(resolvedRecord?.safeErrorCode, 'DOCUMENT_CANCELLED')
+  } finally {
+    sqlite.close()
+  }
+})
+
 test('LocalParsedDocumentCoordinator: network error transitions to PAUSED_NETWORK; empty doc marks OCR_DOCUMENT_EMPTY', async () => {
   const sqlite = await createTestSqlDatabase()
   try {

@@ -172,6 +172,15 @@ export class DocumentJobRunner {
     })
   }
 
+  async cancelAllActive(): Promise<void> {
+    if (this.active.size === 0) return
+    const tasks = [...this.active.values()]
+    for (const jobId of this.active.keys()) {
+      this.cancelled.add(jobId)
+    }
+    await Promise.allSettled(tasks)
+  }
+
   private async process(jobId: string, metadata?: DocumentPackageMetadata): Promise<void> {
     let job = await this.repository.get(jobId)
     if (!job || job.phase === 'READY' || job.phase === 'FAILED_SERVER'

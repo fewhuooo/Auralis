@@ -24,6 +24,32 @@ import { reconcileOverviewResults, type OverviewSyncSource } from '@/services/ov
 import { subscribeOverviewIntentCreated } from '@/services/overviewSyncWakeup'
 import { clearRecentLearningHistory } from '@/services/recentLearningTracker'
 import { resetOverviewScopeLifecycle } from '@/services/overviewRepository'
+import { t, type Message } from '@/i18n'
+
+type ReviewSyncErrorCode = 'PROTOCOL_BLOCKED' | 'CONFLICT'
+
+const reviewSyncErrorMessages: Record<ReviewSyncErrorCode, Message> = {
+  PROTOCOL_BLOCKED: {
+    'zh-CN': '复习数据仍保存在本机；服务器需要更新到复习同步协议 v2 后才能上传。',
+    en: 'Review data is still saved on this device; update the server to review sync protocol v2 to upload it.',
+    ja: '復習データは端末に保存されています。アップロードするにはサーバーを復習同期プロトコル v2 に更新してください。',
+  },
+  CONFLICT: {
+    'zh-CN': '复习记录在其他设备发生变化；本机操作已保留，请联网后明确处理冲突。',
+    en: 'Review records changed on another device; local changes were kept. Reconnect to resolve conflicts.',
+    ja: 'ほかの端末で復習記録が変更されました。ローカルの変更は保持されています。オンライン後に競合を解決してください。',
+  },
+}
+
+export interface OfflineResetRuntimeHooks {
+  stopForReset?: (scope: { userId: string; serverDeviceId: string }) => Promise<(() => Promise<void>) | null>
+}
+
+let offlineResetRuntimeHooks: OfflineResetRuntimeHooks = {}
+
+export function attachOfflineResetRuntime(hooks: OfflineResetRuntimeHooks | null): void {
+  offlineResetRuntimeHooks = hooks ?? {}
+}
 
 function encodeKeyPart(value: string): string {
   return encodeURIComponent(value).replace(/%/g, '_')
@@ -79,7 +105,9 @@ export const useSyncStore = defineStore('sync', () => {
   const isPushing = ref(false)
   const lastSyncError = ref<string | null>(null)
   const lastSyncErrorCode = ref<string | null>(null)
-  const reviewSyncError = ref<string | null>(null)
+  const reviewSyncErrorCode = ref<ReviewSyncErrorCode | null>(null)
+  const reviewSyncError = computed<string | null>(() =>
+    reviewSyncErrorCode.value ? t(reviewSyncErrorMessages[reviewSyncErrorCode.value]) : null)
   const isSyncing = computed(() => isPulling.value || isPushing.value)
 
   let repository: LocalRepository | null = null
@@ -155,7 +183,7 @@ export const useSyncStore = defineStore('sync', () => {
         resetRequired.value = false
         lastSyncError.value = null
         lastSyncErrorCode.value = null
-        reviewSyncError.value = null
+        reviewSyncErrorCode.value = null
         isPushing.value = false
         isPulling.value = false
         if (oldVal.userId && oldVal.deviceId) {
@@ -408,10 +436,10 @@ export const useSyncStore = defineStore('sync', () => {
             const reviewSync = new ReviewSyncService(getLocalSqlDatabase(), repositoryForSync)
             const reviewResult = await reviewSync.syncAllPending(scope.userId, scope.serverDeviceId, scope)
             requireCurrentSyncScope(scope)
-            reviewSyncError.value = reviewResult.protocolBlocked
-              ? '复习数据仍保存在本机；服务器需要更新到复习同步协议 v2 后才能上传。'
+            reviewSyncErrorCode.value = reviewResult.protocolBlocked
+              ? 'PROTOCOL_BLOCKED'
               : reviewResult.conflictCount > 0
-                ? '复习记录在其他设备发生变化；本机操作已保留，请联网后明确处理冲突。'
+                ? 'CONFLICT'
                 : null
             publishProjectionChange({ resourceTypes: new Set(['REVIEW_STATE', 'STATS']) })
             publishUpdated()
@@ -576,13 +604,30 @@ export const useSyncStore = defineStore('sync', () => {
       assetQueuePromiseToken = null
     }
     const inFlightCycle = cyclePromise
+    let restartDocumentRuntime: (() => Promise<void>) | null = null
+    let shouldRestartBeforeReturn = true
     try {
+      resetOverviewScopeLifecycle(userId, serverDeviceId)
+      restartDocumentRuntime = (await offlineResetRuntimeHooks.stopForReset?.({ userId, serverDeviceId })) ?? null
+      if (!isResetCurrent()) return
+
       if (inFlightCycle) {
         await inFlightCycle.catch(() => undefined)
       }
       if (!isResetCurrent()) return
 
       await usePomodoroStore().resetLocalState().catch(() => undefined)
+      if (!isResetCurrent()) return
+
+      let localAssetIdsToPurge: string[] = []
+      let assetRepoForPurge: Awaited<ReturnType<typeof getLocalAssetRepository>> | null = null
+      try {
+        assetRepoForPurge = await getLocalAssetRepository(userId, serverDeviceId)
+        localAssetIdsToPurge = (await assetRepoForPurge.listAssetFiles()).map((file) => file.localAssetId)
+      } catch {
+        assetRepoForPurge = null
+        localAssetIdsToPurge = []
+      }
       if (!isResetCurrent()) return
 
       repository = null
@@ -592,13 +637,20 @@ export const useSyncStore = defineStore('sync', () => {
       await repositoryForSync.resetOfflineStorage()
       if (!isResetCurrent()) return
 
+      if (assetRepoForPurge && localAssetIdsToPurge.length > 0) {
+        await getOrCreateLocalAssetService(assetRepoForPurge)
+          .purgeNativeAssetsForReset(localAssetIdsToPurge)
+          .catch(() => undefined)
+      }
+      if (!isResetCurrent()) return
+
       clearRecentLearningHistory({ userId, serverDeviceId })
       resetOverviewScopeLifecycle(userId, serverDeviceId)
       cursor.value = null
       resetRequired.value = true
       lastSyncError.value = null
       lastSyncErrorCode.value = null
-      reviewSyncError.value = null
+      reviewSyncErrorCode.value = null
       isPulling.value = false
       isPushing.value = false
 
@@ -607,13 +659,24 @@ export const useSyncStore = defineStore('sync', () => {
         resourceTypes: new Set(['SUBJECT', 'SOURCE', 'KNOWLEDGE_BLOCK', 'TASK', 'RELATION', 'NOTE', 'ASSET', 'REVIEW_STATE', 'STATS']),
       })
       publishUpdated()
+      shouldRestartBeforeReturn = false
     } finally {
       if (isResetCurrent() && !activeSyncScope) {
         activeSyncScope = createSyncScopeTicket()
       }
+      if (shouldRestartBeforeReturn && isResetCurrent() && restartDocumentRuntime) {
+        void restartDocumentRuntime().catch((error) => console.warn('[useSyncStore] document runtime restart failed', error))
+      }
     }
-    if (!isResetCurrent() || !isOnline() || !activeSyncScope?.isCurrent()) return
-    await flushNow()
+    try {
+      if (isResetCurrent() && isOnline() && activeSyncScope?.isCurrent()) {
+        await flushNow()
+      }
+    } finally {
+      if (isResetCurrent() && restartDocumentRuntime) {
+        void restartDocumentRuntime().catch((error) => console.warn('[useSyncStore] document runtime restart failed', error))
+      }
+    }
   }
 
   onScopeDispose(() => {

@@ -184,7 +184,7 @@ async function performRefresh(
       || typeof result.sessionId !== 'string' || !result.sessionId) {
       throw new Error('Refresh response does not contain an auth token pair and session ID')
     }
-    authStore.applyRefresh(result.tokens, result.sessionId)
+    authStore.applyRefresh(result.tokens, result.sessionId, result.user)
     return result.tokens.accessToken
   } catch (error) {
     assertRequestCurrent(config)

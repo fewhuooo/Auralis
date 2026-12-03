@@ -38,6 +38,7 @@ import { useSourceStore } from '@/store/useSourceStore'
 import { attachSubjectDeletionRuntime } from '@/services/subjectDeletionCoordinator'
 import { subscribeProjectionChange } from '@/services/localProjectionEvents'
 import { useSyncStore } from '@/store/useSyncStore'
+import { attachOfflineResetRuntime } from '@/store/useSyncStore'
 import { useOverviewApi } from '@/api/useOverviewApi'
 import { OverviewGenerationService } from '@/services/overviewGenerationService'
 import type { FileOverviewRecord } from '@/types/overview'
@@ -213,6 +214,7 @@ export interface DocumentProcessingRuntimeSnapshot {
   serverDeviceId: string
   repository: DocumentProcessingJobRepository
   runner: DocumentJobRunner
+  localParsedCoordinator: LocalParsedDocumentCoordinator
   scheduler: SourceJobScheduler
   overviewGeneration: OverviewGenerationService
 }
@@ -225,6 +227,7 @@ export interface DocumentProcessingRuntimeSnapshot {
  */
 export class DocumentProcessingRuntime {
   private key: string | null = null
+  private pendingScope: { userId: string; serverDeviceId: string } | null = null
   private snapshot: DocumentProcessingRuntimeSnapshot | null = null
   private starting: Promise<void> | null = null
   private lifecycleGeneration = 0
@@ -279,11 +282,45 @@ export class DocumentProcessingRuntime {
     this.clearRuntimeState()
   }
 
+  async stopForReset(scope: { userId: string; serverDeviceId: string }): Promise<(() => Promise<void>) | null> {
+    const auth = useAuthStore()
+    if (!auth.isAuthenticated || auth.user?.id !== scope.userId || auth.serverDeviceId !== scope.serverDeviceId) {
+      return null
+    }
+    const matchingKey = `${scope.userId}:${scope.serverDeviceId}`
+    const snap = this.snapshot
+    const isActiveForScope = snap?.userId === scope.userId && snap.serverDeviceId === scope.serverDeviceId
+    const isStartingForScope = Boolean(this.starting)
+      && this.pendingScope?.userId === scope.userId
+      && this.pendingScope?.serverDeviceId === scope.serverDeviceId
+    if (!isActiveForScope && !isStartingForScope && this.key !== matchingKey) {
+      return null
+    }
+    const inFlightStart = isStartingForScope ? this.starting : null
+    this.stop()
+    await Promise.allSettled([
+      inFlightStart,
+      snap?.scheduler.cancelAllActive?.(),
+      snap?.runner.cancelAllActive?.(),
+      snap?.localParsedCoordinator?.cancelAllActive?.(),
+    ])
+    useDocumentProcessingStore().resetLocalState()
+    return async () => {
+      const currentAuth = useAuthStore()
+      if (currentAuth.isAuthenticated && currentAuth.user?.id === scope.userId
+        && currentAuth.serverDeviceId === scope.serverDeviceId) {
+        await this.start()
+      }
+    }
+  }
+
   private clearRuntimeState(): void {
     if (typeof window !== 'undefined') window.removeEventListener('online', this.onlineHandler)
     if (typeof window !== 'undefined') window.removeEventListener('auralis-sync-updated', this.syncHandler)
     this.unsubscribeProjection?.()
     this.unsubscribeProjection = null
+    this.pendingScope = null
+    attachOfflineResetRuntime(null)
     if (this.snapshot) {
       this.snapshot.overviewGeneration.cancelAll()
       attachSubjectDeletionRuntime(null)
@@ -397,6 +434,10 @@ export class DocumentProcessingRuntime {
     const key = `${userId}:${serverDeviceId}`
     if (this.key === key && this.snapshot) return
     this.clearRuntimeState()
+    this.pendingScope = { userId, serverDeviceId }
+    attachOfflineResetRuntime({
+      stopForReset: (scope) => this.stopForReset(scope),
+    })
 
     const repository = await getDocumentProcessingJobRepository(userId, serverDeviceId)
     const overviewRepository = await getOverviewRepository(userId, serverDeviceId)
@@ -515,8 +556,9 @@ export class DocumentProcessingRuntime {
     })
 
     if (!this.isCurrentStart(generation, userId, serverDeviceId)) return
+    this.pendingScope = null
     this.key = key
-    this.snapshot = { userId, serverDeviceId, repository, runner, scheduler, overviewGeneration }
+    this.snapshot = { userId, serverDeviceId, repository, runner, localParsedCoordinator, scheduler, overviewGeneration }
     attachSubjectDeletionRuntime({
       discardSource: (sourceId) => scheduler.discard(sourceId),
       discardFileOverview: (sourceId) => overviewGeneration.discardFileOverview(sourceId),

@@ -5,6 +5,15 @@ import { updateWindowTheme } from '@/api/tauri'
 const DEFAULT_FONT_SIZE = '14px'
 type FontSize = '12px' | typeof DEFAULT_FONT_SIZE | '16px'
 
+interface ViewTransitionHandle {
+  ready: Promise<void>
+  finished: Promise<void>
+}
+
+interface DocumentWithViewTransition {
+  startViewTransition?: (update: () => Promise<void> | void) => ViewTransitionHandle
+}
+
 export const useSettingsStore = defineStore('settings', () => {
   const isDark = ref(typeof document !== 'undefined' ? document.documentElement.classList.contains('dark') : false)
   const fontSize = ref<FontSize>(DEFAULT_FONT_SIZE)
@@ -18,6 +27,7 @@ export const useSettingsStore = defineStore('settings', () => {
 
   let transitionTimer: ReturnType<typeof setTimeout> | null = null
   let isViewTransitioning = false
+  let viewTransitionSeq = 0
 
   // Watch for changes and apply immediately with coordinated transition
   watch(isDark, (val) => {
@@ -79,7 +89,9 @@ export const useSettingsStore = defineStore('settings', () => {
     document.documentElement.style.setProperty('--curtain-x', `${x}px`)
     document.documentElement.style.setProperty('--curtain-y', `${y}px`)
 
-    if (!hasViewTransition) {
+    const docWithViewTransition = document as unknown as DocumentWithViewTransition
+    const startViewTransition = docWithViewTransition.startViewTransition?.bind(document)
+    if (!hasViewTransition || !startViewTransition) {
       isDark.value = !isDark.value
       return
     }
@@ -89,33 +101,45 @@ export const useSettingsStore = defineStore('settings', () => {
       Math.max(y, window.innerHeight - y)
     )
 
+    const transitionId = ++viewTransitionSeq
     isViewTransitioning = true
-    const transition = (document as any).startViewTransition(async () => {
+    let transition: ViewTransitionHandle
+    try {
+      transition = startViewTransition(async () => {
+        isDark.value = !isDark.value
+        document.documentElement.classList.toggle('dark', isDark.value)
+        await nextTick()
+      })
+    } catch {
+      if (viewTransitionSeq === transitionId) isViewTransitioning = false
       isDark.value = !isDark.value
-      document.documentElement.classList.toggle('dark', isDark.value)
-      await nextTick()
-    })
+      return
+    }
 
-    transition.ready.then(() => {
-      const clipPath = [
-        `circle(0px at ${x}px ${y}px)`,
-        `circle(${endRadius}px at ${x}px ${y}px)`
-      ]
-      document.documentElement.animate(
-        {
-          clipPath
-        },
-        {
-          duration: 480,
-          easing: 'cubic-bezier(0.16, 1, 0.3, 1)',
-          pseudoElement: '::view-transition-new(root)'
-        }
-      )
-    })
+    Promise.resolve(transition.ready)
+      .then(() => {
+        const clipPath = [
+          `circle(0px at ${x}px ${y}px)`,
+          `circle(${endRadius}px at ${x}px ${y}px)`
+        ]
+        document.documentElement.animate(
+          {
+            clipPath
+          },
+          {
+            duration: 480,
+            easing: 'cubic-bezier(0.16, 1, 0.3, 1)',
+            pseudoElement: '::view-transition-new(root)'
+          }
+        )
+      })
+      .catch(() => undefined)
 
-    transition.finished.finally(() => {
-      isViewTransitioning = false
-    })
+    Promise.resolve(transition.finished)
+      .catch(() => undefined)
+      .finally(() => {
+        if (viewTransitionSeq === transitionId) isViewTransitioning = false
+      })
   }
 
   return { isDark, fontSize, compactLayout, setFontSize, toggleDark }
