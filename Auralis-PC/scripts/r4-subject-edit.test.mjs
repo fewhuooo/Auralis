@@ -1545,12 +1545,13 @@ test('SubjectCreateModal preserves unsaved edit draft while syncing same-id vers
 })
 
 test('SubjectHall clears selectedSubject on empty filter, fences disposed save/login-switched delete, and reports delete impact load failure', async () => {
-  const { computed } = await import('vue')
+  const { computed, effectScope, nextTick, reactive, watch } = await import('vue')
   const fixture = await createFixture({ authenticated: true })
-  const allSubjects = ref([fixture.subject])
+  const hiddenSubject = { ...fixture.subject, id: 'hidden-by-filter', name: 'Hidden Subject' }
+  const allSubjects = ref([fixture.subject, hiddenSubject])
   const filteredSubjects = ref([fixture.subject])
   const selectedSubjectId = ref(fixture.subjectId)
-  const route = { query: {} }
+  const route = reactive({ query: {} })
   const subjectStore = { get subjects() { return allSubjects.value } }
 
   const selectedSubject = setupCallback(hallScript, 'selectedSubject', {
@@ -1559,6 +1560,32 @@ test('SubjectHall clears selectedSubject on empty filter, fences disposed save/l
     filteredSubjects,
   })
   assert.equal(selectedSubject.value?.id, fixture.subjectId)
+
+  // route.query.subjectId pointing to a subject excluded by active filter must not select the hidden subject.
+  const routeWatchStatement = hallScript.statements.find((statement) => (
+    ts.isExpressionStatement(statement)
+    && ts.isCallExpression(statement.expression)
+    && statement.expression.expression.getText(hallScript) === 'watch'
+    && (statement.expression.arguments[0]?.getText(hallScript) ?? '').includes('route.query.subjectId')
+  ))
+  assert.ok(routeWatchStatement, 'SubjectHall must watch route.query.subjectId')
+  const routeWatchJs = ts.transpileModule(routeWatchStatement.getText(hallScript), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText
+  const routeWatchScope = effectScope()
+  try {
+    routeWatchScope.run(() => {
+      new Function('watch', 'route', 'subjectStore', 'filteredSubjects', 'selectedSubjectId', routeWatchJs)(
+        watch, route, subjectStore, filteredSubjects, selectedSubjectId,
+      )
+    })
+    route.query.subjectId = hiddenSubject.id
+    await nextTick()
+    assert.equal(selectedSubjectId.value, fixture.subjectId)
+    assert.equal(selectedSubject.value?.id, fixture.subjectId)
+  } finally {
+    routeWatchScope.stop()
+  }
 
   // Emptying filter clears selection instead of keeping hidden subject selected.
   filteredSubjects.value = []
@@ -1710,7 +1737,10 @@ test('F7 SubjectWorkspace redirects missing subjects when hasLoaded is true or b
   const snippet = workspaceScript.statements
     .filter((statement) => {
       if (ts.isVariableStatement(statement)) {
-        return statement.declarationList.declarations.some((d) => d.name.getText(workspaceScript) === 'hadActiveSubjectForId')
+        return statement.declarationList.declarations.some((d) => {
+          const name = d.name.getText(workspaceScript)
+          return name === 'routeSubject' || name === 'hadActiveSubjectForId'
+        })
       }
       if (!ts.isExpressionStatement(statement) || !ts.isCallExpression(statement.expression)) return false
       const call = statement.expression
@@ -1728,37 +1758,36 @@ test('F7 SubjectWorkspace redirects missing subjects when hasLoaded is true or b
   assert.ok(snippet.includes('router.replace(\'/subjects\')'))
   assert.ok(snippet.includes('subjectStore.loadSubjects()'))
 
-  async function runMountCase(initialHasLoaded) {
+  async function runMountCase(initialHasLoaded, initialSubjects = [], targetId = 'missing-subj') {
     const scope = effectScope()
     const replaced = []
     let stoppedManual = 0
     let loadSubjectsCalls = 0
+    let setActiveSubjectId = null
     const hasLoaded = ref(initialHasLoaded)
     const isLoading = ref(false)
+    const subjects = ref(initialSubjects)
     const activeSubject = ref(null)
-    const subjectId = ref('missing-subj')
+    const subjectId = ref(targetId)
     let mountFn = null
 
     const subjectStore = {
       get hasLoaded() { return hasLoaded.value },
       get isLoading() { return isLoading.value },
-      setActiveSubject() {},
+      get subjects() { return subjects.value },
+      setActiveSubject(id) { setActiveSubjectId = id },
       async loadSourceFiles() {},
       async loadSubjects() {
         loadSubjectsCalls += 1
         hasLoaded.value = true
       },
     }
-    const baseScope = {
-      ref, computed, nextTick,
-      watch: (...args) => scope.run(() => (import('vue'), args)),
-    }
     const vue = await import('vue')
     const runtimeScope = {
       ref, computed,
       watch: (...args) => scope.run(() => vue.watch(...args)),
       onMounted: (cb) => { mountFn = cb },
-      route: reactive({ params: { id: 'missing-subj' }, query: {} }),
+      route: reactive({ params: { id: targetId }, query: {} }),
       router: { replace: async (target) => { replaced.push(target) } },
       authStore: { isAuthenticated: true, loginGeneration: Symbol('login'), user: { id: 'u1' }, serverDeviceId: 'd1' },
       subjectStore,
@@ -1810,7 +1839,7 @@ test('F7 SubjectWorkspace redirects missing subjects when hasLoaded is true or b
     await nextTick()
     await nextTick()
     scope.stop()
-    return { replaced, stoppedManual, loadSubjectsCalls }
+    return { replaced, stoppedManual, loadSubjectsCalls, setActiveSubjectId }
   }
 
   // Case 1: hasLoaded is already true on mount -> immediate redirect without loadSubjects()
@@ -1824,4 +1853,10 @@ test('F7 SubjectWorkspace redirects missing subjects when hasLoaded is true or b
   assert.equal(hydratedCase.loadSubjectsCalls, 1)
   assert.deepEqual(hydratedCase.replaced, ['/subjects'])
   assert.equal(hydratedCase.stoppedManual, 1)
+
+  // Case 3: valid subject in subjects[] with activeSubject=null on mount -> enters workspace without redirect
+  const validCase = await runMountCase(true, [{ id: 'valid-subj', name: 'Valid' }], 'valid-subj')
+  assert.deepEqual(validCase.replaced, [])
+  assert.equal(validCase.stoppedManual, 0)
+  assert.equal(validCase.setActiveSubjectId, 'valid-subj')
 })

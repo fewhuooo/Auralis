@@ -167,6 +167,7 @@ export const useSubjectStore = defineStore('subject', () => {
           }
           const statsStore = useStatsStore()
           for (const removedId of removedIds) {
+            clearSubjectChatStorage(scope.userId, removedId)
             statsStore.invalidateSubjectStats(removedId)
             if (activeSubjectId.value === removedId) setActiveSubject(null)
           }
@@ -338,6 +339,7 @@ export const useSubjectStore = defineStore('subject', () => {
       if (!existing || existing.deletedAt !== null) {
         cancelOverviewScopeDeletion(deletionTicket)
         if (!isCurrentAuthScope(scope)) return
+        clearSubjectChatStorage(scope.userId, id)
         reviewStore.clearDeletedSubject(id, reviewScopeTicket)
         useStatsStore().invalidateSubjectStats(id)
         if (activeSubjectId.value === id) setActiveSubject(null)
@@ -368,6 +370,7 @@ export const useSubjectStore = defineStore('subject', () => {
       tombstoneCommitted = true
       completeOverviewScopeDeletion(deletionTicket)
       if (!isCurrentAuthScope(scope)) return
+      clearSubjectChatStorage(scope.userId, id)
       reviewStore.clearDeletedSubject(id, reviewScopeTicket)
       useStatsStore().invalidateSubjectStats(id)
       if (activeSubjectId.value === id) setActiveSubject(null)
@@ -445,4 +448,13 @@ async function requireAvailableSubjectName(repo: LocalRepository, name: string, 
     throw new Error('SUBJECT_NAME_ALREADY_EXISTS')
   }
   return trimmedName
+}
+
+function clearSubjectChatStorage(userId: string, subjectId: string): void {
+  if (!userId || !subjectId || typeof localStorage === 'undefined') return
+  try {
+    localStorage.removeItem(`auralis.chat.protocol1.${userId}.${subjectId}`)
+  } catch {
+    // Ignore restricted storage contexts.
+  }
 }

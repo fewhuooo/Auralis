@@ -539,11 +539,15 @@ test('LocalSourceDraftService refuses to promote drafts whose parent subject is 
   }
 })
 
-test('tombstoneSubjectChildren and removeSubjectOverview purge review SQLite tables and overview_sync_states without touching bystander subjects', async () => {
+test('tombstoneSubjectChildren deletes review_states, archives pending intents, preserves historical review logs, and purges overview_sync_states', async () => {
   const sql = await createTestSqlDatabase()
   try {
+    const { LocalQueryService } = await import('../src/services/localCore.ts')
+    const queryService = new LocalQueryService(sql)
     const repo = new LocalRepository('user-f3', 'device-f3', { sql, now: () => now })
     const overview = new OverviewRepository('user-f3', 'device-f3', { sql, now: () => now })
+    await repo.upsert('SUBJECT', 'subj-del', { id: 'subj-del', name: 'Del' }, { version: 1 })
+    await repo.upsert('SUBJECT', 'subj-keep', { id: 'subj-keep', name: 'Keep' }, { version: 1 })
     await repo.upsert('KNOWLEDGE_BLOCK', 'kb-del', { id: 'kb-del', subjectId: 'subj-del' }, { version: 1 })
     await repo.upsert('KNOWLEDGE_BLOCK', 'kb-keep', { id: 'kb-keep', subjectId: 'subj-keep' }, { version: 1 })
     await overview.saveSubjectOverviewPart({
@@ -572,8 +576,8 @@ test('tombstoneSubjectChildren and removeSubjectOverview purge review SQLite tab
         ['user-f3', 'device-f3', kbId, subjId, now],
       )
       await sql.execute(
-        `INSERT INTO review_lifecycle_reviews (user_id, device_id, knowledge_block_id, review_id, selected_at)
-         VALUES ($1, $2, $3, $4, $5)`,
+        `INSERT INTO review_lifecycle_reviews (user_id, device_id, knowledge_block_id, review_id, selected_at, resolved_at, effective_rating, resolution)
+         VALUES ($1, $2, $3, $4, $5, $5, 'GOOD', 'RESOLVED')`,
         ['user-f3', 'device-f3', kbId, `rev-${kbId}`, now],
       )
       await sql.execute(
@@ -582,8 +586,8 @@ test('tombstoneSubjectChildren and removeSubjectOverview purge review SQLite tab
         ['user-f3', 'device-f3', kbId, `cmd-${kbId}`, now],
       )
       await sql.execute(
-        `INSERT INTO local_review_intents (client_command_id, user_id, device_id, knowledge_block_id, action, occurred_at, payload_json, created_at)
-         VALUES ($1, $2, $3, $4, 'REVIEW_ATTEMPT', $5, '{}', $5)`,
+        `INSERT INTO local_review_intents (client_command_id, user_id, device_id, knowledge_block_id, action, occurred_at, payload_json, status, created_at)
+         VALUES ($1, $2, $3, $4, 'REVIEW_ATTEMPT', $5, '{}', 'pending', $5)`,
         [`intent-${kbId}`, 'user-f3', 'device-f3', kbId, now],
       )
     }
@@ -591,18 +595,39 @@ test('tombstoneSubjectChildren and removeSubjectOverview purge review SQLite tab
     await repo.tombstoneSubjectChildren('subj-del', now)
     await overview.removeSubjectOverview('subj-del')
 
-    for (const table of ['review_states', 'review_lifecycle_reviews', 'review_lifecycle_commands', 'local_review_intents']) {
-      const delRows = await sql.select(
-        `SELECT knowledge_block_id FROM ${table} WHERE user_id = $1 AND device_id = $2 AND knowledge_block_id IN ('kb-del', 'kb-orphan')`,
+    const delReviewStates = await sql.select(
+      `SELECT knowledge_block_id FROM review_states WHERE user_id = $1 AND device_id = $2 AND knowledge_block_id IN ('kb-del', 'kb-orphan')`,
+      ['user-f3', 'device-f3'],
+    )
+    assert.equal(delReviewStates.length, 0, 'review_states must delete target and orphan knowledge_block rows')
+    const keepReviewStates = await sql.select(
+      `SELECT knowledge_block_id FROM review_states WHERE user_id = $1 AND device_id = $2 AND knowledge_block_id = 'kb-keep'`,
+      ['user-f3', 'device-f3'],
+    )
+    assert.equal(keepReviewStates.length, 1, 'review_states must preserve bystander rows')
+
+    for (const table of ['review_lifecycle_reviews', 'review_lifecycle_commands']) {
+      const preservedRows = await sql.select(
+        `SELECT knowledge_block_id FROM ${table} WHERE user_id = $1 AND device_id = $2 AND knowledge_block_id IN ('kb-del', 'kb-orphan', 'kb-keep')`,
         ['user-f3', 'device-f3'],
       )
-      assert.equal(delRows.length, 0, `${table} must delete target and orphan knowledge_block rows`)
-      const keepRows = await sql.select(
-        `SELECT knowledge_block_id FROM ${table} WHERE user_id = $1 AND device_id = $2 AND knowledge_block_id = 'kb-keep'`,
-        ['user-f3', 'device-f3'],
-      )
-      assert.equal(keepRows.length, 1, `${table} must preserve bystander rows`)
+      assert.equal(preservedRows.length, 3, `${table} must preserve historical review logs across subject deletion`)
     }
+
+    const archivedIntents = await sql.select(
+      `SELECT knowledge_block_id, status FROM local_review_intents WHERE user_id = $1 AND device_id = $2 ORDER BY knowledge_block_id ASC`,
+      ['user-f3', 'device-f3'],
+    )
+    assert.deepEqual(archivedIntents.map((row) => ({ ...row })), [
+      { knowledge_block_id: 'kb-del', status: 'archived' },
+      { knowledge_block_id: 'kb-keep', status: 'pending' },
+      { knowledge_block_id: 'kb-orphan', status: 'archived' },
+    ])
+
+    const summary = await queryService.getDashboardSummary('user-f3', 'device-f3')
+    assert.equal(summary.overview.completedReviewEvents, 3, 'dashboard summary must keep all historical completed reviews')
+    assert.equal(summary.pendingSyncCount, 1, 'archived deleted-subject intents must not inflate pending sync count')
+
     const delSyncStates = await sql.select(
       `SELECT scope_id FROM overview_sync_states WHERE user_id = $1 AND device_id = $2 AND scope_type = 'SUBJECT'`,
       ['user-f3', 'device-f3'],
@@ -690,6 +715,9 @@ test('deleted subject projection cleans chat/review/note caches and subjectStore
     chatStore.activeRun = { conversationId: 'chat-del', runId: 'run-1', requestId: 'req-1', executionActive: true }
     chatStore.setActivityDraft('comp-1', 'draft-del', 'chat-del')
     chatStore.setActivityDraft('comp-1', 'draft-keep', 'chat-keep')
+    globalThis.localStorage.setItem('auralis.chat.protocol1.f3-f7-user.subj-del', 'chat-del')
+    globalThis.localStorage.setItem('auralis.chat.protocol1.f3-f7-user.subj-del-unhydrated', 'chat-unhydrated')
+    globalThis.localStorage.setItem('auralis.chat.protocol1.f3-f7-user.subj-keep', 'chat-keep')
 
     reviewStore.reviewConflictsBySubjectId['subj-del'] = ['kb-1']
     reviewStore.reviewConflictsBySubjectId['subj-keep'] = ['kb-keep']
@@ -701,13 +729,16 @@ test('deleted subject projection cleans chat/review/note caches and subjectStore
 
     publishProjectionChange({
       resourceTypes: new Set(['SUBJECT']),
-      deletedSubjectIds: new Set(['subj-del']),
+      deletedSubjectIds: new Set(['subj-del', 'subj-del-unhydrated']),
     })
     assert.deepEqual(chatStore.sessions.map((s) => s.id), ['chat-keep'])
     assert.equal(chatStore.activeSessionId, null)
     assert.equal(chatStore.activeRun, null)
     assert.equal(chatStore.getActivityDraft('comp-1', 'chat-del'), undefined)
     assert.equal(chatStore.getActivityDraft('comp-1', 'chat-keep'), 'draft-keep')
+    assert.equal(globalThis.localStorage.getItem('auralis.chat.protocol1.f3-f7-user.subj-del'), null)
+    assert.equal(globalThis.localStorage.getItem('auralis.chat.protocol1.f3-f7-user.subj-del-unhydrated'), null)
+    assert.equal(globalThis.localStorage.getItem('auralis.chat.protocol1.f3-f7-user.subj-keep'), 'chat-keep')
 
     await repo.upsert('NOTE', 'note-keep', {
       id: 'note-keep',
@@ -829,4 +860,230 @@ test('useSubjectStore.hydrateSubjects detects remotely removed subjects and clea
   assert.equal(reviewStore.reviewConflictsBySubjectId['subj-remote-del'], undefined)
   assert.deepEqual(reviewStore.reviewConflictsBySubjectId['subj-remote-keep'], ['kb-r-keep'])
   assert.equal(statsStore.subjectStats, null)
+})
+
+test('SubjectWorkspace allows entering a valid subject when activeSubjectId is null and redirects only when route subject is missing', async () => {
+  const { readFile } = await import('node:fs/promises')
+  const { parse } = await import('@vue/compiler-sfc')
+  const ts = (await import('typescript')).default
+  const { computed, effectScope, nextTick, reactive, ref, watch } = await import('vue')
+  const { createPinia, setActivePinia } = await import('pinia')
+  const { useAuthStore } = await import('../src/store/useAuthStore.ts')
+  const { useSubjectStore } = await import('../src/store/useSubjectStore.ts')
+  const { useSyncStore } = await import('../src/store/useSyncStore.ts')
+  const { localDb, getLocalRepository } = await import('../src/services/localDb.ts')
+
+  const workspaceSource = await readFile(new URL('../src/views/SubjectWorkspace/index.vue', import.meta.url), 'utf8')
+  const { descriptor } = parse(workspaceSource, { filename: 'SubjectWorkspace/index.vue' })
+  const script = ts.createSourceFile('workspace.ts', descriptor.scriptSetup.content, ts.ScriptTarget.Latest, true)
+  const wantedNames = new Set(['subjectId', 'routeSubject', 'hadActiveSubjectForId'])
+  const snippet = script.statements
+    .filter((statement) => {
+      if (ts.isVariableStatement(statement)) {
+        return statement.declarationList.declarations.some((decl) => wantedNames.has(decl.name.getText(script)))
+      }
+      if (!ts.isExpressionStatement(statement) || !ts.isCallExpression(statement.expression)) return false
+      const expr = statement.expression
+      const callee = expr.expression.getText(script)
+      if (callee === 'onMounted') return true
+      if (callee === 'watch') {
+        const arg0 = expr.arguments[0]?.getText(script) ?? ''
+        return arg0 === 'subjectId' || arg0.includes('routeSubject.value')
+      }
+      return false
+    })
+    .map((statement) => statement.getText(script))
+    .join('\n')
+
+  const jsCode = ts.transpileModule(snippet, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
+  }).outputText
+
+  await localDb.init()
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  const authStore = useAuthStore()
+  authStore.setSession({
+    user: { id: 'ws-guard-user', email: 'ws-guard@example.test' },
+    tokens: { accessToken: 'tok-ws', refreshToken: 'ref-ws' },
+    sessionId: 'sess-ws',
+    serverDeviceId: 'dev-ws',
+  })
+  useSyncStore().requestBackgroundSync = () => undefined
+
+  const repo = await getLocalRepository('ws-guard-user', 'dev-ws')
+  await repo.upsert('SUBJECT', 'subj-valid', { id: 'subj-valid', name: 'Valid Subject' }, { version: 1, syncStatus: 'synced' })
+  await repo.upsert('SUBJECT', 'subj-other', { id: 'subj-other', name: 'Other Subject' }, { version: 1, syncStatus: 'synced' })
+
+  const subjectStore = useSubjectStore()
+  await subjectStore.loadSubjects()
+  subjectStore.loadSourceFiles = async () => undefined
+  assert.equal(subjectStore.hasLoaded, true)
+  assert.equal(subjectStore.activeSubjectId, null)
+  assert.equal(subjectStore.activeSubject, null)
+
+  const route = reactive({ params: { id: 'subj-valid' }, query: {} })
+  const replaced = []
+  const router = { replace: async (loc) => { replaced.push(loc) } }
+  let mountFn = null
+  const scope = effectScope()
+
+  const runtimeScope = {
+    ref,
+    computed,
+    watch: (...args) => scope.run(() => watch(...args)),
+    onMounted: (cb) => { mountFn = cb },
+    route,
+    router,
+    authStore,
+    subjectStore,
+    sourceStore: { clearActiveSourceFiles() {} },
+    blockStore: { async fetchBlocks() {} },
+    noteStore: { async loadLocalNotes() { return [] }, notesForSubject() { return [] } },
+    reviewStore: { async loadSubjectStates() {} },
+    chatStore: { activeSession: { id: 'chat-1' } },
+    activeSubject: computed(() => subjectStore.activeSubject),
+    activeSourceFiles: ref([]),
+    isComponentMounted: false,
+    currentSubjectSwitchGen: 0,
+    fileSelectionGen: 0,
+    unsubscribeOverviewCache: null,
+    unsubscribeWorkspaceProjection: null,
+    overviewRepository: null,
+    overviewGeneration: null,
+    subjectOverviewRecord: ref(null),
+    fileOverviewRecords: ref({}),
+    isSubjectOverviewStale: ref(false),
+    subjectOverviewManualError: ref(null),
+    fileOverviewManualErrors: ref({}),
+    subjectOverviewGenerating: ref(false),
+    generatingFileIds: ref(new Set()),
+    selectedFileId: ref(null),
+    activeNoteId: ref(null),
+    noteScopeContext: ref(null),
+    selectedBlockId: ref(null),
+    blockDialogVisible: ref(false),
+    selectedSummaryScope: ref(null),
+    centerView: ref('overview'),
+    tier2Open: ref(false),
+    selectedText: ref(''),
+    selectionPosition: ref(null),
+    quotedSelection: ref(''),
+    aiReferenceScope: ref('SUBJECT'),
+    selectedAiSourceIds: ref([]),
+    chatSessionInitialization: null,
+    handleDocSelectionChange: () => {},
+    handleWorkspaceKeydown: () => {},
+    subscribeOverviewCacheUpdated: () => () => {},
+    setFileGenerating: () => {},
+    refreshOverviewCache: async () => true,
+    stopAllManualOverviews: () => {},
+    subscribeProjectionChange: () => () => {},
+    startProcessingRefresh: () => {},
+    startBlockReviewClock: () => {},
+    startFreshChatSession: async () => 'chat-1',
+    ensureOverviewRuntime: async () => {},
+    openNoteInEditor: () => {},
+  }
+
+  try {
+    const runner = new Function('ctx', `with (ctx) {\n${jsCode}\n}`)
+    scope.run(() => runner(runtimeScope))
+    assert.equal(typeof mountFn, 'function')
+
+    // 1. Entering a valid /subject/:id when hasLoaded=true and activeSubjectId=null must NOT redirect.
+    await mountFn()
+    await nextTick()
+    assert.deepEqual(replaced, [], 'entering a valid subject from SubjectHall must not redirect to /subjects')
+    assert.equal(subjectStore.activeSubjectId, 'subj-valid')
+
+    // 2. Switching from valid subject A to nonexistent subject B must redirect without setting activeSubjectId to B.
+    route.params.id = 'subj-missing'
+    await nextTick()
+    assert.ok(replaced.includes('/subjects'), 'switching to a nonexistent subject must redirect to /subjects')
+    assert.notEqual(subjectStore.activeSubjectId, 'subj-missing')
+
+    // 3. Deleting the currently mounted valid subject triggers redirect to /subjects.
+    replaced.length = 0
+    route.params.id = 'subj-other'
+    await nextTick()
+    assert.deepEqual(replaced, [])
+    await repo.upsertFromSync('SUBJECT', 'subj-other', {
+      id: 'subj-other',
+      name: 'Other Subject',
+      version: 2,
+      deletedAt: now,
+    }, { version: 2, deletedAt: now, syncStatus: 'synced' })
+    await subjectStore.loadSubjects()
+    await nextTick()
+    assert.ok(replaced.includes('/subjects'), 'deleting the currently viewed subject must redirect to /subjects')
+  } finally {
+    scope.stop()
+  }
+})
+
+test('useSubjectStore removes chat localStorage subject mapping even when useChatStore was never instantiated', async () => {
+  const { createPinia, setActivePinia } = await import('pinia')
+  const { useAuthStore } = await import('../src/store/useAuthStore.ts')
+  const { useSubjectStore } = await import('../src/store/useSubjectStore.ts')
+  const { useSyncStore } = await import('../src/store/useSyncStore.ts')
+  const { localDb, getLocalRepository } = await import('../src/services/localDb.ts')
+
+  const originalStorageDesc = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  const storageMap = new Map()
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (k) => storageMap.get(String(k)) ?? null,
+      setItem: (k, v) => storageMap.set(String(k), String(v)),
+      removeItem: (k) => storageMap.delete(String(k)),
+      key: (i) => [...storageMap.keys()][i] ?? null,
+      get length() { return storageMap.size },
+    },
+  })
+
+  try {
+    await localDb.init()
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const authStore = useAuthStore()
+    authStore.setSession({
+      user: { id: 'no-chat-store-user', email: 'no-chat@example.test' },
+      tokens: { accessToken: 'tok-nc', refreshToken: 'ref-nc' },
+      sessionId: 'sess-nc',
+      serverDeviceId: 'dev-nc',
+    })
+    useSyncStore().requestBackgroundSync = () => undefined
+
+    const repo = await getLocalRepository('no-chat-store-user', 'dev-nc')
+    await repo.upsert('SUBJECT', 'subj-local-del', { id: 'subj-local-del', name: 'LocalDel' }, { version: 1, syncStatus: 'synced' })
+    await repo.upsert('SUBJECT', 'subj-remote-del', { id: 'subj-remote-del', name: 'RemoteDel' }, { version: 1, syncStatus: 'synced' })
+    await repo.upsert('SUBJECT', 'subj-keep', { id: 'subj-keep', name: 'Keep' }, { version: 1, syncStatus: 'synced' })
+
+    const subjectStore = useSubjectStore()
+    await subjectStore.loadSubjects()
+
+    globalThis.localStorage.setItem('auralis.chat.protocol1.no-chat-store-user.subj-local-del', 'chat-1')
+    globalThis.localStorage.setItem('auralis.chat.protocol1.no-chat-store-user.subj-remote-del', 'chat-2')
+    globalThis.localStorage.setItem('auralis.chat.protocol1.no-chat-store-user.subj-keep', 'chat-3')
+
+    // Local delete without ever calling useChatStore()
+    await subjectStore.deleteSubject('subj-local-del')
+    assert.equal(globalThis.localStorage.getItem('auralis.chat.protocol1.no-chat-store-user.subj-local-del'), null)
+    assert.equal(globalThis.localStorage.getItem('auralis.chat.protocol1.no-chat-store-user.subj-keep'), 'chat-3')
+
+    // Remote sync tombstone without ever calling useChatStore()
+    await repo.upsertFromSync('SUBJECT', 'subj-remote-del', {
+      id: 'subj-remote-del',
+      name: 'RemoteDel',
+      version: 2,
+      deletedAt: now,
+    }, { version: 2, deletedAt: now, syncStatus: 'synced' })
+    await subjectStore.loadSubjects()
+    assert.equal(globalThis.localStorage.getItem('auralis.chat.protocol1.no-chat-store-user.subj-remote-del'), null)
+    assert.equal(globalThis.localStorage.getItem('auralis.chat.protocol1.no-chat-store-user.subj-keep'), 'chat-3')
+  } finally {
+    if (originalStorageDesc) Object.defineProperty(globalThis, 'localStorage', originalStorageDesc)
+    else delete globalThis.localStorage
+  }
 })

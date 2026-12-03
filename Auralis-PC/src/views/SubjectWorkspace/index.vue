@@ -4184,10 +4184,11 @@ const handleDocSelectionChange = () => {
   }
 }
 
+const routeSubject = computed(() => subjectStore.subjects.find((item) => item.id === subjectId.value) ?? null)
 const hadActiveSubjectForId = ref<string | null>(null)
 
 watch(
-  [() => subjectId.value, () => activeSubject.value, () => subjectStore.isLoading, () => subjectStore.hasLoaded, () => authStore.isAuthenticated, () => authStore.loginGeneration],
+  [() => subjectId.value, () => routeSubject.value, () => subjectStore.isLoading, () => subjectStore.hasLoaded, () => authStore.isAuthenticated, () => authStore.loginGeneration],
   ([id, subject, loading, hasLoaded, authenticated]) => {
     if (!id) {
       hadActiveSubjectForId.value = null
@@ -4234,7 +4235,7 @@ onMounted(async () => {
     )
   }
   isComponentMounted = true
-  if (subjectId.value && authStore.isAuthenticated && !subjectStore.isLoading && subjectStore.hasLoaded === true && !activeSubject.value) {
+  if (subjectId.value && authStore.isAuthenticated && !subjectStore.isLoading && subjectStore.hasLoaded === true && !routeSubject.value) {
     stopAllManualOverviews()
     void router.replace('/subjects')
     return
@@ -4357,7 +4358,7 @@ watch(subjectId, async (newId) => {
     subjectOverviewGenerating.value = false
     generatingFileIds.value = new Set()
 
-    if (isComponentMounted && authStore.isAuthenticated && !subjectStore.isLoading && subjectStore.hasLoaded === true && !activeSubject.value) {
+    if (isComponentMounted && authStore.isAuthenticated && !subjectStore.isLoading && subjectStore.hasLoaded === true && !routeSubject.value) {
       stopAllManualOverviews()
       void router.replace('/subjects')
       return

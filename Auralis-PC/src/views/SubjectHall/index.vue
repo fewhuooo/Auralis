@@ -764,7 +764,7 @@ watch(
   () => route.query.subjectId,
   (val) => {
     const requested = typeof val === 'string' ? val.trim() : ''
-    if (requested && subjectStore.subjects.some((item) => item.id === requested)) {
+    if (requested && filteredSubjects.value.some((item) => item.id === requested)) {
       selectedSubjectId.value = requested
     }
   },

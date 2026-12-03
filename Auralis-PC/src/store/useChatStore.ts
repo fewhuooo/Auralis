@@ -1360,6 +1360,10 @@ export const useChatStore = defineStore('chat', () => {
 
   function clearDeletedSubject(subjectId: string): void {
     if (!subjectId) return
+    const ownerId = useAuthStore().user?.id
+    if (ownerId && typeof localStorage !== 'undefined') {
+      localStorage.removeItem(`auralis.chat.protocol1.${ownerId}.${subjectId}`)
+    }
     sessionsLoadGeneration += 1
     const removedSessions = sessions.value.filter(
       (session) => session.subjectId === subjectId || session.chatScope?.subjectId === subjectId,

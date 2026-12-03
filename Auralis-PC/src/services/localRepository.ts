@@ -781,6 +781,9 @@ export class LocalRepository {
           [this.userId, entity.resourceType, entity.id],
         )
       }
+      // Historical review_lifecycle_reviews / review_lifecycle_commands are intentionally retained
+      // for weekly/all-time stats parity with the server; only active states are deleted and
+      // unresolved local review intents are archived so deleted subjects do not leave stuck sync work.
       await database.execute(
         `DELETE FROM review_states WHERE user_id = $1 AND device_id = $2 AND subject_id = $3`,
         [this.userId, this.serverDeviceId, subjectId],
@@ -791,15 +794,10 @@ export class LocalRepository {
           [this.userId, this.serverDeviceId, blockId],
         )
         await database.execute(
-          `DELETE FROM review_lifecycle_reviews WHERE user_id = $1 AND device_id = $2 AND knowledge_block_id = $3`,
-          [this.userId, this.serverDeviceId, blockId],
-        )
-        await database.execute(
-          `DELETE FROM review_lifecycle_commands WHERE user_id = $1 AND device_id = $2 AND knowledge_block_id = $3`,
-          [this.userId, this.serverDeviceId, blockId],
-        )
-        await database.execute(
-          `DELETE FROM local_review_intents WHERE user_id = $1 AND device_id = $2 AND knowledge_block_id = $3`,
+          `UPDATE local_review_intents
+           SET status = 'archived'
+           WHERE user_id = $1 AND device_id = $2 AND knowledge_block_id = $3
+             AND status IN ('pending', 'inflight', 'error', 'conflict')`,
           [this.userId, this.serverDeviceId, blockId],
         )
       }
