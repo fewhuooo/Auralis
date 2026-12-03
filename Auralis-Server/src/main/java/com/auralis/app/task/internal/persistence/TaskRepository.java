@@ -17,6 +17,17 @@ public interface TaskRepository extends JpaRepository<TaskEntity, UUID> {
 
     Optional<TaskEntity> findByIdAndUserId(UUID id, UUID userId);
 
+    @Query("select task.id as id, task.subjectId as subjectId from TaskEntity task where task.id = :id and task.userId = :userId")
+    Optional<OwnerSubjectSnapshot> findOwnerSubjectSnapshot(@Param("id") UUID id, @Param("userId") UUID userId);
+
+    boolean existsByIdAndUserId(UUID id, UUID userId);
+
+    interface OwnerSubjectSnapshot {
+        UUID getId();
+
+        UUID getSubjectId();
+    }
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select task from TaskEntity task where task.id = :id and task.userId = :userId and task.deletedAt is null")
     Optional<TaskEntity> findActiveForUpdate(@Param("id") UUID id, @Param("userId") UUID userId);

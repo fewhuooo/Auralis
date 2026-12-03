@@ -59,10 +59,11 @@ public class TaskService {
 
     @Transactional(noRollbackFor = DomainException.class)
     public TaskView create(UUID userId, UUID taskId, TaskCommand command) {
-        lockOptionalSubjects(userId, command.subjectId());
         validateTaskCommand(command);
+        String title = required(command.title());
+        lockOptionalSubjects(userId, command.subjectId());
         TaskEntity entity = new TaskEntity(
-                taskId, userId, command.subjectId(), required(command.title()), command.description(),
+                taskId, userId, command.subjectId(), title, command.description(),
                 status(command.status()), command.scheduledAt(), command.dueAt(), command.durationMinutes(),
                 normalizeLocation(command.location()), defaultSortKey(command.sortKey()));
         TaskView result = view(resourceInsert.insert("tasks", entity));
@@ -107,7 +108,7 @@ public class TaskService {
     public TaskView requireActiveTaskForMutation(UUID userId, UUID id) {
         UUID subjectId = ownerSubjectIdForMutation(userId, id);
         lockOptionalSubjects(userId, subjectId);
-        return view(activeForUpdate(userId, id));
+        return requireActiveTaskForMutation(userId, id, subjectId);
     }
 
     /** Revalidates a Task after the caller has acquired any owner Subject locks. */
@@ -121,18 +122,20 @@ public class TaskService {
 
     @Transactional(readOnly = true, noRollbackFor = DomainException.class)
     public UUID ownerSubjectIdForMutation(UUID userId, UUID id) {
-        return taskRepository.findByIdAndUserId(id, userId)
+        return taskRepository.findOwnerSubjectSnapshot(id, userId)
                 .orElseThrow(() -> new DomainException("RESOURCE_NOT_FOUND", "Task was not found"))
                 .getSubjectId();
     }
 
     @Transactional(readOnly = true)
     public boolean isOwnedTask(UUID userId, UUID id) {
-        return taskRepository.findByIdAndUserId(id, userId).isPresent();
+        return taskRepository.existsByIdAndUserId(id, userId);
     }
 
     @Transactional(noRollbackFor = DomainException.class)
     public TaskView update(UUID userId, UUID id, long baseVersion, TaskCommand command) {
+        validateTaskCommand(command);
+        String title = required(command.title());
         UUID currentSubjectId = ownerSubjectIdForMutation(userId, id);
         lockOptionalSubjects(userId, currentSubjectId, command.subjectId());
         TaskEntity entity = activeForUpdate(userId, id);
@@ -140,8 +143,7 @@ public class TaskService {
             throw new DomainException("RESOURCE_VERSION_CONFLICT", "Task subject changed while being updated");
         }
         requireVersion(entity, baseVersion);
-        validateTaskCommand(command);
-        entity.update(command.subjectId(), required(command.title()), command.description(), status(command.status()),
+        entity.update(command.subjectId(), title, command.description(), status(command.status()),
                 command.scheduledAt(), command.dueAt(), command.durationMinutes(),
                 normalizeLocation(command.location()), defaultSortKey(command.sortKey()));
         TaskView result = view(taskRepository.saveAndFlush(entity));
@@ -235,14 +237,19 @@ public class TaskService {
         if (title == null || title.isBlank()) {
             throw new DomainException("VALIDATION_FAILED", "title is required");
         }
-        return title.trim();
+        String trimmed = title.trim();
+        if (trimmed.isEmpty()) {
+            throw new DomainException("VALIDATION_FAILED", "title is required");
+        }
+        return trimmed;
     }
 
     private String normalizeLocation(String location) {
         if (location == null || location.isBlank()) {
             return null;
         }
-        return location.trim();
+        String trimmed = location.trim();
+        return trimmed.isEmpty() ? null : trimmed;
     }
 
     private TaskStatus status(TaskStatus status) {
@@ -254,20 +261,41 @@ public class TaskService {
     }
 
     private void validateTaskCommand(TaskCommand command) {
-        if (command.title() != null && command.title().trim().length() > MAX_TITLE_LENGTH) {
-            throw new DomainException("VALIDATION_FAILED", "title must be at most 240 characters");
+        if (command == null) {
+            throw new DomainException("VALIDATION_FAILED", "Task command is required");
         }
-        if (command.description() != null && command.description().length() > MAX_DESCRIPTION_LENGTH) {
-            throw new DomainException("VALIDATION_FAILED", "description must be at most 4000 characters");
+        if (command.title() != null) {
+            rejectNulCharacter(command.title(), "title");
+            if (command.title().trim().length() > MAX_TITLE_LENGTH) {
+                throw new DomainException("VALIDATION_FAILED", "title must be at most 240 characters");
+            }
+        }
+        if (command.description() != null) {
+            rejectNulCharacter(command.description(), "description");
+            if (command.description().length() > MAX_DESCRIPTION_LENGTH) {
+                throw new DomainException("VALIDATION_FAILED", "description must be at most 4000 characters");
+            }
         }
         if (command.durationMinutes() != null && command.durationMinutes() < 0) {
             throw new DomainException("VALIDATION_FAILED", "durationMinutes cannot be negative");
         }
-        if (command.location() != null && command.location().trim().length() > MAX_LOCATION_LENGTH) {
-            throw new DomainException("VALIDATION_FAILED", "location must be at most 200 characters");
+        if (command.location() != null) {
+            rejectNulCharacter(command.location(), "location");
+            if (command.location().trim().length() > MAX_LOCATION_LENGTH) {
+                throw new DomainException("VALIDATION_FAILED", "location must be at most 200 characters");
+            }
         }
-        if (command.sortKey() != null && command.sortKey().length() > MAX_SORT_KEY_LENGTH) {
-            throw new DomainException("VALIDATION_FAILED", "sortKey must be at most 128 characters");
+        if (command.sortKey() != null) {
+            rejectNulCharacter(command.sortKey(), "sortKey");
+            if (command.sortKey().length() > MAX_SORT_KEY_LENGTH) {
+                throw new DomainException("VALIDATION_FAILED", "sortKey must be at most 128 characters");
+            }
+        }
+    }
+
+    private void rejectNulCharacter(String value, String fieldName) {
+        if (value.indexOf('\0') >= 0) {
+            throw new DomainException("VALIDATION_FAILED", fieldName + " contains an invalid NUL character");
         }
     }
 

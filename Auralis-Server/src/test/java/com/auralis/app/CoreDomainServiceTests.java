@@ -34,6 +34,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Instant;
@@ -101,6 +103,9 @@ class CoreDomainServiceTests {
 
     @Autowired
     private TransactionTemplate transactionTemplate;
+
+    @Autowired
+    private PlatformTransactionManager transactionManager;
 
     @BeforeEach
     void cleanData() {
@@ -379,6 +384,110 @@ class CoreDomainServiceTests {
         InOrder deleteOrder = inOrder(identityService, subjectLockCoordinator);
         deleteOrder.verify(identityService).lockUserForScheduling(userId);
         deleteOrder.verify(subjectLockCoordinator).lockSubjects(userId, List.of(created.id()));
+    }
+
+    @Test
+    void taskOwnerSubjectLookupDoesNotHydrateStaleEntityBeforeLock() {
+        var owner = register("task-no-stale-l1-lock");
+        UUID userId = owner.user().id();
+        SubjectView subjectA = subjectService.create(userId, new SubjectCommand("Subject A", null, null, "001"));
+        SubjectView subjectB = subjectService.create(userId, new SubjectCommand("Subject B", null, null, "002"));
+        var standalone = taskService.create(userId, new TaskCommand(
+                null, "Standalone", null, null, null, null, 30, "001"));
+        var boundTask = taskService.create(userId, new TaskCommand(
+                subjectA.id(), "Bound", null, null, null, null, 30, "002"));
+
+        assertThat(taskService.ownerSubjectIdForMutation(userId, standalone.id())).isNull();
+        assertThatThrownBy(() -> taskService.ownerSubjectIdForMutation(userId, UUID.randomUUID()))
+                .isInstanceOf(DomainException.class)
+                .extracting(error -> ((DomainException) error).code())
+                .isEqualTo("RESOURCE_NOT_FOUND");
+
+        TransactionTemplate requiresNew = new TransactionTemplate(transactionManager);
+        requiresNew.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+
+        transactionTemplate.executeWithoutResult(status -> {
+            assertThat(taskService.ownerSubjectIdForMutation(userId, boundTask.id())).isEqualTo(subjectA.id());
+
+            requiresNew.executeWithoutResult(inner -> taskService.update(
+                    userId,
+                    boundTask.id(),
+                    boundTask.version(),
+                    new TaskCommand(subjectB.id(), "Moved Out Of Band", null, TaskStatus.TODO, null, null, 30, "002")));
+
+            assertThatThrownBy(() -> taskService.requireActiveTaskForMutation(userId, boundTask.id(), subjectA.id()))
+                    .isInstanceOf(DomainException.class)
+                    .extracting(error -> ((DomainException) error).code())
+                    .isEqualTo("RESOURCE_VERSION_CONFLICT");
+        });
+
+        var sameSubjectTask = taskService.create(userId, new TaskCommand(
+                subjectA.id(), "Same Subject Bump", null, null, null, null, 30, "003"));
+        transactionTemplate.executeWithoutResult(status -> {
+            assertThat(taskService.ownerSubjectIdForMutation(userId, sameSubjectTask.id())).isEqualTo(subjectA.id());
+
+            requiresNew.executeWithoutResult(inner -> taskService.update(
+                    userId,
+                    sameSubjectTask.id(),
+                    sameSubjectTask.version(),
+                    new TaskCommand(subjectA.id(), "Concurrent Title", null, TaskStatus.TODO, null, null, 45, "003")));
+
+            assertThatThrownBy(() -> taskService.update(
+                    userId,
+                    sameSubjectTask.id(),
+                    sameSubjectTask.version(),
+                    new TaskCommand(subjectA.id(), "Stale Version Write", null, TaskStatus.TODO, null, null, 30, "003")))
+                    .isInstanceOfSatisfying(DomainException.class, error -> {
+                        assertThat(error.code()).isEqualTo("RESOURCE_VERSION_CONFLICT");
+                        assertThat(error.current()).isInstanceOfSatisfying(com.auralis.app.task.TaskView.class, view -> {
+                            assertThat(view.version()).isEqualTo(sameSubjectTask.version() + 1);
+                            assertThat(view.title()).isEqualTo("Concurrent Title");
+                        });
+                    });
+        });
+    }
+
+    @Test
+    void taskCommandRejectsNulCharactersAndControlOnlyTitles() {
+        var owner = register("task-nul-and-control-chars");
+        UUID userId = owner.user().id();
+        var created = taskService.create(userId, new TaskCommand(null, "Valid Task", null, null, null, null, 30, "001"));
+
+        for (String invalidTitle : List.of("\0", "\0Task", "Task\0", "Bad\0Title", "\u0001")) {
+            assertThatThrownBy(() -> taskService.create(userId,
+                    new TaskCommand(null, invalidTitle, null, null, null, null, 30, "001")))
+                    .isInstanceOf(DomainException.class)
+                    .extracting(error -> ((DomainException) error).code())
+                    .isEqualTo("VALIDATION_FAILED");
+            assertThatThrownBy(() -> taskService.update(userId, created.id(), created.version(),
+                    new TaskCommand(null, invalidTitle, null, TaskStatus.TODO, null, null, 30, "001")))
+                    .isInstanceOf(DomainException.class)
+                    .extracting(error -> ((DomainException) error).code())
+                    .isEqualTo("VALIDATION_FAILED");
+        }
+        assertThatThrownBy(() -> taskService.create(userId,
+                new TaskCommand(null, "Ok", "desc\0", null, null, null, 30, "001")))
+                .isInstanceOf(DomainException.class)
+                .extracting(error -> ((DomainException) error).code())
+                .isEqualTo("VALIDATION_FAILED");
+        assertThatThrownBy(() -> taskService.create(userId,
+                new TaskCommand(null, "Ok", null, null, null, null, 30, "room\0", "001")))
+                .isInstanceOf(DomainException.class)
+                .extracting(error -> ((DomainException) error).code())
+                .isEqualTo("VALIDATION_FAILED");
+        assertThatThrownBy(() -> taskService.create(userId,
+                new TaskCommand(null, "Ok", null, null, null, null, 30, "001\0")))
+                .isInstanceOf(DomainException.class)
+                .extracting(error -> ((DomainException) error).code())
+                .isEqualTo("VALIDATION_FAILED");
+        assertThatThrownBy(() -> taskService.create(userId, null))
+                .isInstanceOf(DomainException.class)
+                .extracting(error -> ((DomainException) error).code())
+                .isEqualTo("VALIDATION_FAILED");
+        assertThatThrownBy(() -> taskService.update(userId, created.id(), created.version(), null))
+                .isInstanceOf(DomainException.class)
+                .extracting(error -> ((DomainException) error).code())
+                .isEqualTo("VALIDATION_FAILED");
     }
 
     private com.auralis.app.identity.AuthResult register(String suffix) {
