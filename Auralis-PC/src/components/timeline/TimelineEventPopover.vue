@@ -21,6 +21,7 @@ import {
   formatMinutesAsClock,
   localIsoFromDateAndMinutes,
   parseDateKeyToLocalDate,
+  trimTaskText,
 } from '@/services/taskSchedulePlanner'
 import {
   isCompletedTask,
@@ -615,14 +616,20 @@ function hydrateForm(): void {
       if (task.scheduledAt && Number.isFinite(startMs)) {
         const start = new Date(startMs)
         const startMin = start.getHours() * 60 + start.getMinutes()
-        const durMin = clampDurationMinutes(Number(task.durationMinutes) || 60)
+        const rawDur = Number(task.durationMinutes)
+        const durMin = Number.isFinite(rawDur) && rawDur >= MIN_DURATION_MINUTES
+          ? Math.round(rawDur)
+          : 60
         form.isScheduled = true
         form.scheduledDate = dateKeyFromLocalDate(start)
         form.startTime = formatMinutesAsClock(startMin)
         form.endTime = formatMinutesAsClock(Math.min(WEEK_DAY_END_MINUTES, startMin + durMin))
         form.durationMinutes = durMin
       } else {
-        const durMin = clampDurationMinutes(Number(task.durationMinutes) || DEFAULT_UNSCHEDULED_DURATION_MINUTES)
+        const rawDur = Number(task.durationMinutes)
+        const durMin = Number.isFinite(rawDur) && rawDur >= MIN_DURATION_MINUTES
+          ? Math.round(rawDur)
+          : DEFAULT_UNSCHEDULED_DURATION_MINUTES
         const slot = findNextFreeSlot(props.allTasks, durMin, now)
         const slotStart = new Date(slot.scheduledAt)
         const slotStartMin = slotStart.getHours() * 60 + slotStart.getMinutes()
@@ -834,15 +841,40 @@ onBeforeUnmount(() => {
 function handleSubmit(): void {
   if (props.saving) return
 
-  const trimmedTitle = form.title.trim()
+  if (form.title.includes('\0') || form.location.includes('\0') || form.description.includes('\0')) {
+    validationError.value = t({
+      'zh-CN': '输入内容不能包含非法空字符',
+      en: 'Fields cannot contain NUL characters',
+      ja: '不正な制御文字は入力できません',
+    })
+    return
+  }
+
+  const trimmedTitle = trimTaskText(form.title)
   if (!trimmedTitle) {
     validationError.value = t({ 'zh-CN': '请输入任务标题', en: 'Title is required', ja: 'タイトルを入力してください' })
     return
   }
+  if (trimmedTitle.length > 240) {
+    validationError.value = t({
+      'zh-CN': '标题长度不能超过 240 字',
+      en: 'Title must be 240 characters or fewer',
+      ja: 'タイトルは240文字以内で入力してください',
+    })
+    return
+  }
 
-  const trimmedLocation = form.location.trim()
+  const trimmedLocation = trimTaskText(form.location)
   if (trimmedLocation.length > 200) {
     validationError.value = t({ 'zh-CN': '地点长度不能超过 200 字', en: 'Location must be 200 characters or fewer', ja: '場所は200文字以内で入力してください' })
+    return
+  }
+  if (form.description.length > 4000) {
+    validationError.value = t({
+      'zh-CN': '备注长度不能超过 4000 字',
+      en: 'Notes must be 4000 characters or fewer',
+      ja: 'メモは4000文字以内で入力してください',
+    })
     return
   }
 
@@ -919,15 +951,24 @@ function handleSubmit(): void {
       : rawScheduledDuration
   } else {
     const rawDuration = parseDurationMinutesInput(form.durationMinutes)
-    if (rawDuration === null || !Number.isInteger(rawDuration) || rawDuration < MIN_DURATION_MINUTES || rawDuration > MAX_DURATION_MINUTES) {
-      validationError.value = t({
-        'zh-CN': '预计时长需为 5 到 480 分钟的整数',
-        en: 'Estimated duration must be an integer between 5 and 480 minutes',
-        ja: '予定時間は5〜480分の整数で入力してください',
-      })
-      return
+    if (scheduleChanged) {
+      if (rawDuration === null || !Number.isInteger(rawDuration) || rawDuration < MIN_DURATION_MINUTES || rawDuration > MAX_DURATION_MINUTES) {
+        validationError.value = t({
+          'zh-CN': '预计时长需为 5 到 480 分钟的整数',
+          en: 'Estimated duration must be an integer between 5 and 480 minutes',
+          ja: '予定時間は5〜480分の整数で入力してください',
+        })
+        return
+      }
+      durationMinutes = rawDuration
+    } else if (isEditMode.value && props.task) {
+      const preservedDuration = Number(props.task.durationMinutes)
+      durationMinutes = Number.isFinite(preservedDuration) && preservedDuration > 0
+        ? Math.round(preservedDuration)
+        : DEFAULT_UNSCHEDULED_DURATION_MINUTES
+    } else {
+      durationMinutes = rawDuration ?? DEFAULT_UNSCHEDULED_DURATION_MINUTES
     }
-    durationMinutes = rawDuration
   }
 
   const rawDueDate = normalizePickerDate(form.dueDate)
@@ -1032,6 +1073,7 @@ function handleDeleteClick(): void {
           ref="titleInputRef"
           v-model="form.title"
           type="text"
+          maxlength="240"
           class="popover-title-input"
           :disabled="saving"
           :placeholder="t({ 'zh-CN': '输入任务标题...', en: 'Add task or event title...', ja: 'タイトルを入力...' })"
@@ -1188,6 +1230,7 @@ function handleDeleteClick(): void {
           <input
             v-model="form.location"
             type="text"
+            maxlength="200"
             class="popover-shell-input"
             :disabled="saving"
             :placeholder="t({ 'zh-CN': '地点（可选，如 图书馆 3F）', en: 'Location (optional, e.g. Library 3F)', ja: '場所（任意、例：図書館 3F）' })"
@@ -1235,6 +1278,7 @@ function handleDeleteClick(): void {
         <textarea
           v-model="form.description"
           rows="2"
+          maxlength="4000"
           class="popover-control popover-notes"
           :disabled="saving"
           :placeholder="t({ 'zh-CN': '备注或学习要点（可选）', en: 'Notes or study outline (optional)', ja: 'メモ（任意）' })"

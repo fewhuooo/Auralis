@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import { IconArrowRight, IconInfoCircle } from '@tabler/icons-vue'
 import ModalShell from '@/components/modal/ModalShell.vue'
-import { t } from '@/i18n'
+import { locale, t } from '@/i18n'
 
 const props = withDefaults(defineProps<{
   modelValue: boolean
@@ -31,16 +31,21 @@ const modalTitle = computed(
 )
 
 const overlapNotice = computed(() => {
-  if (!props.overlappingTitles || props.overlappingTitles.length === 0) return ''
-  const preview = props.overlappingTitles.slice(0, 2).map((name) => `「${name}」`).join('、')
-  const suffix = props.overlappingTitles.length > 2 ? ` 等 ${props.overlappingTitles.length} 项` : ''
-  return t(
-    {
-      'zh-CN': `该时段与 ${preview}${suffix} 重叠，确认后将并排显示`,
-      en: `Overlaps with ${preview}${suffix}; blocks will appear side by side.`,
-      ja: `${preview}${suffix} と時間帯が重複しますが、並べて表示されます`,
-    },
-  )
+  const titles = props.overlappingTitles
+  if (!titles || titles.length === 0) return ''
+  const head = titles.slice(0, 2)
+  if (locale.value === 'en') {
+    const preview = head.map((name) => `"${name}"`).join(', ')
+    const suffix = titles.length > 2 ? ` and ${titles.length - 2} more` : ''
+    return `Overlaps with ${preview}${suffix}; blocks will appear side by side.`
+  }
+  const preview = head.map((name) => `「${name}」`).join('、')
+  if (locale.value === 'ja') {
+    const suffix = titles.length > 2 ? ` など計 ${titles.length} 件` : ''
+    return `${preview}${suffix} と時間帯が重複しますが、並べて表示されます`
+  }
+  const suffix = titles.length > 2 ? ` 等 ${titles.length} 项` : ''
+  return `该时段与 ${preview}${suffix} 重叠，确认后将并排显示`
 })
 
 function handleCancel(): void {

@@ -1,5 +1,6 @@
 import { computed, onScopeDispose, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
+import { t } from '@/i18n'
 import {
   type TaskCreateRequest,
   type TaskUpdateRequest,
@@ -15,14 +16,76 @@ import { useSubjectStore } from '@/store/useSubjectStore'
 import { createStableMutation } from '@/services/offlineWritePolicy'
 import { getTasksForTimeline, isCompletedTask, isSchedulableTask, isScheduledAtInPast, isScheduledCompletionLocked, isScheduledIntervalEnded, isOverdueTask, taskStatusToPresentation, parseDueTimestamp, localDateEndOfDay } from '@/services/taskViewRules'
 import {
+  MIN_TASK_DURATION_MINUTES,
   timelineDateKey,
   TIMELINE_START_MINUTES,
   TIMELINE_END_MINUTES,
   TIMELINE_SLOT_MINUTES,
+  trimTaskText,
 } from '@/services/taskSchedulePlanner'
 import { publishProjectionChange, subscribeProjectionChange } from '@/services/localProjectionEvents'
 
-const MIN_TASK_DURATION_MINUTES = 5
+const MAX_TASK_TITLE_LENGTH = 240
+const MAX_TASK_DESCRIPTION_LENGTH = 4000
+const MAX_TASK_LOCATION_LENGTH = 200
+const MAX_TASK_SORT_KEY_LENGTH = 128
+
+function validateTaskFields(
+  fields: {
+    title?: string
+    description?: string
+    location?: string | null
+    sortKey?: string
+  },
+  requireNonEmptyTitle = false,
+): void {
+  if (
+    fields.title?.includes('\0')
+    || fields.description?.includes('\0')
+    || fields.location?.includes('\0')
+    || fields.sortKey?.includes('\0')
+  ) {
+    throw new Error(t({
+      'zh-CN': '任务内容不能包含非法空字符',
+      en: 'Task fields cannot contain NUL characters',
+      ja: 'タスクに不正な制御文字を含めることはできません',
+    }))
+  }
+  if (fields.title !== undefined) {
+    const trimmed = trimTaskText(fields.title)
+    if (requireNonEmptyTitle && !trimmed) {
+      throw new Error(t({ 'zh-CN': '请输入任务标题', en: 'Title is required', ja: 'タイトルを入力してください' }))
+    }
+    if (trimmed.length > MAX_TASK_TITLE_LENGTH) {
+      throw new Error(t({
+        'zh-CN': '任务标题不能超过 240 字',
+        en: 'Task title must be 240 characters or fewer',
+        ja: 'タイトルは240文字以内で入力してください',
+      }))
+    }
+  }
+  if (fields.description !== undefined && fields.description.length > MAX_TASK_DESCRIPTION_LENGTH) {
+    throw new Error(t({
+      'zh-CN': '任务备注不能超过 4000 字',
+      en: 'Task notes must be 4000 characters or fewer',
+      ja: 'メモは4000文字以内で入力してください',
+    }))
+  }
+  if (fields.location !== undefined && fields.location !== null && trimTaskText(fields.location).length > MAX_TASK_LOCATION_LENGTH) {
+    throw new Error(t({
+      'zh-CN': '地点长度不能超过 200 字',
+      en: 'Location must be 200 characters or fewer',
+      ja: '場所は200文字以内で入力してください',
+    }))
+  }
+  if (fields.sortKey !== undefined && fields.sortKey.length > MAX_TASK_SORT_KEY_LENGTH) {
+    throw new Error(t({
+      'zh-CN': '排序键不能超过 128 字',
+      en: 'Sort key must be 128 characters or fewer',
+      ja: 'ソートキーは128文字以内で入力してください',
+    }))
+  }
+}
 
 export const DAY_CODES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const
 export type DayCode = typeof DAY_CODES[number]
@@ -183,10 +246,11 @@ function toTaskModel(input: TaskInput): TaskModel {
     ? (input.completedAt || new Date().toISOString())
     : undefined
   const rawDueAt = input.dueAt
+  const normalizedTitle = (input.title !== undefined ? trimTaskText(input.title) : '') || '未命名任务'
   return {
     id: input.id || uuidv7(),
     subjectId: input.subjectId?.trim() || '',
-    title: input.title || '未命名任务',
+    title: normalizedTitle,
     description: input.description ?? '',
     status,
     scheduledAt,
@@ -194,7 +258,7 @@ function toTaskModel(input: TaskInput): TaskModel {
     // explicit user-input paths, never to reading or rescheduling old tasks.
     dueAt: rawDueAt || undefined,
     durationMinutes: input.durationMinutes ?? 30,
-    location: input.location?.trim() || undefined,
+    location: (input.location !== undefined ? trimTaskText(input.location) : '') || undefined,
     sortKey: input.sortKey ?? input.position,
     version: input.version ?? 0,
     ...(input.createdAt !== undefined ? { createdAt: input.createdAt } : {}),
@@ -235,7 +299,7 @@ function taskDto(model: TaskModel): TaskView {
     scheduledAt: model.scheduledAt,
     dueAt: model.dueAt,
     durationMinutes: model.durationMinutes,
-    location: model.location?.trim() || undefined,
+    location: (model.location !== undefined ? trimTaskText(model.location) : '') || undefined,
     sortKey: model.sortKey,
     version: model.version,
     createdAt: model.createdAt,
@@ -255,7 +319,7 @@ function createPayload(model: TaskModel): TaskCreateRequest {
     scheduledAt: model.scheduledAt,
     dueAt: model.dueAt,
     durationMinutes: model.durationMinutes,
-    location: model.location?.trim() || undefined,
+    location: (model.location !== undefined ? trimTaskText(model.location) : '') || undefined,
     sortKey: model.sortKey,
   }
 }
@@ -267,7 +331,7 @@ function updatePayload(model: TaskModel): TaskUpdateRequest {
     subjectId: model.subjectId || null,
     scheduledAt: model.scheduledAt ?? null,
     dueAt: model.dueAt ?? null,
-    location: model.location?.trim() || null,
+    location: (model.location !== undefined ? trimTaskText(model.location) : '') || null,
   }
 }
 
@@ -684,7 +748,11 @@ export const useTaskStore = defineStore('task', () => {
       }
     }
     assertScheduleMutationAllowed()
-    const task = toPresentationTask(model, mutationType === 'CREATE' ? 'pending_create' : mutationType === 'UPDATE' ? 'pending_update' : 'pending_delete')
+    const mutationStatus = mutationType === 'CREATE'
+      ? 'pending_create'
+      : mutationType === 'UPDATE'
+        ? 'pending_update'
+        : 'pending_delete'
     const repo = await repository(authScope)
     if (!isCurrentAuthScope(authScope)) {
       throw new Error('登录状态已切换，操作已取消')
@@ -692,7 +760,7 @@ export const useTaskStore = defineStore('task', () => {
     // Revalidate after repository initialization: another projection refresh may
     // have arrived while the local database was opening.
     assertScheduleMutationAllowed()
-    await repo.commitMutation({
+    const committed = await repo.commitMutation({
       resourceType: 'TASK',
       resourceId: model.id,
       value: taskDto(model),
@@ -701,6 +769,10 @@ export const useTaskStore = defineStore('task', () => {
       ...options,
       mutation: clientMutation(model.id, mutationType, model.version, payload),
     })
+    const committedModel = committed.version === model.version
+      ? model
+      : { ...model, version: committed.version }
+    const task = toPresentationTask(committedModel, mutationStatus)
     if (!isCurrentAuthScope(authScope)) return task
     loadSeq += 1
     latestLoadPromise = null
@@ -711,13 +783,19 @@ export const useTaskStore = defineStore('task', () => {
     publishProjectionChange({
       resourceTypes: new Set(['TASK']),
       origin: 'task',
-      ...(model.subjectId ? { subjectId: model.subjectId } : {}),
+      ...(committedModel.subjectId ? { subjectId: committedModel.subjectId } : {}),
     })
     scheduleSync()
     return task
   }
 
   async function addTask(input: TaskInput): Promise<string> {
+    validateTaskFields({
+      title: input.title,
+      description: input.description,
+      location: input.location,
+      sortKey: input.sortKey ?? input.position,
+    }, false)
     const scope = captureAuthScope()
     return withScheduleMutation(async () => {
       if (!isCurrentAuthScope(scope)) {
@@ -814,6 +892,11 @@ export const useTaskStore = defineStore('task', () => {
       scheduledAt?: string | null
     },
   ): Promise<void> {
+    validateTaskFields({
+      title: changes.title,
+      description: changes.description,
+      location: changes.location,
+    }, changes.title !== undefined)
     const scope = captureAuthScope()
     return withScheduleMutation(async () => {
       if (!isCurrentAuthScope(scope)) {

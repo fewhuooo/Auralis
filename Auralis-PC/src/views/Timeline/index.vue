@@ -22,6 +22,8 @@ import TimelineEventPopover, {
 import TimelineDragConfirmModal from '@/components/timeline/TimelineDragConfirmModal.vue'
 import { locale, t } from '@/i18n'
 import {
+  MAX_TASK_DURATION_MINUTES,
+  MIN_TASK_DURATION_MINUTES,
   WEEK_DAY_END_MINUTES,
   WEEK_HOUR_HEIGHT,
   WEEK_SNAP_MINUTES,
@@ -38,6 +40,7 @@ import {
   parseDateKeyToLocalDate,
   snapMinutes,
   timelineDateKey,
+  trimTaskText,
   type PositionedDayEvent,
 } from '@/services/taskSchedulePlanner'
 import {
@@ -209,7 +212,17 @@ const pointerAction = ref<PointerActionState | null>(null)
 
 const popoverVisible = ref(false)
 const popoverMode = ref<'create' | 'edit'>('create')
-const popoverTask = ref<Task | null>(null)
+const popoverTaskId = ref<string | null>(null)
+const popoverTask = computed<Task | null>({
+  get() {
+    const id = popoverTaskId.value
+    if (!id) return null
+    return allTasks.value.find((task) => task.id === id && !task.deletedAt) ?? null
+  },
+  set(next) {
+    popoverTaskId.value = next?.id ?? null
+  },
+})
 const popoverAnchor = ref<PopoverAnchor | null>(null)
 const popoverPrefillDateKey = ref<string | undefined>(undefined)
 const popoverPrefillStartMin = ref<number | undefined>(undefined)
@@ -220,7 +233,7 @@ const togglingTaskIds = ref(new Set<string>())
 const deletingTaskIds = ref(new Set<string>())
 const isPopoverBusy = computed(() => {
   if (isSavingPopover.value) return true
-  const taskId = popoverTask.value?.id
+  const taskId = popoverTaskId.value
   if (!taskId) return false
   return (
     togglingTaskIds.value.has(taskId)
@@ -309,6 +322,22 @@ watch(
   { flush: 'sync' },
 )
 
+watch(popoverVisible, (visible) => {
+  if (!visible) {
+    popoverTaskId.value = null
+  }
+})
+
+watch(
+  [popoverVisible, popoverMode, popoverTask, isPopoverBusy],
+  ([visible, mode, task, busy]) => {
+    if (visible && mode === 'edit' && !task && !busy) {
+      popoverVisible.value = false
+      popoverTaskId.value = null
+    }
+  },
+)
+
 watch(
   pendingTasks,
   (tasks) => {
@@ -325,10 +354,10 @@ const hours = Array.from({ length: 24 }, (_, hour) => ({
   label: `${String(hour).padStart(2, '0')}:00`,
 }))
 
-const weekDays = computed(() => getWeekDays(selectedAnchorDate.value, currentNow.value))
+const weekDays = computed(() => getWeekDays(selectedAnchorDate.value, currentNow.value, locale.value))
 const visibleGridDays = computed(() =>
   viewMode.value === 'day'
-    ? [getSingleDayInfo(selectedAnchorDate.value, currentNow.value)]
+    ? [getSingleDayInfo(selectedAnchorDate.value, currentNow.value, locale.value)]
     : weekDays.value,
 )
 
@@ -349,7 +378,7 @@ const weekMonthHeading = computed(() => {
 
 const calendarHeading = computed(() => {
   if (viewMode.value === 'day') {
-    const day = getSingleDayInfo(selectedAnchorDate.value, currentNow.value)
+    const day = getSingleDayInfo(selectedAnchorDate.value, currentNow.value, locale.value)
     if (locale.value === 'en') {
       return new Intl.DateTimeFormat('en-US', {
         weekday: 'short',
@@ -357,6 +386,9 @@ const calendarHeading = computed(() => {
         day: 'numeric',
         year: 'numeric',
       }).format(day.date)
+    }
+    if (locale.value === 'ja') {
+      return `${day.date.getFullYear()}年${day.monthNum}月${day.dayNum}日 (${day.weekdayLabel})`
     }
     return `${day.date.getFullYear()}年${day.monthNum}月${day.dayNum}日 ${day.weekdayLabel}`
   }
@@ -413,7 +445,7 @@ const positionedEventsByDay = computed(() => {
     const start = new Date(task.scheduledAt)
     if (Number.isNaN(start.getTime())) continue
     const startMin = start.getHours() * 60 + start.getMinutes()
-    const rawDuration = Math.max(WEEK_SNAP_MINUTES, task.durationMinutes || 30)
+    const rawDuration = Math.max(MIN_TASK_DURATION_MINUTES, task.durationMinutes || 30)
     const endMin = Math.min(WEEK_DAY_END_MINUTES, startMin + rawDuration)
 
     list.push({
@@ -541,7 +573,7 @@ function handleMonthDropPending(dateKey: string): void {
   clearDragState()
   const liveNow = getLiveNow()
   if (!dragged || isImmutableTask(dragged, liveNow)) return
-  const duration = Math.max(WEEK_SNAP_MINUTES, dragged.durationMinutes || 30)
+  const duration = Math.max(MIN_TASK_DURATION_MINUTES, dragged.durationMinutes || 30)
   const slot = findFirstFreeSlotOnDate(allTasks.value, dateKey, duration, liveNow)
   if (!slot) {
     notifyPastTimeBlocked()
@@ -600,8 +632,27 @@ function toAnchorRect(el: HTMLElement, placement: 'right' | 'left' = 'right'): P
 }
 
 async function handleQuickAdd(): Promise<void> {
-  const title = quickAddTitle.value.trim()
+  const rawTitle = quickAddTitle.value
+  const title = trimTaskText(rawTitle)
   if (!title || isQuickAdding.value) return
+  if (rawTitle.includes('\0') || title.length > 240) {
+    ElNotification({
+      type: 'error',
+      title: t({ 'zh-CN': '创建待办失败', en: 'Failed to create task', ja: 'タスク作成に失敗しました' }),
+      message: rawTitle.includes('\0')
+        ? t({
+            'zh-CN': '任务标题不能包含非法空字符',
+            en: 'Task title cannot contain NUL characters',
+            ja: 'タイトルに不正な制御文字は使用できません',
+          })
+        : t({
+            'zh-CN': '任务标题不能超过 240 字',
+            en: 'Task title must be 240 characters or fewer',
+            ja: 'タイトルは240文字以内で入力してください',
+          }),
+    })
+    return
+  }
 
   const expectedGeneration = authStore.loginGeneration
   const expectedSeq = ++quickAddSeq
@@ -711,7 +762,7 @@ async function handleToggleComplete(task: Task): Promise<void> {
   try {
     await taskStore.updateTaskStatus(task.id, nextStatus)
     if (isUnmounted || authStore.loginGeneration !== expectedGeneration) return
-    if (popoverTask.value?.id === task.id) {
+    if (popoverTaskId.value === task.id) {
       popoverVisible.value = false
     }
   } catch (error) {
@@ -736,7 +787,7 @@ async function handleUnscheduleTask(task: Task): Promise<void> {
   try {
     await taskStore.unscheduleTask(task.id)
     if (isUnmounted || authStore.loginGeneration !== expectedGeneration) return
-    if (popoverTask.value?.id === task.id) {
+    if (popoverTaskId.value === task.id) {
       popoverVisible.value = false
     }
   } catch (error) {
@@ -760,7 +811,7 @@ async function handleDeleteTask(task: Task): Promise<void> {
   try {
     await taskStore.deleteTask(task.id)
     if (isUnmounted || authStore.loginGeneration !== expectedGeneration) return
-    if (popoverTask.value?.id === task.id) {
+    if (popoverTaskId.value === task.id) {
       popoverVisible.value = false
     }
   } catch (error) {
@@ -827,7 +878,7 @@ function openScheduleConfirmModal(input: {
 function handleQuickPlacePending(task: Task): void {
   const liveNow = getLiveNow()
   if (isImmutableTask(task, liveNow)) return
-  const duration = Math.max(WEEK_SNAP_MINUTES, task.durationMinutes || 30)
+  const duration = Math.max(MIN_TASK_DURATION_MINUTES, task.durationMinutes || 30)
   const slot = findNextFreeSlot(allTasks.value, duration, liveNow)
   openScheduleConfirmModal({
     task,
@@ -958,7 +1009,7 @@ function handleColumnDragOver(event: DragEvent, dateKey: string): void {
   event.preventDefault()
   const colEl = event.currentTarget as HTMLElement | null
   if (!colEl) return
-  const duration = Math.max(WEEK_SNAP_MINUTES, dragged.durationMinutes || 30)
+  const duration = Math.max(MIN_TASK_DURATION_MINUTES, dragged.durationMinutes || 30)
   const startMin = computeSnappedStartFromEvent(event, colEl, duration)
   gridGhost.value = {
     dateKey,
@@ -987,7 +1038,7 @@ function handleColumnDrop(event: DragEvent, dateKey: string): void {
   if (!dragged || !colEl) return
   if (isImmutableTask(dragged, liveNow)) return
 
-  const duration = Math.max(WEEK_SNAP_MINUTES, dragged.durationMinutes || 30)
+  const duration = Math.max(MIN_TASK_DURATION_MINUTES, dragged.durationMinutes || 30)
   const startMin = computeSnappedStartFromEvent(event, colEl, duration)
   if (isCandidateStartInPast(dateKey, startMin, liveNow)) {
     notifyPastTimeBlocked()
@@ -1144,9 +1195,8 @@ function handleGlobalMouseMove(event: MouseEvent): void {
     }
     pendingPoolDropHover.value = false
 
-    const canonicalDuration = Math.max(1, action.task?.durationMinutes || 30)
-    const visualDuration = Math.max(WEEK_SNAP_MINUTES, canonicalDuration)
-    const dayLimitMaxStart = Math.max(0, WEEK_DAY_END_MINUTES - Math.min(WEEK_DAY_END_MINUTES, visualDuration))
+    const canonicalDuration = Math.max(MIN_TASK_DURATION_MINUTES, action.task?.durationMinutes || 30)
+    const dayLimitMaxStart = Math.max(0, WEEK_DAY_END_MINUTES - Math.min(WEEK_DAY_END_MINUTES, canonicalDuration))
     const effectiveMaxStart = action.originStartMin > dayLimitMaxStart
       ? WEEK_DAY_END_MINUTES - WEEK_SNAP_MINUTES
       : dayLimitMaxStart
@@ -1154,7 +1204,7 @@ function handleGlobalMouseMove(event: MouseEvent): void {
     const snappedStart = snapMinutes(rawMin - action.pointerOffsetMin, WEEK_SNAP_MINUTES, effectiveMaxStart)
     action.activeDateKey = targetDateKey
     action.previewStartMin = snappedStart
-    action.previewEndMin = Math.min(WEEK_DAY_END_MINUTES, snappedStart + visualDuration)
+    action.previewEndMin = Math.min(WEEK_DAY_END_MINUTES, snappedStart + canonicalDuration)
     gridGhost.value = {
       dateKey: targetDateKey,
       startMin: snappedStart,
@@ -1166,8 +1216,9 @@ function handleGlobalMouseMove(event: MouseEvent): void {
   }
 
   if (action.mode === 'resize-top') {
+    const minStart = Math.max(0, action.originEndMin - MAX_TASK_DURATION_MINUTES)
     const maxStart = action.originEndMin - WEEK_SNAP_MINUTES
-    const snappedStart = snapMinutes(rawMin, WEEK_SNAP_MINUTES, maxStart)
+    const snappedStart = Math.max(minStart, snapMinutes(rawMin, WEEK_SNAP_MINUTES, maxStart))
     action.previewStartMin = snappedStart
     action.previewEndMin = action.originEndMin
     gridGhost.value = {
@@ -1182,7 +1233,8 @@ function handleGlobalMouseMove(event: MouseEvent): void {
 
   if (action.mode === 'resize-bottom') {
     const minEnd = action.originStartMin + WEEK_SNAP_MINUTES
-    const snappedEnd = Math.max(minEnd, snapMinutes(rawMin, WEEK_SNAP_MINUTES, WEEK_DAY_END_MINUTES))
+    const maxEnd = Math.min(WEEK_DAY_END_MINUTES, action.originStartMin + MAX_TASK_DURATION_MINUTES)
+    const snappedEnd = Math.max(minEnd, snapMinutes(rawMin, WEEK_SNAP_MINUTES, maxEnd))
     const candidateEndMs = Date.parse(localIsoFromDateAndMinutes(action.originDateKey, snappedEnd))
     action.previewStartMin = action.originStartMin
     action.previewEndMin = snappedEnd
@@ -1198,12 +1250,18 @@ function handleGlobalMouseMove(event: MouseEvent): void {
 
   // mode === 'create'
   const snappedCursor = snapMinutes(rawMin, WEEK_SNAP_MINUTES, WEEK_DAY_END_MINUTES)
-  const startMin = Math.min(action.originStartMin, snappedCursor)
-  const endMin = snappedCursor < action.originStartMin
-    ? Math.max(startMin + 30, action.originStartMin)
-    : Math.max(startMin + 30, snappedCursor)
+  const draggingUp = snappedCursor < action.originStartMin
+  const rawEndMin = draggingUp
+    ? Math.max(snappedCursor + 30, action.originStartMin)
+    : Math.max(action.originStartMin + 30, snappedCursor)
+  const clampedEndMin = Math.min(WEEK_DAY_END_MINUTES, rawEndMin)
+  const startMin = draggingUp
+    ? Math.max(snappedCursor, clampedEndMin - MAX_TASK_DURATION_MINUTES)
+    : action.originStartMin
   action.previewStartMin = startMin
-  action.previewEndMin = Math.min(WEEK_DAY_END_MINUTES, endMin)
+  action.previewEndMin = draggingUp
+    ? clampedEndMin
+    : Math.min(clampedEndMin, startMin + MAX_TASK_DURATION_MINUTES)
   gridGhost.value = {
     dateKey: action.originDateKey,
     startMin: action.previewStartMin,
@@ -1271,8 +1329,8 @@ function handleGlobalMouseUp(): void {
   }
 
   const newDuration = action.mode === 'move'
-    ? Math.max(1, action.task.durationMinutes || 30)
-    : Math.max(WEEK_SNAP_MINUTES, action.previewEndMin - action.previewStartMin)
+    ? Math.max(MIN_TASK_DURATION_MINUTES, action.task.durationMinutes || 30)
+    : Math.min(MAX_TASK_DURATION_MINUTES, Math.max(WEEK_SNAP_MINUTES, action.previewEndMin - action.previewStartMin))
   const newScheduledAt = localIsoFromDateAndMinutes(action.activeDateKey, action.previewStartMin)
   const isResizeOnly = action.mode === 'resize-bottom'
     || (action.mode === 'resize-top' && action.previewStartMin === action.originStartMin)
@@ -1379,6 +1437,7 @@ onBeforeUnmount(() => {
           <input
             v-model="quickAddTitle"
             type="text"
+            maxlength="240"
             class="quick-add-input"
             :placeholder="t({ 'zh-CN': '添加待办，Enter 创建…', en: 'Quick task, press Enter…', ja: 'タスクを追加 (Enter)…' })"
             :disabled="isQuickAdding"

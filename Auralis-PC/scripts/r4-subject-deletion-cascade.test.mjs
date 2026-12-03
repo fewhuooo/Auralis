@@ -1087,3 +1087,285 @@ test('useSubjectStore removes chat localStorage subject mapping even when useCha
     else delete globalThis.localStorage
   }
 })
+
+test('tombstoneSubjectChildren queues TASK DELETE when a synced standalone task was moved locally into the deleted subject before sync (T-F3)', async () => {
+  const { orderMutationsForPush } = await import('../src/services/syncOrdering.ts')
+  const sql = await createTestSqlDatabase()
+  try {
+    const repo = new LocalRepository('user-t-f3', 'dev-t-f3', { sql, now: () => now })
+    await repo.upsert('SUBJECT', 'subj-del', { id: 'subj-del', name: 'Delete Me' }, { version: 2, syncStatus: 'synced' })
+    await repo.upsert('TASK', 'task-already-in-subj', {
+      id: 'task-already-in-subj',
+      subjectId: 'subj-del',
+      title: 'Already In Subject',
+    }, { version: 3, syncStatus: 'synced' })
+    await repo.upsert('TASK', 'task-moved-in', {
+      id: 'task-moved-in',
+      subjectId: undefined,
+      title: 'Was Standalone',
+    }, { version: 1, syncStatus: 'synced' })
+
+    // Offline move of synced standalone task into subj-del (not yet pushed)
+    await repo.commitMutation({
+      resourceType: 'TASK',
+      resourceId: 'task-moved-in',
+      value: { id: 'task-moved-in', subjectId: 'subj-del', title: 'Was Standalone', version: 1 },
+      version: 1,
+      deletedAt: null,
+      mutation: {
+        clientMutationId: 'mut-move-task',
+        resourceType: 'TASK',
+        resourceId: 'task-moved-in',
+        mutationType: 'UPDATE',
+        baseVersion: 1,
+        payload: { baseVersion: 1, subjectId: 'subj-del', title: 'Was Standalone' },
+        createdAt: now,
+      },
+    })
+
+    // Verify claimPending strips internal _localSyncedSubjectId while preserving SQLite tracking across releaseInflight
+    const claimedMove = await repo.claimPending(10)
+    assert.equal(claimedMove.length, 1)
+    assert.equal(claimedMove[0].payload._localSyncedSubjectId, undefined)
+    await repo.releaseInflight(claimedMove.map((item) => item.clientMutationId))
+
+    // Delete subj-del locally twice (simulating coordinator replay) and verify TASK:DELETE survives idempotently.
+    await repo.commitMutation({
+      resourceType: 'SUBJECT',
+      resourceId: 'subj-del',
+      value: { id: 'subj-del', name: 'Delete Me' },
+      version: 2,
+      deletedAt: now,
+      mutation: mutation('SUBJECT', 'subj-del', 'DELETE'),
+    })
+    await repo.tombstoneSubjectChildren('subj-del', now)
+    await repo.tombstoneSubjectChildren('subj-del', now)
+
+    const nativeInSubj = await repo.read('TASK', 'task-already-in-subj')
+    const movedInTask = await repo.read('TASK', 'task-moved-in')
+    assert.ok(nativeInSubj?.deletedAt)
+    assert.equal(nativeInSubj?.syncStatus, 'synced')
+    assert.ok(movedInTask?.deletedAt)
+    assert.equal(movedInTask?.syncStatus, 'pending')
+
+    const unresolved = await repo.listUnresolved()
+    const taskDeletes = unresolved.filter((m) => m.resourceType === 'TASK')
+    assert.equal(taskDeletes.length, 1)
+    assert.equal(taskDeletes[0].resourceId, 'task-moved-in')
+    assert.equal(taskDeletes[0].mutationType, 'DELETE')
+    assert.equal(taskDeletes[0].baseVersion, 1)
+
+    const claimedDelete = await repo.claimPending(10)
+    assert.equal(claimedDelete.find((m) => m.resourceId === 'task-moved-in')?.payload._localSyncedSubjectId, undefined)
+
+    const ordered = orderMutationsForPush(unresolved)
+    assert.deepEqual(ordered.map((m) => `${m.resourceType}:${m.mutationType}`), [
+      'TASK:DELETE',
+      'SUBJECT:DELETE',
+    ])
+  } finally {
+    sql.close()
+  }
+})
+
+test('tombstoneSubjectChildren handles pre-move edits, move+manual delete, inflight move chaining, and useSubjectStore.deleteSubject replay (T-F3)', async () => {
+  const { createPinia, disposePinia, setActivePinia } = await import('pinia')
+  const { useAuthStore } = await import('../src/store/useAuthStore.ts')
+  const { useSubjectStore } = await import('../src/store/useSubjectStore.ts')
+  const { useSyncStore } = await import('../src/store/useSyncStore.ts')
+  const { localDb, getLocalRepository } = await import('../src/services/localDb.ts')
+
+  const sql = await createTestSqlDatabase()
+  let pinia = null
+  try {
+    const repo = new LocalRepository('user-t-f3-edge', 'dev-t-f3-edge', { sql, now: () => now })
+    await repo.upsert('SUBJECT', 'subj-orig', { id: 'subj-orig', name: 'Original' }, { version: 1, syncStatus: 'synced' })
+    await repo.upsert('SUBJECT', 'subj-target', { id: 'subj-target', name: 'Target' }, { version: 2, syncStatus: 'synced' })
+    await repo.upsert('TASK', 'task-edit-then-move', {
+      id: 'task-edit-then-move',
+      subjectId: 'subj-orig',
+      title: 'Initial',
+    }, { version: 4, syncStatus: 'synced' })
+    await repo.upsert('TASK', 'task-move-then-del', {
+      id: 'task-move-then-del',
+      subjectId: undefined,
+      title: 'Move Then Manual Delete',
+    }, { version: 5, syncStatus: 'synced' })
+    await repo.upsert('TASK', 'task-inflight-move', {
+      id: 'task-inflight-move',
+      subjectId: 'subj-orig',
+      title: 'Inflight Move',
+    }, { version: 6, syncStatus: 'synced' })
+
+    // 1. Move task into subj-target and mark ONLY this UPDATE inflight before subj-target is deleted.
+    await repo.commitMutation({
+      resourceType: 'TASK',
+      resourceId: 'task-inflight-move',
+      value: { id: 'task-inflight-move', subjectId: 'subj-target', title: 'Inflight Move', version: 6 },
+      version: 6,
+      deletedAt: null,
+      mutation: {
+        clientMutationId: 'mut-inflight-move',
+        resourceType: 'TASK',
+        resourceId: 'task-inflight-move',
+        mutationType: 'UPDATE',
+        baseVersion: 6,
+        payload: { baseVersion: 6, subjectId: 'subj-target', title: 'Inflight Move' },
+        createdAt: now,
+      },
+    })
+    const claimedInflight = await repo.claimPending(10)
+    assert.deepEqual(claimedInflight.map((m) => m.clientMutationId), ['mut-inflight-move'])
+
+    // 2. Edit non-subjectId field first (syncStatus becomes 'pending'), then move into subj-target.
+    await repo.commitMutation({
+      resourceType: 'TASK',
+      resourceId: 'task-edit-then-move',
+      value: { id: 'task-edit-then-move', subjectId: 'subj-orig', title: 'Renamed Offline', version: 4 },
+      version: 4,
+      deletedAt: null,
+      mutation: {
+        clientMutationId: 'mut-rename-first',
+        resourceType: 'TASK',
+        resourceId: 'task-edit-then-move',
+        mutationType: 'UPDATE',
+        baseVersion: 4,
+        payload: { baseVersion: 4, subjectId: 'subj-orig', title: 'Renamed Offline' },
+        createdAt: now,
+      },
+    })
+    await repo.commitMutation({
+      resourceType: 'TASK',
+      resourceId: 'task-edit-then-move',
+      value: { id: 'task-edit-then-move', subjectId: 'subj-target', title: 'Renamed Offline', version: 4 },
+      version: 4,
+      deletedAt: null,
+      mutation: {
+        clientMutationId: 'mut-move-second',
+        resourceType: 'TASK',
+        resourceId: 'task-edit-then-move',
+        mutationType: 'UPDATE',
+        baseVersion: 4,
+        payload: { baseVersion: 4, subjectId: 'subj-target', title: 'Renamed Offline' },
+        createdAt: '2026-10-02T00:00:01Z',
+      },
+    })
+
+    // 3. Move standalone task into subj-target, then manually delete task offline before deleting subj-target.
+    await repo.commitMutation({
+      resourceType: 'TASK',
+      resourceId: 'task-move-then-del',
+      value: { id: 'task-move-then-del', subjectId: 'subj-target', title: 'Move Then Manual Delete', version: 5 },
+      version: 5,
+      deletedAt: null,
+      mutation: {
+        clientMutationId: 'mut-move-before-del',
+        resourceType: 'TASK',
+        resourceId: 'task-move-then-del',
+        mutationType: 'UPDATE',
+        baseVersion: 5,
+        payload: { baseVersion: 5, subjectId: 'subj-target', title: 'Move Then Manual Delete' },
+        createdAt: now,
+      },
+    })
+    await repo.commitMutation({
+      resourceType: 'TASK',
+      resourceId: 'task-move-then-del',
+      value: { id: 'task-move-then-del', subjectId: 'subj-target', title: 'Move Then Manual Delete', version: 5 },
+      version: 5,
+      deletedAt: now,
+      mutation: {
+        clientMutationId: 'mut-manual-del',
+        resourceType: 'TASK',
+        resourceId: 'task-move-then-del',
+        mutationType: 'DELETE',
+        baseVersion: 5,
+        payload: { id: 'task-move-then-del' },
+        createdAt: '2026-10-02T00:00:02Z',
+      },
+    })
+
+    await repo.tombstoneSubjectChildren('subj-target', now)
+    // Replay once more to guarantee inflight + chained DELETE remain intact
+    await repo.tombstoneSubjectChildren('subj-target', now)
+
+    const unresolvedAfterCascade = await repo.listUnresolved('TASK')
+    const editMoveDel = unresolvedAfterCascade.find((m) => m.resourceId === 'task-edit-then-move')
+    assert.equal(editMoveDel?.mutationType, 'DELETE')
+    assert.equal(editMoveDel?.baseVersion, 4)
+
+    const manualDel = unresolvedAfterCascade.find((m) => m.resourceId === 'task-move-then-del')
+    assert.equal(manualDel?.mutationType, 'DELETE')
+    assert.equal(manualDel?.baseVersion, 5)
+
+    const inflightChain = unresolvedAfterCascade.filter((m) => m.resourceId === 'task-inflight-move')
+    assert.equal(inflightChain.length, 2)
+    assert.equal(inflightChain[0].status, 'inflight')
+    assert.equal(inflightChain[1].status, 'pending')
+    assert.equal(inflightChain[1].mutationType, 'DELETE')
+    assert.equal(inflightChain[1].baseVersion, 6)
+
+    // Settling the inflight move UPDATE as APPLIED must advance the chained DELETE baseVersion from 6 -> 7.
+    const settled = await repo.settleMutation({
+      clientMutationId: 'mut-inflight-move',
+      resourceType: 'TASK',
+      resourceId: 'task-inflight-move',
+      mutationType: 'UPDATE',
+      status: 'applied',
+      remoteVersion: 7,
+      remoteValue: { id: 'task-inflight-move', subjectId: 'subj-target', title: 'Inflight Move', version: 7, deletedAt: null },
+    })
+    assert.equal(settled, true)
+    const promotedDelete = (await repo.listUnresolved('TASK')).find((m) => m.resourceId === 'task-inflight-move')
+    assert.equal(promotedDelete?.mutationType, 'DELETE')
+    assert.equal(promotedDelete?.baseVersion, 7)
+
+    // 4. End-to-end useSubjectStore.deleteSubject replay (triggers SubjectDeletionCoordinator + projection change replay).
+    await localDb.init()
+    pinia = createPinia()
+    setActivePinia(pinia)
+    const authStore = useAuthStore()
+    authStore.setSession({
+      user: { id: 'subj-store-t-f3-user', email: 'subj-tf3@example.test' },
+      tokens: { accessToken: 'tok-tf3', refreshToken: 'ref-tf3' },
+      sessionId: 'sess-tf3',
+      serverDeviceId: 'dev-tf3',
+    })
+    useSyncStore().requestBackgroundSync = () => undefined
+
+    const storeRepo = await getLocalRepository('subj-store-t-f3-user', 'dev-tf3')
+    await storeRepo.upsert('SUBJECT', 'subj-real-del', { id: 'subj-real-del', name: 'RealDel' }, { version: 1, syncStatus: 'synced' })
+    await storeRepo.upsert('TASK', 'task-real-moved', {
+      id: 'task-real-moved',
+      subjectId: undefined,
+      title: 'Moved Standalone',
+    }, { version: 2, syncStatus: 'synced' })
+    await storeRepo.commitMutation({
+      resourceType: 'TASK',
+      resourceId: 'task-real-moved',
+      value: { id: 'task-real-moved', subjectId: 'subj-real-del', title: 'Moved Standalone', version: 2 },
+      version: 2,
+      deletedAt: null,
+      mutation: {
+        clientMutationId: 'mut-real-move',
+        resourceType: 'TASK',
+        resourceId: 'task-real-moved',
+        mutationType: 'UPDATE',
+        baseVersion: 2,
+        payload: { baseVersion: 2, subjectId: 'subj-real-del', title: 'Moved Standalone' },
+        createdAt: now,
+      },
+    })
+
+    const subjectStore = useSubjectStore()
+    await subjectStore.loadSubjects()
+    await subjectStore.deleteSubject('subj-real-del')
+
+    const persistedDelete = (await storeRepo.listPending('TASK')).find((m) => m.resourceId === 'task-real-moved')
+    assert.equal(persistedDelete?.mutationType, 'DELETE')
+    assert.equal(persistedDelete?.baseVersion, 2)
+  } finally {
+    if (pinia) disposePinia(pinia)
+    sql.close()
+  }
+})

@@ -20,6 +20,7 @@
         <input
           ref="nameInputRef"
           v-model="form.name"
+          maxlength="240"
           class="modal-form-input"
           :placeholder="t({ 'zh-CN': '请输入学习或专注任务名称...', en: 'Enter a study or focus task…', ja: '学習・集中タスクの名前を入力…' })"
           autofocus
@@ -256,9 +257,22 @@ const resolvedSubjects = computed<TaskSubjectItem[]>(() => {
   return props.subjects || subjectStore.subjects
 })
 
+function normalizeDialogText(value: string): string {
+  return value.replace(/^[\u0000-\u0020\s]+|[\u0000-\u0020\s]+$/g, '')
+}
+
 const isSubmitEnabled = computed(() => {
   const effectiveSubjectId = props.fixedSubjectId || form.subjectId
-  return !props.saving && form.name.trim().length > 0 && effectiveSubjectId.length > 0
+  const trimmedName = normalizeDialogText(form.name)
+  return (
+    !props.saving
+    && trimmedName.length > 0
+    && trimmedName.length <= 240
+    && !form.name.includes('\0')
+    && form.desc.length <= 4000
+    && !form.desc.includes('\0')
+    && effectiveSubjectId.length > 0
+  )
 })
 
 const currentDurationIndex = computed(() => {
@@ -401,7 +415,7 @@ const handleSubmit = () => {
     : dueAt
 
   emit('submit', {
-    name: form.name.trim(),
+    name: normalizeDialogText(form.name),
     subjectId: effectiveSubjectId,
     subjectName,
     duration: form.duration,

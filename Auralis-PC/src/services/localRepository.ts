@@ -28,6 +28,7 @@ import {
 } from '@/services/localSchema'
 import { DOCUMENT_JOB_PHASES, type CreateDocumentProcessingJobInput, type DocumentJobPhase, type DocumentJobTransitionOptions, type DocumentProcessingJob } from '@/types/documentProcessing'
 import { withLocalAssetLifecycleLock } from '@/services/localAssetLifecycleLock'
+import { uuidv7 } from '@/utils/uuid'
 
 export type LocalResourceKey = { resourceType: string; resourceId: string }
 
@@ -182,6 +183,13 @@ function mutationOrder(left: LocalMutation, right: LocalMutation): number {
   return left.createdAt.localeCompare(right.createdAt) || left.clientMutationId.localeCompare(right.clientMutationId)
 }
 
+function readOwnedSubjectId(value: unknown): string | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const record = value as Record<string, unknown>
+  const raw = typeof record.subjectId === 'string' ? record.subjectId.trim() : ''
+  return raw || null
+}
+
 function prepareCrudMutation(mutation: LocalMutation, queue: LocalMutation[], checkedLocalVersion: boolean): LocalMutation {
   const referencedIds = new Set(queue.map((item) => item.payload._localCrudPredecessor))
   const tail = queue.filter((item) => !referencedIds.has(item.clientMutationId))
@@ -192,8 +200,23 @@ function prepareCrudMutation(mutation: LocalMutation, queue: LocalMutation[], ch
     && (tail.mutationType === 'CREATE' && mutation.mutationType === 'UPDATE'
       || tail.mutationType === 'UPDATE' && ['UPDATE', 'DELETE'].includes(mutation.mutationType))) {
     if ('baseVersion' in mutation.payload) mutation.payload.baseVersion = tail.baseVersion
-    return { ...tail, mutationType: tail.mutationType === 'CREATE' ? 'CREATE' : mutation.mutationType,
-      payload: { ...mutation.payload, _localCrudPredecessor: tail.payload._localCrudPredecessor } }
+    const syncedSubjectId = tail.payload._localSyncedSubjectId !== undefined
+      ? tail.payload._localSyncedSubjectId
+      : mutation.payload._localSyncedSubjectId
+    const syncedSubjectPatch = tail.mutationType !== 'CREATE'
+      && ['UPDATE', 'DELETE'].includes(mutation.mutationType)
+      && syncedSubjectId !== undefined
+      ? { _localSyncedSubjectId: syncedSubjectId }
+      : {}
+    return {
+      ...tail,
+      mutationType: tail.mutationType === 'CREATE' ? 'CREATE' : mutation.mutationType,
+      payload: {
+        ...mutation.payload,
+        ...syncedSubjectPatch,
+        _localCrudPredecessor: tail.payload._localCrudPredecessor,
+      },
+    }
   }
   // Presence marks a request as never claimed. A reference records local commit order, even within one clock tick.
   mutation.payload._localCrudPredecessor = tail?.clientMutationId ?? null
@@ -336,6 +359,14 @@ function projectCrudSettlement(
     && item.payload._localCrudPredecessor === mutation.clientMutationId && item.baseVersion === mutation.baseVersion)
   if (!resource || resource.version !== mutation.baseVersion || !successor) return { resource }
   advanceCrudVersion(successor, resource, version)
+  if (successor.mutationType === 'UPDATE' && successor.payload._localSyncedSubjectId !== undefined) {
+    const settledSubjectId = readOwnedSubjectId(value)
+    if (settledSubjectId === readOwnedSubjectId(resource.value)) {
+      delete successor.payload._localSyncedSubjectId
+    } else {
+      successor.payload._localSyncedSubjectId = settledSubjectId
+    }
+  }
   return { resource, successor }
 }
 
@@ -729,11 +760,6 @@ export class LocalRepository {
     if (!subjectId.trim()) throw new Error('SUBJECT_ID_REQUIRED')
     const directChildTypes = new Set(['SOURCE', 'KNOWLEDGE_BLOCK', 'TASK', 'NOTE'])
     const endpointKey = (resourceType: string, resourceId: string): string => `${resourceType}\u0000${resourceId}`
-    const ownedSubjectId = (value: unknown): string | null => {
-      if (!value || typeof value !== 'object' || Array.isArray(value)) return null
-      const record = value as Record<string, unknown>
-      return typeof record.subjectId === 'string' ? record.subjectId : null
-    }
     const relationTouchesEndpoints = (value: unknown, endpoints: ReadonlySet<string>): boolean => {
       if (!value || typeof value !== 'object' || Array.isArray(value)) return false
       const record = value as Record<string, unknown>
@@ -745,7 +771,7 @@ export class LocalRepository {
     }
     const selectImpactedEntities = <T extends LocalEntity<unknown>>(entities: T[]): T[] => {
       const directChildren = entities.filter((entity) =>
-        directChildTypes.has(entity.resourceType) && ownedSubjectId(entity.value) === subjectId)
+        directChildTypes.has(entity.resourceType) && readOwnedSubjectId(entity.value) === subjectId)
       const deletedEndpoints = new Set<string>([endpointKey('SUBJECT', subjectId)])
       for (const child of directChildren) {
         deletedEndpoints.add(endpointKey(child.resourceType, child.id))
@@ -775,11 +801,69 @@ export class LocalRepository {
         ...reviewStateRows.map((row) => row.knowledge_block_id).filter(Boolean),
       ]))
       for (const entity of impacted) {
-        await tombstoneStructuredResource(database, this.userId, entity.resourceType, entity.id, deletedAt, 'synced')
-        await database.execute(
-          `DELETE FROM local_mutations WHERE user_id = $1 AND resource_type = $2 AND resource_id = $3`,
+        const entityMutationRows = await database.select<LocalMutationRow>(
+          `SELECT client_mutation_id, user_id, resource_type, resource_id, mutation_type, base_version,
+                  payload, status, created_at, error, in_flight_at, remote_payload, remote_version
+           FROM local_mutations
+           WHERE user_id = $1 AND resource_type = $2 AND resource_id = $3
+             AND status IN ('pending', 'inflight')
+           ORDER BY created_at ASC, client_mutation_id ASC`,
           [this.userId, entity.resourceType, entity.id],
         )
+        const entityMutations = entityMutationRows.map(mutationFromRow)
+        const hasUnpushedCreate = entityMutations.some((mutation) => mutation.mutationType === 'CREATE')
+        const trackedMoveSource = !hasUnpushedCreate
+          ? entityMutations.find((mutation) =>
+            (mutation.mutationType === 'UPDATE' || mutation.mutationType === 'DELETE')
+            && mutation.payload._localSyncedSubjectId !== undefined
+            && mutation.payload._localSyncedSubjectId !== subjectId)
+          : undefined
+        if (trackedMoveSource) {
+          // Synced resources moved locally into the deleted subject still belong to
+          // another/null subject on the server, so deleting the subject will not cascade them remotely.
+          const existingDelete = entityMutations.find((mutation) =>
+            mutation.mutationType === 'DELETE'
+            && mutation.payload._localSyncedSubjectId !== undefined
+            && mutation.payload._localSyncedSubjectId !== subjectId)
+          if (existingDelete) {
+            if (entity.deletedAt === null || entity.syncStatus !== 'pending') {
+              await tombstoneStructuredResource(database, this.userId, entity.resourceType, entity.id, deletedAt, 'pending')
+            }
+            continue
+          }
+          await tombstoneStructuredResource(database, this.userId, entity.resourceType, entity.id, deletedAt, 'pending')
+          const inflightMutation = entityMutations.find((mutation) => mutation.status === 'inflight')
+          await database.execute(
+            `DELETE FROM local_mutations
+             WHERE user_id = $1 AND resource_type = $2 AND resource_id = $3
+               AND status IN ('pending', 'conflict', 'error')`,
+            [this.userId, entity.resourceType, entity.id],
+          )
+          await database.execute(
+            `INSERT INTO local_mutations
+              (client_mutation_id, user_id, resource_type, resource_id, mutation_type, base_version, payload, status, created_at)
+             VALUES ($1, $2, $3, $4, 'DELETE', $5, $6, 'pending', $7)`,
+            [
+              uuidv7(),
+              this.userId,
+              entity.resourceType,
+              entity.id,
+              (inflightMutation ?? trackedMoveSource).baseVersion,
+              JSON.stringify({
+                id: entity.id,
+                _localCrudPredecessor: inflightMutation ? inflightMutation.clientMutationId : null,
+                _localSyncedSubjectId: trackedMoveSource.payload._localSyncedSubjectId,
+              }),
+              deletedAt,
+            ],
+          )
+        } else {
+          await tombstoneStructuredResource(database, this.userId, entity.resourceType, entity.id, deletedAt, 'synced')
+          await database.execute(
+            `DELETE FROM local_mutations WHERE user_id = $1 AND resource_type = $2 AND resource_id = $3`,
+            [this.userId, entity.resourceType, entity.id],
+          )
+        }
       }
       // Historical review_lifecycle_reviews / review_lifecycle_commands are intentionally retained
       // for weekly/all-time stats parity with the server; only active states are deleted and
@@ -864,6 +948,31 @@ export class LocalRepository {
           deletedAt: input.deletedAt,
           syncStatus: 'pending',
           value: clone(input.value),
+        }
+        if ((mutation.mutationType === 'UPDATE' || mutation.mutationType === 'DELETE') && existing) {
+          const queueRows = await database.select<LocalMutationRow>(
+            `SELECT client_mutation_id, user_id, resource_type, resource_id, mutation_type, base_version,
+                    payload, status, created_at, error, in_flight_at, remote_payload, remote_version
+             FROM local_mutations
+             WHERE user_id = $1 AND resource_type = $2 AND resource_id = $3
+               AND status IN ('pending', 'inflight', 'conflict', 'error')
+             ORDER BY created_at ASC, client_mutation_id ASC`,
+            [this.userId, input.resourceType, input.resourceId],
+          )
+          const existingQueue = queueRows.map(mutationFromRow)
+          const hasUnpushedCreate = existingQueue.some((item) => item.mutationType === 'CREATE')
+          if (!hasUnpushedCreate) {
+            const priorTracked = existingQueue.find((item) => item.payload._localSyncedSubjectId !== undefined)
+            if (priorTracked) {
+              mutation.payload._localSyncedSubjectId = priorTracked.payload._localSyncedSubjectId
+            } else if (mutation.mutationType === 'UPDATE') {
+              const previousSubjectId = readOwnedSubjectId(existing.value)
+              const nextSubjectId = readOwnedSubjectId(entity.value)
+              if (previousSubjectId !== nextSubjectId) {
+                mutation.payload._localSyncedSubjectId = previousSubjectId
+              }
+            }
+          }
         }
         if (existingRaw && existing && isOwnReceiptBaseline(existing, input, mutation)) {
           // An edit captured before ACK may wait for this write boundary. Only a matching local receipt can supply its baseline.
@@ -1006,7 +1115,13 @@ export class LocalRepository {
           [claimedAt, JSON.stringify(mutation.payload), this.userId, mutation.clientMutationId],
         )
       }
-      return claimed.map((mutation) => ({ ...mutation, status: 'inflight' as const }))
+      return claimed.map((mutation) => {
+        if (mutation.payload._localSyncedSubjectId === undefined) {
+          return { ...mutation, status: 'inflight' as const }
+        }
+        const { _localSyncedSubjectId: _omitted, ...publicPayload } = mutation.payload
+        return { ...mutation, status: 'inflight' as const, payload: publicPayload }
+      })
     })
   }
 

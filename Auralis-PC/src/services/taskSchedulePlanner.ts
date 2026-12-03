@@ -5,10 +5,20 @@ export const TIMELINE_SLOT_MINUTES = 30
 export const WEEK_HOUR_HEIGHT = 60
 export const WEEK_SNAP_MINUTES = 15
 export const WEEK_DAY_END_MINUTES = 24 * 60
+export const MIN_TASK_DURATION_MINUTES = 5
+export const MAX_TASK_DURATION_MINUTES = 480
+
+export function trimTaskText(value: string): string {
+  return value.replace(/^[\u0000-\u0020\s]+|[\u0000-\u0020\s]+$/g, '')
+}
 
 export type PlannerLocale = 'zh-CN' | 'en' | 'ja'
 
-const WEEKDAY_NAMES_MON_FIRST = ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
+const WEEKDAY_NAMES_MON_FIRST_BY_LOCALE: Record<PlannerLocale, readonly string[]> = {
+  'zh-CN': ['周一', '周二', '周三', '周四', '周五', '周六', '周日'],
+  en: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'],
+  ja: ['月', '火', '水', '木', '金', '土', '日'],
+}
 const WEEKDAY_NAMES_SUN_FIRST_BY_LOCALE: Record<PlannerLocale, readonly string[]> = {
   'zh-CN': ['周日', '周一', '周二', '周三', '周四', '周五', '周六'],
   en: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'],
@@ -64,9 +74,14 @@ export function startOfWeekMonday(date: Date): Date {
   return result
 }
 
-export function getWeekDays(anchorDate: Date, today = new Date()): WeekDayInfo[] {
+export function getWeekDays(
+  anchorDate: Date,
+  today = new Date(),
+  targetLocale: PlannerLocale = 'zh-CN',
+): WeekDayInfo[] {
   const monday = startOfWeekMonday(anchorDate)
   const todayKey = dateKeyFromLocalDate(today)
+  const weekdays = WEEKDAY_NAMES_MON_FIRST_BY_LOCALE[targetLocale] ?? WEEKDAY_NAMES_MON_FIRST_BY_LOCALE['zh-CN']
   return Array.from({ length: 7 }, (_, index) => {
     const date = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + index)
     const dateKey = dateKeyFromLocalDate(date)
@@ -74,7 +89,7 @@ export function getWeekDays(anchorDate: Date, today = new Date()): WeekDayInfo[]
       dateKey,
       date,
       dayOfWeek: date.getDay(),
-      weekdayLabel: WEEKDAY_NAMES_MON_FIRST[index],
+      weekdayLabel: weekdays[index],
       dayNum: date.getDate(),
       monthNum: date.getMonth() + 1,
       isToday: dateKey === todayKey,
@@ -107,7 +122,7 @@ export function formatDateTimeRangeSummary(
 ): string {
   const start = new Date(startIso)
   if (Number.isNaN(start.getTime())) return ''
-  const effectiveDuration = Math.max(WEEK_SNAP_MINUTES, durationMinutes || 30)
+  const effectiveDuration = Math.max(MIN_TASK_DURATION_MINUTES, durationMinutes || 30)
   const end = new Date(start.getTime() + effectiveDuration * 60_000)
   const startDateKey = dateKeyFromLocalDate(start)
   const endDateKey = dateKeyFromLocalDate(end)
@@ -203,7 +218,7 @@ export function findNextFreeSlot(
   now = new Date(),
   searchDays = 14,
 ): { scheduledAt: string; durationMinutes: number } {
-  const effectiveDuration = Math.max(WEEK_SNAP_MINUTES, durationMinutes || 30)
+  const effectiveDuration = Math.max(MIN_TASK_DURATION_MINUTES, durationMinutes || 30)
   const occupied = tasks
     .filter((task) => task.scheduledAt && task.status !== 'cancelled' && task.status !== 'CANCELLED')
     .map((task) => {
@@ -263,16 +278,21 @@ export function parseDateKeyToLocalDate(dateKey: string): Date | null {
   return candidate
 }
 
-export function getSingleDayInfo(anchorDate: Date, today = new Date()): WeekDayInfo {
+export function getSingleDayInfo(
+  anchorDate: Date,
+  today = new Date(),
+  targetLocale: PlannerLocale = 'zh-CN',
+): WeekDayInfo {
   const date = new Date(anchorDate.getFullYear(), anchorDate.getMonth(), anchorDate.getDate(), 12, 0, 0, 0)
   const dayOfWeek = date.getDay()
   const monFirstIndex = dayOfWeek === 0 ? 6 : dayOfWeek - 1
   const dateKey = dateKeyFromLocalDate(date)
+  const weekdays = WEEKDAY_NAMES_MON_FIRST_BY_LOCALE[targetLocale] ?? WEEKDAY_NAMES_MON_FIRST_BY_LOCALE['zh-CN']
   return {
     dateKey,
     date,
     dayOfWeek,
-    weekdayLabel: WEEKDAY_NAMES_MON_FIRST[monFirstIndex],
+    weekdayLabel: weekdays[monFirstIndex],
     dayNum: date.getDate(),
     monthNum: date.getMonth() + 1,
     isToday: dateKey === dateKeyFromLocalDate(today),
@@ -321,7 +341,7 @@ export function findFirstFreeSlotOnDate(
   const todayKey = dateKeyFromLocalDate(now)
   if (dateKey < todayKey) return null
 
-  const effectiveDuration = Math.max(WEEK_SNAP_MINUTES, durationMinutes || 30)
+  const effectiveDuration = Math.max(MIN_TASK_DURATION_MINUTES, durationMinutes || 30)
   const earliestMin = dateKey === todayKey
     ? Math.ceil((now.getHours() * 60 + now.getMinutes() + (now.getSeconds() > 0 || now.getMilliseconds() > 0 ? 1 : 0)) / WEEK_SNAP_MINUTES) * WEEK_SNAP_MINUTES
     : 9 * 60

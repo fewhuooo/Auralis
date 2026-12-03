@@ -1061,3 +1061,98 @@ test('concurrent loadLocalTasks resolves superseded calls with the newer scope l
     }
   }
 })
+
+test('useTaskStore.persistOffline propagates receipt-advanced version into Pinia and coalesces rapid post-ACK edits (T-F1) and rejects invalid length/NUL fields (T-F2)', async () => {
+  const { runSyncCycle } = await import('../src/services/syncCycle.ts')
+  const { publishProjectionChange } = await import('../src/services/localProjectionEvents.ts')
+  const taskId = 'task-rapid-post-ack'
+  const initialDto = {
+    id: taskId,
+    subjectId: null,
+    title: 'Initial Task',
+    description: '',
+    status: 'TODO',
+    scheduledAt: null,
+    dueAt: null,
+    durationMinutes: 30,
+    location: null,
+    sortKey: '',
+    version: 0,
+    createdAt: '2026-10-01T00:00:00.000Z',
+    updatedAt: '2026-10-01T00:00:00.000Z',
+    deletedAt: null,
+  }
+  const fixture = await createTaskStoreFixture([initialDto])
+  try {
+    await fixture.taskStore.loadLocalTasks()
+
+    // Edit 1 commits v0 -> v1 locally.
+    await fixture.repository.saveCursor('cursor-0', false)
+    await fixture.taskStore.updateTaskDetails(taskId, { title: 'Edit 1' })
+    const firstPending = await fixture.repository.listPending('TASK')
+    assert.equal(firstPending.length, 1)
+
+    // Sync ACKs Edit 1 -> SQLite version advances to 1, but suppress Pinia reload so allTasks still shows version 0.
+    const api = {
+      async pushChanges(request) {
+        return {
+          results: request.mutations.map((m) => ({
+            clientMutationId: m.clientMutationId,
+            decision: 'APPLIED',
+            resourceType: m.resourceType,
+            resourceId: m.resourceId,
+            mutationType: m.mutationType,
+            version: 1,
+            current: { ...initialDto, title: 'Edit 1', version: 1 },
+          })),
+        }
+      },
+      async pullChanges() {
+        return { changes: [], nextCursor: 'cursor-1', hasMore: false, resetRequired: false }
+      },
+      async getSnapshot() {
+        throw new Error('UNEXPECTED_SNAPSHOT')
+      },
+    }
+    await runSyncCycle({ repository: fixture.repository, api, serverDeviceId: 'dev-t1' })
+    assert.equal(fixture.taskStore.allTasks.find((t) => t.id === taskId)?.version, 0, 'Pinia has not reloaded yet')
+
+    // Edit 2 commits while Pinia still holds v0 -> SQLite advances baseline to v1 and Pinia MUST receive v1.
+    await fixture.taskStore.updateTaskDetails(taskId, { title: 'Edit 2' })
+    assert.equal(fixture.taskStore.allTasks.find((t) => t.id === taskId)?.version, 1)
+
+    // Edit 3 commits before sync runs -> MUST coalesce cleanly onto Edit 2 with baseVersion 1 (never regressing SQLite version).
+    await fixture.taskStore.updateTaskDetails(taskId, { title: 'Edit 3' })
+    const coalescedPending = await fixture.repository.listPending('TASK')
+    assert.equal(coalescedPending.length, 1)
+    assert.equal(coalescedPending[0].baseVersion, 1)
+    assert.equal((await fixture.repository.read('TASK', taskId))?.version, 1)
+    assert.equal(fixture.taskStore.allTasks.find((t) => t.id === taskId)?.title, 'Edit 3')
+
+    // T-F2: client-side field limits & NUL rejection prevent poisoned outbox entries.
+    const mutationCountBefore = (await fixture.repository.listUnresolved('TASK')).length
+    await assert.rejects(() => fixture.taskStore.addTask({ title: 'A'.repeat(241) }), /240/)
+    await assert.rejects(() => fixture.taskStore.addTask({ title: 'Valid', description: 'B'.repeat(4001) }), /4000/)
+    await assert.rejects(() => fixture.taskStore.addTask({ title: 'Valid', location: 'C'.repeat(201) }), /200/)
+    await assert.rejects(() => fixture.taskStore.addTask({ title: 'Bad\u0000Title' }), /NUL|非法/)
+    await assert.rejects(() => fixture.taskStore.updateTaskDetails(taskId, { title: 'D'.repeat(241) }), /240/)
+    await assert.rejects(() => fixture.taskStore.updateTaskDetails(taskId, { title: '\u0001' }), /Title|标题/)
+    await assert.rejects(() => fixture.taskStore.updateTaskDetails(taskId, { title: '  \u0007  ' }), /Title|标题/)
+    await assert.rejects(() => fixture.taskStore.updateTaskDetails(taskId, { description: 'E\u0000F' }), /NUL|非法/)
+    await assert.rejects(() => fixture.taskStore.updateTaskDetails(taskId, { location: 'Room\u00001' }), /NUL|非法/)
+    assert.equal((await fixture.repository.listUnresolved('TASK')).length, mutationCountBefore)
+
+    await fixture.taskStore.updateTaskDetails(taskId, { title: '\u0001Clean C0 Title\u0007', location: '\u0002Room 101\u0003' })
+    const updatedTask = fixture.taskStore.allTasks.find((t) => t.id === taskId)
+    assert.equal(updatedTask?.title, 'Clean C0 Title')
+    assert.equal(updatedTask?.location, 'Room 101')
+
+    // Silence unused import warning cleanly if publishProjectionChange wasn't needed
+    assert.equal(typeof publishProjectionChange, 'function')
+  } finally {
+    if (activeFixturePinia) {
+      disposePinia(activeFixturePinia)
+      activeFixturePinia = null
+    }
+  }
+})

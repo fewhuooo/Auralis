@@ -2467,3 +2467,205 @@ test('Timeline opens task edit popover from ?taskId= after sharing initial fetch
   assert.equal(staleFixture.page.popoverVisible.value, false)
   assert.equal(staleFixture.route.query.taskId, 'task-stale-1')
 })
+
+test('Timeline tracks live popoverTask across updates/deletion (T-F4), preserves 5..14m & caps resize at 480m (T-F5), and localizes weekdays/overlap notice (T-F6)', async (t) => {
+  const { readFile } = await import('node:fs/promises')
+  const { parse, compileScript } = await import('@vue/compiler-sfc')
+  const { runInNewContext } = await import('node:vm')
+  const planner = await import('../src/services/taskSchedulePlanner.ts')
+  const { locale, setLocale, t: i18nT } = await import('../src/i18n.ts')
+
+  // T-F6: planner weekday localization across zh-CN / en / ja
+  const sampleSat = new Date(2026, 10, 14, 12, 0)
+  assert.deepEqual(planner.getWeekDays(sampleSat, sampleSat, 'zh-CN').map((d) => d.weekdayLabel), ['周一', '周二', '周三', '周四', '周五', '周六', '周日'])
+  assert.deepEqual(planner.getWeekDays(sampleSat, sampleSat, 'en').map((d) => d.weekdayLabel), ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'])
+  assert.deepEqual(planner.getWeekDays(sampleSat, sampleSat, 'ja').map((d) => d.weekdayLabel), ['月', '火', '水', '木', '金', '土', '日'])
+  assert.equal(planner.getSingleDayInfo(sampleSat, sampleSat, 'en').weekdayLabel, 'Sat')
+  assert.equal(planner.getSingleDayInfo(sampleSat, sampleSat, 'ja').weekdayLabel, '土')
+
+  // T-F6: TimelineDragConfirmModal renders locale-specific overlap notice without mixed Chinese fragments
+  const confirmSfc = await readFile(new URL('../src/components/timeline/TimelineDragConfirmModal.vue', import.meta.url), 'utf8')
+  const { content: confirmContent } = compileScript(parse(confirmSfc).descriptor, { id: 'confirm-modal-locale-test' })
+  const confirmJs = ts.transpileModule(confirmContent, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText
+  const confirmExports = {}
+  runInNewContext(confirmJs, {
+    exports: confirmExports,
+    require: (name) => ({
+      vue: { computed, defineComponent: (def) => def },
+      '@/i18n': { locale, t: i18nT },
+      '@tabler/icons-vue': {},
+      '@/components/modal/ModalShell.vue': {},
+    }[name] ?? {}),
+  })
+  const confirmScope = effectScope()
+  const prevLocale = locale.value
+  try {
+    setLocale('en')
+    const enVm = confirmScope.run(() => confirmExports.default.setup({
+      modelValue: true,
+      taskTitle: 'Target',
+      beforeSummary: 'Unscheduled',
+      afterSummary: '11/14 10:00–10:30',
+      overlappingTitles: ['Task A', 'Task B', 'Task C'],
+      saving: false,
+      errorMessage: '',
+    }, { expose() {}, emit() {} }))
+    assert.ok(enVm.overlapNotice.value.includes('and 1 more'))
+    assert.equal(/[「」、等项]/.test(enVm.overlapNotice.value), false)
+
+    setLocale('ja')
+    assert.ok(enVm.overlapNotice.value.includes('など計 3 件'))
+    assert.equal(enVm.overlapNotice.value.includes('等 3 项'), false)
+  } finally {
+    setLocale(prevLocale)
+    confirmScope.stop()
+  }
+
+  // T-F5: 10m tasks preserve actual duration in planner helpers & grid cards, while resize clamps at 480m
+  const tenMinStart = new Date(2026, 10, 14, 10, 0).toISOString()
+  assert.equal(planner.formatDateTimeRangeSummary(tenMinStart, 10, 'en'), '11/14 (Sat) 10:00–10:10')
+  const busyTenMin = { id: 'ten-1', title: '10m Sprint', status: 'scheduled', scheduledAt: tenMinStart, durationMinutes: 10 }
+  const nextSlot = planner.findFirstFreeSlotOnDate([busyTenMin], '2026-11-14', 10, new Date(2026, 10, 14, 9, 55))
+  assert.equal(nextSlot?.scheduledAt, tenMinStart.replace('10:00', '10:15').slice(0, 0) + new Date(2026, 10, 14, 10, 15).toISOString())
+  assert.equal(nextSlot?.durationMinutes, 10)
+  const globalSlot = planner.findNextFreeSlot([busyTenMin], 10, new Date(2026, 10, 14, 9, 55))
+  assert.equal(globalSlot.durationMinutes, 10)
+
+  // T-F4 & T-F5 on Timeline page setup
+  const tasksRef = ref([
+    busyTenMin,
+    {
+      id: 'long-sched',
+      title: 'Long Block',
+      status: 'scheduled',
+      scheduledAt: new Date(2026, 10, 15, 8, 0).toISOString(),
+      durationMinutes: 60,
+    },
+  ])
+  const { page, mockWindow } = await setupTimeline(t, {
+    currentNow: new Date(2026, 10, 13, 10, 0),
+    allTasks: tasksRef,
+  })
+
+  const satCards = page.positionedEventsByDay.value['2026-11-14'] ?? []
+  const tenCard = satCards.find((ev) => ev.id === 'ten-1')
+  assert.ok(tenCard)
+  assert.equal(tenCard.endMin - tenCard.startMin, 10, '10m card must keep 10m endMin instead of inflating to 15m')
+
+  // T-F5: drag bottom-resize past 8h caps at MAX_TASK_DURATION_MINUTES (480)
+  page.columnsContainerRef.value = {
+    getBoundingClientRect: () => ({ top: 0, left: 0, right: 700, bottom: 24 * 60, width: 700, height: 24 * 60 }),
+  }
+  const sunCard = (page.positionedEventsByDay.value['2026-11-15'] ?? []).find((ev) => ev.id === 'long-sched')
+  assert.ok(sunCard)
+  page.beginCardPointerAction(
+    { button: 0, clientX: 500, clientY: 9 * 60, currentTarget: { closest: () => ({ getBoundingClientRect: () => ({ top: 480, height: 60 }) }) } },
+    'resize-bottom',
+    sunCard,
+    '2026-11-15',
+  )
+  mockWindow.dispatchMouse('mousemove', { clientX: 500, clientY: 20 * 60, buttons: 1 })
+  mockWindow.dispatchMouse('mouseup', {})
+  assert.equal(page.dragConfirm.value.visible, true)
+  assert.equal(page.dragConfirm.value.targetDurationMinutes, 480, 'grid resize must not create > 480m schedules')
+  page.handleCancelScheduleChange()
+
+  // T-F4: popoverTask stays live with allTasks and auto-closes when task disappears while idle
+  page.openEditPopover(tasksRef.value[1])
+  assert.equal(page.popoverVisible.value, true)
+  assert.equal(page.popoverTask.value?.status, 'scheduled')
+  tasksRef.value = [
+    tasksRef.value[0],
+    { ...tasksRef.value[1], status: 'completed', title: 'Updated Status' },
+  ]
+  await nextTick()
+  assert.equal(page.popoverTask.value?.status, 'completed')
+  assert.equal(page.popoverTask.value?.title, 'Updated Status')
+
+  tasksRef.value = [tasksRef.value[0]]
+  await nextTick()
+  assert.equal(page.popoverVisible.value, false, 'deleting open popover task remotely must close popover when idle')
+
+  // T-F5: editing a legacy > 480m task in TimelineEventPopover must preserve its original 600m display duration without silent truncation,
+  // and saving unscheduled metadata without changing duration must succeed while editing duration to 500m is rejected.
+  const legacyPopover = await setupPopover(t, {
+    mode: 'edit',
+    task: {
+      id: 'legacy-600',
+      title: 'Legacy 10h Task',
+      status: 'scheduled',
+      scheduledAt: new Date(2026, 10, 15, 8, 0).toISOString(),
+      durationMinutes: 600,
+    },
+    currentNow: new Date(2026, 10, 13, 10, 0),
+  })
+  assert.equal(legacyPopover.vm.form.durationMinutes, 600)
+  assert.equal(legacyPopover.vm.form.endTime, '18:00')
+
+  const legacyUnscheduledPopover = await setupPopover(t, {
+    mode: 'edit',
+    task: {
+      id: 'legacy-unsched-600',
+      title: 'Legacy Unscheduled 10h',
+      status: 'pending',
+      durationMinutes: 600,
+    },
+    currentNow: new Date(2026, 10, 13, 10, 0),
+  })
+  legacyUnscheduledPopover.vm.form.title = 'Legacy Unscheduled Updated'
+  legacyUnscheduledPopover.vm.handleSubmit()
+  assert.equal(legacyUnscheduledPopover.vm.validationError.value, '')
+  assert.equal(legacyUnscheduledPopover.emitted.at(-1)?.payload.title, 'Legacy Unscheduled Updated')
+  assert.equal(legacyUnscheduledPopover.emitted.at(-1)?.payload.durationMinutes, 600)
+
+  legacyUnscheduledPopover.vm.form.durationMinutes = '500'
+  legacyUnscheduledPopover.vm.handleSubmit()
+  assert.match(legacyUnscheduledPopover.vm.validationError.value, /480/)
+
+  // T-F5: blank drag-create downward past 8h must pin originStartMin at 08:00 and cap end at 16:00 (480m)
+  page.beginBlankDragCreate({ button: 0, clientX: 500, clientY: 8 * 60, target: null }, '2026-11-15')
+  mockWindow.dispatchMouse('mousemove', { clientX: 500, clientY: 20 * 60, buttons: 1 })
+  mockWindow.dispatchMouse('mouseup', {})
+  assert.equal(page.popoverVisible.value, true)
+  assert.equal(page.popoverMode.value, 'create')
+  assert.equal(page.popoverPrefillStartMin.value, 8 * 60)
+  assert.equal(page.popoverPrefillDurationMin.value, 480)
+
+  // T-F4 & T-F2: busy failure after task deletion closes dangling edit popover; C0 control-only quick-add is ignored
+  let quickAddCalls = 0
+  let releaseRejectToggle
+  const busyTasksRef = ref([
+    {
+      id: 'busy-disappear',
+      title: 'Busy Task',
+      status: 'scheduled',
+      scheduledAt: new Date(2026, 10, 15, 10, 0).toISOString(),
+      durationMinutes: 60,
+    },
+  ])
+  const busyPage = await setupTimeline(t, {
+    currentNow: new Date(2026, 10, 13, 10, 0),
+    allTasks: busyTasksRef,
+    addTask: async () => { quickAddCalls += 1 },
+    updateTaskStatus: () => new Promise((_, reject) => { releaseRejectToggle = () => reject(new Error('Toggle failed')) }),
+  })
+  busyPage.page.openEditPopover(busyTasksRef.value[0])
+  assert.equal(busyPage.page.popoverVisible.value, true)
+  const togglePromise = busyPage.page.handleToggleComplete(busyTasksRef.value[0])
+  assert.equal(busyPage.page.isPopoverBusy.value, true)
+  busyTasksRef.value = []
+  await nextTick()
+  assert.equal(busyPage.page.popoverVisible.value, true, 'must stay open while busy')
+  assert.equal(busyPage.page.isPopoverBusy.value, true, 'must remain busy even if task vanishes mid-flight')
+  releaseRejectToggle()
+  await togglePromise
+  await nextTick()
+  assert.equal(busyPage.page.isPopoverBusy.value, false)
+  assert.equal(busyPage.page.popoverVisible.value, false, 'must close once busy settles with vanished task')
+
+  busyPage.page.quickAddTitle.value = '  \u0001  '
+  await busyPage.page.handleQuickAdd()
+  assert.equal(quickAddCalls, 0)
+})

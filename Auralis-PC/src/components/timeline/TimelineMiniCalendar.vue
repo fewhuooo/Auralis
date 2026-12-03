@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { IconChevronLeft, IconChevronRight } from '@tabler/icons-vue'
-import { locale } from '@/i18n'
+import { locale, t } from '@/i18n'
 import { dateKeyFromLocalDate, startOfWeekMonday } from '@/services/taskSchedulePlanner'
 
 const props = defineProps<{
@@ -108,7 +108,7 @@ function handleSelectDay(cell: CalendarCell): void {
         <button
           type="button"
           class="mini-cal-nav-btn"
-          :aria-label="locale === 'en' ? 'Previous month' : '上一月'"
+          :aria-label="t({ 'zh-CN': '上一月', en: 'Previous month', ja: '前の月' })"
           @click="shiftMonth(-1)"
         >
           <IconChevronLeft :size="14" stroke-width="2" />
@@ -116,7 +116,7 @@ function handleSelectDay(cell: CalendarCell): void {
         <button
           type="button"
           class="mini-cal-nav-btn"
-          :aria-label="locale === 'en' ? 'Next month' : '下一月'"
+          :aria-label="t({ 'zh-CN': '下一月', en: 'Next month', ja: '次の月' })"
           @click="shiftMonth(1)"
         >
           <IconChevronRight :size="14" stroke-width="2" />

@@ -704,6 +704,7 @@ const selectedWeekDays = computed(() =>
   getWeekDays(
     parseDateKeyToLocalDate(selectedDateKey.value) ?? taskStore.currentNow,
     taskStore.currentNow,
+    locale.value,
   ),
 )
 
