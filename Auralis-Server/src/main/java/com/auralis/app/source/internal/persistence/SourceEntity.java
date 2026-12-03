@@ -154,8 +154,10 @@ public class SourceEntity {
         if (rotateIngestionRevision) {
             this.ingestionRevision = UUID.randomUUID();
         }
-        this.safeErrorCode = null;
-        this.safeErrorDetail = null;
+        if (rotateIngestionRevision || nextIngestionStatus != SourceIngestionStatus.FAILED) {
+            this.safeErrorCode = null;
+            this.safeErrorDetail = null;
+        }
     }
 
     public void requestReingest(boolean requiresClientParsing) {

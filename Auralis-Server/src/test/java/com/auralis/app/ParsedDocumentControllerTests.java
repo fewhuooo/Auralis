@@ -150,7 +150,7 @@ class ParsedDocumentControllerTests {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(intentJson(UUID.randomUUID(), SHA256, 2048)))
                 .andExpect(status().isConflict())
-                .andExpect(jsonPath("$.code").value("MUTATION_REJECTED"));
+                .andExpect(jsonPath("$.code").value("INGESTION_REVISION_STALE"));
     }
 
     @Test

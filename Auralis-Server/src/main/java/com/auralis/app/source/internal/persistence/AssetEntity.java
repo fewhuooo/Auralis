@@ -48,6 +48,9 @@ public class AssetEntity {
     @Column(name = "completed_at")
     private Instant completedAt;
 
+    @Column(name = "object_deleted_at")
+    private Instant objectDeletedAt;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
@@ -115,6 +118,7 @@ public class AssetEntity {
     public String getSha256() { return sha256; }
     public AssetUploadStatus getUploadStatus() { return uploadStatus; }
     public Instant getCompletedAt() { return completedAt; }
+    public Instant getObjectDeletedAt() { return objectDeletedAt; }
     public Instant getCreatedAt() { return createdAt; }
     public Instant getUpdatedAt() { return updatedAt; }
 
@@ -136,6 +140,10 @@ public class AssetEntity {
 
     public void markOrphaned() {
         uploadStatus = AssetUploadStatus.ORPHANED;
+    }
+
+    public void markObjectDeleted() {
+        objectDeletedAt = Instant.now();
     }
 
     public void setSha256IfAbsent(String sha256) {

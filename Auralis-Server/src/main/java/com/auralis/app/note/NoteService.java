@@ -9,6 +9,7 @@ import com.auralis.app.shared.domain.ResourceDeletedEvent;
 import com.auralis.app.shared.domain.ResourceType;
 import com.auralis.app.shared.error.DomainException;
 import com.auralis.app.source.SourceService;
+import com.auralis.app.source.SourceSubjectChangedEvent;
 import com.auralis.app.subject.SubjectLockCoordinator;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.event.EventListener;
@@ -168,6 +169,26 @@ public class NoteService {
                     publishChange(event.userId(), result, "DELETE");
                     eventPublisher.publishEvent(new ResourceDeletedEvent(
                             event.userId(), ResourceType.NOTE, note.getId()));
+                });
+    }
+
+    @EventListener
+    @Transactional
+    public void onSourceSubjectChanged(SourceSubjectChangedEvent event) {
+        if (Objects.equals(event.oldSubjectId(), event.newSubjectId())) {
+            return;
+        }
+        noteRepository.findAllForUpdateByUserIdAndSourceIdAndNoteKindAndDeletedAtIsNullOrderByIdAsc(
+                        event.userId(), event.sourceId(), NoteKind.FILE_AI)
+                .forEach(note -> {
+                    if (Objects.equals(note.getSubjectId(), event.newSubjectId())) {
+                        return;
+                    }
+                    note.update(
+                            event.newSubjectId(), note.getSourceId(), note.getNoteKind(),
+                            note.getTitle(), note.getContentMarkdown(), note.getSourceIngestionRevision());
+                    NoteView result = view(noteRepository.saveAndFlush(note));
+                    publishChange(event.userId(), result, "UPDATE");
                 });
     }
 

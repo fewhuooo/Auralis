@@ -263,6 +263,7 @@ public class SourceService {
         SourceIngestionStatus nextStatus = data.type() == SourceType.FILE
                 ? (requiresClientParsing ? SourceIngestionStatus.AWAITING_CLIENT : entity.getIngestionStatus())
                 : SourceIngestionStatus.PENDING;
+        UUID previousSubjectId = entity.getSubjectId();
         entity.update(
                 data.type(), command.subjectId(), title, data.assetId(),
                 data.originUrl(), data.rawText(), command.outline(), nextStatus,
@@ -270,6 +271,10 @@ public class SourceService {
         SourceView result = view(sourceRepository.saveAndFlush(entity));
         enqueueServerOwnedIngestionJob(userId, result);
         publishChange(userId, result, "UPDATE");
+        if (!Objects.equals(previousSubjectId, command.subjectId())) {
+            eventPublisher.publishEvent(new SourceSubjectChangedEvent(
+                    userId, result.id(), previousSubjectId, command.subjectId()));
+        }
         return result;
     }
 
@@ -358,6 +363,9 @@ public class SourceService {
         }
         requireActive(entity);
         requireVersion(entity, baseVersion);
+        if (entity.getIngestionStatus() == SourceIngestionStatus.READY) {
+            throw new DomainException("MUTATION_REJECTED", "Ready source cannot be reingested");
+        }
         if (entity.getType() == SourceType.FILE) {
             var accepted = parsedDocumentRepository.findFirstByUserIdAndSourceIdAndIngestionRevisionAndStatus(
                     userId, id, entity.getIngestionRevision(), ParsedDocumentStatus.ACCEPTED);

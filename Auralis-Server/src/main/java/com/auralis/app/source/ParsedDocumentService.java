@@ -74,7 +74,7 @@ public class ParsedDocumentService {
             throw new DomainException("MUTATION_REJECTED", "Parsed documents are only valid for FILE sources");
         }
         if (!source.getIngestionRevision().equals(command.ingestionRevision())) {
-            throw new DomainException("MUTATION_REJECTED", "Ingestion revision does not match the current source");
+            throw new DomainException("INGESTION_REVISION_STALE", "Ingestion revision does not match the current source");
         }
         if (command.schemaVersion() != 1) {
             throw new DomainException("VALIDATION_FAILED", "schemaVersion must be 1");
@@ -132,7 +132,11 @@ public class ParsedDocumentService {
             if (!assetSha.equalsIgnoreCase(snapshot.sourceAssetSha256())) {
                 throw new DomainException("PARSED_DOCUMENT_INVALID", "Upload intent sourceAssetSha256 does not match the current Asset");
             }
-            validated = validator.validate(assetStorage.openObject(snapshot.objectKey()), metadata(snapshot));
+            try (java.io.InputStream input = assetStorage.openObject(snapshot.objectKey())) {
+                validated = validator.validate(input, metadata(snapshot));
+            } catch (java.io.IOException exception) {
+                throw new DomainException("PARSED_DOCUMENT_INVALID", "Parsed document payload could not be read");
+            }
         } catch (RuntimeException exception) {
             Completion completion = transactions.execute(status -> {
                 SourceDocument current = lockCurrent(userId, sourceId, parsedDocumentId);

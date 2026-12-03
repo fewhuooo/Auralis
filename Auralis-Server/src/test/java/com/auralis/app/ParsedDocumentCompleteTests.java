@@ -589,6 +589,66 @@ class ParsedDocumentCompleteTests {
         assertThat(ingestionJobRepository.findAll()).isEmpty();
     }
 
+    @Test
+    void rejectsReingestWhenFileSourceIsAlreadyReady() throws Exception {
+        Fixture fixture = fixture("reingest-ready-reject");
+        Upload upload = upload(fixture, "ready content");
+        parsedDocumentService.complete(fixture.owner().user().id(), fixture.source().id(), upload.document().getId());
+        assertThat(sourceService.markReadyIfRevision(
+                fixture.owner().user().id(), fixture.source().id(), fixture.source().ingestionRevision())).isTrue();
+
+        SourceView ready = sourceService.get(fixture.owner().user().id(), fixture.source().id());
+        assertThatThrownBy(() -> sourceService.reingest(
+                fixture.owner().user().id(), ready.id(), ready.version()))
+                .isInstanceOfSatisfying(DomainException.class,
+                        error -> assertThat(error.code()).isEqualTo("MUTATION_REJECTED"));
+        assertThat(sourceService.get(fixture.owner().user().id(), ready.id()).ingestionStatus())
+                .isEqualTo(SourceIngestionStatus.READY);
+        assertThat(ingestionJobRepository.findAll()).hasSize(1);
+    }
+
+    @Test
+    void invalidGzipPayloadClosesOpenedObjectStream() throws Exception {
+        Fixture fixture = fixture("invalid-gzip-closes-stream");
+        byte[] badPayload = "not-a-gzip-stream".getBytes(StandardCharsets.UTF_8);
+        String badSha = sha256(badPayload);
+        ParsedDocumentUploadIntentView intent = parsedDocumentService.createUploadIntent(
+                fixture.owner().user().id(), fixture.source().id(), new ParsedDocumentUploadCommand(
+                        fixture.source().ingestionRevision(), 1, "pdfjs", "1", "1", null,
+                        ASSET_SHA, badSha, badPayload.length));
+        ParsedDocumentEntity document = parsedDocumentRepository.findById(intent.parsedDocumentId()).orElseThrow();
+        var closed = new java.util.concurrent.atomic.AtomicBoolean(false);
+        storage.put(document.getObjectKey(),
+                new AssetStoragePort.ObjectMetadata(badPayload.length, "application/gzip", badSha),
+                badPayload);
+        storage.wrapOpen = stream -> new java.io.FilterInputStream(stream) {
+            @Override
+            public void close() throws java.io.IOException {
+                closed.set(true);
+                super.close();
+            }
+        };
+
+        assertThatThrownBy(() -> parsedDocumentService.complete(
+                fixture.owner().user().id(), fixture.source().id(), document.getId()))
+                .isInstanceOf(DomainException.class);
+        assertThat(closed.get()).isTrue();
+    }
+
+    @Test
+    void cleanupDoesNotRescanOrDeleteAlreadyPurgedParsedDocumentOnRepeatRun() throws Exception {
+        Fixture fixture = fixture("cleanup-idempotent");
+        Upload upload = upload(fixture, "expired");
+        jdbcTemplate.update("update parsed_documents set updated_at = ? where id = ?",
+                java.sql.Timestamp.from(Instant.now().minusSeconds(172800)), upload.document().getId());
+        var deletes = new java.util.concurrent.atomic.AtomicInteger();
+        storage.onDelete = key -> deletes.incrementAndGet();
+
+        assertThat(parsedDocumentCleanupService.purgeExpired(Instant.now())).isEqualTo(1);
+        assertThat(parsedDocumentCleanupService.purgeExpired(Instant.now().plusSeconds(3600))).isZero();
+        assertThat(deletes.get()).isEqualTo(1);
+    }
+
     private String completeCode(Fixture fixture, Upload upload) {
         try {
             return parsedDocumentService.complete(
@@ -662,6 +722,7 @@ class ParsedDocumentCompleteTests {
         private final Map<String, ObjectMetadata> objects = new java.util.concurrent.ConcurrentHashMap<>();
         private volatile java.util.function.Consumer<String> onHead;
         private volatile java.util.function.Consumer<String> onOpen;
+        private volatile java.util.function.UnaryOperator<InputStream> wrapOpen;
         private volatile java.util.function.Consumer<String> onDelete;
         private final Map<String, byte[]> payloads = new java.util.concurrent.ConcurrentHashMap<>();
         @Override public UploadIntent createUploadIntent(String key, String mime, long size, String sha) {
@@ -682,7 +743,9 @@ class ParsedDocumentCompleteTests {
             if (payload == null) {
                 throw new IllegalStateException("Object could not be opened");
             }
-            return new ByteArrayInputStream(payload);
+            InputStream stream = new ByteArrayInputStream(payload);
+            var wrapper = wrapOpen;
+            return wrapper == null ? stream : wrapper.apply(stream);
         }
         @Override public void deleteObject(String key) {
             assertThat(org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
@@ -693,6 +756,6 @@ class ParsedDocumentCompleteTests {
         }
         void put(String key, ObjectMetadata metadata, String text) { put(key, metadata, text.getBytes(StandardCharsets.UTF_8)); }
         void put(String key, ObjectMetadata metadata, byte[] payload) { objects.put(key, metadata); payloads.put(key, payload); }
-        void clear() { objects.clear(); payloads.clear(); onHead = null; onOpen = null; onDelete = null; }
+        void clear() { objects.clear(); payloads.clear(); onHead = null; onOpen = null; wrapOpen = null; onDelete = null; }
     }
 }

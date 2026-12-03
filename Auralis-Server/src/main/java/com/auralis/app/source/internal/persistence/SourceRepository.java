@@ -87,4 +87,6 @@ public interface SourceRepository extends JpaRepository<SourceEntity, UUID> {
     boolean existsByAssetIdAndDeletedAtIsNull(UUID assetId);
 
     boolean existsByAssetIdAndDeletedAtAfter(UUID assetId, Instant cutoff);
+
+    boolean existsByAssetId(UUID assetId);
 }

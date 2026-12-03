@@ -10,11 +10,16 @@ import com.auralis.app.identity.internal.persistence.UserRepository;
 import com.auralis.app.knowledge.KnowledgeBlockCommand;
 import com.auralis.app.knowledge.KnowledgeBlockService;
 import com.auralis.app.knowledge.internal.persistence.KnowledgeBlockRepository;
+import com.auralis.app.note.NoteCommand;
+import com.auralis.app.note.NoteKind;
+import com.auralis.app.note.NoteService;
+import com.auralis.app.note.internal.persistence.NoteRepository;
 import com.auralis.app.relation.RelationCommand;
 import com.auralis.app.relation.RelationNodeType;
 import com.auralis.app.relation.RelationService;
 import com.auralis.app.relation.RelationType;
 import com.auralis.app.relation.internal.persistence.RelationRepository;
+import com.auralis.app.sync.SyncResourceType;
 import com.auralis.app.shared.error.DomainException;
 import com.auralis.app.source.AssetService;
 import com.auralis.app.source.AssetStoragePort;
@@ -22,11 +27,14 @@ import com.auralis.app.source.AssetRetentionCleanupService;
 import com.auralis.app.source.AssetUploadIntentCommand;
 import com.auralis.app.source.AssetUploadStatus;
 import com.auralis.app.source.SourceCommand;
+import com.auralis.app.source.SourceIngestionStatus;
 import com.auralis.app.source.SourceService;
 import com.auralis.app.source.SourceType;
 import com.auralis.app.source.SourceView;
+import com.auralis.app.source.internal.persistence.AssetEntity;
 import com.auralis.app.source.internal.persistence.AssetRepository;
 import com.auralis.app.source.internal.persistence.SourceRepository;
+import com.auralis.app.sync.internal.persistence.ChangeLogRepository;
 import com.auralis.app.ai.internal.persistence.IngestionJobRepository;
 import com.auralis.app.subject.SubjectCommand;
 import com.auralis.app.subject.SubjectService;
@@ -40,6 +48,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Primary;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.context.annotation.Import;
 
@@ -52,6 +61,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -125,9 +135,23 @@ class SourceAssetRelationServiceTests {
     @Autowired
     private UserRepository userRepository;
 
+    @Autowired
+    private NoteService noteService;
+
+    @Autowired
+    private NoteRepository noteRepository;
+
+    @Autowired
+    private ChangeLogRepository changeLogRepository;
+
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
+
     @BeforeEach
     void cleanData() {
+        changeLogRepository.deleteAll();
         relationRepository.deleteAll();
+        noteRepository.deleteAll();
         knowledgeBlockRepository.deleteAll();
         sourceRepository.deleteAll();
         assetRepository.deleteAll();
@@ -445,6 +469,129 @@ class SourceAssetRelationServiceTests {
         assertThat(sourceRepository.findByIdAndUserId(source.id(), owner.user().id())
                 .orElseThrow()
                 .getDeletedAt()).isNotNull();
+        assertThat(assetRepository.findByIdAndUserId(intent.assetId(), owner.user().id())
+                .orElseThrow()
+                .getObjectDeletedAt()).isNotNull();
+        assertThat(assetRetentionCleanupService.purgeExpired(Instant.now().plusSeconds(60))).isZero();
+        assertThat(assetStorage.deleteCalls()).isEqualTo(1);
+    }
+
+    @Test
+    void movingSourceBetweenSubjectsRelocatesActiveFileAiNoteAndPreservesFailedDiagnostics() {
+        var owner = register("source-move-ai-note-and-failed-diag");
+        UUID userId = owner.user().id();
+        SubjectView subjectA = subjectService.create(userId, new SubjectCommand("Subject A", null, null, "001"));
+        SubjectView subjectB = subjectService.create(userId, new SubjectCommand("Subject B", null, null, "002"));
+
+        var intent = assetService.createUploadIntent(userId, new AssetUploadIntentCommand(
+                0L, UUID.randomUUID(), "slides.pdf", 20L, "application/pdf", null));
+        String objectKey = assetRepository.findByIdAndUserId(intent.assetId(), userId).orElseThrow().getObjectKey();
+        assetStorage.put(objectKey, new AssetStoragePort.ObjectMetadata(20L, "application/pdf", null));
+        assetService.complete(userId, intent.assetId());
+
+        SourceView created = sourceService.create(userId, new SourceCommand(
+                subjectA.id(), SourceType.FILE, "slides.pdf", intent.assetId(), null, null, null));
+        assertThat(sourceService.markFailedIfRevision(
+                userId, created.id(), created.ingestionRevision(), "OCR_TIMEOUT", "Worker timed out")).isTrue();
+        SourceView failed = sourceService.get(userId, created.id());
+        assertThat(failed.ingestionStatus()).isEqualTo(SourceIngestionStatus.FAILED);
+
+        var fileAiNote = noteService.create(userId, new NoteCommand(
+                subjectA.id(), created.id(), NoteKind.FILE_AI, "Slides AI Note", "# Outline", created.ingestionRevision()));
+
+        SourceView moved = sourceService.update(userId, failed.id(), failed.version(), new SourceCommand(
+                subjectB.id(), SourceType.FILE, "slides-renamed.pdf", intent.assetId(), null, null, null));
+        assertThat(moved.subjectId()).isEqualTo(subjectB.id());
+        assertThat(moved.ingestionStatus()).isEqualTo(SourceIngestionStatus.FAILED);
+        assertThat(moved.safeErrorCode()).isEqualTo("OCR_TIMEOUT");
+        assertThat(moved.safeErrorDetail()).isEqualTo("Worker timed out");
+
+        var relocatedNote = noteService.get(userId, fileAiNote.id());
+        assertThat(relocatedNote.subjectId()).isEqualTo(subjectB.id());
+        assertThat(relocatedNote.version()).isEqualTo(fileAiNote.version() + 1);
+        assertThat(changeLogRepository.findByUserIdAndCursorGreaterThanOrderByCursorAsc(
+                userId, 0L, org.springframework.data.domain.PageRequest.of(0, 100)))
+                .filteredOn(entry -> entry.getResourceType() == SyncResourceType.NOTE
+                        && entry.getResourceId().equals(fileAiNote.id()))
+                .last()
+                .satisfies(entry -> assertThat(entry.getPayload()).contains(subjectB.id().toString()));
+    }
+
+    @Test
+    void retentionRetriesFailedDeleteMarksObjectDeletedAndPurgesUnreferencedOrphansOnly() {
+        var owner = register("orphan-retention");
+        UUID userId = owner.user().id();
+        SubjectView subject = subjectService.create(userId, new SubjectCommand("Math", null, null, "001"));
+
+        // 1. Deleted Source asset: failed delete on run 1 retries on run 2, then stops on run 3.
+        var deletedIntent = assetService.createUploadIntent(userId, new AssetUploadIntentCommand(
+                0L, UUID.randomUUID(), "deleted.pdf", 20L, "application/pdf", null));
+        String deletedKey = assetRepository.findByIdAndUserId(deletedIntent.assetId(), userId).orElseThrow().getObjectKey();
+        assetStorage.put(deletedKey, new AssetStoragePort.ObjectMetadata(20L, "application/pdf", null));
+        assetService.complete(userId, deletedIntent.assetId());
+        SourceView deletedSource = sourceService.create(userId, new SourceCommand(
+                subject.id(), SourceType.FILE, "deleted.pdf", deletedIntent.assetId(), null, null, null));
+        sourceService.delete(userId, deletedSource.id(), deletedSource.version());
+
+        assetStorage.failNextDelete();
+        assertThat(assetRetentionCleanupService.purgeExpired(Instant.now().plusSeconds(60))).isZero();
+        assertThat(assetRepository.findByIdAndUserId(deletedIntent.assetId(), userId).orElseThrow().getUploadStatus())
+                .isEqualTo(AssetUploadStatus.ORPHANED);
+        assertThat(assetRepository.findByIdAndUserId(deletedIntent.assetId(), userId).orElseThrow().getObjectDeletedAt())
+                .isNull();
+        assertThat(assetStorage.headObject(deletedKey)).isPresent();
+
+        assertThat(assetRetentionCleanupService.purgeExpired(Instant.now().plusSeconds(120))).isEqualTo(1);
+        assertThat(assetRepository.findByIdAndUserId(deletedIntent.assetId(), userId).orElseThrow().getObjectDeletedAt())
+                .isNotNull();
+        assertThat(assetStorage.headObject(deletedKey)).isEmpty();
+        assertThat(assetRetentionCleanupService.purgeExpired(Instant.now().plusSeconds(180))).isZero();
+        assertThat(assetStorage.deleteCalls()).isEqualTo(2);
+
+        // 2. Unreferenced UPLOADING, FAILED, and READY assets vs referenced READY asset.
+        var uploadingIntent = assetService.createUploadIntent(userId, new AssetUploadIntentCommand(
+                0L, UUID.randomUUID(), "abandoned-uploading.pdf", 20L, "application/pdf", null));
+        String uploadingKey = assetRepository.findByIdAndUserId(uploadingIntent.assetId(), userId).orElseThrow().getObjectKey();
+        assetStorage.put(uploadingKey, new AssetStoragePort.ObjectMetadata(20L, "application/pdf", null));
+
+        var failedIntent = assetService.createUploadIntent(userId, new AssetUploadIntentCommand(
+                0L, UUID.randomUUID(), "failed-upload.pdf", 20L, "application/pdf", null));
+        String failedKey = assetRepository.findByIdAndUserId(failedIntent.assetId(), userId).orElseThrow().getObjectKey();
+        assetStorage.put(failedKey, new AssetStoragePort.ObjectMetadata(999L, "application/pdf", null));
+        assertThatThrownBy(() -> assetService.complete(userId, failedIntent.assetId())).isInstanceOf(DomainException.class);
+
+        var orphanReadyIntent = assetService.createUploadIntent(userId, new AssetUploadIntentCommand(
+                0L, UUID.randomUUID(), "orphan-ready.pdf", 20L, "application/pdf", null));
+        String orphanReadyKey = assetRepository.findByIdAndUserId(orphanReadyIntent.assetId(), userId).orElseThrow().getObjectKey();
+        assetStorage.put(orphanReadyKey, new AssetStoragePort.ObjectMetadata(20L, "application/pdf", null));
+        assetService.complete(userId, orphanReadyIntent.assetId());
+
+        var activeIntent = assetService.createUploadIntent(userId, new AssetUploadIntentCommand(
+                0L, UUID.randomUUID(), "active.pdf", 20L, "application/pdf", null));
+        String activeKey = assetRepository.findByIdAndUserId(activeIntent.assetId(), userId).orElseThrow().getObjectKey();
+        assetStorage.put(activeKey, new AssetStoragePort.ObjectMetadata(20L, "application/pdf", null));
+        assetService.complete(userId, activeIntent.assetId());
+        sourceService.create(userId, new SourceCommand(
+                subject.id(), SourceType.FILE, "active.pdf", activeIntent.assetId(), null, null, null));
+
+        Instant oldUpdatedAt = Instant.now().minusSeconds(40L * 24 * 60 * 60);
+        jdbcTemplate.update("update assets set updated_at = ? where id in (?, ?, ?, ?)",
+                java.sql.Timestamp.from(oldUpdatedAt),
+                uploadingIntent.assetId(), failedIntent.assetId(), orphanReadyIntent.assetId(), activeIntent.assetId());
+
+        Instant now = Instant.now();
+        assertThat(assetRetentionCleanupService.purgeUnreferencedOrphans(
+                now.minusSeconds(30L * 24 * 60 * 60),
+                now.minusSeconds(24L * 60 * 60))).isEqualTo(3);
+        assertThat(assetStorage.headObject(uploadingKey)).isEmpty();
+        assertThat(assetStorage.headObject(failedKey)).isEmpty();
+        assertThat(assetStorage.headObject(orphanReadyKey)).isEmpty();
+        assertThat(assetStorage.headObject(activeKey)).isPresent();
+        assertThat(assetRepository.findByIdAndUserId(activeIntent.assetId(), userId).orElseThrow().getUploadStatus())
+                .isEqualTo(AssetUploadStatus.READY);
+        assertThat(assetRetentionCleanupService.purgeUnreferencedOrphans(
+                now.minusSeconds(30L * 24 * 60 * 60),
+                now.minusSeconds(24L * 60 * 60))).isZero();
     }
 
     @Test
@@ -482,7 +629,9 @@ class SourceAssetRelationServiceTests {
         private static final byte[] DEFAULT_20_BYTES = "01234567890123456789".getBytes(java.nio.charset.StandardCharsets.UTF_8);
         private final Map<String, ObjectMetadata> objects = new HashMap<>();
         private final Map<String, byte[]> contents = new HashMap<>();
+        private final AtomicInteger deleteCalls = new AtomicInteger();
         private boolean failNextIntent;
+        private boolean failNextDelete;
 
         @Override
         public UploadIntent createUploadIntent(String objectKey, String mimeType, long sizeBytes, String sha256) {
@@ -515,6 +664,11 @@ class SourceAssetRelationServiceTests {
 
         @Override
         public void deleteObject(String objectKey) {
+            deleteCalls.incrementAndGet();
+            if (failNextDelete) {
+                failNextDelete = false;
+                throw new IllegalStateException("test storage delete failure");
+            }
             objects.remove(objectKey);
             contents.remove(objectKey);
         }
@@ -531,10 +685,21 @@ class SourceAssetRelationServiceTests {
         void clear() {
             objects.clear();
             contents.clear();
+            deleteCalls.set(0);
+            failNextIntent = false;
+            failNextDelete = false;
         }
 
         void failNextIntent() {
             failNextIntent = true;
+        }
+
+        void failNextDelete() {
+            failNextDelete = true;
+        }
+
+        int deleteCalls() {
+            return deleteCalls.get();
         }
     }
 

@@ -54,6 +54,14 @@ class CoreDomainSchemaTests {
         assertThat(columnExists("subjects", "is_default")).isFalse();
     }
 
+    @Test
+    void appliesV52AddsObjectDeletedAtToAssets() {
+        assertThat(jdbcTemplate.queryForObject(
+                "select version from flyway_schema_history where version = '52'", String.class))
+                .isEqualTo("52");
+        assertThat(columnExists("assets", "object_deleted_at")).isTrue();
+    }
+
     private boolean tableExists(String tableName) {
         return Boolean.TRUE.equals(jdbcTemplate.queryForObject(
                 "select count(*) > 0 from information_schema.tables "

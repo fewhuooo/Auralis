@@ -37,7 +37,7 @@ class ParsedDocumentCleanupTests {
         ParsedDocumentCleanupService cleanup = cleanup(repository, storage, clock);
         ParsedDocumentEntity uploading = document(ParsedDocumentStatus.UPLOADING, "upload-key");
         ParsedDocumentEntity superseded = document(ParsedDocumentStatus.SUPERSEDED, "old-key");
-        when(repository.findAllByStatusInAndUpdatedAtBefore(anyList(), any(Instant.class)))
+        when(repository.findAllByStatusInAndObjectDeletedAtIsNullAndUpdatedAtBefore(anyList(), any(Instant.class)))
                 .thenReturn(List.of(uploading), List.of(superseded));
         when(repository.findByIdAndUserId(uploading.getId(), uploading.getUserId())).thenReturn(Optional.of(uploading));
         when(repository.findByIdAndUserId(superseded.getId(), superseded.getUserId())).thenReturn(Optional.of(superseded));
@@ -57,7 +57,7 @@ class ParsedDocumentCleanupTests {
         ParsedDocumentEntity alreadyDeleted = document(ParsedDocumentStatus.REJECTED, "deleted-key");
         alreadyDeleted.markObjectDeleted();
         when(repository.findByIdAndUserId(alreadyDeleted.getId(), alreadyDeleted.getUserId())).thenReturn(Optional.of(alreadyDeleted));
-        when(repository.findAllByStatusInAndUpdatedAtBefore(anyList(), any(Instant.class)))
+        when(repository.findAllByStatusInAndObjectDeletedAtIsNullAndUpdatedAtBefore(anyList(), any(Instant.class)))
                 .thenReturn(List.of(alreadyDeleted), List.of());
 
         ParsedDocumentCleanupService cleanup = cleanup(repository, storage, Clock.systemUTC());
@@ -89,9 +89,9 @@ class ParsedDocumentCleanupTests {
         ParsedDocumentEntity accepted = document(userId, deletedSourceId, ParsedDocumentStatus.ACCEPTED, "accepted-key");
         ParsedDocumentEntity validating = document(userId, deletedSourceId, ParsedDocumentStatus.VALIDATING, "validating-key");
         ParsedDocumentEntity failed = document(userId, deletedSourceId, ParsedDocumentStatus.FAILED, "failed-key");
-        when(repository.findAllByStatusInAndUpdatedAtBefore(anyList(), any(Instant.class)))
+        when(repository.findAllByStatusInAndObjectDeletedAtIsNullAndUpdatedAtBefore(anyList(), any(Instant.class)))
                 .thenReturn(List.of(), List.of());
-        when(repository.findAllByUserIdAndSourceIdAndObjectDeletedAtIsNull(userId, deletedSourceId))
+        when(repository.findAllUnpurgedForDeletedSourcesBefore(any(Instant.class)))
                 .thenReturn(List.of(accepted, validating, failed));
         when(repository.findByIdAndUserId(accepted.getId(), userId)).thenReturn(Optional.of(accepted));
         when(repository.findByIdAndUserId(validating.getId(), userId)).thenReturn(Optional.of(validating));

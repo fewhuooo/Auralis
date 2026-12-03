@@ -61,7 +61,7 @@ class TaskColorRemovalMigrationTests {
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = 'TASKS' AND COLUMN_NAME = 'LOCATION'", Integer.class)).isEqualTo(1);
         assertThat(jdbc.queryForObject("SELECT IS_NULLABLE FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = 'TASKS' AND COLUMN_NAME = 'SUBJECT_ID'", String.class)).isEqualTo("YES");
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = 'KNOWLEDGE_BLOCKS' AND COLUMN_NAME = 'COLOR_OVERRIDE'", Integer.class)).isEqualTo(1);
-        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("51");
+        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("52");
     }
 
     @Test
