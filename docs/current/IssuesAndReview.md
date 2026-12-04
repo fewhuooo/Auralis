@@ -1,6 +1,6 @@
 # Auralis 当前问题与审查登记
 
-更新时间：2026-12-02
+更新时间：2026-12-04
 
 文档状态：现行风险登记
 
@@ -21,10 +21,10 @@
 - **证据与影响**：`Auralis-Server` 提交 `2d526e0` 已下线移除 `/api/stats/*`、`Subject`/`Task`/`Note`/`Relation` REST 控制器、`GET /api/reviews/states`、`GET /api/reviews/queue` 与整库 `GET /api/sync/snapshot`；`Auralis-Mobile` 在 `refactor/unified-sync-and-sqlite` 分支上仅同步了 `api/generated/schema.ts` 而有意未改业务代码，移动端统计、复习列表/队列及资源同步页面调用当前与新后端不兼容。
 - **处理与关闭条件**：在独立 Mobile 适配任务中接入 `packages/local-core`（`@auralis/local-core` schema v16 + `LocalQueryService`）及分页同步流（`GET /api/sync/snapshot/pages`、`GET /api/focus-sessions`、`GET /api/reviews/lifecycle/changes`），并通过 Mobile/Tablet `vue-tsc`、`test:r4-mobile`、`test:tablet` 与真机联调后关闭。
 
-### P1-Unified-Sync-PG17-And-GUI-Gate：统一同步与纯 Tauri SQLite 的桌面实测门禁（PG17 后端与 PC Plan A 自动化门禁已通过，GUI 实测仍开放）
+### P1-Unified-Sync-PG17-And-GUI-Gate：统一同步与纯 Tauri SQLite 的桌面实测门禁（PG17/MinIO 与 PC/Rust A 组自动化门禁已通过，GUI 实测仍开放）
 
-- **证据与影响**：12-02 已启动 Docker Desktop 并完整通过 `pwsh -File scripts\test-server.ps1`（PostgreSQL 17.11 Testcontainers：876/876，0 失败/0 错误/0 跳过，含 Flyway `V49`～`V50` 真实 Postgres 迁移、`ArchitectureTests` 3/3、`AccountDeletionCleanupPostgresIntegrationTests` 5/5、`SubjectLockCoordinatorPostgresIntegrationTests` 6/6 与 `SyncExtensionAndLockOrderTests` 5/5）、`scripts\check-openapi.ps1`（18/18 + 双端 schema）；PC 端在完成方案 A（`f2e8cc0e`、`a207eec2`）后通过 `npm run type-check`、`vue-tsc -b && vite build`、`check:r4-pc`（130 文件）、`test:r4-pc`（**905/905**，0 失败/0 跳过）与 `r4-local-asset-service.test.mjs`（**11/11**），且 `2926f4c7..HEAD` 唯一只读 Reviewer 审查结论为 **0 BLOCKER, 0 IMPORTANT**（3 项 `OPTIONAL` 未改）。尚未执行部分为：桌面端全新 v16 `auralis.db` 初始化/重同步（旧版 `< v16` `auralis.db` 需手动删除）、多设备 `FOCUS_UPDATED`/`lifecycle/changes` 同步、方案 A 页面交互与真实 GUI 完整实测，以及容器镜像重建部署。
-- **处理与关闭条件**：在 Windows 真实 Tauri 桌面与重启后端容器后完成单机初始化/重同步、方案 A 页面流程及双设备同步 GUI 验收后关闭。
+- **证据与影响**：2026-12-04 基于提交 `122e5c83` 已启动 Docker Desktop 并完整通过 `pwsh -NoProfile -ExecutionPolicy Bypass -File scripts\test-server.ps1`（PostgreSQL 17.11 + MinIO Testcontainers：**935/935**，0 失败/0 错误/0 跳过，覆盖 Flyway `V1`–`V53` 迁移、`ArchitectureTests`、`MinioAssetStorageIntegrationTests`、`AssetRetentionConcurrencyIntegrationTests`、`PgVector*`、`OverviewDeadlineSlowDripTests` 及全量并发 Postgres 测试）与 `scripts\check-openapi.ps1`（18/18 + 双端 schema）；PC 端通过 `npm run type-check`、`vue-tsc -b && vite build`、`check:r4-pc`（132 个生产文件）、`test:r4-pc`（**961/961**）、独立 `r4-local-asset-service.test.mjs` + `r4-local-parsed-coordinator.test.mjs`（**32/32**）及 Rust `cargo test`（**86/86**），只读 Reviewer 发现的 2 项 `IMPORTANT` 竞态已修复并复测通过。尚未执行部分为：桌面端全新 v16 `auralis.db` 初始化/重同步（旧版 `< v16` `auralis.db` 需手动删除）、多设备并发与逐页加固后的真实 Tauri GUI 完整实测，以及后端容器镜像重建部署。
+- **处理与关闭条件**：在 Windows 真实 Tauri 桌面与重建部署后端容器后完成单机初始化/重同步、核心页面流程及双设备同步 GUI 验收后关闭。
 
 ### P1-PC-PerPage-PlanA-Audit：PC 逐页接入审查方案 A 收口状态（2026-12-02，源码/构建/单测/审查已完成，真实桌面 GUI 待验收）
 
@@ -41,6 +41,44 @@
   - `SubjectWorkspace/index.vue` 中 `syncOverviewRecordsToNotes` 在 `N+1` 次串行 `await noteStore.syncOverviewToInitialNote(...)` 之间未复验 `authStore.loginGeneration` / `userId` / `serverDeviceId` / `subjectId` / `isComponentMounted`，而 `useNoteStore.syncOverviewToInitialNote` 在排队时按当前登录态动态解析本地仓储；此外 `useNoteStore` 多数写入口在 `withSerializedKey` 排队内部才捕获 `loginGeneration`（`applyPendingAiUpdate` 未校验）。注：`ensureOverviewRuntime` 已在 `a207eec2` 补齐 `(userId, serverDeviceId)` 范围校验并在 `origin: 'reset'` 时重置缓存。
 - **AI 笔记 `APPEND` 合并覆盖基线（C4，待评估是否下线该合并能力）**：
   - `useNoteStore.ts:805` 在 `applyPendingAiUpdate(..., 'APPEND')` 时把拼接后的 `nextContent`（用户手写内容 + AI 新内容）直接写回 `baselines[noteId].baselineMarkdown`，导致下次 `syncOverviewToInitialNote` 比对判定为“未手动编辑（`isUnedited`）”并静默覆写整篇笔记、抹除用户手写内容。当前用户倾向于在后续笔记产物重构时直接取消“追加合并”语义，改为保持 AI 产物与手写笔记边界独立或单向复制。
+
+### P1-PC-GroupB-SubjectWorkspace-Audit：学科工作台专项 P1 待修清单（2026-12-04 全站复查 B 组，A 组已于 `c518b412`/`82dbf3aa`/`122e5c83` 关闭）
+
+- **A 组关闭与 `A3` 说明**：全站复查 A 组（Timeline `taskId` TDZ、`A1`/`A2`/`A4`–`A14`）已随 `c518b412`、`82dbf3aa`、`122e5c83` 关闭；`A3`（编辑知识块正文后重放旧 `clientCommandId`）经核对 `docs/contracts/API.md` 与 `ReviewLifecycleServiceTests` 确认为契约要求行为（非缺陷）并已撤回。
+- **B 组待修 6 项（`Auralis-PC` 学科工作台 `/subject/:id`）**：
+  1. **离场过渡抢删目标路由参数**：`App.vue` 220ms `out-in` 过渡期间，旧 `SubjectWorkspace/index.vue` 实例同步清理 `?noteId`/`?sourceId`/`?view` 误删新目标路由查询参数。
+  2. **`useNoteStore` 跨账号与写序列化缺口**：`useNoteStore.ts` `findAiNoteInRepo` 缺少 `loginGeneration` 守卫，`syncOverviewToInitialNote` 写入未串行化（同时关联下方 `P1-PC-Note-Artifact-Audit`）。
+  3. **`WorkspaceNoteEditor` 自动保存竞态与脏状态边界**：`WorkspaceNoteEditor.vue` 自动保存竞态可能回滚用户后续编辑、`consumePendingDraft` 在保存失败时丢弃草稿、标题尾空格与保存后 `trim()` 不一致导致持续卡住「未保存」。
+  4. **AI 对话 4 项生命周期缺陷**（`useChatStore.ts`、`SubjectWorkspace/index.vue`）：未绑定会话重载丢失 `subjectId` 导致打开历史后输入禁用且删学科不清理；切换学科未提前清空 `messages`/`activeSessionId` 造成慢网/离线串味；首个 SSE 事件到达前点击「停止生成」无响应及轮询超时后卡死流态；删除活跃会话未中止在途流与复位 `isRecovering`/`activeRun`。
+  5. **`SubjectStatsPane` 切学科统计闪现**：`SubjectStatsPane.vue` `lastValidStats` 仅检查 `accountKey`/`loginGeneration` 而未绑定 `subjectId`，切换学科加载期间短暂显示上一个学科的统计数值。
+  6. **资料处理中心联动与 scopes 围栏**：`SubjectWorkspace/index.vue` `DocumentNotReadyDialog` 仍跳转 `/profile` 而非 `/asset`，且对已删除或非当前绑定资料误弹提示；`useSourceStore.ts` `retrySourceProcessing` 回调缺少 `isCurrentScope()` 围栏。
+- **处理与关闭条件**：在独立工作台修复或新功能改造分支按上述 6 项补齐范围围栏、行为回归测试与只读审查后逐项关闭。
+
+### P2-Post-Audit-Followups：次优先级边界与 A 组 Reviewer 延后项（2026-12-04 复查 C 组 + Reviewer `OPTIONAL`）
+
+- **C 组（P2）**：Timeline/Dashboard 允许已结束或逾期任务点击「进入专注」跳入 `/pomodoro` 后再被拒；`SearchPalette` `Ctrl+K` 未忽略大小写（Caps Lock 时失效）；`AppHeader` 缺 `resize` 同步系统快捷键最大化图标；`SubjectReviewPane` 空格键缺 `event.repeat` 防连击、非固定抽屉按 `Esc` 同步触发退出；`BackgroundParserHost.prepare()` `nextTick` 异常挂起、`ocr_sidecar.rs` 启动失败残留临时 PNG、`download_local_asset` 修复未覆盖与缺超时；后端 `PushRequest.mutations`/`ReadingContext.sourceIds` 空元素 NPE、部分 `\u0000`/时间下界/IPv6 `UrlSecurityPolicy`/`X-Overview-Request-Id`/`ChatReadTools` 参数异常边界；`AppSidebar` 与 `SubjectWorkspace` 内部残留中文硬编码。
+- **A 组只读 Reviewer 4 项 `OPTIONAL`**：`DocumentJobRunner` `packager.finish()` 至 `transition('PACKAGING')` 窄窗口取消缓存清理；`ParsedDocumentUploadCoordinator` `completeParsedDocument` 返回后复核取消；`useAssetStore.upload` `catch` 分支补充 `loginGeneration`/`resetEpoch` 围栏；`V51` `buildUniqueName` 在 120 UTF-16 码元处防切裂代理对。
+- **处理与关闭条件**：按业务排期在对应模块维护时顺带收敛并补充行为回归验证后关闭。
+
+### P2-Relation-Simplification-Evaluation：`Relation` 跨资源关联模型是否下线简化待评估（2026-12-02 登记，待当前逐页排查收口后单独决策）
+
+- **现状核对**：
+  - 当前主层级归属已由各表直接外键承载：`Source`（`subject_id`、`asset_id`）、`KnowledgeBlock`（`subject_id`、`source_id`）、`Note`（`subject_id`、`source_id`）、`Task`（仅 `subject_id`，目前无 `knowledge_block_id` / `source_id`）。
+  - `Relation`（支持 `SUBJECT` / `SOURCE` / `KNOWLEDGE_BLOCK` / `TASK` 四类节点与 `CONTAINS` / `REFERENCES` / `DERIVED_FROM` / `DEPENDS_ON` / `RELATED_TO` 五类边）目前无独立 `/api/relations` REST 入口，PC 与移动端均无创建或展示 UI，仅接入后端统一同步（`SyncService` / `DomainWritePort`）、删除级联监听（`RelationService.onResourceDeleted`）及端侧本地同步/清理逻辑。
+- **简化与保留权衡**：
+  - **若确认不做知识图谱或跨资源多对多双链**：可单开独立分支彻底移除 `Relation`（消除多态端点锁序与删除级联复杂度），按「现行契约唯一」同步清理 Flyway 迁移、`ResourceType`/同步流、OpenAPI、双端 `schema.ts`、端侧 SQLite schema（现 v16）及文档契约；若未来仅需「任务关联知识块」，在 `tasks` 补可空 `knowledge_block_id` 即可。
+  - **若保留图谱/双链规划**：暂维持现状不投入新开发，避免拆后返工。
+- **处理与关闭条件**：在当前逐页排查收口后由产品决策确认“彻底下线”或“明确保留路线”，并据此独立立项实施或关闭登记。
+
+### P2-KnowledgeBlock-Color-Removal：知识块 `colorOverride` 冗余字段待下线清理（2026-12-02 登记，待当前逐页排查收口后独立清理）
+
+- **现状核对**：
+  - `tasks.color_override` 已在 `V21__remove_task_color.java` 中下线移除，当前仅剩 `knowledge_blocks.color_override`（`V2__core_domain_schema.sql`）仍保留。
+  - **后端与共享核心**：涉及 `KnowledgeBlockEntity` / `KnowledgeBlockCommand` / `KnowledgeBlockView` / `KnowledgeBlockDtos` / `KnowledgeBlockService`、OpenAPI（`auralis-openapi.json`）及 `packages/local-core/src/{schema.ts,resourceTables.ts}`（`knowledge_blocks.color_override`）。
+  - **PC 端**：`WorkspaceKnowledgeBlockDialog.vue`（弹窗“颜色标记”色点选择及查看态底色）、`KnowledgeBlockViewDialog.vue`（查看态底色）、`SubjectWorkspace/index.vue`（表单透传及残留 `.color-options`/`.color-dot` 样式）及 `useKnowledgeStore.ts` / `domainMappers.ts` / `localRepository.ts` / `useKnowledgeApi.ts`。
+  - **移动端 / 平板**：`WorkspaceKnowledgeBlockModal.vue`（平板弹窗选色）、`pages/tablet/workspace/index.vue` 及 `useBlockStore.ts` / `localDb.ts` / `syncController.ts` / `blockSyncMapper.ts`。
+- **清理方式与关闭条件**：
+  - 在独立分支参照 `V21__remove_task_color.java` 模式新增 Flyway 迁移删除 `knowledge_blocks.color_override` 并清理 `change_log` payload 中的旧字段，按「现行契约唯一」同步移除后端 DTO/校验、重生成 OpenAPI 与双端 `schema.ts`、升级端侧 SQLite schema、清理 PC 与平板弹窗选色 UI/透传代码及 `docs/contracts/{API,Database}.md`，并通过全量测试与契约校验后关闭。
 
 ### P1-PC-Knowledge-Late-Publish：知识块迟到写入发布（源码修复）
 

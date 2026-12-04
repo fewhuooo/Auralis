@@ -1,6 +1,6 @@
 # Auralis API 契约
 
-更新时间：2026-12-01
+更新时间：2026-12-04
 
 文档状态：现行契约；下方旧日期的生成算法描述由现行 Markdown 契约与 2026-12-01 路由收敛规则覆盖。
 
@@ -208,7 +208,7 @@ New internal Provider invocations carry a server-resolved credential source with
 | traceId | string | 诊断关联值 |
 | fieldErrors | array | 参数字段错误 |
 
-错误码至少包含 VALIDATION_FAILED、UNAUTHENTICATED、FORBIDDEN、NOT_ACCEPTABLE、RESOURCE_NOT_FOUND、RESOURCE_DELETED、RESOURCE_VERSION_CONFLICT、MUTATION_REJECTED、SOURCE_NOT_READY、UPLOAD_VALIDATION_FAILED、INGESTION_FAILED、MODEL_PROVIDER_ERROR、OVERVIEW_PROVIDER_OUTPUT_TOO_LARGE、OVERVIEW_REDUCE_NO_PROGRESS、MODEL_UNAVAILABLE、MODEL_TIMEOUT 和 RATE_LIMITED。无法协商可接受的响应表示返回 HTTP 406 `NOT_ACCEPTABLE`。
+错误码至少包含 VALIDATION_FAILED、UNAUTHENTICATED、FORBIDDEN、NOT_ACCEPTABLE、RESOURCE_NOT_FOUND、RESOURCE_DELETED、RESOURCE_VERSION_CONFLICT、MUTATION_REJECTED、SOURCE_NOT_READY、CHAT_CONTEXT_UNAVAILABLE、UPLOAD_VALIDATION_FAILED、INGESTION_FAILED、MODEL_PROVIDER_ERROR、OVERVIEW_PROVIDER_OUTPUT_TOO_LARGE、OVERVIEW_REDUCE_NO_PROGRESS、MODEL_UNAVAILABLE、MODEL_TIMEOUT 和 RATE_LIMITED。无法协商可接受的响应表示返回 HTTP 406 `NOT_ACCEPTABLE`；`SOURCE_NOT_READY` 与 `CHAT_CONTEXT_UNAVAILABLE` 映射为 HTTP 409 `CONFLICT`；`/api/**` CORS 放行 `GET`、`POST`、`PUT`、`PATCH`、`DELETE`、`OPTIONS`。
 
 ## 目标路由总览
 
@@ -371,7 +371,7 @@ PC 连续排期使用原有 `SCHEDULE_INSERTION` / `SCHEDULE_SWAP` wire 契约�
 
 ### 专注记录与统计（2026-10-01，服务端代码与聚焦自动验证）
 
-- `POST /api/focus-sessions` 接收 `{clientSessionId,taskId?,startedAt,endedAt,durationSeconds,completed}`，时间为 RFC3339。owner 从当前 access token 获取；taskId 只校验用户归属，允许任务后来完成、取消或软删除时补传历史。时长为 0–86400 秒且不得超过时间区间，结束不得早于开始，时间不得超过服务器当前时刻 5 分钟。暂停、休息不由客户端计入，只有自然结束传 completed=true。成功 HTTP 200 返回 `{id,clientSessionId,taskId,startedAt,endedAt,durationSeconds,completed,createdAt}`；非法时间返回 VALIDATION_FAILED，跨用户任务按 RESOURCE_NOT_FOUND 处理。
+- `POST /api/focus-sessions` 接收 `{clientSessionId,taskId?,startedAt,endedAt,durationSeconds,completed}`，时间为 RFC3339，`durationSeconds` 为必填非负整数（0–86400）且 `startedAt` 不得早于 `Instant.EPOCH`。owner 从当前 access token 获取；taskId 只校验用户归属，允许任务后来完成、取消或软删除时补传历史。时长不得超过时间区间，结束不得早于开始，时间不得超过服务器当前时刻 5 分钟。暂停、休息不由客户端计入，只有自然结束传 completed=true。成功 HTTP 200 返回 `{id,clientSessionId,taskId,startedAt,endedAt,durationSeconds,completed,createdAt}`；非法时间返回 VALIDATION_FAILED，跨用户任务按 RESOURCE_NOT_FOUND 处理。
 - 同一用户与 clientSessionId 的相同规范载荷回放同一结果，异载荷拒绝；时间落库与回放比较统一到数据库微秒精度。最终记录持久化后才由客户端 ACK 本地队列。
 - Stats overview 与 weekly 每日项新增 `focusSeconds/focusCompletedCount`。原 `studySeconds` 保持复习事件耗时含义；PC 个人空间学习时长/专注次数读取专注字段，不盲目叠加未确认的本地 pending 数量。
 

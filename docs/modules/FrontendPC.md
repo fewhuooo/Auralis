@@ -1,6 +1,6 @@
 # PC 前端模块
 
-更新时间：2026-12-01
+更新时间：2026-12-04
 
 文档状态：现行模块说明
 
@@ -62,12 +62,12 @@ UI 使用语义字体、颜色和字重令牌；图标解析集中在 `src/utils
 - `useAuthStore` 管理用户、token pair、本地登录世代和服务端 session。普通 token 轮换保留本地登录身份；退出后重新登录同一账号仍使旧操作失效。
 - 普通/AI Axios、同步请求与 Chat SSE 在派发、刷新和回包前复核登录世代。旧操作以 `SYNC_SCOPE_CHANGED` 结束，不能向新会话发布结果。
 - 知识块创建在本地原子提交前记录登录世代；若提交期间切换会话，写入仍归属原账号仓储，但不更新当前知识投影或调度新会话同步。
-- 同一登录世代共享一次在途 refresh，每个业务请求最多重放一次。明确续期失效时进入 `reauthentication-required`，停止受保护工作并导航登录，保留原受保护入口。暂时性续期故障保留本机会话。登录、注册、邮箱发码、密码重置、显式 refresh 和 health 使用公开入口。
+- 同一登录世代共享一次在途 refresh，每个业务请求最多重放一次；`performRefresh` 仅绑定 `__auralisAuthSession` 而非 `__auralisSyncScope`，防止离线重置推进 sync scope 时误丢已轮换的 refresh token。明确续期失效时进入 `reauthentication-required`，停止受保护工作并导航登录，保留原受保护入口。暂时性续期故障保留本机会话。`RealtimeController` 对连接、ticket 请求、定时器、`onclose` 与重连全链路附加 `attemptGeneration` 世代围栏，`App.vue` 认证重连统一使用 `reconnect()` 避免残余僵尸 WebSocket。登录、注册、邮箱发码、密码重置、显式 refresh 和 health 使用公开入口。
 - Element Plus 确认与密码输入弹窗依赖入口全局加载的 `el-overlay.css`，确保遮罩固定于视窗；个人中心危险操作及文件删除继续要求确认。
 - 登出使用发起时的凭据，确认、清理、通知和导航绑定同一世代。BYOK 密钥不从浏览器存储读取或作为自定义请求头发送。
 - `main.ts` / `DesktopDatabaseStartup.vue` / `StartupSplashScreen.vue` 在应用渲染前提前同步持久化暗色主题，并在桌面 SQLite 初始化成功且 `router.isReady()` 解析初始路由后才卸载启动页并挂载 `App.vue`；失败时显示「无法打开本地数据库」与「重试」，初始化失败时不启动同步、解析和资产整理。
 - 已登录冷启动在主窗口就绪前通过 `StartupSplashScreen.vue` 与 `startupBootstrap.ts` 并行完成本地投影加载（学科、知识块、任务与专注态）、各受保护路由分片预加载（`routePreload.ts`）与受控初始同步预热（遵守 `autoSyncEnabled` 与在线状态，受最长等待上限与登录世代围栏约束，并在退场后启动文档处理后台运行时）；`router/index.ts` 与 `vite.config.ts` 预构建 Element Plus 样式子路径、热身核心页面并在动态模块拉取失效时执行限同源路径与冷却上限的单次自愈重载。
-- Rust Tauri 命令 `local_asset_store`（导入、解析、字节读取、PUT 上传、删除、磁盘对账）、`crypto` 密钥检查/生成与 `document_upload_put` 均通过异步 `spawn_blocking` 在后台线程池执行，避免阻塞桌面 WebView 主界面线程。
+- Rust Tauri 命令 `local_asset_store`（导入、解析、字节读取、PUT 上传、删除、磁盘对账，建议锁外置至 `asset-locks/`）、`crypto` 密钥检查/生成与 `document_upload_put` 均在 `spawn_blocking` 完成盘片校验、AES 解密/SHA 核对并立即释放文件句柄与建议锁，再经可由 `CancelSignal` 秒级中断的异步 `reqwest::Client` 执行 HTTP PUT（Windows 缓存读同时启用 `FILE_SHARE_DELETE`）；`document_packager` 同步暴露 `document_package_abort` / `document_local_package_abort` 与带租约的明文暂存清理，避免阻塞桌面 WebView 主界面线程或遗留文件锁。
 
 ## Store 与 API 边界
 
@@ -96,15 +96,15 @@ API 包装集中在 `src/api/`：`request.ts` 管理普通请求；`aiClient.ts`
 - 端侧数据库统一由 `@auralis/local-core`（`packages/local-core/src/schema.ts` + `src/services/localSchema.ts`）管理，当前版本为 **16**（1:1 对齐 DTO 的结构化镜像表 `subjects`/`sources`/`knowledge_blocks`/`tasks`/`notes`/`relations`/`assets`/`review_*`/`focus_sessions`，扩展 `sync_metadata` 增加 `focus_sync_seq` 与 `review_sync_seq` 及 `local_mutations`/`relations`/`overview_sync_outbox` 索引）；运行时不再包含 `< 16` 旧表自动兼容或迁移逻辑（旧版 `auralis.db` 需手动删除后由云端同步重建），并移除浏览器 `localstorage` 降级分支；Node 自动化测试统一经 `nodeSqliteAdapter.ts` 运行真实 SQLite。完整字段与边界见[数据库契约](../contracts/Database.md)。
 - `LocalRepository.upsertFromSync()` 对全资源类型执行单调版本防倒退保护，并阻止未伴随版本递增（非 `RESTORE`）的旧同步载荷意外清除已有墓碑。
 - Subject、Source、KnowledgeBlock、Task 常规写入通过 `commitMutation()` 原子持久化资源投影和 immutable outbox，提交成功后才更新 Pinia 并请求后台同步。列表先 hydration 本地投影，不在 loading 中等待网络（`useSubjectStore` 通过 `LocalQueryService.getSubjectResourceCounts` 在 SQLite 聚合学科计数而不整库加载正文载荷；`overviewRepository.listCachedOverviews` 使用 3 条批量查询水合同步状态与冲突）。
-- 普通命令首次领取后固定 ID、版本与载荷；丢包或重启原样重放。队首在本地事务结算，重复回执不会重复写投影；同资源有未解决本地写入时，push/pull/snapshot 不覆盖该投影。普通 `TASK` CRUD 在遇到 `CONFLICT`（带有效云端快照）、`MUTATION_REJECTED`（含同版本冲突或有效快照）、`RESOURCE_NOT_FOUND`/`RESOURCE_DELETED` 或 `CREATE` 失败时直接按服务端权威状态或墓碑归档收敛，存在队列后继时先归档失效前驱而不覆盖后继；缺失有效内联快照的 `TASK` 拒绝（如 `VALIDATION_FAILED`）推迟到 `getSnapshot()`（内部循环分页拉取 `snapshot/pages` 并锚定首页 `latestCursor`）成功并经 `resolveRejectedTaskMutation` 对齐后才结算，且 `useTaskStore` 通过版本/排期指纹令牌抑制同一拒收过期任务的无限重试循环（任务属性或版本变更后自动解除）。
+- 普通命令首次领取后固定 ID、版本与载荷；丢包或重启原样重放。队首在本地事务结算，重复回执不会重复写投影；同资源有未解决本地写入时，push/pull/snapshot 不覆盖该投影。普通 `TASK` CRUD 在遇到 `CONFLICT`（带有效云端快照）、`MUTATION_REJECTED`（含同版本冲突或有效快照）、`RESOURCE_NOT_FOUND`/`RESOURCE_DELETED` 或 `CREATE` 失败时直接按服务端权威状态或墓碑归档收敛，`SUBJECT UPDATE`（`CONFLICT`/`REJECTED`）与 `NOTE DELETE RESOURCE_VERSION_CONFLICT` 亦按服务端快照或墓碑自动收敛而不阻塞后续同步，存在队列后继时先归档失效前驱而不覆盖后继；缺失有效内联快照的 `TASK` 拒绝（如 `VALIDATION_FAILED`）推迟到 `getSnapshot()`（内部循环分页拉取 `snapshot/pages` 并锚定首页 `latestCursor`）成功并经 `resolveRejectedTaskMutation` 对齐后才结算，且 `useTaskStore` 通过版本/排期指纹令牌抑制同一拒收过期任务的无限重试循环（任务属性或版本变更后自动解除）。
 - `syncScheduler` 合并后台请求（并提供 `cancel()` 与 `useSyncStore` `onScopeDispose` 释放钩子）；共享 cursor cycle 串行处理同步。用户“立即同步”和 FILE 处理前确认 Source 已同步属于显式等待边界。
 - `localDatabaseRuntime` 缓存初始化和 scope 仓储，`localSqlQueue` 串行 SQL 插件访问；`LocalRepository.replaceSnapshotPreservingPending` 在同一事务替换非 `ASSET` 的结构化快照，保留待同步修改及仍处于 `DRAFT` 的 `local_source_drafts` `SOURCE` 行且不误删 `assets` 表；桌面端 SQLite 单连接池启用 `PRAGMA journal_mode = WAL`、`PRAGMA synchronous = NORMAL`、`PRAGMA temp_store = MEMORY` 与 `busy_timeout = 5000`。
 - Subject 删除由 durable DELETE marker 与 `subjectDeletionCoordinator` 协调：先隐藏子投影及清理其 outbox，后续重放 Overview、任务、草稿和资产清理；`LocalSourceDraftService` 仅在父学科存在且未软删除时才释出 `DRAFT`；pending/rejected 保留可恢复资料，最后引用释放才删除共享资产。
-- Profile 的离线重置通过 `useSyncStore.resetOfflineData()` 执行：先递增 sync scope 世代、取消调度器、释放资产上传队列并等待当前在途同步周期结束且复核当前认证身份，再在同一 SQLite 事务中清空核心同步镜像/outbox、复习表、专注记录、AI 概览缓存/出箱（`ai_overview_cache` / `overview_sync_states` / `overview_sync_outbox`）、`local_source_drafts`/`local_asset_sync_jobs`/`local_parsed_documents`/`document_processing_jobs`/`pomodoro_timer_state` 以及内存/localStorage 访问记录与总览生命周期状态；随后通过 `usePomodoroStore.resetLocalState()` 并发布 `origin: 'reset'` 投影事件使各 Pinia Store（`useSubjectStore`、`useReviewStore`、`useAssetStore`、`useStatsStore`、`useNoteStore`）即时回归空态，离线时不再调用网络同步。
+- Profile 的离线重置通过 `useSyncStore.resetOfflineData()` 执行：先递增 sync scope 与资产重置 epoch、取消调度器、通过 `releaseLocalAssetSyncQueueAndWait` 中止并等待在途原生资产上传队列退出、取消解析与上传任务且在锁序外等待同步周期结束，随后先在 `withLocalAssetLifecycleLock` 内在同一 SQLite 事务中清空核心同步镜像/outbox、复习表、专注记录、AI 概览缓存/出箱（`ai_overview_cache` / `overview_sync_states` / `overview_sync_outbox`）、`local_source_drafts`/`local_asset_sync_jobs`/`local_parsed_documents`/`document_processing_jobs`/`pomodoro_timer_state` 以及内存/localStorage 访问记录与总览生命周期状态，释锁后再清删所有本地资产文件与服务端/本地加密解析缓存；`useAssetStore.upload()` 在 `withLocalAssetLifecycleLock` 内复核 `loginGeneration` 与 reset epoch（陈旧或失败通过非重入 `rollbackImportedAssetUnlocked` 清理，避免二次加锁死锁）；随后通过 `usePomodoroStore.resetLocalState()` 并发布 `origin: 'reset'` 投影事件使各 Pinia Store（`useSubjectStore`、`useReviewStore`、`useAssetStore`、`useStatsStore`、`useNoteStore`）即时回归空态，离线时不再调用网络同步。
 
 ## 搜索、学科与资料编辑
 
-- `SearchPalette` 读取当前账号本地仓储，不改变知识列表学科范围或共享投影。输入变化、清空和关闭使旧查询失效，防抖/读取期间不可提交旧结果；输入法组合回车不导航。
+- `SearchPalette`（`Ctrl+K`）覆盖全部 5 类本地资源（学科、资料、知识块、任务、笔记，无类型过滤 Tab 切换），读取当前账号本地仓储且不改变知识列表学科范围或共享投影。输入变化、清空和关闭使旧查询失效，防抖/读取期间不可提交旧结果；输入法组合回车不导航。
 - 搜索随登录世代重建，退出清空面板和知识投影，迟到读取不能发布；首页搜索详情加载同样复核世代。普通 token 轮换保留搜索。
 - 首页日程按任务 ID 防重复写入，结束后按实际投影校准复选框。快速创建在写入期间锁定提交与关闭，失败保留表单并提示；`TaskCreateDialog.saving` 由调用页传入。
 - 学科新建和改名在本机活动学科中去首尾空白、忽略大小写查重，改名排除自身；保存保留用户大小写。跨设备重名仍由服务端处理。
@@ -123,7 +123,7 @@ API 包装集中在 `src/api/`：`request.ts` 管理普通请求；`aiClient.ts`
 - 已有云端原件的资料若本机副本大小或哈希校验失败，预览会尝试从云端取回原件。本机副本保留，未完成上传的草稿仍显示本机读取错误。PDF 解码报错或阅读器 60 秒内未就绪时，错误区显示本地化提示和「重试」，点击后重新加载当前文件。
 - `documentProcessing/runtime.ts` 组装隐藏 `BackgroundParserHost`、PDF.js/Office、OCR、加密 cache、上传协调器与 scope job repository。`SourceJobScheduler` 只调度具备 `assetId/ingestionRevision` 的 `AWAITING_CLIENT` FILE，TEXT/URL 不进入队列。
 - FILE 启动前确认本地 Source 已同步；每次处理核对 Asset SHA，旧 revision 被 supersede。自动恢复处理未暂停 pending jobs，`PAUSED_NETWORK` 必须由用户继续；有 receipt 时直接续传，不重跑 OCR 或原文件下载。
-- `ParsedDocumentUploadCoordinator` 校验 receipt 后由 Rust 解密流式 PUT；前端不持久化正文或签名 URL。明确 `COMPLETE_ACCEPTED` 后请求后台同步，回调失败不撤销 accepted 状态。服务端 complete 后清理加密 cache，临时输入由 scheduler 回收。
+- `ParsedDocumentUploadCoordinator` 校验 receipt 后由 Rust 解密并使用异步 `reqwest::Client` 配合 `CancelSignal` 执行可中断 PUT，取消或校验完成前立即释放缓存读句柄，前端不持久化正文或签名 URL；`cancel`/`cancelAllActive` 与 `LocalAssetSyncQueue.disposeAndWait` 均通过 `awaitWithPeriodicCancel` 防止 IPC 乱序漏取消。`SourceJobScheduler.discard()` 等待 `cancelAndWait()` 结束后再清理加密解析缓存与作业行。明确 `COMPLETE_ACCEPTED` 后请求后台同步，回调失败不撤销 accepted 状态。服务端 complete 后清理加密 cache，临时输入由 scheduler 回收。
 - Source lookup 仅将该边界的结构化 404/`RESOURCE_NOT_FOUND` 归为 `SOURCE_NOT_FOUND` 并清理任务；503 及解析/上传错误不能误当资源已删除。恢复批次隔离单项失败。
 - PDF 本地解析与预览共用精确版本 PDF.js 和本地 worker；PPTX 读取 OOXML 的真实幻灯片信息，legacy `.ppt` 不当作 `.pptx`。Office 图片缺少可靠分页时明确报不支持。
 - 新加密 cache 的密钥只在 OS keyring 明确 `NoEntry` 时创建；已有 cache 只能读既有密钥，不以新密钥覆盖历史密文。receipt 可持久化，签名 URL、headers 和原始路径不可持久化。
@@ -137,7 +137,7 @@ API 包装集中在 `src/api/`：`request.ts` 管理普通请求；`aiClient.ts`
 - 生成前立即置位状态，运行期间保留上次缓存、禁止重复触发，并提供停止操作。取消和回包受登录、来源修订、页面生命周期及编辑代次约束，迟到生成不覆盖未保存编辑。
 - 总览独立 GET/PUT 与核心 Sync 分离，服务为 `overviewRepository`、`overviewGenerationService` 和 `overviewResultsSyncService`。学科批量状态按最多 100 个 ID 查询；未变版本跳过 GET，缺失/不可用不产生循环请求或删除本地草稿，当前 v2 完整本地结果可进入补传。
 - 文件大纲的读写按当前解析修订查找，修订未知时仅展示已有结果。文件和学科大纲保存均确认提交时的文本，后续输入留在编辑器中。
-- 总览同步用完整的有效文件清单校验待写记录，以每批最多 500 个文件处理全部清单，再按每批最多 100 个学科查询状态。文件处理结束后才组装学科来源清单。来源已更新时重新核对修订后再判定待写记录是否过期。单个学科超过 100 份文件时，仍会跳过该学科的总览同步。
+- 总览同步用完整的有效文件清单校验待写记录（清单指纹使用 `sha256Hex` 纯 JS 回退，兼容非 HTTPS 局域网 HTTP 环境），以每批最多 500 个文件处理全部清单，再按每批最多 100 个学科查询状态。文件处理结束后才组装学科来源清单。来源已更新时重新核对修订后再判定待写记录是否过期。单个学科超过 100 份文件时，仍会跳过该学科的总览同步。
 - 文件与学科大纲均保留 Markdown 标题、列表、代码、引用和暗色主题层级；具体样式令牌由前端设计维护。
 
 ## Chat 会话与流式内容

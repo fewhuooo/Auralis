@@ -1,6 +1,6 @@
 # Spring Boot 后端模块
 
-更新时间：2026-12-02
+更新时间：2026-12-04
 
 文档状态：现行模块说明
 
@@ -18,7 +18,7 @@
 
 - Java 21、Spring Boot 4.1.0、Spring Modulith 2.1.0，Maven Wrapper 为仓库构建入口。
 - Spring MVC、Bean Validation、Actuator、springdoc OpenAPI；生产 profile 关闭 API docs 和 Swagger UI。
-- Spring Data JPA 与 Flyway；迁移目录当前包含 V1–V50。PostgreSQL 17 / pgvector 使用 JDBC 向量仓储，向量维度为 1024；测试环境另有 H2 路径。
+- Spring Data JPA 与 Flyway；迁移目录当前包含 V1–V53（`V51` 移除 `subjects.is_default` 并完成活跃学科大小写不敏感去重与部分唯一索引，`V52` 增加 `assets.object_deleted_at` 与清理索引，`V53` 扩宽 AI 模型列）。PostgreSQL 17 / pgvector 使用 JDBC 向量仓储，向量维度为 1024；测试环境另有 H2 路径。
 - JSON 使用 Jackson 3 `tools.jackson`；注解允许 `com.fasterxml.jackson.annotation`，命名空间守卫防止其它 Jackson 2 类型混入。
 - 公共配置关闭 JPA Open-in-View；服务层完成事务与 DTO 映射；只读 `GET` 接口不持有写锁且消除 N+1 查询。
 
@@ -56,7 +56,7 @@
 
 Task 排期写入先锁所属 User，再按 Subject → Task 顺序加锁，覆盖冲突查询和整个写入事务。换位、插入顺延按稳定 Task 顺序获取所需锁；不得持有 Task/Subject 锁后反向获取 User 锁。Source/Asset 路径遵循 Subject → Source → Asset；保留清理锁 Asset 后不反向锁 Subject/Source。
 
-Subject 删除在同一事务内通过公开事件级联软删除活动 Source、知识块、Task 和关联 Relation，并产生版本及 DELETE 事件。恢复 Subject 不恢复子资源。Source 单独删除保留知识块；知识块来源和学科均未改变时可继续编辑，创建、改绑和移科仍要求来源活动有效。
+Subject 删除在同一事务内通过公开事件级联软删除活动 Source、知识块、Task、关联 Note 和关联 Relation，并产生版本及 DELETE 事件；Source 跨学科移动会同步更新所有活跃关联 Note（含 `FILE_AI` 与 `STANDALONE`），`NoteService.restore` 按序锁定笔记所在学科与来源当前所属学科，并复核链接与来源活动状态。恢复 Subject 不恢复子资源。Source 单独删除保留知识块；知识块来源和学科均未改变时可继续编辑，创建、改绑和移科仍要求来源活动有效。`SourceService.update` 对 `TEXT`/`URL` 仅修改元数据时保留现有 `ingestionStatus` 且不重新入队，`POST /api/sources/{id}/reingest` 拦截已处于 `READY` 的资料；`WebConfiguration` 对 `/api/**` CORS 放行 `PATCH`，`GlobalExceptionHandler` 将 `SOURCE_NOT_READY` 与 `CHAT_CONTEXT_UNAVAILABLE` 映射为 HTTP `409`。
 
 ## 任务、复习与同步
 
@@ -72,7 +72,7 @@ Review 使用独立生命周期命令、冻结回执和有效结果投影。命�
 
 `GET /api/reviews/lifecycle/history` 在只读 `REPEATABLE_READ` 事务中读取知识块、状态、命令和有效结果。另一事务提交核对时，本次响应仍以同一数据库快照构成；`GET /api/reviews/lifecycle/changes` 同样在 `REPEATABLE_READ` 事务内仅查询本模块 `ReviewStateRepository`（按 `sync_seq` 递增下行），再通过 `KnowledgeBlockService.findVersionsByIds` 在同快照内批量获取对应知识块（含已软删除行）版本，供端侧按块补齐完整历史（`GET /api/reviews/states` 与 `GET /api/reviews/queue` 已下线）。
 
-Focus 通过稳定 session ID 在用户范围内幂等记录实际秒数及自然完成标记，并在写入事务内分配单调递增 `user_seq`（由 `GET /api/focus-sessions?afterSeq=&limit=` 分页下行）并发布 `FOCUS_UPDATED` 实时通知。原服务端 `Stats` 控制器与查询仓储（`/api/stats/*`）已于 2026-12-01 下线移除，统计汇总统一交由端侧本地 SQLite 查询引擎承担；同步快照改用 `GET /api/sync/snapshot/pages` 按资源类型分页拉取并锁定统一 `latestCursor`。
+Focus 通过稳定 session ID 在用户范围内幂等记录实际非空秒数（校验 `startedAt >= Instant.EPOCH` 及区间合法性）与自然完成标记，并在写入事务内分配单调递增 `user_seq`（由 `GET /api/focus-sessions?afterSeq=&limit=` 分页下行）并发布 `FOCUS_UPDATED` 实时通知。原服务端 `Stats` 控制器与查询仓储（`/api/stats/*`）已于 2026-12-01 下线移除，统计汇总统一交由端侧本地 SQLite 查询引擎承担；同步快照改用 `GET /api/sync/snapshot/pages` 按资源类型分页拉取并锁定统一 `latestCursor`。
 
 ## 资料、对象存储与摄入
 

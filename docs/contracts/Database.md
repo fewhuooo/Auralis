@@ -1,11 +1,14 @@
 # Auralis 数据库与端侧数据契约
 
-### 2026-12-02 V47–V50 统一同步序列、跨模块外键解耦与端侧 `@auralis/local-core` Schema v16
+### 2026-12-04 V47–V53 统一同步序列、跨模块外键解耦、唯一性去重与端侧 `@auralis/local-core` Schema v16
 
-- **服务端 Flyway V47–V50 与 PG17 并发控制**：
+- **服务端 Flyway V47–V53 与 PG17 并发控制**：
   - `V47__notes_and_sync_resource.sql`、`V48__task_location_and_optional_subject.sql` 引入 `notes`（纳入 Core Sync `NOTE` 资源）以及可空 `subject_id` 与任务 `location`。
   - `V49__focus_and_review_sync_sequences.sql` 为 `focus_sessions` 新增用户级单调序列 `user_seq`（`(user_id, user_seq)` 唯一索引），并创建 `review_sync_high_water` 与 `review_states.sync_seq`（`(user_id, sync_seq)` 唯一索引），由 `ReviewSyncSequenceAllocator` 与 `FocusSessionService` 在事务内分配递增序号以支撑 `/api/focus-sessions?afterSeq=` 与 `/api/reviews/lifecycle/changes?afterSeq=` 增量游标下行；服务端不再维护或暴露统计聚合读取模型。
   - `V50__account_deletion_cascade_fks.sql` 将其余 18 处用户归属/模块内 `RESTRICT` 与默认 `NO ACTION` 外键（`devices`、`refresh_sessions`、`subjects`、`knowledge_blocks`、`tasks`、`assets`、`sources`、`relations`、`notes` 及 `messages.reply_to_message_id`）统一收敛为 `ON DELETE CASCADE` / `ON DELETE SET NULL`（保留 `review_parameter_sets` `RESTRICT` 与 `ai_usage_reservations.user_id` `ON DELETE SET NULL` 全局计量账本）；配合 `AccountDeletionObjectKeyProvider` SPI（由 `source` 模块实现 `assets` / `parsed_documents` 的 `object_key` 分页读取），`identity` 不再硬编码直删/直查他模块业务表，物理注销仅清理本模块会话链后删除 `users` 行触发级联。
+  - `V51__subject_unique_name_and_drop_is_default.java` 删除未使用的 `ix_subjects_user_default` 与 `subjects.is_default` 列，按用户、创建时间与 ID 顺序对活跃未删除学科执行大小写不敏感确定性去重（超长截断并追加 ` (N)` 后缀以保持 `<= 120` 字符且避让既有后缀冲突），随后在 PostgreSQL 创建部分唯一索引 `uq_subjects_user_active_lower_name (user_id, LOWER(name)) WHERE deleted_at IS NULL`。
+  - `V52__asset_object_deleted_at.sql` 为 `assets` 新增 `object_deleted_at` 列，并在 `assets` 与 `parsed_documents` 上创建保留清理索引 `ix_assets_object_deleted_status_updated` 与 `ix_parsed_documents_object_deleted_status_updated`。
+  - `V53__widen_ai_model_columns.sql` 将 `ai_credentials.chat_model`、`messages.model` 与 `ai_usage_reservations.model` 列宽扩展为 `VARCHAR(240)`。
   - PostgreSQL 17 下，`IdentityService.lockUserForScheduling` / `lockActiveUserForStorage` 使用 `FOR NO KEY UPDATE`（替代 `FOR UPDATE`），防止用户行锁与子表外键 `FOR KEY SHARE` 检查发生锁序死锁；`AiUsageGuard` 与 `OverviewResultService` 只读路径使用 `REPEATABLE_READ` 快照隔离。
 - **共享端侧内核与 Schema v16（`packages/local-core/src/schema.ts`）**：
   - 端侧本地库升级至 **schema v16**（`LOCAL_CORE_SCHEMA_VERSION = 16`），以与领域 DTO 1:1 对齐的规范化结构表 `subjects`（`icon_key` / `sort_key`）、`sources`、`knowledge_blocks`（`color_override`）、`tasks`（`description` / `scheduled_at` / `due_at` / `duration_minutes` / `location` / `sort_key`）、`notes`（`source_id` / `note_kind` / `source_ingestion_revision` / `content_markdown`）、`relations`（`label` 与端点索引 `idx_relations_endpoints`）、`assets`、`review_states`、`review_lifecycle_reviews`、`review_lifecycle_commands`、`focus_sessions` 承接端侧投影，并在 `sync_metadata` 维护 `focus_sync_seq` 与 `review_sync_seq` 游标；同时配置 `idx_local_mutations_resource_status` 与 `idx_overview_sync_outbox_scope` 组合索引，扩展 `local_mutations`、`local_review_intents`、`ai_overview_cache`、`overview_sync_states`、`overview_sync_outbox`、`document_processing_jobs`、`local_asset_files`、`local_asset_sync_jobs`、`local_source_drafts`、`local_parsed_documents` 与 `pomodoro_timer_state`。
