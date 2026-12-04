@@ -138,7 +138,7 @@ node scripts/seed-test-account.mjs
 node scripts/seed-knowledge-blocks.mjs
 ```
 
-脚本从知识目录为 12 个测试学科补充 KnowledgeBlock，每科以 30 个为目标，总量为 360。写入前会校验每科目录恰有 30 个不重复标题；注入使用 `POST /api/knowledge-blocks`，请求字段符合当前 API 契约：`baseVersion`、`subjectId`、`sourceId`、`title`、`content`、`colorOverride`。知识块没有文件来源时 `sourceId` 为 `null`；不再发送已移除的 `summary` 或 `tags` 字段。
+脚本从知识目录为 12 个测试学科补充 KnowledgeBlock，每科以 30 个为目标，总量为 360。写入前会校验每科目录恰有 30 个不重复标题；注入使用 `/api/sync/push` 的 `KNOWLEDGE_BLOCK` `CREATE` mutation，请求载荷字段符合当前 API 契约：`subjectId`、`sourceId`、`title`、`content`。知识块没有文件来源时 `sourceId` 为 `null`；不再发送已移除的 `summary`、`tags` 或 `colorOverride` 字段。
 
 脚本按学科读取已有活动知识块，保留已有内容和标题，跳过重复标题，只补足缺口；不会删块或把超出 30 的既有数据减到 30。空库首次注入结果应为每科恰好 30 个、总计 360 个。重复运行是安全的：已达到目标的学科不会继续增加；若某科已超过 30，则保留超出数量，最终以回读计数为准。
 

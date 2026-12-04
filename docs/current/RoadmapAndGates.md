@@ -1,6 +1,6 @@
 # Auralis 路线规划与发布前门禁
 
-更新时间：2026-11-27
+更新时间：2026-12-04
 
 文档状态：现行路线与门禁
 
@@ -70,15 +70,15 @@
 - **前置条件**：按[基础设施模块](../modules/Infrastructure.md)准备 PostgreSQL/pgvector、MinIO 与受控 Provider 环境；测试 profile 不使用生产 secret；先定义测试数据清理与用户隔离策略。
 - **有序收口任务**：
   1. 核对邮箱注册、登录、找回密码、refresh、改密、会话撤销与过期测试，补足缺口并完成真实双设备验收。
-  2. 验证知识块、任务、资产和 Relation 的跨用户拒绝及账号切换隔离。
+  2. 验证知识块、任务和资产的跨用户拒绝及账号切换隔离。
   3. 按现行 API/数据库契约验收资源删除、恢复、墓碑、mutation 和冷启动收敛。
   4. 验证 Sync create/update/delete、重复回执、cursor、冷启动/增量、并发及保留清理。
   5. 对 Asset intent/complete 校验完成真实对象存在、大小、MIME、hash、归属及异常恢复验收。
   6. 按现行 Task 排期命令验证时间、版本、冲突和事务原子性；不恢复退役 `task_block.position`。
-  7. 按现行 Relation 多态端点和 owner 边界验收删除事件与隔离。
+  7. 已于 V54 彻底移除 Relation 多态端点模型；验收 Subject 删除向 Source、KnowledgeBlock、Task、Note 的级联隔离。
   8. 验证一次性 ticket、`/ws/events` 通知、重连/退出和提交后通知；不恢复旧 `/ws/sync` 或 PING 协议。
   9. 对平台生成/Embedding 分组及 BYOK 配置进行 production-like 加载与安全验证。
-- **验证与完成定义**：`Auralis-Server` 执行 `.\mvnw.cmd -B -ntp test`（含真实断言与跨用户双账号用例）；P1 Auth、删除、Asset 与配置风险关闭；排期、Relation 隔离与数据恢复风险关闭或有明确接受记录；权威文档同步。
+- **验证与完成定义**：`Auralis-Server` 执行 `.\mvnw.cmd -B -ntp test`（含真实断言与跨用户双账号用例）；P1 Auth、删除、Asset 与配置风险关闭；排期与数据恢复风险关闭或有明确接受记录；权威文档同步。
 
 ### PC 桌面与 Web
 

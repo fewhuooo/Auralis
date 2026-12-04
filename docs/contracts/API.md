@@ -167,7 +167,7 @@ New internal Provider invocations carry a server-resolved credential source with
 | DELETE | /api/auth/sessions/{sessionId} | 按所属会话定位设备并撤销该设备的活动 refresh 会话，HTTP 204 |
 | DELETE | /api/auth/sessions/others | 撤销当前设备以外设备的活动 refresh 会话，HTTP 204 |
 
-阶段 2A 已开放 Subject、KnowledgeBlock、Task；阶段 2B 已开放 Source、Asset、Relation；阶段 3 已开放 Sync push/pull/snapshot；阶段 4 已开放 Review、Stats 和 Realtime ticket。R1-05 已为五类核心资源列表接入稳定 keyset cursor；真实 PostgreSQL/MinIO、双设备和三端联调未验证。
+阶段 2A 已开放 Subject、KnowledgeBlock、Task；阶段 2B 已开放 Source、Asset（原 `Relation` 模块已于 `V54` 下线移除）；阶段 3 已开放 Sync push/pull/snapshot（现行 5 类核心同步资源：`SUBJECT`、`SOURCE`、`KNOWLEDGE_BLOCK`、`TASK`、`NOTE`）；阶段 4 已开放 Review 生命周期、Focus 与 Realtime ticket。真实 PostgreSQL/MinIO、双设备和三端联调验证状态见 [当前状态](../current/Status.md)。
 
 阶段 0 HTTP 验证：`/actuator/health/liveness` 和 `/actuator/health/readiness` 真实启动返回 HTTP 200、`status=UP`；`/v3/api-docs` 返回 HTTP 200 且 `info.title=Auralis API`；`/swagger-ui/index.html` 返回 HTTP 200。MockMvc 同时验证未知路由的 `404`、`RESOURCE_NOT_FOUND`、`application/problem+json` 和 `X-Trace-Id` 回写。
 
@@ -220,7 +220,7 @@ New internal Provider invocations carry a server-resolved credential source with
 | Asset | /api/assets/upload-intents、/api/assets/{id}/complete、/api/assets/{id}/download-url | implemented |
 | Source | /api/sources/{id}（实时解析状态检查）、/api/sources/{id}/reingest（列表/CRUD 已移除，统一走 Sync） | implemented |
 | Knowledge | /api/knowledge-blocks/{id}（冲突回查单查；列表/CRUD 已移除，统一走 Sync） | implemented |
-| Subject / Task / Note / Relation | 无独立 REST 控制器（原 `/api/subjects*`、`/api/tasks*`、`/api/notes*`、`/api/relations*` 与 `/api/tasks/schedule-swaps`、`/api/tasks/schedule-insertions` 已移除，统一通过 `/api/sync/push`、`pull`、`snapshot/pages` 读写） | implemented |
+| Subject / Task / Note | 无独立 REST 控制器（原 `/api/subjects*`、`/api/tasks*`、`/api/notes*`、`/api/relations*` 与 `/api/tasks/schedule-swaps`、`/api/tasks/schedule-insertions` 已移除，其中 Relation 模型已于 V54 彻底下线；统一通过 `/api/sync/push`、`pull`、`snapshot/pages` 读写） | implemented |
 | Focus | GET /api/focus-sessions?afterSeq=&limit=、POST /api/focus-sessions | implemented |
 | Review | POST /api/reviews/lifecycle/*、GET /api/reviews/lifecycle/history、GET /api/reviews/lifecycle/changes?afterSeq=&limit=（`GET /api/reviews/states` 与 `GET /api/reviews/queue` 已移除） | implemented |
 | Stats | **已下线移除**（原 `/api/stats/overview`、`/api/stats/weekly`、`/api/stats/subjects/{subjectId}` 已删除，统计全部由客户端共享 SQLite 查询层计算） | removed-2026-12-01 |
@@ -231,7 +231,7 @@ New internal Provider invocations carry a server-resolved credential source with
 ### 2026-12-01 统一同步账本与接口收敛说明
 
 - 服务端不再对外暴露 `/api/stats/*`、`/api/subjects*`、`/api/tasks*`（含独立 `schedule-swaps`/`schedule-insertions` 路由）、`/api/notes*`、`/api/relations*`、`/api/reviews/states`、`/api/reviews/queue`、整库 `GET /api/sync/snapshot` 以及 `Source` / `KnowledgeBlock` 的集合 CRUD 路由。
-- 新增并启用：`GET /api/sync/snapshot/pages`（按 `resourceType` = `SUBJECT | SOURCE | KNOWLEDGE_BLOCK | TASK | RELATION | NOTE` 分页返回 `{latestCursor, resourceType, items, nextCursor, hasMore}`，第一页 `latestCursor` 作为全量快照的增量游标起点）、`GET /api/focus-sessions?afterSeq=&limit=`（返回 `{items, nextSeq, hasMore}`）、`GET /api/reviews/lifecycle/changes?afterSeq=&limit=`（返回 `{items, nextSeq, hasMore}`，按需搭配 `GET /api/reviews/lifecycle/history` 分块补齐）。
+- 新增并启用：`GET /api/sync/snapshot/pages`（按 `resourceType` = `SUBJECT | SOURCE | KNOWLEDGE_BLOCK | TASK | NOTE` 分页返回 `{latestCursor, resourceType, items, nextCursor, hasMore}`，第一页 `latestCursor` 作为全量快照的增量游标起点；`RELATION` 已于 V54 彻底移除）、`GET /api/focus-sessions?afterSeq=&limit=`（返回 `{items, nextSeq, hasMore}`）、`GET /api/reviews/lifecycle/changes?afterSeq=&limit=`（返回 `{items, nextSeq, hasMore}`，按需搭配 `GET /api/reviews/lifecycle/history` 分块补齐）。
 - 保留 `GET /api/sources/{id}` 与 `POST /api/sources/{id}/reingest`（供 PC 解析调度器/总览刷新与重摄入使用）、`GET /api/knowledge-blocks/{id}`（冲突回查），以及 `POST /api/overview-results/subjects/statuses` 等全部 Overview 结果端点；所有 `GET` 端点不持有写锁，无 N+1 查询。
 - **已知跨端滞后**：`Auralis-Mobile` 尚未切换至新同步与本地查询层，仍引用已移除的旧服务端路径，见 [问题和审查](../current/IssuesAndReview.md#p1-mobile-unified-sync-lag)。
 
@@ -271,12 +271,12 @@ New internal Provider invocations carry a server-resolved credential source with
 
 - 三类资源均使用 `POST` 创建、`GET` 列表/详情、`PUT` 更新、`DELETE` 软删除和 `POST /{id}/restore` 恢复；创建返回 `201 + Location`，删除返回 `204`。
 - 创建请求必须携带 `baseVersion=0`；更新、删除和恢复请求携带精确的 `baseVersion`。成功更新、删除、恢复均使服务器 `version` 增加 1。注册后的 Subject 列表允许为空；所有学科采用相同的删除与排序规则。
-- Subject DELETE 的请求/响应形状不变。成功删除 Subject 会在同一服务端事务内为同一用户且 `subjectId` 匹配的活动 Source、KnowledgeBlock、Task 生成普通 `DELETE` 同步墓碑，并为受影响 Relation 生成普通 `DELETE` 墓碑；每个资源只生成一次，已删除子资源保持幂等，Subject restore 不自动恢复子资源。级联失败会回滚整次删除；客户端仍通过既有 Sync change-log/snapshot 协议收敛。
-- Subject-owned 写入在服务端使用统一数据库锁协议：先由内部 `SubjectLockCoordinator` 对所有涉及 Subject 去重并按 UUID 升序获取悲观行锁，再锁具体业务资源并重新读取、校验活动状态、归属、`subjectId` 和 Relation 端点。该并发实现不改变任何公开 API 请求/响应、版本或同步字段。
+- Subject DELETE 的请求/响应形状不变。成功删除 Subject 会在同一服务端事务内为同一用户且 `subjectId` 匹配的活动 Source、KnowledgeBlock、Task 与关联 Note 生成普通 `DELETE` 同步墓碑；每个资源只生成一次，已删除子资源保持幂等，Subject restore 不自动恢复子资源。级联失败会回滚整次删除；客户端仍通过既有 Sync change-log/snapshot 协议收敛。
+- Subject-owned 写入在服务端使用统一数据库锁协议：先由内部 `SubjectLockCoordinator` 对所有涉及 Subject 去重并按 UUID 升序获取悲观行锁，再锁具体业务资源并重新读取、校验活动状态、归属与 `subjectId`。该并发实现不改变任何公开 API 请求/响应、版本或同步字段。
 - `GET /api/subjects`、`GET /api/knowledge-blocks`、`GET /api/tasks` 返回 `{items,nextCursor,hasMore}`，接受不透明 `cursor` 和可选 `limit`（默认 100，范围 1–200），默认过滤已删除记录。Subject 按 `sortKey ASC, updatedAt DESC, id ASC` 稳定分页，其余三类按 `updatedAt DESC, id ASC` 稳定分页。
 - Subject 请求字段为 `name`、`description`、`iconKey`、`sortKey`；响应另含 `version`、`createdAt`、`updatedAt`、`deletedAt`。Subject 不提供专属颜色字段，客户端使用全局语义设计色。
-- KnowledgeBlock 请求字段为 `subjectId`、可空 `sourceId`、`title`、`content`、`colorOverride`；不再提供知识块 `summary/tags`。新建、更换来源或变更所属学科时，非空 `sourceId` 必须指向同一用户下活动的 Source。更新时若 `subjectId/sourceId` 均与锁定的现有知识块一致，允许原 Source 已软删除，普通标题、正文或颜色修改仍可保存；知识块 owner、活动状态和版本校验保持。响应不序列化 Entity，正文不会从摘要回退。已排队旧 mutation 的多余字段可被解析器忽略，客户端不得改写其不可变载荷和请求 ID。
-- Task 请求字段为 `subjectId`、`title`、`description`、`status`、`scheduledAt`、`dueAt`、`durationMinutes`、`sortKey`；status 仅接受 `TODO`、`IN_PROGRESS`、`DONE`、`CANCELLED`。更新任务时 `scheduledAt: null` 或 `dueAt: null` 分别明确清除排期或截止时间。PC 客户端把活动的 `TODO`/`IN_PROGRESS` 任务在到期时更新为 `DONE`：有排期时按 `scheduledAt + durationMinutes <= now`，无排期时按有效 `dueAt <= now`，保留原排期和截止时间。复用普通 TASK UPDATE 与现有同步队列，不增加接口；检查在 PC 启动/任务投影刷新及运行中每分钟执行，应用关闭时由下次启动补处理，Server 不提供此自动完成定时器。V21 删除 `tasks.color_override` 并清理 TASK 历史 JSON 颜色键，KnowledgeBlock 的 `colorOverride` 保留。
+- KnowledgeBlock 请求字段为 `subjectId`、可空 `sourceId`、`title`、`content`；不再提供知识块 `summary/tags/colorOverride`（`colorOverride` 已于 V54 移除）。新建、更换来源或变更所属学科时，非空 `sourceId` 必须指向同一用户下活动的 Source。更新时若 `subjectId/sourceId` 均与锁定的现有知识块一致，允许原 Source 已软删除，普通标题或正文修改仍可保存；知识块 owner、活动状态和版本校验保持。响应不序列化 Entity，正文不会从摘要回退。已排队旧 mutation 的多余字段可被解析器忽略，客户端不得改写其不可变载荷和请求 ID。
+- Task 请求字段为 `subjectId`、`title`、`description`、`status`、`scheduledAt`、`dueAt`、`durationMinutes`、`sortKey`；status 仅接受 `TODO`、`IN_PROGRESS`、`DONE`、`CANCELLED`。更新任务时 `scheduledAt: null` 或 `dueAt: null` 分别明确清除排期或截止时间。PC 客户端把活动的 `TODO`/`IN_PROGRESS` 任务在到期时更新为 `DONE`：有排期时按 `scheduledAt + durationMinutes <= now`，无排期时按有效 `dueAt <= now`，保留原排期和截止时间。复用普通 TASK UPDATE 与现有同步队列，不增加接口；检查在 PC 启动/任务投影刷新及运行中每分钟执行，应用关闭时由下次启动补处理，Server 不提供此自动完成定时器。V21 删除 `tasks.color_override` 并清理 TASK 历史 JSON 颜色键；V54 进一步下线 `knowledge_blocks.color_override` 与 Relation 模型。
 - 所有 Task 排期写入均阻止同一用户未删除且非 `CANCELLED` Task 的排期区间重叠，区间按半开形式 `[scheduledAt, scheduledAt + durationMinutes)` 计算，首尾相接允许；`durationMinutes` 为 `null` 时按 30 分钟计算。REST 冲突返回 `400 VALIDATION_FAILED`；Sync push 冲突将该 mutation 记为 `REJECTED` 并返回 `VALIDATION_FAILED`，其他 mutation 仍按各自结果处理。服务端在事务内以同一用户行锁串行化排期写入，覆盖跨 Subject 并发。
 - Task 的 `dueAt` 同时用于截止提醒、排序和完整排期上限。创建、恢复、新排期或修改排期/有效时长/截止时间时，若 `scheduledAt` 与 `dueAt` 均存在，必须满足 `scheduledAt + effectiveDurationMinutes <= dueAt`；恰好结束允许，`durationMinutes=null` 按 30 分钟，没有截止时间不施加此限制。Server 不改写用户提供的截止时间。不合法区间返回 `400 VALIDATION_FAILED`，Sync 将该 mutation 记为 `REJECTED`。历史排期不批量重写；有效时间字段未变化的标题、备注、状态更新（含自动 DONE）仍可保存，空时长与显式 30 等价；`CANCELLED` 重新进入活动排期必须重新校验。
 - `POST /api/tasks/schedule-swaps` 用于两个已排期 Task 的原子时段交换。请求为 `{sourceTaskId,sourceBaseVersion,targetTaskId,targetBaseVersion}`，四项均必填；服务端按稳定顺序加锁并在一次事务内校验两个版本和换位后的区间；若两任务原区间首尾紧邻，则交换先后顺序并将两任务紧凑排在原共同时间窗口内，窗口起止不变；非紧邻任务仍互换原开始时间。服务端确认双方新区间不互相重叠且不与同用户其他未取消任务冲突，成功返回 `{source,target}` 两个更新后的 Task。双方的新完整区间均必须结束于各自 `dueAt` 或之前（无截止除外），任一超限整笔返回 `400 VALIDATION_FAILED`；`DONE` 和 `CANCELLED` 任务不可交换。任一版本、区间校验或持久化失败均回滚整个交换，不产生半交换状态。`scheduledAt`/`dueAt` 均为 RFC 3339 UTC/带时区 instant；无法反序列化的字段返回 `400 VALIDATION_FAILED` 与 `fieldErrors`。
@@ -287,23 +287,22 @@ New internal Provider invocations carry a server-resolved credential source with
 
 PC 任务日期输入约束（2026-10-09）：日期选择器的 `YYYY-MM-DD` 在客户端转换为当地当天 `23:59:59.999` 对应的 UTC ISO instant；例如香港 `2026-10-09` 为 `2026-10-09T15:59:59.999Z`。API 不接收纯日期，不将已提供的午夜或 UTC 日末改解释为全天。未改日期的标题/备注编辑保留原精确截止值。排期插入请求不含 `dueAt`，Server 读取当前任务截止值校验；前端必须采用相同 instant 比较。
 
-## 阶段 2B Source、Asset、Relation 已构建契约
+## 阶段 2B Source、Asset 已构建契约（Relation 已于 V54 下线）
 
 - `POST /api/assets/upload-intents` 请求字段为 `baseVersion=0`、必填 UUID `clientImportId`、`originalName`、`sizeBytes`、`mimeType`、可选 `sha256`；成功返回 `201 + Location` 和 `{assetId,uploadUrl,headers,expiresAt,uploadStatus}`。同一用户重放同一 `clientImportId` 且 文件名、大小、MIME 一致，且请求显式提供 sha256 时与已存值一致，返回同一 Asset 及当前 `uploadStatus`；`UPLOADING` 会重新签发 URL，`READY`/`ORPHANED` 不会签发可覆盖对象的 URL。metadata 冲突返回 `409 MUTATION_REJECTED`。该 key 按用户隔离，不同用户可以复用。服务端生成用户前缀 object key，不接受客户端提交 object key；配置 MinIO 时 headers 包含 Content-Type/Content-Length，声明 sha256 时额外包含 `X-Amz-Meta-Sha256`。
 - `POST /api/assets/{id}/complete` 不接受客户端对象元数据；服务端对绑定 object key 执行 HEAD/stat，校验真实大小、MIME 和已声明 sha256，成功返回 `AssetResponse` 并将状态置为 `READY`。校验失败返回 `400 UPLOAD_VALIDATION_FAILED` 并记录 `FAILED`；失败对象保留供同一上传键重传覆盖。HEAD 在事务外执行，最终短事务重验账号及 Asset 状态，迟到失败不能覆盖 READY。
-- `POST /api/assets/{id}/download-url` 只对当前用户拥有且 `READY` 的 Asset 返回 `{url,expiresAt,originalName,mimeType}`；Asset 不作为 Relation 节点，也不进入普通同步资源列表。
+- `POST /api/assets/{id}/download-url` 只对当前用户拥有且 `READY` 的 Asset 返回 `{url,expiresAt,originalName,mimeType}`；Asset 不进入普通同步资源列表。
 - Source 创建/更新字段为 `baseVersion`、`subjectId`、`type`、`title`、可选 `assetId`、`originUrl`、`rawText`、`outline`；type 仅为 `FILE`、`TEXT`、`URL`。FILE 必须引用同一用户的 READY Asset，TEXT 必须有 rawText，URL 必须是 HTTP/HTTPS URL。Source 成功响应对 FILE 资料额外返回可选 `assetSizeBytes`（Asset 原始字节数），以及服务端生成、客户端只读的 `ingestionRevision`；TEXT/URL 或无法关联 Asset 时 `assetSizeBytes` 为 JSON `null`。
 - FILE Source 创建进入 `AWAITING_CLIENT`，Asset 替换或 FILE reingest 轮换 revision 并保持该状态，不发布服务端 ingestion event；TEXT/URL 创建、更新和 reingest 清理安全错误并进入 `PENDING`，继续发布 `SourceIngestionRequestedEvent`。FILE 仅标题等不影响解析的更新保留当前状态。Source 其余成功操作沿用直接 DTO、版本冲突、软删除、恢复和列表 envelope 规则。
-- Relation 创建/更新字段为 `baseVersion`、`sourceType`、`sourceId`、`targetType`、`targetId`、`type`、可选 `label`；节点仅允许 `SUBJECT`、`SOURCE`、`KNOWLEDGE_BLOCK`、`TASK`，关系类型仅允许 `CONTAINS`、`REFERENCES`、`DERIVED_FROM`、`DEPENDS_ON`、`RELATED_TO`。
-- Relation 创建、更新、恢复都会验证两端属于当前用户且未删除，禁止自关联；`RELATED_TO` 对端点排序后去重，其他类型保持方向性。端点软删除会级联软删除相关 Relation，端点恢复不自动恢复关系。
-- `GET /api/sources` 和 `GET /api/relations` 同样返回 `{items,nextCursor,hasMore}`，接受不透明 `cursor` 与 `limit`（1–200），按 `updatedAt DESC, id ASC` 稳定分页。 `GET /api/sources` 可选 `subjectId`，只在当前用户的指定活动学科中分页。指定其他账号、已删除或不存在的学科返回 `404 RESOURCE_NOT_FOUND`。全账号和不同学科的游标不可混用，范围不匹配返回 `400 VALIDATION_FAILED`。
+- 原 `Relation` 跨资源关联模型与 `/api/relations*` 路由已于 2026-12-01 下线 REST 控制、并于 2026-12-04 经 `V54` 彻底移除领域服务、Sync 资源类型与 `relations` 表。
+- 阶段 2B 原 `/api/sources` 与 `/api/relations` 集合列表 REST 路由已下线；`Source` 集合读写统一经 `/api/sync/*`，仅保留 `GET /api/sources/{id}` 与 `POST /api/sources/{id}/reingest`。
 - 阶段 2B 的 H2/MockMvc 自动测试覆盖以上路由、错误、版本、用户隔离和级联语义；真实 MinIO 签名 URL、HEAD/stat、PostgreSQL 和人工验收仍未执行。
 
 ## 阶段 3 离线同步已实现契约
 
 PC 连续排期使用原有 `SCHEDULE_INSERTION` / `SCHEDULE_SWAP` wire 契约；客户端对排期 payload 使用现行字段白名单，本地队列预测、成员围栏及首发标记不上传。后继排期只在前驱终态结算后首次派发；已发送命令以同一 ID 和相同内容重试，不改变现有服务端幂等约束。端侧持久化细节见 [数据库与端侧数据契约](Database.md#2026-10-31-pc-排期命令本地串行队列无-schema-迁移)。
 
-- `POST /api/sync/push` 接受 `serverDeviceId` 和 `mutations[]`；每条 mutation 包含 `clientMutationId`、`resourceType`、`resourceId`、`mutationType`、`baseVersion` 和可选 `payload`。首批资源为 `SUBJECT`、`SOURCE`、`KNOWLEDGE_BLOCK`、`TASK`、`RELATION`，操作为 `CREATE`、`UPDATE`、`DELETE`、`RESTORE`。
+- `POST /api/sync/push` 接受 `serverDeviceId` 和 `mutations[]`；每条 mutation 包含 `clientMutationId`、`resourceType`、`resourceId`、`mutationType`、`baseVersion` 和可选 `payload`。现行支持资源为 `SUBJECT`、`SOURCE`、`KNOWLEDGE_BLOCK`、`TASK`、`NOTE`（`RELATION` 已于 V54 移除），操作为 `CREATE`、`UPDATE`、`DELETE`、`RESTORE`。
 - `CREATE` 要求 `baseVersion=0`，通过业务校验后仅插入新行。数据库主键碰撞时，该条返回 `REJECTED`，`code` 为 `MUTATION_REJECTED`，`current` 和 `changeCursor` 为空。同批后续 mutation 继续处理。已记录的同请求重放仍返回原回执。
 - `MutationRequest.payload` 与增量 `ChangeResponse.payload` 在 OpenAPI 中声明为允许领域字段的可空 JSON 对象。请求字段由资源和操作决定，增量字段由资源类型决定。
 - PC Timeline 的 `TASK` inbound mutation 额外支持 `SCHEDULE_INSERTION` 和 `SCHEDULE_SWAP`。插入命令 payload 为 `{taskId,baseVersion,scheduledAt,windowStartAt,windowLastStartAt,targetTaskId?,placementMode?}`，字段规则与 REST 插入一致。换位命令 payload 为 `{sourceTaskId,sourceBaseVersion,targetTaskId,targetBaseVersion}`，四项必填，外层 `resourceId/baseVersion` 标识命令源 Task。一个命令承载整次放置、插入顺延或换位，服务端在单个幂等事务中执行并以 `MutationResponse.current` 返回 Task 数组。格式错误会将该 mutation 记为 `REJECTED/VALIDATION_FAILED`，业务拒绝或版本冲突也返回可读取的相关当前排期，版本冲突决策为 `CONFLICT`。成功时受影响 Task 仍各自产生普通 `UPDATE` change-log，pull 的 `ChangeResponse.mutationType` 仍只有 CRUD。相同用户/设备和 mutation ID、相同请求内容会回放首次结果。
@@ -311,7 +310,7 @@ PC 连续排期使用原有 `SCHEDULE_INSERTION` / `SCHEDULE_SWAP` wire 契约�
 - PC 的本地 `SCHEDULE_UNSCHEDULE` 发送为 `TASK/UPDATE`，请求 `scheduledAt: null`。目标 Task 已删除时，该请求返回 `REJECTED / RESOURCE_NOT_FOUND`，`current` 为空；客户端可从含 Task 软删除记录的快照恢复。
 - 领域写入遇到版本冲突、资源不存在或已删除、业务校验或业务拒绝时，先回滚该项写入，再记录可回放的 `CONFLICT` 或 `REJECTED` 回执。同批后续项继续处理。PC 重试未确认的请求使用原 ID 和原载荷；仅首次结算的成功回执可为尚未派发的直接后继推进基版本。
 - `GET /api/sync/pull?cursor=<opaque>&limit=<1..200>` 返回 `changes`、`nextCursor`、`hasMore`、`resetRequired`；省略 cursor 从 0 开始。cursor 为 Base64URL 不透明值，资源变更由 REST 直接写入和 push 共同记录。
-- `GET /api/sync/snapshot/pages?resourceType=<SUBJECT|SOURCE|KNOWLEDGE_BLOCK|TASK|RELATION|NOTE>&cursor=<opaque>&limit=<1..500>` 分页返回 `{latestCursor, resourceType, items, nextCursor, hasMore}`，包含 `deletedAt` 非空的墓碑记录；原一次性整库 `GET /api/sync/snapshot` 已移除。客户端按各资源类型拉取首页时记录统一 `latestCursor` 作为本次全量恢复结束后的增量拉取起点。快照与同步数据不暴露 JPA Entity，Asset 不进入普通 mutation。
+- `GET /api/sync/snapshot/pages?resourceType=<SUBJECT|SOURCE|KNOWLEDGE_BLOCK|TASK|NOTE>&cursor=<opaque>&limit=<1..500>` 分页返回 `{latestCursor, resourceType, items, nextCursor, hasMore}`，包含 `deletedAt` 非空的墓碑记录；原一次性整库 `GET /api/sync/snapshot` 已移除。客户端按各资源类型拉取首页时记录统一 `latestCursor` 作为本次全量恢复结束后的增量拉取起点。快照与同步数据不暴露 JPA Entity，Asset 不进入普通 mutation。
 - 同步设备必须属于当前用户且未撤销；所有资源、change log 和幂等记录均执行 userId 隔离。默认保留窗口为 30 天，`SyncRetentionService` 按 `auralis.sync.retention-cleanup-delay-millis` 定时清理，并通过 Micrometer 记录清理行数、失败数和 `resetRequired` 次数；高水位 cursor 不随清理回退。省略 cursor 或 cursor=0 时，若该用户无历史变更或从 1 起的日志仍完整，可正常 pull；若早期日志已部分或全部清理，则返回 `resetRequired=true`。所有过期 cursor 均要求客户端执行完整 snapshot。PostgreSQL、双设备断网重连和生产调度验收仍未执行。
 
 ## 阶段 4 Review、Stats、Realtime 已实现契约
@@ -408,7 +407,7 @@ PC 连续排期使用原有 `SCHEDULE_INSERTION` / `SCHEDULE_SWAP` wire 契约�
 
 ## 阶段 0/1/2A/2B/3/4 契约边界
 
-已完成：目标路由表、通用响应规则、Problem Details 字段、阶段 1 Auth、阶段 2A 三类核心资源、阶段 2B Source/Asset/Relation 请求/响应、阶段 3 Sync、阶段 4 Review/Stats/Realtime、R1-05 核心列表 cursor/会话并发版本规则和旧契约不兼容结论。
+已完成：目标路由表、通用响应规则、Problem Details 字段、阶段 1 Auth、阶段 2A 核心资源（`V54` 移除 `KnowledgeBlock.colorOverride`）、阶段 2B Source/Asset（原 `Relation` 已于 `V54` 下线）、阶段 3 Sync、阶段 4 Review 生命周期/Focus/Realtime、统一同步流改造与旧契约不兼容结论。
 
 未完成：真实 Provider/外部模型联调、MinIO 异常路径、双设备/过期 cursor 生产验收、浏览器 WebSocket、前后端联调和人工业务验收。R1/R2 已由默认 `clean test` 实际执行 PostgreSQL clean/upgrade、pgvector 与 MinIO Testcontainers；这不代表完整 Compose 或全模块生产验收。
 

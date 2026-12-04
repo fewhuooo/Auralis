@@ -1,6 +1,6 @@
 # Auralis 系统架构
 
-更新时间：2026-12-02
+更新时间：2026-12-04
 
 文档状态：现行系统架构
 
@@ -15,7 +15,7 @@
 ```mermaid
 flowchart LR
   PC["PC：Vue + Tauri (纯原生 SQLite)"] --> API["Server：Spring Boot / Modulith"]
-  PC --> Local["本机 SQLite (@auralis/local-core v16) / 文件缓存"]
+  PC --> Local["本机 SQLite (@auralis/local-core v17) / 文件缓存"]
   PC --> OCR["Rust 任务控制 / OCR Sidecar"]
   Mobile["Mobile / Tablet：Vue + Tauri 2 (Android)"] --> API
   Mobile --> MLocal["端侧 SQLite"]
@@ -31,9 +31,9 @@ PC 是 Windows x64 Tauri 原生客户端（2026-12-01 起正式放弃浏览器 /
 
 | 组件 | 职责 | 详细说明 |
 | --- | --- | --- |
-| PC | Vue Router / Pinia、端侧结构化 SQLite（`@auralis/local-core` v16）与 `LocalQueryService` 本地统计、outbox 同步、文件解析与 OCR | [PC 模块](../modules/FrontendPC.md) |
+| PC | Vue Router / Pinia、端侧结构化 SQLite（`@auralis/local-core` v17）与 `LocalQueryService` 本地统计、outbox 同步、文件解析与 OCR | [PC 模块](../modules/FrontendPC.md) |
 | Mobile / Tablet | 手机和平板页面、共享 API / Store / 本地服务、独立手写数据（待接入统一同步流与 `@auralis/local-core`） | [Mobile / Tablet 模块](../modules/FrontendMobileTablet.md) |
-| Server | identity、subject、source、knowledge、task、note、relation、review、focus、sync、ai、realtime 等领域模块（已移除 `stats` 模块） | [后端模块](../modules/Backend.md) |
+| Server | identity、subject、source、knowledge、task、note、review、focus、sync、ai、realtime 等领域模块（已移除 `stats` 与 `relation` 模块） | [后端模块](../modules/Backend.md) |
 | 基础设施 | PostgreSQL 17 + pgvector、MinIO、后端容器 | [基础设施](../modules/Infrastructure.md) |
 
 Server 使用 Java 21、Spring Boot、Spring Modulith、JPA / Flyway。向量与业务记录同在 PostgreSQL，pgvector 承担检索。MinIO 保存原始 Asset 和私有派生文档。Compose 不包含 Redis、Milvus、etcd 或 OCR 服务；OCR 位于 PC 本机。
@@ -43,7 +43,7 @@ Server 使用 Java 21、Spring Boot、Spring Modulith、JPA / Flyway。向量与
 - HTTP 受保护接口验证 access token、当前用户和凭据代次；refresh token 只进入续期端点。客户端路由守卫不能替代服务端鉴权。
 - 资源读写必须同时检查 owner、有效状态和版本。客户端提供的用户 ID、对象路径、Provider URL、文件与模型输出均不构成可信授权依据。
 - 跨资源变更保持固定锁序：多个 Subject 按 UUID 排序；Subject 锁后再锁具体资源并重读。Task 路径按 user → subject → task；Source / Asset 按 subject → source → asset，清理路径不反向取锁。PostgreSQL 17 下，服务端排期/存储用量路径通过 `IdentityService` 以 `FOR NO KEY UPDATE` 获取用户行锁，避免与仅受 Subject 锁保护的子表插入所触发的 `users` 外键 `FOR KEY SHARE` 检查构成双向死锁；`AiUsageGuard` 与 `OverviewResultService` 只读多表查询统一使用 `REPEATABLE_READ` 快照隔离。
-- Subject 删除在同一业务边界内软删除关联 Source、Knowledge、Task、Relation；恢复 Subject 不自动恢复子资源。删除 Source 保留已有 KnowledgeBlock 及来源引用，新建或变更关联仍需有效来源。
+- Subject 删除在同一业务边界内软删除关联 Source、Knowledge、Task 与 Note；恢复 Subject 不自动恢复子资源。删除 Source 保留已有 KnowledgeBlock 及来源引用，新建或变更关联仍需有效来源。
 - 资产回收先标记 ORPHANED，再于事务提交后删除对象；失败保留可重试状态与元数据。账号注销使用独立异步清理边界，不等同于立即清空全部外部文件或日志。
 - Provider 出站受地址、重定向、响应体积、期限和取消边界约束；应用关闭连接不代表供应商已经撤回远端计算。诊断日志默认安全摘要，显式启用的原文/trace 导出可能含私有内容，须按对应运维规则管理。
 

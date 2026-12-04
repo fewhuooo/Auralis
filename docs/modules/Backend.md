@@ -18,7 +18,7 @@
 
 - Java 21、Spring Boot 4.1.0、Spring Modulith 2.1.0，Maven Wrapper 为仓库构建入口。
 - Spring MVC、Bean Validation、Actuator、springdoc OpenAPI；生产 profile 关闭 API docs 和 Swagger UI。
-- Spring Data JPA 与 Flyway；迁移目录当前包含 V1–V53（`V51` 移除 `subjects.is_default` 并完成活跃学科大小写不敏感去重与部分唯一索引，`V52` 增加 `assets.object_deleted_at` 与清理索引，`V53` 扩宽 AI 模型列）。PostgreSQL 17 / pgvector 使用 JDBC 向量仓储，向量维度为 1024；测试环境另有 H2 路径。
+- Spring Data JPA 与 Flyway；迁移目录当前包含 V1–V54（`V51` 移除 `subjects.is_default` 并完成活跃学科大小写不敏感去重与部分唯一索引，`V52` 增加 `assets.object_deleted_at` 与清理索引，`V53` 扩宽 AI 模型列，`V54` 移除 `relations` 表、`'RELATION'` 同步类型及 `knowledge_blocks.color_override` 列）。PostgreSQL 17 / pgvector 使用 JDBC 向量仓储，向量维度为 1024；测试环境另有 H2 路径。
 - JSON 使用 Jackson 3 `tools.jackson`；注解允许 `com.fasterxml.jackson.annotation`，命名空间守卫防止其它 Jackson 2 类型混入。
 - 公共配置关闭 JPA Open-in-View；服务层完成事务与 DTO 映射；只读 `GET` 接口不持有写锁且消除 N+1 查询。
 
@@ -32,7 +32,6 @@
 | `knowledge` | 知识块领域写入、单查冲突回查（`GET /api/knowledge-blocks/{id}`）、批量版本只读查询与正文变更事件 |
 | `task` | 任务领域写入、排期冲突、原子换位和插入顺延（统一经 Sync `push`/`pull`） |
 | `note` | 笔记领域写入与同步持久化（统一经 Sync `push`/`pull`） |
-| `relation` | 跨对象关系、端点校验和删除事件处理（统一经 Sync `push`/`pull`） |
 | `review` | 学习与复习生命周期、冻结回执、状态递增 `sync_seq` 变更流（经 `KnowledgeBlockService` 批量查版本）与有效历史（`states`/`queue` 路由已下线） |
 | `focus` | 用户范围幂等专注会话（`POST` 写入 + 递增 `user_seq` 分页 `GET /api/focus-sessions`） |
 | `sync` | mutation、change log、cursor、`GET /api/sync/snapshot/pages` 分页快照、墓碑和保留清理 |
@@ -40,9 +39,9 @@
 | `realtime` | 一次性 WebSocket ticket 与用户级变更通知（含 `FOCUS_UPDATED`、`REVIEW_UPDATED`、`SYNC_CHANGED`、`OVERVIEW_UPDATED` 等） |
 | `shared` | 错误、认证主体、领域事件和最小公共设施 |
 
-注意：原 `stats` 模块（`/api/stats/*`）及 `Subject` / `Task` / `Note` / `Relation` 独立 REST 控制器已于 2026-12-01 下线移除，服务端专注统一作为权威同步账本、资产、实时与 AI 服务中心。
+注意：原 `stats` 模块（`/api/stats/*`）及 `Subject` / `Task` / `Note` / `Relation` 独立 REST 控制器已于 2026-12-01 下线移除，且原 `relation` 模块已于 2026-12-04 随 `V54` 彻底下线移除；服务端专注统一作为权威同步账本、资产、实时与 AI 服务中心。
 
-业务模块通过根包公开 API、DTO 与 `shared.domain` 事件协作，不跨模块引用 `internal` 持久化实现（`ArchitectureTests` 同时守护 Spring Modulith 依赖边界与仓储 `@Query` JPQL 不跨模块引用其他模块的 `@Entity`）。`source` 通过自身的 `ParsedDocumentIngestionPort` 调用摄入能力，避免反向依赖 `ai` 内部服务；同时实现 `identity.AccountDeletionObjectKeyProvider` SPI，使 `identity` 无需跨模块 SQL 读取或硬编码清理他模块业务表。Relation 监听删除事件，不反向依赖资源实现。
+业务模块通过根包公开 API、DTO 与 `shared.domain` 事件协作，不跨模块引用 `internal` 持久化实现（`ArchitectureTests` 同时守护 Spring Modulith 依赖边界与仓储 `@Query` JPQL 不跨模块引用其他模块的 `@Entity`）。`source` 通过自身的 `ParsedDocumentIngestionPort` 调用摄入能力，避免反向依赖 `ai` 内部服务；同时实现 `identity.AccountDeletionObjectKeyProvider` SPI，使 `identity` 无需跨模块 SQL 读取或硬编码清理他模块业务表。
 
 ## 身份、事务与数据隔离
 
@@ -52,11 +51,11 @@
 
 注册要求邮箱验证码，登录可使用用户名或已验证邮箱，忘记密码可通过已验证邮箱重置。注册、改密与重置的新密码统一要求至少 8 个 UTF-16 代码单元、最多 72 个 UTF-8 字节，包含 Unicode 大写、小写字母及标点或符号；登录和原密码验证保持原有凭据校验。验证码按用途隔离，带有有效期及发送和校验次数限制。已登录改密在用户行锁内递增凭据代次，并撤销其他设备的刷新会话。当前设备可自动续期。邮箱重置撤销全部刷新会话。两种操作都会使已签发的访问凭证在后续认证时失效。发信使用 [SMTP 配置](../operations/Deployment.md#2026-11-15-验证码邮件配置)。
 
-涉及学科所属资源的写事务先收集 Subject ID，去重并按 UUID 顺序经 `SubjectLockCoordinator` 加锁，再锁具体资源，最后重新读取和校验归属、活动状态、版本及关系端点。首次未加锁读取仅用于发现锁集合，不直接据其值写入。
+涉及学科所属资源的写事务先收集 Subject ID，去重并按 UUID 顺序经 `SubjectLockCoordinator` 加锁，再锁具体资源，最后重新读取和校验归属、活动状态与版本。首次未加锁读取仅用于发现锁集合，不直接据其值写入。
 
 Task 排期写入先锁所属 User，再按 Subject → Task 顺序加锁，覆盖冲突查询和整个写入事务。换位、插入顺延按稳定 Task 顺序获取所需锁；不得持有 Task/Subject 锁后反向获取 User 锁。Source/Asset 路径遵循 Subject → Source → Asset；保留清理锁 Asset 后不反向锁 Subject/Source。
 
-Subject 删除在同一事务内通过公开事件级联软删除活动 Source、知识块、Task、关联 Note 和关联 Relation，并产生版本及 DELETE 事件；Source 跨学科移动会同步更新所有活跃关联 Note（含 `FILE_AI` 与 `STANDALONE`），`NoteService.restore` 按序锁定笔记所在学科与来源当前所属学科，并复核链接与来源活动状态。恢复 Subject 不恢复子资源。Source 单独删除保留知识块；知识块来源和学科均未改变时可继续编辑，创建、改绑和移科仍要求来源活动有效。`SourceService.update` 对 `TEXT`/`URL` 仅修改元数据时保留现有 `ingestionStatus` 且不重新入队，`POST /api/sources/{id}/reingest` 拦截已处于 `READY` 的资料；`WebConfiguration` 对 `/api/**` CORS 放行 `PATCH`，`GlobalExceptionHandler` 将 `SOURCE_NOT_READY` 与 `CHAT_CONTEXT_UNAVAILABLE` 映射为 HTTP `409`。
+Subject 删除在同一事务内通过公开事件级联软删除活动 Source、知识块、Task 与关联 Note，并产生版本及 DELETE 事件；Source 跨学科移动会同步更新所有活跃关联 Note（含 `FILE_AI` 与 `STANDALONE`），`NoteService.restore` 按序锁定笔记所在学科与来源当前所属学科，并复核链接与来源活动状态。恢复 Subject 不恢复子资源。Source 单独删除保留知识块；知识块来源和学科均未改变时可继续编辑，创建、改绑和移科仍要求来源活动有效。`SourceService.update` 对 `TEXT`/`URL` 仅修改元数据时保留现有 `ingestionStatus` 且不重新入队，`POST /api/sources/{id}/reingest` 拦截已处于 `READY` 的资料；`WebConfiguration` 对 `/api/**` CORS 放行 `PATCH`，`GlobalExceptionHandler` 将 `SOURCE_NOT_READY` 与 `CHAT_CONTEXT_UNAVAILABLE` 映射为 HTTP `409`。
 
 ## 任务、复习与同步
 

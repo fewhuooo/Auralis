@@ -19,12 +19,12 @@
 ### P1-Mobile-Unified-Sync-Lag：`Auralis-Mobile` 滞后于 2026-12-01 后端统一同步流重构（按用户授权延后单独修复）
 
 - **证据与影响**：`Auralis-Server` 提交 `2d526e0` 已下线移除 `/api/stats/*`、`Subject`/`Task`/`Note`/`Relation` REST 控制器、`GET /api/reviews/states`、`GET /api/reviews/queue` 与整库 `GET /api/sync/snapshot`；`Auralis-Mobile` 在 `refactor/unified-sync-and-sqlite` 分支上仅同步了 `api/generated/schema.ts` 而有意未改业务代码，移动端统计、复习列表/队列及资源同步页面调用当前与新后端不兼容。
-- **处理与关闭条件**：在独立 Mobile 适配任务中接入 `packages/local-core`（`@auralis/local-core` schema v16 + `LocalQueryService`）及分页同步流（`GET /api/sync/snapshot/pages`、`GET /api/focus-sessions`、`GET /api/reviews/lifecycle/changes`），并通过 Mobile/Tablet `vue-tsc`、`test:r4-mobile`、`test:tablet` 与真机联调后关闭。
+- **处理与关闭条件**：在独立 Mobile 适配任务中接入 `packages/local-core`（`@auralis/local-core` schema v17 + `LocalQueryService`）及分页同步流（`GET /api/sync/snapshot/pages`、`GET /api/focus-sessions`、`GET /api/reviews/lifecycle/changes`），并通过 Mobile/Tablet `vue-tsc`、`test:r4-mobile`、`test:tablet` 与真机联调后关闭（`RELATION` 与知识块选色字段已于 2026-12-04 随 `V54`/`2ad2514d` 提前在 Mobile 同步清理）。
 
-### P1-Unified-Sync-PG17-And-GUI-Gate：统一同步与纯 Tauri SQLite 的桌面实测门禁（PG17/MinIO 与 PC/Rust A 组自动化门禁已通过，GUI 实测仍开放）
+### P1-Unified-Sync-PG17-And-GUI-Gate：统一同步与纯 Tauri SQLite 的桌面实测门禁（PG17/MinIO 与 PC/Rust A 组自动化门禁已通过；`V54`/`v17` 后待重建库并重测容器与 GUI）
 
-- **证据与影响**：2026-12-04 基于提交 `122e5c83` 已启动 Docker Desktop 并完整通过 `pwsh -NoProfile -ExecutionPolicy Bypass -File scripts\test-server.ps1`（PostgreSQL 17.11 + MinIO Testcontainers：**935/935**，0 失败/0 错误/0 跳过，覆盖 Flyway `V1`–`V53` 迁移、`ArchitectureTests`、`MinioAssetStorageIntegrationTests`、`AssetRetentionConcurrencyIntegrationTests`、`PgVector*`、`OverviewDeadlineSlowDripTests` 及全量并发 Postgres 测试）与 `scripts\check-openapi.ps1`（18/18 + 双端 schema）；PC 端通过 `npm run type-check`、`vue-tsc -b && vite build`、`check:r4-pc`（132 个生产文件）、`test:r4-pc`（**961/961**）、独立 `r4-local-asset-service.test.mjs` + `r4-local-parsed-coordinator.test.mjs`（**32/32**）及 Rust `cargo test`（**86/86**），只读 Reviewer 发现的 2 项 `IMPORTANT` 竞态已修复并复测通过。尚未执行部分为：桌面端全新 v16 `auralis.db` 初始化/重同步（旧版 `< v16` `auralis.db` 需手动删除）、多设备并发与逐页加固后的真实 Tauri GUI 完整实测，以及后端容器镜像重建部署。
-- **处理与关闭条件**：在 Windows 真实 Tauri 桌面与重建部署后端容器后完成单机初始化/重同步、核心页面流程及双设备同步 GUI 验收后关闭。
+- **证据与影响**：2026-12-04 基于提交 `122e5c83` 已启动 Docker Desktop 并完整通过 `pwsh -NoProfile -ExecutionPolicy Bypass -File scripts\test-server.ps1`（PostgreSQL 17.11 + MinIO Testcontainers：**935/935**，0 失败/0 错误/0 跳过，覆盖 Flyway `V1`–`V53` 迁移、`ArchitectureTests`、`MinioAssetStorageIntegrationTests`、`AssetRetentionConcurrencyIntegrationTests`、`PgVector*`、`OverviewDeadlineSlowDripTests` 及全量并发 Postgres 测试）与 `scripts\check-openapi.ps1`（18/18 + 双端 schema）；PC 端通过 `npm run type-check`、`vue-tsc -b && vite build`、`check:r4-pc`（132 个生产文件）、`test:r4-pc`（**961/961**）、独立 `r4-local-asset-service.test.mjs` + `r4-local-parsed-coordinator.test.mjs`（**32/32**）及 Rust `cargo test`（**86/86**），只读 Reviewer 发现的 2 项 `IMPORTANT` 竞态已修复并复测通过。随后在 `678b3f0a`/`2ad2514d`（Clean-Break `V54` + `@auralis/local-core` v17）完成 OpenAPI `18/18`、Server H2 `867/867`、PC `type-check`/`build`/`961+32` 与 Mobile `152+tablet`；因 Docker Desktop 未开启，基于 `V54` 的 PostgreSQL 17 + MinIO 全量容器测试、PG 重建/容器镜像部署，以及删旧 `< v17` `auralis.db` 后的 Windows 真实 Tauri GUI 完整实测尚未执行。
+- **处理与关闭条件**：在开启 Docker Desktop 重跑 `scripts\test-server.ps1`（PG17/MinIO）、按 Clean-Break 重建 PostgreSQL 业务库并重建部署后端容器，以及删除旧桌面 `< v17` `auralis.db` 完成单机初始化/重同步、核心页面流程及双设备同步 GUI 验收后关闭。
 
 ### P1-PC-PerPage-PlanA-Audit：PC 逐页接入审查方案 A 收口状态（2026-12-02，源码/构建/单测/审查已完成，真实桌面 GUI 待验收）
 
@@ -60,25 +60,19 @@
 - **A 组只读 Reviewer 4 项 `OPTIONAL`**：`DocumentJobRunner` `packager.finish()` 至 `transition('PACKAGING')` 窄窗口取消缓存清理；`ParsedDocumentUploadCoordinator` `completeParsedDocument` 返回后复核取消；`useAssetStore.upload` `catch` 分支补充 `loginGeneration`/`resetEpoch` 围栏；`V51` `buildUniqueName` 在 120 UTF-16 码元处防切裂代理对。
 - **处理与关闭条件**：按业务排期在对应模块维护时顺带收敛并补充行为回归验证后关闭。
 
-### P2-Relation-Simplification-Evaluation：`Relation` 跨资源关联模型是否下线简化待评估（2026-12-02 登记，待当前逐页排查收口后单独决策）
+### P2-Relation-Simplification-Evaluation：`Relation` 跨资源关联模型下线移除（2026-12-04 已关闭）
 
-- **现状核对**：
-  - 当前主层级归属已由各表直接外键承载：`Source`（`subject_id`、`asset_id`）、`KnowledgeBlock`（`subject_id`、`source_id`）、`Note`（`subject_id`、`source_id`）、`Task`（仅 `subject_id`，目前无 `knowledge_block_id` / `source_id`）。
-  - `Relation`（支持 `SUBJECT` / `SOURCE` / `KNOWLEDGE_BLOCK` / `TASK` 四类节点与 `CONTAINS` / `REFERENCES` / `DERIVED_FROM` / `DEPENDS_ON` / `RELATED_TO` 五类边）目前无独立 `/api/relations` REST 入口，PC 与移动端均无创建或展示 UI，仅接入后端统一同步（`SyncService` / `DomainWritePort`）、删除级联监听（`RelationService.onResourceDeleted`）及端侧本地同步/清理逻辑。
-- **简化与保留权衡**：
-  - **若确认不做知识图谱或跨资源多对多双链**：可单开独立分支彻底移除 `Relation`（消除多态端点锁序与删除级联复杂度），按「现行契约唯一」同步清理 Flyway 迁移、`ResourceType`/同步流、OpenAPI、双端 `schema.ts`、端侧 SQLite schema（现 v16）及文档契约；若未来仅需「任务关联知识块」，在 `tasks` 补可空 `knowledge_block_id` 即可。
-  - **若保留图谱/双链规划**：暂维持现状不投入新开发，避免拆后返工。
-- **处理与关闭条件**：在当前逐页排查收口后由产品决策确认“彻底下线”或“明确保留路线”，并据此独立立项实施或关闭登记。
+- **处理结论（Clean-Break，不兼容旧端且支持重建数据库）**：按用户确认直接下线 `Relation` 模块及同步资源，同步提交为 `678b3f0a` 与 `2ad2514d`。
+  - **后端与 OpenAPI**：删除 `com.auralis.app.relation` 全部 9 个文件；移除 `ResourceType.RELATION`、`SyncResourceType.RELATION`、`DomainWritePort` / `SyncService` 中的 `RELATION` 分支；新增 `V54__remove_relation_and_knowledge_block_color.sql` 清理 `change_log` / `inbound_mutations` 中的 `'RELATION'` 行、重设 5 资源类型约束并 `DROP TABLE IF EXISTS relations`；重新生成 `auralis-openapi.json` 及 PC/Mobile `schema.ts`。
+  - **共享核心与端侧**：`@auralis/local-core` 升级至 `v17`（移除 `relations` 表与 `idx_relations_endpoints`，无运行期兼容迁移）；移除 `Auralis-PC`、`Auralis-Mobile` 与相关测试夹具中的 `RELATION` 映射及级联代码（保留 `PptxTextAdapter.ts` OOXML `<Relationship>` 解析）。
+- **验证与残留边界**：`scripts/check-openapi.ps1`（18/18）、Server H2 全量 `867/867`（含 `V54RemoveRelationAndKbColorMigrationTests`）、PC `type-check`/`build`/`961+32` 与 Mobile `152+tablet` 全部通过；PG17/MinIO 容器集成测试及 PG 重建/旧 `< v17` `auralis.db` 删除重同步归并至 `P1-Unified-Sync-PG17-And-GUI-Gate` 跟踪，已由本项关闭不再单列待办。
 
-### P2-KnowledgeBlock-Color-Removal：知识块 `colorOverride` 冗余字段待下线清理（2026-12-02 登记，待当前逐页排查收口后独立清理）
+### P2-KnowledgeBlock-Color-Removal：知识块 `colorOverride` 冗余字段下线清理（2026-12-04 已关闭）
 
-- **现状核对**：
-  - `tasks.color_override` 已在 `V21__remove_task_color.java` 中下线移除，当前仅剩 `knowledge_blocks.color_override`（`V2__core_domain_schema.sql`）仍保留。
-  - **后端与共享核心**：涉及 `KnowledgeBlockEntity` / `KnowledgeBlockCommand` / `KnowledgeBlockView` / `KnowledgeBlockDtos` / `KnowledgeBlockService`、OpenAPI（`auralis-openapi.json`）及 `packages/local-core/src/{schema.ts,resourceTables.ts}`（`knowledge_blocks.color_override`）。
-  - **PC 端**：`WorkspaceKnowledgeBlockDialog.vue`（弹窗“颜色标记”色点选择及查看态底色）、`KnowledgeBlockViewDialog.vue`（查看态底色）、`SubjectWorkspace/index.vue`（表单透传及残留 `.color-options`/`.color-dot` 样式）及 `useKnowledgeStore.ts` / `domainMappers.ts` / `localRepository.ts` / `useKnowledgeApi.ts`。
-  - **移动端 / 平板**：`WorkspaceKnowledgeBlockModal.vue`（平板弹窗选色）、`pages/tablet/workspace/index.vue` 及 `useBlockStore.ts` / `localDb.ts` / `syncController.ts` / `blockSyncMapper.ts`。
-- **清理方式与关闭条件**：
-  - 在独立分支参照 `V21__remove_task_color.java` 模式新增 Flyway 迁移删除 `knowledge_blocks.color_override` 并清理 `change_log` payload 中的旧字段，按「现行契约唯一」同步移除后端 DTO/校验、重生成 OpenAPI 与双端 `schema.ts`、升级端侧 SQLite schema、清理 PC 与平板弹窗选色 UI/透传代码及 `docs/contracts/{API,Database}.md`，并通过全量测试与契约校验后关闭。
+- **处理结论（Clean-Break，不兼容旧端且支持重建数据库）**：随同一批 Clean-Break 改造（`678b3f0a`、`2ad2514d`）彻底移除 `knowledge_blocks.color_override` 及双端知识块选色能力。
+  - **后端与契约**：从 `KnowledgeBlockEntity` / `Command` / `View` / `Dtos` / `Service` 移除 `colorOverride`，并通过 `V54` 执行 `ALTER TABLE knowledge_blocks DROP COLUMN IF EXISTS color_override`；未清洗 `change_log` 中历史 `'KNOWLEDGE_BLOCK'` JSON 荷载（服务端 `DomainWritePort` 与端侧均显式投影忽略，由重建数据库清空）。
+  - **共享核心、PC、Mobile 与种子脚本**：`@auralis/local-core` v17 移除 `knowledge_blocks.color_override` 列及提取；移除 PC `WorkspaceKnowledgeBlockDialog.vue` / `KnowledgeBlockViewDialog.vue` / `SubjectWorkspace/index.vue` 与 Mobile/Tablet `WorkspaceKnowledgeBlockModal.vue` / `localDb.ts` / `blockSyncMapper.ts` / `useBlockStore.ts` / `syncController.ts` 的 `colorOverride`/`color` 字段与选色 UI（保留 `localDb.cleanTaskMutationPayload` 任务颜色迁移测试），同步更新 `scripts/seed-knowledge-blocks.mjs`。
+- **验证与残留边界**：上述契约、H2、PC 与 Mobile 自动化测试均已通过，只读 Reviewer `0 BLOCKER`；另有 4 项 `OPTIONAL` 延后不改（历史 `'KNOWLEDGE_BLOCK'` 账本 JSON 未清洗、`V54` 带数据升级仅测 H2 未测 PG17、`SyncControllerJsonCompatibilityTests` 移除了 `"colorOverride":null` 忽略断言、`ResourceChangeDeferral` 注释及 Mobile 旧库历史 `knowledge_blocks.color` 列未补删），另主工作树 `D:\CodeBase\Active\Auralis\docs\current\PCUsageLogic.md:76` 留有一处“按……颜色……筛选”旧措辞未跨工作树改写。
 
 ### P1-PC-Knowledge-Late-Publish：知识块迟到写入发布（源码修复）
 

@@ -1,24 +1,25 @@
 # Auralis 数据库与端侧数据契约
 
-### 2026-12-04 V47–V53 统一同步序列、跨模块外键解耦、唯一性去重与端侧 `@auralis/local-core` Schema v16
+### 2026-12-04 V47–V54 统一同步序列、跨模块外键解耦、`Relation`/`colorOverride` 彻底移除与端侧 `@auralis/local-core` Schema v17
 
-- **服务端 Flyway V47–V53 与 PG17 并发控制**：
+- **服务端 Flyway V47–V54 与 PG17 并发控制**：
   - `V47__notes_and_sync_resource.sql`、`V48__task_location_and_optional_subject.sql` 引入 `notes`（纳入 Core Sync `NOTE` 资源）以及可空 `subject_id` 与任务 `location`。
   - `V49__focus_and_review_sync_sequences.sql` 为 `focus_sessions` 新增用户级单调序列 `user_seq`（`(user_id, user_seq)` 唯一索引），并创建 `review_sync_high_water` 与 `review_states.sync_seq`（`(user_id, sync_seq)` 唯一索引），由 `ReviewSyncSequenceAllocator` 与 `FocusSessionService` 在事务内分配递增序号以支撑 `/api/focus-sessions?afterSeq=` 与 `/api/reviews/lifecycle/changes?afterSeq=` 增量游标下行；服务端不再维护或暴露统计聚合读取模型。
   - `V50__account_deletion_cascade_fks.sql` 将其余 18 处用户归属/模块内 `RESTRICT` 与默认 `NO ACTION` 外键（`devices`、`refresh_sessions`、`subjects`、`knowledge_blocks`、`tasks`、`assets`、`sources`、`relations`、`notes` 及 `messages.reply_to_message_id`）统一收敛为 `ON DELETE CASCADE` / `ON DELETE SET NULL`（保留 `review_parameter_sets` `RESTRICT` 与 `ai_usage_reservations.user_id` `ON DELETE SET NULL` 全局计量账本）；配合 `AccountDeletionObjectKeyProvider` SPI（由 `source` 模块实现 `assets` / `parsed_documents` 的 `object_key` 分页读取），`identity` 不再硬编码直删/直查他模块业务表，物理注销仅清理本模块会话链后删除 `users` 行触发级联。
   - `V51__subject_unique_name_and_drop_is_default.java` 删除未使用的 `ix_subjects_user_default` 与 `subjects.is_default` 列，按用户、创建时间与 ID 顺序对活跃未删除学科执行大小写不敏感确定性去重（超长截断并追加 ` (N)` 后缀以保持 `<= 120` 字符且避让既有后缀冲突），随后在 PostgreSQL 创建部分唯一索引 `uq_subjects_user_active_lower_name (user_id, LOWER(name)) WHERE deleted_at IS NULL`。
   - `V52__asset_object_deleted_at.sql` 为 `assets` 新增 `object_deleted_at` 列，并在 `assets` 与 `parsed_documents` 上创建保留清理索引 `ix_assets_object_deleted_status_updated` 与 `ix_parsed_documents_object_deleted_status_updated`。
   - `V53__widen_ai_model_columns.sql` 将 `ai_credentials.chat_model`、`messages.model` 与 `ai_usage_reservations.model` 列宽扩展为 `VARCHAR(240)`。
+  - `V54__remove_relation_and_knowledge_block_color.sql` 采用 Clean-Break 策略清理 `change_log` 与 `inbound_mutations` 中的 `'RELATION'` 记录、将 `ck_change_log_resource_type` 与 `ck_inbound_mutations_resource_type` 收窄为 5 类核心同步资源（`'SUBJECT', 'SOURCE', 'KNOWLEDGE_BLOCK', 'TASK', 'NOTE'`），执行 `DROP TABLE IF EXISTS relations` 并移除 `knowledge_blocks.color_override` 列；不清洗历史 `'KNOWLEDGE_BLOCK'` 账本 JSON 中的旧 `"colorOverride"` 键（`DomainWritePort` 反序列化忽略未知字段），业务数据库部署前建议直接重建。
   - PostgreSQL 17 下，`IdentityService.lockUserForScheduling` / `lockActiveUserForStorage` 使用 `FOR NO KEY UPDATE`（替代 `FOR UPDATE`），防止用户行锁与子表外键 `FOR KEY SHARE` 检查发生锁序死锁；`AiUsageGuard` 与 `OverviewResultService` 只读路径使用 `REPEATABLE_READ` 快照隔离。
-- **共享端侧内核与 Schema v16（`packages/local-core/src/schema.ts`）**：
-  - 端侧本地库升级至 **schema v16**（`LOCAL_CORE_SCHEMA_VERSION = 16`），以与领域 DTO 1:1 对齐的规范化结构表 `subjects`（`icon_key` / `sort_key`）、`sources`、`knowledge_blocks`（`color_override`）、`tasks`（`description` / `scheduled_at` / `due_at` / `duration_minutes` / `location` / `sort_key`）、`notes`（`source_id` / `note_kind` / `source_ingestion_revision` / `content_markdown`）、`relations`（`label` 与端点索引 `idx_relations_endpoints`）、`assets`、`review_states`、`review_lifecycle_reviews`、`review_lifecycle_commands`、`focus_sessions` 承接端侧投影，并在 `sync_metadata` 维护 `focus_sync_seq` 与 `review_sync_seq` 游标；同时配置 `idx_local_mutations_resource_status` 与 `idx_overview_sync_outbox_scope` 组合索引，扩展 `local_mutations`、`local_review_intents`、`ai_overview_cache`、`overview_sync_states`、`overview_sync_outbox`、`document_processing_jobs`、`local_asset_files`、`local_asset_sync_jobs`、`local_source_drafts`、`local_parsed_documents` 与 `pomodoro_timer_state`。
-  - **纯 v16 初始化策略（无旧版运行时迁移）**：放弃 PC 浏览器 `localstorage` 降级分支；`createStructuredLocalSchema` 仅以幂等的 `CREATE TABLE/INDEX IF NOT EXISTS` 初始化或核对 v16 表与索引，并在 `local_schema_migrations` 记录版本 `16`，不再在正常运行路径包含 `< v16`（v14/v15）旧表探测、丢表清理或列兼容迁移逻辑；历史 `< v16` 本地 `auralis.db` 需手动删除，重启后由云端同步重建结构化镜像。范围查询与排序时间戳列统一写规范化 UTC ISO-8601（同时保留实体 `deletedAt` 及 `reviewRepository` 扩展时间戳原值回环）；统计与检索统一由共享包 `@auralis/local-core` 的 `LocalQueryService` 在端侧 SQLite 上执行。
+- **共享端侧内核与 Schema v17（`packages/local-core/src/schema.ts`）**：
+  - 端侧本地库升级至 **schema v17**（`LOCAL_CORE_SCHEMA_VERSION = 17`），在 v16 规范化结构表基础上移除 `knowledge_blocks.color_override` 列及整张 `relations` 表（含 `idx_relations_endpoints`），以 `subjects`（`icon_key` / `sort_key`）、`sources`、`knowledge_blocks`（无颜色覆盖字段）、`tasks`（`description` / `scheduled_at` / `due_at` / `duration_minutes` / `location` / `sort_key`）、`notes`（`source_id` / `note_kind` / `source_ingestion_revision` / `content_markdown`）、`assets`、`review_states`、`review_lifecycle_reviews`、`review_lifecycle_commands`、`focus_sessions` 承接端侧投影，并在 `sync_metadata` 维护 `focus_sync_seq` 与 `review_sync_seq` 游标；同时配置 `idx_local_mutations_resource_status` 与 `idx_overview_sync_outbox_scope` 组合索引。
+  - **纯 v17 Clean-Break 初始化策略（无旧版运行时迁移）**：放弃 PC 浏览器 `localstorage` 降级分支；`createStructuredLocalSchema` 仅以幂等的 `CREATE TABLE/INDEX IF NOT EXISTS` 初始化或核对 v17 表与索引，并在 `local_schema_migrations` 记录版本 `17`，不再在正常运行路径包含 `< v17`（如 `v14`–`v16`）旧表探测、丢表清理、`ALTER TABLE` 删列或列兼容迁移逻辑；历史 `< v17` 本地 `auralis.db` 需手动删除，重启后由云端同步重建结构化镜像。范围查询与排序时间戳列统一写规范化 UTC ISO-8601（同时保留实体 `deletedAt` 及 `reviewRepository` 扩展时间戳原值回环）；统计与检索统一由共享包 `@auralis/local-core` 的 `LocalQueryService` 在端侧 SQLite 上执行。
 
 ### 2026-11-16 当前格式初始化与兼容分支收口
 
 PC Overview outbox 的来源标记为 `LOCAL_WRITE` / `LOCAL_CACHE_SEED`；后者表示当前完整缓存尚未建立云端同步状态时的上传意图。旧来源标记不双读、不转换；本次只修改应用契约，不操作已有数据。
 
-以下为 v14 阶段历史登记（保留追溯，当前端侧存储与字段以后方/上方现行 Schema v16 说明为准）：PC 原采用 schema 14 建表与 Markdown v2 字段；自 2026-12-01 起现行 PC 存储已切至 `@auralis/local-core` 结构化表（当前 v16）。早期 schema 不提供自动升级支持。
+以下为 v14 阶段历史登记（保留追溯，当前端侧存储与字段以顶部现行 Schema v17 说明为准）：PC 原采用 schema 14 建表与 Markdown v2 字段；自 2026-12-01 起现行 PC 存储已切至 `@auralis/local-core` 结构化表（当前 v17）。早期 schema 不提供自动升级支持。
 
 Subject 的 `is_default`、Conversation 的 `purpose/source_id` 不再参与运行映射和公开 DTO；Chat 范围仅使用 UNBOUND/BOUND，Overview 不再提供 v1 版本元数据覆盖路径。服务端 Flyway 历史脚本、表列及记录不因本次源码清理而删除或回改；本轮不连接业务数据库执行迁移。
 
@@ -51,7 +52,7 @@ PC SQLite schema 14 增加 `outline_markdown/summary_markdown`，调整缓存表
 
 ### 2026-11-11 知识块保留来源与未核对复习（无迁移）
 
-删除 Source 不删除关联 KnowledgeBlock，已有 `source_id` 保留。仅更新知识块标题、正文或颜色且学科/来源均未变时，不因原来源软删除拒绝写入；新建或变更关联仍校验有效来源。沿用现有 owner、版本、锁序与变更日志，没有新增字段或数据迁移。
+删除 Source 不删除关联 KnowledgeBlock，已有 `source_id` 保留。仅更新知识块标题或正文且学科/来源均未变时，不因原来源软删除拒绝写入；新建或变更关联仍校验有效来源。沿用现有 owner、版本、锁序与变更日志，没有新增字段或数据迁移。
 
 复习初选与核对状态继续由既有生命周期记录持久化。临时轮次结束或进程重开不等于核对完成；有效未核对初选可以重新进入核对阶段，不重新提交初选。计划入口把这些记录与普通到期卡片去重合并，已有排程和确认/纠正计算保持。
 
@@ -224,7 +225,7 @@ These tables store no original body, provider credentials, or full prompt. They 
 
 ## 新数据库共同字段
 
-Subject、Source、KnowledgeBlock、Task、Relation 等同步资源至少包含：
+Subject、Source、KnowledgeBlock、Task、Note 等同步资源至少包含：
 
 | 字段 | 类型 | 约束/语义 |
 | --- | --- | --- |
@@ -249,7 +250,7 @@ Subject、Source、KnowledgeBlock、Task、Relation 等同步资源至少包含�
 | sources | 用户可见逻辑来源 | user、subject、status、updated 索引 |
 | knowledge_blocks | 知识正文 | user、subject、source、updated 索引 |
 | tasks | 任务和排期 | user、status、scheduled、due 索引；`completed_at` 记录进入 DONE 的时间 |
-| relations | 跨对象关系 | 节点类型 CHECK；定向/无向去重 |
+| notes | 学科与来源笔记 | user、subject、source、note_kind 索引 |
 | review_parameter_sets | FSRS 参数版本 | scheduler/version 唯一 |
 | review_states | 每个知识块当前复习状态 | knowledge_block_id 唯一；user/due 索引 |
 | review_events | 退役事件表，不参与运行统计 | user_id + client_event_id 唯一 |
@@ -318,25 +319,24 @@ Direct Source/Subject adaptive generation 允许恢复唯一精确绑定的 term
 Flyway `V2__core_domain_schema.sql` 在 V1 之后新增 `subjects`、`knowledge_blocks`、`tasks` 三张表，全部使用 UUID 主键、`user_id` 归属外键、`version`、审计时间和 `deleted_at` 墓碑；Subject、KnowledgeBlock、Task 的 JPA Entity 使用 `@Version`，业务 Repository 查询显式带 `userId` 和 `deleted_at IS NULL`。
 
 - `subjects` 保存 `name`、`description`、`icon_key`、`sort_key`、`is_default`；新用户注册不自动创建 Subject，列表可以为空。历史遗留的“未分类”记录仍保留 `is_default=true` 以兼容读取，但可按普通 Subject 软删除。名称唯一和恢复占用冲突由 SubjectService 校验。Flyway `V19__remove_subject_color.sql` 删除历史遗留的 `color` 列，仅丢弃该列值，不影响 Subject 行或其他资源。
-- `knowledge_blocks` 保存 `subject_id`、可空 `source_id`、`title`、正文 `content` 和 `color_override`。V28 删除用户明确弃用的 `summary/tags` 列；原正文和其他字段保留。阶段 2B 已创建 `sources` 表、补齐 `source_id` 外键和服务层归属/活动状态校验。
+- `knowledge_blocks` 保存 `subject_id`、可空 `source_id`、`title` 与正文 `content`（`V28` 删除 `summary/tags` 列，`V54` 删除 `color_override` 列）；原正文和其他字段保留。阶段 2B 已创建 `sources` 表、补齐 `source_id` 外键和服务层归属/活动状态校验。
   - `tasks` 保存 `subject_id`、`title`、`description`、`status`、`scheduled_at`、`due_at`、`duration_minutes`、`sort_key`；数据库 CHECK 与服务约束状态和非负时长，`due_at` 是提醒/排序信息，不与 `scheduled_at` 建立先后约束。历史迁移 `V18__restore_task_schedule_order.sql` 曾清空 `due_at < scheduled_at` 行的 `scheduled_at` 并添加 `ck_tasks_schedule_order`；新迁移 `V23__allow_scheduled_tasks_after_due_at.sql` 移除此 CHECK，不修改现有行。该历史清空不会由 V23 自动恢复。`V20__remove_task_cognitive_load` 删除已废弃的认知负荷列及 Task 同步 JSON 字段，V21 删除 Task 颜色列及历史颜色键。
 - KnowledgeBlock/Task 对 Subject 的引用在服务层按当前 `userId` 校验；跨用户或已删除 Subject 不可创建、更新或恢复子资源。三表外键均为 `ON DELETE RESTRICT`，普通业务删除只写 `deleted_at`。
-- Subject 软删除由 Server 事务内的领域事件级联处理同一用户、同一 `subject_id` 下的活动 Source、KnowledgeBlock 和 Task：子行通过实体更新递增 `version`、更新审计时间并写入 `deleted_at`，不执行 SQL 硬删除或新增表/字段；每个子行的 DELETE change-log tombstone 与受影响 Relation tombstone 同事务提交。Subject restore 不恢复这些子行，已删除子行不会重复产生 tombstone。
+- Subject 软删除由 Server 事务内的领域事件级联处理同一用户、同一 `subject_id` 下的活动 Source、KnowledgeBlock、Task 和 Note：子行通过实体更新递增 `version`、更新审计时间并写入 `deleted_at`，不执行 SQL 硬删除或新增表/字段；每个子行的 DELETE change-log tombstone 同事务提交。Subject restore 不恢复这些子行，已删除子行不会重复产生 tombstone。
 
-## 阶段 2B Source、Asset、Relation V3 已实现 schema
+## 阶段 2B Source、Asset 历史与现行 schema（`relations` 已于 V54 移除）
 
-Flyway `V3__source_asset_relation_schema.sql` 在 V2 之后新增 `assets`、`sources`、`relations`，并给 `knowledge_blocks.source_id` 补充指向 `sources(id)` 的可空 `ON DELETE RESTRICT` 外键。V3 不修改已执行的 V1/V2。
+Flyway `V3__source_asset_relation_schema.sql` 在 V2 之后新增 `assets`、`sources`、`relations`，并给 `knowledge_blocks.source_id` 补充指向 `sources(id)` 的可空 `ON DELETE RESTRICT` 外键（`V3` 不修改已执行的 V1/V2；`relations` 表及其删除级联逻辑已于 `V54__remove_relation_and_knowledge_block_color.sql` 彻底移除）。
 
 - `assets` 保存 `id`、`user_id`、可空 `client_import_id`、`object_key`、`original_name`、`size_bytes`、`mime_type`、可空 `sha256`、`upload_status`、可空 `completed_at` 和审计时间；历史行允许 `client_import_id = NULL`，新导入由请求层强制提供 UUID，`(user_id, client_import_id)` 与 `(user_id, object_key)` 均唯一（数据库 NULL 语义允许历史行并存）。Asset 幂等比较使用文件名、大小、MIME 和 sha256；size 必须为正，状态为 `UPLOADING`、`READY`、`FAILED`、`ORPHANED`。Asset 不含 `version/deleted_at`，不属于普通同步资源。V22 仅追加 nullable `client_import_id` 与 owner-scoped 唯一约束，不回填历史 Asset。
 - `sources` 保存共同同步字段、`type`、`subject_id`、`title`、可空 `asset_id`/`origin_url`/`raw_text`/`outline`、`ingestion_status`、安全错误码和安全错误说明；type 为 `FILE`、`TEXT`、`URL`，状态为 `PENDING`、`PARSING`、`INDEXING`、`READY`、`FAILED`。数据库外键表达用户、Subject、Asset 归属表约束，跨用户/活动状态由服务层校验。
-- `relations` 保存共同同步字段、`source_type/source_id`、`target_type/target_id`、`type` 和可空 `label`；数据库 CHECK 限定四种节点和五种关系类型、端点非空、禁止同类型同 ID 自关联。Relation 的跨表端点存在性、用户隔离和 `RELATED_TO` 规范化去重由 RelationService 保证。
-- 删除端点通过 shared `ResourceDeletedEvent` 由 Relation 模块批量软删除相关活动关系并递增关系版本；恢复端点不自动恢复关系。
+- 原 `relations` 表及其 `CONTAINS/REFERENCES/DERIVED_FROM/DEPENDS_ON/RELATED_TO` CHECK 与删除级联事件均已于 `V54` 下线移除。
 
 V3 的 Entity 使用显式 DTO 边界；AssetStoragePort 抽象预签名 PUT、HEAD/stat 和预签名 GET。test profile 使用可控测试适配器，MinIO 适配器只在 `auralis.upload.storage-provider=minio` 时启用。
 
 ## 阶段 3 Sync V4 已实现 schema
 
-Flyway `V4__sync_schema.sql` 新增 `change_log` 和 `inbound_mutations`。`change_log` 以 `(user_id, cursor)` 唯一约束维护用户域内的同步顺序，保存资源类型/ID、操作、版本、墓碑时间、稳定 JSON payload 和创建时间；`inbound_mutations` 以 `(user_id, device_id, client_mutation_id)` 唯一约束保存请求 hash、决策、change cursor、当前资源快照、错误码和审计时间。两张表均有保留清理索引，首批同步资源受 CHECK 约束限制为 Subject、Source、KnowledgeBlock、Task、Relation。
+Flyway `V4__sync_schema.sql` 新增 `change_log` 和 `inbound_mutations`。`change_log` 以 `(user_id, cursor)` 唯一约束维护用户域内的同步顺序，保存资源类型/ID、操作、版本、墓碑时间、稳定 JSON payload 和创建时间；`inbound_mutations` 以 `(user_id, device_id, client_mutation_id)` 唯一约束保存请求 hash、决策、change cursor、当前资源快照、错误码和审计时间。两张表均有保留清理索引；现行 CHECK 约束（`V47` 新增 `NOTE`、`V54` 移除 `RELATION`）限定为 `SUBJECT`、`SOURCE`、`KNOWLEDGE_BLOCK`、`TASK`、`NOTE` 五类同步资源。
 
 Sync push 在每条 mutation 的独立事务内先预留幂等键，再完成领域写入、change log 和最终决策，保证领域写入与幂等结果原子提交；同键 hash 不同的 mutation 只返回该条 REJECTED。`V6__sync_atomicity_and_cursor_high_water.sql` 增加 PROCESSING 决策和用户域 cursor 高水位表，cursor 分配使用行锁并在 change log 清理后保持单调。REST 领域服务和 push 通过 shared `ResourceChangedEvent` 进入同一个 change log 记录器；PostgreSQL 并发压力仍未验收。
 
@@ -391,11 +391,11 @@ Asset 保存 objectKey、originalName、sizeBytes、mimeType、sha256、uploadSt
 
 Source 保存 type、subjectId、title、assetId、originUrl、rawText、outline、ingestionStatus、safeErrorCode、safeErrorDetail 和共同字段。状态至少为 PENDING、PARSING、INDEXING、READY、FAILED。
 
-Asset 不作为 Relation 节点，也不进入普通离线 mutation；Source 才是同步和关系中的来源节点。
+Asset 不进入普通离线 mutation；Source 才是同步中的来源节点。
 
 ### KnowledgeBlock
 
-保存 subjectId、sourceId、title、content、colorOverride 和共同字段。content 是正文权威；卡片短文本从正文临时截取，不再持久化 summary、preview 或 tags。原有不可变同步 mutation 的请求和回执不改写；服务端忽略请求中的旧扩展字段。端侧旧库备份保留，不执行历史正文删除。不保存相对 time 文案、mastery 百分比、difficulty 文案、relatedBlockIds 或拼接关系标记。
+保存 subjectId、sourceId、title、content 和共同字段（`V54` 移除 `colorOverride`）。content 是正文权威；卡片短文本从正文临时截取，不再持久化 summary、preview、tags 或 colorOverride。原有不可变同步 mutation 的请求和回执不改写；服务端忽略请求中的旧扩展字段。端侧旧库需按 schema v17 重建同步。不保存相对 time 文案、mastery 百分比、difficulty 文案、relatedBlockIds 或拼接关系标记。
 
 ### Task
 
@@ -405,9 +405,9 @@ PC 自动完成在本地原子提交中要求 TASK 行存在且无 `deletedAt`�
 
 Task 截止值表示约束（2026-10-11）：`dueAt/due_at` 与 TASK mutation 保存带时区的真实 instant；PC 纯日期输入仅在明确的用户输入边界转换为当地日末对应的 UTC 值，不持久化纯日期字符串。读取与排期校验不把无时区纯日期兼容解释为日末；非空无效或无时区 `dueAt` 会阻止新排期。已有带时区午夜/日末按真实 instant，不推断全天语义。资产库以真实时间戳转换出的本地日期显示；未改日期的非时间编辑保留原精确截止值。本次不改数据结构、同步字段或迁移，不批量改写既有数据；旧日期输入造成的错误值可由用户先清空截止日期、再重选并正常保存纠正。
 
-### Relation
+### Relation（已于 V54 彻底移除）
 
-节点只允许 SUBJECT、SOURCE、KNOWLEDGE_BLOCK、TASK；类型只允许 CONTAINS、REFERENCES、DERIVED_FROM、DEPENDS_ON、RELATED_TO。创建/恢复必须验证两端存在、同用户且未删除；RELATED_TO 按规范化端点顺序去重，其他类型保持方向性。
+原跨对象关联模型（`SUBJECT/SOURCE/KNOWLEDGE_BLOCK/TASK` 与五类关系边）已于 2026-12-04 随 `V54__remove_relation_and_knowledge_block_color.sql`、`@auralis/local-core` v17 全面下线，不再保留实体、同步通道或本地表。
 
 ### Review
 
@@ -429,7 +429,6 @@ ReviewState 保存 difficulty、stability、dueAt、lastReviewedAt、reps、laps
 - 每个用户只能读取自己的实体、cursor、墓碑、事件和向量。
 - REST 直接写入与 Sync push 走相同领域命令和 change log 路径。
 - tombstone、change_log 和 inbound mutation 结果至少保留 30 天。
-- 端点删除同事务软删除相关 Relation；端点恢复不自动恢复旧 Relation。
 - 游标早于保留窗口时返回 resetRequired=true；设备执行完整 snapshot。
 - snapshotCursor 与数据视图必须在可重复读事务或等价一致性策略中确定。
 
@@ -463,7 +462,7 @@ PC 加密 cache/header 与 `payload_receipt_json` 现在记录本地派生格式
 ### PC 本地优先同步（本地 schema v6，2026-09-04）
 
 - `local_mutations` 新增 `in_flight_at`、`remote_payload`、`remote_version`；状态为 `pending`、`inflight`、`applied`、`rejected`、`conflict` 或 `error`。未解决的知识块更新保留本机投影，`remote_*` 记录最新已知的云端版本及墓碑。明确采用云端或用新 ID 重试后，原请求以 `rejected` 归档，保留其请求 ID、基准版本和载荷。知识块删除收到明确拒绝时，在无其他未结算写入的情况下以服务端当前记录恢复投影，或在确认记录不存在时保留墓碑。
-- Subject、Source、KnowledgeBlock、Task、Relation 的普通 CREATE/UPDATE/DELETE 必须在同一 SQLite 事务（浏览器 fallback 为同一序列化状态提交）内同时写入 `local_resource_records` 和 immutable outbox mutation。调用方只有在该本地提交成功后才更新内存 UI；失败须抛回调用方。
+- Subject、Source、KnowledgeBlock、Task、Note 的普通 CREATE/UPDATE/DELETE 必须在同一 SQLite 事务内同时写入结构化资源表与 immutable outbox mutation（`local_mutations`）。调用方只有在该本地提交成功后才更新内存 UI；失败须抛回调用方。
 - 普通写入以资源为单位领取队首。首次领取把状态保存为 `inflight`，同时移除 `payload` 内仅供本机使用的 `_localCrudPredecessor`。该字段的存在证明 `pending` 命令从未领取，其值为空或为直接前驱 ID。进程中断、失去响应或结算失败后，`inflight` 原样重放。已领取项不再合并。既有无标记的 `pending` 或 `inflight` 保留已存 ID、基版本和业务载荷；旧实现若已改写服务端记过的请求，重放按现有指纹规则保留拒绝。字段复用现有 JSON，历史队列不批量改写。
 - push 只首次结算已领取且资源、操作与 ID 都匹配的回执。SQLite 事务或浏览器同一次状态提交同时保存回执、核对较新投影和未解决写入。成功回执推进明确引用该前驱且仍未领取、基版本匹配的后继，保留乐观内容。编辑晚于回执取得写边界时，仅在当前已同步投影的内容和版本完全匹配本机同资源的成功回执、且该回执的原基版本等于编辑捕获的版本时承接该版本。仍有 `pending`、`inflight`、`conflict` 或 `error` 时，push、pull 与 snapshot 保留本地编辑内容。
 - cursor pull 对一个资源在同一 page 的多条记录仅应用最后一条；服务端 tombstone 仅在该资源没有未解决本地 mutation 时写入。普通资源列表 API 不参与 PC Store 的缓存刷新。
