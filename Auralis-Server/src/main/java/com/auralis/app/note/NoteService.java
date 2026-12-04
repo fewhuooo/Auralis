@@ -178,8 +178,8 @@ public class NoteService {
         if (Objects.equals(event.oldSubjectId(), event.newSubjectId())) {
             return;
         }
-        noteRepository.findAllForUpdateByUserIdAndSourceIdAndNoteKindAndDeletedAtIsNullOrderByIdAsc(
-                        event.userId(), event.sourceId(), NoteKind.FILE_AI)
+        noteRepository.findAllForUpdateByUserIdAndSourceIdAndDeletedAtIsNullOrderByIdAsc(
+                        event.userId(), event.sourceId())
                 .forEach(note -> {
                     if (Objects.equals(note.getSubjectId(), event.newSubjectId())) {
                         return;
@@ -194,17 +194,27 @@ public class NoteService {
 
     @Transactional(noRollbackFor = DomainException.class)
     public NoteView restore(UUID userId, UUID id, long baseVersion) {
-        UUID subjectId = ownerSubjectIdForMutation(userId, id);
-        subjectLockCoordinator.lockSubjects(userId, List.of(subjectId));
+        var currentLinks = noteRepository.findMutationLinks(id, userId)
+                .orElseThrow(() -> new DomainException("RESOURCE_NOT_FOUND", "Note was not found"));
+        List<UUID> ownerSubjectIds = new ArrayList<>();
+        ownerSubjectIds.add(currentLinks.getSubjectId());
+        if (currentLinks.getSourceId() != null) {
+            ownerSubjectIds.add(sourceService.ownerSubjectIdForMutation(userId, currentLinks.getSourceId()));
+        }
+        subjectLockCoordinator.lockSubjects(userId, ownerSubjectIds);
         NoteEntity entity = noteRepository.findForUpdate(id, userId)
                 .orElseThrow(() -> new DomainException("RESOURCE_NOT_FOUND", "Note was not found"));
-        if (!entity.getSubjectId().equals(subjectId)) {
-            throw new DomainException("RESOURCE_VERSION_CONFLICT", "Note subject changed while being restored");
+        if (!entity.getSubjectId().equals(currentLinks.getSubjectId())
+                || !Objects.equals(entity.getSourceId(), currentLinks.getSourceId())) {
+            throw new DomainException("RESOURCE_VERSION_CONFLICT", "Note links changed while being restored");
         }
         if (entity.getDeletedAt() == null) {
             throw new DomainException("MUTATION_REJECTED", "Note is not deleted");
         }
         requireVersion(entity, baseVersion);
+        if (entity.getSourceId() != null) {
+            sourceService.requireActiveSourceForMutation(userId, entity.getSourceId(), entity.getSubjectId());
+        }
         ensureUniqueKindSlot(userId, entity.getSubjectId(), entity.getSourceId(), entity.getNoteKind(), entity.getId());
         entity.restore();
         NoteView result = view(noteRepository.saveAndFlush(entity));

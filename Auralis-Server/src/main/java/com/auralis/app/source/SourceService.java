@@ -257,19 +257,22 @@ public class SourceService {
         };
         boolean requiresClientParsing = data.type() == SourceType.FILE
                 && (typeChanged || fileAssetChanged);
+        boolean requiresServerIngestion = data.type() != SourceType.FILE && ingestionInputChanged;
         if (requiresClientParsing) {
             supersedeParsedDocuments(userId, id, entity.getIngestionRevision());
         }
         SourceIngestionStatus nextStatus = data.type() == SourceType.FILE
                 ? (requiresClientParsing ? SourceIngestionStatus.AWAITING_CLIENT : entity.getIngestionStatus())
-                : SourceIngestionStatus.PENDING;
+                : (requiresServerIngestion ? SourceIngestionStatus.PENDING : entity.getIngestionStatus());
         UUID previousSubjectId = entity.getSubjectId();
         entity.update(
                 data.type(), command.subjectId(), title, data.assetId(),
                 data.originUrl(), data.rawText(), command.outline(), nextStatus,
                 ingestionInputChanged);
         SourceView result = view(sourceRepository.saveAndFlush(entity));
-        enqueueServerOwnedIngestionJob(userId, result);
+        if (requiresServerIngestion) {
+            enqueueServerOwnedIngestionJob(userId, result);
+        }
         publishChange(userId, result, "UPDATE");
         if (!Objects.equals(previousSubjectId, command.subjectId())) {
             eventPublisher.publishEvent(new SourceSubjectChangedEvent(

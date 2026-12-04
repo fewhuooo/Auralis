@@ -47,9 +47,9 @@ public interface NoteRepository extends JpaRepository<NoteEntity, UUID> {
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select note from NoteEntity note where note.userId = :userId "
-            + "and note.sourceId = :sourceId and note.noteKind = :noteKind and note.deletedAt is null order by note.id asc")
-    List<NoteEntity> findAllForUpdateByUserIdAndSourceIdAndNoteKindAndDeletedAtIsNullOrderByIdAsc(
-            @Param("userId") UUID userId, @Param("sourceId") UUID sourceId, @Param("noteKind") NoteKind noteKind);
+            + "and note.sourceId = :sourceId and note.deletedAt is null order by note.id asc")
+    List<NoteEntity> findAllForUpdateByUserIdAndSourceIdAndDeletedAtIsNullOrderByIdAsc(
+            @Param("userId") UUID userId, @Param("sourceId") UUID sourceId);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select note from NoteEntity note where note.userId = :userId "

@@ -95,7 +95,7 @@ public class WebConfiguration implements WebMvcConfigurer {
                         .map(String::trim)
                         .filter(origin -> !origin.isBlank())
                         .toArray(String[]::new))
-                .allowedMethods("GET", "POST", "PUT", "DELETE", "OPTIONS")
+                .allowedMethods("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
                 .allowedHeaders("Authorization", "Content-Type", "X-Trace-Id", "X-Realtime-Ticket", "X-Overview-Request-Id")
                 .exposedHeaders("X-Trace-Id", "Retry-After", "Location")
                 .allowCredentials(true)

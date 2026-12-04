@@ -259,6 +259,69 @@ class SourceIngestionSyncEventTests {
         assertThat(changeLogService.pull(owner.user().id(), new SyncCursor(noOpCursor), 10).changes()).isEmpty();
     }
 
+    @Test
+    void metadataOnlyUpdateOnReadyTextAndUrlSourcesPreservesReadyStatusAndEnqueuesZeroJobs() {
+        var owner = AuthTestAccounts.register(identityService,
+                "source-ready-meta-" + UUID.randomUUID() + "@e.test",
+                "correct horse battery staple",
+                new DeviceCommand("source-ready-meta-device-" + UUID.randomUUID(), "Test", DevicePlatform.WEB));
+        var subjectA = subjectService.create(owner.user().id(),
+                new SubjectCommand("Ready Meta A", null, null, "001"));
+        var subjectB = subjectService.create(owner.user().id(),
+                new SubjectCommand("Ready Meta B", null, null, "002"));
+
+        SourceView text = sourceService.create(owner.user().id(), new SourceCommand(
+                subjectA.id(), SourceType.TEXT, "Text v1", null, null, "stable body", "outline v1"));
+        assertThat(sourceService.markReadyIfRevision(owner.user().id(), text.id(), text.ingestionRevision())).isTrue();
+        SourceView readyText = sourceService.get(owner.user().id(), text.id());
+
+        SourceView url = sourceService.create(owner.user().id(), new SourceCommand(
+                subjectA.id(), SourceType.URL, "URL v1", null, "https://example.com/ready", null, "url outline v1"));
+        assertThat(sourceService.markReadyIfRevision(owner.user().id(), url.id(), url.ingestionRevision())).isTrue();
+        SourceView readyUrl = sourceService.get(owner.user().id(), url.id());
+
+        long baselineTextJobs = ingestionJobRepository.findAll().stream()
+                .filter(job -> owner.user().id().equals(job.getUserId()) && text.id().equals(job.getSourceId()))
+                .count();
+        long baselineUrlJobs = ingestionJobRepository.findAll().stream()
+                .filter(job -> owner.user().id().equals(job.getUserId()) && url.id().equals(job.getSourceId()))
+                .count();
+
+        SourceView metaText = sourceService.update(owner.user().id(), readyText.id(), readyText.version(),
+                new SourceCommand(subjectB.id(), SourceType.TEXT, "Text renamed", null, null, "stable body", "outline v2"));
+        SourceView metaUrl = sourceService.update(owner.user().id(), readyUrl.id(), readyUrl.version(),
+                new SourceCommand(subjectB.id(), SourceType.URL, "URL renamed", null, "https://example.com/ready", null, "url outline v2"));
+
+        assertThat(metaText.ingestionStatus()).isEqualTo(SourceIngestionStatus.READY);
+        assertThat(metaText.ingestionRevision()).isEqualTo(readyText.ingestionRevision());
+        assertThat(metaText.subjectId()).isEqualTo(subjectB.id());
+        assertThat(metaUrl.ingestionStatus()).isEqualTo(SourceIngestionStatus.READY);
+        assertThat(metaUrl.ingestionRevision()).isEqualTo(readyUrl.ingestionRevision());
+        assertThat(metaUrl.subjectId()).isEqualTo(subjectB.id());
+        assertThat(ingestionJobRepository.findAll().stream()
+                .filter(job -> owner.user().id().equals(job.getUserId()) && text.id().equals(job.getSourceId()))
+                .count()).isEqualTo(baselineTextJobs);
+        assertThat(ingestionJobRepository.findAll().stream()
+                .filter(job -> owner.user().id().equals(job.getUserId()) && url.id().equals(job.getSourceId()))
+                .count()).isEqualTo(baselineUrlJobs);
+
+        SourceView changedText = sourceService.update(owner.user().id(), metaText.id(), metaText.version(),
+                new SourceCommand(subjectB.id(), SourceType.TEXT, "Text renamed", null, null, "modified body", "outline v2"));
+        SourceView changedUrl = sourceService.update(owner.user().id(), metaUrl.id(), metaUrl.version(),
+                new SourceCommand(subjectB.id(), SourceType.URL, "URL renamed", null, "https://example.com/changed", null, "url outline v2"));
+
+        assertThat(changedText.ingestionStatus()).isEqualTo(SourceIngestionStatus.PENDING);
+        assertThat(changedText.ingestionRevision()).isNotEqualTo(readyText.ingestionRevision());
+        assertThat(changedUrl.ingestionStatus()).isEqualTo(SourceIngestionStatus.PENDING);
+        assertThat(changedUrl.ingestionRevision()).isNotEqualTo(readyUrl.ingestionRevision());
+        assertThat(ingestionJobRepository.findFirstByUserIdAndSourceIdAndIngestionRevisionAndStatusInOrderByCreatedAtDesc(
+                owner.user().id(), text.id(), changedText.ingestionRevision(),
+                List.of(IngestionJobStatus.PENDING, IngestionJobStatus.PARSING, IngestionJobStatus.INDEXING))).isPresent();
+        assertThat(ingestionJobRepository.findFirstByUserIdAndSourceIdAndIngestionRevisionAndStatusInOrderByCreatedAtDesc(
+                owner.user().id(), url.id(), changedUrl.ingestionRevision(),
+                List.of(IngestionJobStatus.PENDING, IngestionJobStatus.PARSING, IngestionJobStatus.INDEXING))).isPresent();
+    }
+
     private SourceView assertTransition(
             UUID userId,
             UUID sourceId,

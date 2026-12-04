@@ -67,7 +67,8 @@ class GlobalExceptionHandlerTests {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"CHAT_RUN_ACTIVE", "CHAT_SCOPE_CONFLICT", "CHAT_PROFILE_CHANGED", "CHAT_RECOVERY_NOT_ALLOWED"})
+    @ValueSource(strings = {"CHAT_RUN_ACTIVE", "CHAT_SCOPE_CONFLICT", "CHAT_PROFILE_CHANGED",
+            "CHAT_RECOVERY_NOT_ALLOWED", "CHAT_CONTEXT_UNAVAILABLE", "SOURCE_NOT_READY"})
     void mapsChatStateConflictsTo409(String code) {
         var request = new MockHttpServletRequest("POST", "/api/ai/messages/stream");
 
