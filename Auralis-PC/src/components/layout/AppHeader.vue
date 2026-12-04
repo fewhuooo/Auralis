@@ -193,7 +193,7 @@ const handleHeaderDblClick = (event: MouseEvent) => {
 }
 
 const isPomodoroActive = computed(() => {
-  return pomodoroStore.isRunning || pomodoroStore.runtime.elapsedBeforeRunMs > 0
+  return pomodoroStore.isRunning || pomodoroStore.runtime.elapsedBeforeRunMs > 0 || Boolean(pomodoroStore.runtime.activeSession)
 })
 
 const totalSeconds = computed(() => pomodoroStore.phaseDurationSeconds || 25 * 60)

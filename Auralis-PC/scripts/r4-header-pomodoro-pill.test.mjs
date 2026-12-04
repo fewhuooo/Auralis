@@ -113,6 +113,13 @@ test('AppHeader pill and PomodoroRing distinguish paused breaks, scale 3-digit m
   assert.ok(pausedRule.length > 0)
   assert.equal(/stroke-dasharray/.test(pausedRule), false)
 
+  // Paused pill stays visible when activeSession exists even if elapsedBeforeRunMs is 0 (e.g. backward clock skew).
+  assert.equal(header.isPomodoroActive.value, true)
+  pomodoroStore.runtime = { elapsedBeforeRunMs: 0, activeSession: { clientSessionId: 'cs-1', taskId: null, startedAt: '2026-11-28T12:00:00Z' } }
+  assert.equal(header.isPomodoroActive.value, true)
+  pomodoroStore.runtime = { elapsedBeforeRunMs: 0, activeSession: null }
+  assert.equal(header.isPomodoroActive.value, false)
+
   // PomodoroRing scales long timers cleanly.
   const ringProps = reactive({
     totalSeconds: 7200,

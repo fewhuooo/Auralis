@@ -881,6 +881,24 @@ export class LocalRepository {
             ],
           )
         } else {
+          if (entity.resourceType === 'TASK') {
+            const unpushedCreateRows = await database.select<{ client_mutation_id: string }>(
+              `SELECT client_mutation_id
+               FROM local_mutations
+               WHERE user_id = $1 AND resource_type = 'TASK' AND resource_id = $2
+                 AND mutation_type = 'CREATE' AND status IN ('pending', 'inflight', 'error', 'conflict', 'rejected')
+               LIMIT 1`,
+              [this.userId, entity.id],
+            )
+            if (unpushedCreateRows.length > 0) {
+              await database.execute(
+                `UPDATE focus_sessions
+                 SET task_id = NULL
+                 WHERE user_id = $1 AND task_id = $2 AND sync_status = 'pending'`,
+                [this.userId, entity.id],
+              )
+            }
+          }
           await tombstoneStructuredResource(database, this.userId, entity.resourceType, entity.id, deletedAt, 'synced')
           await database.execute(
             `DELETE FROM local_mutations WHERE user_id = $1 AND resource_type = $2 AND resource_id = $3`,

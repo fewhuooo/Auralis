@@ -93,7 +93,7 @@ const phaseLabel = computed(() => {
     return t({ 'zh-CN': '准备休息', en: 'Ready for break', ja: '休憩準備' })
   }
   if (isRunning.value) return t({ 'zh-CN': '专注中', en: 'Focusing', ja: '集中中' })
-  if (elapsedBeforeRunMs.value > 0) return t({ 'zh-CN': '已暂停', en: 'Paused', ja: '一時停止' })
+  if (elapsedBeforeRunMs.value > 0 || hasActiveSession.value) return t({ 'zh-CN': '已暂停', en: 'Paused', ja: '一時停止' })
   return t({ 'zh-CN': '准备专注', en: 'Ready to focus', ja: '集中準備' })
 })
 
@@ -106,7 +106,7 @@ const actionHint = computed(() => {
       ? t({ 'zh-CN': '点击继续休息', en: 'Resume break', ja: '休憩を再開' })
       : t({ 'zh-CN': '点击开始休息', en: 'Start break', ja: '休憩を開始' })
   }
-  return elapsedBeforeRunMs.value > 0
+  return (elapsedBeforeRunMs.value > 0 || hasActiveSession.value)
     ? t({ 'zh-CN': '点击继续专注', en: 'Resume focus', ja: '集中を再開' })
     : t({ 'zh-CN': '点击或按空格开始专注', en: 'Click or press Space to focus', ja: 'クリックまたはスペースで開始' })
 })
@@ -173,7 +173,7 @@ async function toggleTimer(): Promise<void> {
   if (isBusy.value) return
   await runTimerAction(() => {
     if (isRunning.value) return pomodoroStore.pause()
-    if (elapsedBeforeRunMs.value > 0) return pomodoroStore.resume()
+    if (elapsedBeforeRunMs.value > 0 || hasActiveSession.value) return pomodoroStore.resume()
     const startOptions = props.targetDurationSeconds !== undefined
       ? { focusDurationSeconds: props.targetDurationSeconds }
       : undefined

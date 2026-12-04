@@ -30,7 +30,8 @@ const { createPinia, setActivePinia } = await import('pinia')
 const { useAuthStore } = await import('../src/store/useAuthStore.ts')
 const { usePomodoroStore } = await import('../src/store/usePomodoroStore.ts')
 const { useFocusSessionApi } = await import('../src/api/useFocusSessionApi.ts')
-const { getFocusSessionRepository } = await import('../src/services/localDb.ts')
+const { getFocusSessionRepository, getLocalRepository } = await import('../src/services/localDb.ts')
+const { subscribeProjectionChange } = await import('../src/services/localProjectionEvents.ts')
 const runtimeModule = await import('../src/services/pomodoroSessionRuntime.ts').catch(() => null)
 const repositoryModule = await import('../src/services/focusSessionRepository.ts').catch(() => null)
 const localSchemaModule = await import('../src/services/localSchema.ts').catch(() => null)
@@ -920,4 +921,416 @@ test('pullRemoteSessions syncs cross-device focus sessions (Option A), advances 
   const countBeforeManual = pulledSeqQueries.length
   await syncStore.flushNow()
   assert.equal(pulledSeqQueries[countBeforeManual], 5)
+})
+
+test('tombstoneSubjectChildren detaches unpushed child task focus sessions while preserving synced deleted tasks', async () => {
+  const userId = 'focus-cascade-owner'
+  const deviceId = 'focus-cascade-device'
+  const focusRepo = await getFocusSessionRepository(userId, deviceId)
+  const localRepo = await getLocalRepository(userId, deviceId)
+  const rt = runtimeModule.createPomodoroRuntime()
+
+  const subjectId = 'subj-cascade-1'
+  const unpushedTaskId = 'task-unpushed-1'
+  const syncedTaskId = 'task-synced-1'
+
+  await localRepo.commitMutation({
+    resourceType: 'SUBJECT',
+    resourceId: subjectId,
+    value: { id: subjectId, name: 'Cascade Subject', version: 0 },
+    version: 0,
+    deletedAt: null,
+    mutation: {
+      clientMutationId: 'mut-subj-create',
+      resourceType: 'SUBJECT',
+      resourceId: subjectId,
+      mutationType: 'CREATE',
+      baseVersion: 0,
+      payload: { id: subjectId, name: 'Cascade Subject' },
+    },
+  })
+
+  await localRepo.commitMutation({
+    resourceType: 'TASK',
+    resourceId: unpushedTaskId,
+    value: { id: unpushedTaskId, subjectId, title: 'Offline Task', status: 'TODO', version: 0 },
+    version: 0,
+    deletedAt: null,
+    mutation: {
+      clientMutationId: 'mut-task-unpushed',
+      resourceType: 'TASK',
+      resourceId: unpushedTaskId,
+      mutationType: 'CREATE',
+      baseVersion: 0,
+      payload: { id: unpushedTaskId, subjectId, title: 'Offline Task', status: 'TODO' },
+    },
+  })
+
+  await localRepo.upsert('TASK', syncedTaskId, {
+    id: syncedTaskId,
+    subjectId,
+    title: 'Synced Task',
+    status: 'TODO',
+    version: 2,
+  }, { version: 2, deletedAt: null, syncStatus: 'synced' })
+
+  const unpushedEvent = {
+    clientSessionId: '01950000-0000-7000-8000-000000000201',
+    taskId: unpushedTaskId,
+    startedAt: '2026-10-01T01:00:00.000Z',
+    endedAt: '2026-10-01T01:05:00.000Z',
+    durationSeconds: 300,
+    completed: false,
+  }
+  const syncedEvent = {
+    clientSessionId: '01950000-0000-7000-8000-000000000202',
+    taskId: syncedTaskId,
+    startedAt: '2026-10-01T02:00:00.000Z',
+    endedAt: '2026-10-01T02:05:00.000Z',
+    durationSeconds: 300,
+    completed: true,
+  }
+  await focusRepo.finalize(rt, unpushedEvent)
+  await focusRepo.finalize(rt, syncedEvent)
+
+  await localRepo.tombstoneSubjectChildren(subjectId)
+
+  const pending = await focusRepo.listPending()
+  const byId = new Map(pending.map((item) => [item.clientSessionId, item]))
+  assert.equal(byId.get(unpushedEvent.clientSessionId)?.taskId, null,
+    'focus session bound to an unpushed cascaded task must fall back to free study')
+  assert.equal(byId.get(syncedEvent.clientSessionId)?.taskId, syncedTaskId,
+    'focus session bound to a synced cascaded task must keep its server taskId link')
+})
+
+test('flushPending detaches missing tasks on 404 when dead and reconciles 409 conflicts from server authority', async (t) => {
+  const originalAdapter = activeFocusAdapter
+  t.after(() => { activeFocusAdapter = originalAdapter })
+
+  setActivePinia(createPinia())
+  const userId = 'focus-404-409-owner'
+  const deviceId = 'focus-404-409-device'
+  const focusRepo = await getFocusSessionRepository(userId, deviceId)
+  const localRepo = await getLocalRepository(userId, deviceId)
+  const rt = runtimeModule.createPomodoroRuntime()
+
+  // Seed rejected TASK CREATE + synced tombstone + cursor so server 404 is treated as permanently dead.
+  const deadTaskId = 'task-dead-404'
+  await localRepo.commitMutation({
+    resourceType: 'TASK',
+    resourceId: deadTaskId,
+    value: { id: deadTaskId, subjectId: 'subj-dead', title: 'Dead Task', status: 'TODO', version: 0 },
+    version: 0,
+    deletedAt: null,
+    mutation: {
+      clientMutationId: 'mut-dead-task-create',
+      resourceType: 'TASK',
+      resourceId: deadTaskId,
+      mutationType: 'CREATE',
+      baseVersion: 0,
+      payload: { id: deadTaskId, subjectId: 'subj-dead', title: 'Dead Task', status: 'TODO' },
+    },
+  })
+  await localRepo.claimPending(10)
+  await localRepo.settleMutation({
+    clientMutationId: 'mut-dead-task-create',
+    resourceType: 'TASK',
+    resourceId: deadTaskId,
+    mutationType: 'CREATE',
+    status: 'error',
+    error: 'RESOURCE_NOT_FOUND',
+  })
+
+  // Advance focus_sync_seq past seq 3 to prove 409 reconciliation scans from seq 0 without clobbering focus_sync_seq.
+  await focusRepo.saveFocusSyncSeq(10)
+
+  const deadSession = {
+    clientSessionId: '01950000-0000-7000-8000-000000000301',
+    taskId: deadTaskId,
+    startedAt: '2026-10-02T01:00:00.000Z',
+    endedAt: '2026-10-02T01:10:00.000Z',
+    durationSeconds: 600,
+    completed: false,
+  }
+  const conflictSession = {
+    clientSessionId: '01950000-0000-7000-8000-000000000302',
+    taskId: null,
+    startedAt: '2026-10-02T02:00:00.000Z',
+    endedAt: '2026-10-02T02:25:00.000Z',
+    durationSeconds: 1500,
+    completed: true,
+  }
+  await focusRepo.finalize(rt, deadSession)
+  await focusRepo.finalize(rt, conflictSession)
+
+  const postPayloads = []
+  activeFocusAdapter = async (config) => {
+    const url = config.url ?? ''
+    if (url === '/api/focus-sessions' && config.method?.toUpperCase() === 'POST') {
+      const payload = JSON.parse(config.data)
+      postPayloads.push(payload)
+      if (payload.clientSessionId === deadSession.clientSessionId && payload.taskId !== null) {
+        const error = new Error('Task was not found')
+        error.config = config
+        error.response = {
+          status: 404, headers: {}, config,
+          data: { title: 'Not Found', status: 404, code: 'RESOURCE_NOT_FOUND', detail: 'Task was not found' },
+        }
+        throw error
+      }
+      if (payload.clientSessionId === deadSession.clientSessionId && payload.taskId === null) {
+        return {
+          data: {
+            id: 'srv-dead-repaired',
+            userSeq: 11,
+            clientSessionId: deadSession.clientSessionId,
+            taskId: null,
+            startedAt: deadSession.startedAt,
+            endedAt: deadSession.endedAt,
+            durationSeconds: 600,
+            completed: false,
+            createdAt: deadSession.endedAt,
+          },
+          status: 200, statusText: 'OK', headers: {}, config,
+        }
+      }
+      if (payload.clientSessionId === conflictSession.clientSessionId) {
+        const error = new Error('Conflict')
+        error.config = config
+        error.response = {
+          status: 409, headers: {}, config,
+          data: { title: 'Conflict', status: 409, code: 'RESOURCE_VERSION_CONFLICT', detail: 'Focus session conflict' },
+        }
+        throw error
+      }
+    }
+    if (url === '/api/focus-sessions' && config.method?.toUpperCase() === 'GET') {
+      const afterSeq = Number(config.params?.afterSeq ?? 0)
+      if (afterSeq === 0) {
+        return {
+          data: {
+            items: [{
+              id: 'srv-conflict-authoritative',
+              userSeq: 3,
+              clientSessionId: conflictSession.clientSessionId,
+              taskId: null,
+              startedAt: conflictSession.startedAt,
+              endedAt: conflictSession.endedAt,
+              durationSeconds: 1200,
+              completed: true,
+              createdAt: conflictSession.endedAt,
+            }],
+            nextSeq: 3,
+            hasMore: false,
+          },
+          status: 200, statusText: 'OK', headers: {}, config,
+        }
+      }
+    }
+    return { data: {}, status: 200, statusText: 'OK', headers: {}, config }
+  }
+
+  useAuthStore().setSession({
+    user: { id: userId, email: `${userId}@example.test` },
+    tokens: { accessToken: 'tok-404-409', refreshToken: 'ref-404-409' },
+    sessionId: 'sess-404-409',
+    serverDeviceId: deviceId,
+  })
+  const store = usePomodoroStore()
+  t.after(() => store.$dispose())
+
+  const flushed = await store.flushPending()
+  assert.equal(flushed, 2)
+  assert.deepEqual(await focusRepo.listPending(), [])
+  assert.equal(store.pendingSessions.length, 0)
+  assert.equal(await focusRepo.getFocusSyncSeq(), 10, '409 reconciliation must preserve pull focus_sync_seq cursor')
+
+  const postForDead = postPayloads.filter((item) => item.clientSessionId === deadSession.clientSessionId)
+  assert.equal(postForDead.length, 2)
+  assert.equal(postForDead[0].taskId, deadTaskId)
+  assert.equal(postForDead[1].taskId, null)
+
+  const all = await focusRepo.listAllAccountSessions()
+  const reconciled = all.find((item) => item.clientSessionId === conflictSession.clientSessionId)
+  assert.equal(reconciled?.syncStatus, 'synced')
+  assert.equal(reconciled?.durationSeconds, 1200)
+})
+
+test('pullRemoteSessions refreshes localSessions and publishes STATS when page 2 fails after page 1 commits', async (t) => {
+  const originalAdapter = activeFocusAdapter
+  t.after(() => { activeFocusAdapter = originalAdapter })
+
+  const now = new Date()
+  const startIso = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 8, 0, 0).toISOString()
+  const endIso = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 8, 25, 0).toISOString()
+
+  activeFocusAdapter = async (config) => {
+    if (config.url === '/api/focus-sessions' && config.method?.toUpperCase() === 'GET') {
+      const afterSeq = Number(config.params?.afterSeq ?? 0)
+      if (afterSeq === 0) {
+        return {
+          data: {
+            items: [{
+              id: 'srv-page1',
+              userSeq: 1,
+              clientSessionId: '01950000-0000-7000-8000-000000000401',
+              taskId: null,
+              startedAt: startIso,
+              endedAt: endIso,
+              durationSeconds: 1500,
+              completed: true,
+              createdAt: endIso,
+            }],
+            nextSeq: 1,
+            hasMore: true,
+          },
+          status: 200, statusText: 'OK', headers: {}, config,
+        }
+      }
+      const error = new Error('Page 2 timeout')
+      error.config = config
+      error.response = { status: 503, headers: {}, config, data: { title: 'Service Unavailable', status: 503, code: 'SERVICE_UNAVAILABLE' } }
+      throw error
+    }
+    return { data: {}, status: 200, statusText: 'OK', headers: {}, config }
+  }
+
+  setActivePinia(createPinia())
+  useAuthStore().setSession({
+    user: { id: 'focus-partial-pull-owner', email: 'partial-pull@example.test' },
+    tokens: { accessToken: 'tok-pp', refreshToken: 'ref-pp' },
+    sessionId: 'sess-pp',
+    serverDeviceId: 'dev-pp',
+  })
+  const store = usePomodoroStore()
+  t.after(() => store.$dispose())
+  await store.initialize()
+
+  const statsEvents = []
+  const unsubscribe = subscribeProjectionChange((event) => {
+    if (event.resourceTypes?.has('STATS')) statsEvents.push(event)
+  })
+  t.after(unsubscribe)
+
+  const revisionBefore = store.syncRevision
+  await assert.rejects(store.pullRemoteSessions())
+
+  assert.equal(store.localSessions.length, 1)
+  assert.equal(store.focusSecondsToday, 1500)
+  assert.equal(store.completedToday, 1)
+  assert.equal(store.syncRevision, revisionBefore + 1)
+  assert.ok(statsEvents.length >= 1)
+})
+
+test('start and paused break resume roll back SQLite runtime when scope changes mid-saveRuntime', async (t) => {
+  setActivePinia(createPinia())
+  const authStore = useAuthStore()
+  const userId = 'focus-rollback-owner'
+  const deviceId = 'focus-rollback-device'
+  const repo = await getFocusSessionRepository(userId, deviceId)
+
+  authStore.setSession({
+    user: { id: userId, email: `${userId}@example.test` },
+    tokens: { accessToken: 'tok-rb', refreshToken: 'ref-rb' },
+    sessionId: 'sess-rb-1',
+    serverDeviceId: deviceId,
+  })
+  const store = usePomodoroStore()
+  t.after(() => store.$dispose())
+  await store.initialize()
+
+  // Intercept saveRuntime on start() so logout occurs while waiting on persistence.
+  const origSave = repo.saveRuntime.bind(repo)
+  let saveCalls = 0
+  let saveStarted = createDeferred()
+  let releaseSave = createDeferred()
+  repo.saveRuntime = async (runtime) => {
+    saveCalls += 1
+    if (saveCalls === 1) {
+      saveStarted.resolve()
+      await releaseSave.promise
+    }
+    return origSave(runtime)
+  }
+  t.after(() => {
+    releaseSave.resolve()
+    repo.saveRuntime = origSave
+  })
+
+  const startPromise = store.start('task-rb')
+  await waitForSignal(saveStarted.promise, 'start saveRuntime')
+  authStore.clearSession()
+  releaseSave.resolve()
+
+  await assert.rejects(startPromise, /FOCUS_SESSION_SCOPE_CHANGED/)
+  const savedAfterStartAbort = await repo.loadRuntime()
+  assert.equal(savedAfterStartAbort?.runStartedAtMs ?? null, null,
+    'aborted start must roll back running timer so next login cannot fabricate a session')
+  assert.equal(savedAfterStartAbort?.activeSession ?? null, null)
+
+  // Now verify break resume also rolls back without fabricating, whereas pause mid-logout stays paused.
+  const pausedBreak = {
+    phase: 'break',
+    completedInCycle: 1,
+    phaseDurationSeconds: 300,
+    elapsedBeforeRunMs: 10_000,
+    runStartedAtMs: null,
+    activeSession: null,
+    durations: { focusDurationSeconds: 1500, breakDurationSeconds: 300, longBreakDurationSeconds: 900 },
+  }
+  await origSave(pausedBreak)
+  authStore.setSession({
+    user: { id: userId, email: `${userId}@example.test` },
+    tokens: { accessToken: 'tok-rb-2', refreshToken: 'ref-rb-2' },
+    sessionId: 'sess-rb-2',
+    serverDeviceId: deviceId,
+  })
+  await store.initialize()
+
+  saveCalls = 0
+  saveStarted = createDeferred()
+  releaseSave = createDeferred()
+  const resumePromise = store.resume()
+  await waitForSignal(saveStarted.promise, 'break resume saveRuntime')
+  authStore.clearSession()
+  releaseSave.resolve()
+  await resumePromise
+  const savedAfterBreakAbort = await repo.loadRuntime()
+  assert.equal(savedAfterBreakAbort?.runStartedAtMs ?? null, null,
+    'aborted break resume must restore paused break instead of leaving a running timer in SQLite')
+
+  // Running pause mid-logout must keep paused runtime, NOT roll back to running.
+  const runningFocus = {
+    phase: 'focus',
+    completedInCycle: 0,
+    phaseDurationSeconds: 1500,
+    elapsedBeforeRunMs: 5_000,
+    runStartedAtMs: Date.now() - 2_000,
+    activeSession: {
+      clientSessionId: '01950000-0000-7000-8000-000000000501',
+      taskId: null,
+      startedAt: new Date(Date.now() - 7_000).toISOString(),
+    },
+    durations: { focusDurationSeconds: 1500, breakDurationSeconds: 300, longBreakDurationSeconds: 900 },
+  }
+  await origSave(runningFocus)
+  authStore.setSession({
+    user: { id: userId, email: `${userId}@example.test` },
+    tokens: { accessToken: 'tok-rb-3', refreshToken: 'ref-rb-3' },
+    sessionId: 'sess-rb-3',
+    serverDeviceId: deviceId,
+  })
+  await store.initialize()
+
+  saveCalls = 0
+  saveStarted = createDeferred()
+  releaseSave = createDeferred()
+  const pausePromise = store.pause()
+  await waitForSignal(saveStarted.promise, 'pause saveRuntime')
+  authStore.clearSession()
+  releaseSave.resolve()
+  await pausePromise
+  const savedAfterPause = await repo.loadRuntime()
+  assert.equal(savedAfterPause?.runStartedAtMs ?? null, null,
+    'pause mid-logout must not roll back to running')
 })

@@ -273,9 +273,15 @@ export const usePomodoroStore = defineStore('pomodoro', () => {
     if (!scopedRepository || !expectedScope || !isScopeCurrent(expectedScope)) {
       throw new Error('FOCUS_SESSION_REPOSITORY_UNAVAILABLE')
     }
+    const previousRuntime = runtime.value
     if (finalizedSession) await scopedRepository.finalize(nextRuntime, finalizedSession)
     else await scopedRepository.saveRuntime(nextRuntime)
-    if (isDisposed || !isScopeCurrent(expectedScope)) return false
+    if (isDisposed || !isScopeCurrent(expectedScope)) {
+      if (!finalizedSession && nextRuntime.runStartedAtMs !== null && previousRuntime.runStartedAtMs === null) {
+        await scopedRepository.saveRuntime(previousRuntime).catch(() => undefined)
+      }
+      return false
+    }
 
     runtime.value = nextRuntime
     clockNow.value = Date.now()
@@ -502,6 +508,41 @@ export const usePomodoroStore = defineStore('pomodoro', () => {
     }
   }
 
+  async function reconcileConflictedSession(
+    clientSessionId: string,
+    scopedRepository: FocusSessionRepository,
+    requestScope: SyncRequestScopeTicket,
+    canFlightContinue: () => boolean,
+  ): Promise<boolean> {
+    try {
+      let afterSeq = 0
+      for (let pageIndex = 0; pageIndex < MAX_FOCUS_PULL_PAGES; pageIndex += 1) {
+        if (!requestScope.isCurrent() || !canFlightContinue()) return false
+        const page = await useFocusSessionApi.list({ afterSeq, limit: FOCUS_PULL_PAGE_LIMIT }, requestScope)
+        if (!requestScope.isCurrent()) return false
+        const validItems = (page.items ?? [])
+          .map(toRemoteFocusItem)
+          .filter((item): item is RemoteFocusSessionItem => item !== null)
+        const matched = validItems.find((item) => item.clientSessionId === clientSessionId)
+        if (matched) {
+          await scopedRepository.upsertFromServer([matched])
+          return true
+        }
+        const nextSeq = typeof page.nextSeq === 'number' && Number.isFinite(page.nextSeq)
+          ? Math.max(afterSeq, Math.floor(page.nextSeq))
+          : afterSeq
+        if (!page.hasMore || nextSeq <= afterSeq) return false
+        afterSeq = nextSeq
+      }
+      return false
+    } catch (error) {
+      if (requestScope.isCurrent()) {
+        console.warn('[usePomodoroStore] Conflicted focus session reconciliation deferred', error)
+      }
+      return false
+    }
+  }
+
   async function flushPending(canContinue: () => boolean = () => true): Promise<number> {
     const expectedScope = currentScope(authStore)
     if (!expectedScope || (typeof navigator !== 'undefined' && navigator.onLine === false)) return 0
@@ -527,16 +568,43 @@ export const usePomodoroStore = defineStore('pomodoro', () => {
         do {
           flight.requested = false
           const sentBeforeBatch = sent
+          let detached = false
           for (const event of await scopedRepository.listPending()) {
             if (!requestScope.isCurrent() || !canFlightContinue()) break
             let created: FocusSessionView | undefined
             try {
               created = await useFocusSessionApi.create(event, requestScope)
             } catch (error) {
-              // Row-specific rejections keep the original event pending while independent events can upload.
-              if (error instanceof ApiProblemError && ['RESOURCE_NOT_FOUND', 'RESOURCE_VERSION_CONFLICT', 'VALIDATION_FAILED']
-                .includes(error.problem.code ?? '')) continue
-              break
+              const problemCode = error instanceof ApiProblemError ? error.problem.code ?? '' : ''
+              if (
+                problemCode === 'RESOURCE_NOT_FOUND'
+                && event.taskId !== null
+                && requestScope.isCurrent()
+                && await scopedRepository.isTaskPermanentlyMissing(event.taskId)
+              ) {
+                if (!requestScope.isCurrent()) break
+                await scopedRepository.detachTask(event.clientSessionId)
+                detached = true
+                if (!requestScope.isCurrent()) break
+                try {
+                  created = await useFocusSessionApi.create({ ...event, taskId: null }, requestScope)
+                } catch (retryError) {
+                  const retryCode = retryError instanceof ApiProblemError ? retryError.problem.code ?? '' : ''
+                  if (['RESOURCE_NOT_FOUND', 'RESOURCE_VERSION_CONFLICT', 'VALIDATION_FAILED'].includes(retryCode)) {
+                    continue
+                  }
+                  break
+                }
+              } else if (problemCode === 'RESOURCE_VERSION_CONFLICT' && requestScope.isCurrent()) {
+                if (await reconcileConflictedSession(event.clientSessionId, scopedRepository, requestScope, canFlightContinue)) {
+                  sent += 1
+                }
+                continue
+              } else if (['RESOURCE_NOT_FOUND', 'RESOURCE_VERSION_CONFLICT', 'VALIDATION_FAILED'].includes(problemCode)) {
+                continue
+              } else {
+                break
+              }
             }
             if (!requestScope.isCurrent()) break
             const remoteItem = toRemoteFocusItem(created)
@@ -547,9 +615,9 @@ export const usePomodoroStore = defineStore('pomodoro', () => {
             }
             sent += 1
           }
-          if (sent > sentBeforeBatch && requestScope.isCurrent()) {
+          if ((sent > sentBeforeBatch || detached) && requestScope.isCurrent()) {
             await refreshLocalSessions(expectedScope, scopedRepository)
-            if (requestScope.isCurrent()) {
+            if (sent > sentBeforeBatch && requestScope.isCurrent()) {
               syncRevision.value += sent - sentBeforeBatch
               publishProjectionChange({ resourceTypes: new Set(['STATS']) })
             }
@@ -597,33 +665,45 @@ export const usePomodoroStore = defineStore('pomodoro', () => {
           flight.requested = false
           const pulledBeforePass = pulled
           let afterSeq = (await scopedRepository.getFocusSyncSeq()) ?? 0
-          for (let pageIndex = 0; pageIndex < MAX_FOCUS_PULL_PAGES; pageIndex += 1) {
-            if (!requestScope.isCurrent() || !canFlightContinue()) break
-            const page = await useFocusSessionApi.list({ afterSeq, limit: FOCUS_PULL_PAGE_LIMIT }, requestScope)
-            if (!requestScope.isCurrent()) break
-            const validItems = (page.items ?? [])
-              .map(toRemoteFocusItem)
-              .filter((item): item is RemoteFocusSessionItem => item !== null)
-            if (validItems.length > 0) {
-              await scopedRepository.upsertFromServer(validItems)
+          let pullFailed = false
+          try {
+            for (let pageIndex = 0; pageIndex < MAX_FOCUS_PULL_PAGES; pageIndex += 1) {
+              if (!requestScope.isCurrent() || !canFlightContinue()) break
+              const page = await useFocusSessionApi.list({ afterSeq, limit: FOCUS_PULL_PAGE_LIMIT }, requestScope)
               if (!requestScope.isCurrent()) break
-              pulled += validItems.length
+              const validItems = (page.items ?? [])
+                .map(toRemoteFocusItem)
+                .filter((item): item is RemoteFocusSessionItem => item !== null)
+              if (validItems.length > 0) {
+                await scopedRepository.upsertFromServer(validItems)
+                if (!requestScope.isCurrent()) break
+                pulled += validItems.length
+              }
+              const nextSeq = typeof page.nextSeq === 'number' && Number.isFinite(page.nextSeq)
+                ? Math.max(afterSeq, Math.floor(page.nextSeq))
+                : afterSeq
+              if (nextSeq > afterSeq) {
+                await scopedRepository.saveFocusSyncSeq(nextSeq)
+                if (!requestScope.isCurrent()) break
+              }
+              if (!page.hasMore || nextSeq <= afterSeq) break
+              afterSeq = nextSeq
             }
-            const nextSeq = typeof page.nextSeq === 'number' && Number.isFinite(page.nextSeq)
-              ? Math.max(afterSeq, Math.floor(page.nextSeq))
-              : afterSeq
-            if (nextSeq > afterSeq) {
-              await scopedRepository.saveFocusSyncSeq(nextSeq)
-              if (!requestScope.isCurrent()) break
-            }
-            if (!page.hasMore || nextSeq <= afterSeq) break
-            afterSeq = nextSeq
-          }
-          if (pulled > pulledBeforePass && requestScope.isCurrent()) {
-            await refreshLocalSessions(expectedScope, scopedRepository)
-            if (requestScope.isCurrent()) {
-              syncRevision.value += pulled - pulledBeforePass
-              publishProjectionChange({ resourceTypes: new Set(['STATS']) })
+          } catch (error) {
+            pullFailed = true
+            throw error
+          } finally {
+            if (pulled > pulledBeforePass && !isDisposed && isScopeCurrent(expectedScope)) {
+              try {
+                await refreshLocalSessions(expectedScope, scopedRepository)
+                if (!isDisposed && isScopeCurrent(expectedScope)) {
+                  syncRevision.value += pulled - pulledBeforePass
+                  publishProjectionChange({ resourceTypes: new Set(['STATS']) })
+                }
+              } catch (refreshError) {
+                if (!pullFailed) throw refreshError
+                console.error('Failed to refresh Pomodoro sessions after partial pull:', refreshError)
+              }
             }
           }
         } while (flight.requested && requestScope.isCurrent() && canFlightContinue())
@@ -644,16 +724,22 @@ export const usePomodoroStore = defineStore('pomodoro', () => {
       if (isDisposed || !scopedRepository || !expectedScope || !isScopeCurrent(expectedScope)) {
         throw new Error('FOCUS_SESSION_SCOPE_CHANGED')
       }
+      const previousRuntime = runtime.value
       const baseRuntime = typeof options?.focusDurationSeconds === 'number'
-        ? setPomodoroFocusDuration(runtime.value, options.focusDurationSeconds)
-        : runtime.value
+        ? setPomodoroFocusDuration(previousRuntime, options.focusDurationSeconds)
+        : previousRuntime
       const nextRuntime = startPomodoro(baseRuntime, {
         nowMs: Date.now(),
         taskId,
         clientSessionId: globalThis.crypto?.randomUUID?.() ?? uuidv7(),
       })
       await scopedRepository.saveRuntime(nextRuntime)
-      if (isDisposed || !isScopeCurrent(expectedScope)) throw new Error('FOCUS_SESSION_SCOPE_CHANGED')
+      if (isDisposed || !isScopeCurrent(expectedScope)) {
+        if (nextRuntime.runStartedAtMs !== null && previousRuntime.runStartedAtMs === null) {
+          await scopedRepository.saveRuntime(previousRuntime).catch(() => undefined)
+        }
+        throw new Error('FOCUS_SESSION_SCOPE_CHANGED')
+      }
       runtime.value = nextRuntime
       clockNow.value = Date.now()
       startTicker()

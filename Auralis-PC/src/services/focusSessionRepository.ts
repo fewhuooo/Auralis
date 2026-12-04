@@ -277,6 +277,43 @@ export class FocusSessionRepository {
     )
   }
 
+  async isTaskPermanentlyMissing(taskId: string): Promise<boolean> {
+    await this.ensureSql()
+    const createMutations = await this.sql.select<{ status: string }>(
+      `SELECT status
+       FROM local_mutations
+       WHERE user_id = $1 AND resource_type = 'TASK' AND resource_id = $2
+         AND mutation_type = 'CREATE'
+       ORDER BY CASE status WHEN 'pending' THEN 0 WHEN 'inflight' THEN 1 ELSE 2 END ASC
+       LIMIT 1`,
+      [this.userId, taskId],
+    )
+    const createStatus = createMutations[0]?.status
+    if (createStatus === 'pending' || createStatus === 'inflight') return false
+    if (createStatus === 'rejected' || createStatus === 'error' || createStatus === 'conflict') return true
+
+    const taskRows = await this.sql.select<{ deleted_at: string | null }>(
+      `SELECT deleted_at FROM tasks WHERE user_id = $1 AND task_id = $2 LIMIT 1`,
+      [this.userId, taskId],
+    )
+    if (taskRows[0]) return taskRows[0].deleted_at !== null
+
+    const syncMetaRows = await this.sql.select<{ cursor: string | null }>(
+      `SELECT cursor FROM sync_metadata WHERE user_id = $1 AND device_id = $2 LIMIT 1`,
+      [this.userId, this.serverDeviceId],
+    )
+    return Boolean(syncMetaRows[0]?.cursor?.trim())
+  }
+
+  async detachTask(clientSessionId: string): Promise<void> {
+    await this.ensureSql()
+    await this.sql.execute(
+      `UPDATE focus_sessions SET task_id = NULL
+       WHERE user_id = $1 AND origin_device_id = $2 AND client_session_id = $3 AND sync_status = 'pending'`,
+      [this.userId, this.serverDeviceId, clientSessionId],
+    )
+  }
+
   async getFocusSyncSeq(): Promise<number | null> {
     await this.ensureSql()
     const rows = await this.sql.select<{ focus_sync_seq: number | null }>(

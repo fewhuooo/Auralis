@@ -2,7 +2,7 @@
   <Teleport to="body">
     <Transition name="palette">
       <div v-if="isVisible" class="palette-backdrop" @click="close">
-        <div class="palette-container" @click.stop>
+        <div class="palette-container" role="dialog" aria-modal="true" @click.stop>
           <div class="palette-header">
             <IconSearch class="search-icon" :size="20" :stroke-width="2" />
             <input

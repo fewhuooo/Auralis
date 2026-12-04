@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import { runInNewContext } from 'node:vm'
-import { computed, defineComponent, effectScope, nextTick, reactive, ref, watch } from 'vue'
+import { computed, createRenderer, defineComponent, effectScope, nextTick, reactive, ref, watch } from 'vue'
+import * as vueNamespace from 'vue'
 import { compileScript, parse } from 'vue/compiler-sfc'
 import { storeToRefs } from 'pinia'
 import ts from 'typescript'
@@ -2318,4 +2319,384 @@ test('Dashboard ?openBlock= watcher aborts opening dialog or stripping query aft
   await nextTick()
   assert.equal(switchHarness.page.blockDialogVisible.value, false)
   assert.equal(switchHarness.route.query.openBlock, blockItem.id)
+})
+
+test('Pomodoro cold ?taskId waits for pomodoroStore.initialize, SearchPalette blocks Space while open, and TimerCore resumes zero-elapsed activeSession', async (testContext) => {
+  // 1 & 2. Render SearchPalette and TimerCore together: opening SearchPalette exposes [aria-modal="true"] and blocks global Space; closing restores Space toggle.
+  const searchPaletteSource = await readFile(new URL('../src/components/SearchPalette.vue', import.meta.url), 'utf8')
+  const prevWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  const prevDocument = Object.getOwnPropertyDescriptor(globalThis, 'document')
+  const windowListeners = new Map()
+  const hostNode = (type, text = '') => ({
+    type,
+    text,
+    props: {},
+    children: [],
+    parent: null,
+    focus() {},
+    addEventListener() {},
+    removeEventListener() {},
+    dispatchEvent() { return true },
+  })
+  const findHostNodes = (node, predicate) => {
+    const matched = predicate(node) ? [node] : []
+    for (const child of node.children) matched.push(...findHostNodes(child, predicate))
+    return matched
+  }
+  const hostRoot = hostNode('root')
+  const fakeWindow = {
+    addEventListener(type, fn) {
+      const set = windowListeners.get(type) ?? new Set()
+      set.add(fn)
+      windowListeners.set(type, set)
+    },
+    removeEventListener(type, fn) {
+      windowListeners.get(type)?.delete(fn)
+    },
+    dispatchEvent(event) {
+      for (const fn of windowListeners.get(event.type) ?? []) fn.call(fakeWindow, event)
+      return true
+    },
+  }
+  const fakeDocument = {
+    querySelector(selector) {
+      if (selector === 'body') return hostRoot
+      const selectors = selector.split(',').map((s) => s.trim()).filter(Boolean)
+      for (const candidate of selectors) {
+        if (candidate === '[aria-modal="true"]') {
+          const hit = findHostNodes(hostRoot, (node) => node.props?.['aria-modal'] === 'true')[0]
+          if (hit) return hit
+        } else if (candidate.startsWith('.')) {
+          const className = candidate.slice(1)
+          const hit = findHostNodes(hostRoot, (node) =>
+            typeof node.props?.class === 'string' && node.props.class.split(/\s+/).includes(className))[0]
+          if (hit) return hit
+        }
+      }
+      return null
+    },
+  }
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: fakeWindow })
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: fakeDocument })
+  testContext.after(() => {
+    if (prevWindow) Object.defineProperty(globalThis, 'window', prevWindow)
+    else delete globalThis.window
+    if (prevDocument) Object.defineProperty(globalThis, 'document', prevDocument)
+    else delete globalThis.document
+  })
+
+  const scope = effectScope()
+  const mountedApps = []
+  const unmountedHooks = []
+  testContext.after(() => {
+    for (const app of mountedApps.splice(0)) app.unmount()
+    for (const fn of unmountedHooks.splice(0)) fn()
+    scope.stop()
+  })
+
+  let resumeCalls = 0
+  let startCalls = 0
+  const notifications = []
+  const replaced = []
+  const authStore = reactive({ isAuthenticated: true, user: { id: 'u-pal' }, loginGeneration: Symbol('p-f5-f6-gen') })
+  const pomodoroInitDeferred = (() => {
+    let resolve
+    const promise = new Promise((r) => { resolve = r })
+    return { promise, resolve }
+  })()
+
+  const pomodoroStore = reactive({
+    runtime: ref({
+      phase: 'focus',
+      completedInCycle: 0,
+      phaseDurationSeconds: 1500,
+      elapsedBeforeRunMs: 0,
+      runStartedAtMs: null,
+      activeSession: null,
+      durations: { focusDurationSeconds: 1500, breakDurationSeconds: 300, longBreakDurationSeconds: 900 },
+    }),
+    isReady: ref(true),
+    isRunning: ref(false),
+    isBreakPhase: ref(false),
+    currentPomodoro: ref(0),
+    phaseDurationSeconds: ref(1500),
+    remainingSeconds: ref(1500),
+    completedToday: ref(0),
+    focusSecondsToday: ref(0),
+    getCurrentElapsedFocusSeconds: () => 0,
+    setFocusDurationSeconds: async () => true,
+    initialize: async () => {},
+    start: async () => { startCalls += 1 },
+    pause: async () => {},
+    resume: async () => { resumeCalls += 1 },
+    reset: async () => {},
+    skip: async () => {},
+  })
+
+  const renderer = createRenderer({
+    querySelector: (selector) => fakeDocument.querySelector(selector),
+    createElement: (type) => hostNode(type),
+    createText: (text) => hostNode('#text', text),
+    createComment: (text) => hostNode('#comment', text),
+    setText: (node, text) => { node.text = text },
+    setElementText: (node, text) => { node.text = text; node.children = [] },
+    patchProp: (node, key, _previous, value) => { node.props[key] = value },
+    insert: (node, parent, anchor = null) => {
+      if (node.parent) {
+        const previousIndex = node.parent.children.indexOf(node)
+        if (previousIndex >= 0) node.parent.children.splice(previousIndex, 1)
+      }
+      node.parent = parent
+      const index = anchor ? parent.children.indexOf(anchor) : -1
+      parent.children.splice(index < 0 ? parent.children.length : index, 0, node)
+    },
+    remove: (node) => {
+      if (!node.parent) return
+      const index = node.parent.children.indexOf(node)
+      if (index >= 0) node.parent.children.splice(index, 1)
+      node.parent = null
+    },
+    parentNode: (node) => node.parent,
+    nextSibling: (node) => node.parent ? node.parent.children[node.parent.children.indexOf(node) + 1] ?? null : null,
+  })
+  const passthroughWrapper = defineComponent({
+    inheritAttrs: false,
+    setup: (_, { slots }) => () => slots.default?.(),
+  })
+  const noopDirective = {}
+  const vueForTemplate = {
+    ...vueNamespace,
+    Transition: passthroughWrapper,
+    vModelText: noopDirective,
+    vShow: noopDirective,
+  }
+
+  const compileAndEvalSfc = (source, id, extraModules) => {
+    const { content } = compileScript(parse(source).descriptor, { id, inlineTemplate: true })
+    const { outputText } = ts.transpileModule(content, {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+    })
+    const exports = {}
+    runInNewContext(outputText, {
+      exports,
+      require: (name) => extraModules[name] ?? {},
+      window: fakeWindow,
+      document: fakeDocument,
+      setTimeout,
+      clearTimeout,
+    })
+    return exports.default
+  }
+
+  const stubIcon = () => null
+  const SearchPaletteComp = compileAndEvalSfc(searchPaletteSource, 'search-palette-modal-test', {
+    vue: vueForTemplate,
+    'vue-router': { useRouter: () => ({ push: async () => {} }) },
+    '@tabler/icons-vue': { IconBooks: stubIcon, IconChecklist: stubIcon, IconFileText: stubIcon, IconHexagon: stubIcon, IconNotes: stubIcon, IconSearch: stubIcon },
+    '@/i18n': { t },
+    '@/store/useAuthStore': { useAuthStore: () => authStore },
+    '@/services/globalSearch': {
+      GLOBAL_SEARCH_TYPE_ORDER: ['SUBJECT', 'KNOWLEDGE_BLOCK', 'NOTE', 'SOURCE', 'TASK'],
+      resolveGlobalSearchRoute: () => null,
+      searchGlobalLocal: async () => [],
+    },
+  })
+  const paletteApp = renderer.createApp(SearchPaletteComp)
+  paletteApp.mount(hostRoot)
+  mountedApps.push(paletteApp)
+
+  const timerHooks = []
+  const core = scope.run(() => {
+    const { content } = compileScript(parse(timerCoreSource).descriptor, { id: 'timer-core-zero-elapsed-test' })
+    const { outputText } = ts.transpileModule(content, {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+    })
+    const modules = {
+      vue: {
+        computed,
+        defineComponent,
+        ref,
+        watch,
+        onMounted: (fn) => timerHooks.push(fn),
+        onUnmounted: (fn) => unmountedHooks.push(fn),
+      },
+      '@tabler/icons-vue': { IconPlayerPause: {}, IconPlayerPlay: {} },
+      'element-plus': {
+        ElMessageBox: { confirm: async () => {} },
+        ElNotification: (opts) => notifications.push(opts),
+      },
+      '@/i18n': { t },
+      './PomodoroRing.vue': {},
+      '@/store/useAuthStore': { useAuthStore: () => authStore },
+      '@/store/usePomodoroStore': { usePomodoroStore: () => pomodoroStore },
+      '@/utils/statsMetrics': statsMetrics,
+    }
+    const exports = {}
+    runInNewContext(outputText, { exports, require: (name) => modules[name] ?? {}, window: fakeWindow, document: fakeDocument })
+    return exports.default.setup({ taskId: 't-active', targetDurationSeconds: 1500 }, { expose() {}, emit: assert.fail })
+  })
+  await Promise.all(timerHooks.splice(0).map((fn) => fn()))
+
+  // Open SearchPalette via Ctrl+K and verify rendered dialog blocks Space from toggling TimerCore.
+  fakeWindow.dispatchEvent({ type: 'keydown', key: 'k', ctrlKey: true, metaKey: false, preventDefault() {} })
+  await nextTick()
+  const renderedPalette = findHostNodes(hostRoot, (node) =>
+    typeof node.props?.class === 'string' && node.props.class.split(/\s+/).includes('palette-container'))[0]
+  assert.ok(renderedPalette, 'SearchPalette should render palette-container when opened')
+  assert.equal(renderedPalette.props.role, 'dialog')
+  assert.equal(renderedPalette.props['aria-modal'], 'true')
+
+  let spacePreventedWhileOpen = false
+  fakeWindow.dispatchEvent({
+    type: 'keydown',
+    code: 'Space',
+    key: ' ',
+    repeat: false,
+    metaKey: false,
+    ctrlKey: false,
+    altKey: false,
+    target: { isContentEditable: false, closest: () => null },
+    preventDefault: () => { spacePreventedWhileOpen = true },
+  })
+  await nextTick()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.equal(spacePreventedWhileOpen, false)
+  assert.equal(startCalls, 0)
+
+  // Close SearchPalette and verify Space starts TimerCore again.
+  fakeWindow.dispatchEvent({ type: 'keydown', key: 'k', ctrlKey: true, metaKey: false, preventDefault() {} })
+  await nextTick()
+  assert.equal(fakeDocument.querySelector('[aria-modal="true"]'), null)
+
+  let spacePreventedWhenClosed = false
+  fakeWindow.dispatchEvent({
+    type: 'keydown',
+    code: 'Space',
+    key: ' ',
+    repeat: false,
+    metaKey: false,
+    ctrlKey: false,
+    altKey: false,
+    target: { isContentEditable: false, closest: () => null },
+    preventDefault: () => { spacePreventedWhenClosed = true },
+  })
+  await nextTick()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.equal(spacePreventedWhenClosed, true)
+  assert.equal(startCalls, 1)
+
+  // Reset startCalls and verify TimerCore with activeSession !== null and elapsedBeforeRunMs === 0 renders paused UI and calls resume().
+  startCalls = 0
+  pomodoroStore.runtime = {
+    phase: 'focus',
+    completedInCycle: 0,
+    phaseDurationSeconds: 1500,
+    elapsedBeforeRunMs: 0,
+    runStartedAtMs: null,
+    activeSession: {
+      clientSessionId: 'cs-zero-elapsed',
+      taskId: 't-active',
+      startedAt: '2026-11-28T12:00:00Z',
+    },
+    durations: { focusDurationSeconds: 1500, breakDurationSeconds: 300, longBreakDurationSeconds: 900 },
+  }
+  await nextTick()
+  assert.match(core.phaseLabel.value, /已暂停|Paused|一時停止/)
+  assert.match(core.actionHint.value, /继续|Resume|再開/)
+  await core.toggleTimer()
+  assert.equal(resumeCalls, 1)
+  assert.equal(startCalls, 0)
+
+  // 3. Cold reload into /pomodoro?taskId=... waits on pomodoroStore.initialize() before resolving/clearing ?taskId.
+  const route = reactive({ path: '/pomodoro', query: { taskId: 'pending-new' }, hash: '' })
+  const subjectStore = reactive({ subjects: ref([]), loadSubjects: async () => {} })
+  const taskStore = reactive({
+    currentNow: ref(new Date('2026-11-28T12:00:00Z')),
+    allTasks: ref([
+      { id: 'pending-new', title: 'Requested Task', status: 'pending', durationMinutes: 30, version: 1, deletedAt: null },
+      { id: 'task-existing', title: 'Running Task', status: 'pending', durationMinutes: 25, version: 1, deletedAt: null },
+    ]),
+    syncCurrentNow: () => {},
+    loadLocalTasks: async () => {},
+    fetchTasks: async () => {},
+    updateTaskStatus: async () => {},
+  })
+  const coldPomodoroStore = reactive({
+    runtime: ref({
+      phase: 'focus',
+      elapsedBeforeRunMs: 0,
+      activeSession: null,
+      durations: { focusDurationSeconds: 1500 },
+    }),
+    isReady: ref(false),
+    isRunning: ref(false),
+    completedToday: ref(0),
+    focusSecondsToday: ref(0),
+    getCurrentElapsedFocusSeconds: () => 0,
+    setFocusDurationSeconds: async () => true,
+    initialize: async () => {
+      await pomodoroInitDeferred.promise
+      coldPomodoroStore.runtime = {
+        phase: 'focus',
+        elapsedBeforeRunMs: 0,
+        activeSession: { clientSessionId: 'cs-restored', taskId: 'task-existing', startedAt: '2026-11-28T11:55:00Z' },
+        durations: { focusDurationSeconds: 1500 },
+      }
+      coldPomodoroStore.isReady = true
+    },
+  })
+
+  const coldMounted = []
+  scope.run(() => {
+    const { content } = compileScript(parse(pomodoroSource).descriptor, { id: 'pomodoro-cold-init-test' })
+    const { outputText } = ts.transpileModule(content, {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+    })
+    const modules = {
+      vue: {
+        computed,
+        defineComponent,
+        nextTick,
+        reactive,
+        ref,
+        watch,
+        onMounted: (fn) => coldMounted.push(fn),
+        onUnmounted: (fn) => unmountedHooks.push(fn),
+      },
+      'vue-router': {
+        useRoute: () => route,
+        useRouter: () => ({
+          replace: async (loc) => {
+            replaced.push(loc)
+            route.query = loc.query
+          },
+        }),
+      },
+      '@/i18n': { locale, t },
+      '@tabler/icons-vue': {},
+      'element-plus': { ElNotification: (opts) => notifications.push(opts) },
+      '@/components/pomodoro/TimerCore.vue': {},
+      '@/services/pomodoroSessionRuntime': { DEFAULT_FOCUS_DURATION_SECONDS: 25 * 60 },
+      '@/store/useAuthStore': { useAuthStore: () => authStore },
+      '@/store/useTaskStore': { useTaskStore: () => taskStore },
+      '@/store/useSubjectStore': { useSubjectStore: () => subjectStore },
+      '@/store/usePomodoroStore': { usePomodoroStore: () => coldPomodoroStore },
+      '@/services/taskViewRules': taskViewRules,
+      '@/utils/statsMetrics': statsMetrics,
+    }
+    const exports = {}
+    runInNewContext(outputText, { exports, require: (name) => modules[name] ?? {} })
+    return exports.default.setup({}, { expose() {}, emit: assert.fail })
+  })
+
+  // Before pomodoroStore.initialize finishes, ?taskId must NOT be consumed or stripped.
+  assert.equal(route.query.taskId, 'pending-new')
+  const coldMountRun = Promise.all(coldMounted.splice(0).map((fn) => fn()))
+  pomodoroInitDeferred.resolve()
+  await coldMountRun
+  await nextTick()
+
+  assert.equal(route.query.taskId, undefined)
+  assert.equal(notifications.at(-1)?.type, 'info')
+  assert.match(notifications.at(-1)?.title ?? '', /已有专注进行中|already active|進行中/)
 })

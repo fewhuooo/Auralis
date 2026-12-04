@@ -498,7 +498,7 @@ function clearTaskIdQuery(): void {
 
 function applyRequestedTaskFromRoute(): boolean {
   const requestedTaskId = requestedRouteTaskId.value
-  if (!requestedTaskId || activeSession.value) return false
+  if (!requestedTaskId || pomodoroStore.isReady === false || activeSession.value) return false
   const matched = availableTasks.value.find((item) => !item.isFreeStudy && item.id === requestedTaskId)
   if (!matched) return false
   userManuallySelected = true
@@ -589,7 +589,7 @@ async function markSelectedTaskComplete(): Promise<void> {
 }
 
 watch(
-  [() => route.query.taskId, availableTasks],
+  [() => route.query.taskId, availableTasks, () => pomodoroStore.isReady],
   () => {
     if (applyRequestedTaskFromRoute()) return
     reconcileStaleManualSelection()
@@ -638,6 +638,9 @@ onMounted(async () => {
   const generation = authStore.loginGeneration
   const currentHydration = hydrateGeneration
   await Promise.all([
+    (pomodoroStore.initialize?.() ?? Promise.resolve()).catch((error) => {
+      console.error('Failed to initialize Pomodoro store:', error)
+    }),
     taskStore.fetchTasks?.() ?? taskStore.loadLocalTasks?.() ?? Promise.resolve(),
     subjectStore.loadSubjects?.() ?? Promise.resolve(),
   ])
