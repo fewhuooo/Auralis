@@ -137,6 +137,54 @@ class FocusSessionControllerTests {
                 .andExpect(status().isNotFound());
     }
 
+    @Test
+    void rejectsPreEpochTimestampsAndMissingOrNullDurationSeconds() throws Exception {
+        var owner = AuthTestAccounts.register(identityService, "focus-bounds-" + UUID.randomUUID(), "phase-three-password",
+                new DeviceCommand("focus-bounds-device-" + UUID.randomUUID(), "Test Device", DevicePlatform.WEB));
+        String token = "Bearer " + owner.tokens().accessToken();
+        Instant endedAt = Instant.now().minusSeconds(1);
+
+        String preEpochBody = "{\"clientSessionId\":\"" + UUID.randomUUID() + "\",\"taskId\":null"
+                + ",\"startedAt\":\"1969-12-31T23:59:59Z\",\"endedAt\":\"" + endedAt
+                + "\",\"durationSeconds\":60,\"completed\":false}";
+        mockMvc.perform(post("/api/focus-sessions").header(HttpHeaders.AUTHORIZATION, token)
+                        .contentType(MediaType.APPLICATION_JSON).content(preEpochBody))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"));
+
+        String extremeNegativeYearBody = "{\"clientSessionId\":\"" + UUID.randomUUID() + "\",\"taskId\":null"
+                + ",\"startedAt\":\"-10000-01-01T00:00:00Z\",\"endedAt\":\"" + endedAt
+                + "\",\"durationSeconds\":60,\"completed\":false}";
+        mockMvc.perform(post("/api/focus-sessions").header(HttpHeaders.AUTHORIZATION, token)
+                        .contentType(MediaType.APPLICATION_JSON).content(extremeNegativeYearBody))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"));
+
+        Instant validStartedAt = endedAt.minusSeconds(120);
+        String omittedDurationBody = "{\"clientSessionId\":\"" + UUID.randomUUID() + "\",\"taskId\":null"
+                + ",\"startedAt\":\"" + validStartedAt + "\",\"endedAt\":\"" + endedAt
+                + "\",\"completed\":true}";
+        mockMvc.perform(post("/api/focus-sessions").header(HttpHeaders.AUTHORIZATION, token)
+                        .contentType(MediaType.APPLICATION_JSON).content(omittedDurationBody))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"));
+
+        String nullDurationBody = "{\"clientSessionId\":\"" + UUID.randomUUID() + "\",\"taskId\":null"
+                + ",\"startedAt\":\"" + validStartedAt + "\",\"endedAt\":\"" + endedAt
+                + "\",\"durationSeconds\":null,\"completed\":true}";
+        mockMvc.perform(post("/api/focus-sessions").header(HttpHeaders.AUTHORIZATION, token)
+                        .contentType(MediaType.APPLICATION_JSON).content(nullDurationBody))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"));
+
+        mockMvc.perform(get("/api/focus-sessions")
+                        .header(HttpHeaders.AUTHORIZATION, token)
+                        .param("afterSeq", "0")
+                        .param("limit", "50"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items.length()").value(0));
+    }
+
     private String sessionBody(UUID sessionId, UUID taskId, Instant startedAt, Instant endedAt,
                                int durationSeconds, boolean completed) {
         return "{\"clientSessionId\":\"" + sessionId + "\",\"taskId\":\"" + taskId

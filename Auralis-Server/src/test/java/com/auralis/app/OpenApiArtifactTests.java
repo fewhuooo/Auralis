@@ -79,6 +79,8 @@ class OpenApiArtifactTests {
         assertThat(document.at("/paths/~1api~1sync~1snapshot~1pages/get/responses/200").isObject()).isTrue();
         assertThat(document.at("/paths/~1api~1focus-sessions/get/responses/200").isObject()).isTrue();
         assertThat(document.at("/paths/~1api~1focus-sessions/post/responses/200").isObject()).isTrue();
+        assertThat(document.at("/components/schemas/FocusSessionCommand/required").toString())
+                .contains("durationSeconds");
         assertThat(document.at("/paths/~1api~1reviews~1lifecycle~1changes/get/responses/200").isObject()).isTrue();
         assertThat(document.at("/paths/~1api~1reviews~1lifecycle~1history/get/responses/200").isObject()).isTrue();
         assertThat(document.at("/paths/~1api~1sources~1{id}/get/responses/200").isObject()).isTrue();

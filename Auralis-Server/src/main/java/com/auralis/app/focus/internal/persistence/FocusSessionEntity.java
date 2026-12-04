@@ -80,7 +80,7 @@ public class FocusSessionEntity {
         return java.util.Objects.equals(taskId, command.taskId())
                 && startedAt.equals(command.startedAt().truncatedTo(ChronoUnit.MICROS))
                 && endedAt.equals(command.endedAt().truncatedTo(ChronoUnit.MICROS))
-                && durationSeconds == command.durationSeconds()
+                && java.util.Objects.equals(durationSeconds, command.durationSeconds())
                 && completed == command.completed();
     }
 }

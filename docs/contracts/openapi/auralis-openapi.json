@@ -3089,7 +3089,7 @@
             "type" : "boolean"
           }
         },
-        "required" : [ "clientSessionId", "completed", "endedAt", "startedAt" ]
+        "required" : [ "clientSessionId", "completed", "durationSeconds", "endedAt", "startedAt" ]
       },
       "FocusSessionView" : {
         "type" : "object",
@@ -3683,63 +3683,63 @@
           "float" : {
             "type" : "boolean"
           },
+          "missingNode" : {
+            "type" : "boolean"
+          },
           "object" : {
             "type" : "boolean"
           },
           "container" : {
             "type" : "boolean"
           },
-          "missingNode" : {
-            "type" : "boolean"
-          },
           "floatingPointNumber" : {
-            "type" : "boolean"
-          },
-          "bigInteger" : {
-            "type" : "boolean"
-          },
-          "valueNode" : {
-            "type" : "boolean"
-          },
-          "integralNumber" : {
             "type" : "boolean"
           },
           "nodeType" : {
             "type" : "string",
             "enum" : [ "ARRAY", "BINARY", "BOOLEAN", "MISSING", "NULL", "NUMBER", "OBJECT", "POJO", "STRING" ]
           },
+          "integralNumber" : {
+            "type" : "boolean"
+          },
+          "valueNode" : {
+            "type" : "boolean"
+          },
+          "bigInteger" : {
+            "type" : "boolean"
+          },
           "bigDecimal" : {
             "type" : "boolean"
           },
+          "string" : {
+            "type" : "boolean"
+          },
+          "pojo" : {
+            "type" : "boolean"
+          },
+          "number" : {
+            "type" : "boolean"
+          },
           "binary" : {
+            "type" : "boolean"
+          },
+          "int" : {
+            "type" : "boolean"
+          },
+          "double" : {
             "type" : "boolean"
           },
           "textual" : {
             "type" : "boolean",
             "deprecated" : true
           },
-          "short" : {
-            "type" : "boolean"
-          },
-          "int" : {
-            "type" : "boolean"
-          },
-          "string" : {
-            "type" : "boolean"
-          },
-          "number" : {
-            "type" : "boolean"
-          },
-          "pojo" : {
+          "boolean" : {
             "type" : "boolean"
           },
           "long" : {
             "type" : "boolean"
           },
-          "boolean" : {
-            "type" : "boolean"
-          },
-          "double" : {
+          "short" : {
             "type" : "boolean"
           },
           "embeddedValue" : {

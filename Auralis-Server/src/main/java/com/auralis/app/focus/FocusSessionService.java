@@ -19,6 +19,7 @@ import java.util.UUID;
 
 @Service
 public class FocusSessionService {
+    private static final Instant MIN_ALLOWED_INSTANT = Instant.EPOCH;
     private static final Duration FUTURE_TOLERANCE = Duration.ofMinutes(5);
     private static final int MAX_PAGE_LIMIT = 500;
 
@@ -78,11 +79,12 @@ public class FocusSessionService {
 
     private void validateTime(FocusSessionCommand command) {
         if (command == null || command.clientSessionId() == null || command.startedAt() == null
-                || command.endedAt() == null || command.completed() == null) {
+                || command.endedAt() == null || command.durationSeconds() == null || command.completed() == null) {
             throw new DomainException("VALIDATION_FAILED", "Focus session fields are required");
         }
         Instant now = clock.instant();
-        if (command.endedAt().isBefore(command.startedAt())
+        if (command.startedAt().isBefore(MIN_ALLOWED_INSTANT)
+                || command.endedAt().isBefore(command.startedAt())
                 || command.startedAt().isAfter(now.plus(FUTURE_TOLERANCE))
                 || command.endedAt().isAfter(now.plus(FUTURE_TOLERANCE))) {
             throw new DomainException("VALIDATION_FAILED", "Focus session timestamps are outside the allowed range");

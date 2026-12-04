@@ -1275,7 +1275,7 @@ export interface components {
             /** Format: date-time */
             endedAt: string;
             /** Format: int32 */
-            durationSeconds?: number;
+            durationSeconds: number;
             completed: boolean;
         };
         FocusSessionView: {
@@ -1510,27 +1510,27 @@ export interface components {
             empty?: boolean;
             null?: boolean;
             float?: boolean;
+            missingNode?: boolean;
             object?: boolean;
             container?: boolean;
-            missingNode?: boolean;
             floatingPointNumber?: boolean;
-            bigInteger?: boolean;
-            valueNode?: boolean;
-            integralNumber?: boolean;
             /** @enum {string} */
             nodeType?: "ARRAY" | "BINARY" | "BOOLEAN" | "MISSING" | "NULL" | "NUMBER" | "OBJECT" | "POJO" | "STRING";
+            integralNumber?: boolean;
+            valueNode?: boolean;
+            bigInteger?: boolean;
             bigDecimal?: boolean;
+            string?: boolean;
+            pojo?: boolean;
+            number?: boolean;
             binary?: boolean;
+            int?: boolean;
+            double?: boolean;
             /** @deprecated */
             textual?: boolean;
-            short?: boolean;
-            int?: boolean;
-            string?: boolean;
-            number?: boolean;
-            pojo?: boolean;
-            long?: boolean;
             boolean?: boolean;
-            double?: boolean;
+            long?: boolean;
+            short?: boolean;
             embeddedValue?: boolean;
         };
         ReadingContext: {

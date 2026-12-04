@@ -12,6 +12,6 @@ public record FocusSessionCommand(
         UUID taskId,
         @NotNull Instant startedAt,
         @NotNull Instant endedAt,
-        @Min(0) @Max(86400) int durationSeconds,
+        @NotNull @Min(0) @Max(86400) Integer durationSeconds,
         @NotNull Boolean completed) {
 }
