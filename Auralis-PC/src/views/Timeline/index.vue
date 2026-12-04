@@ -152,52 +152,6 @@ watch(
   { immediate: true },
 )
 
-watch(
-  () => route.query.taskId,
-  async (rawTaskId) => {
-    const taskId = typeof rawTaskId === 'string' ? rawTaskId.trim() : ''
-    if (!taskId) return
-
-    const expectedGeneration = authStore.loginGeneration
-    const intentGeneration = ++routeTaskIntentGeneration
-    let target = allTasks.value.find((candidate) => candidate.id === taskId)
-    if (!target) {
-      await ensureTimelineTasksLoaded()
-      if (
-        isUnmounted
-        || authStore.loginGeneration !== expectedGeneration
-        || routeTaskIntentGeneration !== intentGeneration
-        || route.query.taskId !== taskId
-      ) {
-        return
-      }
-      target = allTasks.value.find((candidate) => candidate.id === taskId)
-    }
-
-    if (target) {
-      if (target.scheduledAt) {
-        const scheduledDate = new Date(target.scheduledAt)
-        if (Number.isFinite(scheduledDate.getTime())) {
-          selectedAnchorDate.value = scheduledDate
-        }
-      }
-      openEditPopover(target)
-    }
-
-    if (
-      isUnmounted
-      || authStore.loginGeneration !== expectedGeneration
-      || routeTaskIntentGeneration !== intentGeneration
-      || route.query.taskId !== taskId
-    ) {
-      return
-    }
-    const query = { ...route.query }
-    delete query.taskId
-    await router.replace({ path: route.path, query, hash: route.hash })
-  },
-  { immediate: true },
-)
 const quickAddTitle = ref('')
 const isQuickAdding = ref(false)
 const unschedulingTaskIds = ref(new Set<string>())
@@ -619,6 +573,53 @@ function openEditPopover(task: Task, anchorEl?: HTMLElement | null, placement: '
   popoverAnchor.value = anchorEl ? toAnchorRect(anchorEl, placement) : null
   popoverVisible.value = true
 }
+
+watch(
+  () => route.query.taskId,
+  async (rawTaskId) => {
+    const taskId = typeof rawTaskId === 'string' ? rawTaskId.trim() : ''
+    if (!taskId) return
+
+    const expectedGeneration = authStore.loginGeneration
+    const intentGeneration = ++routeTaskIntentGeneration
+    let target = allTasks.value.find((candidate) => candidate.id === taskId)
+    if (!target) {
+      await ensureTimelineTasksLoaded()
+      if (
+        isUnmounted
+        || authStore.loginGeneration !== expectedGeneration
+        || routeTaskIntentGeneration !== intentGeneration
+        || route.query.taskId !== taskId
+      ) {
+        return
+      }
+      target = allTasks.value.find((candidate) => candidate.id === taskId)
+    }
+
+    if (target) {
+      if (target.scheduledAt) {
+        const scheduledDate = new Date(target.scheduledAt)
+        if (Number.isFinite(scheduledDate.getTime())) {
+          selectedAnchorDate.value = scheduledDate
+        }
+      }
+      openEditPopover(target)
+    }
+
+    if (
+      isUnmounted
+      || authStore.loginGeneration !== expectedGeneration
+      || routeTaskIntentGeneration !== intentGeneration
+      || route.query.taskId !== taskId
+    ) {
+      return
+    }
+    const query = { ...route.query }
+    delete query.taskId
+    await router.replace({ path: route.path, query, hash: route.hash })
+  },
+  { immediate: true },
+)
 
 function toAnchorRect(el: HTMLElement, placement: 'right' | 'left' = 'right'): PopoverAnchor {
   const rect = el.getBoundingClientRect()

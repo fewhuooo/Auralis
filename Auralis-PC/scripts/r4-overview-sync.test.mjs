@@ -1258,3 +1258,28 @@ test('useOverviewResultsApi.getSubjectStatuses validates request bounds and resp
     request.post = originalPost
   }
 })
+
+test('computeOverviewManifestFingerprint falls back to pure-JS SHA-256 when crypto.subtle is unavailable (A10)', async () => {
+  const entries = [
+    { sourceId: 'SRC-B', ingestionRevision: 'REV-2', outlineVersion: 3, summaryVersion: null },
+    { sourceId: 'src-a', ingestionRevision: 'rev-1', outlineVersion: null, summaryVersion: 2 },
+  ]
+  const expected = await computeOverviewManifestFingerprint(entries)
+  assert.match(expected, /^[0-9a-f]{64}$/)
+
+  const originalCryptoDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'crypto')
+  Object.defineProperty(globalThis, 'crypto', {
+    configurable: true,
+    value: {},
+  })
+  try {
+    const actual = await computeOverviewManifestFingerprint(entries)
+    assert.equal(actual, expected)
+  } finally {
+    if (originalCryptoDescriptor) {
+      Object.defineProperty(globalThis, 'crypto', originalCryptoDescriptor)
+    } else {
+      delete globalThis.crypto
+    }
+  }
+})

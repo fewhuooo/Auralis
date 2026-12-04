@@ -161,10 +161,6 @@ async function performRefresh(
   const authStore = session.getStore()
   const config: RetriableRequestConfig = {
     __auralisAuthSession: session,
-    __auralisSyncScope: {
-      key: Symbol('refresh-sync-scopes'),
-      isCurrent: () => Array.from(flight.scopes).every((scope) => scope.isCurrent()),
-    },
   }
   assertRequestCurrent(config)
   const refreshToken = authStore.refreshToken

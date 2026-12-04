@@ -268,7 +268,7 @@ function projectCrudSettlement(
   const isSubjectCreateSettlement = mutation.resourceType === 'SUBJECT' && mutation.mutationType === 'CREATE'
     && (input.status === 'conflict' || input.status === 'error')
   const isSubjectUpdateRejectionSettlement = mutation.resourceType === 'SUBJECT' && mutation.mutationType === 'UPDATE'
-    && input.status === 'error'
+    && (input.status === 'conflict' || input.status === 'error')
   if (isTaskSettlement || isSourceSettlement || isSubjectCreateSettlement || isSubjectUpdateRejectionSettlement) {
     if ((input.status === 'conflict' && input.error === 'RESOURCE_VERSION_CONFLICT')
       || (input.status === 'error' && input.error === 'MUTATION_REJECTED')) {
@@ -337,6 +337,17 @@ function projectCrudSettlement(
       if (unresolved.length === 0) {
         return {
           resource: current ? { ...current, deletedAt: current.deletedAt ?? nowIso, syncStatus: 'synced' } : null,
+          archiveRejection: true,
+        }
+      }
+    }
+    if (mutation.mutationType === 'DELETE'
+      && unresolved.length === 0 && current?.deletedAt && current.version === mutation.baseVersion
+      && input.status === 'conflict' && input.error === 'RESOURCE_VERSION_CONFLICT') {
+      const remote = asNoteConflictSnapshot(value, mutation.resourceId)
+      if (remote && version !== undefined && remote.version === version && version > current.version) {
+        return {
+          resource: { ...current, value: remote, version, deletedAt: remote.deletedAt ?? null, syncStatus: 'synced' },
           archiveRejection: true,
         }
       }

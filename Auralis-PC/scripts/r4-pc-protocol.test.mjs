@@ -1081,3 +1081,64 @@ test('subject chat restores its bound history and explicitly starts a new unboun
   assert.deepEqual(chat.messages, []);
   assert.equal(storage.get('auralis.chat.protocol1.user-1.subject-1'), 'conv-2');
 });
+
+test('RealtimeController fences stale ticket rejections and stale socket close across reconnect (A9)', async () => {
+  MockWebSocket.reset();
+  let rejectTicket1;
+  let ticketCall = 0;
+  let reconnectTicketCount = 0;
+
+  const controller = new RealtimeController({
+    getServerDeviceId: () => 'dev-uuid-a9',
+    requestTicket: () => {
+      ticketCall += 1;
+      if (ticketCall === 1) {
+        return new Promise((_, reject) => { rejectTicket1 = reject; });
+      }
+      reconnectTicketCount += 1;
+      return Promise.resolve({
+        ticket: `ticket-${ticketCall}`,
+        websocketUrl: `/ws/events?ticket=ticket-${ticketCall}`,
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      });
+    },
+    getRuntimeConfig: () => ({
+      apiBaseUrl: 'https://api.auralis.test',
+      websocketBaseUrl: 'wss://api.auralis.test',
+      isTauri: false,
+    }),
+    websocketFactory: (url) => new MockWebSocket(url),
+    maxRetryDelayMs: 15,
+  });
+
+  controller.start();
+  controller.stop();
+  controller.start();
+  await new Promise((r) => setTimeout(r, 10));
+
+  assert.equal(MockWebSocket.instances.length, 1);
+  const ws2 = MockWebSocket.instances[0];
+  ws2.simulateOpen();
+  assert.equal(controller.getStatus(), 'connected');
+
+  // Late rejection of attempt 1 must not clobber healthy attempt 3 or schedule reconnect
+  rejectTicket1(new Error('stale ticket failure'));
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(controller.getStatus(), 'connected');
+  assert.equal(MockWebSocket.instances.length, 1);
+
+  // Swap session via reconnect() while detaching ws2 safely; calling saved stale onclose must not affect ws3
+  const savedWs2OnClose = ws2.onclose;
+  controller.reconnect();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(MockWebSocket.instances.length, 2);
+  const ws3 = MockWebSocket.instances[1];
+  ws3.simulateOpen();
+  assert.equal(controller.getStatus(), 'connected');
+
+  savedWs2OnClose?.({ code: 1006, reason: 'stale close', wasClean: false });
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(controller.getStatus(), 'connected');
+  assert.equal(reconnectTicketCount, 2);
+  controller.stop();
+});

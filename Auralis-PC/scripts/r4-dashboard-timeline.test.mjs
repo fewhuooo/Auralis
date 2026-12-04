@@ -2669,3 +2669,29 @@ test('Timeline tracks live popoverTask across updates/deletion (T-F4), preserves
   await busyPage.page.handleQuickAdd()
   assert.equal(quickAddCalls, 0)
 })
+
+test('Timeline handles immediate ?taskId= deep-link when task is already loaded without hitting TDZ', async (t) => {
+  const scheduledAt = new Date(2026, 11, 4, 15, 0).toISOString()
+  const preloadedTask = {
+    id: 'preloaded-task',
+    title: 'Preloaded Deep Link Task',
+    status: 'scheduled',
+    scheduledAt,
+    durationMinutes: 45,
+  }
+  const { page, route } = await setupTimeline(t, {
+    currentNow: new Date(2026, 10, 13, 8, 0),
+    allTasks: ref([preloadedTask]),
+    routeQuery: { taskId: 'preloaded-task' },
+  })
+
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  await nextTick()
+
+  assert.equal(page.popoverVisible.value, true)
+  assert.equal(page.popoverMode.value, 'edit')
+  assert.equal(page.popoverTask.value?.id, 'preloaded-task')
+  assert.equal(page.selectedAnchorDate.value.getMonth(), 11)
+  assert.equal(page.selectedAnchorDate.value.getDate(), 4)
+  assert.equal(route.query.taskId, undefined)
+})

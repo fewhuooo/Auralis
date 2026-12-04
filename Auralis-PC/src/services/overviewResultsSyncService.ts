@@ -1,4 +1,5 @@
 import { ApiProblemError } from '@/api/httpError'
+import { sha256Hex } from '@/utils/sha256'
 import type {
   FileOverviewRecord, OverviewCacheRecord, OverviewMode,
   OverviewResultCommand, OverviewResultView, OverviewSourceManifestEntry, OverviewSyncState,
@@ -142,10 +143,7 @@ export async function computeOverviewManifestFingerprint(entries: OverviewSource
     entry.outlineVersion === null ? '-' : String(entry.outlineVersion),
     entry.summaryVersion === null ? '-' : String(entry.summaryVersion),
   ].join('\t'))].join('\n') + '\n'
-  const subtle = globalThis.crypto?.subtle
-  if (!subtle) throw new Error('OVERVIEW_CRYPTO_UNAVAILABLE')
-  const digest = await subtle.digest('SHA-256', new TextEncoder().encode(canonical))
-  return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('')
+  return sha256Hex(canonical)
 }
 
 function projectManifest(entries: OverviewSourceManifestEntry[], mode: OverviewMode): OverviewSourceManifestEntry[] {

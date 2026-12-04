@@ -44,6 +44,7 @@ export class RealtimeController {
   private ws: WebSocket | null = null
   private isStopped = true
   private isConnecting = false
+  private attemptGeneration = 0
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
   private ticketExpiryTimer: ReturnType<typeof setTimeout> | null = null
   private retryCount = 0
@@ -117,9 +118,7 @@ export class RealtimeController {
     void this.connect()
   }
 
-  public stop(): void {
-    this.isStopped = true
-    this.isConnecting = false
+  private clearTimers(): void {
     if (this.reconnectTimer !== null) {
       clearTimeout(this.reconnectTimer)
       this.reconnectTimer = null
@@ -128,18 +127,28 @@ export class RealtimeController {
       clearTimeout(this.ticketExpiryTimer)
       this.ticketExpiryTimer = null
     }
-    if (this.ws) {
-      this.ws.onopen = null
-      this.ws.onmessage = null
-      this.ws.onerror = null
-      this.ws.onclose = null
-      try {
-        this.ws.close()
-      } catch {
-        // Ignore closing errors
-      }
-      this.ws = null
+  }
+
+  private closeSocket(socket: WebSocket | null): void {
+    if (!socket) return
+    socket.onopen = null
+    socket.onmessage = null
+    socket.onerror = null
+    socket.onclose = null
+    try {
+      socket.close()
+    } catch {
+      // Ignore closing errors
     }
+  }
+
+  public stop(): void {
+    this.attemptGeneration += 1
+    this.isStopped = true
+    this.isConnecting = false
+    this.clearTimers()
+    this.closeSocket(this.ws)
+    this.ws = null
     this.retryCount = 0
     this.seenEvents.clear()
     this.currentCursor = null
@@ -154,10 +163,12 @@ export class RealtimeController {
   private async connect(): Promise<void> {
     if (this.isStopped) return
 
-    if (this.reconnectTimer !== null) {
-      clearTimeout(this.reconnectTimer)
-      this.reconnectTimer = null
-    }
+    const generation = ++this.attemptGeneration
+    const isCurrentAttempt = (): boolean => !this.isStopped && this.attemptGeneration === generation
+
+    this.clearTimers()
+    this.closeSocket(this.ws)
+    this.ws = null
 
     this.isConnecting = true
     this.setStatus(this.retryCount > 0 ? 'reconnecting' : 'connecting')
@@ -166,7 +177,7 @@ export class RealtimeController {
       this.getServerDeviceId()
       const ticketResponse = await this.requestTicket()
 
-      if (this.isStopped) return
+      if (!isCurrentAttempt()) return
 
       const ticket = ticketResponse?.ticket
       if (!ticket) {
@@ -198,15 +209,15 @@ export class RealtimeController {
       }
 
       const socket = this.websocketFactory(targetUrl)
+      if (!isCurrentAttempt()) {
+        this.closeSocket(socket)
+        return
+      }
       this.ws = socket
 
       socket.onopen = () => {
-        if (this.isStopped || this.ws !== socket) {
-          try {
-            socket.close()
-          } catch {
-            // Ignore close error
-          }
+        if (!isCurrentAttempt() || this.ws !== socket) {
+          this.closeSocket(socket)
           return
         }
         const wasReconnect = this.retryCount > 0
@@ -217,7 +228,7 @@ export class RealtimeController {
       }
 
       socket.onmessage = (event: MessageEvent) => {
-        if (this.isStopped || this.ws !== socket) return
+        if (!isCurrentAttempt() || this.ws !== socket) return
         this.handleMessage(event.data)
       }
 
@@ -226,26 +237,23 @@ export class RealtimeController {
       }
 
       socket.onclose = () => {
+        if (!isCurrentAttempt() || this.ws !== socket) return
         if (this.ticketExpiryTimer !== null) {
           clearTimeout(this.ticketExpiryTimer)
           this.ticketExpiryTimer = null
         }
-        if (this.ws === socket) {
-          this.ws = null
-        }
+        this.ws = null
         this.isConnecting = false
-
-        if (this.isStopped) {
-          this.setStatus('disconnected')
-          return
-        }
-
-        this.scheduleReconnect()
+        this.scheduleReconnect(generation)
       }
 
       if (expiresAtMs !== null && Number.isFinite(expiresAtMs)) {
+        if (this.ticketExpiryTimer !== null) {
+          clearTimeout(this.ticketExpiryTimer)
+          this.ticketExpiryTimer = null
+        }
         this.ticketExpiryTimer = setTimeout(() => {
-          if (this.isStopped || this.ws !== socket) return
+          if (!isCurrentAttempt() || this.ws !== socket) return
           try {
             socket.close(4001, 'realtime ticket expired')
           } catch {
@@ -254,22 +262,24 @@ export class RealtimeController {
         }, Math.max(0, expiresAtMs - Date.now()))
       }
     } catch {
+      if (!isCurrentAttempt()) return
       this.isConnecting = false
-      if (this.isStopped) {
-        this.setStatus('disconnected')
-        return
-      }
-      this.scheduleReconnect()
+      this.scheduleReconnect(generation)
     }
   }
 
-  private scheduleReconnect(): void {
-    if (this.isStopped) return
+  private scheduleReconnect(generation: number): void {
+    if (this.isStopped || this.attemptGeneration !== generation) return
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer)
+      this.reconnectTimer = null
+    }
     this.setStatus('reconnecting')
     const delay = Math.min(Math.pow(2, this.retryCount) * 1000, this.maxRetryDelayMs)
     this.retryCount++
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null
+      if (this.isStopped || this.attemptGeneration !== generation) return
       void this.connect()
     }, delay)
   }

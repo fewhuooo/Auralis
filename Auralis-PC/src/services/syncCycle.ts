@@ -241,7 +241,7 @@ export async function runSyncCycle(input: SyncCycleInput): Promise<SyncCycleResu
       const isSourceConflictOrRejection = claimedMutation.resourceType === 'SOURCE' && claimedMutation.mutationType !== 'CREATE'
         && (result.decision === 'CONFLICT' || result.decision === 'REJECTED')
       const isSubjectUpdateRejection = claimedMutation.resourceType === 'SUBJECT' && claimedMutation.mutationType === 'UPDATE'
-        && result.decision === 'REJECTED'
+        && (result.decision === 'CONFLICT' || result.decision === 'REJECTED')
       if ((isTaskConflictOrRejection || isSourceConflictOrRejection || isSubjectUpdateRejection)
         && result.mutationType === claimedMutation.mutationType) {
         const isNotFoundOrDeleted = result.code === 'RESOURCE_NOT_FOUND' || result.code === 'RESOURCE_DELETED'

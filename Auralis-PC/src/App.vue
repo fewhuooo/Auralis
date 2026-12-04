@@ -134,7 +134,7 @@ const startAuthenticatedRuntime = (): void => {
   activeBootstrapGeneration = loginGeneration
   showStartupSplash.value = true
   startupStage.value = 'hydrating'
-  realtimeController.start()
+  realtimeController.reconnect()
 
   const isScopeCurrent = (): boolean => runId === bootstrapRunId
     && authStore.isAuthenticated

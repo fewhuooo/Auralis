@@ -698,10 +698,10 @@ test('sqlite: ordinary sync replays an unknown request and only the first matchi
   const sqlite = await createTestSqlDatabase();
   const options = { sql: sqlite, now: () => '2026-11-11T04:00:00Z' };
   const open = () => new LocalRepository('ordinary-replay', 'device', options);
-  const key = { resourceType: 'SUBJECT', resourceId: 'subject' };
-  const edit = (repository, clientMutationId, name, version) => repository.commitMutation({
-    ...key, value: { id: key.resourceId, name, version }, version, deletedAt: null,
-    mutation: { ...key, clientMutationId, mutationType: 'UPDATE', baseVersion: version, payload: { name, baseVersion: version } },
+  const key = { resourceType: 'KNOWLEDGE_BLOCK', resourceId: 'block' };
+  const edit = (repository, clientMutationId, title, version) => repository.commitMutation({
+    ...key, value: { id: key.resourceId, subjectId: 'subject', title, content: title, version }, version, deletedAt: null,
+    mutation: { ...key, clientMutationId, mutationType: 'UPDATE', baseVersion: version, payload: { subjectId: 'subject', title, content: title, baseVersion: version } },
   });
   const run = (repository, pushChanges) => runSyncCycle({ repository, serverDeviceId: 'device', api: {
     pushChanges,
@@ -710,7 +710,7 @@ test('sqlite: ordinary sync replays an unknown request and only the first matchi
   } });
   const receipt = (mutation, version, decision = 'APPLIED') => ({ results: [{ ...key,
     clientMutationId: mutation.clientMutationId, mutationType: 'UPDATE', decision,
-    current: { id: key.resourceId, name: mutation.payload.name, version },
+    current: { id: key.resourceId, subjectId: 'subject', title: mutation.payload.title, content: mutation.payload.content, version },
     ...(decision === 'CONFLICT' ? { code: 'RESOURCE_VERSION_CONFLICT' } : {}),
   }] });
 
@@ -723,7 +723,7 @@ test('sqlite: ordinary sync replays an unknown request and only the first matchi
       [dispatched] = mutations;
       throw new Error('response lost');
     }), /response lost/);
-    assert.deepEqual(dispatched.payload, { name: 'first edit', baseVersion: 4 });
+    assert.deepEqual(dispatched.payload, { subjectId: 'subject', title: 'first edit', content: 'first edit', baseVersion: 4 });
     assert.equal((await initial.listUnresolved())[0].status, 'inflight');
 
     const reopened = open();
@@ -742,17 +742,17 @@ test('sqlite: ordinary sync replays an unknown request and only the first matchi
     });
     assert.equal(firstSettlement.ordinarySettled, 1);
     const pending = await reopened.read(key.resourceType, key.resourceId);
-    assert.deepEqual([pending.syncStatus, pending.version, pending.value.version, pending.value.name], ['pending', 5, 5, 'second edit']);
+    assert.deepEqual([pending.syncStatus, pending.version, pending.value.version, pending.value.title], ['pending', 5, 5, 'second edit']);
 
     await run(open(), async ({ mutations }) => {
       assert.deepEqual(mutations.map(({ clientMutationId, baseVersion, payload }) => ({ clientMutationId, baseVersion, payload })),
-        [{ clientMutationId: 'a-successor', baseVersion: 5, payload: { name: 'second edit', baseVersion: 5 } }]);
+        [{ clientMutationId: 'a-successor', baseVersion: 5, payload: { subjectId: 'subject', title: 'second edit', content: 'second edit', baseVersion: 5 } }]);
       return receipt(mutations[0], 6);
     });
     lateResponse.resolve(receipt(dispatched, 5));
     assert.equal((await olderCycle).ordinarySettled, 0);
     const synced = await reopened.read(key.resourceType, key.resourceId);
-    assert.deepEqual([synced.syncStatus, synced.version, synced.value.name], ['synced', 6, 'second edit']);
+    assert.deepEqual([synced.syncStatus, synced.version, synced.value.title], ['synced', 6, 'second edit']);
 
     await edit(reopened, 'queued-after-ack', 'edit captured before the preceding ACK', pending.version);
     assert.equal((await reopened.read(key.resourceType, key.resourceId)).version, 6,
@@ -763,14 +763,14 @@ test('sqlite: ordinary sync replays an unknown request and only the first matchi
       return receipt(mutations[0], 7);
     });
 
-    await reopened.upsertFromSync(key.resourceType, key.resourceId, { id: key.resourceId, name: 'other device', version: 8 },
+    await reopened.upsertFromSync(key.resourceType, key.resourceId, { id: key.resourceId, subjectId: 'subject', title: 'other device', content: 'other device', version: 8 },
       { version: 8, deletedAt: null, syncStatus: 'synced' });
     await edit(reopened, 'remote-conflict', 'another local edit', 6);
     await run(reopened, async ({ mutations }) => receipt(mutations[0], 8, 'CONFLICT'));
     const [conflict] = await reopened.listUnresolved();
     assert.deepEqual([conflict.status, conflict.baseVersion, conflict.remoteVersion, conflict.error],
       ['conflict', 6, 8, 'RESOURCE_VERSION_CONFLICT']);
-    assert.equal((await reopened.read(key.resourceType, key.resourceId)).value.name, 'another local edit');
+    assert.equal((await reopened.read(key.resourceType, key.resourceId)).value.title, 'another local edit');
 
     await edit(reopened, 'fresh-form', 'form based on remote v8', 8);
     await edit(reopened, 'stale-form', 'form still holding v6', 6);
@@ -1355,6 +1355,115 @@ test('sqlite: upsertFromSync enforces monotonic version guard and prevents non-R
       assert.equal(stored.version, 4);
       assert.equal(item.label(stored), item.label({ value: item.v4 }));
     }
+  } finally {
+    sqlite.close();
+  }
+});
+
+test('sqlite: settles SUBJECT UPDATE conflict and NOTE DELETE RESOURCE_VERSION_CONFLICT directly (A8)', async () => {
+  const sqlite = await createTestSqlDatabase();
+  const repository = new LocalRepository('a8-settle-user', 'a8-settle-device', {
+    sql: sqlite,
+    now: () => '2026-11-19T02:00:00Z',
+  });
+  try {
+    await repository.upsert('SUBJECT', 's-upd-conflict', {
+      id: 's-upd-conflict',
+      name: 'Orig Subj',
+      version: 2,
+    }, { version: 2, syncStatus: 'synced' });
+    await repository.commitMutation({
+      resourceType: 'SUBJECT',
+      resourceId: 's-upd-conflict',
+      value: { id: 's-upd-conflict', name: 'Local Rename', version: 2 },
+      version: 2,
+      deletedAt: null,
+      mutation: {
+        clientMutationId: 'm-s-upd-conflict',
+        resourceType: 'SUBJECT',
+        resourceId: 's-upd-conflict',
+        mutationType: 'UPDATE',
+        baseVersion: 2,
+        payload: { name: 'Local Rename', baseVersion: 2 },
+      },
+    });
+    await repository.claimPending(10);
+    await repository.settleMutation({
+      clientMutationId: 'm-s-upd-conflict',
+      resourceType: 'SUBJECT',
+      resourceId: 's-upd-conflict',
+      mutationType: 'UPDATE',
+      status: 'conflict',
+      error: 'RESOURCE_VERSION_CONFLICT',
+      remoteValue: { id: 's-upd-conflict', name: 'Server Name', version: 6, deletedAt: null },
+      remoteVersion: 6,
+    });
+    const settledSubj = await repository.read('SUBJECT', 's-upd-conflict');
+    assert.equal(settledSubj.version, 6);
+    assert.equal(settledSubj.syncStatus, 'synced');
+    assert.equal(settledSubj.value.name, 'Server Name');
+    assert.deepEqual(await repository.listUnresolved('SUBJECT'), []);
+
+    await repository.upsert('NOTE', 'n-del-conflict', {
+      id: 'n-del-conflict',
+      subjectId: 's-upd-conflict',
+      sourceId: null,
+      noteKind: 'STANDALONE',
+      title: 'Orig Note',
+      contentMarkdown: 'body',
+      version: 3,
+      deletedAt: null,
+    }, { version: 3, syncStatus: 'synced' });
+    await repository.commitMutation({
+      resourceType: 'NOTE',
+      resourceId: 'n-del-conflict',
+      value: {
+        id: 'n-del-conflict',
+        subjectId: 's-upd-conflict',
+        sourceId: null,
+        noteKind: 'STANDALONE',
+        title: 'Orig Note',
+        contentMarkdown: 'body',
+        version: 3,
+        deletedAt: '2026-11-19T01:30:00Z',
+      },
+      version: 3,
+      deletedAt: '2026-11-19T01:30:00Z',
+      mutation: {
+        clientMutationId: 'm-n-del-conflict',
+        resourceType: 'NOTE',
+        resourceId: 'n-del-conflict',
+        mutationType: 'DELETE',
+        baseVersion: 3,
+        payload: { baseVersion: 3 },
+      },
+    });
+    await repository.claimPending(10);
+    await repository.settleMutation({
+      clientMutationId: 'm-n-del-conflict',
+      resourceType: 'NOTE',
+      resourceId: 'n-del-conflict',
+      mutationType: 'DELETE',
+      status: 'conflict',
+      error: 'RESOURCE_VERSION_CONFLICT',
+      remoteValue: {
+        id: 'n-del-conflict',
+        subjectId: 's-upd-conflict',
+        sourceId: null,
+        noteKind: 'STANDALONE',
+        title: 'Restored Remote Note',
+        contentMarkdown: 'remote body',
+        version: 4,
+        deletedAt: null,
+      },
+      remoteVersion: 4,
+    });
+    const settledNote = await repository.read('NOTE', 'n-del-conflict');
+    assert.equal(settledNote.version, 4);
+    assert.equal(settledNote.deletedAt, null);
+    assert.equal(settledNote.syncStatus, 'synced');
+    assert.equal(settledNote.value.title, 'Restored Remote Note');
+    assert.deepEqual(await repository.listUnresolved('NOTE'), []);
   } finally {
     sqlite.close();
   }
