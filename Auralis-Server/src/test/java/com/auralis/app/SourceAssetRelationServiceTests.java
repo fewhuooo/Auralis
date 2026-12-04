@@ -14,11 +14,6 @@ import com.auralis.app.note.NoteCommand;
 import com.auralis.app.note.NoteKind;
 import com.auralis.app.note.NoteService;
 import com.auralis.app.note.internal.persistence.NoteRepository;
-import com.auralis.app.relation.RelationCommand;
-import com.auralis.app.relation.RelationNodeType;
-import com.auralis.app.relation.RelationService;
-import com.auralis.app.relation.RelationType;
-import com.auralis.app.relation.internal.persistence.RelationRepository;
 import com.auralis.app.sync.SyncResourceType;
 import com.auralis.app.shared.error.DomainException;
 import com.auralis.app.source.AssetService;
@@ -97,13 +92,7 @@ class SourceAssetRelationServiceTests {
     private KnowledgeBlockService knowledgeBlockService;
 
     @Autowired
-    private RelationService relationService;
-
-    @Autowired
     private TestAssetStorage assetStorage;
-
-    @Autowired
-    private RelationRepository relationRepository;
 
     @Autowired
     private KnowledgeBlockRepository knowledgeBlockRepository;
@@ -150,7 +139,6 @@ class SourceAssetRelationServiceTests {
     @BeforeEach
     void cleanData() {
         changeLogRepository.deleteAll();
-        relationRepository.deleteAll();
         noteRepository.deleteAll();
         knowledgeBlockRepository.deleteAll();
         sourceRepository.deleteAll();
@@ -332,7 +320,7 @@ class SourceAssetRelationServiceTests {
         assertThat(textSource.ingestionStatus().name()).isEqualTo("PENDING");
 
         knowledgeBlockService.create(owner.user().id(), new KnowledgeBlockCommand(
-                subject.id(), textSource.id(), "Linked block", "body", null));
+                subject.id(), textSource.id(), "Linked block", "body"));
 
         assertThatThrownBy(() -> sourceService.create(other.user().id(), new SourceCommand(
                 subject.id(), SourceType.TEXT, "Cross-user", null, null, "raw text", null)))
@@ -592,28 +580,6 @@ class SourceAssetRelationServiceTests {
         assertThat(assetRetentionCleanupService.purgeUnreferencedOrphans(
                 now.minusSeconds(30L * 24 * 60 * 60),
                 now.minusSeconds(24L * 60 * 60))).isZero();
-    }
-
-    @Test
-    void relatedToIsUndirectedAndEndpointDeleteSoftDeletesRelations() {
-        var owner = register("relation");
-        SubjectView first = subjectService.create(owner.user().id(),
-                new SubjectCommand("First", null, null, "001"));
-        SubjectView second = subjectService.create(owner.user().id(),
-                new SubjectCommand("Second", null, null, "002"));
-
-        relationService.create(owner.user().id(), new RelationCommand(
-                RelationNodeType.SUBJECT, first.id(), RelationNodeType.SUBJECT, second.id(),
-                RelationType.RELATED_TO, null));
-        assertThatThrownBy(() -> relationService.create(owner.user().id(), new RelationCommand(
-                RelationNodeType.SUBJECT, second.id(), RelationNodeType.SUBJECT, first.id(),
-                RelationType.RELATED_TO, null)))
-                .isInstanceOf(DomainException.class)
-                .extracting(error -> ((DomainException) error).code())
-                .isEqualTo("MUTATION_REJECTED");
-
-        subjectService.delete(owner.user().id(), first.id(), first.version());
-        assertThat(relationService.list(owner.user().id(), null, 200).items()).isEmpty();
     }
 
     @TestConfiguration(proxyBeanMethods = false)

@@ -15,11 +15,6 @@ import com.auralis.app.note.NoteView;
 import com.auralis.app.realtime.RealtimeEventPublisher;
 import com.auralis.app.realtime.RealtimeEventType;
 import com.auralis.app.realtime.RealtimeEventView;
-import com.auralis.app.relation.RelationCommand;
-import com.auralis.app.relation.RelationNodeType;
-import com.auralis.app.relation.RelationService;
-import com.auralis.app.relation.RelationType;
-import com.auralis.app.relation.RelationView;
 import com.auralis.app.review.ReviewLifecycleDtos;
 import com.auralis.app.review.ReviewLifecycleRating;
 import com.auralis.app.review.ReviewLifecycleService;
@@ -87,12 +82,11 @@ class SyncExtensionAndLockOrderTests {
     @Autowired private KnowledgeBlockService knowledgeBlockService;
     @Autowired private TaskService taskService;
     @Autowired private NoteService noteService;
-    @Autowired private RelationService relationService;
     @Autowired private ReviewLifecycleService reviewLifecycleService;
     @Autowired private RealtimeEventPublisher realtimeEventPublisher;
 
     @Test
-    void snapshotPagesIterateAllSixResourceTypesIncludingSoftDeletedAndHydrateSourceAssetSize() throws Exception {
+    void snapshotPagesIterateAllFiveResourceTypesIncludingSoftDeletedAndHydrateSourceAssetSize() throws Exception {
         Owner owner = registerOwner("sync-snapshot-pages");
         Owner otherOwner = registerOwner("sync-snapshot-other");
         subjectService.create(otherOwner.userId(), new SubjectCommand("Foreign Subject", null, null, "001"));
@@ -114,11 +108,11 @@ class SyncExtensionAndLockOrderTests {
         sourceService.delete(owner.userId(), deletedSource.id(), deletedSource.version());
 
         KnowledgeBlockView block1 = knowledgeBlockService.create(owner.userId(),
-                new KnowledgeBlockCommand(subject1.id(), fileSource.id(), "Block 1", "Body 1", null));
+                new KnowledgeBlockCommand(subject1.id(), fileSource.id(), "Block 1", "Body 1"));
         KnowledgeBlockView block2 = knowledgeBlockService.create(owner.userId(),
-                new KnowledgeBlockCommand(subject2.id(), null, "Block 2", "Body 2", null));
+                new KnowledgeBlockCommand(subject2.id(), null, "Block 2", "Body 2"));
         KnowledgeBlockView block3 = knowledgeBlockService.create(owner.userId(),
-                new KnowledgeBlockCommand(subject2.id(), null, "Block Deleted", "Body 3", null));
+                new KnowledgeBlockCommand(subject2.id(), null, "Block Deleted", "Body 3"));
         knowledgeBlockService.delete(owner.userId(), block3.id(), block3.version());
 
         TaskView task1 = taskService.create(owner.userId(),
@@ -130,11 +124,6 @@ class SyncExtensionAndLockOrderTests {
                 new NoteCommand(subject1.id(), null, NoteKind.STANDALONE, "Note 1", "Content 1", null));
         NoteView note2 = noteService.create(owner.userId(),
                 new NoteCommand(subject2.id(), null, NoteKind.STANDALONE, "Note 2", "Content 2", null));
-
-        RelationView rel1 = relationService.create(owner.userId(), new RelationCommand(
-                RelationNodeType.KNOWLEDGE_BLOCK, block1.id(),
-                RelationNodeType.KNOWLEDGE_BLOCK, block2.id(),
-                RelationType.RELATED_TO, "relates"));
 
         Map<SyncResourceType, List<JsonNode>> collected = new HashMap<>();
         String savedSubjectNextCursor = null;
@@ -199,9 +188,6 @@ class SyncExtensionAndLockOrderTests {
         assertThat(collected.get(SyncResourceType.NOTE))
                 .extracting(node -> node.path("id").asText())
                 .containsExactlyInAnyOrder(note1.id().toString(), note2.id().toString());
-        assertThat(collected.get(SyncResourceType.RELATION))
-                .extracting(node -> node.path("id").asText())
-                .containsExactlyInAnyOrder(rel1.id().toString());
 
         // Reject malformed or mismatched-resource cursor.
         mockMvc.perform(get("/api/sync/snapshot/pages")
@@ -312,15 +298,15 @@ class SyncExtensionAndLockOrderTests {
         SubjectView subject1 = subjectService.create(owner.userId(), new SubjectCommand("Review Subject 1", null, null, "001"));
         SubjectView subject2 = subjectService.create(owner.userId(), new SubjectCommand("Review Subject 2", null, null, "002"));
         KnowledgeBlockView block1 = knowledgeBlockService.create(owner.userId(),
-                new KnowledgeBlockCommand(subject1.id(), null, "KB 1", "Body 1", null));
+                new KnowledgeBlockCommand(subject1.id(), null, "KB 1", "Body 1"));
         KnowledgeBlockView block2 = knowledgeBlockService.create(owner.userId(),
-                new KnowledgeBlockCommand(subject1.id(), null, "KB 2", "Body 2", null));
+                new KnowledgeBlockCommand(subject1.id(), null, "KB 2", "Body 2"));
         KnowledgeBlockView block3 = knowledgeBlockService.create(owner.userId(),
-                new KnowledgeBlockCommand(subject2.id(), null, "KB 3", "Body 3", null));
+                new KnowledgeBlockCommand(subject2.id(), null, "KB 3", "Body 3"));
 
         SubjectView otherSubject = subjectService.create(otherOwner.userId(), new SubjectCommand("Other", null, null, "001"));
         KnowledgeBlockView otherBlock = knowledgeBlockService.create(otherOwner.userId(),
-                new KnowledgeBlockCommand(otherSubject.id(), null, "Other KB", "Other body", null));
+                new KnowledgeBlockCommand(otherSubject.id(), null, "Other KB", "Other body"));
 
         Instant baseTime = Instant.now().minusSeconds(60);
         String hash1 = KnowledgeBlockContentHash.sha256(block1.content());
@@ -343,7 +329,7 @@ class SyncExtensionAndLockOrderTests {
 
         // Update block2 content -> triggers onContentChanged & advances sync_seq after block3.
         KnowledgeBlockView updatedBlock2 = knowledgeBlockService.update(owner.userId(), block2.id(), block2.version(),
-                new KnowledgeBlockCommand(subject1.id(), null, "KB 2", "Body 2 revised", null));
+                new KnowledgeBlockCommand(subject1.id(), null, "KB 2", "Body 2 revised"));
 
         // Soft-delete block1 and soft-delete subject2 (containing block3). Changes stream must STILL emit both!
         knowledgeBlockService.delete(owner.userId(), block1.id(), block1.version());
@@ -408,7 +394,7 @@ class SyncExtensionAndLockOrderTests {
         List<UUID> blockIds = new ArrayList<>();
         for (int index = 0; index < 4; index++) {
             KnowledgeBlockView created = knowledgeBlockService.create(owner.userId(),
-                    new KnowledgeBlockCommand(subject.id(), null, "KB " + index, "Initial body " + index, null));
+                    new KnowledgeBlockCommand(subject.id(), null, "KB " + index, "Initial body " + index));
             String hash = KnowledgeBlockContentHash.sha256(created.content());
             reviewLifecycleService.completeLearning(owner.userId(), new ReviewLifecycleDtos.LearningCompletionRequest(
                     UUID.randomUUID(), created.id(), created.version(), 0L, hash, null,
@@ -434,7 +420,7 @@ class SyncExtensionAndLockOrderTests {
                                 try {
                                     knowledgeBlockService.update(owner.userId(), blockId, latest.version(),
                                             new KnowledgeBlockCommand(subject.id(), null, latest.title(),
-                                                    "Body w" + idIndex + "-" + iter, null));
+                                                    "Body w" + idIndex + "-" + iter));
                                 } catch (DomainException expectedConflict) {
                                     // CAS version conflict under contention is expected; deadlocks are not.
                                 }
@@ -503,7 +489,7 @@ class SyncExtensionAndLockOrderTests {
     }
 
     @Test
-    void deleteCascadesDeferChangeLogCursorRecordingUntilAfterRelationCleanup() throws Exception {
+    void deleteCascadesDeferChangeLogCursorRecordingUntilAfterCascadeCleanup() throws Exception {
         Owner owner = registerOwner("sync-delete-deferral");
         SubjectView subject1 = subjectService.create(owner.userId(), new SubjectCommand("Math", null, null, "001"));
         SubjectView subject2 = subjectService.create(owner.userId(), new SubjectCommand("Physics", null, null, "002"));
@@ -514,25 +500,9 @@ class SyncExtensionAndLockOrderTests {
         SourceView cascadedSource = sourceService.create(owner.userId(), new SourceCommand(
                 subject1.id(), SourceType.TEXT, "Cascaded Text", null, null, "body", "[]"));
         KnowledgeBlockView cascadedBlock = knowledgeBlockService.create(owner.userId(), new KnowledgeBlockCommand(
-                subject1.id(), cascadedSource.id(), "Cascaded Block", "Block body", null));
+                subject1.id(), cascadedSource.id(), "Cascaded Block", "Block body"));
         NoteView cascadedNote = noteService.create(owner.userId(), new NoteCommand(
                 subject1.id(), null, NoteKind.STANDALONE, "Cascaded Note", "Note body", null));
-
-        relationService.create(owner.userId(), new RelationCommand(
-                RelationNodeType.TASK, standaloneTask.id(), RelationNodeType.SUBJECT, subject2.id(),
-                RelationType.RELATED_TO, "linked-standalone"));
-        relationService.create(owner.userId(), new RelationCommand(
-                RelationNodeType.SOURCE, cascadedSource.id(), RelationNodeType.SUBJECT, subject2.id(),
-                RelationType.RELATED_TO, "linked-source"));
-        relationService.create(owner.userId(), new RelationCommand(
-                RelationNodeType.TASK, cascadedTask.id(), RelationNodeType.SUBJECT, subject2.id(),
-                RelationType.RELATED_TO, "linked-task"));
-        relationService.create(owner.userId(), new RelationCommand(
-                RelationNodeType.KNOWLEDGE_BLOCK, cascadedBlock.id(), RelationNodeType.SUBJECT, subject2.id(),
-                RelationType.RELATED_TO, "linked-block"));
-        relationService.create(owner.userId(), new RelationCommand(
-                RelationNodeType.SUBJECT, subject1.id(), RelationNodeType.SUBJECT, subject2.id(),
-                RelationType.RELATED_TO, "pair"));
 
         String pullBefore = mockMvc.perform(get("/api/sync/pull")
                         .header(HttpHeaders.AUTHORIZATION, owner.authorization()))
@@ -542,7 +512,6 @@ class SyncExtensionAndLockOrderTests {
 
         taskService.delete(owner.userId(), standaloneTask.id(), standaloneTask.version());
         subjectService.delete(owner.userId(), subject1.id(), subject1.version());
-        assertThat(relationService.list(owner.userId(), null, 200).items()).isEmpty();
 
         String pullAfter = mockMvc.perform(get("/api/sync/pull")
                         .header(HttpHeaders.AUTHORIZATION, owner.authorization())
@@ -555,9 +524,8 @@ class SyncExtensionAndLockOrderTests {
             deletedPairs.add(entry.path("resourceType").asText() + ":" + entry.path("mutationType").asText());
         }
         assertThat(deletedPairs).containsExactlyInAnyOrder(
-                "TASK:DELETE", "RELATION:DELETE",
-                "SUBJECT:DELETE", "SOURCE:DELETE", "KNOWLEDGE_BLOCK:DELETE", "NOTE:DELETE", "TASK:DELETE",
-                "RELATION:DELETE", "RELATION:DELETE", "RELATION:DELETE", "RELATION:DELETE");
+                "TASK:DELETE",
+                "SUBJECT:DELETE", "SOURCE:DELETE", "KNOWLEDGE_BLOCK:DELETE", "NOTE:DELETE", "TASK:DELETE");
     }
 
     private String focusBody(UUID clientSessionId, Instant startedAt, Instant endedAt, int durationSeconds, boolean completed) {

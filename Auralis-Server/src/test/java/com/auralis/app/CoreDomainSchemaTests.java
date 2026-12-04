@@ -37,13 +37,22 @@ class CoreDomainSchemaTests {
     }
 
     @Test
-    void removesSubjectAndTaskColorButPreservesKnowledgeBlockColorOverride() {
+    void removesSubjectTaskAndKnowledgeBlockColorColumns() {
         assertThat(jdbcTemplate.queryForObject(
                 "select version from flyway_schema_history where version = '19'", String.class))
                 .isEqualTo("19");
         assertThat(columnExists("subjects", "color")).isFalse();
-        assertThat(columnExists("knowledge_blocks", "color_override")).isTrue();
+        assertThat(columnExists("knowledge_blocks", "color_override")).isFalse();
         assertThat(columnExists("tasks", "color_override")).isFalse();
+    }
+
+    @Test
+    void appliesV54RemovesRelationTableAndKnowledgeBlockColorOverride() {
+        assertThat(jdbcTemplate.queryForObject(
+                "select version from flyway_schema_history where version = '54'", String.class))
+                .isEqualTo("54");
+        assertThat(tableExists("relations")).isFalse();
+        assertThat(columnExists("knowledge_blocks", "color_override")).isFalse();
     }
 
     @Test

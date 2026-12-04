@@ -2,10 +2,6 @@ package com.auralis.app;
 
 import com.auralis.app.knowledge.KnowledgeBlockCommand;
 import com.auralis.app.knowledge.KnowledgeBlockService;
-import com.auralis.app.relation.RelationCommand;
-import com.auralis.app.relation.RelationNodeType;
-import com.auralis.app.relation.RelationService;
-import com.auralis.app.relation.RelationType;
 import com.auralis.app.shared.pagination.CursorPage;
 import com.auralis.app.source.SourceCommand;
 import com.auralis.app.source.SourceService;
@@ -42,9 +38,6 @@ class R1PaginationTests {
     private SourceService sourceService;
 
     @Autowired
-    private RelationService relationService;
-
-    @Autowired
     private JdbcTemplate jdbcTemplate;
 
     @Test
@@ -62,9 +55,9 @@ class R1PaginationTests {
         assertPageBoundary(subjects, subjectsNext, 3);
 
         knowledgeBlockService.create(userId, new KnowledgeBlockCommand(
-                firstSubject.id(), null, "Block A", "content A", null));
+                firstSubject.id(), null, "Block A", "content A"));
         knowledgeBlockService.create(userId, new KnowledgeBlockCommand(
-                secondSubject.id(), null, "Block B", "content B", null));
+                secondSubject.id(), null, "Block B", "content B"));
         var blocks = knowledgeBlockService.list(userId, null, 1);
         assertThat(blocks.items()).hasSize(1);
         assertThat(blocks.nextCursor()).isNotBlank();
@@ -85,16 +78,6 @@ class R1PaginationTests {
         var sources = sourceService.list(userId, null, 1);
         assertThat(sources.items()).hasSize(1);
         assertThat(sources.nextCursor()).isNotBlank();
-
-        relationService.create(userId, new RelationCommand(
-                RelationNodeType.SUBJECT, firstSubject.id(), RelationNodeType.SUBJECT,
-                secondSubject.id(), RelationType.CONTAINS, null));
-        relationService.create(userId, new RelationCommand(
-                RelationNodeType.SUBJECT, secondSubject.id(), RelationNodeType.SUBJECT,
-                thirdSubject.id(), RelationType.CONTAINS, null));
-        var relations = relationService.list(userId, null, 1);
-        assertThat(relations.items()).hasSize(1);
-        assertThat(relations.nextCursor()).isNotBlank();
     }
 
     private void assertPageBoundary(CursorPage<SubjectView> first, CursorPage<SubjectView> second, int total) {

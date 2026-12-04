@@ -5,8 +5,6 @@ import com.auralis.app.knowledge.KnowledgeBlockService;
 import com.auralis.app.knowledge.KnowledgeBlockView;
 import com.auralis.app.note.NoteService;
 import com.auralis.app.note.NoteView;
-import com.auralis.app.relation.RelationService;
-import com.auralis.app.relation.RelationView;
 import com.auralis.app.shared.domain.CoreResourceInsert;
 import com.auralis.app.shared.error.DomainException;
 import com.auralis.app.shared.pagination.CursorCodec;
@@ -39,7 +37,6 @@ public class SyncService {
     private final KnowledgeBlockService knowledgeBlockService;
     private final NoteService noteService;
     private final TaskService taskService;
-    private final RelationService relationService;
 
     public SyncService(
             IdentityService identityService,
@@ -49,8 +46,7 @@ public class SyncService {
             SourceService sourceService,
             KnowledgeBlockService knowledgeBlockService,
             NoteService noteService,
-            TaskService taskService,
-            RelationService relationService) {
+            TaskService taskService) {
         this.identityService = identityService;
         this.changeLogService = changeLogService;
         this.mutationProcessor = mutationProcessor;
@@ -59,7 +55,6 @@ public class SyncService {
         this.knowledgeBlockService = knowledgeBlockService;
         this.noteService = noteService;
         this.taskService = taskService;
-        this.relationService = relationService;
     }
 
     public List<SyncDtos.MutationResponse> push(UUID userId, UUID serverDeviceId, List<SyncMutation> mutations) {
@@ -97,8 +92,6 @@ public class SyncService {
                     knowledgeBlockService.listSnapshotPage(userId, cursorId, limit + 1), limit, KnowledgeBlockView::id);
             case TASK -> pageResponse(latestCursor, resourceType, scope,
                     taskService.listSnapshotPage(userId, cursorId, limit + 1), limit, TaskView::id);
-            case RELATION -> pageResponse(latestCursor, resourceType, scope,
-                    relationService.listSnapshotPage(userId, cursorId, limit + 1), limit, RelationView::id);
             case NOTE -> pageResponse(latestCursor, resourceType, scope,
                     noteService.listSnapshotPage(userId, cursorId, limit + 1), limit, NoteView::id);
         };

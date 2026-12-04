@@ -170,9 +170,9 @@ class SyncServiceTests {
         var source = sourceService.create(userId, new SourceCommand(
                 sourceSubjectId, SourceType.TEXT, "Source", null, null, "Original text", null));
         var linkedBlock = knowledgeBlockService.create(userId, new KnowledgeBlockCommand(
-                subjectId, source.id(), "Original", "Original text", null));
+                subjectId, source.id(), "Original", "Original text"));
         var unlinkedBlock = knowledgeBlockService.create(userId, new KnowledgeBlockCommand(
-                subjectId, null, "Unlinked", "Standalone text", null));
+                subjectId, null, "Unlinked", "Standalone text"));
         UUID otherUserId = register("sync-knowledge-other").user().id();
         UUID otherSubjectId = subjectService.create(otherUserId,
                 new SubjectCommand("Private notes", null, null, "001")).id();
@@ -185,8 +185,7 @@ class SyncServiceTests {
                 .put("subjectId", subjectId.toString())
                 .put("sourceId", source.id().toString())
                 .put("title", "Edited")
-                .put("content", "Edited text")
-                .put("colorOverride", "#112233");
+                .put("content", "Edited text");
         var applied = syncService.push(userId, auth.serverDeviceId(), List.of(
                 new SyncMutation("edit", SyncResourceType.KNOWLEDGE_BLOCK, linkedBlock.id(),
                         SyncMutationType.UPDATE, linkedBlock.version(), editedPayload))).getFirst();
@@ -196,7 +195,6 @@ class SyncServiceTests {
         assertThat(updated.sourceId()).isEqualTo(source.id());
         assertThat(updated.title()).isEqualTo("Edited");
         assertThat(updated.content()).isEqualTo("Edited text");
-        assertThat(updated.colorOverride()).isEqualTo("#112233");
         assertThat(syncService.pull(userId, beforeEditCursor, 10).changes()).singleElement().satisfies(change -> {
             assertThat(change.resourceId()).isEqualTo(linkedBlock.id());
             assertThat(change.mutationType()).isEqualTo(SyncMutationType.UPDATE);

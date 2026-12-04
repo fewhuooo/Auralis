@@ -162,7 +162,7 @@ class SyncControllerJsonCompatibilityTests {
                   "clientMutationId":"legacy-kb-create-1","resourceType":"KNOWLEDGE_BLOCK",
                   "resourceId":"%s","mutationType":"CREATE","baseVersion":0,
                   "payload":{"subjectId":"%s","sourceId":null,"title":"Imported note",
-                    "content":"User-authored body","colorOverride":null,
+                    "content":"User-authored body",
                     "summary":"Legacy generated summary","tags":["legacy-tag"]}
                 }]}
                 """.formatted(auth.serverDeviceId(), knowledgeBlockId, subjectId);
@@ -250,7 +250,6 @@ class SyncControllerJsonCompatibilityTests {
                 new SubjectCommand("Boundary Subject", null, null, "001")).id();
 
         String longTitle = "t".repeat(241);
-        String longColor = "c".repeat(33);
         String invalidBatch = """
                 {"serverDeviceId":"%s","mutations":[
                   {"clientMutationId":"src-null-subj","resourceType":"SOURCE","resourceId":"%s",
@@ -261,17 +260,13 @@ class SyncControllerJsonCompatibilityTests {
                    "payload":{"subjectId":"%s","type":"TEXT","title":"%s","rawText":"body"}},
                   {"clientMutationId":"kb-long-title","resourceType":"KNOWLEDGE_BLOCK","resourceId":"%s",
                    "mutationType":"CREATE","baseVersion":0,
-                   "payload":{"subjectId":"%s","title":"%s","content":"body"}},
-                  {"clientMutationId":"kb-long-color","resourceType":"KNOWLEDGE_BLOCK","resourceId":"%s",
-                   "mutationType":"CREATE","baseVersion":0,
-                   "payload":{"subjectId":"%s","title":"Valid","content":"body","colorOverride":"%s"}}
+                   "payload":{"subjectId":"%s","title":"%s","content":"body"}}
                 ]}
                 """.formatted(
                 auth.serverDeviceId(),
                 UUID.randomUUID(),
                 UUID.randomUUID(), subjectId, longTitle,
-                UUID.randomUUID(), subjectId, longTitle,
-                UUID.randomUUID(), subjectId, longColor);
+                UUID.randomUUID(), subjectId, longTitle);
 
         mockMvc.perform(post("/api/sync/push")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + auth.tokens().accessToken())
@@ -283,9 +278,7 @@ class SyncControllerJsonCompatibilityTests {
                 .andExpect(jsonPath("$.results[1].decision").value("REJECTED"))
                 .andExpect(jsonPath("$.results[1].code").value("VALIDATION_FAILED"))
                 .andExpect(jsonPath("$.results[2].decision").value("REJECTED"))
-                .andExpect(jsonPath("$.results[2].code").value("VALIDATION_FAILED"))
-                .andExpect(jsonPath("$.results[3].decision").value("REJECTED"))
-                .andExpect(jsonPath("$.results[3].code").value("VALIDATION_FAILED"));
+                .andExpect(jsonPath("$.results[2].code").value("VALIDATION_FAILED"));
 
         String mismatchedDevicePayload = """
                 {"serverDeviceId":"%s","mutations":[]}

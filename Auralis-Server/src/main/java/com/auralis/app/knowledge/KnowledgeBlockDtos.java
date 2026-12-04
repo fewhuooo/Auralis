@@ -17,14 +17,13 @@ public final class KnowledgeBlockDtos {
             UUID sourceId,
             String title,
             String content,
-            String colorOverride,
             long version,
             Instant createdAt,
             Instant updatedAt,
             Instant deletedAt) {
         static Response from(KnowledgeBlockView view) {
             return new Response(view.id(), view.subjectId(), view.sourceId(), view.title(), view.content(),
-                    view.colorOverride(), view.version(), view.createdAt(), view.updatedAt(), view.deletedAt());
+                    view.version(), view.createdAt(), view.updatedAt(), view.deletedAt());
         }
     }
 }

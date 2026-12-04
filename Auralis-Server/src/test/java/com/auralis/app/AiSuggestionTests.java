@@ -35,7 +35,7 @@ class AiSuggestionTests {
         UUID blockId = UUID.randomUUID();
         when(knowledgeBlockService.get(userId, blockId)).thenReturn(new KnowledgeBlockView(
                 blockId, UUID.randomUUID(), UUID.randomUUID(), "Loops",
-                "A loop repeats a bounded operation.", null, 1,
+                "A loop repeats a bounded operation.", 1,
                 Instant.now(), Instant.now(), null));
 
         SuggestionView suggestion = suggestionService.generate(userId,

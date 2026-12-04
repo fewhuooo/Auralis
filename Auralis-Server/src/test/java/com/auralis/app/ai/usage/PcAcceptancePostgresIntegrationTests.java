@@ -81,7 +81,7 @@ class PcAcceptancePostgresIntegrationTests {
     void everyFrozenReviewStateMatchesHistoryFromIndependentTransactionsAndReplayStaysExact() {
         UUID user = user();
         UUID subject = subjects.create(user, new SubjectCommand("Review precision", null, null, "001")).id();
-        var block = blocks.create(user, new KnowledgeBlockCommand(subject, null, "Precision", "body", null));
+        var block = blocks.create(user, new KnowledgeBlockCommand(subject, null, "Precision", "body"));
         String hash = KnowledgeBlockContentHash.sha256(block.content());
         var firstRequest = new ReviewLifecycleDtos.LearningCompletionRequest(UUID.randomUUID(), block.id(),
                 block.version(), 0L, hash, null, null, true);

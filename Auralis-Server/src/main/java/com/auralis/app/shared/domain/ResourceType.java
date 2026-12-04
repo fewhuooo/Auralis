@@ -5,6 +5,5 @@ public enum ResourceType {
     SOURCE,
     KNOWLEDGE_BLOCK,
     TASK,
-    RELATION,
     NOTE
 }

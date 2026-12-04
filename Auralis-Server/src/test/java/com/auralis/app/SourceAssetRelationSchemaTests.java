@@ -23,15 +23,13 @@ class SourceAssetRelationSchemaTests {
 
         assertThat(tableExists("assets")).isTrue();
         assertThat(tableExists("sources")).isTrue();
-        assertThat(tableExists("relations")).isTrue();
+        assertThat(tableExists("relations")).isFalse();
     }
 
     @Test
-    void sourceAndRelationResourcesHaveCommonVersionAndSoftDeleteFields() {
+    void sourceResourcesHaveCommonVersionAndSoftDeleteFields() {
         assertThat(columnExists("sources", "version")).isTrue();
         assertThat(columnExists("sources", "deleted_at")).isTrue();
-        assertThat(columnExists("relations", "version")).isTrue();
-        assertThat(columnExists("relations", "deleted_at")).isTrue();
         assertThat(columnExists("assets", "upload_status")).isTrue();
         assertThat(columnExists("assets", "completed_at")).isTrue();
     }

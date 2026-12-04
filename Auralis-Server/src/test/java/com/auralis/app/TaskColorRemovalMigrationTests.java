@@ -31,7 +31,7 @@ class TaskColorRemovalMigrationTests {
                 "jdbc:h2:mem:migrationtest" + UUID.randomUUID() + ";MODE=PostgreSQL;DB_CLOSE_DELAY=-1", "sa", "", true);
         jdbc = new JdbcTemplate(dataSource);
         Flyway.configure().dataSource(dataSource).target("20").load().migrate();
-        return Flyway.configure().dataSource(dataSource).load();
+        return Flyway.configure().dataSource(dataSource).target("21").load();
     }
 
     private Flyway startFresh() {
@@ -60,8 +60,9 @@ class TaskColorRemovalMigrationTests {
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = 'TASKS' AND COLUMN_NAME = 'COLOR_OVERRIDE'", Integer.class)).isZero();
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = 'TASKS' AND COLUMN_NAME = 'LOCATION'", Integer.class)).isEqualTo(1);
         assertThat(jdbc.queryForObject("SELECT IS_NULLABLE FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = 'TASKS' AND COLUMN_NAME = 'SUBJECT_ID'", String.class)).isEqualTo("YES");
-        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = 'KNOWLEDGE_BLOCKS' AND COLUMN_NAME = 'COLOR_OVERRIDE'", Integer.class)).isEqualTo(1);
-        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("53");
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = 'KNOWLEDGE_BLOCKS' AND COLUMN_NAME = 'COLOR_OVERRIDE'", Integer.class)).isZero();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_NAME = 'RELATIONS'", Integer.class)).isZero();
+        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("54");
     }
 
     @Test

@@ -9,7 +9,6 @@ import com.auralis.app.identity.internal.persistence.DeviceRepository;
 import com.auralis.app.identity.internal.persistence.RefreshSessionRepository;
 import com.auralis.app.identity.internal.persistence.UserRepository;
 import com.auralis.app.knowledge.internal.persistence.KnowledgeBlockRepository;
-import com.auralis.app.relation.internal.persistence.RelationRepository;
 import com.auralis.app.source.internal.persistence.AssetRepository;
 import com.auralis.app.source.internal.persistence.SourceRepository;
 import com.auralis.app.subject.internal.persistence.SubjectRepository;
@@ -49,9 +48,6 @@ class SourceAssetRelationControllerTests {
     private DeviceRepository deviceRepository;
 
     @Autowired
-    private RelationRepository relationRepository;
-
-    @Autowired
     private KnowledgeBlockRepository knowledgeBlockRepository;
 
     @Autowired
@@ -74,7 +70,6 @@ class SourceAssetRelationControllerTests {
 
     @BeforeEach
     void cleanData() {
-        relationRepository.deleteAll();
         knowledgeBlockRepository.deleteAll();
         sourceRepository.deleteAll();
         assetRepository.deleteAll();
@@ -116,13 +111,12 @@ class SourceAssetRelationControllerTests {
     }
 
     @Test
-    void sourceAssetAndRelationSyncLifecycleAndSourceGetWorkEndToEnd() throws Exception {
+    void sourceAndAssetSyncLifecycleAndSourceGetWorkEndToEnd() throws Exception {
         JsonNode registered = register("owner@example.com", "owner-device");
         String token = bearer(registered.path("tokens").path("accessToken").asText());
         String serverDeviceId = registered.path("serverDeviceId").asText();
         java.util.UUID subjectId = java.util.UUID.randomUUID();
         java.util.UUID sourceId = java.util.UUID.randomUUID();
-        java.util.UUID relationId = java.util.UUID.randomUUID();
 
         JsonNode intent = json(mockMvc.perform(post("/api/assets/upload-intents")
                         .header(HttpHeaders.AUTHORIZATION, token)
@@ -146,14 +140,12 @@ class SourceAssetRelationControllerTests {
                         .content("""
                                 {"serverDeviceId":"%s","mutations":[
                                   {"clientMutationId":"mut-sub","resourceType":"SUBJECT","resourceId":"%s","mutationType":"CREATE","baseVersion":0,"payload":{"name":"Source Subject","sortKey":"001"}},
-                                  {"clientMutationId":"mut-src","resourceType":"SOURCE","resourceId":"%s","mutationType":"CREATE","baseVersion":0,"payload":{"subjectId":"%s","type":"TEXT","title":"Study note","rawText":"A source note"}},
-                                  {"clientMutationId":"mut-rel","resourceType":"RELATION","resourceId":"%s","mutationType":"CREATE","baseVersion":0,"payload":{"sourceType":"SUBJECT","sourceId":"%s","targetType":"SOURCE","targetId":"%s","type":"REFERENCES"}}
+                                  {"clientMutationId":"mut-src","resourceType":"SOURCE","resourceId":"%s","mutationType":"CREATE","baseVersion":0,"payload":{"subjectId":"%s","type":"TEXT","title":"Study note","rawText":"A source note"}}
                                 ]}
-                                """.formatted(serverDeviceId, subjectId, sourceId, subjectId, relationId, subjectId, sourceId)))
+                                """.formatted(serverDeviceId, subjectId, sourceId, subjectId)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.results[0].decision").value("APPLIED"))
-                .andExpect(jsonPath("$.results[1].decision").value("APPLIED"))
-                .andExpect(jsonPath("$.results[2].decision").value("APPLIED"));
+                .andExpect(jsonPath("$.results[1].decision").value("APPLIED"));
 
         JsonNode source = json(mockMvc.perform(get("/api/sources/{id}", sourceId)
                         .header(HttpHeaders.AUTHORIZATION, token))
@@ -168,12 +160,6 @@ class SourceAssetRelationControllerTests {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.items.length()").value(1))
                 .andExpect(jsonPath("$.hasMore").value(false));
-        mockMvc.perform(get("/api/sync/snapshot/pages")
-                        .header(HttpHeaders.AUTHORIZATION, token)
-                        .param("resourceType", "RELATION"))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.items.length()").value(1))
-                .andExpect(jsonPath("$.items[0].type").value("REFERENCES"));
 
         String revision = source.path("ingestionRevision").asText();
         String sourceIdText = sourceId.toString();

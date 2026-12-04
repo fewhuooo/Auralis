@@ -7,7 +7,6 @@ import com.auralis.app.knowledge.KnowledgeBlockCommand;
 import com.auralis.app.knowledge.KnowledgeBlockService;
 import com.auralis.app.knowledge.KnowledgeBlockView;
 import com.auralis.app.knowledge.internal.persistence.KnowledgeBlockRepository;
-import com.auralis.app.relation.internal.persistence.RelationRepository;
 import com.auralis.app.source.SourceCommand;
 import com.auralis.app.source.SourceService;
 import com.auralis.app.source.SourceType;
@@ -74,9 +73,6 @@ class CoreDomainControllerTests {
     private KnowledgeBlockRepository knowledgeBlockRepository;
 
     @Autowired
-    private RelationRepository relationRepository;
-
-    @Autowired
     private SourceRepository sourceRepository;
 
     @Autowired
@@ -95,7 +91,6 @@ class CoreDomainControllerTests {
 
     @BeforeEach
     void cleanData() {
-        relationRepository.deleteAll();
         knowledgeBlockRepository.deleteAll();
         sourceRepository.deleteAll();
         assetRepository.deleteAll();
@@ -158,7 +153,7 @@ class CoreDomainControllerTests {
         SourceView source = sourceService.create(aliceUserId, new SourceCommand(
                 subjectId, SourceType.TEXT, "Lecture 1", null, null, "Force equals mass times acceleration.", null));
         KnowledgeBlockView block = knowledgeBlockService.create(aliceUserId, new KnowledgeBlockCommand(
-                subjectId, source.id(), "Newton's Second Law", "F = m * a", null));
+                subjectId, source.id(), "Newton's Second Law", "F = m * a"));
 
         mockMvc.perform(get("/api/sources/{id}", source.id())
                         .header(HttpHeaders.AUTHORIZATION, aliceToken))

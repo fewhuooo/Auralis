@@ -19,7 +19,6 @@ import com.auralis.app.source.ParsedDocumentService;
 import com.auralis.app.source.ParsedDocumentUploadCommand;
 import com.auralis.app.source.internal.storage.InMemoryAssetStorage;
 import com.auralis.app.knowledge.internal.persistence.KnowledgeBlockRepository;
-import com.auralis.app.relation.internal.persistence.RelationRepository;
 import com.auralis.app.source.internal.persistence.AssetRepository;
 import com.auralis.app.source.internal.persistence.SourceRepository;
 import com.auralis.app.subject.internal.persistence.SubjectRepository;
@@ -111,9 +110,6 @@ class AuthControllerTests {
     private KnowledgeBlockRepository knowledgeBlockRepository;
 
     @Autowired
-    private RelationRepository relationRepository;
-
-    @Autowired
     private SourceRepository sourceRepository;
 
     @Autowired
@@ -128,7 +124,6 @@ class AuthControllerTests {
     @BeforeEach
     void cleanIdentityData() {
         jdbcTemplate.update("delete from account_deletion_jobs");
-        relationRepository.deleteAll();
         knowledgeBlockRepository.deleteAll();
         sourceRepository.deleteAll();
         assetRepository.deleteAll();

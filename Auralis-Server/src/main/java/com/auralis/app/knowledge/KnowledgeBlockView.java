@@ -9,7 +9,6 @@ public record KnowledgeBlockView(
         UUID sourceId,
         String title,
         String content,
-        String colorOverride,
         long version,
         Instant createdAt,
         Instant updatedAt,

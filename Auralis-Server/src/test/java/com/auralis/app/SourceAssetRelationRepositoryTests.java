@@ -8,10 +8,6 @@ import com.auralis.app.identity.internal.persistence.DeviceRepository;
 import com.auralis.app.identity.internal.persistence.RefreshSessionRepository;
 import com.auralis.app.identity.internal.persistence.UserRepository;
 import com.auralis.app.knowledge.internal.persistence.KnowledgeBlockRepository;
-import com.auralis.app.relation.RelationNodeType;
-import com.auralis.app.relation.RelationType;
-import com.auralis.app.relation.internal.persistence.RelationEntity;
-import com.auralis.app.relation.internal.persistence.RelationRepository;
 import com.auralis.app.source.AssetUploadStatus;
 import com.auralis.app.source.SourceIngestionStatus;
 import com.auralis.app.source.SourceType;
@@ -47,9 +43,6 @@ class SourceAssetRelationRepositoryTests {
     private SourceRepository sourceRepository;
 
     @Autowired
-    private RelationRepository relationRepository;
-
-    @Autowired
     private KnowledgeBlockRepository knowledgeBlockRepository;
 
     @Autowired
@@ -72,7 +65,6 @@ class SourceAssetRelationRepositoryTests {
 
     @BeforeEach
     void cleanData() {
-        relationRepository.deleteAll();
         knowledgeBlockRepository.deleteAll();
         sourceRepository.deleteAll();
         assetRepository.deleteAll();
@@ -84,7 +76,7 @@ class SourceAssetRelationRepositoryTests {
     }
 
     @Test
-    void repositoriesRequireTheOwningUserForAssetSourceAndRelation() {
+    void repositoriesRequireTheOwningUserForAssetAndSource() {
         var owner = register("owner");
         var other = register("other");
         UUID subjectId = subjectService.create(owner.user().id(), new SubjectCommand(
@@ -96,37 +88,26 @@ class SourceAssetRelationRepositoryTests {
         SourceEntity source = sourceRepository.save(new SourceEntity(
                 UUID.randomUUID(), owner.user().id(), SourceType.TEXT, subjectId, "Notes", null,
                 null, "text", null, SourceIngestionStatus.PENDING));
-        RelationEntity relation = relationRepository.save(new RelationEntity(
-                UUID.randomUUID(), owner.user().id(), RelationNodeType.SUBJECT, subjectId,
-                RelationNodeType.SOURCE, source.getId(), RelationType.REFERENCES, null));
 
         assertThat(assetRepository.findByIdAndUserId(asset.getId(), other.user().id())).isEmpty();
         assertThat(sourceRepository.findByIdAndUserId(source.getId(), other.user().id())).isEmpty();
-        assertThat(relationRepository.findByIdAndUserId(relation.getId(), other.user().id())).isEmpty();
         assertThat(sourceRepository.findAllByUserIdAndDeletedAtIsNullOrderByUpdatedAtDescIdAsc(other.user().id()))
                 .isEmpty();
     }
 
     @Test
-    void activeSourceAndRelationQueriesExcludeTombstones() {
+    void activeSourceQueriesExcludeTombstones() {
         var owner = register("tombstone");
         UUID subjectId = subjectService.create(owner.user().id(), new SubjectCommand(
                 "Owner Subject", null, null, "001")).id();
         SourceEntity source = sourceRepository.save(new SourceEntity(
                 UUID.randomUUID(), owner.user().id(), SourceType.TEXT, subjectId, "Notes", null,
                 null, "text", null, SourceIngestionStatus.PENDING));
-        RelationEntity relation = relationRepository.save(new RelationEntity(
-                UUID.randomUUID(), owner.user().id(), RelationNodeType.SUBJECT, subjectId,
-                RelationNodeType.SOURCE, source.getId(), RelationType.REFERENCES, null));
 
         source.softDelete();
-        relation.softDelete();
         sourceRepository.saveAndFlush(source);
-        relationRepository.saveAndFlush(relation);
 
         assertThat(sourceRepository.findByIdAndUserIdAndDeletedAtIsNull(source.getId(), owner.user().id()))
-                .isEmpty();
-        assertThat(relationRepository.findByIdAndUserIdAndDeletedAtIsNull(relation.getId(), owner.user().id()))
                 .isEmpty();
     }
 

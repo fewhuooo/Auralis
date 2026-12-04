@@ -312,8 +312,6 @@ class AccountDeletionCleanupPostgresIntegrationTests {
                 Integer.class, retainedUserId)).isEqualTo(2);
         assertThat(appJdbc.queryForObject("select count(*) from notes where user_id = ?",
                 Integer.class, retainedUserId)).isEqualTo(1);
-        assertThat(appJdbc.queryForObject("select count(*) from relations where user_id = ?",
-                Integer.class, retainedUserId)).isEqualTo(1);
         assertThat(appJdbc.queryForObject("select count(*) from parsed_documents where user_id = ?",
                 Integer.class, retainedUserId)).isEqualTo(1);
         assertThat(appJdbc.queryForObject("select count(*) from review_states where user_id = ?",
@@ -380,9 +378,6 @@ class AccountDeletionCleanupPostgresIntegrationTests {
         appJdbc.update("insert into notes (id, user_id, subject_id, source_id, note_kind, title, content_markdown, created_at, updated_at) "
                         + "values (?, ?, ?, ?, 'FILE_AI', ?, 'note body', ?, ?)",
                 UUID.randomUUID(), userId, subjectId, sourceId, "Note " + marker, ts, ts);
-        appJdbc.update("insert into relations (id, user_id, source_type, source_id, target_type, target_id, type) "
-                        + "values (?, ?, 'SUBJECT', ?, 'KNOWLEDGE_BLOCK', ?, 'CONTAINS')",
-                UUID.randomUUID(), userId, subjectId, blockId);
 
         UUID paramSetId = appJdbc.queryForObject("select id from review_parameter_sets limit 1", UUID.class);
         appJdbc.update("insert into review_states (id, user_id, knowledge_block_id, parameter_set_id, due_at, sync_seq) "

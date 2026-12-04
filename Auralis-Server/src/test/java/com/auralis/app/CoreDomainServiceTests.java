@@ -9,10 +9,6 @@ import com.auralis.app.identity.internal.persistence.RefreshSessionRepository;
 import com.auralis.app.identity.internal.persistence.UserRepository;
 import com.auralis.app.knowledge.KnowledgeBlockCommand;
 import com.auralis.app.knowledge.KnowledgeBlockService;
-import com.auralis.app.relation.RelationCommand;
-import com.auralis.app.relation.RelationNodeType;
-import com.auralis.app.relation.RelationService;
-import com.auralis.app.relation.RelationType;
 import com.auralis.app.shared.error.DomainException;
 import com.auralis.app.subject.SubjectCommand;
 import com.auralis.app.subject.SubjectLockCoordinator;
@@ -24,7 +20,6 @@ import com.auralis.app.task.TaskCommand;
 import com.auralis.app.task.TaskStatus;
 import com.auralis.app.task.internal.persistence.TaskRepository;
 import com.auralis.app.knowledge.internal.persistence.KnowledgeBlockRepository;
-import com.auralis.app.relation.internal.persistence.RelationRepository;
 import com.auralis.app.source.internal.persistence.AssetRepository;
 import com.auralis.app.source.internal.persistence.SourceRepository;
 import org.junit.jupiter.api.BeforeEach;
@@ -45,7 +40,6 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyCollection;
-import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.inOrder;
@@ -72,9 +66,6 @@ class CoreDomainServiceTests {
     private TaskService taskService;
 
     @Autowired
-    private RelationService relationService;
-
-    @Autowired
     private RefreshSessionRepository refreshSessionRepository;
 
     @Autowired
@@ -82,9 +73,6 @@ class CoreDomainServiceTests {
 
     @Autowired
     private KnowledgeBlockRepository knowledgeBlockRepository;
-
-    @Autowired
-    private RelationRepository relationRepository;
 
     @Autowired
     private SourceRepository sourceRepository;
@@ -109,7 +97,6 @@ class CoreDomainServiceTests {
 
     @BeforeEach
     void cleanData() {
-        relationRepository.deleteAll();
         knowledgeBlockRepository.deleteAll();
         sourceRepository.deleteAll();
         assetRepository.deleteAll();
@@ -157,7 +144,7 @@ class CoreDomainServiceTests {
                 "Other Subject", null, null, "001"));
 
         assertThatThrownBy(() -> knowledgeBlockService.create(owner.user().id(), new KnowledgeBlockCommand(
-                otherSubject.id(), null, "Block", "Content", null)))
+                otherSubject.id(), null, "Block", "Content")))
                 .isInstanceOf(DomainException.class)
                 .extracting(error -> ((DomainException) error).code())
                 .isEqualTo("RESOURCE_NOT_FOUND");
@@ -293,26 +280,16 @@ class CoreDomainServiceTests {
     }
 
     @Test
-    void subjectlessTaskAndRelationMutationsLockUserBeforeSubjectsAndSkipForSubjectOwned() {
+    void subjectlessTaskMutationsLockUserBeforeSubjectsAndSkipForSubjectOwned() {
         var owner = register("subjectless-lock");
         UUID userId = owner.user().id();
         SubjectView subjectA = subjectService.create(userId, new SubjectCommand("Subject A", null, null, "001"));
-        SubjectView subjectB = subjectService.create(userId, new SubjectCommand("Subject B", null, null, "002"));
         Instant start = Instant.parse("2026-09-25T10:00:00Z");
 
         clearInvocations(identityService, subjectLockCoordinator);
-        var ownedTask = taskService.create(userId, scheduledTask(subjectA.id(), "Owned Task", start, 60));
+        taskService.create(userId, scheduledTask(subjectA.id(), "Owned Task", start, 60));
         verify(identityService, never()).lockUserForScheduling(userId);
         verify(subjectLockCoordinator).lockSubjects(userId, List.of(subjectA.id()));
-
-        clearInvocations(identityService, subjectLockCoordinator);
-        var ownedRelation = relationService.create(userId, new RelationCommand(
-                RelationNodeType.TASK, ownedTask.id(), RelationNodeType.SUBJECT, subjectB.id(),
-                RelationType.REFERENCES, "owned"));
-        verify(identityService, never()).lockUserForScheduling(userId);
-        verify(subjectLockCoordinator).lockSubjects(
-                eq(userId),
-                argThat(ids -> ids != null && ids.size() == 2 && ids.containsAll(List.of(subjectA.id(), subjectB.id()))));
 
         clearInvocations(identityService, subjectLockCoordinator);
         var standalone = taskService.create(userId, new TaskCommand(
@@ -321,29 +298,8 @@ class CoreDomainServiceTests {
         verify(subjectLockCoordinator, never()).lockSubjects(eq(userId), anyCollection());
 
         clearInvocations(identityService, subjectLockCoordinator);
-        var mixedRelation = relationService.create(userId, new RelationCommand(
-                RelationNodeType.TASK, standalone.id(), RelationNodeType.SUBJECT, subjectA.id(),
-                RelationType.DEPENDS_ON, "mixed"));
-        InOrder createOrder = inOrder(identityService, subjectLockCoordinator);
-        createOrder.verify(identityService).lockUserForScheduling(userId);
-        createOrder.verify(subjectLockCoordinator).lockSubjects(userId, List.of(subjectA.id()));
-
-        clearInvocations(identityService, subjectLockCoordinator);
-        var updatedRelation = relationService.update(userId, mixedRelation.id(), mixedRelation.version(),
-                new RelationCommand(RelationNodeType.SUBJECT, subjectB.id(), RelationNodeType.TASK, standalone.id(),
-                        RelationType.RELATED_TO, "swapped"));
-        InOrder updateOrder = inOrder(identityService, subjectLockCoordinator);
-        updateOrder.verify(identityService).lockUserForScheduling(userId);
-        updateOrder.verify(subjectLockCoordinator).lockSubjects(
-                eq(userId),
-                argThat(ids -> ids != null && ids.size() == 2 && ids.containsAll(List.of(subjectA.id(), subjectB.id()))));
-
-        clearInvocations(identityService, subjectLockCoordinator);
         taskService.delete(userId, standalone.id(), standalone.version());
         verify(identityService).lockUserForScheduling(userId);
-        assertThat(relationService.list(userId, null, 20).items())
-                .extracting(item -> item.id())
-                .containsExactly(ownedRelation.id());
 
         clearInvocations(identityService, subjectLockCoordinator);
         taskService.restore(userId, standalone.id(), standalone.version() + 1);
@@ -391,11 +347,8 @@ class CoreDomainServiceTests {
         var owner = register("task-no-stale-l1-lock");
         UUID userId = owner.user().id();
         SubjectView subjectA = subjectService.create(userId, new SubjectCommand("Subject A", null, null, "001"));
-        SubjectView subjectB = subjectService.create(userId, new SubjectCommand("Subject B", null, null, "002"));
         var standalone = taskService.create(userId, new TaskCommand(
                 null, "Standalone", null, null, null, null, 30, "001"));
-        var boundTask = taskService.create(userId, new TaskCommand(
-                subjectA.id(), "Bound", null, null, null, null, 30, "002"));
 
         assertThat(taskService.ownerSubjectIdForMutation(userId, standalone.id())).isNull();
         assertThatThrownBy(() -> taskService.ownerSubjectIdForMutation(userId, UUID.randomUUID()))
@@ -405,21 +358,6 @@ class CoreDomainServiceTests {
 
         TransactionTemplate requiresNew = new TransactionTemplate(transactionManager);
         requiresNew.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
-
-        transactionTemplate.executeWithoutResult(status -> {
-            assertThat(taskService.ownerSubjectIdForMutation(userId, boundTask.id())).isEqualTo(subjectA.id());
-
-            requiresNew.executeWithoutResult(inner -> taskService.update(
-                    userId,
-                    boundTask.id(),
-                    boundTask.version(),
-                    new TaskCommand(subjectB.id(), "Moved Out Of Band", null, TaskStatus.TODO, null, null, 30, "002")));
-
-            assertThatThrownBy(() -> taskService.requireActiveTaskForMutation(userId, boundTask.id(), subjectA.id()))
-                    .isInstanceOf(DomainException.class)
-                    .extracting(error -> ((DomainException) error).code())
-                    .isEqualTo("RESOURCE_VERSION_CONFLICT");
-        });
 
         var sameSubjectTask = taskService.create(userId, new TaskCommand(
                 subjectA.id(), "Same Subject Bump", null, null, null, null, 30, "003"));

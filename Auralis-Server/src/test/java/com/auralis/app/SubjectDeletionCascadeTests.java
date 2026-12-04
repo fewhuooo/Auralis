@@ -19,11 +19,6 @@ import com.auralis.app.identity.DevicePlatform;
 import com.auralis.app.identity.IdentityService;
 import com.auralis.app.knowledge.KnowledgeBlockCommand;
 import com.auralis.app.knowledge.KnowledgeBlockService;
-import com.auralis.app.relation.RelationCommand;
-import com.auralis.app.relation.RelationNodeType;
-import com.auralis.app.relation.RelationService;
-import com.auralis.app.relation.RelationType;
-import com.auralis.app.relation.internal.persistence.RelationRepository;
 import com.auralis.app.shared.domain.ResourceDeletedEvent;
 import com.auralis.app.shared.domain.ResourceType;
 import com.auralis.app.source.SourceCommand;
@@ -58,22 +53,17 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicReference;
-import java.util.Collection;
 import java.util.List;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.reset;
-import static org.mockito.Mockito.times;
-import static org.mockito.Mockito.verify;
 
 @SpringBootTest(classes = AuralisApplication.class)
 @ActiveProfiles("test")
@@ -84,13 +74,11 @@ class SubjectDeletionCascadeTests {
     @Autowired private SourceService sourceService;
     @Autowired private KnowledgeBlockService knowledgeBlockService;
     @Autowired private TaskService taskService;
-    @Autowired private RelationService relationService;
     @Autowired private ChangeLogService changeLogService;
     @Autowired private ApplicationEventPublisher eventPublisher;
     @MockitoSpyBean private SourceRepository sourceRepository;
     @Autowired private KnowledgeBlockRepository knowledgeBlockRepository;
     @MockitoSpyBean private TaskRepository taskRepository;
-    @Autowired private RelationRepository relationRepository;
     @MockitoSpyBean private SubjectRepository subjectRepository;
     @Autowired private PlatformTransactionManager transactionManager;
     @MockitoSpyBean private SubjectLockCoordinator subjectLockCoordinator;
@@ -103,7 +91,6 @@ class SubjectDeletionCascadeTests {
 
     @BeforeEach
     void cleanData() {
-        relationRepository.deleteAll();
         knowledgeBlockRepository.deleteAll();
         sourceRepository.deleteAll();
         taskRepository.deleteAll();
@@ -131,11 +118,11 @@ class SubjectDeletionCascadeTests {
         var otherSource = sourceService.create(other.user().id(), new SourceCommand(
                 otherSubject.id(), SourceType.TEXT, "Other source", null, null, "text", null));
         var deletedBlock = knowledgeBlockService.create(owner.user().id(), new KnowledgeBlockCommand(
-                deletedSubject.id(), deletedSource.id(), "Deleted block", "body", null));
+                deletedSubject.id(), deletedSource.id(), "Deleted block", "body"));
         var retainedBlock = knowledgeBlockService.create(owner.user().id(), new KnowledgeBlockCommand(
-                retainedSubject.id(), retainedSource.id(), "Retained block", "body", null));
+                retainedSubject.id(), retainedSource.id(), "Retained block", "body"));
         var otherBlock = knowledgeBlockService.create(other.user().id(), new KnowledgeBlockCommand(
-                otherSubject.id(), otherSource.id(), "Other block", "body", null));
+                otherSubject.id(), otherSource.id(), "Other block", "body"));
         var deletedTask = taskService.create(owner.user().id(), new TaskCommand(
                 deletedSubject.id(), "Deleted task", null, null, null, null, null, "001"));
         var retainedTask = taskService.create(owner.user().id(), new TaskCommand(
@@ -143,45 +130,24 @@ class SubjectDeletionCascadeTests {
         var otherTask = taskService.create(other.user().id(), new TaskCommand(
                 otherSubject.id(), "Other task", null, null, null, null, null, "001"));
 
-        var deletedRelation = relationService.create(owner.user().id(), new RelationCommand(
-                RelationNodeType.SUBJECT, deletedSubject.id(), RelationNodeType.SOURCE, deletedSource.id(),
-                RelationType.CONTAINS, null));
-        var deletedChildRelation = relationService.create(owner.user().id(), new RelationCommand(
-                RelationNodeType.SOURCE, deletedSource.id(), RelationNodeType.KNOWLEDGE_BLOCK, deletedBlock.id(),
-                RelationType.DERIVED_FROM, null));
-        var retainedRelation = relationService.create(owner.user().id(), new RelationCommand(
-                RelationNodeType.SUBJECT, retainedSubject.id(), RelationNodeType.SOURCE, retainedSource.id(),
-                RelationType.CONTAINS, null));
-        var otherRelation = relationService.create(other.user().id(), new RelationCommand(
-                RelationNodeType.SUBJECT, otherSubject.id(), RelationNodeType.SOURCE, otherSource.id(),
-                RelationType.CONTAINS, null));
-
         subjectService.delete(owner.user().id(), deletedSubject.id(), deletedSubject.version());
 
         var deletedSubjectRow = subjectRepository.findByIdAndUserId(deletedSubject.id(), owner.user().id()).orElseThrow();
         var deletedSourceRow = sourceRepository.findByIdAndUserId(deletedSource.id(), owner.user().id()).orElseThrow();
         var deletedBlockRow = knowledgeBlockRepository.findByIdAndUserId(deletedBlock.id(), owner.user().id()).orElseThrow();
         var deletedTaskRow = taskRepository.findByIdAndUserId(deletedTask.id(), owner.user().id()).orElseThrow();
-        var deletedRelationRow = relationRepository.findByIdAndUserId(deletedRelation.id(), owner.user().id()).orElseThrow();
-        var deletedChildRelationRow = relationRepository.findByIdAndUserId(deletedChildRelation.id(), owner.user().id()).orElseThrow();
         assertThat(deletedSubjectRow.getDeletedAt()).isNotNull();
         assertThat(deletedSourceRow.getDeletedAt()).isNotNull();
         assertThat(deletedBlockRow.getDeletedAt()).isNotNull();
         assertThat(deletedTaskRow.getDeletedAt()).isNotNull();
-        assertThat(deletedRelationRow.getDeletedAt()).isNotNull();
-        assertThat(deletedChildRelationRow.getDeletedAt()).isNotNull();
         assertThat(deletedSubjectRow.getVersion()).isGreaterThan(deletedSubject.version());
         assertThat(deletedSourceRow.getVersion()).isGreaterThan(deletedSource.version());
         assertThat(deletedBlockRow.getVersion()).isGreaterThan(deletedBlock.version());
         assertThat(deletedTaskRow.getVersion()).isGreaterThan(deletedTask.version());
-        assertThat(deletedRelationRow.getVersion()).isGreaterThan(deletedRelation.version());
-        assertThat(deletedChildRelationRow.getVersion()).isGreaterThan(deletedChildRelation.version());
         assertThat(deletedSubjectRow.getUpdatedAt()).isAfter(deletedSubject.updatedAt());
         assertThat(deletedSourceRow.getUpdatedAt()).isAfter(deletedSource.updatedAt());
         assertThat(deletedBlockRow.getUpdatedAt()).isAfter(deletedBlock.updatedAt());
         assertThat(deletedTaskRow.getUpdatedAt()).isAfter(deletedTask.updatedAt());
-        assertThat(deletedRelationRow.getUpdatedAt()).isAfter(deletedRelation.updatedAt());
-        assertThat(deletedChildRelationRow.getUpdatedAt()).isAfter(deletedChildRelation.updatedAt());
 
         assertThat(sourceRepository.findByIdAndUserId(retainedSource.id(), owner.user().id()).orElseThrow().getDeletedAt())
                 .isNull();
@@ -189,15 +155,11 @@ class SubjectDeletionCascadeTests {
                 .isNull();
         assertThat(taskRepository.findByIdAndUserId(retainedTask.id(), owner.user().id()).orElseThrow().getDeletedAt())
                 .isNull();
-        assertThat(relationRepository.findByIdAndUserId(retainedRelation.id(), owner.user().id()).orElseThrow().getDeletedAt())
-                .isNull();
         assertThat(sourceRepository.findByIdAndUserId(otherSource.id(), other.user().id()).orElseThrow().getDeletedAt())
                 .isNull();
         assertThat(knowledgeBlockRepository.findByIdAndUserId(otherBlock.id(), other.user().id()).orElseThrow().getDeletedAt())
                 .isNull();
         assertThat(taskRepository.findByIdAndUserId(otherTask.id(), other.user().id()).orElseThrow().getDeletedAt())
-                .isNull();
-        assertThat(relationRepository.findByIdAndUserId(otherRelation.id(), other.user().id()).orElseThrow().getDeletedAt())
                 .isNull();
 
         eventPublisher.publishEvent(new ResourceDeletedEvent(owner.user().id(), ResourceType.SUBJECT, deletedSubject.id()));
@@ -210,8 +172,7 @@ class SubjectDeletionCascadeTests {
             assertThat(change.payload()).isNotBlank();
         });
         assertThat(deletes).extracting(change -> change.resourceId())
-                .containsExactlyInAnyOrder(deletedSubject.id(), deletedSource.id(), deletedBlock.id(), deletedTask.id(),
-                        deletedRelation.id(), deletedChildRelation.id());
+                .containsExactlyInAnyOrder(deletedSubject.id(), deletedSource.id(), deletedBlock.id(), deletedTask.id());
 
         var restored = subjectService.restore(owner.user().id(), deletedSubject.id(), deletedSubject.version() + 1);
         assertThat(restored.deletedAt()).isNull();
@@ -227,15 +188,9 @@ class SubjectDeletionCascadeTests {
         var source = sourceService.create(owner.user().id(), new SourceCommand(
                 subject.id(), SourceType.TEXT, "Rollback source", null, null, "text", null));
         var block = knowledgeBlockService.create(owner.user().id(), new KnowledgeBlockCommand(
-                subject.id(), source.id(), "Rollback block", "body", null));
+                subject.id(), source.id(), "Rollback block", "body"));
         var task = taskService.create(owner.user().id(), new TaskCommand(
                 subject.id(), "Rollback task", null, null, null, null, null, "001"));
-        var subjectRelation = relationService.create(owner.user().id(), new RelationCommand(
-                RelationNodeType.SUBJECT, subject.id(), RelationNodeType.SOURCE, source.id(),
-                RelationType.CONTAINS, null));
-        var childRelation = relationService.create(owner.user().id(), new RelationCommand(
-                RelationNodeType.SOURCE, source.id(), RelationNodeType.KNOWLEDGE_BLOCK, block.id(),
-                RelationType.DERIVED_FROM, null));
 
         doThrow(new IllegalStateException("forced cascade failure"))
                 .when(sourceRepository).saveAndFlush(any(SourceEntity.class));
@@ -255,10 +210,6 @@ class SubjectDeletionCascadeTests {
                 .isNull();
         assertThat(taskRepository.findByIdAndUserId(task.id(), owner.user().id()).orElseThrow().getDeletedAt())
                 .isNull();
-        assertThat(relationRepository.findByIdAndUserId(subjectRelation.id(), owner.user().id()).orElseThrow().getDeletedAt())
-                .isNull();
-        assertThat(relationRepository.findByIdAndUserId(childRelation.id(), owner.user().id()).orElseThrow().getDeletedAt())
-                .isNull();
         assertThat(subjectRepository.findByIdAndUserId(subject.id(), owner.user().id()).orElseThrow().getVersion())
                 .isZero();
         assertThat(sourceRepository.findByIdAndUserId(source.id(), owner.user().id()).orElseThrow().getVersion())
@@ -266,10 +217,6 @@ class SubjectDeletionCascadeTests {
         assertThat(knowledgeBlockRepository.findByIdAndUserId(block.id(), owner.user().id()).orElseThrow().getVersion())
                 .isZero();
         assertThat(taskRepository.findByIdAndUserId(task.id(), owner.user().id()).orElseThrow().getVersion())
-                .isZero();
-        assertThat(relationRepository.findByIdAndUserId(subjectRelation.id(), owner.user().id()).orElseThrow().getVersion())
-                .isZero();
-        assertThat(relationRepository.findByIdAndUserId(childRelation.id(), owner.user().id()).orElseThrow().getVersion())
                 .isZero();
         assertThat(changeLogService.pull(owner.user().id(), new SyncCursor(0), 200).changes())
                 .filteredOn(change -> change.mutationType().name().equals("DELETE"))
@@ -360,82 +307,7 @@ class SubjectDeletionCascadeTests {
     }
 
     @Test
-    void relationEndpointRevalidatesChildAfterOwnerLockWait() throws Exception {
-        var owner = register("subject-cascade-endpoint-race");
-        SubjectView subject = subjectService.create(owner.user().id(),
-                new SubjectCommand("Endpoint", null, null, "001"));
-        var source = sourceService.create(owner.user().id(), new SourceCommand(
-                subject.id(), SourceType.TEXT, "Endpoint source", null, null, "text", null));
-        CountDownLatch childStarted = new CountDownLatch(1);
-        CountDownLatch endpointRead = new CountDownLatch(1);
-        ExecutorService executor = Executors.newSingleThreadExecutor();
-        TransactionTemplate template = new TransactionTemplate(transactionManager);
-        AtomicReference<CompletableFuture<Throwable>> relationCreateRef = new AtomicReference<>();
-        try {
-            template.executeWithoutResult(status -> {
-                subjectLockCoordinator.lockSubjects(owner.user().id(), List.of(subject.id()));
-                doAnswer(invocation -> {
-                    endpointRead.countDown();
-                    return invocation.callRealMethod();
-                }).when(subjectLockCoordinator).lockSubjects(
-                        org.mockito.ArgumentMatchers.eq(owner.user().id()), any(Collection.class));
-                CompletableFuture<Throwable> relationCreate = CompletableFuture.supplyAsync(() -> {
-                    try {
-                        childStarted.countDown();
-                        template.executeWithoutResult(inner -> relationService.create(owner.user().id(),
-                                new RelationCommand(RelationNodeType.SOURCE, source.id(),
-                                        RelationNodeType.SUBJECT, subject.id(), RelationType.CONTAINS, null)));
-                        return null;
-                    } catch (Throwable failure) {
-                        return failure;
-                    }
-                }, executor);
-                relationCreateRef.set(relationCreate);
-                try {
-                    assertThat(childStarted.await(1, TimeUnit.SECONDS)).isTrue();
-                    assertThat(endpointRead.await(1, TimeUnit.SECONDS)).isTrue();
-                    var sourceRow = sourceRepository.findByIdAndUserId(source.id(), owner.user().id()).orElseThrow();
-                    sourceRow.softDelete();
-                    sourceRepository.saveAndFlush(sourceRow);
-                } catch (InterruptedException interrupted) {
-                    Thread.currentThread().interrupt();
-                    throw new AssertionError(interrupted);
-                }
-            });
-        } finally {
-            reset(sourceRepository);
-            reset(subjectLockCoordinator);
-            executor.shutdownNow();
-        }
-
-        Throwable relationFailure = relationCreateRef.get().get(5, TimeUnit.SECONDS);
-        assertThat(relationFailure).isInstanceOf(com.auralis.app.shared.error.DomainException.class)
-                .extracting(failure -> ((com.auralis.app.shared.error.DomainException) failure).code())
-                .isEqualTo("RESOURCE_NOT_FOUND");
-        assertThat(relationRepository.findAllByUserIdAndDeletedAtIsNullOrderByUpdatedAtDescIdAsc(owner.user().id(), org.springframework.data.domain.PageRequest.of(0, 200)))
-                .isEmpty();
-    }
-
-    @Test
-    void relationEndpointValidationDoesNotAcquireSubjectLocksAfterOwnerSetIsHeld() {
-        var owner = register("subject-cascade-endpoint-lock-set");
-        SubjectView subject = subjectService.create(owner.user().id(),
-                new SubjectCommand("Endpoint lock set", null, null, "001"));
-        var source = sourceService.create(owner.user().id(), new SourceCommand(
-                subject.id(), SourceType.TEXT, "First endpoint", null, null, "text", null));
-        var target = sourceService.create(owner.user().id(), new SourceCommand(
-                subject.id(), SourceType.TEXT, "Second endpoint", null, null, "text", null));
-        clearInvocations(subjectLockCoordinator);
-
-        relationService.create(owner.user().id(), new RelationCommand(
-                RelationNodeType.SOURCE, source.id(), RelationNodeType.SOURCE, target.id(),
-                RelationType.RELATED_TO, null));
-
-        verify(subjectLockCoordinator, times(1)).lockSubjects(eq(owner.user().id()), any(Collection.class));
-    }
-
-    @Test
-    void subjectDeletionPreservesSubjectlessTasksAndRelationsLockCleanly() {
+    void subjectDeletionPreservesSubjectlessTasksLockCleanly() {
         var owner = register("subject-cascade-optional-task-subject");
         SubjectView subject = subjectService.create(owner.user().id(),
                 new SubjectCommand("Subject for cascade", null, null, "001"));
@@ -445,14 +317,8 @@ class SubjectDeletionCascadeTests {
         var unassignedTask = taskService.create(owner.user().id(), new TaskCommand(
                 null, "Standalone task", null, null,
                 java.time.Instant.parse("2026-01-01T09:00:00Z"), null, 45, "Study Room", "002"));
-        var standaloneSource = taskService.create(owner.user().id(), new TaskCommand(
+        taskService.create(owner.user().id(), new TaskCommand(
                 null, "Another standalone task", null, null, null, null, 20, "003"));
-
-        var relation = relationService.create(owner.user().id(), new RelationCommand(
-                RelationNodeType.TASK, unassignedTask.id(), RelationNodeType.TASK, standaloneSource.id(),
-                RelationType.RELATED_TO, "linked"));
-        assertThat(List.of(relation.sourceId(), relation.targetId()))
-                .containsExactlyInAnyOrder(unassignedTask.id(), standaloneSource.id());
 
         subjectService.delete(owner.user().id(), subject.id(), subject.version());
 
@@ -472,7 +338,7 @@ class SubjectDeletionCascadeTests {
     }
 
     @Test
-    void subjectDeletionSoftDeletesOnlyMatchingBoundConversationsAndUsesEndpointRelationLock() {
+    void subjectDeletionSoftDeletesOnlyMatchingBoundConversations() {
         var owner = register("subject-cascade-conversations");
         UUID userId = owner.user().id();
         SubjectView targetSubject = subjectService.create(userId, new SubjectCommand("Target", null, null, "001"));

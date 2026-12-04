@@ -8,8 +8,6 @@ import com.auralis.app.knowledge.KnowledgeBlockCommand;
 import com.auralis.app.knowledge.KnowledgeBlockService;
 import com.auralis.app.note.NoteCommand;
 import com.auralis.app.note.NoteService;
-import com.auralis.app.relation.RelationCommand;
-import com.auralis.app.relation.RelationService;
 import com.auralis.app.source.SourceCommand;
 import com.auralis.app.source.SourceService;
 import com.auralis.app.subject.SubjectCommand;
@@ -30,7 +28,6 @@ public class DomainWritePort {
     private final KnowledgeBlockService knowledgeBlockService;
     private final NoteService noteService;
     private final TaskService taskService;
-    private final RelationService relationService;
 
     public DomainWritePort(
             ObjectMapper objectMapper,
@@ -38,15 +35,13 @@ public class DomainWritePort {
             SourceService sourceService,
             KnowledgeBlockService knowledgeBlockService,
             NoteService noteService,
-            TaskService taskService,
-            RelationService relationService) {
+            TaskService taskService) {
         this.objectMapper = objectMapper;
         this.subjectService = subjectService;
         this.sourceService = sourceService;
         this.knowledgeBlockService = knowledgeBlockService;
         this.noteService = noteService;
         this.taskService = taskService;
-        this.relationService = relationService;
     }
 
     public Object apply(UUID userId, SyncMutation mutation) {
@@ -56,7 +51,6 @@ public class DomainWritePort {
             case SOURCE -> applySource(userId, mutation, payload);
             case KNOWLEDGE_BLOCK -> applyKnowledgeBlock(userId, mutation, payload);
             case TASK -> applyTask(userId, mutation, payload);
-            case RELATION -> applyRelation(userId, mutation, payload);
             case NOTE -> applyNote(userId, mutation, payload);
         };
     }
@@ -94,15 +88,6 @@ public class DomainWritePort {
             case UPDATE -> taskService.update(userId, mutation.resourceId(), mutation.baseVersion(), command(payload, TaskCommand.class));
             case DELETE -> { taskService.delete(userId, mutation.resourceId(), mutation.baseVersion()); yield null; }
             case RESTORE -> taskService.restore(userId, mutation.resourceId(), mutation.baseVersion());
-        };
-    }
-
-    private Object applyRelation(UUID userId, SyncMutation mutation, JsonNode payload) {
-        return switch (mutation.mutationType()) {
-            case CREATE -> relationService.create(userId, mutation.resourceId(), command(payload, RelationCommand.class));
-            case UPDATE -> relationService.update(userId, mutation.resourceId(), mutation.baseVersion(), command(payload, RelationCommand.class));
-            case DELETE -> { relationService.delete(userId, mutation.resourceId(), mutation.baseVersion()); yield null; }
-            case RESTORE -> relationService.restore(userId, mutation.resourceId(), mutation.baseVersion());
         };
     }
 

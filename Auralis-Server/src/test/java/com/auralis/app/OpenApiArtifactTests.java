@@ -87,6 +87,12 @@ class OpenApiArtifactTests {
         assertThat(document.at("/paths/~1api~1sources~1{id}~1reingest/post/responses/200").isObject()).isTrue();
         assertThat(document.at("/paths/~1api~1knowledge-blocks~1{id}/get/responses/200").isObject()).isTrue();
         assertThat(document.at("/components/schemas/KnowledgeBlockResponse").isObject()).isTrue();
+        assertThat(document.at("/components/schemas/KnowledgeBlockResponse/properties/colorOverride").isMissingNode())
+                .isTrue();
+        assertThat(document.at("/components/schemas/MutationRequest/properties/resourceType/enum").toString())
+                .doesNotContain("RELATION");
+        assertThat(document.at("/components/schemas/SnapshotPageResponse/properties/resourceType/enum").toString())
+                .doesNotContain("RELATION");
         for (String removedPath : new String[]{
                 "/api/stats/overview", "/api/stats/weekly", "/api/stats/subjects/{subjectId}",
                 "/api/sync/snapshot",

@@ -5,6 +5,5 @@ public enum SyncResourceType {
     SOURCE,
     KNOWLEDGE_BLOCK,
     TASK,
-    RELATION,
     NOTE
 }

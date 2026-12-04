@@ -1622,7 +1622,7 @@
           "required" : true,
           "schema" : {
             "type" : "string",
-            "enum" : [ "SUBJECT", "SOURCE", "KNOWLEDGE_BLOCK", "TASK", "RELATION", "NOTE" ]
+            "enum" : [ "SUBJECT", "SOURCE", "KNOWLEDGE_BLOCK", "TASK", "NOTE" ]
           }
         }, {
           "name" : "cursor",
@@ -2326,7 +2326,7 @@
           },
           "resourceType" : {
             "type" : "string",
-            "enum" : [ "SUBJECT", "SOURCE", "KNOWLEDGE_BLOCK", "TASK", "RELATION", "NOTE" ]
+            "enum" : [ "SUBJECT", "SOURCE", "KNOWLEDGE_BLOCK", "TASK", "NOTE" ]
           },
           "resourceId" : {
             "type" : "string",
@@ -2379,7 +2379,7 @@
           },
           "resourceType" : {
             "type" : "string",
-            "enum" : [ "SUBJECT", "SOURCE", "KNOWLEDGE_BLOCK", "TASK", "RELATION", "NOTE" ]
+            "enum" : [ "SUBJECT", "SOURCE", "KNOWLEDGE_BLOCK", "TASK", "NOTE" ]
           },
           "resourceId" : {
             "type" : "string",
@@ -3683,47 +3683,22 @@
           "float" : {
             "type" : "boolean"
           },
-          "missingNode" : {
+          "container" : {
             "type" : "boolean"
           },
           "object" : {
             "type" : "boolean"
           },
-          "container" : {
-            "type" : "boolean"
-          },
-          "floatingPointNumber" : {
-            "type" : "boolean"
-          },
-          "nodeType" : {
-            "type" : "string",
-            "enum" : [ "ARRAY", "BINARY", "BOOLEAN", "MISSING", "NULL", "NUMBER", "OBJECT", "POJO", "STRING" ]
-          },
-          "integralNumber" : {
-            "type" : "boolean"
-          },
-          "valueNode" : {
-            "type" : "boolean"
-          },
-          "bigInteger" : {
-            "type" : "boolean"
-          },
-          "bigDecimal" : {
-            "type" : "boolean"
-          },
-          "string" : {
-            "type" : "boolean"
-          },
           "pojo" : {
             "type" : "boolean"
           },
-          "number" : {
-            "type" : "boolean"
-          },
-          "binary" : {
+          "short" : {
             "type" : "boolean"
           },
           "int" : {
+            "type" : "boolean"
+          },
+          "long" : {
             "type" : "boolean"
           },
           "double" : {
@@ -3736,10 +3711,35 @@
           "boolean" : {
             "type" : "boolean"
           },
-          "long" : {
+          "binary" : {
             "type" : "boolean"
           },
-          "short" : {
+          "string" : {
+            "type" : "boolean"
+          },
+          "number" : {
+            "type" : "boolean"
+          },
+          "missingNode" : {
+            "type" : "boolean"
+          },
+          "floatingPointNumber" : {
+            "type" : "boolean"
+          },
+          "nodeType" : {
+            "type" : "string",
+            "enum" : [ "ARRAY", "BINARY", "BOOLEAN", "MISSING", "NULL", "NUMBER", "OBJECT", "POJO", "STRING" ]
+          },
+          "integralNumber" : {
+            "type" : "boolean"
+          },
+          "bigDecimal" : {
+            "type" : "boolean"
+          },
+          "bigInteger" : {
+            "type" : "boolean"
+          },
+          "valueNode" : {
             "type" : "boolean"
           },
           "embeddedValue" : {
@@ -4133,7 +4133,7 @@
           },
           "resourceType" : {
             "type" : "string",
-            "enum" : [ "SUBJECT", "SOURCE", "KNOWLEDGE_BLOCK", "TASK", "RELATION", "NOTE" ]
+            "enum" : [ "SUBJECT", "SOURCE", "KNOWLEDGE_BLOCK", "TASK", "NOTE" ]
           },
           "items" : {
             "type" : "array",
@@ -4156,7 +4156,7 @@
           },
           "resourceType" : {
             "type" : "string",
-            "enum" : [ "SUBJECT", "SOURCE", "KNOWLEDGE_BLOCK", "TASK", "RELATION", "NOTE" ]
+            "enum" : [ "SUBJECT", "SOURCE", "KNOWLEDGE_BLOCK", "TASK", "NOTE" ]
           },
           "resourceId" : {
             "type" : "string",
@@ -4328,9 +4328,6 @@
             "type" : "string"
           },
           "content" : {
-            "type" : "string"
-          },
-          "colorOverride" : {
             "type" : "string"
           },
           "version" : {

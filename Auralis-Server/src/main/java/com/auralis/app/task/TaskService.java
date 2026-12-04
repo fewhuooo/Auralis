@@ -104,22 +104,6 @@ public class TaskService {
         return view(active(userId, id));
     }
 
-    @Transactional(noRollbackFor = DomainException.class)
-    public TaskView requireActiveTaskForMutation(UUID userId, UUID id) {
-        UUID subjectId = ownerSubjectIdForMutation(userId, id);
-        lockOptionalSubjects(userId, subjectId);
-        return requireActiveTaskForMutation(userId, id, subjectId);
-    }
-
-    /** Revalidates a Task after the caller has acquired any owner Subject locks. */
-    public TaskView requireActiveTaskForMutation(UUID userId, UUID id, UUID expectedSubjectId) {
-        TaskEntity task = activeForUpdate(userId, id);
-        if (!Objects.equals(expectedSubjectId, task.getSubjectId())) {
-            throw new DomainException("RESOURCE_VERSION_CONFLICT", "Task subject changed while being validated");
-        }
-        return view(task);
-    }
-
     @Transactional(readOnly = true, noRollbackFor = DomainException.class)
     public UUID ownerSubjectIdForMutation(UUID userId, UUID id) {
         return taskRepository.findOwnerSubjectSnapshot(id, userId)

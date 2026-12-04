@@ -66,7 +66,7 @@ class ReviewLifecycleServiceTests {
         UUID subjectId = subjectService.create(owner.userId(), new SubjectCommand(
                 "Lifecycle subject", null, null, "001")).id();
         var block = knowledgeBlockService.create(owner.userId(), new KnowledgeBlockCommand(
-                subjectId, null, "Lifecycle block", "body", null));
+                subjectId, null, "Lifecycle block", "body"));
         UUID commandId = UUID.randomUUID();
 
         JsonNode response = postCommand(owner, "/api/reviews/lifecycle/learning-completions",
@@ -118,7 +118,7 @@ class ReviewLifecycleServiceTests {
         UUID subjectId = subjectService.create(owner.userId(), new SubjectCommand(
                 "Stale hash subject", null, null, "001")).id();
         var block = knowledgeBlockService.create(owner.userId(), new KnowledgeBlockCommand(
-                subjectId, null, "Stale hash block", "current body", null));
+                subjectId, null, "Stale hash block", "current body"));
 
         mockMvc.perform(post("/api/reviews/lifecycle/learning-completions")
                         .header("Authorization", owner.authorization())
@@ -142,7 +142,7 @@ class ReviewLifecycleServiceTests {
         UUID subjectId = subjectService.create(owner.userId(), new SubjectCommand(
                 "Rating subject", null, null, "001")).id();
         var block = knowledgeBlockService.create(owner.userId(), new KnowledgeBlockCommand(
-                subjectId, null, "Rating block", "body", null));
+                subjectId, null, "Rating block", "body"));
         JsonNode learning = postCommand(owner, "/api/reviews/lifecycle/learning-completions",
                 learningCompletion(UUID.randomUUID(), block.id(), block.version(), 0, block.content(), null));
 
@@ -162,7 +162,7 @@ class ReviewLifecycleServiceTests {
         UUID subjectId = subjectService.create(owner.userId(), new SubjectCommand(
                 "Replay subject", null, null, "001")).id();
         var block = knowledgeBlockService.create(owner.userId(), new KnowledgeBlockCommand(
-                subjectId, null, "Replay block", "body", null));
+                subjectId, null, "Replay block", "body"));
         UUID commandId = UUID.randomUUID();
         var request = learningCompletion(commandId, block.id(), block.version(), 0, block.content(), null);
 
@@ -195,7 +195,7 @@ class ReviewLifecycleServiceTests {
         UUID subjectId = subjectService.create(owner.userId(), new SubjectCommand(
                 "Offline subject", null, null, "001")).id();
         var block = knowledgeBlockService.create(owner.userId(), new KnowledgeBlockCommand(
-                subjectId, null, "Offline block", "body", null));
+                subjectId, null, "Offline block", "body"));
         Instant studiedAt = Instant.now().truncatedTo(ChronoUnit.MICROS).minus(36, ChronoUnit.HOURS);
         UUID commandId = UUID.randomUUID();
         Instant receiptWindowStart = Instant.now().minusSeconds(1);
@@ -229,7 +229,7 @@ class ReviewLifecycleServiceTests {
         UUID subjectId = subjectService.create(owner.userId(), new SubjectCommand(
                 "Time validation subject", null, null, "001")).id();
         var futureBlock = knowledgeBlockService.create(owner.userId(), new KnowledgeBlockCommand(
-                subjectId, null, "Future block", "body", null));
+                subjectId, null, "Future block", "body"));
         Instant tooFarAhead = Instant.now().plus(10, ChronoUnit.MINUTES);
         mockMvc.perform(post("/api/reviews/lifecycle/learning-completions")
                         .header("Authorization", owner.authorization())
@@ -244,7 +244,7 @@ class ReviewLifecycleServiceTests {
                 Long.class, owner.userId())).isZero();
 
         var block = knowledgeBlockService.create(owner.userId(), new KnowledgeBlockCommand(
-                subjectId, null, "Causal block", "body", null));
+                subjectId, null, "Causal block", "body"));
         Instant firstAt = Instant.now().truncatedTo(ChronoUnit.MICROS).minus(2, ChronoUnit.HOURS);
         JsonNode first = postCommand(owner, "/api/reviews/lifecycle/learning-completions", offline(
                 learningCompletion(UUID.randomUUID(), block.id(), block.version(), 0, block.content(), null),
@@ -271,7 +271,7 @@ class ReviewLifecycleServiceTests {
         UUID subjectId = subjectService.create(owner.userId(), new SubjectCommand(
                 "Presence subject", null, null, "001")).id();
         var existingBlock = knowledgeBlockService.create(owner.userId(), new KnowledgeBlockCommand(
-                subjectId, null, "Existing block", "body", null));
+                subjectId, null, "Existing block", "body"));
         JsonNode learned = postCommand(owner, "/api/reviews/lifecycle/learning-completions",
                 learningCompletion(UUID.randomUUID(), existingBlock.id(), existingBlock.version(), 0,
                         existingBlock.content(), null));
@@ -289,7 +289,7 @@ class ReviewLifecycleServiceTests {
                         .value("RESOURCE_VERSION_CONFLICT"));
 
         var absentBlock = knowledgeBlockService.create(owner.userId(), new KnowledgeBlockCommand(
-                subjectId, null, "Absent block", "body", null));
+                subjectId, null, "Absent block", "body"));
         mockMvc.perform(post("/api/reviews/lifecycle/learning-completions")
                         .header("Authorization", owner.authorization())
                         .contentType(MediaType.APPLICATION_JSON)
@@ -303,7 +303,7 @@ class ReviewLifecycleServiceTests {
                 + "and knowledge_block_id = ?", Long.class, owner.userId(), absentBlock.id())).isZero();
 
         var reopenBlock = knowledgeBlockService.create(owner.userId(), new KnowledgeBlockCommand(
-                subjectId, null, "Offline reopen block", "body", null));
+                subjectId, null, "Offline reopen block", "body"));
         Instant reopenedAt = Instant.now().truncatedTo(ChronoUnit.MICROS).minus(1, ChronoUnit.HOURS);
         JsonNode reopened = postCommand(owner, "/api/reviews/lifecycle/learning-reopens", offline(
                 new ReviewLifecycleDtos.LearningReopenRequest(UUID.randomUUID(), reopenBlock.id(),
@@ -320,7 +320,7 @@ class ReviewLifecycleServiceTests {
         UUID subjectId = subjectService.create(owner.userId(), new SubjectCommand(
                 "Idempotency subject", null, null, "001")).id();
         var onlineBlock = knowledgeBlockService.create(owner.userId(), new KnowledgeBlockCommand(
-                subjectId, null, "Online request block", "body", null));
+                subjectId, null, "Online request block", "body"));
         UUID onlineCommandId = UUID.randomUUID();
         var onlineRequest = learningCompletion(onlineCommandId, onlineBlock.id(), onlineBlock.version(),
                 0, onlineBlock.content(), null);
@@ -335,7 +335,7 @@ class ReviewLifecycleServiceTests {
         assertThat(onlineFingerprint.get("expectedStateAbsent").isNull()).isTrue();
 
         var block = knowledgeBlockService.create(owner.userId(), new KnowledgeBlockCommand(
-                subjectId, null, "Explicit request block", "body", null));
+                subjectId, null, "Explicit request block", "body"));
         UUID commandId = UUID.randomUUID();
         Instant firstAt = Instant.now().truncatedTo(ChronoUnit.MICROS).minus(1, ChronoUnit.HOURS);
         var request = offline(learningCompletion(commandId, block.id(), block.version(), 0, block.content(), null),
@@ -359,7 +359,7 @@ class ReviewLifecycleServiceTests {
         UUID subjectId = subjectService.create(owner.userId(), new SubjectCommand(
                 "Baseline subject", null, null, "001")).id();
         var block = knowledgeBlockService.create(owner.userId(), new KnowledgeBlockCommand(
-                subjectId, null, "Baseline block", "body", null));
+                subjectId, null, "Baseline block", "body"));
         Instant learningAt = Instant.now().truncatedTo(ChronoUnit.MICROS).minus(35, ChronoUnit.DAYS);
         JsonNode learned = postCommand(owner, "/api/reviews/lifecycle/learning-completions", offline(
                 learningCompletion(UUID.randomUUID(), block.id(), block.version(), 0, block.content(), null),
@@ -422,7 +422,7 @@ class ReviewLifecycleServiceTests {
         var fixtures = objectMapper.createArrayNode();
 
         var firstBlock = knowledgeBlockService.create(owner.userId(), new KnowledgeBlockCommand(
-                subjectId, null, "First learning fixture", "body", null));
+                subjectId, null, "First learning fixture", "body"));
         Instant firstAt = Instant.now().truncatedTo(ChronoUnit.MICROS).minus(1, ChronoUnit.HOURS);
         JsonNode first = postCommand(owner, "/api/reviews/lifecycle/learning-completions", offline(
                 learningCompletion(UUID.randomUUID(), firstBlock.id(), firstBlock.version(), 0,
@@ -460,7 +460,7 @@ class ReviewLifecycleServiceTests {
                                       String nextStage, boolean mastered, long dueOffsetSeconds,
                                       ReviewLifecycleRating rating) throws Exception {
         var block = knowledgeBlockService.create(owner.userId(), new KnowledgeBlockCommand(
-                subjectId, null, "Fixture " + name, "body", null));
+                subjectId, null, "Fixture " + name, "body"));
         Instant selectedAt = Instant.now().truncatedTo(ChronoUnit.MICROS).minus(1, ChronoUnit.HOURS);
         Instant learnedAt = selectedAt.minus(40, ChronoUnit.DAYS);
         JsonNode learned = postCommand(owner, "/api/reviews/lifecycle/learning-completions", offline(
@@ -483,7 +483,7 @@ class ReviewLifecycleServiceTests {
 
     private ObjectNode fixtureResolutionFlow(Owner owner, UUID subjectId) throws Exception {
         var block = knowledgeBlockService.create(owner.userId(), new KnowledgeBlockCommand(
-                subjectId, null, "Fixture confirmation correction", "body", null));
+                subjectId, null, "Fixture confirmation correction", "body"));
         Instant selectedAt = Instant.now().truncatedTo(ChronoUnit.MICROS).minus(1, ChronoUnit.HOURS);
         Instant learnedAt = selectedAt.minus(40, ChronoUnit.DAYS);
         JsonNode learned = postCommand(owner, "/api/reviews/lifecycle/learning-completions", offline(
@@ -519,7 +519,7 @@ class ReviewLifecycleServiceTests {
 
     private ObjectNode fixtureRelearnFlow(Owner owner, UUID subjectId) throws Exception {
         var block = knowledgeBlockService.create(owner.userId(), new KnowledgeBlockCommand(
-                subjectId, null, "Fixture relearn", "body", null));
+                subjectId, null, "Fixture relearn", "body"));
         Instant selectedAt = Instant.now().truncatedTo(ChronoUnit.MICROS).minus(1, ChronoUnit.HOURS);
         Instant learnedAt = selectedAt.minus(40, ChronoUnit.DAYS);
         JsonNode learned = postCommand(owner, "/api/reviews/lifecycle/learning-completions", offline(
@@ -550,7 +550,7 @@ class ReviewLifecycleServiceTests {
 
     private ObjectNode fixtureReopenFlow(Owner owner, UUID subjectId) throws Exception {
         var block = knowledgeBlockService.create(owner.userId(), new KnowledgeBlockCommand(
-                subjectId, null, "Fixture reopen", "body", null));
+                subjectId, null, "Fixture reopen", "body"));
         Instant selectedAt = Instant.now().truncatedTo(ChronoUnit.MICROS).minus(1, ChronoUnit.HOURS);
         Instant learnedAt = selectedAt.minus(40, ChronoUnit.DAYS);
         JsonNode learned = postCommand(owner, "/api/reviews/lifecycle/learning-completions", offline(
@@ -627,7 +627,7 @@ class ReviewLifecycleServiceTests {
         UUID subjectId = subjectService.create(owner.userId(), new SubjectCommand(
                 "History snapshot subject", null, null, "001")).id();
         var block = knowledgeBlockService.create(owner.userId(), new KnowledgeBlockCommand(
-                subjectId, null, "History snapshot block", "body", null));
+                subjectId, null, "History snapshot block", "body"));
         Instant learnedAt = Instant.now().minus(4, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS);
         JsonNode learned = postCommand(owner, "/api/reviews/lifecycle/learning-completions", offline(
                 learningCompletion(UUID.randomUUID(), block.id(), block.version(), 0, block.content(), null),
@@ -686,7 +686,7 @@ class ReviewLifecycleServiceTests {
         UUID subjectId = subjectService.create(owner.userId(), new SubjectCommand(
                 "Correction subject", null, null, "001")).id();
         var block = knowledgeBlockService.create(owner.userId(), new KnowledgeBlockCommand(
-                subjectId, null, "Correction block", "body", null));
+                subjectId, null, "Correction block", "body"));
         JsonNode learning = postCommand(owner, "/api/reviews/lifecycle/learning-completions",
                 learningCompletion(UUID.randomUUID(), block.id(), block.version(), 0, block.content(), null));
         long initialVersion = learning.path("state").path("version").longValue();
@@ -739,7 +739,7 @@ class ReviewLifecycleServiceTests {
         UUID subjectId = subjectService.create(owner.userId(), new SubjectCommand(
                 "Again subject", null, null, "001")).id();
         var block = knowledgeBlockService.create(owner.userId(), new KnowledgeBlockCommand(
-                subjectId, null, "Again block", "body", null));
+                subjectId, null, "Again block", "body"));
         JsonNode learning = postCommand(owner, "/api/reviews/lifecycle/learning-completions",
                 learningCompletion(UUID.randomUUID(), block.id(), block.version(), 0, block.content(), null));
         UUID reviewId = UUID.randomUUID();
@@ -773,20 +773,20 @@ class ReviewLifecycleServiceTests {
         UUID subjectId = subjectService.create(owner.userId(), new SubjectCommand(
                 "Content subject", null, null, "001")).id();
         var block = knowledgeBlockService.create(owner.userId(), new KnowledgeBlockCommand(
-                subjectId, null, "Content block", "body", null));
+                subjectId, null, "Content block", "body"));
         postCommand(owner, "/api/reviews/lifecycle/learning-completions",
                 learningCompletion(UUID.randomUUID(), block.id(), block.version(), 0, block.content(), null));
         jdbcTemplate.update("update review_states set stable_success_count = 3, mastered = true, next_review_stage = null "
                         + "where user_id = ? and knowledge_block_id = ?", owner.userId(), block.id());
 
         var metadata = knowledgeBlockService.update(owner.userId(), block.id(), block.version(),
-                new KnowledgeBlockCommand(subjectId, null, "Renamed block", "body", null));
+                new KnowledgeBlockCommand(subjectId, null, "Renamed block", "body"));
         JsonNode afterMetadata = history(owner, block.id()).path("state");
         assertThat(afterMetadata.path("mastered").booleanValue()).isTrue();
         assertThat(afterMetadata.path("stableSuccessCount").intValue()).isEqualTo(3);
 
         knowledgeBlockService.update(owner.userId(), block.id(), metadata.version(),
-                new KnowledgeBlockCommand(subjectId, null, "Renamed block", "  new body  ", null));
+                new KnowledgeBlockCommand(subjectId, null, "Renamed block", "  new body  "));
         assertThat(knowledgeBlockService.get(owner.userId(), block.id()).content()).isEqualTo("new body");
         assertThat(jdbcTemplate.queryForObject(
                 "select content_hash from review_states where user_id = ? and knowledge_block_id = ?",
@@ -806,7 +806,7 @@ class ReviewLifecycleServiceTests {
         Owner owner = owner("title-edit-review");
         UUID subjectId = subjectService.create(owner.userId(), new SubjectCommand("Title edit", null, null, "001")).id();
         var block = knowledgeBlockService.create(owner.userId(), new KnowledgeBlockCommand(
-                subjectId, null, "Before title edit", "body", null));
+                subjectId, null, "Before title edit", "body"));
         JsonNode learned = postCommand(owner, "/api/reviews/lifecycle/learning-completions",
                 learningCompletion(UUID.randomUUID(), block.id(), block.version(), 0, block.content(), null));
         UUID reviewId = UUID.randomUUID();
@@ -815,7 +815,7 @@ class ReviewLifecycleServiceTests {
         JsonNode selected = postCommand(owner, "/api/reviews/lifecycle/attempts", select);
         long selectedVersion = selected.path("state").path("version").longValue();
         var renamed = knowledgeBlockService.update(owner.userId(), block.id(), block.version(), new KnowledgeBlockCommand(
-                subjectId, null, "After title edit", block.content(), null));
+                subjectId, null, "After title edit", block.content()));
 
         assertThat(postCommand(owner, "/api/reviews/lifecycle/attempts", select)).isEqualTo(selected);
         String confirmPath = "/api/reviews/lifecycle/attempts/" + reviewId + "/confirmations";
@@ -835,7 +835,7 @@ class ReviewLifecycleServiceTests {
         assertThat(history(owner, block.id()).path("commands").get(2).path("rating").asText()).isEqualTo("HARD");
 
         knowledgeBlockService.update(owner.userId(), block.id(), renamed.version(), new KnowledgeBlockCommand(
-                subjectId, null, renamed.title(), "new body", null));
+                subjectId, null, renamed.title(), "new body"));
         mockMvc.perform(post("/api/reviews/lifecycle/attempts").header("Authorization", owner.authorization())
                         .contentType(MediaType.APPLICATION_JSON).content(objectMapper.writeValueAsString(select)))
                 .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("RESOURCE_VERSION_CONFLICT"));
@@ -847,16 +847,16 @@ class ReviewLifecycleServiceTests {
         UUID subjectId = subjectService.create(owner.userId(), new SubjectCommand("From", null, null, "001")).id();
         UUID destinationId = subjectService.create(owner.userId(), new SubjectCommand("To", null, null, "001")).id();
         var block = knowledgeBlockService.create(owner.userId(), new KnowledgeBlockCommand(
-                subjectId, null, "Moving block", "body", null));
+                subjectId, null, "Moving block", "body"));
         JsonNode learned = postCommand(owner, "/api/reviews/lifecycle/learning-completions",
                 learningCompletion(UUID.randomUUID(), block.id(), block.version(), 0, block.content(), null));
         UUID reviewId = UUID.randomUUID();
         JsonNode selected = postCommand(owner, "/api/reviews/lifecycle/attempts", attempt(UUID.randomUUID(), block.id(),
                 block.version(), learned.path("state").path("version").longValue(), block.content(), reviewId, ReviewLifecycleRating.GOOD));
         var moved = knowledgeBlockService.update(owner.userId(), block.id(), block.version(), new KnowledgeBlockCommand(
-                destinationId, null, block.title(), block.content(), null));
+                destinationId, null, block.title(), block.content()));
         var movedBack = knowledgeBlockService.update(owner.userId(), block.id(), moved.version(), new KnowledgeBlockCommand(
-                subjectId, null, block.title(), block.content(), null));
+                subjectId, null, block.title(), block.content()));
         JsonNode history = history(owner, block.id());
         JsonNode current = history.path("state");
         assertThat(current.path("dueAt")).isEqualTo(selected.path("state").path("dueAt"));
@@ -876,7 +876,7 @@ class ReviewLifecycleServiceTests {
         UUID subjectId = subjectService.create(owner.userId(), new SubjectCommand(
                 "Final subject", null, null, "001")).id();
         var block = knowledgeBlockService.create(owner.userId(), new KnowledgeBlockCommand(
-                subjectId, null, "Final block", "body", null));
+                subjectId, null, "Final block", "body"));
         JsonNode learning = postCommand(owner, "/api/reviews/lifecycle/learning-completions",
                 learningCompletion(UUID.randomUUID(), block.id(), block.version(), 0, block.content(), null));
         Instant lastPractice = Instant.now().minus(31, ChronoUnit.DAYS);
@@ -904,7 +904,7 @@ class ReviewLifecycleServiceTests {
         UUID subjectId = subjectService.create(owner.userId(), new SubjectCommand(
                 "Replay Subject", null, null, "001")).id();
         var block = knowledgeBlockService.create(owner.userId(), new KnowledgeBlockCommand(
-                subjectId, null, "Replay Block", "initial content", null));
+                subjectId, null, "Replay Block", "initial content"));
 
         UUID commandId = UUID.randomUUID();
         var originalRequest = learningCompletion(commandId, block.id(), block.version(), 0, "initial content", null);
@@ -913,7 +913,7 @@ class ReviewLifecycleServiceTests {
 
         // Title-only edit (version bumps while contentHash matches) -> same clientCommandId replays original receipt
         var renamed = knowledgeBlockService.update(owner.userId(), block.id(), block.version(), new KnowledgeBlockCommand(
-                subjectId, null, "Renamed Replay Block", "initial content", null));
+                subjectId, null, "Renamed Replay Block", "initial content"));
         JsonNode replayAfterTitleEdit = postCommand(owner, "/api/reviews/lifecycle/learning-completions",
                 objectMapper.writeValueAsString(originalRequest));
         assertThat(replayAfterTitleEdit.path("commandId")).isEqualTo(initialReceipt.path("commandId"));
@@ -929,7 +929,7 @@ class ReviewLifecycleServiceTests {
 
         // Content edit changes contentHash -> old clientCommandId fails with conflict while block is active
         var edited = knowledgeBlockService.update(owner.userId(), block.id(), renamed.version(), new KnowledgeBlockCommand(
-                subjectId, null, "Renamed Replay Block", "edited content", null));
+                subjectId, null, "Renamed Replay Block", "edited content"));
         mockMvc.perform(post("/api/reviews/lifecycle/learning-completions")
                         .header("Authorization", owner.authorization())
                         .contentType(MediaType.APPLICATION_JSON)

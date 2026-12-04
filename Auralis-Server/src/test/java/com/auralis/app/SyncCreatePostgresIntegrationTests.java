@@ -77,7 +77,6 @@ class SyncCreatePostgresIntegrationTests {
             case KNOWLEDGE_BLOCK -> "knowledge_blocks";
             case TASK -> "tasks";
             case SOURCE -> "sources";
-            case RELATION -> "relations";
             case NOTE -> "notes";
         };
         var row = jdbcTemplate.queryForMap("select * from " + table + " where id = ?", resourceId);
@@ -174,10 +173,6 @@ class SyncCreatePostgresIntegrationTests {
                     .put("scheduledAt", label.equals("original") ? "2026-09-25T08:00:00Z" : "2026-09-25T10:00:00Z");
             case SOURCE -> objectMapper.createObjectNode().put("subjectId", owner.subject().toString())
                     .put("type", "TEXT").put("title", label).put("rawText", label);
-            case RELATION -> objectMapper.createObjectNode().put("sourceType", "SUBJECT")
-                    .put("sourceId", owner.subject().toString()).put("targetType", "SUBJECT")
-                    .put("targetId", owner.target().toString()).put("label", label)
-                    .put("type", label.equals("original") ? "REFERENCES" : "DEPENDS_ON");
             case NOTE -> objectMapper.createObjectNode().put("subjectId", owner.subject().toString())
                     .put("noteKind", "STANDALONE").put("title", label).put("contentMarkdown", label);
         };

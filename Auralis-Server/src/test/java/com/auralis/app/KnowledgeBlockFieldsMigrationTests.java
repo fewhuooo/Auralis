@@ -31,7 +31,7 @@ class KnowledgeBlockFieldsMigrationTests {
         assertThat(columnCount("KNOWLEDGE_BLOCKS", "TAGS")).isEqualTo(1);
         assertThat(columnCount("KNOWLEDGE_BLOCKS", "COLOR_OVERRIDE")).isEqualTo(1);
 
-        Flyway.configure().dataSource(dataSource).load().migrate();
+        Flyway.configure().dataSource(dataSource).target("28").load().migrate();
 
         assertThat(columnCount("KNOWLEDGE_BLOCKS", "SUMMARY")).isZero();
         assertThat(columnCount("KNOWLEDGE_BLOCKS", "TAGS")).isZero();

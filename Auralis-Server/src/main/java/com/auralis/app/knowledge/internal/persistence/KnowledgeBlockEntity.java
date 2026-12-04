@@ -33,9 +33,6 @@ public class KnowledgeBlockEntity {
     @Column(nullable = false, columnDefinition = "TEXT")
     private String content;
 
-    @Column(name = "color_override", length = 32)
-    private String colorOverride;
-
     @Version
     @Column(nullable = false)
     private long version;
@@ -58,15 +55,13 @@ public class KnowledgeBlockEntity {
             UUID subjectId,
             UUID sourceId,
             String title,
-            String content,
-            String colorOverride) {
+            String content) {
         this.id = id;
         this.userId = userId;
         this.subjectId = subjectId;
         this.sourceId = sourceId;
         this.title = title;
         this.content = content;
-        this.colorOverride = colorOverride;
     }
 
     @PrePersist
@@ -90,18 +85,16 @@ public class KnowledgeBlockEntity {
     public UUID getSourceId() { return sourceId; }
     public String getTitle() { return title; }
     public String getContent() { return content; }
-    public String getColorOverride() { return colorOverride; }
     public long getVersion() { return version; }
     public Instant getCreatedAt() { return createdAt; }
     public Instant getUpdatedAt() { return updatedAt; }
     public Instant getDeletedAt() { return deletedAt; }
 
-    public void update(UUID subjectId, UUID sourceId, String title, String content, String colorOverride) {
+    public void update(UUID subjectId, UUID sourceId, String title, String content) {
         this.subjectId = subjectId;
         this.sourceId = sourceId;
         this.title = title;
         this.content = content;
-        this.colorOverride = colorOverride;
     }
 
     public void softDelete() { deletedAt = Instant.now(); }

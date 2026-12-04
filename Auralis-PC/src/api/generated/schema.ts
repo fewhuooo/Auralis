@@ -959,7 +959,7 @@ export interface components {
         MutationRequest: {
             clientMutationId: string;
             /** @enum {string} */
-            resourceType: "SUBJECT" | "SOURCE" | "KNOWLEDGE_BLOCK" | "TASK" | "RELATION" | "NOTE";
+            resourceType: "SUBJECT" | "SOURCE" | "KNOWLEDGE_BLOCK" | "TASK" | "NOTE";
             /** Format: uuid */
             resourceId: string;
             /** @enum {string} */
@@ -981,7 +981,7 @@ export interface components {
             /** @enum {string} */
             decision?: "PROCESSING" | "APPLIED" | "CONFLICT" | "REJECTED";
             /** @enum {string} */
-            resourceType?: "SUBJECT" | "SOURCE" | "KNOWLEDGE_BLOCK" | "TASK" | "RELATION" | "NOTE";
+            resourceType?: "SUBJECT" | "SOURCE" | "KNOWLEDGE_BLOCK" | "TASK" | "NOTE";
             /** Format: uuid */
             resourceId?: string;
             /** @enum {string} */
@@ -1510,27 +1510,27 @@ export interface components {
             empty?: boolean;
             null?: boolean;
             float?: boolean;
-            missingNode?: boolean;
-            object?: boolean;
             container?: boolean;
-            floatingPointNumber?: boolean;
-            /** @enum {string} */
-            nodeType?: "ARRAY" | "BINARY" | "BOOLEAN" | "MISSING" | "NULL" | "NUMBER" | "OBJECT" | "POJO" | "STRING";
-            integralNumber?: boolean;
-            valueNode?: boolean;
-            bigInteger?: boolean;
-            bigDecimal?: boolean;
-            string?: boolean;
+            object?: boolean;
             pojo?: boolean;
-            number?: boolean;
-            binary?: boolean;
+            short?: boolean;
             int?: boolean;
+            long?: boolean;
             double?: boolean;
             /** @deprecated */
             textual?: boolean;
             boolean?: boolean;
-            long?: boolean;
-            short?: boolean;
+            binary?: boolean;
+            string?: boolean;
+            number?: boolean;
+            missingNode?: boolean;
+            floatingPointNumber?: boolean;
+            /** @enum {string} */
+            nodeType?: "ARRAY" | "BINARY" | "BOOLEAN" | "MISSING" | "NULL" | "NUMBER" | "OBJECT" | "POJO" | "STRING";
+            integralNumber?: boolean;
+            bigDecimal?: boolean;
+            bigInteger?: boolean;
+            valueNode?: boolean;
             embeddedValue?: boolean;
         };
         ReadingContext: {
@@ -1685,7 +1685,7 @@ export interface components {
         SnapshotPageResponse: {
             latestCursor?: string;
             /** @enum {string} */
-            resourceType?: "SUBJECT" | "SOURCE" | "KNOWLEDGE_BLOCK" | "TASK" | "RELATION" | "NOTE";
+            resourceType?: "SUBJECT" | "SOURCE" | "KNOWLEDGE_BLOCK" | "TASK" | "NOTE";
             /** @description Page of resource views for resourceType. */
             items?: unknown[];
             nextCursor?: string | null;
@@ -1694,7 +1694,7 @@ export interface components {
         ChangeResponse: {
             cursor?: string;
             /** @enum {string} */
-            resourceType?: "SUBJECT" | "SOURCE" | "KNOWLEDGE_BLOCK" | "TASK" | "RELATION" | "NOTE";
+            resourceType?: "SUBJECT" | "SOURCE" | "KNOWLEDGE_BLOCK" | "TASK" | "NOTE";
             /** Format: uuid */
             resourceId?: string;
             /** @enum {string} */
@@ -1767,7 +1767,6 @@ export interface components {
             sourceId?: string;
             title?: string;
             content?: string;
-            colorOverride?: string;
             /** Format: int64 */
             version?: number;
             /** Format: date-time */
@@ -3059,7 +3058,7 @@ export interface operations {
     snapshotPages: {
         parameters: {
             query: {
-                resourceType: "SUBJECT" | "SOURCE" | "KNOWLEDGE_BLOCK" | "TASK" | "RELATION" | "NOTE";
+                resourceType: "SUBJECT" | "SOURCE" | "KNOWLEDGE_BLOCK" | "TASK" | "NOTE";
                 cursor?: string;
                 limit?: number;
             };

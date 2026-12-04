@@ -3,14 +3,7 @@ package com.auralis.app;
 import com.auralis.app.identity.IdentityService;
 import com.auralis.app.knowledge.KnowledgeBlockService;
 import com.auralis.app.note.NoteService;
-import com.auralis.app.relation.RelationNodeType;
-import com.auralis.app.relation.RelationService;
-import com.auralis.app.relation.internal.persistence.RelationRepository;
-import com.auralis.app.shared.domain.CoreResourceInsert;
-import com.auralis.app.shared.domain.ResourceDeletedEvent;
-import com.auralis.app.shared.domain.ResourceType;
 import com.auralis.app.source.SourceService;
-import com.auralis.app.subject.SubjectLockCoordinator;
 import com.auralis.app.subject.SubjectService;
 import com.auralis.app.sync.ChangeLogService;
 import com.auralis.app.sync.MutationDecision;
@@ -23,7 +16,6 @@ import com.auralis.app.sync.SyncService;
 import com.auralis.app.task.TaskService;
 import org.hibernate.exception.ConstraintViolationException;
 import org.junit.jupiter.api.Test;
-import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DataIntegrityViolationException;
 import tools.jackson.databind.node.JsonNodeFactory;
 
@@ -34,34 +26,9 @@ import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 class Station4BackendUnitTests {
-
-    @Test
-    void relationDeletionQueriesOnlyEndpointMatchedRelations() {
-        RelationRepository repository = mock(RelationRepository.class);
-        RelationService service = new RelationService(
-                repository,
-                mock(CoreResourceInsert.class),
-                mock(IdentityService.class),
-                mock(SubjectLockCoordinator.class),
-                mock(SourceService.class),
-                mock(KnowledgeBlockService.class),
-                mock(TaskService.class),
-                mock(ApplicationEventPublisher.class));
-        UUID userId = UUID.randomUUID();
-        UUID subjectId = UUID.randomUUID();
-        when(repository.findAllActiveForEndpointForUpdateOrderByIdAsc(userId, RelationNodeType.SUBJECT, subjectId))
-                .thenReturn(List.of());
-
-        service.onResourceDeleted(new ResourceDeletedEvent(userId, ResourceType.SUBJECT, subjectId));
-
-        verify(repository).findAllActiveForEndpointForUpdateOrderByIdAsc(userId, RelationNodeType.SUBJECT, subjectId);
-        verifyNoMoreInteractions(repository);
-    }
 
     @Test
     void syncPushRecordsRejectionOnDataIntegrityViolationWithoutAbortingBatch() {
@@ -75,8 +42,7 @@ class Station4BackendUnitTests {
                 mock(SourceService.class),
                 mock(KnowledgeBlockService.class),
                 mock(NoteService.class),
-                mock(TaskService.class),
-                mock(RelationService.class));
+                mock(TaskService.class));
 
         UUID userId = UUID.randomUUID();
         UUID deviceId = UUID.randomUUID();
@@ -119,8 +85,7 @@ class Station4BackendUnitTests {
                 mock(SourceService.class),
                 mock(KnowledgeBlockService.class),
                 mock(NoteService.class),
-                mock(TaskService.class),
-                mock(RelationService.class));
+                mock(TaskService.class));
 
         UUID userId = UUID.randomUUID();
         UUID deviceId = UUID.randomUUID();

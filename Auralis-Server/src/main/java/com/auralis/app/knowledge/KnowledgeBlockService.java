@@ -64,7 +64,6 @@ public class KnowledgeBlockService {
         }
         String title = required(command.title(), "title", 240);
         String content = required(command.content(), "content");
-        String colorOverride = normalizedColorOverride(command.colorOverride());
         List<UUID> ownerSubjectIds = new ArrayList<>();
         ownerSubjectIds.add(command.subjectId());
         UUID sourceSubjectId = command.sourceId() == null
@@ -74,7 +73,7 @@ public class KnowledgeBlockService {
         validateSource(userId, command.sourceId(), sourceSubjectId);
         KnowledgeBlockView result = view(resourceInsert.insert("knowledge_blocks", new KnowledgeBlockEntity(
                 blockId, userId, command.subjectId(), command.sourceId(), title,
-                content, colorOverride)));
+                content)));
         publishChange(userId, result, "CREATE");
         return result;
     }
@@ -143,8 +142,7 @@ public class KnowledgeBlockService {
         return view(block);
     }
 
-    @Transactional(readOnly = true, noRollbackFor = DomainException.class)
-    public UUID ownerSubjectIdForMutation(UUID userId, UUID id) {
+    private UUID ownerSubjectIdForMutation(UUID userId, UUID id) {
         return knowledgeBlockRepository.findSubjectIdByIdAndUserId(id, userId)
                 .orElseThrow(() -> new DomainException("RESOURCE_NOT_FOUND", "Knowledge block was not found"));
     }
@@ -156,7 +154,6 @@ public class KnowledgeBlockService {
         }
         String title = required(command.title(), "title", 240);
         String content = required(command.content(), "content");
-        String colorOverride = normalizedColorOverride(command.colorOverride());
         var currentLinks = knowledgeBlockRepository.findMutationLinks(id, userId)
                 .orElseThrow(() -> new DomainException("RESOURCE_NOT_FOUND", "Knowledge block was not found"));
         UUID currentSubjectId = currentLinks.getSubjectId();
@@ -183,7 +180,7 @@ public class KnowledgeBlockService {
         }
         boolean contentChanged = !entity.getContent().equals(content);
         entity.update(command.subjectId(), command.sourceId(), title,
-                content, colorOverride);
+                content);
         KnowledgeBlockView result = view(knowledgeBlockRepository.saveAndFlush(entity));
         if (contentChanged) {
             eventPublisher.publishEvent(new KnowledgeBlockContentChangedEvent(
@@ -287,17 +284,6 @@ public class KnowledgeBlockService {
         return trimmed;
     }
 
-    private String normalizedColorOverride(String value) {
-        if (value == null) {
-            return null;
-        }
-        String trimmed = value.trim();
-        if (trimmed.length() > 32) {
-            throw new DomainException("VALIDATION_FAILED", "colorOverride must be at most 32 characters");
-        }
-        return trimmed;
-    }
-
     private void validateSource(UUID userId, UUID sourceId, UUID expectedSubjectId) {
         if (sourceId != null) {
             sourceService.requireActiveSourceForMutation(userId, sourceId, expectedSubjectId);
@@ -307,7 +293,7 @@ public class KnowledgeBlockService {
     private KnowledgeBlockView view(KnowledgeBlockEntity entity) {
         return new KnowledgeBlockView(
                 entity.getId(), entity.getSubjectId(), entity.getSourceId(), entity.getTitle(),
-                entity.getContent(), entity.getColorOverride(), entity.getVersion(),
+                entity.getContent(), entity.getVersion(),
                 entity.getCreatedAt(), entity.getUpdatedAt(), entity.getDeletedAt());
     }
 
