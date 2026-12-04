@@ -1,15 +1,16 @@
-use reqwest::blocking::{Body, Client};
+use crate::document_upload::{await_or_cancel, CancelSignal};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, CONTENT_LENGTH, HOST};
+use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufReader, Cursor, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufReader, Cursor, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tauri::{ipc::Response, AppHandle};
+use tauri::{ipc::Response, AppHandle, State};
 
 const ASSETS_DIR: &str = "assets";
 const LOCKS_DIR: &str = "asset-locks";
@@ -102,7 +103,7 @@ pub struct ReconcileLocalAssetsCommand {
     pub known_local_asset_ids: Vec<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalAssetUploadPutCommand {
     pub user_scope: String,
@@ -147,6 +148,73 @@ struct LocalAssetReadResult {
     frame: Vec<u8>,
 }
 
+struct ActiveLocalAssetUpload {
+    attempt_id: u64,
+    signal: Arc<CancelSignal>,
+}
+
+#[derive(Default)]
+pub struct LocalAssetUploadState {
+    next_attempt_id: AtomicU64,
+    active: Mutex<HashMap<String, ActiveLocalAssetUpload>>,
+}
+
+impl LocalAssetUploadState {
+    fn register(&self, local_asset_id: &str) -> Result<(u64, Arc<CancelSignal>), String> {
+        let mut active = self
+            .active
+            .lock()
+            .map_err(|_| "LOCAL_ASSET_UPLOAD_STATE_LOCK_FAILED".to_string())?;
+        if let Some(previous) = active.remove(local_asset_id) {
+            previous.signal.cancel();
+        }
+        let attempt_id = self.next_attempt_id.fetch_add(1, Ordering::SeqCst) + 1;
+        let signal = Arc::new(CancelSignal::new());
+        active.insert(
+            local_asset_id.to_string(),
+            ActiveLocalAssetUpload {
+                attempt_id,
+                signal: signal.clone(),
+            },
+        );
+        Ok((attempt_id, signal))
+    }
+
+    pub fn cancel(&self, local_asset_id: &str) -> Result<(), String> {
+        let active = self
+            .active
+            .lock()
+            .map_err(|_| "LOCAL_ASSET_UPLOAD_STATE_LOCK_FAILED".to_string())?;
+        if let Some(entry) = active.get(local_asset_id) {
+            entry.signal.cancel();
+        }
+        Ok(())
+    }
+
+    fn finish(&self, local_asset_id: &str, attempt_id: u64) {
+        if let Ok(mut active) = self.active.lock() {
+            if active
+                .get(local_asset_id)
+                .is_some_and(|entry| entry.attempt_id == attempt_id)
+            {
+                active.remove(local_asset_id);
+            }
+        }
+    }
+}
+
+struct LocalAssetUploadGuard<'a> {
+    state: &'a LocalAssetUploadState,
+    local_asset_id: String,
+    attempt_id: u64,
+}
+
+impl Drop for LocalAssetUploadGuard<'_> {
+    fn drop(&mut self) {
+        self.state.finish(&self.local_asset_id, self.attempt_id);
+    }
+}
+
 #[derive(Default)]
 struct UploadMetrics {
     bytes: u64,
@@ -157,10 +225,17 @@ struct UploadMetrics {
 struct HashingReader<R> {
     inner: R,
     metrics: Arc<Mutex<UploadMetrics>>,
+    cancelled: Arc<AtomicBool>,
 }
 
 impl<R: Read> Read for HashingReader<R> {
     fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
+        if self.cancelled.load(Ordering::SeqCst) {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "LOCAL_ASSET_UPLOAD_CANCELLED",
+            ));
+        }
         let count = match self.inner.read(output) {
             Ok(count) => count,
             Err(error) => {
@@ -170,6 +245,12 @@ impl<R: Read> Read for HashingReader<R> {
                 return Err(error);
             }
         };
+        if self.cancelled.load(Ordering::SeqCst) {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "LOCAL_ASSET_UPLOAD_CANCELLED",
+            ));
+        }
         if count > 0 {
             let mut metrics = self
                 .metrics
@@ -582,12 +663,35 @@ fn unique_managed_content_path(
     Ok(path)
 }
 
+#[cfg(test)]
 fn upload_managed_asset(
     root: &Path,
     command: &LocalAssetUploadPutCommand,
 ) -> Result<LocalAssetUploadPutReceipt, String> {
-    let url = validate_upload_command(command)?;
-    let headers = build_upload_headers(command)?;
+    upload_managed_asset_with_cancel(root, command, Arc::new(AtomicBool::new(false)))
+}
+
+#[cfg(test)]
+fn upload_managed_asset_with_cancel(
+    root: &Path,
+    command: &LocalAssetUploadPutCommand,
+    cancelled: Arc<AtomicBool>,
+) -> Result<LocalAssetUploadPutReceipt, String> {
+    tauri::async_runtime::block_on(upload_managed_asset_async(
+        root.to_path_buf(),
+        command.clone(),
+        Arc::new(CancelSignal::from_flag(cancelled)),
+    ))
+}
+
+fn read_verified_asset_upload_bytes(
+    root: &Path,
+    command: &LocalAssetUploadPutCommand,
+    cancelled: Arc<AtomicBool>,
+) -> Result<(Vec<u8>, u64, String), String> {
+    if cancelled.load(Ordering::SeqCst) {
+        return Err("LOCAL_ASSET_UPLOAD_CANCELLED".to_string());
+    }
     let _scope = existing_asset_scope(root, &command.user_scope)?
         .ok_or_else(|| "LOCAL_ASSET_FILE_MISSING".to_string())?;
     let lock_path = asset_lock_path(root, &command.user_scope, &command.local_asset_id)?;
@@ -603,43 +707,94 @@ fn upload_managed_asset(
     if metadata.len() > MAX_LOCAL_ASSET_BYTES {
         return Err("LOCAL_ASSET_SIZE_LIMIT".to_string());
     }
-    let mut reader = BufReader::new(file);
-    let (size, hash) = sha256_reader(&mut reader)?;
-    validate_expected(size, &hash, command.expected_size, &command.expected_sha256)?;
-    reader
-        .seek(SeekFrom::Start(0))
-        .map_err(|_| "LOCAL_ASSET_READ_FAILED".to_string())?;
-
     let metrics = Arc::new(Mutex::new(UploadMetrics::default()));
-    let body = Body::sized(
-        HashingReader {
-            inner: reader,
-            metrics: metrics.clone(),
-        },
-        command.expected_size,
+    let mut reader = HashingReader {
+        inner: BufReader::new(file).take(MAX_LOCAL_ASSET_BYTES + 1),
+        metrics: metrics.clone(),
+        cancelled: cancelled.clone(),
+    };
+    let mut payload = Vec::with_capacity(
+        metadata
+            .len()
+            .min(command.expected_size)
+            .min(MAX_LOCAL_ASSET_BYTES) as usize,
     );
-    let response = Client::builder()
+    let read_result = reader.read_to_end(&mut payload);
+    // Drop reader and advisory lock before network I/O so reset/delete never hits
+    // LOCAL_ASSET_BUSY or Windows sharing violations when an upload is cancelled.
+    drop(reader);
+    drop(_lock);
+    if let Err(error) = read_result {
+        if cancelled.load(Ordering::SeqCst) || error.to_string() == "LOCAL_ASSET_UPLOAD_CANCELLED" {
+            return Err("LOCAL_ASSET_UPLOAD_CANCELLED".to_string());
+        }
+        let read_failed = metrics
+            .lock()
+            .map(|metrics| metrics.read_failed)
+            .unwrap_or(true);
+        return Err(if read_failed {
+            "LOCAL_ASSET_READ_FAILED".to_string()
+        } else {
+            "LOCAL_ASSET_UPLOAD_FAILED".to_string()
+        });
+    }
+    if cancelled.load(Ordering::SeqCst) {
+        return Err("LOCAL_ASSET_UPLOAD_CANCELLED".to_string());
+    }
+    let metrics = metrics
+        .lock()
+        .map_err(|_| "LOCAL_ASSET_UPLOAD_METRICS_FAILED".to_string())?;
+    let payload_sha256 = hex::encode(metrics.hash.clone().finalize());
+    validate_expected(
+        metrics.bytes,
+        &payload_sha256,
+        command.expected_size,
+        &command.expected_sha256,
+    )?;
+    Ok((payload, metrics.bytes, payload_sha256))
+}
+
+async fn upload_managed_asset_async(
+    root: PathBuf,
+    command: LocalAssetUploadPutCommand,
+    signal: Arc<CancelSignal>,
+) -> Result<LocalAssetUploadPutReceipt, String> {
+    let url = validate_upload_command(&command)?;
+    let headers = build_upload_headers(&command)?;
+    if signal.is_cancelled() {
+        return Err("LOCAL_ASSET_UPLOAD_CANCELLED".to_string());
+    }
+    let read_command = command.clone();
+    let read_cancelled = signal.flag();
+    let (payload, bytes_sent, payload_sha256) = tauri::async_runtime::spawn_blocking(move || {
+        read_verified_asset_upload_bytes(&root, &read_command, read_cancelled)
+    })
+    .await
+    .map_err(|_| "LOCAL_ASSET_UPLOAD_TASK_JOIN_FAILED".to_string())??;
+    if signal.is_cancelled() {
+        return Err("LOCAL_ASSET_UPLOAD_CANCELLED".to_string());
+    }
+    let client = Client::builder()
         .timeout(Duration::from_secs(300))
         .redirect(reqwest::redirect::Policy::none())
         .build()
-        .map_err(|_| "LOCAL_ASSET_UPLOAD_CLIENT_FAILED".to_string())?
-        .put(url)
-        .headers(headers)
-        .body(body)
-        .send()
-        .map_err(|error| {
-            let read_failed = metrics
-                .lock()
-                .map(|metrics| metrics.read_failed)
-                .unwrap_or(true);
-            if read_failed {
-                "LOCAL_ASSET_READ_FAILED".to_string()
-            } else if error.is_timeout() || error.is_connect() || error.is_body() {
-                "LOCAL_ASSET_UPLOAD_RETRYABLE".to_string()
-            } else {
-                "LOCAL_ASSET_UPLOAD_FAILED".to_string()
-            }
-        })?;
+        .map_err(|_| "LOCAL_ASSET_UPLOAD_CLIENT_FAILED".to_string())?;
+    let response = await_or_cancel(&signal, "LOCAL_ASSET_UPLOAD_CANCELLED", async move {
+        client
+            .put(url)
+            .headers(headers)
+            .body(payload)
+            .send()
+            .await
+            .map_err(|error| {
+                if error.is_timeout() || error.is_connect() || error.is_body() {
+                    "LOCAL_ASSET_UPLOAD_RETRYABLE".to_string()
+                } else {
+                    "LOCAL_ASSET_UPLOAD_FAILED".to_string()
+                }
+            })
+    })
+    .await?;
     let status = response.status().as_u16();
     if response.status().is_redirection() {
         return Err("LOCAL_ASSET_UPLOAD_REDIRECT_REJECTED".to_string());
@@ -653,18 +808,9 @@ fn upload_managed_asset(
     if !response.status().is_success() {
         return Err(format!("LOCAL_ASSET_UPLOAD_FAILED:{status}"));
     }
-    let metrics = metrics
-        .lock()
-        .map_err(|_| "LOCAL_ASSET_UPLOAD_METRICS_FAILED".to_string())?;
-    let payload_sha256 = hex::encode(metrics.hash.clone().finalize());
-    if metrics.bytes != command.expected_size
-        || !payload_sha256.eq_ignore_ascii_case(&command.expected_sha256)
-    {
-        return Err("LOCAL_ASSET_UPLOAD_PAYLOAD_MISMATCH".to_string());
-    }
     Ok(LocalAssetUploadPutReceipt {
         status,
-        bytes_sent: metrics.bytes,
+        bytes_sent,
         payload_sha256,
     })
 }
@@ -1300,11 +1446,24 @@ pub async fn read_local_asset_bytes(
 pub async fn local_asset_upload_put(
     command: LocalAssetUploadPutCommand,
     app: AppHandle,
+    upload_state: State<'_, LocalAssetUploadState>,
 ) -> Result<LocalAssetUploadPutReceipt, String> {
+    let (attempt_id, signal) = upload_state.register(&command.local_asset_id)?;
+    let _guard = LocalAssetUploadGuard {
+        state: upload_state.inner(),
+        local_asset_id: command.local_asset_id.clone(),
+        attempt_id,
+    };
     let root = crate::local_database::canonical_app_data_dir(&app)?;
-    tauri::async_runtime::spawn_blocking(move || upload_managed_asset(&root, &command))
-        .await
-        .map_err(|_| "LOCAL_ASSET_UPLOAD_TASK_JOIN_FAILED".to_string())?
+    upload_managed_asset_async(root, command, signal).await
+}
+
+#[tauri::command]
+pub fn local_asset_upload_cancel(
+    local_asset_id: String,
+    upload_state: State<'_, LocalAssetUploadState>,
+) -> Result<(), String> {
+    upload_state.cancel(&local_asset_id)
 }
 
 #[tauri::command]
@@ -2413,5 +2572,86 @@ mod tests {
         assert!(!root.path().join("assets/user-a/.asset-a.lock").exists());
         assert!(root.path().join("asset-locks/user-a/.asset-a.lock").exists());
         drop(held_lock);
+    }
+
+    #[test]
+    fn local_asset_upload_state_and_hashing_reader_abort_cleanly() {
+        let state = LocalAssetUploadState::default();
+        let (attempt_id, signal) = state.register("asset-abort-1").unwrap();
+        let cancelled = signal.flag();
+        assert!(!cancelled.load(Ordering::SeqCst));
+        state.cancel("asset-abort-1").unwrap();
+        assert!(cancelled.load(Ordering::SeqCst));
+
+        let metrics = Arc::new(Mutex::new(UploadMetrics::default()));
+        let mut reader = HashingReader {
+            inner: Cursor::new(b"asset bytes".to_vec()),
+            metrics,
+            cancelled: cancelled.clone(),
+        };
+        let mut buf = [0u8; 8];
+        let err = reader.read(&mut buf).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Interrupted);
+        assert_eq!(err.to_string(), "LOCAL_ASSET_UPLOAD_CANCELLED");
+
+        let root = TempRoot::new();
+        let contents = b"cancel before send";
+        prepare_managed_asset(&root, contents);
+        let cmd = upload_command("http://127.0.0.1:9/upload".to_string(), contents);
+        assert_eq!(
+            upload_managed_asset_with_cancel(root.path(), &cmd, cancelled).unwrap_err(),
+            "LOCAL_ASSET_UPLOAD_CANCELLED"
+        );
+        state.finish("asset-abort-1", attempt_id);
+        assert!(state.active.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn local_asset_upload_cancel_aborts_hung_transfer_and_releases_lock_immediately() {
+        use std::sync::mpsc;
+        use std::time::Instant;
+
+        let root = TempRoot::new();
+        let contents = b"hung transfer payload";
+        prepare_managed_asset(&root, contents);
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let (request_seen_tx, request_seen_rx) = mpsc::channel();
+        let (release_server_tx, release_server_rx) = mpsc::channel();
+        let server_thread = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buffer = [0_u8; 4096];
+            let _ = stream.read(&mut buffer);
+            let _ = request_seen_tx.send(());
+            let _ = release_server_rx.recv_timeout(Duration::from_secs(5));
+        });
+
+        let state = Arc::new(LocalAssetUploadState::default());
+        let (attempt_id, signal) = state.register("asset-a").unwrap();
+        let cancel_state = state.clone();
+        let cancel_thread = thread::spawn(move || {
+            request_seen_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            cancel_state.cancel("asset-a").unwrap();
+        });
+
+        let cmd = upload_command(format!("http://{address}/upload"), contents);
+        let started = Instant::now();
+        let err = tauri::async_runtime::block_on(upload_managed_asset_async(
+            root.path().to_path_buf(),
+            cmd,
+            signal,
+        ))
+        .unwrap_err();
+
+        assert_eq!(err, "LOCAL_ASSET_UPLOAD_CANCELLED");
+        assert!(started.elapsed() < Duration::from_secs(2));
+        delete_file(root.path(), "user-a", "device-a", "asset-a", "pdf").unwrap();
+
+        state.finish("asset-a", attempt_id);
+        assert!(state.active.lock().unwrap().is_empty());
+        let _ = release_server_tx.send(());
+        let _ = cancel_thread.join();
+        let _ = server_thread.join();
     }
 }

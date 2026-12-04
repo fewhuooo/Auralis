@@ -121,6 +121,7 @@ struct PackageBuilder {
     cache_id: String,
     store: DocumentCacheStore,
     header: CacheHeader,
+    _staging_lease: PlaintextStagingLease,
     temp_path: PathBuf,
     encoder: Option<GzEncoder<File>>,
     plain_text_hash: Sha256,
@@ -156,14 +157,15 @@ impl PackageBuilder {
         {
             return Err("DOCUMENT_PACKAGE_METADATA_INVALID".to_string());
         }
-        let final_path = store.cache_path(&cache_id)?;
-        let temp_path = final_path.with_extension("gzip.tmp");
-        let file =
-            File::create(&temp_path).map_err(|e| format!("DOCUMENT_PACKAGE_TEMP_FAILED: {e}"))?;
+        let (staging_lease, file) = store
+            .create_plaintext_staging_file("server", &cache_id)
+            .map_err(|_| "DOCUMENT_PACKAGE_TEMP_FAILED".to_string())?;
+        let temp_path = staging_lease.path().to_path_buf();
         let mut builder = Self {
             cache_id,
             store,
             header: header.into_cache_header(),
+            _staging_lease: staging_lease,
             temp_path,
             encoder: Some(GzEncoder::new(file, Compression::default())),
             plain_text_hash: Sha256::new(),
@@ -946,6 +948,38 @@ impl DocumentPackagerState {
         self.store()?.open_decrypted_reader(cache_id, scope)
     }
 
+    pub fn abort_server_package(&self, package_id: &str) -> Result<(), String> {
+        let mut packages = self
+            .packages
+            .lock()
+            .map_err(|_| "DOCUMENT_PACKAGE_LOCK_FAILED".to_string())?;
+        match packages.get(package_id) {
+            None => Ok(()),
+            Some(PendingPackage::Server(_)) => {
+                packages.remove(package_id);
+                Ok(())
+            }
+            Some(PendingPackage::Local(_)) => Err("DOCUMENT_PACKAGE_KIND_MISMATCH".to_string()),
+        }
+    }
+
+    pub fn abort_local_package(&self, package_id: &str) -> Result<(), String> {
+        let mut packages = self
+            .packages
+            .lock()
+            .map_err(|_| "DOCUMENT_PACKAGE_LOCK_FAILED".to_string())?;
+        match packages.get(package_id) {
+            None => Ok(()),
+            Some(PendingPackage::Local(_)) => {
+                packages.remove(package_id);
+                Ok(())
+            }
+            Some(PendingPackage::Server(_)) => {
+                Err("DOCUMENT_LOCAL_PACKAGE_KIND_MISMATCH".to_string())
+            }
+        }
+    }
+
     #[cfg(test)]
     fn for_test(root: PathBuf, _key: [u8; 32]) -> Self {
         Self {
@@ -1020,6 +1054,14 @@ pub fn document_package_finish(
 }
 
 #[tauri::command]
+pub fn document_package_abort(
+    package_id: String,
+    state: State<'_, DocumentPackagerState>,
+) -> Result<(), String> {
+    state.abort_server_package(&package_id)
+}
+
+#[tauri::command]
 pub fn document_local_package_begin(
     header: LocalPackageHeader,
     state: State<'_, DocumentPackagerState>,
@@ -1069,6 +1111,14 @@ pub fn document_local_package_finish(
         PendingPackage::Local(builder) => builder.finish(),
         PendingPackage::Server(_) => Err("DOCUMENT_LOCAL_PACKAGE_KIND_MISMATCH".to_string()),
     }
+}
+
+#[tauri::command]
+pub fn document_local_package_abort(
+    package_id: String,
+    state: State<'_, DocumentPackagerState>,
+) -> Result<(), String> {
+    state.abort_local_package(&package_id)
 }
 
 #[tauri::command]
@@ -1445,6 +1495,58 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(actual, fixture);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn packager_abort_removes_server_and_local_entries_and_staging_temp_files_idempotently() {
+        let root = temp_root();
+        let state = DocumentPackagerState::for_test(root.join("cache"), [8u8; 32]);
+        let store = state.local_store_for_test();
+
+        let server_builder = PackageBuilder::begin(
+            store.clone(),
+            "pkg-abort-server".to_string(),
+            header(),
+        )
+        .unwrap();
+        let server_temp_path = server_builder.temp_path.clone();
+        assert!(server_temp_path
+            .file_name()
+            .and_then(|v| v.to_str())
+            .is_some_and(|name| name.starts_with(".document-staging-server-")));
+        assert!(server_temp_path.exists());
+
+        let local_builder = LocalPackageBuilder::begin(
+            store,
+            "local-abort-1".to_string(),
+            local_header(),
+        )
+        .unwrap();
+        let local_temp_path = local_builder.temp_path.clone();
+        assert!(local_temp_path.exists());
+
+        {
+            let mut packages = state.packages.lock().unwrap();
+            packages.insert(
+                "pkg-abort-server".to_string(),
+                PendingPackage::Server(server_builder),
+            );
+            packages.insert(
+                "local-abort-1".to_string(),
+                PendingPackage::Local(local_builder),
+            );
+        }
+
+        state.abort_server_package("pkg-abort-server").unwrap();
+        assert!(!server_temp_path.exists());
+        state.abort_server_package("pkg-abort-server").unwrap();
+
+        state.abort_local_package("local-abort-1").unwrap();
+        assert!(!local_temp_path.exists());
+        state.abort_local_package("local-abort-1").unwrap();
+
+        assert!(state.packages.lock().unwrap().is_empty());
         let _ = fs::remove_dir_all(root);
     }
 }

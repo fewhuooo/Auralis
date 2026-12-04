@@ -3609,3 +3609,462 @@ test('useSyncStore.resetOfflineData stops document runtime before wiping assets,
   setLocale('ja');
   assert.match(syncStore.reviewSyncError, /復習同期プロトコル v2/);
 });
+
+test('performRefresh preserves rotated refresh token when sync scope is invalidated mid-refresh without logout (A7)', async () => {
+  const { setActivePinia, createPinia } = await import('pinia');
+  const { useAuthStore } = await import('../src/store/useAuthStore.ts');
+  const { default: requestInstance, SyncScopeChangedError } = await import('../src/api/request.ts');
+  setActivePinia(createPinia());
+  const authStore = useAuthStore();
+  authStore.setSession({
+    user: { id: 'user-reset-mid-refresh', email: 'reset-mid-refresh@example.test', hasAvatar: false },
+    tokens: { accessToken: 'access-old', refreshToken: 'refresh-old' },
+    sessionId: 'session-old',
+    serverDeviceId: 'device-reset-mid-refresh',
+  });
+
+  let syncEpoch = 1;
+  const syncScope = {
+    key: Symbol('sync-epoch-reset'),
+    isCurrent: () => syncEpoch === 1,
+  };
+  const refreshStarted = createDeferred();
+  const releaseRefresh = createDeferred();
+  const observedTokens = [];
+  const originalAdapter = activeRequestAdapter;
+  activeRequestAdapter = async (config) => {
+    if (config.url === '/api/auth/refresh') {
+      assert.equal(requestPayload(config).refreshToken, 'refresh-old');
+      refreshStarted.resolve();
+      return releaseRefresh.promise;
+    }
+    if (config.url === '/api/sync/push') {
+      return Promise.reject(axiosUnauthorized(config));
+    }
+    if (config.url === '/api/subjects') {
+      observedTokens.push(requestAuthorization(config));
+      return axiosResponse(config, []);
+    }
+    return axiosResponse(config);
+  };
+
+  try {
+    const syncPushPromise = useSyncApi.pushChanges(
+      { serverDeviceId: 'device-reset-mid-refresh', mutations: [] },
+      syncScope,
+    );
+    await waitForSignal(refreshStarted.promise, 'refresh to start for sync scope');
+    syncEpoch += 1;
+    releaseRefresh.resolve(axiosResponse({ url: '/api/auth/refresh' }, {
+      tokens: { accessToken: 'access-rotated', refreshToken: 'refresh-rotated' },
+      sessionId: 'session-rotated',
+    }));
+
+    await assert.rejects(syncPushPromise, (err) => err instanceof SyncScopeChangedError);
+    assert.equal(authStore.token, 'access-rotated');
+    assert.equal(authStore.refreshToken, 'refresh-rotated');
+    assert.equal(authStore.isAuthenticated, true);
+
+    await requestInstance.get('/api/subjects');
+    assert.deepEqual(observedTokens, ['Bearer access-rotated']);
+  } finally {
+    releaseRefresh.resolve(axiosResponse({ url: '/api/auth/refresh' }, {
+      tokens: { accessToken: 'access-rotated', refreshToken: 'refresh-rotated' },
+      sessionId: 'session-rotated',
+    }));
+    activeRequestAdapter = originalAdapter;
+  }
+});
+
+test('runSyncCycle converges SUBJECT UPDATE CONFLICT and NOTE DELETE RESOURCE_VERSION_CONFLICT cleanly (A8)', async () => {
+  const { LocalRepository } = await import('../src/services/localRepository.ts');
+  const { runSyncCycle } = await import('../src/services/syncCycle.ts');
+  const sql = await createTestSqlDatabase();
+  try {
+    const repository = new LocalRepository('subj-note-conflict-user', 'subj-note-conflict-device', {
+      sql,
+      now: () => '2026-11-19T02:00:00Z',
+    });
+    await repository.saveCursor('cursor-sn-1', false);
+
+    await repository.upsert('SUBJECT', 'subj-conflict', {
+      id: 'subj-conflict',
+      name: 'Original Subject',
+      description: 'Orig',
+      iconKey: 'book',
+      version: 2,
+    }, { version: 2, syncStatus: 'synced' });
+    await repository.commitMutation({
+      resourceType: 'SUBJECT',
+      resourceId: 'subj-conflict',
+      value: {
+        id: 'subj-conflict',
+        name: 'Local Rename',
+        description: 'Local',
+        iconKey: 'book',
+        version: 2,
+      },
+      version: 2,
+      deletedAt: null,
+      expectedLocalVersion: 2,
+      requireActiveResource: true,
+      mutation: {
+        clientMutationId: 'm-subj-conflict',
+        resourceType: 'SUBJECT',
+        resourceId: 'subj-conflict',
+        mutationType: 'UPDATE',
+        baseVersion: 2,
+        payload: { name: 'Local Rename', baseVersion: 2 },
+      },
+    });
+
+    await repository.upsert('NOTE', 'note-del-conflict', {
+      id: 'note-del-conflict',
+      subjectId: 'subj-conflict',
+      sourceId: null,
+      noteKind: 'STANDALONE',
+      title: 'Existing Note',
+      contentMarkdown: 'orig',
+      version: 3,
+      deletedAt: null,
+    }, { version: 3, syncStatus: 'synced' });
+    await repository.commitMutation({
+      resourceType: 'NOTE',
+      resourceId: 'note-del-conflict',
+      value: {
+        id: 'note-del-conflict',
+        subjectId: 'subj-conflict',
+        sourceId: null,
+        noteKind: 'STANDALONE',
+        title: 'Existing Note',
+        contentMarkdown: 'orig',
+        version: 3,
+        deletedAt: '2026-11-19T01:30:00Z',
+      },
+      version: 3,
+      deletedAt: '2026-11-19T01:30:00Z',
+      expectedLocalVersion: 3,
+      requireActiveResource: true,
+      mutation: {
+        clientMutationId: 'm-note-del-conflict',
+        resourceType: 'NOTE',
+        resourceId: 'note-del-conflict',
+        mutationType: 'DELETE',
+        baseVersion: 3,
+        payload: { baseVersion: 3 },
+      },
+    });
+
+    const serverSubject = {
+      id: 'subj-conflict',
+      name: 'Remote Subject v5',
+      description: 'Remote wins',
+      iconKey: 'book',
+      version: 5,
+      deletedAt: null,
+    };
+    const serverNote = {
+      id: 'note-del-conflict',
+      subjectId: 'subj-conflict',
+      sourceId: null,
+      noteKind: 'STANDALONE',
+      title: 'Server Restored Note v4',
+      contentMarkdown: 'updated remote body',
+      version: 4,
+      deletedAt: null,
+    };
+
+    const result = await runSyncCycle({
+      repository,
+      serverDeviceId: 'subj-note-conflict-device',
+      api: {
+        async pushChanges() {
+          return {
+            results: [
+              {
+                clientMutationId: 'm-subj-conflict',
+                decision: 'CONFLICT',
+                resourceType: 'SUBJECT',
+                resourceId: 'subj-conflict',
+                mutationType: 'UPDATE',
+                code: 'RESOURCE_VERSION_CONFLICT',
+                current: serverSubject,
+              },
+              {
+                clientMutationId: 'm-note-del-conflict',
+                decision: 'CONFLICT',
+                resourceType: 'NOTE',
+                resourceId: 'note-del-conflict',
+                mutationType: 'DELETE',
+                code: 'RESOURCE_VERSION_CONFLICT',
+                current: serverNote,
+              },
+            ],
+          };
+        },
+        async pullChanges() {
+          return {
+            changes: [{
+              cursor: 'cursor-sn-2',
+              resourceType: 'NOTE',
+              resourceId: 'note-del-conflict',
+              mutationType: 'UPDATE',
+              version: 4,
+              deletedAt: null,
+              payload: serverNote,
+            }],
+            nextCursor: 'cursor-sn-2',
+            hasMore: false,
+            resetRequired: false,
+          };
+        },
+      },
+    });
+
+    assert.equal(result.syncError ?? null, null);
+    assert.deepEqual(await repository.listUnresolved(), []);
+    const storedSubj = await repository.read('SUBJECT', 'subj-conflict');
+    assert.equal(storedSubj.version, 5);
+    assert.equal(storedSubj.syncStatus, 'synced');
+    assert.equal(storedSubj.value.name, 'Remote Subject v5');
+
+  const storedNote = await repository.read('NOTE', 'note-del-conflict');
+    assert.equal(storedNote.version, 4);
+    assert.equal(storedNote.deletedAt, null);
+    assert.equal(storedNote.syncStatus, 'synced');
+    assert.equal(storedNote.value.title, 'Server Restored Note v4');
+  } finally {
+    sql.close();
+  }
+});
+
+test('useSyncStore.resetOfflineData cancels active asset queue before native purge and deletes job & local-parsed caches (A11)', async (t) => {
+  const { createPinia, disposePinia, setActivePinia } = await import('pinia');
+  const { useAuthStore } = await import('../src/store/useAuthStore.ts');
+  const { useSyncStore } = await import('../src/store/useSyncStore.ts');
+  const { LocalAssetService } = await import('../src/services/localAssetService.ts');
+  const { LocalSourceDraftService } = await import('../src/services/localSourceDraftService.ts');
+  const { getOrCreateLocalAssetSyncQueue } = await import('../src/services/localAssetSyncQueue.ts');
+  const {
+    getDocumentProcessingJobRepository,
+    getLocalAssetRepository,
+    getLocalParsedDocumentRepository,
+    getLocalRepository,
+  } = await import('../src/services/localDb.ts');
+
+  const pinia = createPinia();
+  const storageMap = new Map();
+  const originalAdapter = activeRequestAdapter;
+  const originalUploadAssetToRemote = LocalAssetService.prototype.uploadAssetToRemote;
+  const originalPurgeNative = LocalAssetService.prototype.purgeNativeAssetsForReset;
+  const originalStorageDesc = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const originalNavigatorDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const originalWindowDesc = Object.getOwnPropertyDescriptor(globalThis, 'window');
+
+  t.after(() => {
+    LocalAssetService.prototype.uploadAssetToRemote = originalUploadAssetToRemote;
+    LocalAssetService.prototype.purgeNativeAssetsForReset = originalPurgeNative;
+    activeRequestAdapter = originalAdapter;
+    disposePinia(pinia);
+    if (originalWindowDesc) Object.defineProperty(globalThis, 'window', originalWindowDesc);
+    else delete globalThis.window;
+    if (originalStorageDesc) Object.defineProperty(globalThis, 'localStorage', originalStorageDesc);
+    else delete globalThis.localStorage;
+    if (originalNavigatorDesc) Object.defineProperty(globalThis, 'navigator', originalNavigatorDesc);
+    else delete globalThis.navigator;
+  });
+
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (key) => storageMap.get(String(key)) ?? null,
+      setItem: (key, value) => storageMap.set(String(key), String(value)),
+      removeItem: (key) => storageMap.delete(String(key)),
+      clear: () => storageMap.clear(),
+      key: (index) => [...storageMap.keys()][index] ?? null,
+      get length() { return storageMap.size; },
+    },
+  });
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    get: () => ({ onLine: false }),
+  });
+
+  setActivePinia(pinia);
+  const userId = `reset-a11-user-${Date.now()}`;
+  const deviceId = `reset-a11-dev-${Date.now()}`;
+  useAuthStore().setSession({
+    user: { id: userId, email: 'reset-a11@example.test' },
+    tokens: { accessToken: 'tok-a11', refreshToken: 'ref-a11' },
+    sessionId: 'sess-a11',
+    serverDeviceId: deviceId,
+  });
+
+  const assetRepo = await getLocalAssetRepository(userId, deviceId);
+  const localRepo = await getLocalRepository(userId, deviceId);
+  const jobRepo = await getDocumentProcessingJobRepository(userId, deviceId);
+  const parsedRepo = await getLocalParsedDocumentRepository(userId, deviceId);
+
+  const sha = 'd'.repeat(64);
+  await assetRepo.createAssetFile({
+    localAssetId: 'la-a11-1',
+    originalName: 'a11.pdf',
+    mimeType: 'application/pdf',
+    sizeBytes: 256,
+    sha256: sha,
+    state: 'READY_LOCAL',
+  });
+  await assetRepo.enqueueSyncJob('la-a11-1');
+
+  await jobRepo.create({ jobId: 'job-a11-1', sourceId: 'src-a11-1', ingestionRevision: 'rev-a11-1' });
+  await jobRepo.transition('job-a11-1', 'EXTRACTING');
+  await jobRepo.transition('job-a11-1', 'PACKAGING', {
+    payloadCacheId: 'srv-cache-job-a11',
+    payloadReceipt: {
+      cacheId: 'srv-cache-job-a11',
+      envelopeVersion: 1,
+      chunkCount: 1,
+      encryptedBytes: 64,
+      plainTextSha256: sha,
+      payloadSha256: sha,
+      payloadBytes: 32,
+      payloadFormat: 'parsed-document-v1',
+      sourceAssetSha256: sha,
+      parserId: 'p',
+      parserVersion: '1',
+      normalizationVersion: '1',
+      ocrModelVersion: null,
+    },
+  });
+
+  await parsedRepo.create({
+    localSourceId: 'loc-src-a11',
+    localContentRevision: 'loc-rev-a11',
+    localAssetId: 'la-a11-1',
+    sourceAssetSha256: sha,
+    parserId: 'p',
+    parserVersion: '1',
+    normalizationVersion: '1',
+  });
+  await parsedRepo.updatePhase('loc-src-a11', 'loc-rev-a11', 'EXTRACTING');
+  await parsedRepo.updatePhase('loc-src-a11', 'loc-rev-a11', 'LOCAL_PARSED_READY', {
+    localCacheId: 'loc-cache-a11',
+    localReceipt: {
+      cacheId: 'loc-cache-a11',
+      envelopeVersion: 1,
+      chunkCount: 1,
+      encryptedBytes: 64,
+      plainTextSha256: sha,
+      payloadSha256: sha,
+      payloadBytes: 32,
+      localSourceId: 'loc-src-a11',
+      localContentRevision: 'loc-rev-a11',
+      sourceAssetSha256: sha,
+      payloadFormat: 'parsed-document-local-v1',
+      parserId: 'p',
+      parserVersion: '1',
+      normalizationVersion: '1',
+      ocrModelVersion: null,
+    },
+  });
+  await parsedRepo.updatePhase('loc-src-a11', 'loc-rev-a11', 'WAITING_SERVER_REVISION');
+  await parsedRepo.bindServerRevision({
+    localSourceId: 'loc-src-a11',
+    localContentRevision: 'loc-rev-a11',
+    serverSourceId: 'src-a11-1',
+    serverIngestionRevision: 'rev-a11-2',
+    sourceAssetSha256: sha,
+  });
+  await parsedRepo.updatePhase('loc-src-a11', 'loc-rev-a11', 'REPACKAGING');
+  await parsedRepo.updatePhase('loc-src-a11', 'loc-rev-a11', 'UPLOADING', {
+    serverCacheId: 'srv-cache-parsed-a11',
+    serverReceipt: {
+      cacheId: 'srv-cache-parsed-a11',
+      envelopeVersion: 1,
+      chunkCount: 1,
+      encryptedBytes: 64,
+      plainTextSha256: sha,
+      payloadSha256: sha,
+      payloadBytes: 32,
+      payloadFormat: 'parsed-document-v1',
+      sourceAssetSha256: sha,
+      parserId: 'p',
+      parserVersion: '1',
+      normalizationVersion: '1',
+      ocrModelVersion: null,
+    },
+  });
+
+  const events = [];
+  let releaseUploadCancel;
+  const uploadStarted = createDeferred();
+  const uploadBlocked = new Promise((_, reject) => {
+    releaseUploadCancel = () => reject(new Error('LOCAL_ASSET_UPLOAD_CANCELLED'));
+  });
+  const deletedServerCaches = [];
+  const deletedLocalCaches = [];
+
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    value: {
+      __TAURI_INTERNALS__: {
+        invoke: async (cmd, args) => {
+          events.push(`invoke:${cmd}`);
+          if (cmd === 'local_asset_upload_cancel' && args?.localAssetId === 'la-a11-1') {
+            releaseUploadCancel();
+          } else if (cmd === 'document_cache_delete') {
+            deletedServerCaches.push(args.cacheId);
+          } else if (cmd === 'document_local_cache_delete') {
+            deletedLocalCaches.push(args.cacheId);
+          } else if (cmd === 'reconcile_local_assets') {
+            return { files: [], removedStagingFiles: 0, quarantinedFiles: [] };
+          }
+          return undefined;
+        },
+      },
+      localStorage: globalThis.localStorage,
+      addEventListener() {},
+      removeEventListener() {},
+      dispatchEvent() { return true },
+    },
+  });
+
+  LocalAssetService.prototype.uploadAssetToRemote = async () => {
+    uploadStarted.resolve();
+    try {
+      await uploadBlocked;
+    } finally {
+      events.push('upload:unwound');
+    }
+  };
+  LocalAssetService.prototype.purgeNativeAssetsForReset = async (ids) => {
+    events.push(`purgeNative:${ids.join(',')}`);
+  };
+
+  const queue = await getOrCreateLocalAssetSyncQueue({
+    assetRepository: assetRepo,
+    assetService: new LocalAssetService(assetRepo),
+    draftService: new LocalSourceDraftService(assetRepo, localRepo),
+    api: {
+      async createUploadIntent() {
+        return { assetId: 'srv-a11-1', uploadStatus: 'UPLOADING', uploadUrl: 'https://storage.example/up', headers: {} };
+      },
+      async uploadToObjectStorage() {},
+      async completeUpload() { return {}; },
+    },
+    wakeOnOnline: false,
+  });
+  const queueRun = queue.processQueue();
+  await waitForSignal(uploadStarted.promise, 'asset upload to enter remote PUT');
+
+  await useSyncStore().resetOfflineData();
+  await queueRun;
+
+  const cancelIdx = events.indexOf('invoke:local_asset_upload_cancel');
+  const unwoundIdx = events.indexOf('upload:unwound');
+  const purgeIdx = events.indexOf('purgeNative:la-a11-1');
+  assert.ok(cancelIdx >= 0 && unwoundIdx > cancelIdx && purgeIdx > unwoundIdx,
+    `Expected cancel -> unwound -> purge order, got ${JSON.stringify(events)}`);
+  assert.deepEqual(deletedServerCaches.sort(), ['srv-cache-job-a11', 'srv-cache-parsed-a11']);
+  assert.deepEqual(deletedLocalCaches, ['loc-cache-a11']);
+});

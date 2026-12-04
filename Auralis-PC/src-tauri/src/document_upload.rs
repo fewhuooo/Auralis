@@ -1,13 +1,19 @@
 use crate::document_cache::{CacheScope, DecryptedCacheReader};
 use crate::document_packager::DocumentPackagerState;
-use reqwest::blocking::{Body, Client};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, CONTENT_LENGTH};
+use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
+    future::Future,
     io::{self, Read},
-    sync::{Arc, Mutex},
+    pin::pin,
+    sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc, Mutex,
+    },
+    task::{Poll, Waker},
     time::Duration,
 };
 use tauri::State;
@@ -40,6 +46,145 @@ pub struct DocumentUploadPutReceipt {
     pub payload_sha256: String,
 }
 
+pub(crate) struct CancelSignal {
+    cancelled: Arc<AtomicBool>,
+    waker: Mutex<Option<Waker>>,
+}
+
+impl CancelSignal {
+    pub(crate) fn new() -> Self {
+        Self {
+            cancelled: Arc::new(AtomicBool::new(false)),
+            waker: Mutex::new(None),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_flag(cancelled: Arc<AtomicBool>) -> Self {
+        Self {
+            cancelled,
+            waker: Mutex::new(None),
+        }
+    }
+
+    pub(crate) fn flag(&self) -> Arc<AtomicBool> {
+        self.cancelled.clone()
+    }
+
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+        if let Ok(mut waker) = self.waker.lock() {
+            if let Some(waker) = waker.take() {
+                waker.wake();
+            }
+        }
+    }
+}
+
+pub(crate) async fn await_or_cancel<F, T>(
+    signal: &Arc<CancelSignal>,
+    cancel_error: &'static str,
+    future: F,
+) -> Result<T, String>
+where
+    F: Future<Output = Result<T, String>>,
+{
+    let mut future = pin!(future);
+    std::future::poll_fn(|cx| {
+        if signal.is_cancelled() {
+            return Poll::Ready(Err(cancel_error.to_string()));
+        }
+        if let Ok(mut waker) = signal.waker.lock() {
+            *waker = Some(cx.waker().clone());
+        }
+        // Re-check after registering the waker to close lost-wakeup races.
+        if signal.is_cancelled() {
+            return Poll::Ready(Err(cancel_error.to_string()));
+        }
+        match future.as_mut().poll(cx) {
+            Poll::Ready(result) => {
+                if let Ok(mut waker) = signal.waker.lock() {
+                    waker.take();
+                }
+                Poll::Ready(result)
+            }
+            Poll::Pending => Poll::Pending,
+        }
+    })
+    .await
+}
+
+struct ActiveDocumentUpload {
+    attempt_id: u64,
+    signal: Arc<CancelSignal>,
+}
+
+#[derive(Default)]
+pub struct DocumentUploadState {
+    next_attempt_id: AtomicU64,
+    active: Mutex<HashMap<String, ActiveDocumentUpload>>,
+}
+
+impl DocumentUploadState {
+    fn register(&self, job_id: &str) -> Result<(u64, Arc<CancelSignal>), String> {
+        let mut active = self
+            .active
+            .lock()
+            .map_err(|_| "DOCUMENT_UPLOAD_STATE_LOCK_FAILED".to_string())?;
+        if let Some(previous) = active.remove(job_id) {
+            previous.signal.cancel();
+        }
+        let attempt_id = self.next_attempt_id.fetch_add(1, Ordering::SeqCst) + 1;
+        let signal = Arc::new(CancelSignal::new());
+        active.insert(
+            job_id.to_string(),
+            ActiveDocumentUpload {
+                attempt_id,
+                signal: signal.clone(),
+            },
+        );
+        Ok((attempt_id, signal))
+    }
+
+    pub fn cancel(&self, job_id: &str) -> Result<(), String> {
+        let active = self
+            .active
+            .lock()
+            .map_err(|_| "DOCUMENT_UPLOAD_STATE_LOCK_FAILED".to_string())?;
+        if let Some(entry) = active.get(job_id) {
+            entry.signal.cancel();
+        }
+        Ok(())
+    }
+
+    fn finish(&self, job_id: &str, attempt_id: u64) {
+        if let Ok(mut active) = self.active.lock() {
+            if active
+                .get(job_id)
+                .is_some_and(|entry| entry.attempt_id == attempt_id)
+            {
+                active.remove(job_id);
+            }
+        }
+    }
+}
+
+struct ActiveUploadGuard<'a> {
+    state: &'a DocumentUploadState,
+    job_id: String,
+    attempt_id: u64,
+}
+
+impl Drop for ActiveUploadGuard<'_> {
+    fn drop(&mut self) {
+        self.state.finish(&self.job_id, self.attempt_id);
+    }
+}
+
 #[derive(Default)]
 struct UploadMetrics {
     bytes: u64,
@@ -50,10 +195,17 @@ struct UploadMetrics {
 struct HashingReader<R> {
     inner: R,
     metrics: Arc<Mutex<UploadMetrics>>,
+    cancelled: Arc<AtomicBool>,
 }
 
 impl<R: Read> Read for HashingReader<R> {
     fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
+        if self.cancelled.load(Ordering::SeqCst) {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "DOCUMENT_UPLOAD_CANCELLED",
+            ));
+        }
         let count = match self.inner.read(output) {
             Ok(count) => count,
             Err(error) => {
@@ -63,6 +215,12 @@ impl<R: Read> Read for HashingReader<R> {
                 return Err(error);
             }
         };
+        if self.cancelled.load(Ordering::SeqCst) {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "DOCUMENT_UPLOAD_CANCELLED",
+            ));
+        }
         if count > 0 {
             let mut metrics = self
                 .metrics
@@ -352,8 +510,16 @@ fn format_upload_error_diagnostics(flags: &str, summary: &str, causes: &str) -> 
 pub async fn document_upload_put(
     request: DocumentUploadPutRequest,
     state: State<'_, DocumentPackagerState>,
+    upload_state: State<'_, DocumentUploadState>,
 ) -> Result<DocumentUploadPutReceipt, String> {
     validate_request(&request)?;
+    let headers = build_headers(&request)?;
+    let (attempt_id, signal) = upload_state.register(&request.job_id)?;
+    let _guard = ActiveUploadGuard {
+        state: upload_state.inner(),
+        job_id: request.job_id.clone(),
+        attempt_id,
+    };
     let scope = CacheScope {
         user_id: request.user_id.clone(),
         server_device_id: request.server_device_id.clone(),
@@ -362,54 +528,110 @@ pub async fn document_upload_put(
         ingestion_revision: request.ingestion_revision.clone(),
     };
     let reader = state.open_decrypted_reader(&request.cache_id, &scope)?;
-    tauri::async_runtime::spawn_blocking(move || execute_document_upload_put(request, reader))
-        .await
-        .map_err(|_| "DOCUMENT_UPLOAD_TASK_JOIN_FAILED".to_string())?
+    execute_document_upload_put_with_signal(request, headers, reader, signal).await
 }
 
-fn execute_document_upload_put(
-    request: DocumentUploadPutRequest,
+#[tauri::command]
+pub fn document_upload_cancel(
+    job_id: String,
+    upload_state: State<'_, DocumentUploadState>,
+) -> Result<(), String> {
+    upload_state.cancel(&job_id)
+}
+
+fn read_verified_cache_payload(
     reader: DecryptedCacheReader,
-) -> Result<DocumentUploadPutReceipt, String> {
+    expected_size: u64,
+    expected_payload_sha256: &str,
+    cancelled: Arc<AtomicBool>,
+) -> Result<(Vec<u8>, u64, String), String> {
+    if cancelled.load(Ordering::SeqCst) {
+        return Err("DOCUMENT_UPLOAD_CANCELLED".to_string());
+    }
     let metrics = Arc::new(Mutex::new(UploadMetrics::default()));
-    let body = Body::sized(
-        HashingReader {
-            inner: reader,
-            metrics: metrics.clone(),
-        },
-        request.expected_size,
-    );
-    let response = Client::builder()
+    let mut hashing_reader = HashingReader {
+        inner: reader,
+        metrics: metrics.clone(),
+        cancelled: cancelled.clone(),
+    };
+    let mut payload = Vec::with_capacity(expected_size.min(4 * 1024 * 1024) as usize);
+    let read_result = (&mut hashing_reader)
+        .take(expected_size.saturating_add(1))
+        .read_to_end(&mut payload);
+    // Explicitly close DecryptedCacheReader before returning so Windows delete calls
+    // never race an open cache handle during cancellation or post-upload cleanup.
+    drop(hashing_reader);
+    if let Err(error) = read_result {
+        if cancelled.load(Ordering::SeqCst) || error.to_string() == "DOCUMENT_UPLOAD_CANCELLED" {
+            return Err("DOCUMENT_UPLOAD_CANCELLED".to_string());
+        }
+        eprintln!("[Document Upload] Cache read failed: {error}");
+        return Err("CACHE_READ_FAILED".to_string());
+    }
+    if cancelled.load(Ordering::SeqCst) {
+        return Err("DOCUMENT_UPLOAD_CANCELLED".to_string());
+    }
+    let metrics = metrics
+        .lock()
+        .map_err(|_| "UPLOAD_METRICS_LOCK_FAILED".to_string())?;
+    let payload_sha256 = hex::encode(metrics.hash.clone().finalize());
+    if metrics.bytes != expected_size || !payload_sha256.eq_ignore_ascii_case(expected_payload_sha256)
+    {
+        return Err("DOCUMENT_UPLOAD_PAYLOAD_MISMATCH".to_string());
+    }
+    Ok((payload, metrics.bytes, payload_sha256))
+}
+
+async fn execute_document_upload_put_with_signal(
+    request: DocumentUploadPutRequest,
+    headers: HeaderMap,
+    reader: DecryptedCacheReader,
+    signal: Arc<CancelSignal>,
+) -> Result<DocumentUploadPutReceipt, String> {
+    let expected_size = request.expected_size;
+    let expected_sha256 = request.expected_payload_sha256.clone();
+    let reader_cancelled = signal.flag();
+    let (payload, bytes_sent, payload_sha256) = tauri::async_runtime::spawn_blocking(move || {
+        read_verified_cache_payload(reader, expected_size, &expected_sha256, reader_cancelled)
+    })
+    .await
+    .map_err(|_| "DOCUMENT_UPLOAD_TASK_JOIN_FAILED".to_string())??;
+    if signal.is_cancelled() {
+        return Err("DOCUMENT_UPLOAD_CANCELLED".to_string());
+    }
+    let client = Client::builder()
         .timeout(Duration::from_secs(300))
         .build()
         .map_err(|error| {
             let code = upload_client_error_code();
             eprintln!("[Document Upload] HTTP client setup failed: {code} ({error})");
             code.to_string()
-        })?
-        .put(&request.upload_url)
-        .headers(build_headers(&request)?)
-        .body(body)
-        .send()
-        .map_err(|error| {
-            let cache_read_failed = metrics
-                .lock()
-                .map(|metrics| metrics.error.is_some())
-                .unwrap_or(false);
-            let code = upload_transport_error_code(
-                cache_read_failed,
-                error.is_timeout(),
-                error.is_connect(),
-                error.is_body(),
-            );
-            let flags = upload_error_flags(&error);
-            let without_url = error.without_url();
-            let summary = sanitize_upload_error_summary(&without_url.to_string());
-            let causes = sanitize_upload_error_source_chain(&without_url);
-            let diagnostics = format_upload_error_diagnostics(&flags, &summary, &causes);
-            eprintln!("[Document Upload] PUT failed: {code} {diagnostics}");
-            code.to_string()
         })?;
+    let upload_url = request.upload_url;
+    let response = await_or_cancel(&signal, "DOCUMENT_UPLOAD_CANCELLED", async move {
+        client
+            .put(&upload_url)
+            .headers(headers)
+            .body(payload)
+            .send()
+            .await
+            .map_err(|error| {
+                let code = upload_transport_error_code(
+                    false,
+                    error.is_timeout(),
+                    error.is_connect(),
+                    error.is_body(),
+                );
+                let flags = upload_error_flags(&error);
+                let without_url = error.without_url();
+                let summary = sanitize_upload_error_summary(&without_url.to_string());
+                let causes = sanitize_upload_error_source_chain(&without_url);
+                let diagnostics = format_upload_error_diagnostics(&flags, &summary, &causes);
+                eprintln!("[Document Upload] PUT failed: {code} {diagnostics}");
+                code.to_string()
+            })
+    })
+    .await?;
     let status = response.status().as_u16();
     if status == 401 || status == 403 {
         return Err("DOCUMENT_UPLOAD_INTENT_EXPIRED".to_string());
@@ -420,18 +642,9 @@ fn execute_document_upload_put(
     if !response.status().is_success() {
         return Err(format!("DOCUMENT_UPLOAD_FAILED:{status}"));
     }
-    let metrics = metrics
-        .lock()
-        .map_err(|_| "UPLOAD_METRICS_LOCK_FAILED".to_string())?;
-    let payload_sha256 = hex::encode(metrics.hash.clone().finalize());
-    if metrics.bytes != request.expected_size
-        || !payload_sha256.eq_ignore_ascii_case(&request.expected_payload_sha256)
-    {
-        return Err("DOCUMENT_UPLOAD_PAYLOAD_MISMATCH".to_string());
-    }
     Ok(DocumentUploadPutReceipt {
         status,
-        bytes_sent: metrics.bytes,
+        bytes_sent,
         payload_sha256,
     })
 }
@@ -481,6 +694,7 @@ mod tests {
         let mut reader = HashingReader {
             inner: Cursor::new(b"test".to_vec()),
             metrics: metrics.clone(),
+            cancelled: Arc::new(AtomicBool::new(false)),
         };
         let mut output = Vec::new();
         reader.read_to_end(&mut output).unwrap();
@@ -618,5 +832,118 @@ mod tests {
 
         assert!(diagnostics.len() <= MAX_UPLOAD_ERROR_DIAGNOSTICS_BYTES);
         assert!(diagnostics.starts_with("flags=request,builder summary="));
+    }
+
+    #[test]
+    fn hashing_reader_aborts_immediately_when_cancelled() {
+        let metrics = Arc::new(Mutex::new(UploadMetrics::default()));
+        let cancelled = Arc::new(AtomicBool::new(true));
+        let mut reader = HashingReader {
+            inner: io::Cursor::new(b"hello world".to_vec()),
+            metrics,
+            cancelled,
+        };
+        let mut buf = [0u8; 8];
+        let err = reader.read(&mut buf).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Interrupted);
+        assert_eq!(err.to_string(), "DOCUMENT_UPLOAD_CANCELLED");
+    }
+
+    #[test]
+    fn document_upload_state_cancel_aborts_hung_transfer_and_allows_immediate_cache_delete() {
+        use crate::document_cache::{CacheHeader, DocumentCacheStore, CACHE_SCHEMA_VERSION};
+        use flate2::{write::GzEncoder, Compression};
+        use std::io::Write;
+        use std::net::TcpListener;
+        use std::sync::mpsc;
+        use std::thread;
+        use std::time::Instant;
+
+        let root = std::env::temp_dir().join(format!("auralis-doc-cancel-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let gzip_path = root.join("payload.gz");
+        {
+            let file = std::fs::File::create(&gzip_path).unwrap();
+            let mut encoder = GzEncoder::new(file, Compression::default());
+            encoder.write_all(b"parsed document cancel body").unwrap();
+            encoder.finish().unwrap();
+        }
+        let store = DocumentCacheStore::new(root.join("cache"), [11u8; 32]).unwrap();
+        let receipt = store
+            .encrypt_gzip_file(
+                "cache-hung-1",
+                &CacheHeader {
+                    schema_version: CACHE_SCHEMA_VERSION,
+                    user_id: "user-1".to_string(),
+                    server_device_id: "device-1".to_string(),
+                    source_id: "source-1".to_string(),
+                    job_id: "job-hung-1".to_string(),
+                    ingestion_revision: "rev-1".to_string(),
+                    parser_version: "parser-v1".to_string(),
+                    payload_format: Some("parsed-document-v1".to_string()),
+                    source_asset_sha256: Some("a".repeat(64)),
+                    parser_id: Some("parser".to_string()),
+                    normalization_version: Some("n1".to_string()),
+                    ocr_model_version: None,
+                    plain_text_sha256: None,
+                },
+                &gzip_path,
+                [12u8; 32],
+            )
+            .unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (request_seen_tx, request_seen_rx) = mpsc::channel();
+        let (release_server_tx, release_server_rx) = mpsc::channel();
+        let server_thread = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf);
+            let _ = request_seen_tx.send(());
+            let _ = release_server_rx.recv_timeout(Duration::from_secs(5));
+        });
+
+        let upload_state = Arc::new(DocumentUploadState::default());
+        let (attempt_id, signal) = upload_state.register("job-hung-1").unwrap();
+        let cancel_state = upload_state.clone();
+        let cancel_thread = thread::spawn(move || {
+            request_seen_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            cancel_state.cancel("job-hung-1").unwrap();
+        });
+
+        let scope = CacheScope {
+            user_id: "user-1".to_string(),
+            server_device_id: "device-1".to_string(),
+            source_id: "source-1".to_string(),
+            job_id: "job-hung-1".to_string(),
+            ingestion_revision: "rev-1".to_string(),
+        };
+        let reader = store.open_decrypted_reader("cache-hung-1", &scope).unwrap();
+        let mut req = request();
+        req.upload_url = format!("http://{addr}/upload");
+        req.cache_id = "cache-hung-1".to_string();
+        req.job_id = "job-hung-1".to_string();
+        req.expected_size = receipt.payload_bytes;
+        req.expected_payload_sha256 = receipt.payload_sha256;
+        let headers = build_headers(&req).unwrap();
+
+        let started = Instant::now();
+        let err = tauri::async_runtime::block_on(execute_document_upload_put_with_signal(
+            req, headers, reader, signal,
+        ))
+        .unwrap_err();
+        assert_eq!(err, "DOCUMENT_UPLOAD_CANCELLED");
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert_eq!(store.delete("cache-hung-1"), Ok(true));
+        assert!(!store.cache_path("cache-hung-1").unwrap().exists());
+
+        upload_state.finish("job-hung-1", attempt_id);
+        assert!(upload_state.active.lock().unwrap().is_empty());
+        let _ = release_server_tx.send(());
+        let _ = cancel_thread.join();
+        let _ = server_thread.join();
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

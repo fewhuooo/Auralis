@@ -1,7 +1,9 @@
 import {
+  documentLocalCacheDelete,
   documentLocalPackageBegin,
   documentLocalPackageAppend,
   documentLocalPackageFinish,
+  documentLocalPackageAbort,
   isLocalCacheReceiptV1,
   type LocalCacheReceipt,
   type LocalPackageHeader,
@@ -61,6 +63,7 @@ export interface LocalParsedDocumentCoordinatorOptions {
     bytes: Uint8Array
   }>
   packager?: LocalPackagerAdapter
+  deleteLocalCache?: (cacheId: string) => Promise<void>
   parserFactory: (record: LocalParsedDocumentRecord, file: File) => Promise<LocalParser> | LocalParser
   maxAutomaticRetries?: number
 }
@@ -70,6 +73,7 @@ export class LocalParsedDocumentCoordinator {
   private readonly localAssetService?: LocalAssetService
   private readonly readAssetBytes?: LocalParsedDocumentCoordinatorOptions['readAssetBytes']
   private readonly packager: LocalPackagerAdapter
+  private readonly deleteLocalCache: (cacheId: string) => Promise<void>
   private readonly parserFactory: LocalParsedDocumentCoordinatorOptions['parserFactory']
   private readonly maxAutomaticRetries: number
   private readonly active = new Map<string, Promise<LocalParsedDocumentRecord>>()
@@ -84,7 +88,11 @@ export class LocalParsedDocumentCoordinator {
       begin: documentLocalPackageBegin,
       append: documentLocalPackageAppend,
       finish: documentLocalPackageFinish,
+      abort: documentLocalPackageAbort,
     }
+    this.deleteLocalCache = options.deleteLocalCache ?? (async (cacheId: string) => {
+      await documentLocalCacheDelete(cacheId)
+    })
     this.parserFactory = options.parserFactory
     this.maxAutomaticRetries = options.maxAutomaticRetries ?? MAX_AUTOMATIC_RETRIES
   }
@@ -110,6 +118,19 @@ export class LocalParsedDocumentCoordinator {
 
   async cancel(localSourceId: string): Promise<void> {
     this.cancelled.add(localSourceId)
+  }
+
+  async cancelAndWait(localSourceId: string): Promise<void> {
+    this.cancelled.add(localSourceId)
+    const matchingTasks: Promise<LocalParsedDocumentRecord>[] = []
+    for (const [key, task] of this.active.entries()) {
+      if (this.activeSourceIds.get(key) === localSourceId) {
+        matchingTasks.push(task)
+      }
+    }
+    if (matchingTasks.length > 0) {
+      await Promise.allSettled(matchingTasks)
+    }
   }
 
   async cancelAllActive(): Promise<void> {
@@ -309,7 +330,11 @@ export class LocalParsedDocumentCoordinator {
 
         this.assertNotCancelled(input.localSourceId)
         const localReceipt = await this.packager.finish(packageId)
-        this.assertNotCancelled(input.localSourceId)
+        packageId = null
+        if (this.cancelled.has(input.localSourceId)) {
+          await this.deleteLocalCache(localReceipt.cacheId).catch(() => undefined)
+          throw new Error('DOCUMENT_CANCELLED')
+        }
 
         const receiptRecord = { ...record, localCacheId: localReceipt.cacheId }
         if (!this.receiptMatchesRecord(localReceipt, receiptRecord)) {
@@ -349,12 +374,15 @@ export class LocalParsedDocumentCoordinator {
         }
 
         if (this.isCancelled(input.localSourceId, error)) {
-          record = await this.repository.markFailed(
-            record.localSourceId,
-            record.localContentRevision,
-            'DOCUMENT_CANCELLED',
-            'Cancelled by the user',
-          )
+          const existing = await this.repository.get(record.localSourceId, record.localContentRevision)
+          if (existing) {
+            record = await this.repository.markFailed(
+              record.localSourceId,
+              record.localContentRevision,
+              'DOCUMENT_CANCELLED',
+              'Cancelled by the user',
+            )
+          }
           return record
         }
 

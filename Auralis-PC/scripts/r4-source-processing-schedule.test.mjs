@@ -878,3 +878,53 @@ test('READY source legally converges same-revision FAILED_LOCAL and PAUSED_NETWO
     }
   }
 })
+
+test('SourceJobScheduler.discard awaits upload.cancel & cancelJob before deleting cache and cancelAllActive drains upload (A13)', async () => {
+  const events = []
+  let releaseUploadCancel
+  const uploadCancelBlocked = new Promise((resolve) => { releaseUploadCancel = resolve })
+  const repository = createRepository([{
+    jobId: 'job-discard-1', userId: 'user-1', serverDeviceId: 'device-1', sourceId: 'source-discard-1',
+    ingestionRevision: 'revision-1', phase: 'UPLOADING', attempt: 0,
+    checkpoint: { pageNumber: 1, blockOrdinal: 1 }, payloadCacheId: 'cache-discard-1', payloadReceipt: { ...receipt, cacheId: 'cache-discard-1' },
+    errorCode: null, errorDetail: null, createdAt: '2026-08-24', updatedAt: '2026-08-24',
+  }])
+
+  let cancelAllCalled = 0
+  const scheduler = new SourceJobScheduler({
+    repository,
+    sourceApi: { async get() { return source({ id: 'source-discard-1' }) } },
+    upload: {
+      async upload() { return { status: 'ACCEPTED' } },
+      async cancel(jobId) {
+        events.push(`upload.cancel:${jobId}`)
+        await uploadCancelBlocked
+      },
+      async cancelAllActive() { cancelAllCalled += 1 },
+    },
+    cancelJob: async (jobId) => { events.push(`cancelJob:${jobId}`) },
+    discardPreparedInput: async (jobId) => { events.push(`discardInput:${jobId}`) },
+    deleteCache: async (cacheId) => { events.push(`deleteCache:${cacheId}`) },
+    downloadAsset: async () => ({ file: { name: 'a.pdf', size: 1 } }),
+    hashFile: async () => 'f'.repeat(64),
+    prepareInput: async () => {},
+    runJob: async () => {},
+  })
+
+  const discardPromise = scheduler.discard('source-discard-1')
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  assert.deepEqual(events, ['upload.cancel:job-discard-1'], 'must wait for upload cancellation before cache deletion')
+
+  releaseUploadCancel()
+  await discardPromise
+  assert.deepEqual(events, [
+    'upload.cancel:job-discard-1',
+    'cancelJob:job-discard-1',
+    'discardInput:job-discard-1',
+    'deleteCache:cache-discard-1',
+  ])
+  assert.equal(await repository.get('job-discard-1'), null)
+
+  await scheduler.cancelAllActive()
+  assert.equal(cancelAllCalled, 1)
+})

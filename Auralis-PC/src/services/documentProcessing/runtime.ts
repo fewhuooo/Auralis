@@ -1,9 +1,12 @@
 import {
   documentCacheDelete,
   documentLocalCacheDelete,
+  documentPackageAbort,
   documentPackageAppend,
   documentPackageBegin,
   documentPackageFinish,
+  documentUploadCancel,
+  isTauriEnvironment,
   ocrWarmup,
 } from '@/api/tauri'
 import { e2ee } from '@/api/e2ee'
@@ -505,15 +508,20 @@ export class DocumentProcessingRuntime {
       begin: documentPackageBegin,
       append: documentPackageAppend,
       finish: documentPackageFinish,
+      abort: documentPackageAbort,
     }
     const parserInputs = this.parserInputs
     const runner = new DocumentJobRunner({
       repository,
       packager,
       parserFactory: async (job) => this.createParser(job, parserInputs),
+      deleteCache: async (cacheId) => { await documentCacheDelete(cacheId) },
     })
     const upload = new ParsedDocumentUploadCoordinator({
       repository,
+      cancelPut: async (jobId) => {
+        if (isTauriEnvironment()) await documentUploadCancel(jobId)
+      },
       onCompleteAccepted: () => {
         useSyncStore().requestBackgroundSync('read')
       },
@@ -544,7 +552,7 @@ export class DocumentProcessingRuntime {
           ocrModelVersion: 'PP-OCRv6-small',
         })
       },
-      cancelJob: (jobId) => runner.cancel(jobId),
+      cancelJob: (jobId) => runner.cancelAndWait(jobId),
       discardPreparedInput: (jobId) => { parserInputs.delete(jobId) },
       deleteCache: async (cacheId) => { await documentCacheDelete(cacheId) },
       deleteLocalCache: async (cacheId) => { await documentLocalCacheDelete(cacheId) },

@@ -3,7 +3,13 @@ import type {
   DocumentUploadPutRequest,
   DocumentUploadPutReceipt,
 } from '@/api/tauri'
-import { documentUploadPut, isDocumentCacheReceiptV1 } from '@/api/tauri'
+import {
+  awaitWithPeriodicCancel,
+  documentUploadCancel,
+  documentUploadPut,
+  isDocumentCacheReceiptV1,
+  isTauriEnvironment,
+} from '@/api/tauri'
 import type {
   ParsedDocumentCompleteResponse,
   ParsedDocumentUploadIntentRequest,
@@ -42,6 +48,7 @@ export interface ParsedDocumentUploadCoordinatorOptions {
   repository: JobRepository
   api?: UploadApi
   put?: UploadPutClient | ((request: DocumentUploadPutRequest) => Promise<DocumentUploadPutReceipt>)
+  cancelPut?: (jobId: string) => Promise<void>
   onCompleteAccepted?: () => Promise<void> | void
 }
 
@@ -133,15 +140,48 @@ export class ParsedDocumentUploadCoordinator {
   private readonly repository: JobRepository
   private readonly api: UploadApi
   private readonly put: UploadPutClient
+  private readonly cancelPut: (jobId: string) => Promise<void>
   private readonly onCompleteAccepted?: () => Promise<void> | void
   private readonly active = new Map<string, Promise<ParsedDocumentServerReceipt>>()
   private readonly completed = new Map<string, ParsedDocumentServerReceipt>()
+  private readonly cancelled = new Set<string>()
+  private readonly activePutJobs = new Set<string>()
 
   constructor(options: ParsedDocumentUploadCoordinatorOptions) {
     this.repository = options.repository
     this.api = options.api ?? { createParsedDocumentUploadIntent: defaultCreateIntent, completeParsedDocument: defaultComplete }
     this.put = typeof options.put === 'function' ? { put: options.put } : (options.put ?? { put: documentUploadPut })
+    this.cancelPut = options.cancelPut ?? (async (jobId: string) => {
+      if (isTauriEnvironment()) await documentUploadCancel(jobId)
+    })
     this.onCompleteAccepted = options.onCompleteAccepted
+  }
+
+  async cancel(jobId: string): Promise<void> {
+    this.cancelled.add(jobId)
+    const running = this.active.get(jobId)
+    if (!running) {
+      await this.cancelPut(jobId).catch(() => undefined)
+      return
+    }
+    await awaitWithPeriodicCancel(running, (isRetry) =>
+      (!isRetry || this.activePutJobs.has(jobId) ? this.cancelPut(jobId) : Promise.resolve()),
+    )
+  }
+
+  async cancelAllActive(): Promise<void> {
+    const entries = [...this.active.entries()]
+    if (entries.length === 0) return
+    for (const [jobId] of entries) {
+      this.cancelled.add(jobId)
+    }
+    await Promise.allSettled(
+      entries.map(([jobId, task]) =>
+        awaitWithPeriodicCancel(task, (isRetry) =>
+          (!isRetry || this.activePutJobs.has(jobId) ? this.cancelPut(jobId) : Promise.resolve()),
+        ),
+      ),
+    )
   }
 
   async upload(
@@ -161,6 +201,13 @@ export class ParsedDocumentUploadCoordinator {
       return result
     } finally {
       if (this.active.get(jobId) === task) this.active.delete(jobId)
+      this.cancelled.delete(jobId)
+    }
+  }
+
+  private assertNotCancelled(jobId: string): void {
+    if (this.cancelled.has(jobId)) {
+      throw new Error('DOCUMENT_UPLOAD_CANCELLED')
     }
   }
 
@@ -200,19 +247,26 @@ export class ParsedDocumentUploadCoordinator {
 
     let intent: { parsedDocumentId: string; uploadUrl: string; headers: Record<string, string> }
     try {
+      this.assertNotCancelled(jobId)
       intent = validateIntent(await this.api.createParsedDocumentUploadIntent(job.sourceId, intentBody), job.ingestionRevision)
     } catch (error) {
+      if (this.cancelled.has(jobId) || errorCode(error) === 'DOCUMENT_UPLOAD_CANCELLED') throw error
       await this.pauseOrFail(jobId, error, 'upload')
       throw error
     }
     try {
+      this.assertNotCancelled(jobId)
       await this.putCache(job, uploadReceipt, intent)
     } catch (error) {
+      if (this.cancelled.has(jobId) || errorCode(error) === 'DOCUMENT_UPLOAD_CANCELLED') throw error
       if (errorCode(error) === 'DOCUMENT_UPLOAD_INTENT_EXPIRED') {
         try {
+          this.assertNotCancelled(jobId)
           intent = validateIntent(await this.api.createParsedDocumentUploadIntent(job.sourceId, intentBody), job.ingestionRevision)
+          this.assertNotCancelled(jobId)
           await this.putCache(job, uploadReceipt, intent)
         } catch (retryError) {
+          if (this.cancelled.has(jobId) || errorCode(retryError) === 'DOCUMENT_UPLOAD_CANCELLED') throw retryError
           await this.pauseOrFail(jobId, retryError, 'upload')
           throw retryError
         }
@@ -221,11 +275,14 @@ export class ParsedDocumentUploadCoordinator {
         throw error
       }
     }
+    this.assertNotCancelled(jobId)
     await this.repository.transition(jobId, 'SERVER_VALIDATING', { payloadCacheId: receipt.cacheId })
     let completed: ParsedDocumentCompleteResponse
     try {
+      this.assertNotCancelled(jobId)
       completed = await this.api.completeParsedDocument(job.sourceId, intent.parsedDocumentId)
     } catch (error) {
+      if (this.cancelled.has(jobId) || errorCode(error) === 'DOCUMENT_UPLOAD_CANCELLED') throw error
       traceUpload({ event: 'FAILED', jobId, stage: 'complete', errorCode: traceFailureCode(error, 'complete') })
       await this.pauseOrFail(jobId, error, 'complete')
       throw error
@@ -266,6 +323,7 @@ export class ParsedDocumentUploadCoordinator {
   ): Promise<DocumentUploadPutReceipt> {
     const startedAt = Date.now()
     traceUpload({ event: 'PUT_STARTED', jobId: job.jobId, stage: 'put' })
+    this.activePutJobs.add(job.jobId)
     try {
       const result = await this.put.put({
         uploadUrl: intent.uploadUrl,
@@ -287,6 +345,8 @@ export class ParsedDocumentUploadCoordinator {
     } catch (error) {
       traceUpload({ event: 'FAILED', jobId: job.jobId, stage: 'put', errorCode: traceFailureCode(error, 'upload'), durationMs: Date.now() - startedAt })
       throw error
+    } finally {
+      this.activePutJobs.delete(job.jobId)
     }
   }
 

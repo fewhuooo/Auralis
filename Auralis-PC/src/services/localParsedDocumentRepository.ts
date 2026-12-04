@@ -246,6 +246,17 @@ export class LocalParsedDocumentRepository {
     return rows.map(localParsedDocumentFromRow)
   }
 
+  async listAll(): Promise<LocalParsedDocumentRecord[]> {
+    await this.ensureSql()
+    const rows = await this.sql.select<LocalParsedDocumentRow>(
+      `SELECT * FROM local_parsed_documents
+       WHERE user_id = $1 AND device_id = $2
+       ORDER BY created_at DESC`,
+      [this.userId, this.serverDeviceId],
+    )
+    return rows.map(localParsedDocumentFromRow)
+  }
+
   async updatePhase(
     localSourceId: string,
     localContentRevision: string,

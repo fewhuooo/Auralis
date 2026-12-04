@@ -4,6 +4,18 @@
  * mutex closes the in-process gap between the two repository facades.
  */
 const locks = new Map<string, Promise<void>>()
+const resetEpochs = new Map<string, number>()
+
+export function getLocalAssetResetEpoch(userId: string, serverDeviceId: string): number {
+  return resetEpochs.get(`${userId}\u0000${serverDeviceId}`) ?? 0
+}
+
+export function bumpLocalAssetResetEpoch(userId: string, serverDeviceId: string): number {
+  const key = `${userId}\u0000${serverDeviceId}`
+  const next = (resetEpochs.get(key) ?? 0) + 1
+  resetEpochs.set(key, next)
+  return next
+}
 
 export async function withLocalAssetLifecycleLock<T>(
   userId: string,

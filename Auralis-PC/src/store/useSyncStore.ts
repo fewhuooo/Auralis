@@ -5,7 +5,16 @@ import { usePomodoroStore } from '@/store/usePomodoroStore'
 import { useSyncApi } from '@/api/useSyncApi'
 import { autoSyncEnabled } from '@/services/desktopPreferences'
 import { completeUpload, createUploadIntent, uploadToObjectStorage } from '@/api/useAssetApi'
-import { getLocalRepository, getLocalAssetRepository, getOverviewRepository } from '@/services/localDb'
+import {
+  getDocumentProcessingJobRepository,
+  getLocalAssetRepository,
+  getLocalParsedDocumentRepository,
+  getLocalRepository,
+  getOverviewRepository,
+} from '@/services/localDb'
+import { documentCacheDelete, documentLocalCacheDelete, isTauriEnvironment } from '@/api/tauri'
+import { validatedDocumentCacheId } from '@/services/documentProcessing/cacheSafety.ts'
+import { bumpLocalAssetResetEpoch, withLocalAssetLifecycleLock } from '@/services/localAssetLifecycleLock'
 import type { LocalRepository } from '@/services/localRepository'
 import { publishProjectionChange } from '@/services/localProjectionEvents'
 import { runSyncCycle } from '@/services/syncCycle'
@@ -16,6 +25,7 @@ import { getOrCreateLocalSourceDraftService } from '@/services/localSourceDraftS
 import {
   getOrCreateLocalAssetSyncQueue,
   releaseLocalAssetSyncQueue,
+  releaseLocalAssetSyncQueueAndWait,
   QueueReleasedError,
   type LocalAssetSyncQueue,
 } from '@/services/localAssetSyncQueue'
@@ -596,7 +606,7 @@ export const useSyncStore = defineStore('sync', () => {
     cycleMode = null
     isPulling.value = false
     isPushing.value = false
-    releaseLocalAssetSyncQueue(userId, serverDeviceId)
+    bumpLocalAssetResetEpoch(userId, serverDeviceId)
     if (assetQueueUserId === userId && assetQueueDeviceId === serverDeviceId) {
       assetQueueUserId = null
       assetQueueDeviceId = null
@@ -607,6 +617,9 @@ export const useSyncStore = defineStore('sync', () => {
     let restartDocumentRuntime: (() => Promise<void>) | null = null
     let shouldRestartBeforeReturn = true
     try {
+      await releaseLocalAssetSyncQueueAndWait(userId, serverDeviceId)
+      if (!isResetCurrent()) return
+
       resetOverviewScopeLifecycle(userId, serverDeviceId)
       restartDocumentRuntime = (await offlineResetRuntimeHooks.stopForReset?.({ userId, serverDeviceId })) ?? null
       if (!isResetCurrent()) return
@@ -621,26 +634,59 @@ export const useSyncStore = defineStore('sync', () => {
 
       let localAssetIdsToPurge: string[] = []
       let assetRepoForPurge: Awaited<ReturnType<typeof getLocalAssetRepository>> | null = null
-      try {
-        assetRepoForPurge = await getLocalAssetRepository(userId, serverDeviceId)
-        localAssetIdsToPurge = (await assetRepoForPurge.listAssetFiles()).map((file) => file.localAssetId)
-      } catch {
-        assetRepoForPurge = null
-        localAssetIdsToPurge = []
-      }
-      if (!isResetCurrent()) return
+      const serverCacheIds = new Set<string>()
+      const localCacheIds = new Set<string>()
+      await withLocalAssetLifecycleLock(userId, serverDeviceId, async () => {
+        bumpLocalAssetResetEpoch(userId, serverDeviceId)
+        try {
+          assetRepoForPurge = await getLocalAssetRepository(userId, serverDeviceId)
+          localAssetIdsToPurge = (await assetRepoForPurge.listAssetFiles()).map((file) => file.localAssetId)
+        } catch {
+          assetRepoForPurge = null
+          localAssetIdsToPurge = []
+        }
+        try {
+          const jobRepo = await getDocumentProcessingJobRepository(userId, serverDeviceId)
+          for (const job of await jobRepo.list()) {
+            const cacheId = validatedDocumentCacheId(job.payloadCacheId, job.payloadReceipt?.cacheId)
+            if (cacheId) serverCacheIds.add(cacheId)
+          }
+        } catch {
+          // Best-effort collection before storage reset
+        }
+        try {
+          const parsedRepo = await getLocalParsedDocumentRepository(userId, serverDeviceId)
+          for (const record of await parsedRepo.listAll()) {
+            const serverCacheId = record.serverCacheId?.trim()
+            if (serverCacheId) serverCacheIds.add(serverCacheId)
+            const localCacheId = record.localCacheId?.trim()
+            if (localCacheId) localCacheIds.add(localCacheId)
+          }
+        } catch {
+          // Best-effort collection before storage reset
+        }
+        if (!isResetCurrent()) return
 
-      repository = null
-      repositoryKey = null
-      const repositoryForSync = await getRepository()
-      if (!isResetCurrent()) return
-      await repositoryForSync.resetOfflineStorage()
+        repository = null
+        repositoryKey = null
+        const repositoryForSync = await getRepository()
+        if (!isResetCurrent()) return
+        await repositoryForSync.resetOfflineStorage()
+      })
       if (!isResetCurrent()) return
 
       if (assetRepoForPurge && localAssetIdsToPurge.length > 0) {
         await getOrCreateLocalAssetService(assetRepoForPurge)
           .purgeNativeAssetsForReset(localAssetIdsToPurge)
           .catch(() => undefined)
+      }
+      if (isTauriEnvironment()) {
+        for (const cacheId of serverCacheIds) {
+          await documentCacheDelete(cacheId).catch(() => undefined)
+        }
+        for (const cacheId of localCacheIds) {
+          await documentLocalCacheDelete(cacheId).catch(() => undefined)
+        }
       }
       if (!isResetCurrent()) return
 

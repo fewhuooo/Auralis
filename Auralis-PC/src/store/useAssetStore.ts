@@ -8,6 +8,7 @@ import { validateUploadFile } from '@/utils/filePreview'
 import { uuidv7 } from '@/utils/uuid'
 import { getOrCreateLocalAssetService } from '@/services/localAssetService'
 import type { LocalAssetFileReadResult } from '@/services/localAssetService'
+import { getLocalAssetResetEpoch, withLocalAssetLifecycleLock } from '@/services/localAssetLifecycleLock'
 import { isSafeExternalHttpUrl } from '@/utils/externalLink'
 import { subscribeProjectionChange } from '@/services/localProjectionEvents'
 import { useSyncStore } from '@/store/useSyncStore'
@@ -28,6 +29,7 @@ interface AssetOwnerSnapshot {
   userId: string
   serverDeviceId: string
   sessionId: string | null
+  loginGeneration: symbol
   generation: number
 }
 
@@ -68,14 +70,16 @@ export const useAssetStore = defineStore('asset', () => {
     const userId = authStore.user?.id
     const serverDeviceId = authStore.serverDeviceId
     if (!userId || !serverDeviceId) throw new Error('Asset access requires an authenticated user and device')
-    return { userId, serverDeviceId, sessionId: authStore.sessionId, generation: ownerGeneration }
+    return { userId, serverDeviceId, sessionId: authStore.sessionId, loginGeneration: authStore.loginGeneration, generation: ownerGeneration }
   }
 
   function assertOwner(owner: AssetOwnerSnapshot): void {
-    if (ownerGeneration !== owner.generation
+    if (!authStore.isAuthenticated
+      || ownerGeneration !== owner.generation
       || authStore.user?.id !== owner.userId
       || authStore.serverDeviceId !== owner.serverDeviceId
-      || authStore.sessionId !== owner.sessionId) {
+      || authStore.sessionId !== owner.sessionId
+      || authStore.loginGeneration !== owner.loginGeneration) {
       throw new Error('ASSET_IDENTITY_CHANGED')
     }
   }
@@ -84,9 +88,16 @@ export const useAssetStore = defineStore('asset', () => {
 
   async function upload(file: File, onProgress?: (percent: number, stage: string) => void): Promise<AssetModel> {
     const owner = requireOwner()
+    const initialResetEpoch = getLocalAssetResetEpoch(owner.userId, owner.serverDeviceId)
+    const isUploadStillValid = (): boolean => authStore.isAuthenticated
+      && ownerGeneration === owner.generation
+      && authStore.user?.id === owner.userId
+      && authStore.serverDeviceId === owner.serverDeviceId
+      && authStore.sessionId === owner.sessionId
+      && authStore.loginGeneration === owner.loginGeneration
+      && getLocalAssetResetEpoch(owner.userId, owner.serverDeviceId) === initialResetEpoch
     const reportProgress = (percent: number, stage: string): void => {
-      if (ownerGeneration === owner.generation && authStore.user?.id === owner.userId
-        && authStore.serverDeviceId === owner.serverDeviceId && authStore.sessionId === owner.sessionId) {
+      if (isUploadStillValid()) {
         onProgress?.(percent, stage)
       }
     }
@@ -103,50 +114,93 @@ export const useAssetStore = defineStore('asset', () => {
       progress: 0,
       status: 'pending',
     }
-    if (ownerGeneration === owner.generation) {
+    if (isUploadStillValid()) {
       pendingUploads.value = [...pendingUploads.value, pending]
       lastError.value = null
     }
 
     try {
       reportProgress(10, '校验并持久化本地资产...')
-      const localAssetRepo = await getLocalAssetRepository(owner.userId, owner.serverDeviceId)
-      const assetService = getOrCreateLocalAssetService(localAssetRepo)
+      const syntheticView = await withLocalAssetLifecycleLock(owner.userId, owner.serverDeviceId, async () => {
+        if (!isUploadStillValid()) throw new Error('ASSET_IDENTITY_CHANGED')
 
-      const handle = await assetService.importAsset({
-        file,
-        localAssetId,
-        originalName: file.name,
-        mimeType: file.type || 'application/octet-stream',
-        sizeBytes: file.size,
+        const localAssetRepo = await getLocalAssetRepository(owner.userId, owner.serverDeviceId)
+        const assetService = getOrCreateLocalAssetService(localAssetRepo)
+        const repo = await getLocalRepository(owner.userId, owner.serverDeviceId)
+
+        let imported = false
+        let upsertedRepo = false
+        let upsertedVersion = 0
+        let rolledBack = false
+        const rollback = async (): Promise<void> => {
+          if (rolledBack) return
+          rolledBack = true
+          if (upsertedRepo) {
+            await repo.tombstone('ASSET', localAssetId, {
+              version: upsertedVersion,
+              deletedAt: new Date().toISOString(),
+              syncStatus: 'synced',
+            }).catch(() => undefined)
+          }
+          if (imported) {
+            await assetService.rollbackImportedAssetUnlocked(localAssetId)
+          }
+        }
+
+        try {
+          if (!isUploadStillValid()) throw new Error('ASSET_IDENTITY_CHANGED')
+          const handle = await assetService.importAsset({
+            file,
+            localAssetId,
+            originalName: file.name,
+            mimeType: file.type || 'application/octet-stream',
+            sizeBytes: file.size,
+          })
+          imported = true
+
+          if (!isUploadStillValid()) {
+            throw new Error('ASSET_IDENTITY_CHANGED')
+          }
+
+          await localAssetRepo.enqueueSyncJob(localAssetId)
+          if (!isUploadStillValid()) {
+            throw new Error('ASSET_IDENTITY_CHANGED')
+          }
+
+          reportProgress(50, '登记本地资料库...')
+
+          const now = new Date().toISOString()
+          const view: AssetView = {
+            id: localAssetId,
+            originalName: file.name,
+            sizeBytes: file.size,
+            mimeType: file.type || 'application/octet-stream',
+            sha256: handle.descriptor.sha256,
+            uploadStatus: 'UPLOADING',
+            createdAt: now,
+            updatedAt: now,
+          }
+
+          const saved = await repo.upsert('ASSET', localAssetId, view, {
+            version: 0,
+            deletedAt: null,
+            syncStatus: 'pending',
+          })
+          upsertedRepo = true
+          upsertedVersion = saved.version
+
+          if (!isUploadStillValid()) {
+            throw new Error('ASSET_IDENTITY_CHANGED')
+          }
+
+          return view
+        } catch (innerError) {
+          await rollback()
+          throw innerError
+        }
       })
 
-      // Enqueue sync job in localAssetRepo with phase PENDING
-      await localAssetRepo.enqueueSyncJob(localAssetId)
-
-      reportProgress(50, '登记本地资料库...')
-
-      const now = new Date().toISOString()
-      const syntheticView: AssetView = {
-        id: localAssetId,
-        originalName: file.name,
-        sizeBytes: file.size,
-        mimeType: file.type || 'application/octet-stream',
-        sha256: handle.descriptor.sha256,
-        uploadStatus: 'UPLOADING',
-        createdAt: now,
-        updatedAt: now,
-      }
-
-      // Upsert to localRepository as ASSET so local reads see it
-      const repo = await getLocalRepository(owner.userId, owner.serverDeviceId)
-      await repo.upsert('ASSET', localAssetId, syntheticView, {
-        version: 0,
-        deletedAt: null,
-        syncStatus: 'pending',
-      })
-
-      assertOwner(owner)
+      if (!isUploadStillValid()) throw new Error('ASSET_IDENTITY_CHANGED')
       const model = Object.assign(mapAssetView(syntheticView), {
         originalName: file.name,
         uploadStatus: syntheticView.uploadStatus,
@@ -155,7 +209,6 @@ export const useAssetStore = defineStore('asset', () => {
       pendingUploads.value = pendingUploads.value.filter((item) => item.clientUploadId !== clientUploadId)
       reportProgress(100, '本地导入完成')
 
-      // Request background sync
       useSyncStore().requestBackgroundSync('write')
 
       return model

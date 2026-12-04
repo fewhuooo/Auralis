@@ -527,5 +527,72 @@ test('upload boundary keeps transport in Rust and never exposes plaintext or per
   assert.doesNotMatch(tauriSource, /fetch\(|XMLHttpRequest/)
   assert.doesNotMatch(coordinatorSource, /localStorage|sessionStorage|document\.text|plaintext|plainText/)
   assert.match(rustSource, /open_decrypted_reader/)
-  assert.match(rustSource, /Body::sized/)
+  assert.match(rustSource, /CONTENT_LENGTH/)
+  assert.match(rustSource, /use reqwest::Client;/)
+})
+
+test('ParsedDocumentUploadCoordinator.cancel and cancelAllActive invoke cancelPut, await settlement, and skip network pause transition (A13)', async () => {
+  const repository = new FakeRepository()
+  const api = apiStub()
+  let putStarted
+  let abortPut
+  const waitPutStarted = new Promise((resolve) => { putStarted = resolve })
+  const cancelledPutIds = []
+  let activeResolved = false
+
+  const coordinator = new ParsedDocumentUploadCoordinator({
+    repository,
+    api,
+    put: () => new Promise((_, reject) => {
+      putStarted()
+      abortPut = () => reject(new Error('DOCUMENT_UPLOAD_CANCELLED'))
+    }),
+    cancelPut: async (jobId) => {
+      cancelledPutIds.push(jobId)
+      abortPut?.()
+    },
+  })
+
+  const uploadPromise = coordinator.upload('job-1', receipt).finally(() => { activeResolved = true })
+  await waitPutStarted
+  await coordinator.cancelAllActive()
+
+  assert.equal(activeResolved, true)
+  assert.deepEqual(cancelledPutIds, ['job-1'])
+  await assert.rejects(uploadPromise, /DOCUMENT_UPLOAD_CANCELLED/)
+  assert.equal(api.calls.completes.length, 0)
+  assert.notEqual(repository.value.phase, 'PAUSED_NETWORK')
+})
+
+test('ParsedDocumentUploadCoordinator.cancel retries cancelPut when first IPC cancel precedes PUT registration (A13)', async () => {
+  const repository = new FakeRepository()
+  const api = apiStub()
+  let putStarted
+  let putRegistered = false
+  let abortPut
+  const waitPutStarted = new Promise((resolve) => { putStarted = resolve })
+  const cancelAttempts = []
+
+  const coordinator = new ParsedDocumentUploadCoordinator({
+    repository,
+    api,
+    put: () => new Promise((_, reject) => {
+      putStarted()
+      setTimeout(() => { putRegistered = true }, 15)
+      abortPut = () => reject(new Error('DOCUMENT_UPLOAD_CANCELLED'))
+    }),
+    cancelPut: async (jobId) => {
+      cancelAttempts.push({ jobId, putRegistered })
+      if (putRegistered) abortPut?.()
+    },
+  })
+
+  const uploadPromise = coordinator.upload('job-1', receipt)
+  await waitPutStarted
+  await coordinator.cancel('job-1')
+
+  await assert.rejects(uploadPromise, /DOCUMENT_UPLOAD_CANCELLED/)
+  assert.equal(cancelAttempts[0].putRegistered, false)
+  assert.equal(cancelAttempts.some((entry) => entry.putRegistered === true), true)
+  assert.ok(cancelAttempts.length >= 2)
 })

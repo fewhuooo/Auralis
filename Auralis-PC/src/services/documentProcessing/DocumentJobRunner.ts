@@ -97,6 +97,7 @@ export interface DocumentJobRunnerOptions {
   repository: JobRepository
   packager: PackageAdapter
   parserFactory: (job: DocumentProcessingJob) => Promise<Parser> | Parser
+  deleteCache?: (cacheId: string) => Promise<void>
   maxAutomaticRetries?: number
 }
 
@@ -104,6 +105,7 @@ export class DocumentJobRunner {
   private readonly repository: JobRepository
   private readonly packager: PackageAdapter
   private readonly parserFactory: DocumentJobRunnerOptions['parserFactory']
+  private readonly deleteCache?: (cacheId: string) => Promise<void>
   private readonly maxAutomaticRetries: number
   private readonly active = new Map<string, Promise<void>>()
   private readonly cancelled = new Set<string>()
@@ -112,6 +114,7 @@ export class DocumentJobRunner {
     this.repository = options.repository
     this.packager = options.packager
     this.parserFactory = options.parserFactory
+    this.deleteCache = options.deleteCache
     this.maxAutomaticRetries = options.maxAutomaticRetries ?? MAX_AUTOMATIC_RETRIES
   }
 
@@ -163,13 +166,20 @@ export class DocumentJobRunner {
   }
 
   async cancel(jobId: string): Promise<void> {
-    const job = await this.repository.get(jobId)
-    if (!job || ['READY', 'FAILED_LOCAL', 'FAILED_SERVER'].includes(job.phase)) return
     this.cancelled.add(jobId)
-    await this.repository.transition(jobId, 'FAILED_LOCAL', {
-      errorCode: 'DOCUMENT_CANCELLED',
-      errorDetail: 'Cancelled by the user',
-    })
+    const job = await this.repository.get(jobId)
+    if (job && !['READY', 'FAILED_LOCAL', 'FAILED_SERVER'].includes(job.phase)) {
+      await this.repository.transition(jobId, 'FAILED_LOCAL', {
+        errorCode: 'DOCUMENT_CANCELLED',
+        errorDetail: 'Cancelled by the user',
+      })
+    }
+  }
+
+  async cancelAndWait(jobId: string): Promise<void> {
+    await this.cancel(jobId)
+    const running = this.active.get(jobId)
+    if (running) await Promise.allSettled([running])
   }
 
   async cancelAllActive(): Promise<void> {
@@ -252,7 +262,11 @@ export class DocumentJobRunner {
         })
         this.assertNotCancelled(jobId)
         const receipt = await this.packager.finish(packageId)
-        this.assertNotCancelled(jobId)
+        packageId = null
+        if (this.cancelled.has(jobId)) {
+          await this.deleteCache?.(receipt.cacheId).catch(() => undefined)
+          throw new Error('DOCUMENT_CANCELLED')
+        }
         await this.repository.transition(jobId, 'PACKAGING', {
           attempt: retries,
           payloadCacheId: receipt.cacheId,

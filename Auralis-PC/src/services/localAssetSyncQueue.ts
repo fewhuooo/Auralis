@@ -7,6 +7,7 @@ import {
   type AssetView,
 } from '@/api/useAssetApi'
 import { ApiProblemError } from '@/api/httpError'
+import { awaitWithPeriodicCancel, isTauriEnvironment, localAssetUploadCancel } from '@/api/tauri'
 import type { LocalAssetRepository } from '@/services/localAssetRepository'
 import type { LocalAssetService } from '@/services/localAssetService'
 import type { LocalSourceDraftService } from '@/services/localSourceDraftService'
@@ -171,6 +172,7 @@ export class LocalAssetSyncQueue {
   private readonly now: () => string
   private processing: Promise<void> | null = null
   private rerun: (() => boolean) | null = null
+  private activeUploadAssetId: string | null = null
   private disposed = false
   private readonly onlineHandler?: () => void
 
@@ -220,6 +222,20 @@ export class LocalAssetSyncQueue {
     if (this.onlineHandler && typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
       window.removeEventListener('online', this.onlineHandler)
     }
+  }
+
+  async disposeAndWait(): Promise<void> {
+    this.dispose()
+    const processing = this.processing
+    if (!processing) return
+    if (isTauriEnvironment()) {
+      await awaitWithPeriodicCancel(processing, () => {
+        const activeAssetId = this.activeUploadAssetId
+        return activeAssetId ? localAssetUploadCancel(activeAssetId) : Promise.resolve()
+      })
+      return
+    }
+    await processing.catch(() => undefined)
   }
 
   async recoverInflightJobs(): Promise<number> {
@@ -360,7 +376,19 @@ export class LocalAssetSyncQueue {
         }
 
         this.assertNotDisposed()
-        await this.assetService.uploadAssetToRemote(localAssetId, uploadUrl, headers)
+        this.activeUploadAssetId = localAssetId
+        try {
+          await this.assetService.uploadAssetToRemote(
+            localAssetId,
+            uploadUrl,
+            headers,
+            () => this.disposed,
+          )
+        } finally {
+          if (this.activeUploadAssetId === localAssetId) {
+            this.activeUploadAssetId = null
+          }
+        }
         this.assertNotDisposed()
         await this.assertJobLive(jobId, localAssetId)
 
@@ -495,4 +523,22 @@ export function releaseLocalAssetSyncQueue(userId: string, serverDeviceId: strin
   }
   queueInitPromises.delete(key)
   queueInitTokens.delete(key)
+}
+
+export async function releaseLocalAssetSyncQueueAndWait(userId: string, serverDeviceId: string): Promise<void> {
+  const key = `${userId}:${serverDeviceId}`
+  const inFlightInit = queueInitPromises.get(key)
+  queueInitTokens.delete(key)
+  queueInitPromises.delete(key)
+  const instance = queueCache.get(key)
+  if (instance) {
+    queueCache.delete(key)
+    await instance.disposeAndWait()
+  }
+  if (inFlightInit) {
+    const resolved = await inFlightInit.catch(() => null)
+    if (resolved) {
+      await resolved.disposeAndWait()
+    }
+  }
 }

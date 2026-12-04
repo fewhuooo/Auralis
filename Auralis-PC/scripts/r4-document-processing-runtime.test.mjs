@@ -788,3 +788,92 @@ test('DocumentProcessingRuntime.stopForReset drains SourceJobScheduler resume lo
     else delete globalThis.navigator
   }
 })
+
+test('DocumentProcessingRuntime wires native abort, deleteCache, and upload cancel commands into live components (A12/A13)', async () => {
+  const prevWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  const prevStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  const prevNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  const storageMap = new Map()
+  const tauriCalls = []
+  setActivePinia(createPinia())
+  const authStore = useAuthStore()
+  const sourceStore = useSourceStore()
+  const { e2ee } = await import('../src/api/e2ee.ts')
+  const originalIsEnabled = e2ee.isEnabled
+  const originalInitialize = e2ee.initialize
+  const originalLoadSources = sourceStore.loadSources
+
+  try {
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      value: {
+        getItem: (key) => storageMap.get(String(key)) ?? null,
+        setItem: (key, value) => storageMap.set(String(key), String(value)),
+        removeItem: (key) => storageMap.delete(String(key)),
+        clear: () => storageMap.clear(),
+        key: (index) => [...storageMap.keys()][index] ?? null,
+        get length() { return storageMap.size },
+      },
+    })
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      get: () => ({ onLine: false }),
+    })
+
+    const userId = `runtime-abort-user-${Date.now()}`
+    const serverDeviceId = `runtime-abort-dev-${Date.now()}`
+    authStore.setSession({
+      user: { id: userId, email: 'rt-abort@example.test' },
+      tokens: { accessToken: 'tok-rt', refreshToken: 'ref-rt' },
+      sessionId: 'sess-rt',
+      serverDeviceId,
+    })
+    sourceStore.loadSources = async () => {}
+    await getLocalRepository(userId, serverDeviceId)
+
+    Object.defineProperty(globalThis, 'window', {
+      configurable: true,
+      value: {
+        __TAURI_INTERNALS__: {
+          invoke: async (cmd, args) => {
+            tauriCalls.push({ cmd, args })
+            return undefined
+          },
+        },
+        localStorage: globalThis.localStorage,
+        addEventListener() {},
+        removeEventListener() {},
+        dispatchEvent() { return true },
+      },
+    })
+    e2ee.isEnabled = async () => true
+    e2ee.initialize = async () => true
+
+    const runtime = new DocumentProcessingRuntime({ sourceReconciliationMaxAttempts: 1, sourceReconciliationWaitMs: 0 })
+    await runtime.start()
+    tauriCalls.length = 0
+
+    assert.ok(runtime.snapshot)
+    await runtime.snapshot.runner['packager'].abort('pkg-rt-1')
+    await runtime.snapshot.runner['deleteCache']('cache-rt-1')
+    await runtime.snapshot.scheduler['upload'].cancel('job-rt-1')
+    runtime.stop()
+
+    assert.deepEqual(tauriCalls, [
+      { cmd: 'document_package_abort', args: { packageId: 'pkg-rt-1' } },
+      { cmd: 'document_cache_delete', args: { cacheId: 'cache-rt-1' } },
+      { cmd: 'document_upload_cancel', args: { jobId: 'job-rt-1' } },
+    ])
+  } finally {
+    sourceStore.loadSources = originalLoadSources
+    e2ee.isEnabled = originalIsEnabled
+    e2ee.initialize = originalInitialize
+    authStore.clearSession()
+    if (prevWindow) Object.defineProperty(globalThis, 'window', prevWindow)
+    else delete globalThis.window
+    if (prevStorage) Object.defineProperty(globalThis, 'localStorage', prevStorage)
+    else delete globalThis.localStorage
+    if (prevNavigator) Object.defineProperty(globalThis, 'navigator', prevNavigator)
+    else delete globalThis.navigator
+  }
+})

@@ -670,6 +670,20 @@ export class LocalAssetService {
       this.deleteUnreferencedAssetLocked(localAssetId))
   }
 
+  /**
+   * Rolls back a freshly imported unreferenced asset while the caller already holds
+   * `withLocalAssetLifecycleLock` for this owner/device scope.
+   */
+  async rollbackImportedAssetUnlocked(localAssetId: string): Promise<void> {
+    await this.repository.cancelSyncJobsForAsset(localAssetId).catch(() => undefined)
+    await this.adapter.deleteAsset({
+      userId: this.repository.userId,
+      serverDeviceId: this.repository.serverDeviceId,
+      localAssetId,
+    }).catch(() => undefined)
+    await this.repository.deleteAssetFile(localAssetId).catch(() => undefined)
+  }
+
   private async deleteUnreferencedAssetLocked(localAssetId: string): Promise<{ deleted: boolean; reason?: string }> {
     const record = await this.repository.markUnreferencedAssetDeleting(localAssetId)
     if (!record) return { deleted: true }
@@ -780,9 +794,11 @@ export class LocalAssetService {
     localAssetId: string,
     uploadUrl: string,
     headers?: Record<string, string>,
+    isCancelled?: () => boolean,
   ): Promise<{ status: number; bytesSent: number; payloadSha256: string }> {
     const record = await this.repository.getAssetFile(localAssetId)
     if (!record) throw new Error('LOCAL_ASSET_NOT_FOUND')
+    if (isCancelled?.()) throw new Error('LOCAL_ASSET_UPLOAD_CANCELLED')
     const receipt = await this.adapter.uploadAssetToRemote({
       userId: this.repository.userId,
       serverDeviceId: this.repository.serverDeviceId,

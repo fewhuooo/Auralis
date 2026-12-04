@@ -12,6 +12,11 @@ export async function resolve(specifier, context, nextResolve) {
     const withExt = subPath.endsWith('.ts') ? subPath : subPath + '.ts';
     return nextResolve(new URL(withExt, root).href, context);
   }
+  if ((specifier.startsWith('./') || specifier.startsWith('../')) && context.parentURL && !specifier.endsWith('.ts') && !specifier.endsWith('.js') && !specifier.endsWith('.mjs') && !specifier.endsWith('.json')) {
+    try {
+      return await nextResolve(new URL(specifier + '.ts', context.parentURL).href, context);
+    } catch {}
+  }
   return nextResolve(specifier, context);
 }
 `
@@ -698,6 +703,166 @@ test('purgeNativeAssetsForReset deletes every asset id and continues on individu
       const service = new LocalAssetService(repository, { nativeAdapter: new TauriLocalAssetNativeAdapter() })
       await service.purgeNativeAssetsForReset(['asset-1', 'asset-fail', 'asset-2'])
       assert.deepEqual(deleted, ['asset-1', 'asset-fail', 'asset-2'])
+    } finally {
+      tauriMock.restore()
+    }
+  } finally {
+    sqlite.close()
+  }
+})
+
+test('releaseLocalAssetSyncQueueAndWait cancels active Tauri upload and awaits processing exit before resolving (A11)', async () => {
+  const {
+    getOrCreateLocalAssetSyncQueue,
+    releaseLocalAssetSyncQueueAndWait,
+  } = await import('../src/services/localAssetSyncQueue.ts')
+  const { LocalSourceDraftService } = await import('../src/services/localSourceDraftService.ts')
+  const { LocalRepository } = await import('../src/services/localRepository.ts')
+
+  const sqlite = await createTestSqlDatabase()
+  try {
+    const userId = 'user-queue-wait'
+    const serverDeviceId = 'dev-queue-wait'
+    const repository = new LocalAssetRepository(userId, serverDeviceId, { sql: sqlite })
+    const localRepo = new LocalRepository(userId, serverDeviceId, { sql: sqlite })
+    const draftService = new LocalSourceDraftService(repository, localRepo)
+
+    let uploadStarted
+    let releaseUpload
+    const waitUploadStarted = new Promise((resolve) => { uploadStarted = resolve })
+    const uploadBlocked = new Promise((_, reject) => {
+      releaseUpload = () => reject(new Error('LOCAL_ASSET_UPLOAD_CANCELLED'))
+    })
+    const tauriMock = setupTauriInvokeMock(async (cmd, args) => {
+      if (cmd === 'local_asset_upload_cancel' && args?.localAssetId === 'la-active-1') {
+        releaseUpload()
+        return undefined
+      }
+      throw new Error(`Unexpected command: ${cmd}`)
+    })
+
+    try {
+      await repository.createAssetFile({
+        localAssetId: 'la-active-1',
+        originalName: 'notes.pdf',
+        mimeType: 'application/pdf',
+        sizeBytes: 128,
+        sha256: sampleSha,
+        state: 'READY_LOCAL',
+      })
+      await repository.enqueueSyncJob('la-active-1')
+
+      let uploadExited = false
+      const assetService = new LocalAssetService(repository, { nativeAdapter: new TransientBrowserAssetAdapter() })
+      assetService.uploadAssetToRemote = async () => {
+        uploadStarted()
+        try {
+          await uploadBlocked
+        } finally {
+          await new Promise((resolve) => setTimeout(resolve, 15))
+          uploadExited = true
+        }
+      }
+
+      const queue = await getOrCreateLocalAssetSyncQueue({
+        assetRepository: repository,
+        assetService,
+        draftService,
+        api: {
+          async createUploadIntent() {
+            return { assetId: 'srv-asset-1', uploadStatus: 'UPLOADING', uploadUrl: 'https://storage.example/up', headers: {} }
+          },
+          async uploadToObjectStorage() {},
+          async completeUpload() { return {} },
+        },
+        wakeOnOnline: false,
+      })
+
+      const processingPromise = queue.processQueue()
+      await waitUploadStarted
+      await releaseLocalAssetSyncQueueAndWait(userId, serverDeviceId)
+      assert.equal(uploadExited, true, 'releaseLocalAssetSyncQueueAndWait must await upload completion/unwind')
+      assert.ok(tauriMock.calls.some((c) => c.cmd === 'local_asset_upload_cancel' && c.args.localAssetId === 'la-active-1'))
+      await processingPromise
+    } finally {
+      tauriMock.restore()
+    }
+  } finally {
+    sqlite.close()
+  }
+})
+
+test('LocalAssetSyncQueue.disposeAndWait retries local_asset_upload_cancel when first cancel precedes PUT registration (A11)', async () => {
+  const {
+    getOrCreateLocalAssetSyncQueue,
+    releaseLocalAssetSyncQueueAndWait,
+  } = await import('../src/services/localAssetSyncQueue.ts')
+  const { LocalSourceDraftService } = await import('../src/services/localSourceDraftService.ts')
+  const { LocalRepository } = await import('../src/services/localRepository.ts')
+
+  const sqlite = await createTestSqlDatabase()
+  try {
+    const userId = 'u-queue-retry-cancel'
+    const serverDeviceId = 'dev-queue-retry-cancel'
+    const repository = new LocalAssetRepository(userId, serverDeviceId, { sql: sqlite })
+    const localRepo = new LocalRepository(userId, serverDeviceId, { sql: sqlite })
+    const draftService = new LocalSourceDraftService(repository, localRepo)
+
+    let uploadStarted
+    let registeredInRust = false
+    let abortPut
+    const waitUploadStarted = new Promise((resolve) => { uploadStarted = resolve })
+    const cancelSeen = []
+
+    const tauriMock = setupTauriInvokeMock(async (cmd, args) => {
+      if (cmd === 'local_asset_upload_cancel' && args?.localAssetId === 'la-retry-1') {
+        cancelSeen.push(registeredInRust)
+        if (registeredInRust) abortPut?.()
+        return undefined
+      }
+      throw new Error(`Unexpected command: ${cmd}`)
+    })
+
+    try {
+      await repository.createAssetFile({
+        localAssetId: 'la-retry-1',
+        originalName: 'slides.pdf',
+        mimeType: 'application/pdf',
+        sizeBytes: 128,
+        sha256: sampleSha,
+        state: 'READY_LOCAL',
+      })
+      await repository.enqueueSyncJob('la-retry-1')
+
+      const assetService = new LocalAssetService(repository, { nativeAdapter: new TransientBrowserAssetAdapter() })
+      assetService.uploadAssetToRemote = () => new Promise((_, reject) => {
+        uploadStarted()
+        setTimeout(() => { registeredInRust = true }, 15)
+        abortPut = () => reject(new Error('LOCAL_ASSET_UPLOAD_CANCELLED'))
+      })
+
+      const queue = await getOrCreateLocalAssetSyncQueue({
+        assetRepository: repository,
+        assetService,
+        draftService,
+        api: {
+          async createUploadIntent() {
+            return { assetId: 'srv-asset-2', uploadStatus: 'UPLOADING', uploadUrl: 'https://storage.example/up', headers: {} }
+          },
+          async uploadToObjectStorage() {},
+          async completeUpload() { return {} },
+        },
+        wakeOnOnline: false,
+      })
+
+      const processingPromise = queue.processQueue()
+      await waitUploadStarted
+      await releaseLocalAssetSyncQueueAndWait(userId, serverDeviceId)
+      await processingPromise
+
+      assert.equal(cancelSeen[0], false)
+      assert.equal(cancelSeen.some((entry) => entry === true), true)
+      assert.ok(cancelSeen.length >= 2)
     } finally {
       tauriMock.restore()
     }

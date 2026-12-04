@@ -1343,3 +1343,68 @@ test('SourceJobScheduler: stale server revision rebinds an UPLOADING local recor
     sqlite.close()
   }
 })
+
+test('LocalParsedDocumentCoordinator.cancel awaits active task, aborts packager, deletes post-finish cache, and ignores deleted row (A12/A13)', async () => {
+  const sqlite = await createTestSqlDatabase()
+  try {
+    const parsedRepo = new LocalParsedDocumentRepository('user-cancel', 'device-cancel', { sql: sqlite })
+    const sha256 = 'e'.repeat(64)
+    let finishEntered
+    let releaseFinish
+    const waitFinish = new Promise((resolve) => { finishEntered = resolve })
+    const finishBlocked = new Promise((resolve) => { releaseFinish = resolve })
+    const deletedLocalCaches = []
+    const coordinator = new LocalParsedDocumentCoordinator({
+      repository: parsedRepo,
+      readAssetBytes: async (localAssetId) => ({
+        receipt: { localAssetId, safeExtension: 'pdf', sizeBytes: 12, sha256 },
+        bytes: new TextEncoder().encode('%PDF-1.4 mock'),
+      }),
+      deleteLocalCache: async (cacheId) => { deletedLocalCaches.push(cacheId) },
+      packager: {
+        async begin() { return 'local-pkg-fin' },
+        async append() {},
+        async finish() {
+          finishEntered()
+          await finishBlocked
+          return validLocalReceipt({
+            cacheId: 'local-orphan-cache',
+            localSourceId: 'local-src-cancel',
+            localContentRevision: 'local-rev-cancel',
+            sourceAssetSha256: sha256,
+          })
+        },
+        async abort() { assert.fail('abort must NOT run after finish already succeeded') },
+      },
+      parserFactory: async () => async (sink) => {
+        await sink({ ordinal: 0, kind: 'paragraph', text: 'local content' })
+      },
+    })
+
+    const coordPromise = coordinator.coordinate({
+      localSourceId: 'local-src-cancel',
+      localContentRevision: 'local-rev-cancel',
+      localAssetId: 'local-asset-cancel',
+      sourceAssetSha256: sha256,
+      originalName: 'doc.pdf',
+      mimeType: 'application/pdf',
+      sizeBytes: 12,
+    })
+
+    await waitFinish
+    await parsedRepo.deleteBySource('local-src-cancel')
+    let cancelResolved = false
+    const cancelPromise = coordinator.cancelAndWait('local-src-cancel').then(() => { cancelResolved = true })
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    assert.equal(cancelResolved, false, 'cancelAndWait must wait for active coordinate() task to finish unwinding')
+
+    releaseFinish()
+    const [coordOutcome] = await Promise.allSettled([coordPromise, cancelPromise])
+    assert.equal(cancelResolved, true)
+    assert.equal(coordOutcome.status, 'fulfilled')
+    assert.deepEqual(deletedLocalCaches, ['local-orphan-cache'])
+    assert.equal(await parsedRepo.get('local-src-cancel', 'local-rev-cancel'), null)
+  } finally {
+    sqlite.close()
+  }
+})

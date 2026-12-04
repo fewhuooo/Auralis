@@ -31,6 +31,8 @@ pub fn run() {
             app.manage(document_packager::DocumentPackagerState::new(
                 app.path().app_data_dir()?.join("document-cache"),
             ));
+            app.manage(document_upload::DocumentUploadState::default());
+            app.manage(local_asset_store::LocalAssetUploadState::default());
             if cfg!(debug_assertions) {
                 app.handle().plugin(
                     tauri_plugin_log::Builder::default()
@@ -63,19 +65,23 @@ pub fn run() {
             document_packager::document_package_begin,
             document_packager::document_package_append,
             document_packager::document_package_finish,
+            document_packager::document_package_abort,
             document_packager::document_local_package_begin,
             document_packager::document_local_package_append,
             document_packager::document_local_package_finish,
+            document_packager::document_local_package_abort,
             document_packager::document_local_cache_bind,
             document_packager::document_cache_delete,
             document_packager::document_local_cache_delete,
             document_upload::document_upload_put,
+            document_upload::document_upload_cancel,
             local_database::initialize_local_database_pool,
             local_asset_store::import_local_asset,
             local_asset_store::import_local_asset_bytes,
             local_asset_store::resolve_local_asset,
             local_asset_store::read_local_asset_bytes,
             local_asset_store::local_asset_upload_put,
+            local_asset_store::local_asset_upload_cancel,
             local_asset_store::download_local_asset,
             local_asset_store::delete_local_asset,
             local_asset_store::reconcile_local_assets,

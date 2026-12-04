@@ -1063,3 +1063,67 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
     loader.deregister()
   }
 })
+
+test('useAssetStore.upload rolls back native asset and skips enqueueSyncJob & repo.upsert when reset epoch or auth changes mid-import (A14)', async () => {
+  const loader = registerTsHooks()
+  const { getLocalAssetRepository, getLocalRepository } = await import('../src/services/localDb.ts')
+  const { LocalAssetService } = await import('../src/services/localAssetService.ts')
+  const { useAuthStore } = await import('../src/store/useAuthStore.ts')
+  const { useAssetStore } = await import('../src/store/useAssetStore.ts')
+  const { bumpLocalAssetResetEpoch } = await import('../src/services/localAssetLifecycleLock.ts')
+  const originalImportAsset = LocalAssetService.prototype.importAsset
+  const originalRollback = LocalAssetService.prototype.rollbackImportedAssetUnlocked
+  const rolledBackIds = []
+
+  setActivePinia(createPinia())
+  const auth = useAuthStore()
+  auth.setSession({
+    user: { id: 'asset-fence-user', username: 'asset-fence' },
+    tokens: { accessToken: 'access-f', refreshToken: 'refresh-f' },
+    sessionId: 'sess-f',
+    serverDeviceId: 'asset-fence-device',
+  })
+
+  try {
+    const localAssetRepo = await getLocalAssetRepository(auth.user.id, auth.serverDeviceId)
+    const repo = await getLocalRepository(auth.user.id, auth.serverDeviceId)
+    const assetStore = useAssetStore()
+
+    // Case 1: Reset epoch bumps while importAsset is running -> rollback imported asset, zero sync job, zero ASSET projection
+    LocalAssetService.prototype.importAsset = async function (input) {
+      const handle = await originalImportAsset.call(this, input)
+      bumpLocalAssetResetEpoch(auth.user.id, auth.serverDeviceId)
+      return handle
+    }
+    LocalAssetService.prototype.rollbackImportedAssetUnlocked = async function (id) {
+      rolledBackIds.push(id)
+      return originalRollback.call(this, id)
+    }
+
+    const fileA = new File(['reset fence bytes'], 'reset-fence.pdf', { type: 'application/pdf' })
+    await assert.rejects(() => assetStore.upload(fileA), /ASSET_IDENTITY_CHANGED/)
+    assert.equal(rolledBackIds.length, 1)
+    assert.equal(await localAssetRepo.getAssetFile(rolledBackIds[0]), null)
+    assert.equal((await localAssetRepo.listAssetFiles()).length, 0)
+    assert.equal(await repo.read('ASSET', rolledBackIds[0]), null)
+    assert.deepEqual(assetStore.assets, [])
+
+    // Case 2: Auth logout/switch mid-import -> same clean rollback & zero orphan ASSET
+    LocalAssetService.prototype.importAsset = async function (input) {
+      const handle = await originalImportAsset.call(this, input)
+      auth.clearSession()
+      return handle
+    }
+
+    const fileB = new File(['auth fence bytes'], 'auth-fence.pdf', { type: 'application/pdf' })
+    await assert.rejects(() => assetStore.upload(fileB), /ASSET_IDENTITY_CHANGED/)
+    assert.equal(rolledBackIds.length, 2)
+    assert.equal(await localAssetRepo.getAssetFile(rolledBackIds[1]), null)
+    assert.equal(await repo.read('ASSET', rolledBackIds[1]), null)
+  } finally {
+    LocalAssetService.prototype.importAsset = originalImportAsset
+    LocalAssetService.prototype.rollbackImportedAssetUnlocked = originalRollback
+    auth.clearSession()
+    loader.deregister()
+  }
+})

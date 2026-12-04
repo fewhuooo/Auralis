@@ -27,6 +27,21 @@ pub const MAX_LOCAL_DERIVED_RATIO: u64 = 200;
 
 static ACTIVE_STAGING_PATHS: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
 
+fn open_file_for_decrypted_read(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Allow discard/reset cache deletion on Windows without sharing violations.
+        const FILE_SHARE_READ: u32 = 1;
+        const FILE_SHARE_WRITE: u32 = 2;
+        const FILE_SHARE_DELETE: u32 = 4;
+        options.share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE);
+    }
+    options.open(path)
+}
+
 fn active_staging_paths() -> &'static Mutex<HashSet<PathBuf>> {
     ACTIVE_STAGING_PATHS.get_or_init(|| Mutex::new(HashSet::new()))
 }
@@ -237,7 +252,7 @@ impl DocumentCacheStore {
         cache_id: &str,
     ) -> Result<(PlaintextStagingLease, File), String> {
         validate_cache_id(cache_id)?;
-        if !matches!(kind, "local" | "rebind") {
+        if !matches!(kind, "server" | "local" | "rebind") {
             return Err("CACHE_STAGING_KIND_INVALID".to_string());
         }
         for _ in 0..8 {
@@ -568,7 +583,8 @@ impl DocumentCacheStore {
         scope: &CacheScope,
     ) -> Result<DecryptedCacheReader, String> {
         let path = self.cache_path(cache_id)?;
-        let mut file = File::open(&path).map_err(|e| format!("CACHE_OPEN_FAILED: {e}"))?;
+        let mut file =
+            open_file_for_decrypted_read(&path).map_err(|e| format!("CACHE_OPEN_FAILED: {e}"))?;
         let (header, aad) = read_header(&mut file)?;
         if !header.matches_scope(scope) {
             return Err("CACHE_SCOPE_MISMATCH".to_string());
@@ -589,7 +605,8 @@ impl DocumentCacheStore {
         scope: &LocalCacheScope,
     ) -> Result<DecryptedCacheReader, String> {
         let path = self.local_cache_path(cache_id)?;
-        let mut file = File::open(&path).map_err(|e| format!("LOCAL_CACHE_OPEN_FAILED: {e}"))?;
+        let mut file = open_file_for_decrypted_read(&path)
+            .map_err(|e| format!("LOCAL_CACHE_OPEN_FAILED: {e}"))?;
         let (header, aad) = read_local_header(&mut file)?;
         if !header.matches_scope(scope) {
             return Err("LOCAL_CACHE_SCOPE_MISMATCH".to_string());
@@ -852,7 +869,8 @@ fn cleanup_staging_files(root: &Path, stale_after: Duration) -> Result<usize, St
         let Some(file_name) = file_name.to_str() else {
             continue;
         };
-        if !(file_name.starts_with(".document-staging-local-")
+        if !(file_name.starts_with(".document-staging-server-")
+            || file_name.starts_with(".document-staging-local-")
             || file_name.starts_with(".document-staging-rebind-"))
             || !file_name.ends_with(".gzip.tmp")
         {
@@ -1186,5 +1204,29 @@ mod tests {
         let legacy_receipt = r#"{"cacheId":"c","envelopeVersion":1,"chunkCount":1,"encryptedBytes":42,"plainTextSha256":"00","payloadSha256":"11","payloadBytes":10}"#;
         let receipt: CacheReceipt = serde_json::from_str(legacy_receipt).unwrap();
         assert!(receipt.payload_format.is_none());
+    }
+
+    #[test]
+    fn cleanup_staging_files_removes_orphaned_server_staging_but_keeps_active_lease() {
+        let root = temp_root("server-staging-cleanup");
+        let store = DocumentCacheStore::new(root.join("cache"), [6u8; 32]).unwrap();
+        let orphan_path = store
+            .root
+            .join(".document-staging-server-pkg-old-001122.gzip.tmp");
+        fs::write(&orphan_path, b"orphaned gzip bytes").unwrap();
+
+        let (active_lease, _file) = store
+            .create_plaintext_staging_file("server", "pkg-live")
+            .unwrap();
+        let active_path = active_lease.path().to_path_buf();
+        assert!(active_path.exists());
+
+        let removed = cleanup_staging_files(&store.root, Duration::ZERO).unwrap();
+        assert_eq!(removed, 1);
+        assert!(!orphan_path.exists());
+        assert!(active_path.exists());
+
+        drop(active_lease);
+        let _ = fs::remove_dir_all(root);
     }
 }

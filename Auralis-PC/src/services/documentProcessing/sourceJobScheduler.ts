@@ -42,6 +42,8 @@ interface SourceApi {
 
 interface UploadCoordinator {
   upload(jobId: string, receipt: DocumentCacheReceipt, metadata: { sourceAssetSha256?: string }): Promise<{ status: string }>
+  cancel?(jobId: string): Promise<void>
+  cancelAllActive?(): Promise<void>
 }
 
 export interface SourceJobSchedulerOptions {
@@ -267,6 +269,8 @@ export class SourceJobScheduler {
   async cancelAllActive(): Promise<void> {
     this.stopped = true
     await Promise.allSettled([
+      this.upload.cancelAllActive?.(),
+      this.localParsedCoordinator?.cancelAllActive?.(),
       ...this.active.values(),
       ...this.activeResumes,
     ])
@@ -282,9 +286,12 @@ export class SourceJobScheduler {
     if (reason === 'NOT_FOUND') this.sourceNotFoundSources.add(sourceId)
     else this.sourceNotFoundSources.delete(sourceId)
     this.discardedSources.add(sourceId)
-    await this.localParsedCoordinator?.cancel(sourceId)
+    await (this.localParsedCoordinator?.cancelAndWait
+      ? this.localParsedCoordinator.cancelAndWait(sourceId)
+      : this.localParsedCoordinator?.cancel(sourceId))
     const jobs = (await this.repository.list()).filter((job) => job.sourceId === sourceId)
     for (const job of jobs) {
+      await this.upload.cancel?.(job.jobId)
       await this.cancelJob?.(job.jobId)
       await this.discardPreparedInput?.(job.jobId)
     }

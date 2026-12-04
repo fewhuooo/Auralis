@@ -175,6 +175,11 @@ export const documentPackageFinish = (packageId: string): Promise<DocumentCacheR
   return invokeRustCmd<DocumentCacheReceipt>('document_package_finish', { packageId })
 }
 
+export const documentPackageAbort = (packageId: string): Promise<void> => {
+  if (!packageId.trim()) throw new Error('DOCUMENT_PACKAGE_ID_INVALID')
+  return invokeRustCmd<void>('document_package_abort', { packageId })
+}
+
 export interface LocalPackageHeader {
   schemaVersion: 1
   userId: string
@@ -280,6 +285,11 @@ export const documentLocalPackageFinish = async (packageId: string): Promise<Loc
   return invokeRustCmd<LocalCacheReceipt>('document_local_package_finish', { packageId: packageId.trim() })
 }
 
+export const documentLocalPackageAbort = (packageId: string): Promise<void> => {
+  if (!packageId?.trim()) throw new Error('DOCUMENT_LOCAL_PACKAGE_ID_INVALID')
+  return invokeRustCmd<void>('document_local_package_abort', { packageId: packageId.trim() })
+}
+
 export const documentLocalCacheBind = async (request: LocalCacheBindRequest): Promise<DocumentCacheReceipt> => {
   if (
     !request.localCacheId?.trim()
@@ -328,6 +338,11 @@ export const documentUploadPut = (request: DocumentUploadPutRequest): Promise<Do
     throw new Error('DOCUMENT_UPLOAD_REQUEST_INVALID')
   }
   return invokeRustCmd<DocumentUploadPutReceipt>('document_upload_put', { request })
+}
+
+export const documentUploadCancel = (jobId: string): Promise<void> => {
+  if (!jobId.trim()) throw new Error('DOCUMENT_UPLOAD_REQUEST_INVALID')
+  return invokeRustCmd<void>('document_upload_cancel', { jobId: jobId.trim() })
 }
 
 export interface LocalAssetDescriptor {
@@ -677,6 +692,44 @@ export const localAssetUploadPut = (command: LocalAssetUploadPutCommand): Promis
       headers: resolvedHeaders
     }
   })
+}
+
+export const localAssetUploadCancel = (localAssetId: string): Promise<void> => {
+  if (!localAssetId?.trim()) throw new Error('LOCAL_ASSET_COMMAND_INVALID')
+  return invokeRustCmd<void>('local_asset_upload_cancel', { localAssetId: localAssetId.trim() })
+}
+
+export const awaitWithPeriodicCancel = async (
+  task: Promise<unknown>,
+  sendCancel: (isRetry: boolean) => Promise<unknown>,
+  intervalMs = 25,
+): Promise<void> => {
+  let settled = false
+  const observed = task.then(
+    () => {
+      settled = true
+    },
+    () => {
+      settled = true
+    },
+  )
+  await sendCancel(false).catch(() => undefined)
+  let timer: ReturnType<typeof setInterval> | undefined
+  if (!settled) {
+    timer = setInterval(() => {
+      if (!settled) {
+        void sendCancel(true).catch(() => undefined)
+      }
+    }, intervalMs)
+  }
+  try {
+    await observed
+  } finally {
+    settled = true
+    if (timer !== undefined) {
+      clearInterval(timer)
+    }
+  }
 }
 
 export const updateWindowTheme = async (isDark: boolean): Promise<void> => {

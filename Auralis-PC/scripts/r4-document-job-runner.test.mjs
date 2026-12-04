@@ -396,3 +396,89 @@ test('cancelAllActive cancels and awaits all active runner tasks', async () => {
   const stored = await repository.get('job-1')
   assert.notEqual(stored.phase, phases.READY)
 })
+
+test('DocumentJobRunner.cancel awaits in-flight parser unwind, invokes packager.abort, and deletes newly finished cache if cancelled during finish (A12/A13)', async () => {
+  // 1. Cancel while parser is running must invoke abort AND wait until parser finishes unwinding
+  const repository = new FakeRepository()
+  let parserStarted
+  let releaseParser
+  let abortCalls = []
+  let activeResolved = false
+  const waitStarted = new Promise((resolve) => { parserStarted = resolve })
+  const parserBlocked = new Promise((resolve) => { releaseParser = resolve })
+  const basePackager = packageAdapter()
+  const runner = new DocumentJobRunner({
+    repository,
+    packager: {
+      ...basePackager,
+      async abort(pkgId) {
+        abortCalls.push(pkgId)
+      },
+    },
+    parserFactory: async () => async () => {
+      parserStarted()
+      await parserBlocked
+    },
+  })
+
+  const runPromise = runner.start('job-1', packageMetadata()).then(() => { activeResolved = true })
+  await waitStarted
+
+  let cancelResolved = false
+  const cancelPromise = runner.cancelAndWait('job-1').then(() => { cancelResolved = true })
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  assert.equal(cancelResolved, false, 'cancelAndWait must await active task exit')
+  assert.equal(activeResolved, false)
+
+  releaseParser()
+  await Promise.all([runPromise, cancelPromise])
+  assert.equal(cancelResolved, true)
+  assert.equal(abortCalls.length, 1)
+  assert.equal((await repository.get('job-1')).phase, phases.FAILED_LOCAL)
+
+  // 2. Cancel arriving while packager.finish() is running deletes newly created cache without advancing to PACKAGING
+  const finishRepo = new FakeRepository([job('job-finish-cancel')])
+  let finishEntered
+  let releaseFinish
+  const waitFinishEntered = new Promise((resolve) => { finishEntered = resolve })
+  const finishBlocked = new Promise((resolve) => { releaseFinish = resolve })
+  const deletedCaches = []
+  const finishRunner = new DocumentJobRunner({
+    repository: finishRepo,
+    deleteCache: async (cacheId) => { deletedCaches.push(cacheId) },
+    packager: {
+      async begin() { return 'pkg-fin' },
+      async append() {},
+      async finish() {
+        finishEntered()
+        await finishBlocked
+        return {
+          cacheId: 'orphan-finished-cache',
+          envelopeVersion: 1,
+          chunkCount: 1,
+          encryptedBytes: 64,
+          plainTextSha256: 'a'.repeat(64),
+          payloadSha256: 'b'.repeat(64),
+          payloadBytes: 32,
+          sourceAssetSha256: 'c'.repeat(64),
+        }
+      },
+      async abort() { assert.fail('abort must NOT run after finish already succeeded') },
+    },
+    parserFactory: async () => async (sink) => {
+      await sink({ ordinal: 0, kind: 'paragraph', text: 'hello' })
+    },
+  })
+
+  const finishRunPromise = finishRunner.start('job-finish-cancel', packageMetadata())
+  await waitFinishEntered
+  const cancelDuringFinish = finishRunner.cancelAndWait('job-finish-cancel')
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  releaseFinish()
+  await Promise.all([finishRunPromise, cancelDuringFinish])
+
+  assert.deepEqual(deletedCaches, ['orphan-finished-cache'])
+  const cancelledJob = await finishRepo.get('job-finish-cancel')
+  assert.equal(cancelledJob.phase, phases.FAILED_LOCAL)
+  assert.equal(cancelledJob.errorCode, 'DOCUMENT_CANCELLED')
+})
