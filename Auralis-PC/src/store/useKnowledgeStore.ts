@@ -181,7 +181,6 @@ export const useKnowledgeStore = defineStore('knowledge', () => {
       sourceId: block.sourceFileId,
       title: block.title,
       content,
-      colorOverride: block.color,
     }
     const id = uuidv7()
     const localView: KnowledgeBlockView = {
@@ -219,7 +218,6 @@ export const useKnowledgeStore = defineStore('knowledge', () => {
       sourceId: block.sourceFileId,
       title: block.title,
       content,
-      colorOverride: block.color,
     }
     const repo = await repository()
     const localView: KnowledgeBlockView = {

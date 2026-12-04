@@ -231,14 +231,13 @@ test('subject deletion invokes the active runtime hooks before dropping derived 
   }
 })
 
-test('SQL cascade is user-scoped, cleans relations, and publishes every affected projection type', async () => {
+test('SQL cascade is user-scoped and publishes every affected projection type', async () => {
   const sqlite = await createTestSqlDatabase()
   try {
     const first = new LocalRepository('user-a', 'device-a', { sql: sqlite, now: () => now })
     const other = new LocalRepository('user-b', 'device-a', { sql: sqlite, now: () => now })
     await first.upsert('SUBJECT', 'subject-a', { id: 'subject-a' }, { version: 1 })
     await first.upsert('SOURCE', 'source-a', { id: 'source-a', subjectId: 'subject-a' }, { version: 1 })
-    await first.upsert('RELATION', 'relation-a', { id: 'relation-a', sourceType: 'SUBJECT', sourceId: 'subject-a', targetType: 'SOURCE', targetId: 'source-a' }, { version: 1 })
     await other.upsert('SOURCE', 'source-a', { id: 'source-a', subjectId: 'subject-a' }, { version: 1 })
     const changes = []
     const unsubscribe = subscribeProjectionChange((change) => changes.push([...change.resourceTypes].sort()))
@@ -247,14 +246,13 @@ test('SQL cascade is user-scoped, cleans relations, and publishes every affected
     await coordinator.reconcileDeletedSubject('subject-a')
     unsubscribe()
     assert.equal((await first.list('SOURCE', { includeDeleted: false })).length, 0)
-    assert.equal((await first.list('RELATION', { includeDeleted: false })).length, 0)
     assert.equal((await other.list('SOURCE', { includeDeleted: false })).length, 1)
-    assert.deepEqual(changes.at(-1), ['KNOWLEDGE_BLOCK', 'NOTE', 'RELATION', 'SOURCE', 'SUBJECT', 'TASK'])
+    assert.deepEqual(changes.at(-1), ['KNOWLEDGE_BLOCK', 'NOTE', 'SOURCE', 'SUBJECT', 'TASK'])
     const replayChanges = []
     const unsubscribeReplay = subscribeProjectionChange((change) => replayChanges.push([...change.resourceTypes].sort()))
     await coordinator.reconcileDeletedSubject('subject-a')
     unsubscribeReplay()
-    assert.deepEqual(replayChanges.at(-1), ['KNOWLEDGE_BLOCK', 'NOTE', 'RELATION', 'SOURCE', 'SUBJECT', 'TASK'], 'reconciliation replay must refresh stores even when child tombstones already exist')
+    assert.deepEqual(replayChanges.at(-1), ['KNOWLEDGE_BLOCK', 'NOTE', 'SOURCE', 'SUBJECT', 'TASK'], 'reconciliation replay must refresh stores even when child tombstones already exist')
   } finally { sqlite.close() }
 })
 
@@ -266,7 +264,7 @@ test('rejected Subject DELETE restores remote Subject, clears the unresolved fen
     const api = {
       async pushChanges() { return { results: [{ clientMutationId: 'SUBJECT-subject-a-DELETE', decision: 'CONFLICT', resourceType: 'SUBJECT', resourceId: 'subject-a', mutationType: 'DELETE', current: { id: 'subject-a', name: 'Remote A', version: 3, deletedAt: null } }] } },
       async pullChanges() { return { changes: [], nextCursor: 'snap', hasMore: false } },
-      async getSnapshot() { return { snapshotCursor: 'snap', subjects: [{ id: 'subject-a', name: 'Remote A', version: 3 }], sources: [{ id: 'source-a', subjectId: 'subject-a', version: 1 }], knowledgeBlocks: [], tasks: [], relations: [] } },
+      async getSnapshot() { return { snapshotCursor: 'snap', subjects: [{ id: 'subject-a', name: 'Remote A', version: 3 }], sources: [{ id: 'source-a', subjectId: 'subject-a', version: 1 }], knowledgeBlocks: [], tasks: [] } },
     }
     const result = await runSyncCycle({ repository: repo, api, serverDeviceId: 'device-a' })
     assert.equal(result.cursor, 'snap')
@@ -291,7 +289,7 @@ test('rejected Subject DELETE atomically sets reset_required and retries a faile
       async getSnapshot() {
         snapshotAttempts += 1
         if (snapshotAttempts === 1) throw new Error('SNAPSHOT_TEMPORARILY_UNAVAILABLE')
-        return { snapshotCursor: 'reset-ok', subjects: [{ id: 'subject-reset', name: 'Remote', version: 3 }], sources: [{ id: 'source-reset', subjectId: 'subject-reset', version: 1 }], knowledgeBlocks: [], tasks: [], relations: [] }
+        return { snapshotCursor: 'reset-ok', subjects: [{ id: 'subject-reset', name: 'Remote', version: 3 }], sources: [{ id: 'source-reset', subjectId: 'subject-reset', version: 1 }], knowledgeBlocks: [], tasks: [] }
       },
     }
     await assert.rejects(runSyncCycle({ repository: repo, api, serverDeviceId: 'device-reset' }), /SNAPSHOT_TEMPORARILY_UNAVAILABLE/)
@@ -323,7 +321,7 @@ test('rejected Subject DELETE reprojects a local-only draft and preserves its as
     const api = {
       async pushChanges() { return { results: [{ clientMutationId: 'SUBJECT-subject-local-reject-DELETE', decision: 'REJECTED', resourceType: 'SUBJECT', resourceId: 'subject-local-reject', mutationType: 'DELETE', current: { id: 'subject-local-reject', name: 'Remote', version: 2, deletedAt: null } }] } },
       async pullChanges() { return { changes: [], nextCursor: 'local-reject', hasMore: false, resetRequired: false } },
-      async getSnapshot() { return { snapshotCursor: 'local-reject', subjects: [{ id: 'subject-local-reject', name: 'Remote', version: 2 }], sources: [], knowledgeBlocks: [], tasks: [], relations: [] } },
+      async getSnapshot() { return { snapshotCursor: 'local-reject', subjects: [{ id: 'subject-local-reject', name: 'Remote', version: 2 }], sources: [], knowledgeBlocks: [], tasks: [] } },
     }
     await runSyncCycle({ repository: repo, api, serverDeviceId: 'device-local-reject' })
     await coordinator.reconcileDeletedSubjects()
@@ -409,7 +407,7 @@ test('a failed Subject Overview cleanup keeps the durable deletion fence and rej
   await assertDeletedSubjectFenceSurvivesCleanupFailure('overview-cleanup')
 })
 
-test('tombstoneSubjectChildren cascades child-endpoint RELATIONs and NOTEs on SQL backend', async () => {
+test('tombstoneSubjectChildren cascades direct children including NOTEs on SQL backend', async () => {
   const sqlite = await createTestSqlDatabase()
   try {
     const repo = new LocalRepository('user-rel-cascade', 'device-sql', { sql: sqlite, now: () => now })
@@ -424,36 +422,6 @@ test('tombstoneSubjectChildren cascades child-endpoint RELATIONs and NOTEs on SQ
     await repo.upsert('KNOWLEDGE_BLOCK', 'kb-other', { id: 'kb-other', subjectId: 's-other' }, { version: 1 })
     await repo.upsert('NOTE', 'note-other', { id: 'note-other', subjectId: 's-other' }, { version: 1 })
 
-    // Child-to-child relations that do not directly reference SUBJECT must still cascade.
-    await repo.upsert('RELATION', 'rel-kb-kb', {
-      id: 'rel-kb-kb',
-      sourceType: 'KNOWLEDGE_BLOCK',
-      sourceId: 'kb-1',
-      targetType: 'KNOWLEDGE_BLOCK',
-      targetId: 'kb-2',
-    }, { version: 1 })
-    await repo.upsert('RELATION', 'rel-src-note', {
-      id: 'rel-src-note',
-      sourceType: 'SOURCE',
-      sourceId: 'src-1',
-      targetType: 'NOTE',
-      targetId: 'note-1',
-    }, { version: 1 })
-    await repo.upsert('RELATION', 'rel-snake', {
-      id: 'rel-snake',
-      sourceType: 'KNOWLEDGE_BLOCK',
-      sourceId: 'kb-2',
-      targetType: 'NOTE',
-      targetId: 'note-other',
-    }, { version: 1 })
-    await repo.upsert('RELATION', 'rel-other', {
-      id: 'rel-other',
-      sourceType: 'KNOWLEDGE_BLOCK',
-      sourceId: 'kb-other',
-      targetType: 'NOTE',
-      targetId: 'note-other',
-    }, { version: 1 })
-
     await repo.commitMutation({
       resourceType: 'NOTE',
       resourceId: 'note-1',
@@ -461,20 +429,6 @@ test('tombstoneSubjectChildren cascades child-endpoint RELATIONs and NOTEs on SQ
       version: 1,
       deletedAt: null,
       mutation: mutation('NOTE', 'note-1', 'UPDATE'),
-    })
-    await repo.commitMutation({
-      resourceType: 'RELATION',
-      resourceId: 'rel-kb-kb',
-      value: {
-        id: 'rel-kb-kb',
-        sourceType: 'KNOWLEDGE_BLOCK',
-        sourceId: 'kb-1',
-        targetType: 'KNOWLEDGE_BLOCK',
-        targetId: 'kb-2',
-      },
-      version: 1,
-      deletedAt: null,
-      mutation: mutation('RELATION', 'rel-kb-kb', 'UPDATE'),
     })
 
     await repo.tombstoneSubjectChildren('s-target', now)
@@ -485,16 +439,13 @@ test('tombstoneSubjectChildren cascades child-endpoint RELATIONs and NOTEs on SQ
       ['SOURCE', 'src-1'],
       ['NOTE', 'note-1'],
       ['NOTE', 'note-2'],
-      ['RELATION', 'rel-kb-kb'],
-      ['RELATION', 'rel-src-note'],
-      ['RELATION', 'rel-snake'],
     ]) {
       const entity = await repo.read(type, id)
       assert.equal(entity?.deletedAt, now, `sql: expected ${type} ${id} to be tombstoned`)
       assert.equal(entity?.syncStatus, 'synced', `sql: expected ${type} ${id} syncStatus=synced`)
     }
+    assert.equal((await repo.read('KNOWLEDGE_BLOCK', 'kb-other'))?.deletedAt, null)
     assert.equal((await repo.read('NOTE', 'note-other'))?.deletedAt, null)
-    assert.equal((await repo.read('RELATION', 'rel-other'))?.deletedAt, null)
     assert.deepEqual(await repo.listUnresolved(), [])
   } finally {
     sqlite.close()

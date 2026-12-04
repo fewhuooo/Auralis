@@ -49,7 +49,6 @@ export interface KnowledgeBlockModel {
   content: string
   time: string
   source: string
-  color: string
   version: number
   createdAt?: string
   updatedAt?: string
@@ -176,7 +175,6 @@ export interface KnowledgeBlockDtoLike {
   sourceId?: string
   title?: string
   content?: string
-  colorOverride?: string
   version?: number
   createdAt?: string
   updatedAt?: string
@@ -323,7 +321,6 @@ export function mapKnowledgeBlockView(view: KnowledgeBlockDtoLike, sourceTitle?:
     content: view.content || '',
     time: view.updatedAt || view.createdAt || '',
     source,
-    color: view.colorOverride || 'rgba(181,196,177,0.4)',
     version: view.version ?? 0,
     createdAt: view.createdAt,
     updatedAt: view.updatedAt,

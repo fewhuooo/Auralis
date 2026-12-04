@@ -13,7 +13,7 @@
           <IconNotes :size="15" :stroke-width="2.2" />
         </div>
         <span class="kb-dialog-main-title">{{ t({ 'zh-CN': '知识块详情', en: 'Knowledge block details', ja: '知識ブロックの詳細' }) }}</span>
-        <span v-if="block?.subject" class="kb-dialog-subject-pill" :style="subjectPillStyle">
+        <span v-if="block?.subject" class="kb-dialog-subject-pill">
           {{ block.subject }}
         </span>
       </div>
@@ -112,7 +112,6 @@ interface KnowledgeBlockItem {
   title?: string
   time?: string
   content?: string
-  color?: string
 }
 
 const props = defineProps<{
@@ -130,15 +129,6 @@ const copied = ref(false)
 
 const dialogAriaLabel = computed(() => {
   return props.block?.title ? t({ 'zh-CN': '知识块详情：{name}', en: 'Knowledge block: {name}', ja: '知識ブロック：{name}' }, { name: props.block.title }) : t({ 'zh-CN': '知识块详情', en: 'Knowledge block details', ja: '知識ブロックの詳細' })
-})
-
-const subjectPillStyle = computed(() => {
-  if (!props.block?.color) return undefined
-  return {
-    backgroundColor: props.block.color.startsWith('#')
-      ? `${props.block.color}22`
-      : props.block.color,
-  }
 })
 
 const rawContent = computed(() => {

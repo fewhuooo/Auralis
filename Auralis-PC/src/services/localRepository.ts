@@ -60,7 +60,7 @@ export interface LocalCommitInput<T = unknown> extends LocalResourceKey {
 }
 
 export interface LocalSubjectCascadeResource extends LocalEntity<unknown> {
-  resourceType: 'SOURCE' | 'KNOWLEDGE_BLOCK' | 'TASK' | 'RELATION' | 'NOTE'
+  resourceType: 'SOURCE' | 'KNOWLEDGE_BLOCK' | 'TASK' | 'NOTE'
 }
 
 export interface LocalMutationSettlement extends LocalResourceKey {
@@ -517,7 +517,7 @@ function projectKnowledgeBlockConflictResolution(
   }
   const value = input.retryId ? {
     ...remote, title: current.value.title, content: current.value.content,
-    colorOverride: current.value.colorOverride, updatedAt: current.value.updatedAt,
+    updatedAt: current.value.updatedAt,
   } : remote
   return { ...current, value, version: remote.version, deletedAt: remote.deletedAt ?? null,
     syncStatus: input.retryId ? 'pending' : 'synced' }
@@ -793,30 +793,11 @@ export class LocalRepository {
   async tombstoneSubjectChildren(subjectId: string, deletedAt = this.now()): Promise<LocalSubjectCascadeResource[]> {
     if (!subjectId.trim()) throw new Error('SUBJECT_ID_REQUIRED')
     const directChildTypes = new Set(['SOURCE', 'KNOWLEDGE_BLOCK', 'TASK', 'NOTE'])
-    const endpointKey = (resourceType: string, resourceId: string): string => `${resourceType}\u0000${resourceId}`
-    const relationTouchesEndpoints = (value: unknown, endpoints: ReadonlySet<string>): boolean => {
-      if (!value || typeof value !== 'object' || Array.isArray(value)) return false
-      const record = value as Record<string, unknown>
-      const sourceMatched = typeof record.sourceType === 'string' && typeof record.sourceId === 'string'
-        && endpoints.has(endpointKey(record.sourceType, record.sourceId))
-      const targetMatched = typeof record.targetType === 'string' && typeof record.targetId === 'string'
-        && endpoints.has(endpointKey(record.targetType, record.targetId))
-      return sourceMatched || targetMatched
-    }
-    const selectImpactedEntities = <T extends LocalEntity<unknown>>(entities: T[]): T[] => {
-      const directChildren = entities.filter((entity) =>
-        directChildTypes.has(entity.resourceType) && readOwnedSubjectId(entity.value) === subjectId)
-      const deletedEndpoints = new Set<string>([endpointKey('SUBJECT', subjectId)])
-      for (const child of directChildren) {
-        deletedEndpoints.add(endpointKey(child.resourceType, child.id))
-      }
-      const relations = entities.filter((entity) =>
-        entity.resourceType === 'RELATION' && relationTouchesEndpoints(entity.value, deletedEndpoints))
-      return [...directChildren, ...relations]
-    }
+    const selectImpactedEntities = <T extends LocalEntity<unknown>>(entities: T[]): T[] =>
+      entities.filter((entity) => directChildTypes.has(entity.resourceType) && readOwnedSubjectId(entity.value) === subjectId)
 
     return this.runSqlTransaction(async (database) => {
-      const candidateTypes = ['SOURCE', 'KNOWLEDGE_BLOCK', 'TASK', 'RELATION', 'NOTE'] as const
+      const candidateTypes = ['SOURCE', 'KNOWLEDGE_BLOCK', 'TASK', 'NOTE'] as const
       const candidates = (
         await Promise.all(
           candidateTypes.map((type) => listStructuredResources(database, this.userId, type, true)),
@@ -1243,7 +1224,7 @@ export class LocalRepository {
       clientMutationId: input.retryId, resourceType: 'KNOWLEDGE_BLOCK', resourceId: input.blockId,
       mutationType: 'UPDATE', baseVersion: input.remote.version,
       payload: { baseVersion: input.remote.version, subjectId: value.subjectId, sourceId: value.sourceId,
-        title: value.title, content: value.content, colorOverride: value.colorOverride },
+        title: value.title, content: value.content },
     }) : null
     await this.runSqlTransaction(async (database) => {
       const rows = await database.select<LocalMutationRow>(

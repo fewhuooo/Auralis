@@ -57,6 +57,5 @@ export interface SyncSnapshotResponse {
   sources: unknown[]
   knowledgeBlocks: unknown[]
   tasks: unknown[]
-  relations: unknown[]
   notes: unknown[]
 }

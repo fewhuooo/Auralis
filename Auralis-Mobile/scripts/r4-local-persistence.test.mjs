@@ -7,9 +7,6 @@ import { createTabletNoteRepository } from '../src/services/tabletNoteRepository
 import { createNoteDocument } from '../src/services/tabletNoteModel.ts'
 import { installLocalDbTestEnv } from './test-helpers/nodeSqliteTauriMock.mjs'
 import {
-  BLOCK_THEME_COLORS,
-  DEFAULT_BLOCK_THEME_COLOR,
-  normalizeBlockThemeColor,
   resolveBlockSourceLabel,
   resolveWorkspaceCreatedBlockSource,
 } from '../src/utils/blockSyncMapper.ts'
@@ -321,7 +318,6 @@ test('syncController preserves SourceView payload_json on snapshot/pull and forw
           }],
           knowledgeBlocks: [],
           tasks: [],
-          relations: [],
         }
       },
     },
@@ -600,7 +596,7 @@ test('tabletNoteRepository persists and queries notes via localDb.executeSql ove
   assert.equal(subjectNotes[0].title, "Newton's Second Law?")
 })
 
-test('resolveBlockSourceLabel, normalizeBlockThemeColor, and resolveWorkspaceCreatedBlockSource align with PC workspace', () => {
+test('resolveBlockSourceLabel and resolveWorkspaceCreatedBlockSource align with PC workspace', () => {
   const sources = [
     { id: 'src-1', title: '第三章_特征工程.pdf' },
     { id: 'src-2', title: '期末复习提纲.docx' },
@@ -610,13 +606,6 @@ test('resolveBlockSourceLabel, normalizeBlockThemeColor, and resolveWorkspaceCre
   assert.equal(resolveBlockSourceLabel({ source: '', sourceFileId: 'src-1' }, sources), '第三章_特征工程.pdf')
   assert.equal(resolveBlockSourceLabel({ source: '手动创建', sourceFileId: 'src-missing' }, sources), '手动创建')
   assert.equal(resolveBlockSourceLabel({ source: '', sourceFileId: 'src-1' }, []), '自主整理')
-
-  // Theme color normalization maps empty and legacy #8B9A6E to PC default green preset and keeps chosen presets
-  assert.equal(BLOCK_THEME_COLORS.length, 5)
-  assert.equal(normalizeBlockThemeColor(''), DEFAULT_BLOCK_THEME_COLOR)
-  assert.equal(normalizeBlockThemeColor(null), DEFAULT_BLOCK_THEME_COLOR)
-  assert.equal(normalizeBlockThemeColor('#8B9A6E'), DEFAULT_BLOCK_THEME_COLOR)
-  assert.equal(normalizeBlockThemeColor('rgba(179,192,207,0.4)'), 'rgba(179,192,207,0.4)')
 
   // Workspace creation binds active selected source when present, otherwise '手动创建'
   assert.deepEqual(

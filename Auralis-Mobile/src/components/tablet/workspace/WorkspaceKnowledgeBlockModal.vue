@@ -10,7 +10,7 @@
       <div class="modal-header">
         <div v-if="mode === 'view'" class="kb-dialog-header-title">
           <span class="kb-dialog-main-title">知识块详情</span>
-          <span v-if="displaySubject" class="kb-dialog-subject-pill" :style="subjectPillStyle">
+          <span v-if="displaySubject" class="kb-dialog-subject-pill">
             {{ displaySubject }}
           </span>
         </div>
@@ -73,24 +73,6 @@
               placeholder="输入知识块标题"
               maxlength="120"
             />
-          </div>
-
-          <div class="modal-form-group">
-            <div class="modal-form-label">
-              <span>颜色标记</span>
-            </div>
-            <div class="color-row">
-              <div
-                v-for="c in BLOCK_THEME_COLORS"
-                :key="c.value"
-                class="color-dot"
-                :class="{ 'is-selected': draftColor === c.value }"
-                :style="{ background: c.value }"
-                :aria-label="c.name"
-                role="button"
-                @click="!saving && (draftColor = c.value)"
-              ></div>
-            </div>
           </div>
 
           <div class="modal-form-group kb-content-group">
@@ -220,12 +202,7 @@ import MarkdownText from '@/components/MarkdownText.vue'
 import type { SourceView } from '@/api/sourceApi'
 import { showToast } from '@/platform/feedback'
 import type { KnowledgeBlock } from '@/store/useBlockStore'
-import {
-  BLOCK_THEME_COLORS,
-  DEFAULT_BLOCK_THEME_COLOR,
-  normalizeBlockThemeColor,
-  resolveBlockSourceLabel,
-} from '@/utils/blockSyncMapper'
+import { resolveBlockSourceLabel } from '@/utils/blockSyncMapper'
 import { copyTextWithFallback } from '@/utils/mobileLearning'
 
 const props = defineProps<{
@@ -240,12 +217,11 @@ const props = defineProps<{
 const emit = defineEmits<{
   (event: 'close'): void
   (event: 'update:mode', mode: 'view' | 'edit' | 'create'): void
-  (event: 'save', payload: { title: string; color: string; preview: string }): void
+  (event: 'save', payload: { title: string; preview: string }): void
   (event: 'delete', block: KnowledgeBlock): void
 }>()
 
 const draftTitle = ref('')
-const draftColor = ref(DEFAULT_BLOCK_THEME_COLOR)
 const draftContent = ref('')
 const isRenderView = ref(false)
 const copied = ref(false)
@@ -273,14 +249,12 @@ watch(
     }
     if (mode === 'create') {
       draftTitle.value = ''
-      draftColor.value = DEFAULT_BLOCK_THEME_COLOR
       draftContent.value = ''
       isRenderView.value = false
       return
     }
     if (mode === 'edit' && props.block) {
       draftTitle.value = props.block.title || ''
-      draftColor.value = normalizeBlockThemeColor(props.block.color)
       draftContent.value = props.block.preview || ''
       isRenderView.value = false
       return
@@ -310,14 +284,6 @@ const displaySource = computed(() => {
 })
 
 const rawContent = computed(() => props.block?.preview || '')
-
-const subjectPillStyle = computed(() => {
-  const color = props.block?.color?.trim()
-  if (!color) return undefined
-  return {
-    backgroundColor: color.startsWith('#') ? `${color}22` : color,
-  }
-})
 
 function formatFriendlyTime(timeStr?: string): string {
   if (!timeStr) return '刚刚'
@@ -367,7 +333,6 @@ function handleSave() {
   }
   emit('save', {
     title,
-    color: draftColor.value,
     preview,
   })
 }
@@ -634,38 +599,6 @@ function handleDelete() {
   border-color: var(--color-zen-sage);
   background: #FDFBF8;
   box-shadow: 0 0 0 3.5px rgba(139, 154, 110, 0.14), 0 2px 8px rgba(139, 154, 110, 0.12);
-}
-
-.color-row {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  padding: 6px 2px;
-}
-
-.color-dot {
-  width: 26px;
-  height: 26px;
-  box-sizing: border-box;
-  flex-shrink: 0;
-  border-radius: 50%;
-  cursor: pointer;
-  border: 2.5px solid var(--color-bg-primary, #F7F2EB);
-  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.1);
-  transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.2s ease;
-}
-
-.color-dot:hover {
-  transform: scale(1.18);
-}
-
-.color-dot:active {
-  transform: scale(0.92);
-}
-
-.color-dot.is-selected {
-  box-shadow: 0 0 0 2px var(--color-bg-primary, #F7F2EB), 0 0 0 4.5px var(--color-zen-sage, #8B9A6E);
-  transform: scale(1.15);
 }
 
 .editor-label-row {

@@ -5,7 +5,6 @@ export interface SyncedKnowledgeBlockRecord {
   preview: string
   time: string
   source: string
-  color: string
   sync_status: 'synced'
   sync_version: number
   subjectId?: string
@@ -49,7 +48,6 @@ export function fromServerBlockPayload(
     preview: asString(payload.content ?? payload.preview),
     time: asString(payload.updatedAt) || asString(payload.createdAt) || asString(payload.time),
     source: asString(payload.source),
-    color: asString(payload.colorOverride ?? payload.color),
     sourceFileId: asString(payload.sourceId ?? payload.sourceFileId) || undefined,
     sync_version: resolveBlockSyncVersion(payload, fallbackVersion),
   }
@@ -68,7 +66,6 @@ export function buildSyncedBlockRecord(
     preview: asString(payload.preview ?? payload.content),
     time: asString(payload.time) || asString(payload.updatedAt) || asString(payload.createdAt),
     source: asString(payload.source),
-    color: asString(payload.color ?? payload.colorOverride),
     sync_status: 'synced',
     sync_version: resolvedVersion,
     subjectId: asString(payload.subjectId ?? payload.subject_id) || undefined,
@@ -84,16 +81,6 @@ export function toServerBlockBaseVersion(payload: Record<string, unknown>): numb
   return resolveBlockSyncVersion(payload, 0)
 }
 
-export const DEFAULT_BLOCK_THEME_COLOR = 'rgba(181,196,177,0.4)'
-
-export const BLOCK_THEME_COLORS = [
-  { name: '绿', value: 'rgba(181,196,177,0.4)' },
-  { name: '沙', value: 'rgba(217,197,178,0.4)' },
-  { name: '粉', value: 'rgba(212,163,163,0.4)' },
-  { name: '蓝', value: 'rgba(179,192,207,0.4)' },
-  { name: '黄', value: 'rgba(230,223,216,0.5)' },
-] as const
-
 /** Resolves display source label from the linked source title first, falling back to stored text. */
 export function resolveBlockSourceLabel(
   block: { source?: string; sourceFileId?: string },
@@ -107,15 +94,6 @@ export function resolveBlockSourceLabel(
   const rawSource = block.source?.trim()
   if (rawSource) return rawSource
   return '自主整理'
-}
-
-/** Normalizes legacy or blank block colors to PC's default green theme dot. */
-export function normalizeBlockThemeColor(color?: string | null): string {
-  const trimmed = color?.trim() || ''
-  if (!trimmed || trimmed.toUpperCase() === '#8B9A6E') {
-    return DEFAULT_BLOCK_THEME_COLOR
-  }
-  return trimmed
 }
 
 /** Matches PC workspace block creation: bind the active selected source when present, otherwise '手动创建'. */

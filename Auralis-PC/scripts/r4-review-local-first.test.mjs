@@ -2783,7 +2783,7 @@ test('a late ReviewSync result cannot publish or set an error after the SyncStor
   let reviewSyncDatabase
   const enteredReviewSync = new Promise(resolve => { reviewSyncStarted = resolve })
   useSyncApi.getSnapshot = async () => ({
-    snapshotCursor: 'review-scope-cursor', subjects: [], sources: [], knowledgeBlocks: [], tasks: [], relations: [],
+    snapshotCursor: 'review-scope-cursor', subjects: [], sources: [], knowledgeBlocks: [], tasks: [],
   })
   useSyncApi.pullChanges = async () => ({ changes: [], nextCursor: 'review-scope-cursor', hasMore: false, resetRequired: false })
   useSyncApi.pushChanges = async () => ({ results: [], serverCursor: 'review-scope-cursor' })

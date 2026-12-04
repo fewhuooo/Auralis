@@ -52,7 +52,6 @@ export type LocalResourceType =
   | 'TASK'
   | 'SOURCE'
   | 'ASSET'
-  | 'RELATION'
   | 'REVIEW'
   | 'STATS'
   | 'CHAT';

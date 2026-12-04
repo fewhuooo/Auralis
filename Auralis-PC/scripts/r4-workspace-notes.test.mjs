@@ -298,7 +298,6 @@ test('syncOrdering orders NOTE mutations accurately and runSyncCycle bootstraps 
             sources: [],
             knowledgeBlocks: [],
             tasks: [],
-            relations: [],
             notes: [{ id: 'n-snap', subjectId: 's1', noteKind: 'STANDALONE', title: 'Snap', contentMarkdown: 'Body', version: 1, deletedAt: null }],
           }
         },

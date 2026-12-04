@@ -1,6 +1,6 @@
 import type { LocalSqlDatabase } from './types.ts'
 
-export const LOCAL_CORE_SCHEMA_VERSION = 16
+export const LOCAL_CORE_SCHEMA_VERSION = 17
 
 export const DOCUMENT_JOB_PHASES = [
   'QUEUED',
@@ -125,7 +125,6 @@ export const LOCAL_CORE_SCHEMA_SQL: readonly string[] = [
     source_id TEXT,
     title TEXT NOT NULL DEFAULT '',
     content TEXT,
-    color_override TEXT,
     version INTEGER NOT NULL DEFAULT 0,
     content_hash TEXT,
     sync_status TEXT NOT NULL DEFAULT 'synced',
@@ -179,25 +178,6 @@ export const LOCAL_CORE_SCHEMA_SQL: readonly string[] = [
   )`,
   `CREATE INDEX IF NOT EXISTS idx_notes_subject
     ON notes (user_id, subject_id, deleted_at)`,
-  `CREATE TABLE IF NOT EXISTS relations (
-    user_id TEXT NOT NULL,
-    relation_id TEXT NOT NULL,
-    source_type TEXT,
-    source_id TEXT,
-    target_type TEXT,
-    target_id TEXT,
-    relation_type TEXT,
-    label TEXT,
-    version INTEGER NOT NULL DEFAULT 0,
-    sync_status TEXT NOT NULL DEFAULT 'synced',
-    deleted_at TEXT,
-    created_at TEXT,
-    updated_at TEXT,
-    payload TEXT NOT NULL,
-    PRIMARY KEY (user_id, relation_id)
-  )`,
-  `CREATE INDEX IF NOT EXISTS idx_relations_endpoints
-    ON relations (user_id, deleted_at, source_type, source_id, target_type, target_id)`,
   `CREATE TABLE IF NOT EXISTS assets (
     user_id TEXT NOT NULL,
     asset_id TEXT NOT NULL,

@@ -12,7 +12,7 @@ import type {
   SyncSnapshotResponse,
 } from '@/types/sync'
 
-const SYNC_RESOURCE_TYPES = new Set<SyncResourceType>(['SUBJECT', 'SOURCE', 'KNOWLEDGE_BLOCK', 'TASK', 'RELATION', 'NOTE'])
+const SYNC_RESOURCE_TYPES = new Set<SyncResourceType>(['SUBJECT', 'SOURCE', 'KNOWLEDGE_BLOCK', 'TASK', 'NOTE'])
 
 type SyncRepository = Pick<LocalRepository,
   'claimPending' | 'settleMutation' | 'releaseInflight' | 'getSyncState' | 'saveCursor'
@@ -73,7 +73,6 @@ function snapshotItems(snapshot: SyncSnapshotResponse): Array<{
     ['SOURCE', Array.isArray(snapshot.sources) ? snapshot.sources : []],
     ['KNOWLEDGE_BLOCK', Array.isArray(snapshot.knowledgeBlocks) ? snapshot.knowledgeBlocks : []],
     ['TASK', Array.isArray(snapshot.tasks) ? snapshot.tasks : []],
-    ['RELATION', Array.isArray(snapshot.relations) ? snapshot.relations : []],
     ['NOTE', Array.isArray(snapshot.notes) ? snapshot.notes : []],
   ]
   return groups.flatMap(([resourceType, values]) => values.flatMap((value) => {
@@ -357,7 +356,6 @@ export async function runSyncCycle(input: SyncCycleInput): Promise<SyncCycleResu
           changedResourceTypes.add('SOURCE')
           changedResourceTypes.add('KNOWLEDGE_BLOCK')
           changedResourceTypes.add('TASK')
-          changedResourceTypes.add('RELATION')
           changedResourceTypes.add('NOTE')
         }
       }

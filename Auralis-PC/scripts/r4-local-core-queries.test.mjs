@@ -32,7 +32,7 @@ const { ReviewRepository } = await import('../src/services/reviewRepository.ts')
 const { FocusSessionRepository } = await import('../src/services/focusSessionRepository.ts')
 const { LocalSubjectStats } = await import('../src/services/localSubjectStats.ts')
 
-test('createStructuredLocalSchema initializes v16 structured schema tables, columns, indexes, and is idempotent', async () => {
+test('createStructuredLocalSchema initializes v17 structured schema tables, columns, indexes, and is idempotent', async () => {
   const sqlite = createRawTestSqlite()
   try {
     await createStructuredLocalSchema(sqlite)
@@ -51,7 +51,6 @@ test('createStructuredLocalSchema initializes v16 structured schema tables, colu
       'knowledge_blocks',
       'tasks',
       'notes',
-      'relations',
       'assets',
       'local_mutations',
       'document_processing_jobs',
@@ -69,13 +68,14 @@ test('createStructuredLocalSchema initializes v16 structured schema tables, colu
       'local_source_drafts',
       'local_parsed_documents',
     ]) {
-      assert.ok(tables.has(expectedTable), `Expected v16 structured table ${expectedTable}`)
+      assert.ok(tables.has(expectedTable), `Expected v17 structured table ${expectedTable}`)
     }
+    assert.equal(tables.has('relations'), false)
     const cols = (table) => new Set(sqlite.raw.prepare(`PRAGMA table_info(${table})`).all().map((row) => row.name))
     assert.equal(cols('subjects').has('icon_key'), true)
     assert.equal(cols('subjects').has('sort_key'), true)
     assert.equal(cols('subjects').has('color'), false)
-    assert.equal(cols('knowledge_blocks').has('color_override'), true)
+    assert.equal(cols('knowledge_blocks').has('color_override'), false)
     assert.equal(cols('knowledge_blocks').has('summary'), false)
     assert.equal(cols('tasks').has('description'), true)
     assert.equal(cols('tasks').has('scheduled_at'), true)
@@ -87,14 +87,12 @@ test('createStructuredLocalSchema initializes v16 structured schema tables, colu
     assert.equal(cols('notes').has('content_markdown'), true)
     assert.equal(cols('notes').has('note_kind'), true)
     assert.equal(cols('notes').has('content'), false)
-    assert.equal(cols('relations').has('label'), true)
-    assert.equal(cols('relations').has('subject_id'), false)
 
     const indexes = new Set(
       sqlite.raw.prepare("SELECT name FROM sqlite_master WHERE type = 'index'").all().map((row) => row.name),
     )
     assert.ok(indexes.has('idx_local_mutations_resource_status'))
-    assert.ok(indexes.has('idx_relations_endpoints'))
+    assert.equal(indexes.has('idx_relations_endpoints'), false)
     assert.ok(indexes.has('idx_overview_sync_outbox_scope'))
 
     const syncCols = [...cols('sync_metadata')]
@@ -679,7 +677,7 @@ test('LocalQueryService includes conflict review intents, preserves deleted hist
     await repo.upsert('SUBJECT', 'sub-a', { id: 'sub-a', name: 'Zulu First', sortKey: 'a', updatedAt: '2026-10-08T01:00:00.000Z' }, { version: 1 })
     await repo.upsert('SUBJECT', 'sub-del', { id: 'sub-del', name: 'Deleted Subject', sortKey: 'c' }, { version: 1, deletedAt: '2026-10-09T00:00:00.000Z' })
 
-    await repo.upsert('KNOWLEDGE_BLOCK', 'kb-active', { id: 'kb-active', subjectId: 'sub-a', title: 'Active', content: 'body 1', colorOverride: '#123456' }, { version: 1 })
+    await repo.upsert('KNOWLEDGE_BLOCK', 'kb-active', { id: 'kb-active', subjectId: 'sub-a', title: 'Active', content: 'body 1' }, { version: 1 })
     await repo.upsert('KNOWLEDGE_BLOCK', 'kb-gone', { id: 'kb-gone', subjectId: 'sub-del', title: 'Gone', content: 'old' }, { version: 1, deletedAt: '2026-10-09T00:00:00.000Z' })
 
     const activeHash = computeKnowledgeBlockContentHashSync({ content: 'body 1' })

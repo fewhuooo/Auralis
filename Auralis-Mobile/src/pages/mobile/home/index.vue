@@ -700,7 +700,6 @@ async function submitQuickBlock() {
       title,
       preview: content,
       source: '手机速记',
-      color: '#8B9A6E',
     })
     if (generation !== authStore.getLoginGeneration()) return
     blockForm.title = ''

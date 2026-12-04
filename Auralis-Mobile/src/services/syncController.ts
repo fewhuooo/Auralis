@@ -69,7 +69,6 @@ const RESOURCE_TYPE_MAP: Record<string, string> = {
   task: 'TASK',
   subject: 'SUBJECT',
   source: 'SOURCE',
-  relation: 'RELATION',
 }
 
 function toCanonicalResourceType(type: string): string {
@@ -107,7 +106,6 @@ export function toServerMutation(row: {
     task: 'TASK',
     subject: 'SUBJECT',
     source: 'SOURCE',
-    relation: 'RELATION',
   }
   const resourceType = resourceTypes[row.entity_type] || 'KNOWLEDGE_BLOCK'
   const mutationType = String(row.action).toUpperCase() as SyncMutation['mutationType']
@@ -134,7 +132,6 @@ export function toServerMutation(row: {
             sourceId: payload?.sourceFileId,
             title: payload?.title,
             content: payload?.preview || '',
-            colorOverride: payload?.color,
           }
 
   return {

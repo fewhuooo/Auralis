@@ -923,7 +923,6 @@ async function main() {
           sourceId: null,
           title: blk.title,
           content: blk.content,
-          colorOverride: null,
         },
       })
       existingTitles.add(blk.title)

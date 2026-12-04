@@ -1673,7 +1673,6 @@ test('F9 useSyncStore -> useSubjectStore buffers rejected SUBJECT CREATE across 
     sources: [],
     knowledgeBlocks: [],
     tasks: [],
-    relations: [],
     notes: [],
   })
   useSyncApi.pullChanges = async () => ({ changes: [], nextCursor: cursor, hasMore: false, resetRequired: false })

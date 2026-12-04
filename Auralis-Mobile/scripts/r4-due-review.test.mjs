@@ -732,11 +732,11 @@ test('mobileLearning helpers resolve block stages, review summaries, candidate q
   )
 
   const blocks = [
-    { id: 'b1', subject: '数学', subjectId: 'math', title: '贝叶斯公式', preview: '$P(A|B)=\\frac{P(B|A)P(A)}{P(B)}$', time: '2026-11-19T07:00:00Z', source: '第2章讲义', color: '', sync_status: 'synced' },
-    { id: 'b2', subject: '数学', subjectId: 'math', title: '特征值', preview: '正交对角化', time: '2026-11-18T09:00:00Z', source: '自主整理', color: '', sync_status: 'synced' },
-    { id: 'b5', subject: '数学', subjectId: 'math', title: '全概率', preview: '分割样本空间', time: '2026-11-19T08:00:00Z', source: '课本', color: '', sync_status: 'pending_create' },
-    { id: 'b3', subject: '数学', subjectId: 'math', title: '已删除草稿', preview: '应过滤', time: '2026-11-18T08:00:00Z', source: '', color: '', is_deleted: true },
-    { id: 'b4', subject: '英语', subjectId: 'eng', title: '贝叶斯阅读', preview: '跨科不应混入', time: '2026-11-18T08:00:00Z', source: '外刊', color: '' },
+    { id: 'b1', subject: '数学', subjectId: 'math', title: '贝叶斯公式', preview: '$P(A|B)=\\frac{P(B|A)P(A)}{P(B)}$', time: '2026-11-19T07:00:00Z', source: '第2章讲义', sync_status: 'synced' },
+    { id: 'b2', subject: '数学', subjectId: 'math', title: '特征值', preview: '正交对角化', time: '2026-11-18T09:00:00Z', source: '自主整理', sync_status: 'synced' },
+    { id: 'b5', subject: '数学', subjectId: 'math', title: '全概率', preview: '分割样本空间', time: '2026-11-19T08:00:00Z', source: '课本', sync_status: 'pending_create' },
+    { id: 'b3', subject: '数学', subjectId: 'math', title: '已删除草稿', preview: '应过滤', time: '2026-11-18T08:00:00Z', source: '', is_deleted: true },
+    { id: 'b4', subject: '英语', subjectId: 'eng', title: '贝叶斯阅读', preview: '跨科不应混入', time: '2026-11-18T08:00:00Z', source: '外刊' },
   ]
   const mathBlocks = blocks.filter(item => item.subjectId === 'math')
   const states = [
@@ -986,7 +986,6 @@ test('useMobileLifecycleReview executes first-time learning READ->RECALL->CHECK 
     preview: `Content for ${id}`,
     time: '2026-11-19T08:00:00Z',
     source: '讲义',
-    color: '',
     sync_status: 'synced',
     sync_version: 2,
   }))

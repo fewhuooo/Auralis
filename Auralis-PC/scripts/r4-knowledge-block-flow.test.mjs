@@ -45,7 +45,6 @@ test('SubjectWorkspace follows the latest detail and preserves a stale editing d
     get modelValue() { return view.blockDialogVisible.value },
     get mode() { return view.blockDialogMode.value },
     get editBaseline() { return view.blockEditBaseline.value },
-    themeColors: [],
   })
   const editor = createDialog(ref, computed, watch, props)
 
@@ -277,7 +276,7 @@ test('selectFile mid-flight does not wedge block edit saving lock or abort block
       let fileSelectionGen = 0
       const authStore = { loginGeneration: Symbol('g') }
       const subjectId = ref('math')
-      const subjectBlocks = ref([{ id: 'kb-1', subjectId: 'math', title: 'Old', content: 'Body', version: 2, color: 'c1', time: 't' }])
+      const subjectBlocks = ref([{ id: 'kb-1', subjectId: 'math', title: 'Old', content: 'Body', version: 2, time: 't' }])
       const activeSourceFiles = ref([
         { id: 'f1', subjectId: 'math', name: 'File 1', ingestionStatus: 'READY' },
         { id: 'f2', subjectId: 'math', name: 'File 2', ingestionStatus: 'READY' },
@@ -333,7 +332,7 @@ test('selectFile mid-flight does not wedge block edit saving lock or abort block
   h.selectedBlockId.value = 'kb-1'
   h.blockDialogVisible.value = true
   h.blockDialogMode.value = 'edit'
-  const saving = h.handleSaveBlockFromDialog({ id: 'kb-1', subject: 'Math', title: 'Updated', content: 'Body2', color: 'c1', source: '' })
+  const saving = h.handleSaveBlockFromDialog({ id: 'kb-1', subject: 'Math', title: 'Updated', content: 'Body2', source: '' })
   assert.equal(h.isSavingBlockEdit.value, true)
   await h.selectFile('f2')
   assert.equal(h.selectedFileId.value, 'f2')

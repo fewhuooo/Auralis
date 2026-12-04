@@ -196,7 +196,6 @@ test('snapshot aggregates paginated resource streams and anchors snapshotCursor 
     assert.equal(snapshot.subjects[0].deletedAt, '2026-08-20T00:00:00Z');
     assert.equal(snapshot.subjects[1].id, 'subject-2');
     assert.deepEqual(snapshot.tasks, []);
-    assert.deepEqual(snapshot.relations, []);
     assert.deepEqual(snapshot.notes, []);
     assert.ok(pageRequests.some((entry) => entry.resourceType === 'SUBJECT' && entry.cursor === 'sub-page-2'));
     assert.ok(pageRequests.some((entry) => entry.resourceType === 'NOTE'));
@@ -659,7 +658,6 @@ test('a new local sync scope bootstraps from a snapshot without losing unresolve
               { id: 'recent-task', title: 'Recent', version: 1, deletedAt: null },
               { id: 'task-local', title: 'Server copy', status: 'TODO', version: 1, deletedAt: null },
             ],
-            relations: [],
             notes: [],
           };
         },
@@ -671,7 +669,6 @@ test('a new local sync scope bootstraps from a snapshot without losing unresolve
     assert.deepEqual([...result.changedResourceTypes].sort(), [
       'KNOWLEDGE_BLOCK',
       'NOTE',
-      'RELATION',
       'SOURCE',
       'SUBJECT',
       'TASK',
@@ -820,7 +817,7 @@ test('sync cycle releases a claimed mutation when its push response completes af
       return pushResponse.promise;
     },
     async pullChanges() { return { changes: [], nextCursor: null, hasMore: false, resetRequired: false }; },
-    async getSnapshot() { return { snapshotCursor: 'stale-snapshot', subjects: [], sources: [], knowledgeBlocks: [], tasks: [], relations: [] }; },
+    async getSnapshot() { return { snapshotCursor: 'stale-snapshot', subjects: [], sources: [], knowledgeBlocks: [], tasks: [] }; },
   };
 
   const pending = runSyncCycle({ repository, api, serverDeviceId: 'device-scope-push', isCurrent: () => current });
@@ -864,7 +861,7 @@ test('sync cycle does not apply or save a snapshot that returns after scope inva
   const pending = runSyncCycle({ repository, api, serverDeviceId: 'device-scope-snapshot', isCurrent: () => current });
   await snapshotStarted.promise;
   current = false;
-  snapshotResponse.resolve({ snapshotCursor: 'stale-snapshot-cursor', subjects: [], sources: [], knowledgeBlocks: [], tasks: [], relations: [] });
+  snapshotResponse.resolve({ snapshotCursor: 'stale-snapshot-cursor', subjects: [], sources: [], knowledgeBlocks: [], tasks: [] });
 
   await assert.rejects(pending, /SYNC_SCOPE_CHANGED/);
   assert.deepEqual(writes, []);
@@ -2113,7 +2110,6 @@ test('ordinary TASK UPDATE conflict and null-snapshot rejection auto-converge in
             subjects: [],
             sources: [],
             knowledgeBlocks: [],
-            relations: [],
             tasks: [
               { id: 't-race', title: 'Authoritative Task', status: 'DONE', version: 4 },
               { id: 't-keep', title: 'Server Older Task', status: 'TODO', version: 1 },
@@ -2239,7 +2235,6 @@ test('runSyncCycle defers settlement until snapshot succeeds, preserves mid-snap
             subjects: [],
             sources: [],
             knowledgeBlocks: [],
-            relations: [],
             tasks: [{ id: 't-err', title: 'Server V3', status: 'TODO', version: 3 }],
           };
         },
@@ -2320,7 +2315,6 @@ test('runSyncCycle defers settlement until snapshot succeeds, preserves mid-snap
             subjects: [],
             sources: [],
             knowledgeBlocks: [],
-            relations: [],
             tasks: [{ id: 't-err', title: 'Snapshot V5 Winner', status: 'DONE', version: 5 }],
           };
         },
@@ -2375,7 +2369,6 @@ test('useSyncStore.resetOfflineData clears current scope recent learning history
     subjects: [],
     sources: [],
     knowledgeBlocks: [],
-    relations: [],
     tasks: [],
   }));
   t.mock.method(useSyncApi, 'pullChanges', async () => ({
@@ -2476,7 +2469,6 @@ test('runSyncCycle converges rejected SUBJECT UPDATE without inline current via 
             sources: [],
             knowledgeBlocks: [],
             tasks: [],
-            relations: [],
             notes: [],
           };
         },
@@ -3236,7 +3228,6 @@ test('runSyncCycle converges conflicted/rejected SOURCE UPDATE, DELETE, and CREA
             sources: [serverInlineSource, serverSnapshotSource],
             knowledgeBlocks: [],
             tasks: [],
-            relations: [],
             notes: [],
           };
         },
@@ -3376,7 +3367,6 @@ test('runSyncCycle restores live SOURCE on SOURCE UPDATE RESOURCE_NOT_FOUND when
             sources: [authoritativeSource],
             knowledgeBlocks: [],
             tasks: [],
-            relations: [],
             notes: [],
           };
         },
@@ -3434,7 +3424,6 @@ test('runSyncCycle restores live SOURCE on SOURCE UPDATE RESOURCE_NOT_FOUND when
             sources: [authoritativeSource],
             knowledgeBlocks: [],
             tasks: [],
-            relations: [],
             notes: [],
           };
         },

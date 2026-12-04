@@ -249,7 +249,6 @@ async function confirmSave() {
       title: trimmedTitle,
       preview: trimmedPreview,
       source: 'AI 对话',
-      color: '',
     })
     if (generation !== authStore.getLoginGeneration()) return
     showToast({ title: '已存入知识库', tone: 'success' })

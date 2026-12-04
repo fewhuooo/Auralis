@@ -106,7 +106,7 @@ export class SubjectDeletionCoordinator {
     // Subject Store coalesces hydration so this cannot recurse indefinitely.
     if (changed || impacted.length > 0) {
       publishProjectionChange({
-        resourceTypes: new Set(['SUBJECT', 'SOURCE', 'KNOWLEDGE_BLOCK', 'TASK', 'RELATION', 'NOTE']),
+        resourceTypes: new Set(['SUBJECT', 'SOURCE', 'KNOWLEDGE_BLOCK', 'TASK', 'NOTE']),
         suppressSubjectHydration: !changed,
         deletedSubjectIds: new Set([subjectId]),
       })
@@ -223,7 +223,7 @@ export class SubjectDeletionCoordinator {
     }
     if (changed) {
       publishProjectionChange({
-        resourceTypes: new Set(['SOURCE', 'KNOWLEDGE_BLOCK', 'TASK', 'RELATION', 'NOTE']),
+        resourceTypes: new Set(['SOURCE', 'KNOWLEDGE_BLOCK', 'TASK', 'NOTE']),
       })
     }
   }

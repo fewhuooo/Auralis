@@ -227,7 +227,7 @@ test('sync wrapper uses device batches, opaque cursors, and snapshot recovery ro
       calls.push({ path, method, options })
       if (path === '/api/sync/push') return { results: [], serverCursor: 'c-2' }
       if (path === '/api/sync/pull') return { changes: [], nextCursor: 'c-3', hasMore: false, resetRequired: false }
-      return { snapshotCursor: 'c-4', subjects: [], sources: [], knowledgeBlocks: [], tasks: [], relations: [] }
+      return { snapshotCursor: 'c-4', subjects: [], sources: [], knowledgeBlocks: [], tasks: [] }
     },
   })
   await sync.push({ serverDeviceId: 'device-1', mutations: [] })
@@ -577,12 +577,11 @@ test('HTTP transport never refreshes recursively while refreshing the session', 
 test('Task color removal assertions (Mobile)', async () => {
   const root = new URL('../src/', import.meta.url)
   const taskStore = await readFile(new URL('store/useTaskStore.ts', root), 'utf8')
-  const syncStore = await readFile(new URL('store/useSyncStore.ts', root), 'utf8')
-  const syncStoreTaskBranch = syncStore.slice(syncStore.indexOf("case 'TASK':"), syncStore.indexOf("case 'RELATION':"))
+  const syncController = await readFile(new URL('services/syncController.ts', root), 'utf8')
 
   assert.doesNotMatch(taskStore, /\bcolorOverride\b/)
   assert.doesNotMatch(taskStore, /\bcolor\??:\s*string/)
-  assert.doesNotMatch(syncStoreTaskBranch, /colorOverride\s*:/)
+  assert.doesNotMatch(syncController, /colorOverride\s*:/)
 
   const mobileHome = await readFile(new URL('pages/mobile/home/index.vue', root), 'utf8')
   const tabletDashboard = await readFile(new URL('pages/tablet/dashboard/index.vue', root), 'utf8')

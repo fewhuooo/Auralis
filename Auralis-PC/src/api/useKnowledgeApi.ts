@@ -9,7 +9,6 @@ export type KnowledgeBlockView = Pick<
 > & {
   sourceId?: string
   content?: string
-  colorOverride?: string
 }
 
 export interface KnowledgeBlockCreateRequest {
@@ -18,7 +17,6 @@ export interface KnowledgeBlockCreateRequest {
   sourceId?: string
   title: string
   content: string
-  colorOverride?: string
 }
 
 export type KnowledgeBlockUpdateRequest = KnowledgeBlockCreateRequest

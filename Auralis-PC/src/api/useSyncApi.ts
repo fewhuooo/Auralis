@@ -18,7 +18,6 @@ const RESOURCE_TYPE_ORDER: readonly SyncResourceType[] = [
   'SOURCE',
   'KNOWLEDGE_BLOCK',
   'TASK',
-  'RELATION',
   'NOTE',
 ]
 const RESOURCE_TYPES = new Set(RESOURCE_TYPE_ORDER)
@@ -129,7 +128,6 @@ export const useSyncApi = {
       SOURCE: [],
       KNOWLEDGE_BLOCK: [],
       TASK: [],
-      RELATION: [],
       NOTE: [],
     }
 
@@ -164,7 +162,6 @@ export const useSyncApi = {
       sources: buckets.SOURCE,
       knowledgeBlocks: buckets.KNOWLEDGE_BLOCK,
       tasks: buckets.TASK,
-      relations: buckets.RELATION,
       notes: buckets.NOTE,
     }
   },

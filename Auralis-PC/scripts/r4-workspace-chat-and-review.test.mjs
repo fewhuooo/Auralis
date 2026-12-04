@@ -886,7 +886,6 @@ test('WorkspaceKnowledgeBlockDialog prompts dirty confirmation only once via Mod
     title: '原知识块标题',
     content: '原知识块正文',
     subject: '编译原理',
-    color: 'rgba(181,196,177,0.4)',
   }
   const { root: dialogRoot } = mountComponent(WorkspaceKnowledgeBlockDialog, {
     modelValue: true,

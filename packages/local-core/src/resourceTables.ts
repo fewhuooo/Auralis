@@ -97,7 +97,7 @@ const TABLE_DESCRIPTORS: Record<StructuredResourceType, TableDescriptor> = {
     tableName: 'knowledge_blocks',
     pkColumn: 'knowledge_block_id',
     columns: [
-      'subject_id', 'source_id', 'title', 'content', 'color_override',
+      'subject_id', 'source_id', 'title', 'content',
       'content_hash', 'created_at', 'updated_at',
     ],
     extractValues: (payload) => [
@@ -105,7 +105,6 @@ const TABLE_DESCRIPTORS: Record<StructuredResourceType, TableDescriptor> = {
       nonEmptyString(payload.sourceId),
       stringOrEmpty(payload.title),
       nullableString(payload.content),
-      nullableString(payload.colorOverride),
       computeKnowledgeBlockContentHashSync(payload),
       timestampOrNull(payload.createdAt),
       timestampOrNull(payload.updatedAt),
@@ -149,25 +148,6 @@ const TABLE_DESCRIPTORS: Record<StructuredResourceType, TableDescriptor> = {
       nonEmptyString(payload.sourceIngestionRevision),
       stringOrEmpty(payload.title),
       nullableString(payload.contentMarkdown ?? payload.content),
-      timestampOrNull(payload.createdAt),
-      timestampOrNull(payload.updatedAt),
-    ],
-  },
-  RELATION: {
-    resourceType: 'RELATION',
-    tableName: 'relations',
-    pkColumn: 'relation_id',
-    columns: [
-      'source_type', 'source_id', 'target_type', 'target_id',
-      'relation_type', 'label', 'created_at', 'updated_at',
-    ],
-    extractValues: (payload) => [
-      nonEmptyString(payload.sourceType),
-      nonEmptyString(payload.sourceId),
-      nonEmptyString(payload.targetType),
-      nonEmptyString(payload.targetId),
-      nonEmptyString(payload.relationType ?? payload.type),
-      nullableString(payload.label),
       timestampOrNull(payload.createdAt),
       timestampOrNull(payload.updatedAt),
     ],

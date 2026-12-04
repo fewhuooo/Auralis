@@ -702,7 +702,7 @@ export const useSyncStore = defineStore('sync', () => {
 
       publishProjectionChange({
         origin: 'reset',
-        resourceTypes: new Set(['SUBJECT', 'SOURCE', 'KNOWLEDGE_BLOCK', 'TASK', 'RELATION', 'NOTE', 'ASSET', 'REVIEW_STATE', 'STATS']),
+        resourceTypes: new Set(['SUBJECT', 'SOURCE', 'KNOWLEDGE_BLOCK', 'TASK', 'NOTE', 'ASSET', 'REVIEW_STATE', 'STATS']),
       })
       publishUpdated()
       shouldRestartBeforeReturn = false

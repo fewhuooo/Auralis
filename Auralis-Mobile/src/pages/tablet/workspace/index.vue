@@ -813,7 +813,7 @@ function closeBlockDialog() {
   blockDialogMode.value = 'view'
 }
 
-async function handleSaveBlockModal(payload: { title: string; color: string; preview: string }) {
+async function handleSaveBlockModal(payload: { title: string; preview: string }) {
   if (submittingBlock.value || !subjectId.value) return
   const title = payload.title.trim()
   const preview = payload.preview.trim()
@@ -832,7 +832,6 @@ async function handleSaveBlockModal(payload: { title: string; color: string; pre
         ...existing,
         title,
         preview,
-        color: payload.color,
         subject: subjectName.value,
         subjectId: fence.subjectId,
       })
@@ -851,7 +850,6 @@ async function handleSaveBlockModal(payload: { title: string; color: string; pre
       subject: subjectName.value,
       subjectId: fence.subjectId,
       sourceFileId: link.sourceFileId,
-      color: payload.color,
     })
     if (!isFenceValid(fence, false)) return
     blockDialogVisible.value = false

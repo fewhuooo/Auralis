@@ -45,7 +45,6 @@ interface KnowledgeBlockRow {
   preview: string | null
   time: string | null
   source: string | null
-  color: string | null
   sync_status: string | null
   is_deleted: number | null
   sync_version: number | null
@@ -462,7 +461,6 @@ async function createTablesForScope(scope: string): Promise<void> {
       preview TEXT,
       time TEXT,
       source TEXT,
-      color TEXT,
       sync_status TEXT DEFAULT 'synced',
       is_deleted INTEGER DEFAULT 0,
       sync_version INTEGER DEFAULT 0,
@@ -714,17 +712,16 @@ async function saveBlockForScope(
   await executeForScope(
     scope,
     `INSERT INTO knowledge_blocks (
-       id, subject, title, preview, time, source, color, sync_status,
+       id, subject, title, preview, time, source, sync_status,
        is_deleted, sync_version, subject_id, source_file_id, tags, mastery, review_at, related_block_ids
      )
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
      ON CONFLICT(id) DO UPDATE SET
        subject = excluded.subject,
        title = excluded.title,
        preview = excluded.preview,
        time = excluded.time,
        source = excluded.source,
-       color = excluded.color,
        sync_status = excluded.sync_status,
        is_deleted = excluded.is_deleted,
        sync_version = excluded.sync_version,
@@ -741,7 +738,6 @@ async function saveBlockForScope(
       block.preview || '',
       block.time || '',
       block.source || '',
-      block.color || '',
       syncStatus,
       isDeletedVal,
       versionVal,
@@ -990,7 +986,6 @@ export const localDb = {
       preview: row.preview || '',
       time: row.time || '',
       source: row.source || '',
-      color: row.color || '',
       sync_status: toBlockSyncStatus(row.sync_status),
       sync_version: row.sync_version || 0,
       is_deleted: row.is_deleted === 1,
@@ -1075,7 +1070,6 @@ export const localDb = {
         preview: String(block.preview || ''),
         time: String(block.time || ''),
         source: String(block.source || ''),
-        color: String(block.color || ''),
         sync_version: version,
         is_deleted: false,
         subjectId: (block.subjectId || block.subject_id || undefined) as string | undefined,

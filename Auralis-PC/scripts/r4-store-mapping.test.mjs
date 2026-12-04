@@ -106,7 +106,6 @@ test('maps knowledge block and asset DTOs to stable UI fields', () => {
     sourceId: 'source-1',
     title: 'Big O',
     content: 'Content',
-    colorOverride: '#abc',
     version: 2,
     deletedAt: null,
   }, '编译原理课件chap01(陈火旺)-v9.ppt')
@@ -122,6 +121,7 @@ test('maps knowledge block and asset DTOs to stable UI fields', () => {
   assert.equal(block.content, 'Content')
   assert.equal('preview' in block, false)
   assert.equal('tags' in block, false)
+  assert.equal('color' in block, false)
   assert.equal(block.source, '编译原理课件chap01(陈火旺)-v9.ppt')
   assert.equal(block.sourceFileId, 'source-1')
   assert.equal(block.version, 2)

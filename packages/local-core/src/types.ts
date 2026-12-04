@@ -14,7 +14,6 @@ export const STRUCTURED_RESOURCE_TYPES = [
   'KNOWLEDGE_BLOCK',
   'TASK',
   'NOTE',
-  'RELATION',
   'ASSET',
 ] as const
 

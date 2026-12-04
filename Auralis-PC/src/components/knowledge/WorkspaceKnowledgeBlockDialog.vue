@@ -11,7 +11,7 @@
     <template #title>
       <div v-if="currentMode === 'view'" class="kb-dialog-header-title">
         <span class="kb-dialog-main-title">知识块详情</span>
-        <span v-if="displaySubject" class="kb-dialog-subject-pill" :style="subjectPillStyle">
+        <span v-if="displaySubject" class="kb-dialog-subject-pill">
           {{ displaySubject }}
         </span>
       </div>
@@ -85,21 +85,6 @@
           maxlength="120"
           autofocus
         />
-      </div>
-
-      <div class="modal-form-group">
-        <label class="modal-form-label">颜色标记</label>
-        <div class="color-row">
-          <span
-            v-for="c in colorList"
-            :key="c.value"
-            class="color-dot"
-            :class="{ 'is-selected': formData.color === c.value }"
-            :style="{ background: c.value }"
-            :title="c.name"
-            @click="!isSaving && (formData.color = c.value)"
-          ></span>
-        </div>
       </div>
 
       <div class="modal-form-group" style="flex: 1;">
@@ -241,16 +226,7 @@ export interface KnowledgeBlockData {
   title?: string
   time?: string
   content?: string
-  color?: string
 }
-
-const DEFAULT_THEME_COLORS = [
-  { name: '绿', value: 'rgba(181,196,177,0.4)' },
-  { name: '沙', value: 'rgba(217,197,178,0.4)' },
-  { name: '粉', value: 'rgba(212,163,163,0.4)' },
-  { name: '蓝', value: 'rgba(179,192,207,0.4)' },
-  { name: '黄', value: 'rgba(230,223,216,0.5)' }
-]
 
 const props = withDefaults(
   defineProps<{
@@ -263,19 +239,11 @@ const props = withDefaults(
     block?: KnowledgeBlockData | null
     editBaseline?: KnowledgeBlockData | null
     activeSubjectName?: string
-    themeColors?: Array<{ name: string; value: string }>
   }>(),
   {
     mode: 'view',
     block: null,
     activeSubjectName: '',
-    themeColors: () => [
-      { name: '绿', value: 'rgba(181,196,177,0.4)' },
-      { name: '沙', value: 'rgba(217,197,178,0.4)' },
-      { name: '粉', value: 'rgba(212,163,163,0.4)' },
-      { name: '蓝', value: 'rgba(179,192,207,0.4)' },
-      { name: '黄', value: 'rgba(230,223,216,0.5)' }
-    ]
   }
 )
 
@@ -287,7 +255,6 @@ const emit = defineEmits<{
     subjectId?: string
     subject: string
     title: string
-    color: string
     content: string
     source: string
   }): void
@@ -300,14 +267,11 @@ const emit = defineEmits<{
 
 const currentMode = ref<'view' | 'edit' | 'create'>(props.mode)
 
-const colorList = computed(() => props.themeColors || DEFAULT_THEME_COLORS)
-
 const formData = ref({
   id: '',
   subjectId: '',
   subject: '',
   title: '',
-  color: 'rgba(181,196,177,0.4)',
   content: '',
   source: '手动添加'
 })
@@ -315,14 +279,12 @@ const formData = ref({
 const initialSnapshot = ref({
   title: '',
   content: '',
-  color: 'rgba(181,196,177,0.4)',
 })
 
 const captureInitialSnapshot = () => {
   initialSnapshot.value = {
     title: formData.value.title,
     content: formData.value.content,
-    color: formData.value.color,
   }
 }
 
@@ -330,7 +292,6 @@ const isEditDirty = computed(() => {
   if (currentMode.value === 'view') return false
   return formData.value.title !== initialSnapshot.value.title
     || formData.value.content !== initialSnapshot.value.content
-    || formData.value.color !== initialSnapshot.value.color
 })
 
 watch(
@@ -344,7 +305,6 @@ watch(
           subjectId: '',
           subject: props.activeSubjectName || '',
           title: '',
-          color: 'rgba(181,196,177,0.4)',
           content: '',
           source: '手动创建'
         }
@@ -356,7 +316,6 @@ watch(
           subjectId: baseline.subjectId || '',
           subject: baseline.subject || props.activeSubjectName || '',
           title: baseline.title || '',
-          color: baseline.color || 'rgba(181,196,177,0.4)',
           content: baseline.content || '',
           source: baseline.source || '手动添加'
         }
@@ -380,11 +339,6 @@ watch(() => props.editBaseline, (current, previous) => {
     draft.content = current.content || ''
     initialSnapshot.value.content = draft.content
   }
-  const defaultColor = 'rgba(181,196,177,0.4)'
-  if (draft.color === (previous.color || defaultColor)) {
-    draft.color = current.color || defaultColor
-    initialSnapshot.value.color = draft.color
-  }
 })
 
 const isRenderView = ref(false)
@@ -403,15 +357,6 @@ const dialogAriaLabel = computed(() => {
 
 const displaySubject = computed(() => {
   return props.block?.subject || props.activeSubjectName || ''
-})
-
-const subjectPillStyle = computed(() => {
-  if (!props.block?.color) return undefined
-  return {
-    backgroundColor: props.block.color.startsWith('#')
-      ? `${props.block.color}22`
-      : props.block.color,
-  }
 })
 
 const renderedMarkdown = computed(() => {
@@ -476,7 +421,6 @@ const handleSave = () => {
     subjectId: formData.value.subjectId,
     subject: formData.value.subject || props.activeSubjectName || '',
     title: formData.value.title.trim(),
-    color: formData.value.color,
     content,
     source: formData.value.source
   })
@@ -724,32 +668,6 @@ html.dark .kb-markdown-content {
 .edit-body {
   display: flex;
   flex-direction: column;
-}
-
-.color-row {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  padding: 6px 0;
-}
-
-.color-dot {
-  width: 26px;
-  height: 26px;
-  border-radius: 50%;
-  cursor: pointer;
-  border: 2.5px solid var(--modal-bg, #F7F2EB);
-  box-shadow: 0 0 0 1px var(--border-default, rgba(0, 0, 0, 0.10));
-  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-.color-dot:hover {
-  transform: scale(1.18);
-}
-
-.color-dot.is-selected {
-  box-shadow: 0 0 0 2px var(--modal-bg, #F7F2EB), 0 0 0 4.5px var(--modal-accent, #8B9A6E);
-  transform: scale(1.15);
 }
 
 .footer-actions-between {

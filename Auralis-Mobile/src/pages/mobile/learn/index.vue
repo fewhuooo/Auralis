@@ -1254,7 +1254,6 @@ async function submitBlockModal() {
         title,
         preview,
         source: nextSource,
-        color: '',
       })
     }
     if (!isSameAuthSnapshot(generation, userId, serverDeviceId)) return

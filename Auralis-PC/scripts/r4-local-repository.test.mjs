@@ -163,7 +163,7 @@ test('SQLite schema and repository keep user predicates and user rows isolated',
     assert.ok(tables.includes('knowledge_blocks'));
     assert.ok(tables.includes('tasks'));
     assert.ok(tables.includes('notes'));
-    assert.ok(tables.includes('relations'));
+    assert.equal(tables.includes('relations'), false);
     assert.ok(tables.includes('assets'));
     assert.ok(tables.includes('review_states'));
     assert.ok(tables.includes('focus_sessions'));
@@ -266,7 +266,7 @@ test('saveCursor persists the current local schema version', async () => {
 });
 
 
-test('PC SQLite startup retries failed schema initialization and initializes v16 structured schema', async (t) => {
+test('PC SQLite startup retries failed schema initialization and initializes v17 structured schema', async (t) => {
   const sqlite = createRawTestSqlite();
   const previousWindow = globalThis.window;
   t.after(() => {
@@ -1297,14 +1297,6 @@ test('sqlite: upsertFromSync enforces monotonic version guard and prevents non-R
         stale: { id: 'note-guard', subjectId: 's-guard', noteKind: 'CUSTOM', title: 'Note V2 Stale', contentMarkdown: 'v2', version: 2 },
         v4: { id: 'note-guard', subjectId: 's-guard', noteKind: 'CUSTOM', title: 'Note V4 Restored', contentMarkdown: 'v4', version: 4 },
         label: (row) => row.value.title,
-      },
-      {
-        resourceType: 'RELATION',
-        resourceId: 'rel-guard',
-        v3: { id: 'rel-guard', fromId: 'kb-1', toId: 'kb-2', relationType: 'DEPENDS_ON', version: 3 },
-        stale: { id: 'rel-guard', fromId: 'kb-1', toId: 'kb-2', relationType: 'STALE', version: 2 },
-        v4: { id: 'rel-guard', fromId: 'kb-1', toId: 'kb-2', relationType: 'RESTORED', version: 4 },
-        label: (row) => row.value.relationType,
       },
     ];
 

@@ -954,7 +954,7 @@ test('useSubjectStore hydration restores a local-only draft after rejected Subje
       api: {
         async pushChanges() { return { results: [{ clientMutationId: parentMutation.clientMutationId, decision: 'REJECTED', resourceType: 'SUBJECT', resourceId: 'subject-reject-hydration', mutationType: 'DELETE', current: { id: 'subject-reject-hydration', name: 'Remote', version: 2, deletedAt: null } }] } },
         async pullChanges() { return { changes: [], nextCursor: 'reject-hydration', hasMore: false, resetRequired: false } },
-        async getSnapshot() { return { snapshotCursor: 'reject-hydration', subjects: [{ id: 'subject-reject-hydration', name: 'Remote', version: 2 }], sources: [], knowledgeBlocks: [], tasks: [], relations: [] } },
+        async getSnapshot() { return { snapshotCursor: 'reject-hydration', subjects: [{ id: 'subject-reject-hydration', name: 'Remote', version: 2 }], sources: [], knowledgeBlocks: [], tasks: [] } },
       },
     })
     await subjectStore.loadSubjects()

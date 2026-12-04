@@ -1064,7 +1064,6 @@
       :block="selectedBlock"
       :edit-baseline="blockEditBaseline"
       :active-subject-name="activeSubject?.name"
-      :theme-colors="themeColors"
       :is-saving="isSavingBlockEdit || isResolvingBlockConflict || (blockDialogMode === 'create' && isCreatingKnowledgeBlock)"
       :edit-warning="blockEditWarning"
       :can-review-latest="!!selectedBlock && selectedBlock.version !== blockEditBaseline?.version && !selectedBlockConflict"
@@ -2563,14 +2562,6 @@ const blockEditWarning = computed(() => {
 })
 const isCreatingKnowledgeBlock = ref(false)
 
-const themeColors = [
-  { name: '绿', value: 'rgba(181,196,177,0.4)' },
-  { name: '沙', value: 'rgba(217,197,178,0.4)' },
-  { name: '粉', value: 'rgba(212,163,163,0.4)' },
-  { name: '蓝', value: 'rgba(179,192,207,0.4)' },
-  { name: '黄', value: 'rgba(230,223,216,0.5)' }
-]
-
 const handleBlockClick = (block: KnowledgeBlockModel) => {
   if (blockDialogVisible.value && isEditMode.value && !isCreateMode.value && selectedBlockId.value === block.id) return
   blockDialogMode.value = 'view'
@@ -2613,7 +2604,6 @@ const handleSaveBlockFromDialog = async (data: {
   subjectId?: string
   subject: string
   title: string
-  color: string
   content: string
   source: string
 }) => {
@@ -2628,7 +2618,6 @@ const handleSaveBlockFromDialog = async (data: {
       content: data.content,
       time: new Date().toLocaleString(),
       source: data.source,
-      color: data.color,
       subjectId: data.subjectId || subjectId.value,
       sourceFileId: selectedSourceId.value || undefined
     })
@@ -2649,7 +2638,6 @@ const handleSaveBlockFromDialog = async (data: {
       ...baseline,
       title: data.title,
       content: data.content,
-      color: data.color,
     })
     if (!isCurrent()) return
     closeBlockDialog()
@@ -6936,11 +6924,6 @@ html.dark .ai-input-wrapper {
 .modal-time-badge { display: inline-flex; align-items: center; font-size: 11.5px; font-weight: 600; color: var(--text-secondary); background: var(--color-bg-tertiary, #FAF7F2); padding: 4px 12px; border-radius: 999px; border: 1px solid var(--border-default); }
 .modal-divider { height: 1px; background: linear-gradient(90deg, transparent, var(--border-subtle) 15%, var(--border-subtle) 85%, transparent); margin: 20px 0; border: none; }
 .modal-content { font-size: 14.5px; color: var(--text-secondary); line-height: 1.8; }
-
-.color-options { display: flex; gap: 8px; }
-.color-dot { width: 22px; height: 22px; border-radius: 50%; cursor: pointer; border: 2px solid transparent; transition: all var(--transition-fast); }
-.color-dot:hover { transform: scale(1.1); }
-.color-dot.is-selected { border-color: var(--text-primary); transform: scale(1.15); }
 
 /* ===== Subject summary & outline prototype ===== */
 .outline-header {

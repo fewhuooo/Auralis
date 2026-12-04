@@ -12,7 +12,6 @@ export interface KnowledgeBlock {
   preview: string
   time: string
   source: string
-  color: string
   sync_status?: 'synced' | 'pending_create' | 'pending_update' | 'pending_delete'
   is_deleted?: boolean
   sync_version?: number
@@ -134,7 +133,6 @@ export const useBlockStore = defineStore('block', () => {
       preview: block.preview,
       time: block.time || new Date().toISOString(),
       source: block.source,
-      color: block.color,
       sync_status: 'pending_create',
       subjectId: block.subjectId,
       sourceFileId: block.sourceFileId,

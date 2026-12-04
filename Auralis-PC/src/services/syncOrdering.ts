@@ -1,7 +1,7 @@
 import type { LocalMutation } from '@/types/api'
 
-const CREATE_ORDER = ['SUBJECT', 'SOURCE', 'KNOWLEDGE_BLOCK', 'NOTE', 'TASK', 'RELATION']
-const DELETE_ORDER = ['RELATION', 'KNOWLEDGE_BLOCK', 'NOTE', 'TASK', 'SOURCE', 'SUBJECT']
+const CREATE_ORDER = ['SUBJECT', 'SOURCE', 'KNOWLEDGE_BLOCK', 'NOTE', 'TASK']
+const DELETE_ORDER = ['KNOWLEDGE_BLOCK', 'NOTE', 'TASK', 'SOURCE', 'SUBJECT']
 
 function priority(mutation: LocalMutation): number {
   if (mutation.mutationType === 'DELETE') {
