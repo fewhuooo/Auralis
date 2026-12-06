@@ -1011,3 +1011,75 @@ test('SubjectWorkspace blockReviewStateById marks unconfirmed pendingReview as d
     scope.stop()
   }
 })
+
+test('WorkspaceNoteEditor protects A -> AB -> A edits against save echo, ignores trailing title whitespace, and keeps failed consumePendingDraft dirty', async () => {
+  const { reactive, ref } = await import('vue')
+  const savedPayloads = []
+  const editorRef = ref(null)
+  const state = reactive({
+    note: {
+      id: 'note-race-1',
+      subjectId: 'sub-1',
+      noteKind: 'STANDALONE',
+      title: '初始标题',
+      contentMarkdown: 'A',
+      version: 1,
+      sync_status: 'synced',
+    },
+    isSaving: false,
+  })
+
+  const Wrapper = defineComponent({
+    setup() {
+      return () => h(WorkspaceNoteEditor, {
+        ref: editorRef,
+        note: state.note,
+        isSaving: state.isSaving,
+        onSave: (payload) => savedPayloads.push(payload),
+      })
+    },
+  })
+  const { root } = mountComponent(Wrapper, {})
+  await settleVue()
+
+  // 1. Trailing whitespace on title alone must not mark editor dirty
+  const titleInput = findElementByClass(root, 'note-title-input')
+  titleInput.value = '初始标题   '
+  titleInput.dispatchEvent({ type: 'input', target: titleInput })
+  await settleVue()
+  assert.match(collectText(findElementByClass(root, 'note-save-status')), /已保存/)
+
+  // Restore clean title
+  titleInput.value = '初始标题'
+  titleInput.dispatchEvent({ type: 'input', target: titleInput })
+  await settleVue()
+
+  // 2. A -> AB -> A race: save AB is in flight while user reverts back to A
+  const textarea = findElementByClass(root, 'note-markdown-textarea')
+  textarea.value = 'AB'
+  textarea.dispatchEvent({ type: 'input', target: textarea })
+  await settleVue()
+  state.isSaving = true
+  await findButton(root, '保存').props.onClick()
+  await settleVue()
+  assert.equal(savedPayloads.at(-1)?.contentMarkdown, 'AB')
+
+  textarea.value = 'A'
+  textarea.dispatchEvent({ type: 'input', target: textarea })
+  await settleVue()
+  assert.equal(findElementByClass(root, 'note-markdown-textarea').value, 'A')
+  assert.match(collectText(findElementByClass(root, 'note-save-status')), /保存中…/)
+
+  // Late echo of AB arrives from store and saving finishes: user's current draft 'A' must NOT be clobbered by 'AB'
+  state.note = { ...state.note, contentMarkdown: 'AB', version: 2 }
+  state.isSaving = false
+  await settleVue()
+  assert.equal(findElementByClass(root, 'note-markdown-textarea').value, 'A')
+  assert.match(collectText(findElementByClass(root, 'note-save-status')), /未保存/)
+
+  // 3. consumePendingDraft without persisted props.note update keeps dirty indicator
+  const draft = editorRef.value.consumePendingDraft()
+  assert.equal(draft?.contentMarkdown, 'A')
+  await settleVue()
+  assert.match(collectText(findElementByClass(root, 'note-save-status')), /未保存/)
+})

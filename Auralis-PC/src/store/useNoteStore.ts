@@ -13,6 +13,7 @@ import { asNoteConflictSnapshot, type LocalRepository } from '@/services/localRe
 import { createStableMutation } from '@/services/offlineWritePolicy'
 import { useAuthStore } from '@/store/useAuthStore'
 import { useSyncStore } from '@/store/useSyncStore'
+import { SyncScopeChangedError } from '@/api/request'
 import { uuidv7 } from '@/utils/uuid'
 
 export interface NoteItem extends NoteModel {
@@ -220,8 +221,21 @@ export const useNoteStore = defineStore('note', () => {
   const noteConflicts = ref<Record<string, NoteConflictState>>({})
   const isLoading = ref(false)
   const isSaving = ref(false)
+  const activeSaveTokens = new Set<symbol>()
   const lastError = ref<string | null>(null)
   const writeQueues = new Map<string, Promise<void>>()
+
+  function startSave(): symbol {
+    const token = Symbol('note-save')
+    activeSaveTokens.add(token)
+    isSaving.value = true
+    return token
+  }
+
+  function finishSave(token: symbol): void {
+    activeSaveTokens.delete(token)
+    isSaving.value = activeSaveTokens.size > 0
+  }
 
   function withSerializedKey<T>(key: string, operation: () => Promise<T>): Promise<T> {
     const previous = writeQueues.get(key) ?? Promise.resolve()
@@ -265,11 +279,16 @@ export const useNoteStore = defineStore('note', () => {
     subjectId: string,
     noteKind: Extract<NoteKind, 'SUBJECT_AI' | 'FILE_AI'>,
     sourceId?: string | null,
+    generation?: symbol,
   ): Promise<NoteItem | null> {
+    const authStore = useAuthStore()
     const [rows, unresolved] = await Promise.all([
       repo.list<NoteView>('NOTE', { includeDeleted: false }),
       repo.listUnresolved('NOTE'),
     ])
+    if (generation !== undefined && authStore.loginGeneration !== generation) {
+      throw new SyncScopeChangedError()
+    }
     const pendingTypes = new Map(unresolved.map((m) => [m.resourceId, m.mutationType as 'CREATE' | 'UPDATE' | 'DELETE']))
     for (const row of rows) {
       const model = dtoFromLocal(row.value)
@@ -284,6 +303,7 @@ export const useNoteStore = defineStore('note', () => {
 
   async function commitNewNote(repo: LocalRepository, input: CreateNoteInput, generation: symbol): Promise<NoteItem> {
     const authStore = useAuthStore()
+    if (authStore.loginGeneration !== generation) throw new SyncScopeChangedError()
     const id = input.id || uuidv7()
     const nowIso = new Date().toISOString()
     const normalizedSourceId = input.noteKind === 'FILE_AI'
@@ -304,7 +324,7 @@ export const useNoteStore = defineStore('note', () => {
       updatedAt: nowIso,
       deletedAt: null,
     }
-    isSaving.value = true
+    const saveToken = startSave()
     try {
       await repo.commitMutation({
         resourceType: 'NOTE',
@@ -322,10 +342,12 @@ export const useNoteStore = defineStore('note', () => {
       useSyncStore().requestBackgroundSync('write')
       return created
     } catch (error) {
-      lastError.value = error instanceof Error ? error.message : '创建笔记失败'
+      if (!(error instanceof SyncScopeChangedError) && authStore.loginGeneration === generation) {
+        lastError.value = error instanceof Error ? error.message : '创建笔记失败'
+      }
       throw error
     } finally {
-      isSaving.value = false
+      finishSave(saveToken)
     }
   }
 
@@ -336,7 +358,9 @@ export const useNoteStore = defineStore('note', () => {
     generation: symbol,
   ): Promise<NoteItem | null> {
     const authStore = useAuthStore()
+    if (authStore.loginGeneration !== generation) throw new SyncScopeChangedError()
     const existingRow = await repo.read<NoteView>('NOTE', noteId)
+    if (authStore.loginGeneration !== generation) throw new SyncScopeChangedError()
     if (!existingRow || existingRow.deletedAt !== null) return null
     const currentModel = dtoFromLocal(existingRow.value)
     if (!currentModel) return null
@@ -351,6 +375,7 @@ export const useNoteStore = defineStore('note', () => {
         throw new Error('NOTE_SUBJECT_INVALID')
       }
       const targetSubject = await repo.read('SUBJECT', nextSubjectId)
+      if (authStore.loginGeneration !== generation) throw new SyncScopeChangedError()
       if (!targetSubject || targetSubject.deletedAt) {
         throw new Error('RESOURCE_DELETED')
       }
@@ -389,7 +414,7 @@ export const useNoteStore = defineStore('note', () => {
       deletedAt: null,
     }
 
-    isSaving.value = true
+    const saveToken = startSave()
     try {
       await repo.commitMutation({
         resourceType: 'NOTE',
@@ -413,10 +438,12 @@ export const useNoteStore = defineStore('note', () => {
       useSyncStore().requestBackgroundSync('write')
       return updated
     } catch (error) {
-      lastError.value = error instanceof Error ? error.message : '保存笔记失败'
+      if (!(error instanceof SyncScopeChangedError) && authStore.loginGeneration === generation) {
+        lastError.value = error instanceof Error ? error.message : '保存笔记失败'
+      }
       throw error
     } finally {
-      isSaving.value = false
+      finishSave(saveToken)
     }
   }
 
@@ -428,6 +455,7 @@ export const useNoteStore = defineStore('note', () => {
     noteConflicts.value = {}
     lastError.value = null
     isLoading.value = false
+    activeSaveTokens.clear()
     isSaving.value = false
   }, { flush: 'sync' })
 
@@ -440,6 +468,7 @@ export const useNoteStore = defineStore('note', () => {
       noteConflicts.value = {}
       lastError.value = null
       isLoading.value = false
+      activeSaveTokens.clear()
       isSaving.value = false
       const authStore = useAuthStore()
       if (authStore.user?.id && authStore.serverDeviceId) {
@@ -488,22 +517,20 @@ export const useNoteStore = defineStore('note', () => {
 
       const rowsById = new Map(rows.map((row) => [row.id, row]))
       const pendingTypes = new Map(unresolved.map((m) => [m.resourceId, m.mutationType as 'CREATE' | 'UPDATE' | 'DELETE']))
-      const loaded = rows.flatMap((row) => {
-        const model = dtoFromLocal(row.value)
-        if (!model) return []
-        return [toNoteItem(model, mapRepoSyncStatus(row.syncStatus, pendingTypes.get(model.id)))]
-      })
-      const sorted = sortNotes(loaded)
-      notes.value = sorted
-
       const nextConflicts: Record<string, NoteConflictState> = {}
       for (const mutation of unresolved) {
-        if (mutation.status !== 'conflict' && !(mutation.status === 'error' && mutation.error === 'RESOURCE_VERSION_CONFLICT')) {
+        const isConflictMutation = mutation.status === 'conflict'
+          || (mutation.status === 'error'
+            && (mutation.error === 'RESOURCE_VERSION_CONFLICT'
+              || mutation.error === 'RESOURCE_NOT_FOUND'
+              || mutation.error === 'RESOURCE_DELETED'))
+        if (!isConflictMutation) {
           continue
         }
         const localEntity = rowsById.get(mutation.resourceId)
         const remote = asNoteConflictSnapshot(mutation.remoteValue, mutation.resourceId)
         if (!localEntity || !remote || localEntity.deletedAt !== null) continue
+        if ((mutation.error === 'RESOURCE_NOT_FOUND' || mutation.error === 'RESOURCE_DELETED') && !remote.deletedAt) continue
         nextConflicts[mutation.resourceId] = {
           noteId: mutation.resourceId,
           clientMutationId: mutation.clientMutationId,
@@ -511,6 +538,16 @@ export const useNoteStore = defineStore('note', () => {
           remote,
         }
       }
+      const loaded = rows.flatMap((row) => {
+        const model = dtoFromLocal(row.value)
+        if (!model) return []
+        const status = nextConflicts[model.id]
+          ? 'conflict'
+          : mapRepoSyncStatus(row.syncStatus, pendingTypes.get(model.id))
+        return [toNoteItem(model, status)]
+      })
+      const sorted = sortNotes(loaded)
+      notes.value = sorted
       noteConflicts.value = nextConflicts
 
       const activeIds = new Set(sorted.map((item) => item.id))
@@ -579,15 +616,16 @@ export const useNoteStore = defineStore('note', () => {
     if (input.noteKind === 'FILE_AI' && !input.sourceId) {
       throw new Error('FILE_AI note requires sourceId')
     }
+    const authStore = useAuthStore()
+    const generation = authStore.loginGeneration
     const slotKey = aiSlotKey(input.subjectId, input.noteKind, input.sourceId)
     const lockKey = slotKey ?? (input.id || uuidv7())
     return withSerializedKey(lockKey, async () => {
-      const authStore = useAuthStore()
-      const generation = authStore.loginGeneration
+      if (authStore.loginGeneration !== generation) throw new SyncScopeChangedError()
       const { repo } = await resolveScope()
-      if (authStore.loginGeneration !== generation) throw new Error('Scope changed')
+      if (authStore.loginGeneration !== generation) throw new SyncScopeChangedError()
       if (slotKey && (input.noteKind === 'FILE_AI' || input.noteKind === 'SUBJECT_AI')) {
-        const existing = await findAiNoteInRepo(repo, input.subjectId, input.noteKind, input.sourceId)
+        const existing = await findAiNoteInRepo(repo, input.subjectId, input.noteKind, input.sourceId, generation)
         if (existing) return existing
       }
       return commitNewNote(repo, input, generation)
@@ -598,10 +636,12 @@ export const useNoteStore = defineStore('note', () => {
     noteId: string,
     patch: { title?: string; contentMarkdown?: string; sourceIngestionRevision?: string | null; subjectId?: string },
   ): Promise<NoteItem | null> {
+    const authStore = useAuthStore()
+    const generation = authStore.loginGeneration
     return withSerializedKey(noteId, async () => {
-      const authStore = useAuthStore()
-      const generation = authStore.loginGeneration
+      if (authStore.loginGeneration !== generation) throw new SyncScopeChangedError()
       const { repo } = await resolveScope()
+      if (authStore.loginGeneration !== generation) throw new SyncScopeChangedError()
       return writeNoteUpdate(repo, noteId, patch, generation)
     })
   }
@@ -609,11 +649,14 @@ export const useNoteStore = defineStore('note', () => {
   async function appendToNote(noteId: string, markdownSnippet: string): Promise<NoteItem | null> {
     const snippet = markdownSnippet.trim()
     if (!snippet) return getNoteById(noteId)
+    const authStore = useAuthStore()
+    const generation = authStore.loginGeneration
     return withSerializedKey(noteId, async () => {
-      const authStore = useAuthStore()
-      const generation = authStore.loginGeneration
+      if (authStore.loginGeneration !== generation) throw new SyncScopeChangedError()
       const { repo } = await resolveScope()
+      if (authStore.loginGeneration !== generation) throw new SyncScopeChangedError()
       const existingRow = await repo.read<NoteView>('NOTE', noteId)
+      if (authStore.loginGeneration !== generation) throw new SyncScopeChangedError()
       if (!existingRow || existingRow.deletedAt !== null) return null
       const current = dtoFromLocal(existingRow.value)
       if (!current) return null
@@ -636,13 +679,14 @@ export const useNoteStore = defineStore('note', () => {
     if (input.noteKind === 'FILE_AI' && !input.sourceId) {
       throw new Error('FILE_AI note requires sourceId')
     }
+    const authStore = useAuthStore()
+    const generation = authStore.loginGeneration
     const slotKey = aiSlotKey(input.subjectId, input.noteKind, input.sourceId)!
     return withSerializedKey(slotKey, async () => {
-      const authStore = useAuthStore()
-      const generation = authStore.loginGeneration
+      if (authStore.loginGeneration !== generation) throw new SyncScopeChangedError()
       const { repo } = await resolveScope()
-      if (authStore.loginGeneration !== generation) return null
-      const existing = await findAiNoteInRepo(repo, input.subjectId, input.noteKind, input.sourceId)
+      if (authStore.loginGeneration !== generation) throw new SyncScopeChangedError()
+      const existing = await findAiNoteInRepo(repo, input.subjectId, input.noteKind, input.sourceId, generation)
       if (!existing) {
         return commitNewNote(repo, {
           subjectId: input.subjectId,
@@ -653,9 +697,17 @@ export const useNoteStore = defineStore('note', () => {
           sourceIngestionRevision: input.sourceIngestionRevision ?? null,
         }, generation)
       }
-      const existingBody = existing.contentMarkdown.trimEnd()
-      const nextContent = existingBody ? `${existingBody}\n\n${trimmed}` : trimmed
-      return withSerializedKey(existing.id, () => writeNoteUpdate(repo, existing.id, { contentMarkdown: nextContent }, generation))
+      return withSerializedKey(existing.id, async () => {
+        if (authStore.loginGeneration !== generation) throw new SyncScopeChangedError()
+        const latestRow = await repo.read<NoteView>('NOTE', existing.id)
+        if (authStore.loginGeneration !== generation) throw new SyncScopeChangedError()
+        if (!latestRow || latestRow.deletedAt !== null) return null
+        const current = dtoFromLocal(latestRow.value)
+        if (!current) return null
+        const existingBody = current.contentMarkdown.trimEnd()
+        const nextContent = existingBody ? `${existingBody}\n\n${trimmed}` : trimmed
+        return writeNoteUpdate(repo, existing.id, { contentMarkdown: nextContent }, generation)
+      })
     })
   }
 
@@ -663,10 +715,12 @@ export const useNoteStore = defineStore('note', () => {
     noteId: string,
     mode: 'ACCEPT_REMOTE' | 'KEEP_LOCAL',
   ): Promise<NoteItem | null> {
+    const authStore = useAuthStore()
+    const generation = authStore.loginGeneration
     return withSerializedKey(noteId, async () => {
-      const authStore = useAuthStore()
-      const generation = authStore.loginGeneration
+      if (authStore.loginGeneration !== generation) throw new SyncScopeChangedError()
       const { repo } = await resolveScope()
+      if (authStore.loginGeneration !== generation) throw new SyncScopeChangedError()
       const conflict = noteConflicts.value[noteId]
       if (!conflict) return getNoteById(noteId)
       const resolved = await repo.resolveNoteConflict({
@@ -699,11 +753,14 @@ export const useNoteStore = defineStore('note', () => {
   }
 
   async function deleteNote(noteId: string): Promise<boolean> {
+    const authStore = useAuthStore()
+    const generation = authStore.loginGeneration
     return withSerializedKey(noteId, async () => {
-      const authStore = useAuthStore()
-      const generation = authStore.loginGeneration
+      if (authStore.loginGeneration !== generation) throw new SyncScopeChangedError()
       const { repo, userId, serverDeviceId } = await resolveScope()
+      if (authStore.loginGeneration !== generation) throw new SyncScopeChangedError()
       const existingRow = await repo.read<NoteView>('NOTE', noteId)
+      if (authStore.loginGeneration !== generation) throw new SyncScopeChangedError()
       if (!existingRow || existingRow.deletedAt !== null) return false
       const currentModel = dtoFromLocal(existingRow.value)
       if (!currentModel) return false
@@ -765,137 +822,168 @@ export const useNoteStore = defineStore('note', () => {
     if (!composed) return null
     if (input.scope === 'FILE' && !input.sourceId) return null
 
+    const authStore = useAuthStore()
+    const generation = authStore.loginGeneration
     const scopeKey = input.scope === 'SUBJECT'
       ? `ai:${input.subjectId}:SUBJECT`
       : `ai:${input.subjectId}:FILE:${input.sourceId}`
 
     return withSerializedKey(scopeKey, async () => {
-      const authStore = useAuthStore()
-      const generation = authStore.loginGeneration
-      const { repo, userId, serverDeviceId } = await resolveScope()
-      if (authStore.loginGeneration !== generation) return null
+      try {
+        if (authStore.loginGeneration !== generation) return null
+        const { repo, userId, serverDeviceId } = await resolveScope()
+        if (authStore.loginGeneration !== generation) return null
 
-      const noteKind: NoteKind = input.scope === 'SUBJECT' ? 'SUBJECT_AI' : 'FILE_AI'
-      const noteTitle = input.scope === 'SUBJECT'
-        ? `${input.title.trim() || '学科'} · 总览笔记`
-        : `${input.title.trim() || '资料'} · 笔记`
+        const noteKind: NoteKind = input.scope === 'SUBJECT' ? 'SUBJECT_AI' : 'FILE_AI'
+        const noteTitle = input.scope === 'SUBJECT'
+          ? `${input.title.trim() || '学科'} · 总览笔记`
+          : `${input.title.trim() || '资料'} · 笔记`
 
-      const existing = await findAiNoteInRepo(
-        repo,
-        input.subjectId,
-        noteKind,
-        input.scope === 'FILE' ? input.sourceId : null,
-      )
-
-      const baselines = readBaselines(userId, serverDeviceId)
-
-      if (!existing) {
-        const created = await commitNewNote(repo, {
-          subjectId: input.subjectId,
-          sourceId: input.scope === 'FILE' ? input.sourceId : null,
+        const existing = await findAiNoteInRepo(
+          repo,
+          input.subjectId,
           noteKind,
-          title: noteTitle,
-          contentMarkdown: composed,
-          sourceIngestionRevision: input.sourceIngestionRevision ?? null,
-        }, generation)
-        if (authStore.loginGeneration !== generation) return created
-        baselines[created.id] = {
-          baselineMarkdown: composed,
-          generatedAt: input.generatedAt ?? null,
-          sourceIngestionRevision: input.sourceIngestionRevision ?? null,
-          dismissedHash: null,
+          input.scope === 'FILE' ? input.sourceId : null,
+          generation,
+        )
+
+        if (!existing) {
+          const created = await commitNewNote(repo, {
+            subjectId: input.subjectId,
+            sourceId: input.scope === 'FILE' ? input.sourceId : null,
+            noteKind,
+            title: noteTitle,
+            contentMarkdown: composed,
+            sourceIngestionRevision: input.sourceIngestionRevision ?? null,
+          }, generation)
+          if (authStore.loginGeneration !== generation) return null
+          const baselines = readBaselines(userId, serverDeviceId)
+          baselines[created.id] = {
+            baselineMarkdown: composed,
+            generatedAt: input.generatedAt ?? null,
+            sourceIngestionRevision: input.sourceIngestionRevision ?? null,
+            dismissedHash: null,
+          }
+          writeBaselines(userId, serverDeviceId, baselines)
+          clearPendingAiUpdate(created.id)
+          return created
         }
-        writeBaselines(userId, serverDeviceId, baselines)
-        clearPendingAiUpdate(created.id)
-        return created
+
+        return await withSerializedKey(existing.id, async () => {
+          if (authStore.loginGeneration !== generation) return null
+          const latestRow = await repo.read<NoteView>('NOTE', existing.id)
+          if (authStore.loginGeneration !== generation) return null
+          if (!latestRow || latestRow.deletedAt !== null) return null
+          const latestModel = dtoFromLocal(latestRow.value)
+          if (!latestModel) return null
+          const latestItem = getNoteById(existing.id) ?? existing
+
+          const baselines = readBaselines(userId, serverDeviceId)
+          const existingTrimmed = latestModel.contentMarkdown.trim()
+          const composedTrimmed = composed.trim()
+          const entry = baselines[existing.id]
+
+          if (existingTrimmed === composedTrimmed) {
+            const revisionChanged = (input.sourceIngestionRevision ?? undefined) !== latestModel.sourceIngestionRevision
+            const updated = revisionChanged
+              ? await writeNoteUpdate(repo, existing.id, { sourceIngestionRevision: input.sourceIngestionRevision ?? null }, generation)
+              : latestItem
+            if (authStore.loginGeneration !== generation) return null
+            if (revisionChanged && !updated) return null
+            baselines[existing.id] = {
+              baselineMarkdown: composed,
+              generatedAt: input.generatedAt ?? null,
+              sourceIngestionRevision: input.sourceIngestionRevision ?? null,
+              dismissedHash: null,
+            }
+            writeBaselines(userId, serverDeviceId, baselines)
+            clearPendingAiUpdate(existing.id)
+            return updated ?? latestItem
+          }
+
+          const isUnedited = existingTrimmed === ''
+            || (entry !== undefined && existingTrimmed === entry.baselineMarkdown.trim())
+
+          if (isUnedited) {
+            const updated = await writeNoteUpdate(repo, existing.id, {
+              contentMarkdown: composed,
+              sourceIngestionRevision: input.sourceIngestionRevision ?? null,
+            }, generation)
+            if (!updated || authStore.loginGeneration !== generation) return null
+            baselines[existing.id] = {
+              baselineMarkdown: composed,
+              generatedAt: input.generatedAt ?? null,
+              sourceIngestionRevision: input.sourceIngestionRevision ?? null,
+              dismissedHash: null,
+            }
+            writeBaselines(userId, serverDeviceId, baselines)
+            clearPendingAiUpdate(existing.id)
+            return updated
+          }
+
+          const contentHash = hashMarkdown(composed)
+          if (entry?.dismissedHash === contentHash) {
+            return latestItem
+          }
+
+          pendingAiUpdates.value = {
+            ...pendingAiUpdates.value,
+            [existing.id]: {
+              noteId: existing.id,
+              title: noteTitle,
+              contentMarkdown: composed,
+              sourceIngestionRevision: input.sourceIngestionRevision ?? null,
+              generatedAt: input.generatedAt ?? null,
+            },
+          }
+          return latestItem
+        })
+      } catch (error) {
+        if (error instanceof SyncScopeChangedError) return null
+        throw error
       }
-
-      const existingTrimmed = existing.contentMarkdown.trim()
-      const composedTrimmed = composed.trim()
-      const entry = baselines[existing.id]
-
-      if (existingTrimmed === composedTrimmed) {
-        const revisionChanged = (input.sourceIngestionRevision ?? undefined) !== existing.sourceIngestionRevision
-        const result = revisionChanged
-          ? (await updateNote(existing.id, { sourceIngestionRevision: input.sourceIngestionRevision ?? null })) ?? existing
-          : existing
-        baselines[existing.id] = {
-          baselineMarkdown: composed,
-          generatedAt: input.generatedAt ?? null,
-          sourceIngestionRevision: input.sourceIngestionRevision ?? null,
-          dismissedHash: null,
-        }
-        writeBaselines(userId, serverDeviceId, baselines)
-        clearPendingAiUpdate(existing.id)
-        return result
-      }
-
-      const isUnedited = existingTrimmed === ''
-        || (entry !== undefined && existingTrimmed === entry.baselineMarkdown.trim())
-
-      if (isUnedited) {
-        const updated = await writeNoteUpdate(repo, existing.id, {
-          contentMarkdown: composed,
-          sourceIngestionRevision: input.sourceIngestionRevision ?? null,
-        }, generation)
-        if (authStore.loginGeneration !== generation) return updated
-        baselines[existing.id] = {
-          baselineMarkdown: composed,
-          generatedAt: input.generatedAt ?? null,
-          sourceIngestionRevision: input.sourceIngestionRevision ?? null,
-          dismissedHash: null,
-        }
-        writeBaselines(userId, serverDeviceId, baselines)
-        clearPendingAiUpdate(existing.id)
-        return updated ?? existing
-      }
-
-      const contentHash = hashMarkdown(composed)
-      if (entry?.dismissedHash === contentHash) {
-        return existing
-      }
-
-      pendingAiUpdates.value = {
-        ...pendingAiUpdates.value,
-        [existing.id]: {
-          noteId: existing.id,
-          title: noteTitle,
-          contentMarkdown: composed,
-          sourceIngestionRevision: input.sourceIngestionRevision ?? null,
-          generatedAt: input.generatedAt ?? null,
-        },
-      }
-      return existing
     })
   }
 
   async function applyPendingAiUpdate(noteId: string, mode: 'APPEND' | 'REPLACE'): Promise<NoteItem | null> {
-    const pending = pendingAiUpdates.value[noteId]
-    const current = getNoteById(noteId)
-    if (!pending || !current) return null
+    const authStore = useAuthStore()
+    const generation = authStore.loginGeneration
+    return withSerializedKey(noteId, async () => {
+      if (authStore.loginGeneration !== generation) throw new SyncScopeChangedError()
+      const pending = pendingAiUpdates.value[noteId]
+      if (!pending) return null
 
-    const { userId, serverDeviceId } = await resolveScope()
-    const nextContent = mode === 'REPLACE'
-      ? pending.contentMarkdown
-      : (current.contentMarkdown.trimEnd()
-        ? `${current.contentMarkdown.trimEnd()}\n\n---\n\n${pending.contentMarkdown}`
-        : pending.contentMarkdown)
+      const { repo, userId, serverDeviceId } = await resolveScope()
+      if (authStore.loginGeneration !== generation) throw new SyncScopeChangedError()
+      const existingRow = await repo.read<NoteView>('NOTE', noteId)
+      if (authStore.loginGeneration !== generation) throw new SyncScopeChangedError()
+      if (!existingRow || existingRow.deletedAt !== null) return null
+      const current = dtoFromLocal(existingRow.value)
+      if (!current) return null
 
-    const updated = await updateNote(noteId, {
-      contentMarkdown: nextContent,
-      sourceIngestionRevision: pending.sourceIngestionRevision,
+      const nextContent = mode === 'REPLACE'
+        ? pending.contentMarkdown
+        : (current.contentMarkdown.trimEnd()
+          ? `${current.contentMarkdown.trimEnd()}\n\n---\n\n${pending.contentMarkdown}`
+          : pending.contentMarkdown)
+
+      const updated = await writeNoteUpdate(repo, noteId, {
+        contentMarkdown: nextContent,
+        sourceIngestionRevision: pending.sourceIngestionRevision,
+      }, generation)
+      if (!updated || authStore.loginGeneration !== generation) return null
+
+      const baselines = readBaselines(userId, serverDeviceId)
+      baselines[noteId] = {
+        baselineMarkdown: pending.contentMarkdown,
+        generatedAt: pending.generatedAt,
+        sourceIngestionRevision: pending.sourceIngestionRevision,
+        dismissedHash: null,
+      }
+      writeBaselines(userId, serverDeviceId, baselines)
+      clearPendingAiUpdate(noteId)
+      return updated
     })
-
-    const baselines = readBaselines(userId, serverDeviceId)
-    baselines[noteId] = {
-      baselineMarkdown: mode === 'REPLACE' ? pending.contentMarkdown : nextContent,
-      generatedAt: pending.generatedAt,
-      sourceIngestionRevision: pending.sourceIngestionRevision,
-      dismissedHash: null,
-    }
-    writeBaselines(userId, serverDeviceId, baselines)
-    clearPendingAiUpdate(noteId)
-    return updated
   }
 
   function dismissPendingAiUpdate(noteId: string): void {

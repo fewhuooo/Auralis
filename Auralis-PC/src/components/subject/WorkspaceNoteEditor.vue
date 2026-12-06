@@ -298,6 +298,7 @@ const draftTitle = ref(props.note?.title ?? '')
 const draftContent = ref(props.note?.contentMarkdown ?? '')
 const baselineTitle = ref(props.note?.title ?? '')
 const baselineContent = ref(props.note?.contentMarkdown ?? '')
+const pendingEmittedSaves = ref<Array<{ noteId: string; title: string; contentMarkdown: string }>>([])
 
 let saveTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -308,9 +309,22 @@ const clearSaveTimer = () => {
   }
 }
 
+const getNormalizedDraftTitle = () =>
+  draftTitle.value.trim() || baselineTitle.value.trim() || '未命名笔记'
+
+const hasUnconfirmedEmittedSaveDrift = computed(() => {
+  const targetId = loadedNoteId.value
+  if (!targetId || pendingEmittedSaves.value.length === 0) return false
+  const latest = pendingEmittedSaves.value[pendingEmittedSaves.value.length - 1]
+  if (!latest || latest.noteId !== targetId) return false
+  return latest.title !== getNormalizedDraftTitle() || latest.contentMarkdown !== draftContent.value
+})
+
 const isDirty = computed(() =>
   Boolean(loadedNoteId.value)
-  && (draftTitle.value !== baselineTitle.value || draftContent.value !== baselineContent.value),
+  && (draftTitle.value.trim() !== baselineTitle.value.trim()
+    || draftContent.value !== baselineContent.value
+    || hasUnconfirmedEmittedSaveDrift.value),
 )
 
 const kindLabel = computed(() => {
@@ -335,17 +349,18 @@ const renderedHtml = computed(() => renderMarkdown(draftContent.value))
 
 const emitSaveForLoaded = () => {
   const targetId = loadedNoteId.value
-  if (!targetId) return
-  if (draftTitle.value === baselineTitle.value && draftContent.value === baselineContent.value) return
-  const normalizedTitle = draftTitle.value.trim() || baselineTitle.value || '未命名笔记'
+  if (!targetId || !isDirty.value) return
+  const normalizedTitle = getNormalizedDraftTitle()
   if (!draftTitle.value.trim()) {
     draftTitle.value = normalizedTitle
   }
-  emit('save', {
+  const payload = {
     noteId: targetId,
     title: normalizedTitle,
     contentMarkdown: draftContent.value,
-  })
+  }
+  pendingEmittedSaves.value = [...pendingEmittedSaves.value, payload]
+  emit('save', payload)
 }
 
 const flushSave = () => {
@@ -357,12 +372,10 @@ const consumePendingDraft = () => {
   clearSaveTimer()
   const targetId = loadedNoteId.value
   if (!targetId || !isDirty.value) return null
-  const normalizedTitle = draftTitle.value.trim() || baselineTitle.value || '未命名笔记'
+  const normalizedTitle = getNormalizedDraftTitle()
   if (!draftTitle.value.trim()) {
     draftTitle.value = normalizedTitle
   }
-  baselineTitle.value = normalizedTitle
-  baselineContent.value = draftContent.value
   return {
     noteId: targetId,
     title: normalizedTitle,
@@ -372,6 +385,7 @@ const consumePendingDraft = () => {
 
 const discardPendingSave = () => {
   clearSaveTimer()
+  pendingEmittedSaves.value = []
   if (!props.note || props.note.id !== loadedNoteId.value) return
   draftTitle.value = props.note.title
   draftContent.value = props.note.contentMarkdown
@@ -399,12 +413,28 @@ watch([draftTitle, draftContent], () => {
 })
 
 watch(
+  () => props.isSaving,
+  (saving, wasSaving) => {
+    if (
+      wasSaving
+      && !saving
+      && pendingEmittedSaves.value.length > 0
+      && draftTitle.value.trim() === baselineTitle.value.trim()
+      && draftContent.value === baselineContent.value
+    ) {
+      pendingEmittedSaves.value = []
+    }
+  },
+)
+
+watch(
   () => props.note,
   (nextNote) => {
     const nextId = nextNote?.id ?? null
     if (nextId !== loadedNoteId.value) {
       clearSaveTimer()
       emitSaveForLoaded()
+      pendingEmittedSaves.value = []
       loadedNoteId.value = nextId
       const title = nextNote?.title ?? ''
       const content = nextNote?.contentMarkdown ?? ''
@@ -415,6 +445,22 @@ watch(
       return
     }
     if (!nextNote) return
+    const nextTitleTrimmed = nextNote.title.trim()
+    const matchIdx = pendingEmittedSaves.value.findIndex(
+      (item) =>
+        item.noteId === nextId
+        && item.title === nextTitleTrimmed
+        && item.contentMarkdown === nextNote.contentMarkdown,
+    )
+    if (matchIdx >= 0) {
+      pendingEmittedSaves.value = pendingEmittedSaves.value.slice(matchIdx + 1)
+      baselineTitle.value = nextNote.title
+      baselineContent.value = nextNote.contentMarkdown
+      if (isDirty.value) {
+        scheduleAutoSave()
+      }
+      return
+    }
     if (!isDirty.value) {
       draftTitle.value = nextNote.title
       draftContent.value = nextNote.contentMarkdown
@@ -422,7 +468,7 @@ watch(
       baselineContent.value = nextNote.contentMarkdown
       return
     }
-    if (nextNote.title === draftTitle.value) {
+    if (nextTitleTrimmed === draftTitle.value.trim()) {
       baselineTitle.value = nextNote.title
     }
     if (nextNote.contentMarkdown === draftContent.value) {
@@ -436,6 +482,7 @@ watch(
   () => props.externalSyncVersion,
   () => {
     clearSaveTimer()
+    pendingEmittedSaves.value = []
     if (!props.note || props.note.id !== loadedNoteId.value) return
     draftTitle.value = props.note.title
     draftContent.value = props.note.contentMarkdown

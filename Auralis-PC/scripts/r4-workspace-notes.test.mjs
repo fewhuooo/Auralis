@@ -999,3 +999,171 @@ test('AppSidebar keeps SubjectWorkspace fixed without hover expansion while keep
     app.unmount()
   }
 })
+
+test('useNoteStore applyPendingAiUpdate APPEND preserves handwritten baseline, retains pending on write failure, and surfaces deleted NOTE conflicts', async () => {
+  const { authStore, repository, noteStore } = await createNoteFixture('append-baseline')
+
+  const created = await noteStore.syncOverviewToInitialNote({
+    subjectId: 'subj-ab',
+    scope: 'FILE',
+    sourceId: 'src-ab',
+    title: '离散数学',
+    summaryMarkdown: '第一版 AI 总结',
+    sourceIngestionRevision: 'rev-1',
+    generatedAt: 't1',
+  })
+  assert.ok(created)
+
+  await noteStore.updateNote(created.id, { contentMarkdown: '我手写的图论重点' })
+  await noteStore.syncOverviewToInitialNote({
+    subjectId: 'subj-ab',
+    scope: 'FILE',
+    sourceId: 'src-ab',
+    title: '离散数学',
+    summaryMarkdown: '第二版 AI 总结',
+    sourceIngestionRevision: 'rev-2',
+    generatedAt: 't2',
+  })
+  assert.ok(noteStore.pendingAiUpdates[created.id])
+
+  const appended = await noteStore.applyPendingAiUpdate(created.id, 'APPEND')
+  assert.ok(appended)
+  assert.match(appended.contentMarkdown, /我手写的图论重点/)
+  assert.match(appended.contentMarkdown, /第二版 AI 总结/)
+  assert.equal(noteStore.pendingAiUpdates[created.id], undefined)
+
+  // A subsequent AI overview refresh must NOT treat user-appended handwritten text as unedited
+  await noteStore.syncOverviewToInitialNote({
+    subjectId: 'subj-ab',
+    scope: 'FILE',
+    sourceId: 'src-ab',
+    title: '离散数学',
+    summaryMarkdown: '第三版 AI 总结',
+    sourceIngestionRevision: 'rev-3',
+    generatedAt: 't3',
+  })
+  assert.match(noteStore.getNoteById(created.id)?.contentMarkdown ?? '', /我手写的图论重点/)
+  assert.ok(noteStore.pendingAiUpdates[created.id], 'subsequent overview after APPEND must queue pending update instead of overwriting handwritten edits')
+  assert.match(noteStore.pendingAiUpdates[created.id].contentMarkdown, /第三版 AI 总结/)
+
+  // Failed applyPendingAiUpdate must leave pending banner & note body intact
+  const originalCommit = repository.commitMutation.bind(repository)
+  repository.commitMutation = async () => {
+    throw new Error('simulated disk write failure')
+  }
+  await assert.rejects(noteStore.applyPendingAiUpdate(created.id, 'APPEND'), /simulated disk write failure/)
+  repository.commitMutation = originalCommit
+  assert.ok(noteStore.pendingAiUpdates[created.id], 'pending AI update must stay queued after failed apply')
+  assert.match(noteStore.getNoteById(created.id)?.contentMarkdown ?? '', /我手写的图论重点/)
+
+  // Cross-generation queued writes must abort with SyncScopeChangedError and avoid mutating new scope
+  let releaseBlocker
+  let markFirstEntered
+  const firstEntered = new Promise((resolve) => { markFirstEntered = resolve })
+  const blocker = new Promise((resolve) => { releaseBlocker = resolve })
+  const firstCommit = repository.commitMutation.bind(repository)
+  let blockFirst = true
+  repository.commitMutation = async (...args) => {
+    if (blockFirst) {
+      blockFirst = false
+      markFirstEntered()
+      await blocker
+    }
+    return firstCommit(...args)
+  }
+  const inFlightUpdate = noteStore.updateNote(created.id, { title: '并发更新1' })
+  await firstEntered
+  const queuedUpdate = assert.rejects(
+    noteStore.updateNote(created.id, { title: '跨登录世代过期写入' }),
+    { name: 'SyncScopeChangedError' },
+  )
+  const queuedSync = noteStore.syncOverviewToInitialNote({
+    subjectId: 'subj-ab',
+    scope: 'FILE',
+    sourceId: 'src-ab',
+    title: '离散数学',
+    summaryMarkdown: '过期总览',
+    sourceIngestionRevision: 'rev-4',
+    generatedAt: 't4',
+  })
+  authStore.user = { id: 'next-user', email: 'next@example.test' }
+  authStore.serverDeviceId = 'next-device'
+  authStore.loginGeneration = Symbol('switched-gen')
+  releaseBlocker()
+  await inFlightUpdate
+  await queuedUpdate
+  assert.equal(await queuedSync, null)
+  assert.equal(noteStore.notes.length, 0)
+  repository.commitMutation = firstCommit
+})
+
+test('useNoteStore surfaces terminal error NOTE tombstone conflicts and clears them on ACCEPT_REMOTE', async () => {
+  const { repository, noteStore } = await createNoteFixture('note-deleted-error')
+  const baseNote = {
+    id: 'n-del-err-1',
+    subjectId: 'subj-err',
+    noteKind: 'STANDALONE',
+    title: '远端已删笔记',
+    contentMarkdown: '原始内容',
+    version: 1,
+    createdAt: '2026-12-01T00:00:00Z',
+    updatedAt: '2026-12-01T00:00:00Z',
+    deletedAt: null,
+  }
+  await repository.upsert('NOTE', baseNote.id, baseNote, { version: 1, syncStatus: 'synced' })
+  await noteStore.loadLocalNotes()
+  await noteStore.updateNote(baseNote.id, { contentMarkdown: '本机修改 1' })
+
+  const [mutation] = await repository.listUnresolved('NOTE')
+  assert.ok(mutation)
+  await repository.claimPending(10)
+  // Enqueue a follow-up local edit while the first UPDATE is inflight so RESOURCE_DELETED leaves the local row conflicted instead of auto-archiving
+  await noteStore.updateNote(baseNote.id, { contentMarkdown: '本机修改 2' })
+  await repository.settleMutation({
+    resourceType: 'NOTE',
+    resourceId: baseNote.id,
+    clientMutationId: mutation.clientMutationId,
+    mutationType: 'UPDATE',
+    status: 'error',
+    error: 'RESOURCE_DELETED',
+    remoteValue: { ...baseNote, version: 2, deletedAt: '2026-12-01T01:00:00Z' },
+    remoteVersion: 2,
+  })
+
+  await noteStore.loadLocalNotes()
+  assert.ok(noteStore.noteConflicts[baseNote.id], 'RESOURCE_DELETED terminal error with remote deletedAt must surface conflict')
+  assert.equal(noteStore.getNoteById(baseNote.id)?.sync_status, 'conflict')
+
+  // Single terminal error mutation with remote tombstone snapshot resolves cleanly via ACCEPT_REMOTE
+  const tombstonedNote = {
+    ...baseNote,
+    id: 'n-del-err-2',
+    title: '远端终态已删笔记',
+  }
+  await repository.upsert('NOTE', tombstonedNote.id, tombstonedNote, { version: 1, syncStatus: 'synced' })
+  await noteStore.loadLocalNotes()
+  await noteStore.updateNote(tombstonedNote.id, { contentMarkdown: '待决本机修改' })
+  const unresolved2 = (await repository.listUnresolved('NOTE')).filter((m) => m.resourceId === tombstonedNote.id)
+  assert.equal(unresolved2.length, 1)
+  await repository.claimPending(10)
+  await repository.settleMutation({
+    resourceType: 'NOTE',
+    resourceId: tombstonedNote.id,
+    clientMutationId: unresolved2[0].clientMutationId,
+    mutationType: 'UPDATE',
+    status: 'error',
+    error: 'RESOURCE_VERSION_CONFLICT',
+    remoteValue: { ...tombstonedNote, version: 2, deletedAt: '2026-12-01T02:00:00Z' },
+    remoteVersion: 2,
+  })
+
+  await noteStore.loadLocalNotes()
+  assert.ok(noteStore.noteConflicts[tombstonedNote.id])
+  assert.equal(noteStore.getNoteById(tombstonedNote.id)?.sync_status, 'conflict')
+  await assert.rejects(noteStore.resolveNoteConflict(tombstonedNote.id, 'KEEP_LOCAL'), /云端笔记已删除/)
+
+  const accepted = await noteStore.resolveNoteConflict(tombstonedNote.id, 'ACCEPT_REMOTE')
+  assert.equal(accepted, null)
+  assert.equal(noteStore.noteConflicts[tombstonedNote.id], undefined)
+  assert.equal(noteStore.getNoteById(tombstonedNote.id), null)
+})

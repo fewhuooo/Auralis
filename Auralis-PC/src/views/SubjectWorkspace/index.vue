@@ -1054,6 +1054,7 @@
       :initial-desc="taskDraftDesc"
       :fixed-subject-id="activeSubject?.id"
       :fixed-subject-name="activeSubject?.name"
+      :saving="isSavingTask"
       @submit="handleAddTask"
     />
 
@@ -1155,6 +1156,7 @@ import { classifyClientError, logClientError } from '@/services/clientErrorPolic
 import { documentProcessingRuntime } from '@/services/documentProcessing/runtime'
 import { useOverviewApi } from '@/api/useOverviewApi'
 import { useSourceApi } from '@/api/useSourceApi'
+import { SyncScopeChangedError } from '@/api/request'
 import { computeSubjectInputFingerprint, type OverviewRepository } from '@/services/overviewRepository'
 import { OverviewResultsSyncService, runOverviewConflictResolutionOnce } from '@/services/overviewResultsSyncService'
 import { subscribeOverviewCacheUpdated } from '@/services/overviewSyncWakeup'
@@ -1436,14 +1438,23 @@ const commitWorkspacePageJump = () => {
 
 const handleRetryFileProcessing = async (sourceId: string) => {
   if (retryingSourceId.value === sourceId) return
+  const targetSubjectId = subjectId.value
+  const loginGeneration = authStore.loginGeneration
   retryingSourceId.value = sourceId
   try {
     await sourceStore.retrySourceProcessing(sourceId)
+    if (!isComponentMounted || subjectId.value !== targetSubjectId || authStore.loginGeneration !== loginGeneration) return
     ElMessage.success('已重新发起文件解析')
   } catch (error) {
+    if (error instanceof SyncScopeChangedError
+      || !isComponentMounted || subjectId.value !== targetSubjectId || authStore.loginGeneration !== loginGeneration) {
+      return
+    }
     ElMessage.error(error instanceof Error ? error.message : '重试解析失败，请稍后再试')
   } finally {
-    retryingSourceId.value = null
+    if (retryingSourceId.value === sourceId) {
+      retryingSourceId.value = null
+    }
   }
 }
 
@@ -1499,22 +1510,31 @@ const setFileGenerating = (fileId: string, generating: boolean) => {
 
 type ManualOverviewScope = { kind: 'file'; id: string } | { kind: 'subject'; id: string }
 const manualOverviewHandles = new Map<string, OverviewOperationHandle>()
+const manualOverviewLaunchTokens = new Map<string, symbol>()
 const manualOverviewKey = (kind: 'file' | 'subject', id: string) => `${kind}:${id}`
 const stopManualOverview = (kind: 'file' | 'subject', id: string) => {
   const key = manualOverviewKey(kind, id)
+  const hadLaunch = manualOverviewLaunchTokens.delete(key)
   const handle = manualOverviewHandles.get(key)
-  if (!handle) return
-  manualOverviewHandles.delete(key)
-  handle.stop()
+  if (handle) {
+    manualOverviewHandles.delete(key)
+    handle.stop()
+  }
+  if (!handle && !hadLaunch) return
   if (kind === 'file') setFileGenerating(id, false)
   else subjectOverviewGenerating.value = false
 }
 const stopAllManualOverviews = () => {
-  for (const key of [...manualOverviewHandles.keys()]) {
+  for (const key of new Set([...manualOverviewHandles.keys(), ...manualOverviewLaunchTokens.keys()])) {
     const separator = key.indexOf(':')
     stopManualOverview(key.slice(0, separator) as 'file' | 'subject', key.slice(separator + 1))
   }
 }
+watch(() => authStore.loginGeneration, () => {
+  stopAllManualOverviews()
+  overviewRepository = null
+  overviewGeneration = null
+}, { flush: 'sync' })
 const runManualOverview = async (scope: ManualOverviewScope, handle: OverviewOperationHandle) => {
   const key = manualOverviewKey(scope.kind, scope.id)
   manualOverviewHandles.get(key)?.stop()
@@ -1700,9 +1720,15 @@ const refreshOverviewCache = async () => {
 const ensureOverviewRuntime = async () => {
   const userId = authStore.user?.id
   const serverDeviceId = authStore.serverDeviceId
+  const loginGeneration = authStore.loginGeneration
   if (!userId || !serverDeviceId) return false
   if (!overviewRepository || overviewRepository.userId !== userId || overviewRepository.serverDeviceId !== serverDeviceId) {
-    overviewRepository = await getOverviewRepository(userId, serverDeviceId)
+    const repo = await getOverviewRepository(userId, serverDeviceId)
+    if (!isComponentMounted || authStore.loginGeneration !== loginGeneration
+      || authStore.user?.id !== userId || authStore.serverDeviceId !== serverDeviceId) {
+      return false
+    }
+    overviewRepository = repo
     overviewGeneration = null
   }
   const runtime = documentProcessingRuntime.getSnapshot()
@@ -1729,7 +1755,8 @@ const ensureOverviewRuntime = async () => {
     })
   }
   await refreshOverviewCache()
-  return true
+  return isComponentMounted && authStore.loginGeneration === loginGeneration
+    && authStore.user?.id === userId && authStore.serverDeviceId === serverDeviceId
 }
 
 const resolveOverviewSyncConflict = (scopeType: 'FILE' | 'SUBJECT', scopeId: string, revisionKey: string, choice: 'LOCAL' | 'REMOTE', silent = false) => {
@@ -1820,20 +1847,32 @@ const resolveSubjectOverviewConflict = (choice: 'LOCAL' | 'REMOTE' = 'LOCAL', si
 
 const regenerateFileOverview = async ({ fileId, mode }: { fileId: string; mode: 'OUTLINE' | 'ALL' }) => {
   const launchSubjectId = subjectId.value
+  const loginGeneration = authStore.loginGeneration
+  const key = manualOverviewKey('file', fileId)
+  const launchToken = Symbol('manual-file-overview-launch')
+  manualOverviewLaunchTokens.set(key, launchToken)
   setFileGenerating(fileId, true)
   try {
     if (!await ensureOverviewRuntime() || !overviewGeneration) {
-      setFileGenerating(fileId, false)
       return
     }
-    if (!isComponentMounted || subjectId.value !== launchSubjectId || !activeSourceFiles.value.some(file => file.id === fileId)) {
-      setFileGenerating(fileId, false)
+    if (
+      manualOverviewLaunchTokens.get(key) !== launchToken
+      || !isComponentMounted
+      || subjectId.value !== launchSubjectId
+      || authStore.loginGeneration !== loginGeneration
+      || !activeSourceFiles.value.some(file => file.id === fileId)
+    ) {
       return
     }
     await runManualOverview({ kind: 'file', id: fileId }, overviewGeneration.regenerateFileOverview(fileId, mode))
-  } catch (e) {
-    setFileGenerating(fileId, false)
-    throw e
+  } finally {
+    if (manualOverviewLaunchTokens.get(key) === launchToken) {
+      manualOverviewLaunchTokens.delete(key)
+    }
+    if (!manualOverviewHandles.has(key) && !manualOverviewLaunchTokens.has(key)) {
+      setFileGenerating(fileId, false)
+    }
   }
 }
 
@@ -1859,15 +1898,23 @@ const selectFile = async (id: string) => {
 
 const handleDeleteFile = async (file: SourceFileModel) => {
   if (deletingFileId.value) return
+  const targetSubjectId = subjectId.value
+  const loginGeneration = authStore.loginGeneration
   try {
     await ElMessageBox.confirm(`确认删除文件“${file.name}”吗？关联的知识块将会保留。`, '删除文件', {
       confirmButtonText: '删除',
       cancelButtonText: '取消',
       type: 'warning'
     })
+    if (!isComponentMounted || subjectId.value !== targetSubjectId || authStore.loginGeneration !== loginGeneration) {
+      return
+    }
     deletingFileId.value = file.id
     await subjectStore.deleteSourceFile(file.id)
-    if (isComponentMounted && subjectId.value === file.subjectId && selectedFileId.value === file.id) {
+    if (!isComponentMounted || subjectId.value !== targetSubjectId || authStore.loginGeneration !== loginGeneration) {
+      return
+    }
+    if (subjectId.value === file.subjectId && selectedFileId.value === file.id) {
       const firstFile = activeSourceFiles.value.find((item) => item.subjectId === file.subjectId)
       if (firstFile) {
         void selectFile(firstFile.id)
@@ -1879,7 +1926,10 @@ const handleDeleteFile = async (file: SourceFileModel) => {
     }
     ElMessage.success('已删除文件')
   } catch (error: any) {
-    if (error === 'cancel') return
+    if (error === 'cancel' || error instanceof SyncScopeChangedError
+      || !isComponentMounted || subjectId.value !== targetSubjectId || authStore.loginGeneration !== loginGeneration) {
+      return
+    }
     let message = error?.message || '删除失败'
     if (error?.name === 'ApiProblemError') {
       const status = error.status || error.problem?.status
@@ -1891,7 +1941,9 @@ const handleDeleteFile = async (file: SourceFileModel) => {
     }
     ElMessage.error(message)
   } finally {
-    deletingFileId.value = null
+    if (deletingFileId.value === file.id) {
+      deletingFileId.value = null
+    }
   }
 }
 
@@ -1980,7 +2032,13 @@ const syncOverviewRecordsToNotes = async (
   records: Array<FileOverviewRecord | null>,
   subjectOverview: SubjectOverviewRecord | null,
 ) => {
-  if (!authStore.isAuthenticated || !targetSubjectId || subjectId.value !== targetSubjectId) return
+  const loginGeneration = authStore.loginGeneration
+  const userId = authStore.user?.id
+  const serverDeviceId = authStore.serverDeviceId
+  const isStillCurrent = () => isComponentMounted && authStore.isAuthenticated
+    && authStore.loginGeneration === loginGeneration && authStore.user?.id === userId
+    && authStore.serverDeviceId === serverDeviceId && subjectId.value === targetSubjectId
+  if (!isStillCurrent() || !targetSubjectId) return
   if (subjectOverview && (subjectOverview.outlineMarkdown?.trim() || subjectOverview.summaryMarkdown?.trim())) {
     const subjectTitle = activeSubject.value?.id === targetSubjectId
       ? activeSubject.value.name
@@ -1993,10 +2051,13 @@ const syncOverviewRecordsToNotes = async (
       summaryMarkdown: subjectOverview.summaryMarkdown,
       generatedAt: subjectOverview.summaryGeneratedAt ?? subjectOverview.outlineGeneratedAt ?? subjectOverview.updatedAt,
     }).catch((error) => {
-      console.warn('[SubjectWorkspace] failed to bridge subject overview to note', error)
+      if (!(error instanceof SyncScopeChangedError)) {
+        console.warn('[SubjectWorkspace] failed to bridge subject overview to note', error)
+      }
     })
   }
   for (let index = 0; index < files.length; index++) {
+    if (!isStillCurrent()) return
     const file = files[index]
     const record = records[index]
     if (!file || !record || file.subjectId !== targetSubjectId) continue
@@ -2012,7 +2073,9 @@ const syncOverviewRecordsToNotes = async (
       sourceIngestionRevision: file.ingestionRevision ?? record.ingestionRevision,
       generatedAt: record.summaryGeneratedAt ?? record.outlineGeneratedAt ?? record.updatedAt,
     }).catch((error) => {
-      console.warn('[SubjectWorkspace] failed to bridge file overview to note', error)
+      if (!(error instanceof SyncScopeChangedError)) {
+        console.warn('[SubjectWorkspace] failed to bridge file overview to note', error)
+      }
     })
   }
 }
@@ -2053,53 +2116,69 @@ const openFileAiNote = (fileId: string) => {
 
 const createStandaloneNote = async () => {
   if (!subjectId.value) return
+  const targetSubjectId = subjectId.value
+  const loginGeneration = authStore.loginGeneration
   try {
     const created = await noteStore.createNote({
-      subjectId: subjectId.value,
+      subjectId: targetSubjectId,
       noteKind: 'STANDALONE',
       title: '未命名笔记',
       contentMarkdown: '',
     })
+    if (!isComponentMounted || subjectId.value !== targetSubjectId || authStore.loginGeneration !== loginGeneration) return
     openNoteInEditor(created.id)
   } catch (error) {
+    if (error instanceof SyncScopeChangedError
+      || !isComponentMounted || subjectId.value !== targetSubjectId || authStore.loginGeneration !== loginGeneration) {
+      return
+    }
     ElMessage.error(error instanceof Error ? error.message : '新建笔记失败')
   }
 }
 
 const createBlankNoteFromEditor = async () => {
   if (!subjectId.value) return
+  const targetSubjectId = subjectId.value
+  const loginGeneration = authStore.loginGeneration
+  const scope = noteScopeContext.value
   try {
-    const scope = noteScopeContext.value
     if (scope?.kind === 'file') {
       const file = activeSourceFiles.value.find((item) => item.id === scope.id)
       const created = await noteStore.createNote({
-        subjectId: subjectId.value,
+        subjectId: targetSubjectId,
         sourceId: scope.id,
         noteKind: 'FILE_AI',
         title: file ? `${file.name} · 笔记` : '材料笔记',
         contentMarkdown: '',
         sourceIngestionRevision: file?.ingestionRevision ?? null,
       })
+      if (!isComponentMounted || subjectId.value !== targetSubjectId || authStore.loginGeneration !== loginGeneration) return
       activeNoteId.value = created.id
       return
     }
     if (scope?.kind === 'subject') {
       const created = await noteStore.createNote({
-        subjectId: subjectId.value,
+        subjectId: targetSubjectId,
         noteKind: 'SUBJECT_AI',
         title: `${activeSubject.value?.name || '本学科'} · 总览笔记`,
         contentMarkdown: '',
       })
+      if (!isComponentMounted || subjectId.value !== targetSubjectId || authStore.loginGeneration !== loginGeneration) return
       activeNoteId.value = created.id
       return
     }
     await createStandaloneNote()
   } catch (error) {
+    if (error instanceof SyncScopeChangedError
+      || !isComponentMounted || subjectId.value !== targetSubjectId || authStore.loginGeneration !== loginGeneration) {
+      return
+    }
     ElMessage.error(error instanceof Error ? error.message : '创建笔记失败')
   }
 }
 
 const handleSaveNote = async (payload: { noteId: string; title: string; contentMarkdown: string }) => {
+  const targetSubjectId = subjectId.value
   const loginGeneration = authStore.loginGeneration
   try {
     await noteStore.updateNote(payload.noteId, {
@@ -2110,7 +2189,10 @@ const handleSaveNote = async (payload: { noteId: string; title: string; contentM
     if (error instanceof LocalConflictError) {
       await noteStore.loadLocalNotes().catch(() => undefined)
     }
-    if (!isComponentMounted || authStore.loginGeneration !== loginGeneration) return
+    if (error instanceof SyncScopeChangedError
+      || !isComponentMounted || subjectId.value !== targetSubjectId || authStore.loginGeneration !== loginGeneration) {
+      return
+    }
     ElMessage.error(error instanceof Error ? error.message : '保存笔记失败')
   }
 }
@@ -2148,13 +2230,21 @@ const handleResolveNoteConflict = async (payload: { noteId: string; mode: 'ACCEP
 const handleDeleteNote = async (noteId: string) => {
   const target = noteStore.getNoteById(noteId)
   if (!target) return
+  const targetSubjectId = subjectId.value
+  const loginGeneration = authStore.loginGeneration
   try {
     await ElMessageBox.confirm(`确认删除笔记“${target.title}”吗？`, '删除笔记', {
       confirmButtonText: '删除',
       cancelButtonText: '取消',
       type: 'warning',
     })
+    if (!isComponentMounted || subjectId.value !== targetSubjectId || authStore.loginGeneration !== loginGeneration) {
+      return
+    }
     await noteStore.deleteNote(noteId)
+    if (!isComponentMounted || subjectId.value !== targetSubjectId || authStore.loginGeneration !== loginGeneration) {
+      return
+    }
     if (activeNoteId.value === noteId) {
       activeNoteId.value = null
       noteScopeContext.value = null
@@ -2162,7 +2252,10 @@ const handleDeleteNote = async (noteId: string) => {
     }
     ElMessage.success('已删除笔记')
   } catch (error) {
-    if (error === 'cancel') return
+    if (error === 'cancel' || error instanceof SyncScopeChangedError
+      || !isComponentMounted || subjectId.value !== targetSubjectId || authStore.loginGeneration !== loginGeneration) {
+      return
+    }
     ElMessage.error(error instanceof Error ? error.message : '删除笔记失败')
   }
 }
@@ -2190,6 +2283,8 @@ const stopActiveNoteAi = () => {
 }
 
 const handleApplyPendingAiUpdate = async (payload: { noteId: string; mode: 'APPEND' | 'REPLACE' }) => {
+  const targetSubjectId = subjectId.value
+  const loginGeneration = authStore.loginGeneration
   try {
     if (payload.mode === 'APPEND') {
       const dirty = noteEditorRef.value?.consumePendingDraft()
@@ -2199,14 +2294,27 @@ const handleApplyPendingAiUpdate = async (payload: { noteId: string; mode: 'APPE
           contentMarkdown: dirty.contentMarkdown,
         })
       }
+      if (!isComponentMounted || subjectId.value !== targetSubjectId || authStore.loginGeneration !== loginGeneration) {
+        return
+      }
     } else {
       noteEditorRef.value?.discardPendingSave()
     }
     await noteStore.applyPendingAiUpdate(payload.noteId, payload.mode)
+    if (!isComponentMounted || subjectId.value !== targetSubjectId || authStore.loginGeneration !== loginGeneration) {
+      return
+    }
     await nextTick()
+    if (!isComponentMounted || subjectId.value !== targetSubjectId || authStore.loginGeneration !== loginGeneration) {
+      return
+    }
     noteExternalSyncVersion.value += 1
     ElMessage.success(payload.mode === 'APPEND' ? '已追加最新生成内容' : '已替换为最新笔记版本')
   } catch (error) {
+    if (error instanceof SyncScopeChangedError
+      || !isComponentMounted || subjectId.value !== targetSubjectId || authStore.loginGeneration !== loginGeneration) {
+      return
+    }
     ElMessage.error(error instanceof Error ? error.message : '应用更新失败')
   }
 }
@@ -2217,20 +2325,31 @@ const handleDismissPendingAiUpdate = (noteId: string) => {
 
 const handleOutlineAi = async () => {
   const launchSubjectId = subjectId.value
+  const loginGeneration = authStore.loginGeneration
+  const key = manualOverviewKey('subject', launchSubjectId)
+  const launchToken = Symbol('manual-subject-overview-launch')
+  manualOverviewLaunchTokens.set(key, launchToken)
   subjectOverviewGenerating.value = true
   try {
     if (!await ensureOverviewRuntime() || !overviewGeneration) {
-      subjectOverviewGenerating.value = false
       return
     }
-    if (!isComponentMounted || subjectId.value !== launchSubjectId) {
-      subjectOverviewGenerating.value = false
+    if (
+      manualOverviewLaunchTokens.get(key) !== launchToken
+      || !isComponentMounted
+      || subjectId.value !== launchSubjectId
+      || authStore.loginGeneration !== loginGeneration
+    ) {
       return
     }
     await runManualOverview({ kind: 'subject', id: launchSubjectId }, overviewGeneration.regenerateSubjectOverview(launchSubjectId, 'ALL'))
-  } catch (e) {
-    subjectOverviewGenerating.value = false
-    throw e
+  } finally {
+    if (manualOverviewLaunchTokens.get(key) === launchToken) {
+      manualOverviewLaunchTokens.delete(key)
+    }
+    if (!manualOverviewHandles.has(key) && !manualOverviewLaunchTokens.has(key)) {
+      subjectOverviewGenerating.value = false
+    }
   }
 }
 
@@ -2483,6 +2602,7 @@ const handleRegisterFile = async (data: { file: File; name: string; subjectId: s
 
 // ===== Task Creation =====
 const showTaskModal = ref(false)
+const isSavingTask = ref(false)
 const taskDraftTitle = ref('')
 const taskDraftDesc = ref('')
 
@@ -2516,9 +2636,12 @@ const createTaskFromAssistantReply = (content: string) => {
 }
 
 const handleAddTask = async (taskData: { name: string; duration: number; due?: string; dueAt?: string; desc?: string }) => {
-  if (!taskData.name.trim() || !activeSubject.value) return
+  if (isSavingTask.value || !taskData.name.trim() || !activeSubject.value) return
   const s = activeSubject.value
+  const targetSubjectId = s.id
+  const loginGeneration = authStore.loginGeneration
   const description = taskData.desc?.trim() || taskDraftDesc.value.trim() || '从学科工作区'
+  isSavingTask.value = true
   try {
     await taskStore.addTask({
       title: taskData.name.trim(),
@@ -2529,12 +2652,19 @@ const handleAddTask = async (taskData: { name: string; duration: number; due?: s
       subjectId: s.id,
       dueAt: taskData.dueAt,
     })
+    if (!isComponentMounted || subjectId.value !== targetSubjectId || authStore.loginGeneration !== loginGeneration) return
     showTaskModal.value = false
     taskDraftTitle.value = ''
     taskDraftDesc.value = ''
     ElNotification({ title: '已生成', type: 'success', position: 'top-right' })
   } catch (error) {
+    if (error instanceof SyncScopeChangedError
+      || !isComponentMounted || subjectId.value !== targetSubjectId || authStore.loginGeneration !== loginGeneration) {
+      return
+    }
     ElMessage.error(error instanceof Error ? error.message : '创建任务失败，请重试')
+  } finally {
+    isSavingTask.value = false
   }
 }
 
@@ -2755,6 +2885,7 @@ const handleCopyCardContent = (block: KnowledgeBlockModel) => {
   })
 }
 const handleDeleteBlockCard = async (id: string, version: number) => {
+  const isCurrent = captureKnowledgeBlockScope()
   try {
     await ElMessageBox.confirm('确定删除该知识块吗？', '删除提示', {
       confirmButtonText: '确定',
@@ -2764,6 +2895,7 @@ const handleDeleteBlockCard = async (id: string, version: number) => {
   } catch {
     return
   }
+  if (!isCurrent()) return
   await handleDeleteBlock(id, version)
 }
 interface PresetQuestionItem {
@@ -3883,6 +4015,8 @@ const commitRenameSession = async (session: ChatSession) => {
 
 const deleteHistorySession = async (session: ChatSession) => {
   if (isAiDisplayStreaming.value) return
+  const targetSubjectId = subjectId.value
+  const loginGeneration = authStore.loginGeneration
   try {
     await ElMessageBox.confirm(
       `确定删除对话“${session.title || '未命名对话'}”吗？删除后无法恢复。`,
@@ -3896,8 +4030,9 @@ const deleteHistorySession = async (session: ChatSession) => {
   } catch {
     return
   }
-  const targetSubjectId = subjectId.value
-  const loginGeneration = authStore.loginGeneration
+  if (!isComponentMounted || subjectId.value !== targetSubjectId || authStore.loginGeneration !== loginGeneration || isAiDisplayStreaming.value) {
+    return
+  }
   const wasActive = session.id === chatStore.activeSessionId
   try {
     await chatStore.deleteSession(session.id)
@@ -3911,6 +4046,7 @@ const deleteHistorySession = async (session: ChatSession) => {
     }
     ElMessage.success('对话已删除')
   } catch (error) {
+    if (error instanceof SyncScopeChangedError) return
     if (isComponentMounted && subjectId.value === targetSubjectId && authStore.loginGeneration === loginGeneration) {
       ElMessage.error(error instanceof Error ? error.message : '删除对话失败')
     }
@@ -4219,8 +4355,13 @@ onMounted(async () => {
           && (detail.removed || !file.ingestionRevision || !detail.revisionKey || file.ingestionRevision === detail.revisionKey))
         if (isCurrentSubject || isCurrentFile) {
           if (!detail.removed) {
-            if (detail.scopeType === 'FILE') setFileGenerating(detail.scopeId, false)
-            else subjectOverviewGenerating.value = false
+            const manualKey = `${detail.scopeType === 'FILE' ? 'file' : 'subject'}:${detail.scopeId}`
+            const hasManual = typeof manualOverviewHandles !== 'undefined' && typeof manualOverviewLaunchTokens !== 'undefined'
+              && (manualOverviewHandles.has(manualKey) || manualOverviewLaunchTokens.has(manualKey))
+            if (!hasManual) {
+              if (detail.scopeType === 'FILE') setFileGenerating(detail.scopeId, false)
+              else subjectOverviewGenerating.value = false
+            }
           }
           if (!await refreshOverviewCache().catch(() => false)) return
         }
