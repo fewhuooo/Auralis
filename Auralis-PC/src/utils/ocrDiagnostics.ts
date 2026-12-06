@@ -1,5 +1,6 @@
 import type { t, Message } from '../i18n.ts'
 import type { DocumentJobCheckpoint, DocumentJobPhase } from '@/types/documentProcessing'
+import { copyTextSafely } from './clipboard.ts'
 
 export interface OcrDiagnosticInput {
   phase: DocumentJobPhase | string
@@ -121,16 +122,16 @@ export function formatOcrDiagnostics(
 }
 
 export async function copyOcrDiagnostics(text: string, writer?: ClipboardWriter): Promise<'copied' | 'failed'> {
-  const clipboardWriter = writer || (globalThis.navigator?.clipboard?.writeText
-    ? globalThis.navigator.clipboard.writeText.bind(globalThis.navigator.clipboard)
-    : undefined)
-  if (!clipboardWriter) return 'failed'
-  try {
-    await clipboardWriter(text)
-    return 'copied'
-  } catch {
-    return 'failed'
+  if (writer) {
+    try {
+      await writer(text)
+      return 'copied'
+    } catch {
+      return 'failed'
+    }
   }
+  if (!text) return 'failed'
+  return (await copyTextSafely(text)) ? 'copied' : 'failed'
 }
 
 export function updateCopyFeedback(

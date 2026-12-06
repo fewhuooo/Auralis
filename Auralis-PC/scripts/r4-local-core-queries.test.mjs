@@ -845,3 +845,20 @@ test('LocalQueryService includes conflict review intents, preserves deleted hist
     sqlite.close()
   }
 })
+
+test('createStructuredLocalSchema rejects incompatible pre-v17 databases with LOCAL_SCHEMA_REBUILD_REQUIRED', async () => {
+  const sqlite = createRawTestSqlite()
+  try {
+    await sqlite.execute('CREATE TABLE local_schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)')
+    await sqlite.execute("INSERT INTO local_schema_migrations (version, applied_at) VALUES (16, '2026-12-01T00:00:00.000Z')")
+
+    await assert.rejects(
+      () => createStructuredLocalSchema(sqlite),
+      /LOCAL_SCHEMA_REBUILD_REQUIRED/,
+    )
+    const tables = sqlite.raw.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((row) => row.name)
+    assert.deepEqual(tables, ['local_schema_migrations'])
+  } finally {
+    sqlite.close()
+  }
+})

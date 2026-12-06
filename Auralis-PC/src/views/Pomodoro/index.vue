@@ -490,13 +490,14 @@ function detachPickerListeners(): void {
 }
 
 function clearTaskIdQuery(): void {
-  if (isUnmounted || !route.query.taskId) return
+  if (isUnmounted || route.path !== '/pomodoro' || !route.query.taskId) return
   const query = { ...route.query }
   delete query.taskId
   void router.replace({ path: route.path, query, hash: route.hash })
 }
 
 function applyRequestedTaskFromRoute(): boolean {
+  if (isUnmounted || route.path !== '/pomodoro') return false
   const requestedTaskId = requestedRouteTaskId.value
   if (!requestedTaskId || pomodoroStore.isReady === false || activeSession.value) return false
   const matched = availableTasks.value.find((item) => !item.isFreeStudy && item.id === requestedTaskId)
@@ -591,6 +592,7 @@ async function markSelectedTaskComplete(): Promise<void> {
 watch(
   [() => route.query.taskId, availableTasks, () => pomodoroStore.isReady],
   () => {
+    if (isUnmounted || route.path !== '/pomodoro') return
     if (applyRequestedTaskFromRoute()) return
     reconcileStaleManualSelection()
     if (!userManuallySelected) resolveDefaultTask()

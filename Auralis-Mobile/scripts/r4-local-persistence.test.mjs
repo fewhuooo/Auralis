@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { createSyncController } from '../src/services/syncController.ts'
+import { createSyncController, toServerMutation } from '../src/services/syncController.ts'
 import { selectEvictableCacheKeys } from '../src/services/localDocumentCache.ts'
 import { createTabletNoteRepository } from '../src/services/tabletNoteRepositoryCore.ts'
 import { createNoteDocument } from '../src/services/tabletNoteModel.ts'
@@ -663,5 +663,18 @@ test('localDb.upsertSourceView persists uploaded source view without overwriting
   assert.throws(
     () => validateUploadFile({ path: '/tmp/huge.pdf', name: 'huge.pdf', size: MAX_UPLOAD_FILE_SIZE_BYTES + 1, mimeType: 'application/pdf' }),
     /50 MB/,
+  )
+})
+
+test('toServerMutation rejects unsupported local entity types instead of coercing them to KNOWLEDGE_BLOCK', () => {
+  assert.throws(
+    () => toServerMutation({
+      client_id: 'mut-legacy-1',
+      entity_type: 'relation',
+      entity_id: 'rel-1',
+      action: 'CREATE',
+      payload: { sourceId: 'a', targetId: 'b' },
+    }),
+    /Unsupported local sync entity_type: relation/,
   )
 })

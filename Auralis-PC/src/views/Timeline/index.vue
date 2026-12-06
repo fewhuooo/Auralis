@@ -577,6 +577,7 @@ function openEditPopover(task: Task, anchorEl?: HTMLElement | null, placement: '
 watch(
   () => route.query.taskId,
   async (rawTaskId) => {
+    if (isUnmounted || route.path !== '/timeline') return
     const taskId = typeof rawTaskId === 'string' ? rawTaskId.trim() : ''
     if (!taskId) return
 
@@ -587,6 +588,7 @@ watch(
       await ensureTimelineTasksLoaded()
       if (
         isUnmounted
+        || route.path !== '/timeline'
         || authStore.loginGeneration !== expectedGeneration
         || routeTaskIntentGeneration !== intentGeneration
         || route.query.taskId !== taskId
@@ -608,6 +610,7 @@ watch(
 
     if (
       isUnmounted
+      || route.path !== '/timeline'
       || authStore.loginGeneration !== expectedGeneration
       || routeTaskIntentGeneration !== intentGeneration
       || route.query.taskId !== taskId

@@ -107,7 +107,10 @@ export function toServerMutation(row: {
     subject: 'SUBJECT',
     source: 'SOURCE',
   }
-  const resourceType = resourceTypes[row.entity_type] || 'KNOWLEDGE_BLOCK'
+  const resourceType = resourceTypes[row.entity_type]
+  if (!resourceType) {
+    throw new Error(`Unsupported local sync entity_type: ${row.entity_type}`)
+  }
   const mutationType = String(row.action).toUpperCase() as SyncMutation['mutationType']
 
   const command = resourceType === 'SUBJECT'

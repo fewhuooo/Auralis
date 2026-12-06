@@ -316,12 +316,54 @@ test('OCR diagnostics rejects malformed upload details without echoing them', ()
   assert.doesNotMatch(formatted.clipboardText, /storage\.example|sig=secret|Authorization|Bearer|PARSED_DOCUMENT_UPLOAD_PAUSED/)
 })
 
-test('clipboard boundary handles resolve, reject, and unsupported writers', async () => {
+test('clipboard boundary handles resolve, reject, unsupported writers, and LAN HTTP execCommand fallback', async (t) => {
   let copied = ''
   assert.equal(await copyOcrDiagnostics('safe', async (text) => { copied = text }), 'copied')
   assert.equal(copied, 'safe')
   assert.equal(await copyOcrDiagnostics('safe', async () => { throw new Error('denied') }), 'failed')
   assert.equal(await copyOcrDiagnostics('safe', undefined), 'failed')
+
+  const previousWindow = globalThis.window
+  const previousDocument = globalThis.document
+  t.after(() => {
+    if (previousWindow === undefined) delete globalThis.window
+    else globalThis.window = previousWindow
+    if (previousDocument === undefined) delete globalThis.document
+    else globalThis.document = previousDocument
+  })
+
+  let appendedEl = null
+  let execCopyCalled = 0
+  const fakeBody = {
+    appendChild(el) { appendedEl = el },
+    removeChild(el) { if (appendedEl === el) appendedEl = null },
+  }
+  globalThis.window = { isSecureContext: false, getSelection: () => null }
+  globalThis.document = {
+    activeElement: null,
+    body: fakeBody,
+    createElement() {
+      return {
+        value: '',
+        style: {},
+        setAttribute() {},
+        select() {},
+        setSelectionRange() {},
+      }
+    },
+    execCommand(cmd) {
+      if (cmd === 'copy') {
+        execCopyCalled += 1
+        copied = appendedEl?.value ?? ''
+        return true
+      }
+      return false
+    },
+  }
+
+  assert.equal(await copyOcrDiagnostics('lan-diag'), 'copied')
+  assert.equal(execCopyCalled, 1)
+  assert.equal(copied, 'lan-diag')
 })
 
 test('copy feedback stays isolated by job id', () => {

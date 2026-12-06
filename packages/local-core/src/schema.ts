@@ -480,7 +480,21 @@ export const LOCAL_CORE_SCHEMA_SQL: readonly string[] = [
 ]
 
 export async function createStructuredLocalSchema(db: LocalSqlDatabase): Promise<void> {
-  for (const statement of LOCAL_CORE_SCHEMA_SQL) {
+  await db.execute(LOCAL_CORE_SCHEMA_SQL[0])
+  const versionRows = await db.select<{ max_version: number | string | null }>(
+    'SELECT MAX(version) AS max_version FROM local_schema_migrations',
+  )
+  const rawMaxVersion = versionRows[0]?.max_version
+  const maxVersion = rawMaxVersion !== null && rawMaxVersion !== undefined && rawMaxVersion !== ''
+    ? Number(rawMaxVersion)
+    : null
+  if (maxVersion !== null && Number.isFinite(maxVersion) && maxVersion < LOCAL_CORE_SCHEMA_VERSION) {
+    throw new Error(
+      `LOCAL_SCHEMA_REBUILD_REQUIRED: local schema version ${maxVersion} is incompatible with v${LOCAL_CORE_SCHEMA_VERSION}; rebuild local database`,
+    )
+  }
+
+  for (const statement of LOCAL_CORE_SCHEMA_SQL.slice(1)) {
     await db.execute(statement)
   }
 
