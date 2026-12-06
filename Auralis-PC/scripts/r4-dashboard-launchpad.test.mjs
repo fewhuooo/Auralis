@@ -48,6 +48,7 @@ function setupDashboardHarness(testContext, options = {}) {
   const confirmCalls = []
   const navigations = []
   const uploads = []
+  const cleanedAssets = []
   const createdSources = []
   const windowListeners = new Map()
 
@@ -96,11 +97,11 @@ function setupDashboardHarness(testContext, options = {}) {
   const sourceStore = reactive({
     sources: ref(options.sources ?? []),
     loadSources: async () => sourceStore.sources,
-    createFileSource: async (subjectId, name, assetId, outline, sizeBytes) => {
+    createFileSource: options.createFileSource ?? (async (subjectId, name, assetId, outline, sizeBytes) => {
       const record = { subjectId, name, assetId, outline, sizeBytes }
       createdSources.push(record)
       return `source-${createdSources.length}`
-    },
+    }),
   })
 
   const reviewStore = reactive({
@@ -121,6 +122,10 @@ function setupDashboardHarness(testContext, options = {}) {
       uploads.push(file.name)
       return { id: `asset-${uploads.length}`, sizeBytes: file.size ?? 128 }
     }),
+    cleanupUnreferencedAsset: async (assetId, scope) => {
+      cleanedAssets.push({ assetId, scope })
+      return true
+    },
   })
 
   const confirmMock = options.confirm ?? (async (message, title) => {
@@ -230,6 +235,7 @@ function setupDashboardHarness(testContext, options = {}) {
     confirmCalls,
     navigations,
     uploads,
+    cleanedAssets,
     createdSources,
     fakeWindow,
     triggerUnmounted,
@@ -957,6 +963,45 @@ test('Dashboard file import closes queue and suppresses notification if loginGen
   assert.equal(harness.notifications.filter((n) => n.type === 'error').length, 0)
 })
 
+test('Dashboard cleans up orphan uploaded asset if loginGeneration changes post-upload or createFileSource throws', async (testContext) => {
+  const uploadDeferred = Promise.withResolvers()
+  const genA = Symbol('gen-a')
+  const genB = Symbol('gen-b')
+
+  const staleHarness = setupDashboardHarness(testContext, {
+    authOverrides: { loginGeneration: genA, user: { id: 'user-a' }, serverDeviceId: 'dev-a' },
+    subjects: [{ id: 'subj-1', name: '高等数学', icon: 'book', iconKey: 'book', description: '', version: 1, deletedAt: null }],
+    upload: async () => uploadDeferred.promise,
+  })
+  const pending = staleHarness.page.handleImportFileSubmit({
+    file: { name: 'orphan.pdf', size: 1024 },
+    name: 'orphan.pdf',
+    subjectId: 'subj-1',
+  })
+  staleHarness.authStore.loginGeneration = genB
+  uploadDeferred.resolve({ id: 'asset-orphan-switch', sizeBytes: 1024 })
+  await pending
+  assert.equal(staleHarness.createdSources.length, 0)
+  assert.deepEqual(plain(staleHarness.cleanedAssets), [
+    { assetId: 'asset-orphan-switch', scope: { userId: 'user-a', serverDeviceId: 'dev-a' } },
+  ])
+
+  const failHarness = setupDashboardHarness(testContext, {
+    authOverrides: { loginGeneration: genB, user: { id: 'user-b' }, serverDeviceId: 'dev-b' },
+    subjects: [{ id: 'subj-1', name: '离散数学', icon: 'book', iconKey: 'book', description: '', version: 1, deletedAt: null }],
+    upload: async () => ({ id: 'asset-orphan-err', sizeBytes: 512 }),
+    createFileSource: async () => { throw new Error('SOURCE_CREATE_FAILED') },
+  })
+  await failHarness.page.handleImportFileSubmit({
+    file: { name: 'err.pdf', size: 512 },
+    name: 'err.pdf',
+    subjectId: 'subj-1',
+  })
+  assert.deepEqual(plain(failHarness.cleanedAssets), [
+    { assetId: 'asset-orphan-err', scope: { userId: 'user-b', serverDeviceId: 'dev-b' } },
+  ])
+})
+
 test('SubjectWorkspace honors ?sourceId on mount even when activeSourceFiles starts populated, and supports in-place switch', async () => {
   const workspaceSource = await readFile(new URL('../src/views/SubjectWorkspace/index.vue', import.meta.url), 'utf8')
   const { descriptor } = parse(workspaceSource, { filename: 'SubjectWorkspace/index.vue' })
@@ -1188,7 +1233,7 @@ test('SubjectWorkspace honors ?noteId on mount and in-place switch', async () =>
 
   const fnDeclarations = script.statements
     .filter((statement) => ts.isVariableStatement(statement)
-      && statement.declarationList.declarations.some((d) => ['openNoteInEditor'].includes(d.name.getText(script))))
+      && statement.declarationList.declarations.some((d) => ['openNoteInEditor', 'subjectId'].includes(d.name.getText(script))))
     .map((statement) => statement.getText(script))
     .join('\n')
 
@@ -1196,8 +1241,9 @@ test('SubjectWorkspace honors ?noteId on mount and in-place switch', async () =>
   const notes = ref([
     { id: 'note-1', subjectId: 'subj-1', noteKind: 'STANDALONE', title: '一阶笔记', contentMarkdown: '' },
     { id: 'note-2', subjectId: 'subj-1', noteKind: 'SUBJECT_AI', title: '总览笔记', contentMarkdown: '' },
+    { id: 'note-target', subjectId: 'subj-2', noteKind: 'STANDALONE', title: '目标笔记', contentMarkdown: '' },
   ])
-  const route = reactive({ params: { id: 'subj-1' }, query: { noteId: 'note-1' } })
+  const route = reactive({ path: '/subject/subj-1', params: { id: 'subj-1' }, query: { noteId: 'note-1' } })
   const router = { replace: async (loc) => { route.query = loc.query } }
   const activeNoteId = ref(null)
   const noteScopeContext = ref(null)
@@ -1265,7 +1311,6 @@ test('SubjectWorkspace honors ?noteId on mount and in-place switch', async () =>
     centerView,
     tier2Open: ref(false),
     activeSourceFiles,
-    subjectId: computed(() => route.params.id),
   }
 
   const strippedBody = ts.transpileModule(`
@@ -1290,6 +1335,14 @@ test('SubjectWorkspace honors ?noteId on mount and in-place switch', async () =>
   assert.equal(activeNoteId.value, 'note-2')
   assert.deepEqual(noteScopeContext.value, { kind: 'subject', id: 'subj-1' })
   assert.equal(route.query.noteId, undefined)
+
+  // Leaving via App.vue out-in transition changes route.path while component is still mounted: must not strip target ?noteId
+  route.path = '/subject/subj-2'
+  route.params.id = 'subj-2'
+  route.query = { noteId: 'note-target' }
+  await nextTick()
+  assert.equal(activeNoteId.value, 'note-2')
+  assert.equal(route.query.noteId, 'note-target')
   scope.stop()
 })
 

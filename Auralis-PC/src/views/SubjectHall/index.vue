@@ -1244,9 +1244,21 @@ const handleImportFileCancel = () => {
 }
 
 const handleImportFileSubmit = async (payload: { file: File; name: string; subjectId: string }) => {
-  if (isImportingFile.value) return
+  const createdTitle = payload.name.replace(/^[\u0000-\u0020\s]+|[\u0000-\u0020\s]+$/g, '')
+  if (!payload.file || !payload.subjectId || !createdTitle || payload.name.includes('\0')
+    || createdTitle.length > 240 || isImportingFile.value) return
   const loginGeneration = authStore.loginGeneration
+  const submitUserId = authStore.user?.id
+  const submitDeviceId = authStore.serverDeviceId
   const attemptGen = ++importAttemptGeneration
+  const isCurrentSubmitScope = () => !disposed
+    && authStore.loginGeneration === loginGeneration
+    && attemptGen === importAttemptGeneration
+  const cleanupOrphan = async (assetId: string | null) => {
+    if (!assetId) return
+    const scope = submitUserId && submitDeviceId ? { userId: submitUserId, serverDeviceId: submitDeviceId } : undefined
+    await assetStore.cleanupUnreferencedAsset?.(assetId, scope).catch(() => undefined)
+  }
   try {
     validateUploadFile(payload.file)
   } catch (error: unknown) {
@@ -1259,36 +1271,49 @@ const handleImportFileSubmit = async (payload: { file: File; name: string; subje
     return
   }
 
+  let uploadedAssetId: string | null = null
   isImportingFile.value = true
   importProgress.value = 5
   importStage.value = t({ 'zh-CN': '正在保存本地文件…', en: 'Saving local file…', ja: 'ローカルファイルを保存中…' })
   try {
     const asset = await assetStore.upload(payload.file, (percent, stage) => {
-      if (loginGeneration !== authStore.loginGeneration) return
+      if (!isCurrentSubmitScope()) return
       importProgress.value = percent < 100 ? Math.round(percent * 0.7) : 70
       importStage.value = stage
     })
-    if (loginGeneration !== authStore.loginGeneration) {
-      showFileImportModal.value = false
+    uploadedAssetId = asset.id
+    if (!isCurrentSubmitScope()) {
+      void cleanupOrphan(uploadedAssetId)
+      if (!disposed && authStore.loginGeneration !== loginGeneration) {
+        showFileImportModal.value = false
+      }
       return
     }
 
     importProgress.value = 80
     importStage.value = t({ 'zh-CN': '正在关联学科资料…', en: 'Linking file to subject…', ja: '科目に関連付け中…' })
-    const sourceId = await sourceStore.createFileSource(
-      payload.subjectId,
-      payload.name,
-      asset.id,
-      '[]',
-      asset.sizeBytes,
-    )
-    if (loginGeneration !== authStore.loginGeneration) {
-      showFileImportModal.value = false
+    let sourceId: string
+    try {
+      sourceId = await sourceStore.createFileSource(
+        payload.subjectId,
+        createdTitle,
+        asset.id,
+        '[]',
+        asset.sizeBytes,
+      )
+    } catch (error) {
+      await cleanupOrphan(uploadedAssetId)
+      throw error
+    }
+    if (!isCurrentSubmitScope()) {
+      if (!disposed && authStore.loginGeneration !== loginGeneration) {
+        showFileImportModal.value = false
+      }
       return
     }
 
-    const scope = authStore.user?.id && authStore.serverDeviceId
-      ? { userId: authStore.user.id, serverDeviceId: authStore.serverDeviceId }
+    const scope = submitUserId && submitDeviceId
+      ? { userId: submitUserId, serverDeviceId: submitDeviceId }
       : null
     recordRecentFileVisit(scope, payload.subjectId, sourceId)
     refreshRecentEntries()
@@ -1299,8 +1324,10 @@ const handleImportFileSubmit = async (payload: { file: File; name: string; subje
       sourceStore.loadSources().catch(() => undefined),
       subjectStore.loadSubjects().catch(() => undefined),
     ])
-    if (loginGeneration !== authStore.loginGeneration) {
-      showFileImportModal.value = false
+    if (!isCurrentSubmitScope()) {
+      if (!disposed && authStore.loginGeneration !== loginGeneration) {
+        showFileImportModal.value = false
+      }
       return
     }
     statsStore.invalidateSubjectStats(payload.subjectId)
@@ -1311,15 +1338,16 @@ const handleImportFileSubmit = async (payload: { file: File; name: string; subje
     showFileImportModal.value = false
     ElNotification({
       title: t({ 'zh-CN': '已导入资料', en: 'File imported', ja: '資料を取り込みました' }),
-      message: t({ 'zh-CN': '「{name}」已归档至所选学科。', en: '“{name}” has been added to the subject.', ja: '「{name}」を科目に追加しました。' }, { name: payload.name }),
+      message: t({ 'zh-CN': '「{name}」已归档至所选学科。', en: '“{name}” has been added to the subject.', ja: '「{name}」を科目に追加しました。' }, { name: createdTitle }),
       type: 'success',
       position: 'top-right',
     })
   } catch (error: unknown) {
-    if (loginGeneration !== authStore.loginGeneration) {
+    if (!disposed && authStore.loginGeneration !== loginGeneration) {
       showFileImportModal.value = false
       return
     }
+    if (!isCurrentSubmitScope()) return
     console.error('导入资料失败', error)
     importProgress.value = 0
     importStage.value = ''
@@ -1330,7 +1358,7 @@ const handleImportFileSubmit = async (payload: { file: File; name: string; subje
       position: 'top-right',
     })
   } finally {
-    if (attemptGen === importAttemptGeneration) {
+    if (authStore.loginGeneration === loginGeneration && attemptGen === importAttemptGeneration) {
       isImportingFile.value = false
     }
   }

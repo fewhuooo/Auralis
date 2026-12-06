@@ -1303,7 +1303,10 @@ watch([subjectMap, subjectsHydrated], () => {
   }
 })
 
+let localResetEpoch = 0
+
 function resetTransientUiState() {
+  localResetEpoch += 1
   closeContextMenu()
   showSortMenu.value = false
   isQueueDrawerOpen.value = false
@@ -1687,9 +1690,12 @@ async function handleRegisterSubmit(payload: RegisterSubmitPayload) {
     || createdTitle.length > 240 || isUploading.value) return
 
   const submitGeneration = authStore.loginGeneration
+  const submitResetEpoch = localResetEpoch
   const submitUserId = authStore.user?.id
   const submitDeviceId = authStore.serverDeviceId
-  const isCurrentSubmitScope = () => isComponentMounted.value && authStore.loginGeneration === submitGeneration
+  const isCurrentSubmitScope = () => isComponentMounted.value
+    && authStore.loginGeneration === submitGeneration
+    && localResetEpoch === submitResetEpoch
   const cleanupOrphan = async (assetId: string | null) => {
     if (!assetId) return
     const scope = submitUserId && submitDeviceId ? { userId: submitUserId, serverDeviceId: submitDeviceId } : undefined
@@ -2004,7 +2010,10 @@ async function moveItemsToSubject(keys: string[], targetSubjectId: string) {
   }
 
   const opGeneration = authStore.loginGeneration
-  const isCurrentMoveScope = () => isComponentMounted.value && authStore.loginGeneration === opGeneration
+  const moveResetEpoch = localResetEpoch
+  const isCurrentMoveScope = () => isComponentMounted.value
+    && authStore.loginGeneration === opGeneration
+    && localResetEpoch === moveResetEpoch
   try {
     for (const file of fileCandidates) {
       if (!isCurrentMoveScope()) return
@@ -2052,7 +2061,10 @@ async function submitRename() {
   if (!target || !nextTitle || isRenaming.value) return
 
   const renameGeneration = authStore.loginGeneration
-  const isCurrentRenameScope = () => isComponentMounted.value && authStore.loginGeneration === renameGeneration
+  const renameResetEpoch = localResetEpoch
+  const isCurrentRenameScope = () => isComponentMounted.value
+    && authStore.loginGeneration === renameGeneration
+    && localResetEpoch === renameResetEpoch
   isRenaming.value = true
   try {
     if (target.kind === 'file') {
@@ -2097,7 +2109,10 @@ async function runCtxReparse(file: SourceFileModel) {
   closeContextMenu()
   if (!file || !canReparseFile(file) || reparsingSourceIds.value.has(file.id)) return
   const reparseGeneration = authStore.loginGeneration
-  const isCurrentReparseScope = () => isComponentMounted.value && authStore.loginGeneration === reparseGeneration
+  const reparseResetEpoch = localResetEpoch
+  const isCurrentReparseScope = () => isComponentMounted.value
+    && authStore.loginGeneration === reparseGeneration
+    && localResetEpoch === reparseResetEpoch
   reparsingSourceIds.value = new Set(reparsingSourceIds.value).add(file.id)
   try {
     let scheduleResult: unknown
@@ -2174,7 +2189,10 @@ function runCtxRequestDelete(items: ExplorerItem[]) {
 async function confirmDeleteItems() {
   if (!deleteTargets.value.length || isDeleting.value) return
   const deleteGeneration = authStore.loginGeneration
-  const isCurrentDeleteScope = () => isComponentMounted.value && authStore.loginGeneration === deleteGeneration
+  const deleteResetEpoch = localResetEpoch
+  const isCurrentDeleteScope = () => isComponentMounted.value
+    && authStore.loginGeneration === deleteGeneration
+    && localResetEpoch === deleteResetEpoch
   const targets = [...deleteTargets.value]
   isDeleting.value = true
   let hadFileDeletion = false

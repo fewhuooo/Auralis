@@ -930,7 +930,9 @@ const handleAvatarFileSelected = async (event: Event) => {
       duration: 3500,
     })
   } finally {
-    isAvatarBusy.value = false
+    if (authStore.loginGeneration === generation) {
+      isAvatarBusy.value = false
+    }
     target.value = ''
   }
 }
@@ -968,7 +970,9 @@ const resetAvatar = async () => {
       duration: 3000,
     })
   } finally {
-    isAvatarBusy.value = false
+    if (authStore.loginGeneration === generation) {
+      isAvatarBusy.value = false
+    }
   }
 }
 
@@ -1454,6 +1458,7 @@ const settingGroups = reactive<{ id: string; title: Message; icon: Icon; items: 
 
 const syncButtonMessage = shallowRef(profileMessages.syncNow)
 let syncFeedbackTimer: ReturnType<typeof setTimeout> | undefined
+let isComponentMounted = true
 
 const autoOverviewSetting = reactive({
   id: 'auto_overview',
@@ -1517,7 +1522,13 @@ const handleSyncNow = async () => {
     const message = e instanceof SyncOfflineError ? profileMessages.syncOfflineDescription : profileMessages.syncFailedDescription
     ElNotification({ title: t(profileMessages.syncFailed), message: t(message), type: 'error', duration: 3000 })
   } finally {
-    syncFeedbackTimer = setTimeout(() => { syncButtonMessage.value = profileMessages.syncNow }, 2500)
+    if (isComponentMounted && authStore.loginGeneration === generation) {
+      syncFeedbackTimer = setTimeout(() => {
+        if (isComponentMounted && authStore.loginGeneration === generation) {
+          syncButtonMessage.value = profileMessages.syncNow
+        }
+      }, 2500)
+    }
   }
 }
 
@@ -1603,7 +1614,9 @@ const handleResetOfflineData = async () => {
       duration: 4000,
     })
   } finally {
-    isResettingOffline.value = false
+    if (authStore.loginGeneration === generation) {
+      isResettingOffline.value = false
+    }
   }
 }
 
@@ -1794,12 +1807,22 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  isComponentMounted = false
   clearTimeout(syncFeedbackTimer)
   window.removeEventListener('online', handleOnlineStatusChange)
   window.removeEventListener('offline', handleOnlineStatusChange)
   window.removeEventListener('mousedown', handleWindowPointerDown)
   window.removeEventListener('keydown', handleWindowKeydown)
 })
+
+watch(() => authStore.loginGeneration, () => {
+  clearTimeout(syncFeedbackTimer)
+  syncButtonMessage.value = profileMessages.syncNow
+  isAvatarBusy.value = false
+  isResettingOffline.value = false
+  isDeletingAccount.value = false
+  isLoggingOut.value = false
+}, { flush: 'sync' })
 </script>
 
 <style scoped>

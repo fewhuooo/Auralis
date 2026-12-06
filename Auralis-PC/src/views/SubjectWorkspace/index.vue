@@ -1200,11 +1200,11 @@ const boundScope = computed(() => {
   return null
 })
 
-const mountedPath = route.path
-const mountedSubjectId = typeof route.params.id === 'string' ? route.params.id : ''
-let isComponentMounted = false
-const isActiveRoute = () => isComponentMounted && route.path === mountedPath
-const subjectId = computed(() => (route.path === mountedPath ? (route.params.id as string) : mountedSubjectId))
+const subjectId = (() => {
+  const mountedPath = route.path
+  const mountedSubjectId = typeof route.params?.id === 'string' ? route.params.id : ''
+  return computed(() => (route.path === mountedPath ? (route.params.id as string) : mountedSubjectId))
+})()
 const currentLearningScope = () => (
   authStore.user?.id && authStore.serverDeviceId
     ? { userId: authStore.user.id, serverDeviceId: authStore.serverDeviceId }
@@ -1266,7 +1266,7 @@ const handleReviewOrStatsBack = () => {
     tier2Mode.value = 'notes'
   }
 
-  if (route.path === mountedPath && (route.query.view || route.query.reviewState)) {
+  if ((!route.params || route.params.id === subjectId.value) && (route.query.view || route.query.reviewState)) {
     const query = { ...route.query }
     delete query.view
     delete query.reviewState
@@ -1323,7 +1323,7 @@ const handleDrawerMouseLeave = () => {
 const leaveSectionToContent = () => {
   if (centerView.value !== 'blocks' && centerView.value !== 'review' && centerView.value !== 'stats') return
   centerView.value = selectedFileId.value ? 'preview' : 'overview'
-  if (route.path === mountedPath && (route.query.view || route.query.reviewState)) {
+  if ((!route.params || route.params.id === subjectId.value) && (route.query.view || route.query.reviewState)) {
     const query = { ...route.query }
     delete query.view
     delete query.reviewState
@@ -4151,6 +4151,7 @@ let processingRefreshTimer: ReturnType<typeof setInterval> | null = null
 let unsubscribeWorkspaceProjection: (() => void) | null = null
 let currentSubjectSwitchGen = 0
 let fileSelectionGen = 0
+let isComponentMounted = false
 
 const startProcessingRefresh = () => {
   if (!isComponentMounted || processingRefreshTimer !== null) return
@@ -4192,7 +4193,8 @@ watch(
     if (hadActiveSubjectForId.value !== null && hadActiveSubjectForId.value !== id) {
       hadActiveSubjectForId.value = null
     }
-    if (isActiveRoute() && authenticated && !loading && !subject && (hadActiveSubjectForId.value === id || Boolean(hasLoaded))) {
+    if (isComponentMounted && (!route.params || route.params.id === subjectId.value)
+      && authenticated && !loading && !subject && (hadActiveSubjectForId.value === id || Boolean(hasLoaded))) {
       hadActiveSubjectForId.value = null
       stopAllManualOverviews()
       void router.replace('/subjects')
@@ -4225,8 +4227,8 @@ onMounted(async () => {
       }
     )
   }
+  const mountedPath = route.path
   isComponentMounted = true
-  if (route.path !== mountedPath) return
   if (subjectId.value && authStore.isAuthenticated && !subjectStore.isLoading && subjectStore.hasLoaded === true && !routeSubject.value) {
     stopAllManualOverviews()
     void router.replace('/subjects')
@@ -4284,7 +4286,7 @@ onMounted(async () => {
     await subjectStore.loadSourceFiles(id)
     if (!isComponentMounted || currentSubjectSwitchGen !== mountGen || subjectId.value !== id) return
     await Promise.all([ensureOverviewRuntime(), blocksPromise, noteStore.loadLocalNotes().catch(() => [])])
-    if (!isActiveRoute() || currentSubjectSwitchGen !== mountGen || subjectId.value !== id) return
+    if (!isComponentMounted || route.path !== mountedPath || currentSubjectSwitchGen !== mountGen || subjectId.value !== id) return
     const requestedNoteId = (typeof route.query.noteId === 'string' ? route.query.noteId.trim() : '') || initialRequestedNoteId
     const matchedNote = requestedNoteId
       ? noteStore.notesForSubject(id).find((item) => item.id === requestedNoteId)
@@ -4328,7 +4330,7 @@ onMounted(async () => {
 })
 
 watch(subjectId, async (newId) => {
-  if (route.path !== mountedPath) return
+  if (route.params && route.params.id !== subjectId.value) return
   const switchGen = ++currentSubjectSwitchGen
   const switchFileGen = ++fileSelectionGen
   const switchRequestedNoteId = typeof route.query.noteId === 'string' ? route.query.noteId.trim() : ''
@@ -4351,7 +4353,8 @@ watch(subjectId, async (newId) => {
     subjectOverviewGenerating.value = false
     generatingFileIds.value = new Set()
 
-    if (isActiveRoute() && authStore.isAuthenticated && !subjectStore.isLoading && subjectStore.hasLoaded === true && !routeSubject.value) {
+    if (isComponentMounted && (!route.params || route.params.id === subjectId.value)
+      && authStore.isAuthenticated && !subjectStore.isLoading && subjectStore.hasLoaded === true && !routeSubject.value) {
       stopAllManualOverviews()
       void router.replace('/subjects')
       return
@@ -4372,7 +4375,7 @@ watch(subjectId, async (newId) => {
     if (!isComponentMounted || currentSubjectSwitchGen !== switchGen || subjectId.value !== newId) return
 
     await Promise.all([ensureOverviewRuntime(), blocksPromise, noteStore.loadLocalNotes().catch(() => [])])
-    if (!isActiveRoute() || currentSubjectSwitchGen !== switchGen || subjectId.value !== newId) return
+    if (!isComponentMounted || (route.params && route.params.id !== subjectId.value) || currentSubjectSwitchGen !== switchGen || subjectId.value !== newId) return
     const requestedNoteId = (typeof route.query.noteId === 'string' ? route.query.noteId.trim() : '') || switchRequestedNoteId
     const matchedNote = requestedNoteId
       ? noteStore.notesForSubject(newId).find((item) => item.id === requestedNoteId)
@@ -4385,7 +4388,7 @@ watch(subjectId, async (newId) => {
       tier2Open.value = false
     } else if (matchedNote) {
       openNoteInEditor(matchedNote.id)
-      if (route.query.noteId && route.path === mountedPath) {
+      if (route.query.noteId && (!route.params || route.params.id === subjectId.value)) {
         const query = { ...route.query }
         delete query.noteId
         void router.replace({ query })
@@ -4420,7 +4423,7 @@ watch(
   [() => route.query.sourceId, () => activeSourceFiles.value, () => subjectId.value, () => selectedFileId.value, () => activeSubject.value],
   ([rawSourceId, files, currentSubjId, currentFileId, subject]) => {
     const targetId = typeof rawSourceId === 'string' ? rawSourceId.trim() : ''
-    if (!targetId || !currentSubjId || !isActiveRoute()) return
+    if (!targetId || !currentSubjId || !isComponentMounted || (route.params && route.params.id !== subjectId.value)) return
     const matched = files.find((item) => item.id === targetId && item.subjectId === currentSubjId)
     const isEmptySubjectReady = subject?.id === currentSubjId && (subject.fileCount ?? 0) === 0 && files.length === 0
     const isPreviewReady = currentFileId !== null
@@ -4441,7 +4444,7 @@ watch(
 watch(
   [() => route.query.noteId, () => noteStore.notes, () => noteStore.isLoading, () => subjectId.value],
   ([rawNoteId, , notesLoading, currentSubjId]) => {
-    if (!isActiveRoute()) return
+    if (!isComponentMounted || (route.params && route.params.id !== subjectId.value)) return
     const targetNoteId = typeof rawNoteId === 'string' ? rawNoteId.trim() : ''
     if (!targetNoteId || !currentSubjId || notesLoading) return
     const matched = noteStore.notesForSubject(currentSubjId).find((item) => item.id === targetNoteId)
@@ -4493,7 +4496,7 @@ watch(centerView, (newView, oldView) => {
     rightCollapsed.value = rightCollapsedBeforeReview.value
     rightCollapsedBeforeReview.value = null
   }
-  if (route.path !== mountedPath) return
+  if (route.params && route.params.id !== subjectId.value) return
   const queryView = newView === 'review' || newView === 'stats' || newView === 'blocks' ? newView : undefined
   if (route.query.view === queryView) return
   const query = { ...route.query }
@@ -4503,7 +4506,7 @@ watch(centerView, (newView, oldView) => {
 })
 
 watch(() => route.query.view, (newView) => {
-  if (route.path !== mountedPath) return
+  if (route.params && route.params.id !== subjectId.value) return
   if (newView === 'review' || newView === 'stats' || newView === 'blocks') {
     if (centerView.value !== 'review' && centerView.value !== 'stats' && (newView === 'review' || newView === 'stats')) {
       lastWorkspaceState.value = {
