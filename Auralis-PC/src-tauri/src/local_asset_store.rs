@@ -1466,62 +1466,140 @@ pub fn local_asset_upload_cancel(
     upload_state.cancel(&local_asset_id)
 }
 
+fn finalize_downloaded_local_asset_sync(
+    root: &Path,
+    user_scope: &str,
+    device_id: &str,
+    local_asset_id: &str,
+    extension: &str,
+    part: &Path,
+    expected_size: u64,
+    expected_sha256: &str,
+) -> Result<LocalAssetDescriptor, String> {
+    validate_logical_segment(device_id)?;
+    let extension = normalize_extension(extension)?;
+    let _lock = acquire_asset_lock(&asset_lock_path(root, user_scope, local_asset_id)?)?;
+    let asset_dir = managed_asset_dir(root, user_scope, local_asset_id)?;
+    let destination = asset_dir.join(format!("content.{extension}"));
+    ensure_contained(root, &destination)?;
+
+    let content_entries: Vec<PathBuf> = fs::read_dir(&asset_dir)
+        .map_err(|_| "LOCAL_ASSET_DIRECTORY_FAILED".to_string())?
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with("content."))
+        .map(|entry| entry.path())
+        .collect();
+
+    if content_entries.len() == 1 && content_entries[0] == destination {
+        if let Ok(existing) =
+            descriptor_for(destination.clone(), local_asset_id, extension.clone())
+        {
+            if validate_expected(
+                existing.size_bytes,
+                &existing.sha256,
+                expected_size,
+                expected_sha256,
+            )
+            .is_ok()
+            {
+                let _ = fs::remove_file(part);
+                return Ok(existing);
+            }
+        }
+    }
+
+    for entry_path in content_entries {
+        ensure_entry_parent_contained(root, &entry_path)?;
+        let metadata =
+            fs::symlink_metadata(&entry_path).map_err(|_| "LOCAL_ASSET_REPLACE_FAILED".to_string())?;
+        if metadata.is_dir() && !metadata.file_type().is_symlink() {
+            fs::remove_dir_all(&entry_path).map_err(|_| "LOCAL_ASSET_REPLACE_FAILED".to_string())?;
+        } else {
+            fs::remove_file(&entry_path).map_err(|_| "LOCAL_ASSET_REPLACE_FAILED".to_string())?;
+        }
+    }
+
+    fs::rename(part, &destination).map_err(|_| "LOCAL_ASSET_RENAME_FAILED".to_string())?;
+    sync_directory(&asset_dir);
+    descriptor_for(destination, local_asset_id, extension)
+}
+
 #[tauri::command]
 pub async fn download_local_asset(
     command: DownloadLocalAssetCommand,
     app: AppHandle,
 ) -> Result<LocalAssetDescriptor, String> {
+    validate_logical_segment(&command.user_scope)?;
+    validate_logical_segment(&command.device_id)?;
+    validate_logical_segment(&command.local_asset_id)?;
+    let extension = normalize_extension(&command.safe_extension)?;
     let url = reqwest::Url::parse(&command.remote_url)
         .map_err(|_| "LOCAL_ASSET_URL_INVALID".to_string())?;
     if !matches!(url.scheme(), "http" | "https") {
         return Err("LOCAL_ASSET_URL_INVALID".to_string());
     }
     let root = crate::local_database::canonical_app_data_dir(&app)?;
-    let destination = managed_asset_path(
+    let _ = readonly_asset_path(
         &root,
         &command.user_scope,
         &command.device_id,
         &command.local_asset_id,
-        &command.safe_extension,
+        &extension,
     )?;
-    let extension = normalize_extension(&command.safe_extension)?;
-    let size_limit = command.expected_size.min(MAX_LOCAL_ASSET_BYTES);
     if command.expected_size > MAX_LOCAL_ASSET_BYTES {
         return Err("LOCAL_ASSET_SIZE_LIMIT".to_string());
     }
-    let _lock = acquire_asset_lock(&asset_lock_path(
-        &root,
-        &command.user_scope,
-        &command.local_asset_id,
-    )?)?;
-    let response = reqwest::Client::new()
+    let size_limit = command.expected_size.min(MAX_LOCAL_ASSET_BYTES);
+
+    let client = Client::builder()
+        .connect_timeout(Duration::from_secs(30))
+        .timeout(Duration::from_secs(300))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| "LOCAL_ASSET_DOWNLOAD_FAILED".to_string())?;
+    let mut response = client
         .get(url)
         .send()
         .await
-        .map_err(|_| "LOCAL_ASSET_DOWNLOAD_FAILED".to_string())?
-        .error_for_status()
         .map_err(|_| "LOCAL_ASSET_DOWNLOAD_FAILED".to_string())?;
+    if !response.status().is_success() {
+        return Err("LOCAL_ASSET_DOWNLOAD_FAILED".to_string());
+    }
     if response
         .content_length()
         .is_some_and(|length| length > size_limit)
     {
         return Err("LOCAL_ASSET_SIZE_MISMATCH".to_string());
     }
-    let staging = staging_dir(&root, &command.user_scope)?;
-    let part = staging.join(format!(
-        "{}.{}.content.{extension}.part",
-        command.local_asset_id,
-        NONCE.fetch_add(1, Ordering::Relaxed)
-    ));
-    let mut output = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&part)
-        .map_err(|_| "LOCAL_ASSET_STAGING_FAILED".to_string())?;
+
+    let root_for_stage = root.clone();
+    let user_scope_for_stage = command.user_scope.clone();
+    let asset_id_for_stage = command.local_asset_id.clone();
+    let ext_for_stage = extension.clone();
+    let (part, file) = tauri::async_runtime::spawn_blocking(move || {
+        let staging = staging_dir(&root_for_stage, &user_scope_for_stage)?;
+        let part = staging.join(format!(
+            "{asset_id_for_stage}.{}.content.{ext_for_stage}.part",
+            NONCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&part)
+            .map_err(|_| "LOCAL_ASSET_STAGING_FAILED".to_string())?;
+        Ok::<(PathBuf, File), String>((part, file))
+    })
+    .await
+    .map_err(|_| "LOCAL_ASSET_STAGING_FAILED".to_string())??;
+
+    // Declare part_guard before output so Drop closes the Windows file handle before unlinking .part.
     let part_guard = PartGuard::new(part.clone());
-    let mut response = response;
+    let mut output = Some(file);
     let mut hasher = Sha256::new();
     let mut size = 0_u64;
+    const WRITE_BATCH_BYTES: usize = 256 * 1024;
+    let mut pending = Vec::with_capacity(WRITE_BATCH_BYTES);
+
     while let Some(chunk) = response
         .chunk()
         .await
@@ -1531,40 +1609,69 @@ pub async fn download_local_asset(
         if size > size_limit {
             return Err("LOCAL_ASSET_SIZE_MISMATCH".to_string());
         }
-        output
-            .write_all(&chunk)
-            .map_err(|_| "LOCAL_ASSET_WRITE_FAILED".to_string())?;
         hasher.update(&chunk);
+        pending.extend_from_slice(&chunk);
+        if pending.len() >= WRITE_BATCH_BYTES {
+            let mut file = output
+                .take()
+                .ok_or_else(|| "LOCAL_ASSET_WRITE_FAILED".to_string())?;
+            let batch = std::mem::replace(&mut pending, Vec::with_capacity(WRITE_BATCH_BYTES));
+            let written_file = tauri::async_runtime::spawn_blocking(move || {
+                file.write_all(&batch)
+                    .map_err(|_| "LOCAL_ASSET_WRITE_FAILED".to_string())?;
+                Ok::<File, String>(file)
+            })
+            .await
+            .map_err(|_| "LOCAL_ASSET_WRITE_FAILED".to_string())??;
+            output = Some(written_file);
+        }
     }
-    output
-        .flush()
-        .map_err(|_| "LOCAL_ASSET_WRITE_FAILED".to_string())?;
-    output
-        .sync_all()
-        .map_err(|_| "LOCAL_ASSET_FSYNC_FAILED".to_string())?;
+
+    let mut file = output
+        .take()
+        .ok_or_else(|| "LOCAL_ASSET_WRITE_FAILED".to_string())?;
+    let tail = pending;
+    tauri::async_runtime::spawn_blocking(move || {
+        if !tail.is_empty() {
+            file.write_all(&tail)
+                .map_err(|_| "LOCAL_ASSET_WRITE_FAILED".to_string())?;
+        }
+        file.flush()
+            .map_err(|_| "LOCAL_ASSET_WRITE_FAILED".to_string())?;
+        file.sync_all()
+            .map_err(|_| "LOCAL_ASSET_FSYNC_FAILED".to_string())?;
+        Ok::<(), String>(())
+    })
+    .await
+    .map_err(|_| "LOCAL_ASSET_WRITE_FAILED".to_string())??;
+
     let hash = hex::encode(hasher.finalize());
     validate_expected(size, &hash, command.expected_size, &command.expected_sha256)?;
-    if destination.exists() {
-        let root_for_resolve = root.clone();
-        return tauri::async_runtime::spawn_blocking(move || {
-            resolve_local_asset_sync(
-                &root_for_resolve,
-                ResolveLocalAssetCommand {
-                    user_scope: command.user_scope,
-                    device_id: command.device_id,
-                    local_asset_id: command.local_asset_id,
-                    expected_size: Some(command.expected_size),
-                    expected_sha256: Some(command.expected_sha256),
-                },
-            )
-        })
-        .await
-        .map_err(|_| "LOCAL_ASSET_RESOLVE_TASK_JOIN_FAILED".to_string())?;
-    }
-    fs::rename(&part, &destination).map_err(|_| "LOCAL_ASSET_RENAME_FAILED".to_string())?;
+
+    let root_for_finalize = root.clone();
+    let user_scope_for_finalize = command.user_scope;
+    let device_id_for_finalize = command.device_id;
+    let asset_id_for_finalize = command.local_asset_id;
+    let ext_for_finalize = extension;
+    let part_for_finalize = part.clone();
+    let expected_sha256 = command.expected_sha256;
+    let descriptor = tauri::async_runtime::spawn_blocking(move || {
+        finalize_downloaded_local_asset_sync(
+            &root_for_finalize,
+            &user_scope_for_finalize,
+            &device_id_for_finalize,
+            &asset_id_for_finalize,
+            &ext_for_finalize,
+            &part_for_finalize,
+            command.expected_size,
+            &expected_sha256,
+        )
+    })
+    .await
+    .map_err(|_| "LOCAL_ASSET_FINALIZE_TASK_JOIN_FAILED".to_string())??;
+
     part_guard.disarm();
-    sync_directory(destination.parent().unwrap());
-    descriptor_for(destination, &command.local_asset_id, extension)
+    Ok(descriptor)
 }
 
 fn delete_local_asset_sync(root: &Path, command: DeleteLocalAssetCommand) -> Result<(), String> {
@@ -2653,5 +2760,58 @@ mod tests {
         let _ = release_server_tx.send(());
         let _ = cancel_thread.join();
         let _ = server_thread.join();
+    }
+
+    #[test]
+    fn finalize_downloaded_local_asset_replaces_corrupted_and_wrong_extension_files() {
+        let root = TempRoot::new();
+        let asset_dir = root.path().join("assets/user-a/asset-dl-1");
+        fs::create_dir_all(&asset_dir).unwrap();
+        let stale_wrong_ext = asset_dir.join("content.txt");
+        let corrupted_dest = asset_dir.join("content.pdf");
+        fs::write(&stale_wrong_ext, b"stale wrong extension").unwrap();
+        fs::write(&corrupted_dest, b"corrupted").unwrap();
+
+        let staging = staging_dir(root.path(), "user-a").unwrap();
+        let part = staging.join("asset-dl-1.download.content.pdf.part");
+        let valid_bytes = b"%PDF-1.7 valid downloaded body";
+        fs::write(&part, valid_bytes).unwrap();
+        let expected_sha = sha256_bytes(valid_bytes);
+
+        let descriptor = finalize_downloaded_local_asset_sync(
+            root.path(),
+            "user-a",
+            "device-a",
+            "asset-dl-1",
+            "pdf",
+            &part,
+            valid_bytes.len() as u64,
+            &expected_sha,
+        )
+        .unwrap();
+
+        assert_eq!(descriptor.safe_extension, "pdf");
+        assert_eq!(descriptor.size_bytes, valid_bytes.len() as u64);
+        assert_eq!(descriptor.sha256, expected_sha);
+        assert!(!stale_wrong_ext.exists());
+        assert!(!part.exists());
+        assert_eq!(fs::read(&corrupted_dest).unwrap(), valid_bytes);
+
+        // Second finalize when destination already passes verification keeps destination and removes .part.
+        let part2 = staging.join("asset-dl-1.download2.content.pdf.part");
+        fs::write(&part2, valid_bytes).unwrap();
+        let second = finalize_downloaded_local_asset_sync(
+            root.path(),
+            "user-a",
+            "device-a",
+            "asset-dl-1",
+            "pdf",
+            &part2,
+            valid_bytes.len() as u64,
+            &expected_sha,
+        )
+        .unwrap();
+        assert_eq!(second.sha256, expected_sha);
+        assert!(!part2.exists());
     }
 }

@@ -343,8 +343,11 @@ impl DocumentCacheStore {
                 hex::encode(nonce)
             ));
             match self.encrypt_to_path(cache_id, &temp_path, header, gzip_path, plain_text_sha256) {
-                Ok(receipt) => match fs::rename(&temp_path, &final_path) {
-                    Ok(()) => return Ok(receipt),
+                Ok(receipt) => match fs::hard_link(&temp_path, &final_path) {
+                    Ok(()) => {
+                        let _ = fs::remove_file(&temp_path);
+                        return Ok(receipt);
+                    }
                     Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                         let _ = fs::remove_file(&temp_path);
                         return Err("CACHE_ALREADY_EXISTS".to_string());
@@ -1227,6 +1230,43 @@ mod tests {
         assert!(active_path.exists());
 
         drop(active_lease);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn encrypt_gzip_file_unique_never_overwrites_existing_cache_file() {
+        let root = temp_root("cache-unique-no-overwrite");
+        let gzip_first = gzip_file(&root, b"first payload");
+        let gzip_second = gzip_file(&root, b"second payload");
+        let store = DocumentCacheStore::new(root.join("cache"), [9u8; 32]).unwrap();
+
+        let first = store
+            .encrypt_gzip_file_unique("cache-uniq-1", &header(), &gzip_first, [1u8; 32])
+            .unwrap();
+        let existing_bytes = fs::read(store.cache_path("cache-uniq-1").unwrap()).unwrap();
+
+        assert_eq!(
+            store
+                .encrypt_gzip_file_unique("cache-uniq-1", &header(), &gzip_second, [2u8; 32])
+                .unwrap_err(),
+            "CACHE_ALREADY_EXISTS"
+        );
+        assert_eq!(
+            fs::read(store.cache_path("cache-uniq-1").unwrap()).unwrap(),
+            existing_bytes
+        );
+        assert_ne!(first.plain_text_sha256, hex::encode([2u8; 32]));
+        let leftovers: Vec<_> = fs::read_dir(&store.root)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".document-encrypted-")
+            })
+            .collect();
+        assert!(leftovers.is_empty());
         let _ = fs::remove_dir_all(root);
     }
 }

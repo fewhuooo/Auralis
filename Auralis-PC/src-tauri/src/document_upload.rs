@@ -1,6 +1,6 @@
 use crate::document_cache::{CacheScope, DecryptedCacheReader};
 use crate::document_packager::DocumentPackagerState;
-use reqwest::header::{HeaderMap, HeaderName, HeaderValue, CONTENT_LENGTH};
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue, CONTENT_LENGTH, HOST};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -19,6 +19,9 @@ use std::{
 use tauri::State;
 
 const MAX_UPLOAD_HEADERS: usize = 32;
+const MAX_UPLOAD_HEADER_NAME_BYTES: usize = 128;
+const MAX_UPLOAD_HEADER_VALUE_BYTES: usize = 8 * 1024;
+const MAX_UPLOAD_HEADER_BYTES: usize = 32 * 1024;
 const MAX_UPLOAD_ERROR_SUMMARY_BYTES: usize = 256;
 const MAX_UPLOAD_ERROR_DIAGNOSTICS_BYTES: usize = 256;
 const MAX_UPLOAD_ERROR_CAUSES: usize = 3;
@@ -262,19 +265,44 @@ fn validate_request(request: &DocumentUploadPutRequest) -> Result<(), String> {
     {
         return Err("DOCUMENT_UPLOAD_REQUEST_INVALID".to_string());
     }
-    for (name, value) in &request.headers {
-        HeaderName::from_bytes(name.as_bytes())
-            .map_err(|_| "DOCUMENT_UPLOAD_HEADER_INVALID".to_string())?;
-        HeaderValue::from_str(value).map_err(|_| "DOCUMENT_UPLOAD_HEADER_INVALID".to_string())?;
-    }
+    let _ = build_headers(request)?;
     Ok(())
 }
 
 fn build_headers(request: &DocumentUploadPutRequest) -> Result<HeaderMap, String> {
     let mut headers = HeaderMap::new();
+    let mut total_bytes = 0_usize;
     for (name, value) in &request.headers {
         let name = HeaderName::from_bytes(name.as_bytes())
             .map_err(|_| "DOCUMENT_UPLOAD_HEADER_INVALID".to_string())?;
+        if name.as_str().len() > MAX_UPLOAD_HEADER_NAME_BYTES
+            || value.len() > MAX_UPLOAD_HEADER_VALUE_BYTES
+        {
+            return Err("DOCUMENT_UPLOAD_HEADER_INVALID".to_string());
+        }
+        if name == CONTENT_LENGTH {
+            continue;
+        }
+        total_bytes = total_bytes
+            .saturating_add(name.as_str().len())
+            .saturating_add(value.len());
+        if total_bytes > MAX_UPLOAD_HEADER_BYTES {
+            return Err("DOCUMENT_UPLOAD_HEADER_INVALID".to_string());
+        }
+        if name == HOST
+            || matches!(
+                name.as_str(),
+                "connection"
+                    | "proxy-connection"
+                    | "keep-alive"
+                    | "transfer-encoding"
+                    | "te"
+                    | "trailer"
+                    | "upgrade"
+            )
+        {
+            return Err("DOCUMENT_UPLOAD_HEADER_FORBIDDEN".to_string());
+        }
         let value = HeaderValue::from_str(value)
             .map_err(|_| "DOCUMENT_UPLOAD_HEADER_INVALID".to_string())?;
         headers.insert(name, value);
@@ -601,6 +629,7 @@ async fn execute_document_upload_put_with_signal(
     }
     let client = Client::builder()
         .timeout(Duration::from_secs(300))
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|error| {
             let code = upload_client_error_code();
@@ -633,6 +662,9 @@ async fn execute_document_upload_put_with_signal(
     })
     .await?;
     let status = response.status().as_u16();
+    if response.status().is_redirection() {
+        return Err("DOCUMENT_UPLOAD_REDIRECT_REJECTED".to_string());
+    }
     if status == 401 || status == 403 {
         return Err("DOCUMENT_UPLOAD_INTENT_EXPIRED".to_string());
     }
@@ -945,5 +977,31 @@ mod tests {
         let _ = cancel_thread.join();
         let _ = server_thread.join();
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn upload_headers_reject_forbidden_hop_by_hop_and_oversized_headers() {
+        for forbidden in ["Host", "Connection", "Transfer-Encoding", "Upgrade"] {
+            let mut req = request();
+            req.headers
+                .insert(forbidden.to_string(), "evil-value".to_string());
+            assert_eq!(
+                validate_request(&req),
+                Err("DOCUMENT_UPLOAD_HEADER_FORBIDDEN".to_string())
+            );
+        }
+
+        let mut oversized = request();
+        oversized.headers = HashMap::from([
+            ("x-meta-1".to_string(), "a".repeat(8 * 1024)),
+            ("x-meta-2".to_string(), "b".repeat(8 * 1024)),
+            ("x-meta-3".to_string(), "c".repeat(8 * 1024)),
+            ("x-meta-4".to_string(), "d".repeat(8 * 1024)),
+            ("x-meta-5".to_string(), "e".repeat(128)),
+        ]);
+        assert_eq!(
+            validate_request(&oversized),
+            Err("DOCUMENT_UPLOAD_HEADER_INVALID".to_string())
+        );
     }
 }

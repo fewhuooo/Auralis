@@ -15,7 +15,7 @@ use std::{
     fs::{self, File},
     io::{self, BufReader, Read, Write},
     path::PathBuf,
-    sync::Mutex,
+    sync::{Arc, Mutex},
 };
 use tauri::State;
 
@@ -484,9 +484,10 @@ fn append_pending_package(
     }
 }
 
+#[derive(Clone)]
 pub struct DocumentPackagerState {
     root: PathBuf,
-    packages: Mutex<HashMap<String, PendingPackage>>,
+    packages: Arc<Mutex<HashMap<String, PendingPackage>>>,
 }
 
 enum PendingPackage {
@@ -922,7 +923,7 @@ impl DocumentPackagerState {
     pub fn new(root: PathBuf) -> Self {
         Self {
             root,
-            packages: Mutex::new(HashMap::new()),
+            packages: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -948,6 +949,53 @@ impl DocumentPackagerState {
         self.store()?.open_decrypted_reader(cache_id, scope)
     }
 
+    pub fn begin_server_package(&self, header: PackageHeader) -> Result<String, String> {
+        let package_id = next_package_id();
+        let builder =
+            PackageBuilder::begin(self.store_for_new_package()?, package_id.clone(), header)?;
+        self.packages
+            .lock()
+            .map_err(|_| "DOCUMENT_PACKAGE_LOCK_FAILED".to_string())?
+            .insert(package_id.clone(), PendingPackage::Server(builder));
+        Ok(package_id)
+    }
+
+    pub fn append_server_package(
+        &self,
+        package_id: &str,
+        block: ParsedDocumentBlock,
+    ) -> Result<(), String> {
+        let mut packages = self
+            .packages
+            .lock()
+            .map_err(|_| "DOCUMENT_PACKAGE_LOCK_FAILED".to_string())?;
+        let builder = packages
+            .get_mut(package_id)
+            .ok_or_else(|| "DOCUMENT_PACKAGE_NOT_FOUND".to_string())?;
+        append_pending_package(builder, block)
+    }
+
+    pub fn finish_server_package(&self, package_id: &str) -> Result<CacheReceipt, String> {
+        let builder = {
+            let mut packages = self
+                .packages
+                .lock()
+                .map_err(|_| "DOCUMENT_PACKAGE_LOCK_FAILED".to_string())?;
+            match packages.get(package_id) {
+                None => return Err("DOCUMENT_PACKAGE_NOT_FOUND".to_string()),
+                Some(PendingPackage::Local(_)) => {
+                    return Err("DOCUMENT_PACKAGE_KIND_MISMATCH".to_string());
+                }
+                Some(PendingPackage::Server(_)) => {}
+            }
+            match packages.remove(package_id) {
+                Some(PendingPackage::Server(builder)) => builder,
+                _ => return Err("DOCUMENT_PACKAGE_NOT_FOUND".to_string()),
+            }
+        };
+        builder.finish()
+    }
+
     pub fn abort_server_package(&self, package_id: &str) -> Result<(), String> {
         let mut packages = self
             .packages
@@ -961,6 +1009,56 @@ impl DocumentPackagerState {
             }
             Some(PendingPackage::Local(_)) => Err("DOCUMENT_PACKAGE_KIND_MISMATCH".to_string()),
         }
+    }
+
+    pub fn begin_local_package(&self, header: LocalPackageHeader) -> Result<String, String> {
+        let package_id = format!("local-{}", uuid_like());
+        let builder =
+            LocalPackageBuilder::begin(self.store_for_new_package()?, package_id.clone(), header)?;
+        self.packages
+            .lock()
+            .map_err(|_| "DOCUMENT_PACKAGE_LOCK_FAILED".to_string())?
+            .insert(package_id.clone(), PendingPackage::Local(builder));
+        Ok(package_id)
+    }
+
+    pub fn append_local_package(
+        &self,
+        package_id: &str,
+        block: ParsedDocumentBlock,
+    ) -> Result<(), String> {
+        let mut packages = self
+            .packages
+            .lock()
+            .map_err(|_| "DOCUMENT_PACKAGE_LOCK_FAILED".to_string())?;
+        match packages
+            .get_mut(package_id)
+            .ok_or_else(|| "DOCUMENT_LOCAL_PACKAGE_NOT_FOUND".to_string())?
+        {
+            PendingPackage::Local(builder) => builder.append(block),
+            PendingPackage::Server(_) => Err("DOCUMENT_LOCAL_PACKAGE_KIND_MISMATCH".to_string()),
+        }
+    }
+
+    pub fn finish_local_package(&self, package_id: &str) -> Result<LocalCacheReceipt, String> {
+        let builder = {
+            let mut packages = self
+                .packages
+                .lock()
+                .map_err(|_| "DOCUMENT_PACKAGE_LOCK_FAILED".to_string())?;
+            match packages.get(package_id) {
+                None => return Err("DOCUMENT_LOCAL_PACKAGE_NOT_FOUND".to_string()),
+                Some(PendingPackage::Server(_)) => {
+                    return Err("DOCUMENT_LOCAL_PACKAGE_KIND_MISMATCH".to_string());
+                }
+                Some(PendingPackage::Local(_)) => {}
+            }
+            match packages.remove(package_id) {
+                Some(PendingPackage::Local(builder)) => builder,
+                _ => return Err("DOCUMENT_LOCAL_PACKAGE_NOT_FOUND".to_string()),
+            }
+        };
+        builder.finish()
     }
 
     pub fn abort_local_package(&self, package_id: &str) -> Result<(), String> {
@@ -984,7 +1082,7 @@ impl DocumentPackagerState {
     fn for_test(root: PathBuf, _key: [u8; 32]) -> Self {
         Self {
             root,
-            packages: Mutex::new(HashMap::new()),
+            packages: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -1005,144 +1103,126 @@ fn uuid_like() -> String {
 }
 
 #[tauri::command]
-pub fn document_package_begin(
+pub async fn document_package_begin(
     header: PackageHeader,
     state: State<'_, DocumentPackagerState>,
 ) -> Result<String, String> {
-    let package_id = next_package_id();
-    let builder =
-        PackageBuilder::begin(state.store_for_new_package()?, package_id.clone(), header)?;
-    state
-        .packages
-        .lock()
-        .map_err(|_| "DOCUMENT_PACKAGE_LOCK_FAILED".to_string())?
-        .insert(package_id.clone(), PendingPackage::Server(builder));
-    Ok(package_id)
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || state.begin_server_package(header))
+        .await
+        .map_err(|_| "DOCUMENT_PACKAGE_TASK_JOIN_FAILED".to_string())?
 }
 
 #[tauri::command]
-pub fn document_package_append(
+pub async fn document_package_append(
     package_id: String,
     block: ParsedDocumentBlock,
     state: State<'_, DocumentPackagerState>,
 ) -> Result<(), String> {
-    let mut packages = state
-        .packages
-        .lock()
-        .map_err(|_| "DOCUMENT_PACKAGE_LOCK_FAILED".to_string())?;
-    let builder = packages
-        .get_mut(&package_id)
-        .ok_or_else(|| "DOCUMENT_PACKAGE_NOT_FOUND".to_string())?;
-    append_pending_package(builder, block)
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || state.append_server_package(&package_id, block))
+        .await
+        .map_err(|_| "DOCUMENT_PACKAGE_TASK_JOIN_FAILED".to_string())?
 }
 
 #[tauri::command]
-pub fn document_package_finish(
+pub async fn document_package_finish(
     package_id: String,
     state: State<'_, DocumentPackagerState>,
 ) -> Result<CacheReceipt, String> {
-    let builder = state
-        .packages
-        .lock()
-        .map_err(|_| "DOCUMENT_PACKAGE_LOCK_FAILED".to_string())?
-        .remove(&package_id)
-        .ok_or_else(|| "DOCUMENT_PACKAGE_NOT_FOUND".to_string())?;
-    match builder {
-        PendingPackage::Server(builder) => builder.finish(),
-        PendingPackage::Local(_) => Err("DOCUMENT_PACKAGE_KIND_MISMATCH".to_string()),
-    }
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || state.finish_server_package(&package_id))
+        .await
+        .map_err(|_| "DOCUMENT_PACKAGE_TASK_JOIN_FAILED".to_string())?
 }
 
 #[tauri::command]
-pub fn document_package_abort(
+pub async fn document_package_abort(
     package_id: String,
     state: State<'_, DocumentPackagerState>,
 ) -> Result<(), String> {
-    state.abort_server_package(&package_id)
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || state.abort_server_package(&package_id))
+        .await
+        .map_err(|_| "DOCUMENT_PACKAGE_TASK_JOIN_FAILED".to_string())?
 }
 
 #[tauri::command]
-pub fn document_local_package_begin(
+pub async fn document_local_package_begin(
     header: LocalPackageHeader,
     state: State<'_, DocumentPackagerState>,
 ) -> Result<String, String> {
-    let package_id = format!("local-{}", uuid_like());
-    let builder =
-        LocalPackageBuilder::begin(state.store_for_new_package()?, package_id.clone(), header)?;
-    state
-        .packages
-        .lock()
-        .map_err(|_| "DOCUMENT_PACKAGE_LOCK_FAILED".to_string())?
-        .insert(package_id.clone(), PendingPackage::Local(builder));
-    Ok(package_id)
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || state.begin_local_package(header))
+        .await
+        .map_err(|_| "DOCUMENT_PACKAGE_TASK_JOIN_FAILED".to_string())?
 }
 
 #[tauri::command]
-pub fn document_local_package_append(
+pub async fn document_local_package_append(
     package_id: String,
     block: ParsedDocumentBlock,
     state: State<'_, DocumentPackagerState>,
 ) -> Result<(), String> {
-    let mut packages = state
-        .packages
-        .lock()
-        .map_err(|_| "DOCUMENT_PACKAGE_LOCK_FAILED".to_string())?;
-    match packages
-        .get_mut(&package_id)
-        .ok_or_else(|| "DOCUMENT_LOCAL_PACKAGE_NOT_FOUND".to_string())?
-    {
-        PendingPackage::Local(builder) => builder.append(block),
-        PendingPackage::Server(_) => Err("DOCUMENT_LOCAL_PACKAGE_KIND_MISMATCH".to_string()),
-    }
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || state.append_local_package(&package_id, block))
+        .await
+        .map_err(|_| "DOCUMENT_PACKAGE_TASK_JOIN_FAILED".to_string())?
 }
 
 #[tauri::command]
-pub fn document_local_package_finish(
+pub async fn document_local_package_finish(
     package_id: String,
     state: State<'_, DocumentPackagerState>,
 ) -> Result<LocalCacheReceipt, String> {
-    let builder = state
-        .packages
-        .lock()
-        .map_err(|_| "DOCUMENT_PACKAGE_LOCK_FAILED".to_string())?
-        .remove(&package_id)
-        .ok_or_else(|| "DOCUMENT_LOCAL_PACKAGE_NOT_FOUND".to_string())?;
-    match builder {
-        PendingPackage::Local(builder) => builder.finish(),
-        PendingPackage::Server(_) => Err("DOCUMENT_LOCAL_PACKAGE_KIND_MISMATCH".to_string()),
-    }
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || state.finish_local_package(&package_id))
+        .await
+        .map_err(|_| "DOCUMENT_PACKAGE_TASK_JOIN_FAILED".to_string())?
 }
 
 #[tauri::command]
-pub fn document_local_package_abort(
+pub async fn document_local_package_abort(
     package_id: String,
     state: State<'_, DocumentPackagerState>,
 ) -> Result<(), String> {
-    state.abort_local_package(&package_id)
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || state.abort_local_package(&package_id))
+        .await
+        .map_err(|_| "DOCUMENT_PACKAGE_TASK_JOIN_FAILED".to_string())?
 }
 
 #[tauri::command]
-pub fn document_local_cache_bind(
+pub async fn document_local_cache_bind(
     request: LocalCacheBindRequest,
     state: State<'_, DocumentPackagerState>,
 ) -> Result<CacheReceipt, String> {
-    bind_local_cache(state.store()?, request)
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || bind_local_cache(state.store()?, request))
+        .await
+        .map_err(|_| "DOCUMENT_PACKAGE_TASK_JOIN_FAILED".to_string())?
 }
 
 #[tauri::command]
-pub fn document_cache_delete(
+pub async fn document_cache_delete(
     cache_id: String,
     state: State<'_, DocumentPackagerState>,
 ) -> Result<bool, String> {
-    state.store()?.delete(&cache_id)
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || state.store()?.delete(&cache_id))
+        .await
+        .map_err(|_| "DOCUMENT_PACKAGE_TASK_JOIN_FAILED".to_string())?
 }
 
 #[tauri::command]
-pub fn document_local_cache_delete(
+pub async fn document_local_cache_delete(
     cache_id: String,
     state: State<'_, DocumentPackagerState>,
 ) -> Result<bool, String> {
-    state.store()?.delete_local(&cache_id)
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || state.store()?.delete_local(&cache_id))
+        .await
+        .map_err(|_| "DOCUMENT_PACKAGE_TASK_JOIN_FAILED".to_string())?
 }
 
 #[cfg(test)]
@@ -1546,6 +1626,46 @@ mod tests {
         assert!(!local_temp_path.exists());
         state.abort_local_package("local-abort-1").unwrap();
 
+        assert!(state.packages.lock().unwrap().is_empty());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn packager_finish_validates_kind_before_removing_active_package() {
+        let root = temp_root();
+        let state = DocumentPackagerState::for_test(root.join("cache"), [8u8; 32]);
+        let store = state.local_store_for_test();
+
+        let mut server_builder =
+            PackageBuilder::begin(store.clone(), "pkg-server-1".to_string(), header()).unwrap();
+        server_builder.append(block(0, "Server block")).unwrap();
+        let mut local_builder =
+            LocalPackageBuilder::begin(store, "local-1".to_string(), local_header()).unwrap();
+        local_builder.append(block(0, "Local block")).unwrap();
+
+        {
+            let mut packages = state.packages.lock().unwrap();
+            packages.insert(
+                "pkg-server-1".to_string(),
+                PendingPackage::Server(server_builder),
+            );
+            packages.insert("local-1".to_string(), PendingPackage::Local(local_builder));
+        }
+
+        assert_eq!(
+            state.finish_server_package("local-1").unwrap_err(),
+            "DOCUMENT_PACKAGE_KIND_MISMATCH"
+        );
+        assert!(state.packages.lock().unwrap().contains_key("local-1"));
+
+        assert_eq!(
+            state.finish_local_package("pkg-server-1").unwrap_err(),
+            "DOCUMENT_LOCAL_PACKAGE_KIND_MISMATCH"
+        );
+        assert!(state.packages.lock().unwrap().contains_key("pkg-server-1"));
+
+        assert!(state.finish_server_package("pkg-server-1").is_ok());
+        assert!(state.finish_local_package("local-1").is_ok());
         assert!(state.packages.lock().unwrap().is_empty());
         let _ = fs::remove_dir_all(root);
     }
