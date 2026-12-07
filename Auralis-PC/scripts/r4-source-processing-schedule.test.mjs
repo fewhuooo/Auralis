@@ -11,6 +11,10 @@ export async function resolve(specifier, context, nextResolve) {
     const withExt = subPath.endsWith('.ts') ? subPath : subPath + '.ts';
     return nextResolve(new URL(withExt, root).href, context)
   }
+  if ((specifier.startsWith('./') || specifier.startsWith('../')) && context.parentURL
+      && !/\\.(?:ts|js|mjs|json)$/.test(specifier)) {
+    return nextResolve(new URL(specifier + '.ts', context.parentURL).href, context)
+  }
   return nextResolve(specifier, context)
 }
 `
@@ -927,4 +931,88 @@ test('SourceJobScheduler.discard awaits upload.cancel & cancelJob before deletin
 
   await scheduler.cancelAllActive()
   assert.equal(cancelAllCalled, 1)
+})
+
+test('useSourceStore fences scheduleAwaitingClientDocuments overview triggers and superseded loadSourceFiles sync', async () => {
+  const { createPinia, setActivePinia } = await import('pinia')
+  const { useAuthStore } = await import('../src/store/useAuthStore.ts')
+  const { useSyncStore } = await import('../src/store/useSyncStore.ts')
+  const { useSourceStore } = await import('../src/store/useSourceStore.ts')
+  const { localDb, getLocalRepository } = await import('../src/services/localDb.ts')
+
+  setActivePinia(createPinia())
+  const authStore = useAuthStore()
+  const syncStore = useSyncStore()
+  const sourceStore = useSourceStore()
+  const originalBackgroundSync = syncStore.requestBackgroundSync
+  let backgroundSyncCalls = 0
+  syncStore.requestBackgroundSync = () => {
+    backgroundSyncCalls += 1
+  }
+
+  const userId = `user-src-fence-${Date.now()}`
+  const deviceId = `device-src-fence-${Date.now()}`
+  authStore.user = { id: userId, email: `${userId}@example.test` }
+  authStore.tokens = { accessToken: 'tok-src-fence', refreshToken: 'ref-src-fence' }
+  authStore.authStatus = 'authenticated'
+  authStore.serverDeviceId = deviceId
+
+  await localDb.init()
+  const repo = await getLocalRepository(userId, deviceId)
+
+  const overviewTriggers = []
+  let releaseSchedule
+  let markScheduled
+  const scheduleStarted = new Promise((resolve) => { markScheduled = resolve })
+
+  sourceStore.attachDocumentScheduler({
+    async schedule() {
+      markScheduled()
+      await new Promise((resolve) => { releaseSchedule = resolve })
+      return { status: 'READY' }
+    },
+    async discard() {},
+  })
+  sourceStore.attachFileOverviewGenerator({
+    async generateReadyFileOverview(sourceId, revision, trigger) {
+      overviewTriggers.push({ sourceId, revision, trigger })
+      return { status: 'STARTED' }
+    },
+    async discardFileOverview() {},
+    invalidateSourceRevision() {},
+    async restoreFileOverview() { return false },
+  })
+
+  try {
+    await repo.upsert('SOURCE', 'src-await-1', {
+      id: 'src-await-1',
+      subjectId: 'subj-f1',
+      type: 'FILE',
+      title: 'Awaiting.pdf',
+      assetId: '01950000-0000-7000-8000-000000000030',
+      version: 1,
+      ingestionStatus: 'AWAITING_CLIENT',
+      ingestionRevision: 'rev-1',
+    }, { version: 1, syncStatus: 'synced' })
+
+    // 1. Stale scheduleAwaitingClientDocuments completion after loginGeneration switch must NOT trigger overview generation
+    await sourceStore.loadSources()
+    await scheduleStarted
+    authStore.loginGeneration = Symbol('switched-account')
+    releaseSchedule()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    assert.deepEqual(overviewTriggers, [], 'stale schedule completion after loginGeneration switch must not trigger file overview')
+
+    // 2. Superseded loadSourceFiles must not request background sync
+    backgroundSyncCalls = 0
+    const firstLoad = sourceStore.loadSourceFiles('subj-f1')
+    const secondLoad = sourceStore.loadSourceFiles('subj-f2')
+    await Promise.all([firstLoad, secondLoad])
+    assert.equal(backgroundSyncCalls, 1, 'only the active non-superseded loadSourceFiles call should trigger background sync')
+  } finally {
+    sourceStore.attachDocumentScheduler(null)
+    sourceStore.attachFileOverviewGenerator(null)
+    syncStore.requestBackgroundSync = originalBackgroundSync
+    authStore.clearSession()
+  }
 })

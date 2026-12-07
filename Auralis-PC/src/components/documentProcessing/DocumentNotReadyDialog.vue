@@ -4,7 +4,7 @@
       <div class="not-ready-dialog">
         <div class="not-ready-icon">⏳</div>
         <h3 id="not-ready-title">文件正在处理</h3>
-        <p>“{{ fileName }}”处理完成后即可使用智能问答与检索。你可以在个人设置中查看进度。</p>
+        <p>“{{ fileName }}”处理完成后即可使用智能问答与检索。你可以在资料库中查看进度。</p>
         <div class="not-ready-actions">
           <button type="button" class="secondary" @click="$emit('cancel')">稍后再说</button>
           <button type="button" class="primary" @click="$emit('go-profile')">查看处理进度</button>

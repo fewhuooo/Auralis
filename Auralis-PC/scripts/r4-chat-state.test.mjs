@@ -646,3 +646,71 @@ test('stale loadSessions response resolving after subject switch or new session 
   assert.equal(store.activeSession?.id, 'new-sub-B')
   assert.equal(store.sessions.some((s) => s.id === 'old-sub-A'), false)
 })
+
+test('requestCancel aborts pre-first-event stream, recoverUnknownAttempt unlocks after generation bump, deleteSession cleans active state, and loadSessions retains UNBOUND subjectId', async (t) => {
+  const { store } = setup()
+
+  // 1. loadSessions() without subjectId preserves local UNBOUND subjectId
+  store.sessions = [
+    { ...session('unbound-1'), subjectId: 'sub-keep', chatScopeState: 'UNBOUND', chatScope: null },
+  ]
+  store.activeSessionId = 'unbound-1'
+  t.mock.method(request, 'get', async () => ([
+    { id: 'unbound-1', title: '未绑定对话', version: 1, chatProtocolVersion: 1, chatSupported: true, chatScopeState: 'UNBOUND', chatScope: null },
+  ]))
+  await store.loadSessions()
+  assert.equal(store.sessions[0].subjectId, 'sub-keep')
+
+  // 2. requestCancel() before first SSE event arrives aborts in-flight fetch and clears isStreaming
+  let fetchSignal
+  const pendingFetch = deferred()
+  t.mock.method(globalThis, 'fetch', async (_url, init) => {
+    fetchSignal = init?.signal
+    return pendingFetch.promise
+  })
+  const sending = store.sendMessage('hello before first event').catch(() => undefined)
+  while (!fetchSignal) await nextTurn()
+  assert.equal(store.activeRun, null)
+  assert.equal(store.isStreaming, true)
+  await store.requestCancel()
+  assert.equal(fetchSignal.aborted, true)
+  assert.equal(store.isStreaming, false)
+  pendingFetch.resolve(new Response('', { status: 200 }))
+  await sending
+
+  // 3. recoverUnknownAttempt() does not deadlock isRecovering when conversationGeneration advances without abortStream
+  store.activeRun = status('UNKNOWN')
+  const pendingRecover = deferred()
+  t.mock.method(request, 'post', async (url) => {
+    if (String(url).includes('/recover')) return pendingRecover.promise
+    throw new Error('create failed')
+  })
+  const recovering = store.recoverUnknownAttempt()
+  assert.equal(store.isRecovering, true)
+  // Trigger a failing startNewSession (advances conversationGeneration without aborting active recovery)
+  await assert.rejects(store.startNewSession('temp'), /create failed/)
+  pendingRecover.resolve(status('FAILED'))
+  await recovering
+  assert.equal(store.isRecovering, false, 'isRecovering must reset in finally even if conversationGeneration changed')
+
+  // 4. deleteSession on active session aborts active stream, clears active state, and prunes only deleted session drafts
+  store.sessions = [session('del-active'), session('keep-other')]
+  store.activeSessionId = 'del-active'
+  store.messages = [{ id: 'm-del', conversationId: 'del-active', role: 'USER', status: 'COMPLETED', content: 'hi', parts: [] }]
+  store.activeRun = { conversationId: 'del-active', runId: 'run-del', requestId: 'req-del', executionActive: true, status: 'RUNNING' }
+  store.isStreaming = true
+  store.lastError = 'err'
+  store.lastErrorCode = 'ERR'
+  store.setActivityDraft('c1', 'draft-del', 'del-active')
+  store.setActivityDraft('c1', 'draft-keep', 'keep-other')
+  t.mock.method(request, 'delete', async () => undefined)
+  await store.deleteSession('del-active')
+  assert.equal(store.activeSessionId, null)
+  assert.deepEqual(store.messages, [])
+  assert.equal(store.activeRun, null)
+  assert.equal(store.isStreaming, false)
+  assert.equal(store.lastError, null)
+  assert.equal(store.lastErrorCode, null)
+  assert.equal(store.getActivityDraft('c1', 'del-active'), undefined)
+  assert.equal(store.getActivityDraft('c1', 'keep-other'), 'draft-keep')
+})

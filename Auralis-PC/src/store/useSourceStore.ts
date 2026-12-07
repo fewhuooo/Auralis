@@ -121,14 +121,26 @@ export const useSourceStore = defineStore('source', () => {
   }
 
   function scheduleAwaitingClientDocuments(models: SourceFileModel[]): void {
-    if (!useAuthStore().isAuthenticated) return
+    const authStore = useAuthStore()
+    const userId = authStore.user?.id
+    const deviceId = authStore.serverDeviceId
+    const loginGeneration = authStore.loginGeneration
+    if (!authStore.isAuthenticated || !userId || !deviceId) return
+    const isCurrentSchedule = (): boolean => authStore.isAuthenticated
+      && authStore.loginGeneration === loginGeneration
+      && authStore.user?.id === userId
+      && authStore.serverDeviceId === deviceId
     for (const model of models) {
       if (documentScheduler && shouldScheduleAwaitingClientDocument(model)) {
+        const expectedRevision = model.ingestionRevision
         void documentScheduler.schedule(model.id)
           .then((result) => {
+            if (!isCurrentSchedule()) return
+            const current = sources.value.find((source) => source.id === model.id)
+            if (!current || current.ingestionRevision !== expectedRevision) return
             const status = result && typeof result === 'object' ? (result as { status?: unknown }).status : undefined
-            if (status === 'READY' && model.ingestionRevision && fileOverviewGenerator) {
-              void fileOverviewGenerator.generateReadyFileOverview(model.id, model.ingestionRevision, 'SOURCE_READY')
+            if (status === 'READY' && expectedRevision && fileOverviewGenerator) {
+              void fileOverviewGenerator.generateReadyFileOverview(model.id, expectedRevision, 'SOURCE_READY')
                 .catch(() => console.warn('[SourceStore] file overview generation failed'))
             }
           })
@@ -302,8 +314,12 @@ export const useSourceStore = defineStore('source', () => {
   })
 
   async function loadSourceFiles(subjectId: string): Promise<SourceFileModel[]> {
+    const authStore = useAuthStore()
+    const generation = authStore.loginGeneration
     const local = await loadLocalSourceFiles(subjectId)
-    useSyncStore().requestBackgroundSync('read')
+    if (authStore.isAuthenticated && authStore.loginGeneration === generation && activeSubjectId.value === subjectId) {
+      useSyncStore().requestBackgroundSync('read')
+    }
     return local
   }
 
@@ -721,11 +737,15 @@ export const useSourceStore = defineStore('source', () => {
     replaceSources(sources.value.map((source) => (source.id === sourceId ? model : source)))
 
     if (shouldScheduleAwaitingClientDocument(model) && documentScheduler) {
+      const expectedRevision = model.ingestionRevision
       void documentScheduler.schedule(sourceId)
         .then((result) => {
+          if (!isCurrentScope()) return
+          const current = sources.value.find((source) => source.id === model.id)
+          if (!current || current.ingestionRevision !== expectedRevision) return
           const status = result && typeof result === 'object' ? (result as { status?: unknown }).status : undefined
-          if (status === 'READY' && model.ingestionRevision && fileOverviewGenerator) {
-            void fileOverviewGenerator.generateReadyFileOverview(model.id, model.ingestionRevision, 'MANUAL_RETRY')
+          if (status === 'READY' && expectedRevision && fileOverviewGenerator) {
+            void fileOverviewGenerator.generateReadyFileOverview(model.id, expectedRevision, 'MANUAL_RETRY')
               .catch(() => console.warn('[SourceStore] file overview generation failed'))
           }
         })

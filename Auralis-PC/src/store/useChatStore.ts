@@ -184,7 +184,8 @@ export const useChatStore = defineStore('chat', () => {
   const lastErrorCode = ref<string | null>(null)
   const activeRun = ref<ActiveRunState | null>(null)
   const recoveryLoginGeneration = ref<symbol | null>(null)
-  const isRecovering = computed(() => recoveryLoginGeneration.value === useAuthStore().loginGeneration)
+  const activeRecoveryToken = ref<symbol | null>(null)
+  const isRecovering = computed(() => activeRecoveryToken.value !== null && recoveryLoginGeneration.value === useAuthStore().loginGeneration)
   const activityDrafts = ref<Record<string, ChatActivityDraft>>({})
   let activeRetryAbortController: AbortController | null = null
   let conversationGeneration = 0
@@ -212,6 +213,8 @@ export const useChatStore = defineStore('chat', () => {
     lastError.value = null
     lastErrorCode.value = null
     activeRun.value = null
+    activeRecoveryToken.value = null
+    recoveryLoginGeneration.value = null
     activityDrafts.value = {}
   }, { flush: 'sync' })
 
@@ -314,7 +317,8 @@ export const useChatStore = defineStore('chat', () => {
     if (loadGen !== sessionsLoadGeneration) {
       return sessions.value
     }
-    const mapped = (views || []).map((view) => mapSession(view, subjectId))
+    const existingSubjectById = new Map(sessions.value.map((item) => [item.id, item.subjectId]))
+    const mapped = (views || []).map((view) => mapSession(view, subjectId ?? existingSubjectById.get(view.id)))
     const currentActive = activeSession.value
     if (
       currentActive
@@ -501,6 +505,7 @@ export const useChatStore = defineStore('chat', () => {
     const previousSessionId = activeSessionId.value
     abortStream()
     if (previousSessionId !== sessionId) {
+      messages.value = []
       activeRun.value = null
     }
     lastError.value = null
@@ -631,6 +636,13 @@ export const useChatStore = defineStore('chat', () => {
 
   async function startSubjectConversation(subjectId: string, title = '学科对话'): Promise<string> {
     abortStream()
+    if (activeSession.value?.subjectId && activeSession.value.subjectId !== subjectId) {
+      activeSessionId.value = null
+      messages.value = []
+      activeRun.value = null
+      lastError.value = null
+      lastErrorCode.value = null
+    }
     sessionsLoadGeneration += 1
     const isCurrent = conversationGuard()
     const auth = useAuthStore()
@@ -642,8 +654,14 @@ export const useChatStore = defineStore('chat', () => {
     const mappedId = typeof localStorage !== 'undefined' ? localStorage.getItem(key) : null
     if (mappedId) {
       if (!sessions.value.some((session) => session.id === mappedId)) {
-        await loadSessions().catch(() => undefined)
+        const views = await listConversations().catch(() => null)
         if (!isCurrent()) throw new SyncScopeChangedError()
+        if (Array.isArray(views)) {
+          const matched = views.find((view) => view.id === mappedId)
+          if (matched && !sessions.value.some((session) => session.id === matched.id)) {
+            sessions.value = [mapSession(matched, subjectId), ...sessions.value]
+          }
+        }
       }
       const existing = sessions.value.find((session) => session.id === mappedId)
       if (existing) {
@@ -660,6 +678,14 @@ export const useChatStore = defineStore('chat', () => {
   }
 
   async function startNewSubjectConversation(subjectId: string, title = '学科对话'): Promise<string> {
+    if (activeSession.value?.subjectId && activeSession.value.subjectId !== subjectId) {
+      abortStream()
+      activeSessionId.value = null
+      messages.value = []
+      activeRun.value = null
+      lastError.value = null
+      lastErrorCode.value = null
+    }
     const ownerId = useAuthStore().user?.id
     const loginGeneration = useAuthStore().loginGeneration
     const id = await createSession(title, subjectId)
@@ -836,6 +862,7 @@ export const useChatStore = defineStore('chat', () => {
             }
             if (command.action === 'turn' && session?.chatScopeState === 'UNBOUND') {
               session.chatScopeState = 'BOUND'
+              session.subjectId = command.readingContext?.subjectId ?? session.subjectId
               session.chatScope = command.readingContext ? {
                 retrievalMode: command.readingContext.retrievalMode,
                 subjectId: command.readingContext.subjectId,
@@ -1173,9 +1200,13 @@ export const useChatStore = defineStore('chat', () => {
   }
 
   async function requestCancel(): Promise<void> {
-    const running = activeRun.value
     const targetSessionId = activeSessionId.value
-    if (!running?.executionActive || !targetSessionId) return
+    if (!targetSessionId) return
+    const running = activeRun.value
+    if (!running?.executionActive) {
+      if (isStreaming.value) abortStream()
+      return
+    }
     const isCurrentConversation = conversationGuard()
     const isCurrent = () => isCurrentConversation() && activeRun.value?.runId === running.runId
     try {
@@ -1237,6 +1268,8 @@ export const useChatStore = defineStore('chat', () => {
     const isCurrent = conversationGuard()
     const isTargetCurrent = () => isCurrent() && activeRun.value?.conversationId === target.conversationId
       && activeRun.value.runId === target.runId && recoverableTarget.value?.attemptId === target.attemptId
+    const recoveryToken = Symbol('chat-recovery')
+    activeRecoveryToken.value = recoveryToken
     recoveryLoginGeneration.value = useAuthStore().loginGeneration
     try {
       const result = await recoverChatRunAttempt(target.conversationId, target.runId, target.attemptId)
@@ -1265,7 +1298,10 @@ export const useChatStore = defineStore('chat', () => {
       lastError.value = error instanceof Error ? error.message : '恢复会话状态失败，请重试'
       return false
     } finally {
-      if (isCurrent()) recoveryLoginGeneration.value = null
+      if (activeRecoveryToken.value === recoveryToken) {
+        activeRecoveryToken.value = null
+        recoveryLoginGeneration.value = null
+      }
     }
   }
 
@@ -1309,14 +1345,29 @@ export const useChatStore = defineStore('chat', () => {
       }
     }
     sessions.value = sessions.value.filter((item) => item.id !== sessionId)
+    const nextDrafts: Record<string, ChatActivityDraft> = {}
+    let prunedDrafts = false
+    for (const [draftKey, draft] of Object.entries(activityDrafts.value)) {
+      if (draftKey.startsWith(`${sessionId}:`)) {
+        prunedDrafts = true
+      } else {
+        nextDrafts[draftKey] = draft
+      }
+    }
+    if (prunedDrafts) activityDrafts.value = nextDrafts
     if (activeSessionId.value === sessionId) {
+      abortStream()
       activeSessionId.value = null
       messages.value = []
+      activeRun.value = null
+      lastError.value = null
+      lastErrorCode.value = null
     }
   }
 
   function abortStream(): void {
     conversationGeneration += 1
+    activeRecoveryToken.value = null
     recoveryLoginGeneration.value = null
     controller.abort()
     if (activeRetryAbortController) {

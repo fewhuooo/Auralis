@@ -580,7 +580,7 @@ const currentSubject = computed(() => subjectStore.subjects.find((s) => s.id ===
 const currentSubjectName = computed(() => currentSubject.value?.name || t({ 'zh-CN': '当前学科', en: 'Current subject', ja: '現在の科目' }))
 
 const lastValidStats = ref<SubjectStatsModel | null>(null)
-let lastValidStatsScope: { accountKey: string; loginGeneration: symbol } | null = null
+let lastValidStatsScope: { subjectId: string; accountKey: string; loginGeneration: symbol } | null = null
 
 const freshStats = computed(() => subjectStats.value?.subjectId === props.subjectId
   && subjectStats.value.timeZone === timeZone
@@ -598,6 +598,7 @@ watch(
     if (!next) return
     lastValidStats.value = next
     lastValidStatsScope = {
+      subjectId: next.subjectId,
       accountKey: accountKey(),
       loginGeneration: authStore.loginGeneration,
     }
@@ -612,6 +613,7 @@ const stats = computed(() => {
     lastValidStats.value
     && lastValidStats.value.timeZone === timeZone
     && lastValidStatsScope !== null
+    && lastValidStatsScope.subjectId === props.subjectId
     && lastValidStatsScope.accountKey === accountKey()
     && lastValidStatsScope.loginGeneration === authStore.loginGeneration
     && isSubjectStatsLoading.value
@@ -1151,12 +1153,15 @@ watch([
   () => props.subjectId,
   accountKey,
   () => authStore.loginGeneration,
-], ([, nextKey, nextGen], [, prevKey, prevGen]) => {
+], ([nextSubjectId, nextKey, nextGen], [prevSubjectId, prevKey, prevGen]) => {
+  hideZenTooltip()
   hoveredDayIndex.value = null
   taskActionError.value = null
-  if (nextKey !== prevKey || nextGen !== prevGen) {
+  if (nextSubjectId !== prevSubjectId || nextKey !== prevKey || nextGen !== prevGen) {
     lastValidStats.value = null
     lastValidStatsScope = null
+  }
+  if (nextKey !== prevKey || nextGen !== prevGen) {
     collectionState.value = null
   }
 }, { flush: 'sync' })

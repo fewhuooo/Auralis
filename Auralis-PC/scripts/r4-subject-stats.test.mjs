@@ -1530,3 +1530,59 @@ test('SubjectStatsPane renders localized copy across zh-CN, en, and ja locales',
   assert.match(collectText(root), /资料 1 份/)
 })
 
+test('SubjectStatsPane never leaks previous subject lastValidStats while next subject stats are loading', async () => {
+  const { authStore, pinia, statsStore } = fixture('stats-cross-subject-last-valid')
+  const { LocalSubjectStats } = await import('../src/services/localSubjectStats.ts')
+  const subjectA = 'last-valid-subj-a'
+  const subjectB = 'last-valid-subj-b'
+  const repository = await seedSubject(authStore.user.id, authStore.serverDeviceId, subjectA)
+  await seedSubject(authStore.user.id, authStore.serverDeviceId, subjectB)
+  await repository.upsert('KNOWLEDGE_BLOCK', 'kb-lv-a1', {
+    id: 'kb-lv-a1', subjectId: subjectA, title: 'A Block 1', content: 'body',
+  }, { version: 1, syncStatus: 'synced' })
+  await repository.upsert('KNOWLEDGE_BLOCK', 'kb-lv-a2', {
+    id: 'kb-lv-a2', subjectId: subjectA, title: 'A Block 2', content: 'body',
+  }, { version: 1, syncStatus: 'synced' })
+  await repository.upsert('KNOWLEDGE_BLOCK', 'kb-lv-a3', {
+    id: 'kb-lv-a3', subjectId: subjectA, title: 'A Block 3', content: 'body',
+  }, { version: 1, syncStatus: 'synced' })
+
+  const subjectIdRef = ref(subjectA)
+  const { root } = await mountStatsPane(pinia, subjectIdRef)
+  await waitFor(
+    () => statsStore.subjectStats?.subjectId === subjectA && collectText(root).includes('知识库 3 个知识块'),
+    'subject A stats should render 3 blocks',
+  )
+
+  const originalCompute = LocalSubjectStats.compute
+  let releaseSubjectB
+  let enteredSubjectB
+  const subjectBStarted = new Promise((resolve) => { enteredSubjectB = resolve })
+  LocalSubjectStats.compute = async (...args) => {
+    if (args[3] === subjectB) {
+      enteredSubjectB()
+      await new Promise((resolve) => { releaseSubjectB = resolve })
+    }
+    return originalCompute(...args)
+  }
+
+  try {
+    subjectIdRef.value = subjectB
+    await subjectBStarted
+    await settleVue()
+    assert.equal(
+      collectText(root).includes('知识库 3 个知识块'),
+      false,
+      'previous subject lastValidStats must not bleed into newly selected subject while loading',
+    )
+    releaseSubjectB()
+    await waitFor(
+      () => statsStore.subjectStats?.subjectId === subjectB && collectText(root).includes('知识库 0 个知识块'),
+      'subject B stats should finish loading with 0 blocks',
+    )
+  } finally {
+    releaseSubjectB?.()
+    LocalSubjectStats.compute = originalCompute
+  }
+})
+

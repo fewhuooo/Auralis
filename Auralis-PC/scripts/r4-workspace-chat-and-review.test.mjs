@@ -663,6 +663,96 @@ test('SubjectReviewPane supports keyboard shortcuts, ignores editable targets, s
   assert.equal(reviewStore.getLifecycleRound(subjectId), null)
 })
 
+test('SubjectReviewPane handleReviewKeydown ignores key repeat, open modal dialogs, and Escape during pendingCommand', async () => {
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { onLine: false, locks: nativeLocks } })
+  const { pinia, authStore } = setupAuth('review-keydown-guard-user')
+  const reviewStore = useReviewStore()
+  const subjectId = `sub-kd-guard-${Date.now()}`
+  const blockId = `kb-kd-guard-${Date.now()}`
+
+  await seedDueReviewBlock(authStore, reviewStore, subjectId, blockId)
+  await reviewStore.loadSubjectStates(subjectId)
+
+  const { root, app } = mountComponent(SubjectReviewPane, { subjectId, initialReviewState: 'due' }, pinia)
+  const originalQuerySelector = globalThis.document?.querySelector
+  try {
+    await waitFor(() => {
+      const startBtn = findButton(root, '进入复习')
+      return reviewStore.isSubjectStatesLoaded(subjectId) && startBtn && !startBtn.props.disabled
+    }, 'review dashboard should finish loading due review state')
+
+    await findButton(root, '进入复习').props.onClick()
+    await settleVue()
+    await waitFor(() => reviewStore.getLifecycleRound(subjectId)?.phase === 'REVIEW_RECALL',
+      'round should enter REVIEW_RECALL')
+
+    // 1. Repeat keydown must be ignored
+    let repeatPrevented = false
+    window.dispatchEvent({
+      type: 'keydown',
+      key: '1',
+      repeat: true,
+      defaultPrevented: false,
+      target: { tagName: 'BODY', isContentEditable: false },
+      preventDefault() { repeatPrevented = true },
+    })
+    await settleVue()
+    assert.equal(repeatPrevented, false)
+    assert.equal(reviewStore.getLifecycleRound(subjectId)?.phase, 'REVIEW_RECALL')
+
+    // 2. Open modal dialog in DOM must block review shortcuts including Escape
+    globalThis.document.querySelector = (selector) => selector.includes('aria-modal="true"')
+      ? { getAttribute: (name) => (name === 'aria-modal' ? 'true' : null) }
+      : null
+    let modalPrevented = false
+    window.dispatchEvent({
+      type: 'keydown',
+      key: 'Escape',
+      defaultPrevented: false,
+      target: { tagName: 'BODY', isContentEditable: false },
+      preventDefault() { modalPrevented = true },
+    })
+    await settleVue()
+    assert.equal(modalPrevented, false)
+    assert.ok(reviewStore.getLifecycleRound(subjectId), 'Escape must not close review round while a modal dialog is open')
+    globalThis.document.querySelector = originalQuerySelector
+
+    // 3. Escape while pendingCommand is in flight must not end the round
+    const activeRound = reviewStore.getLifecycleRound(subjectId)
+    activeRound.pendingCommand = {
+      kind: 'CONFIRM',
+      blockId,
+      request: { clientCommandId: 'cmd-1' },
+    }
+    let pendingEscPrevented = false
+    window.dispatchEvent({
+      type: 'keydown',
+      key: 'Escape',
+      defaultPrevented: false,
+      target: { tagName: 'BODY', isContentEditable: false },
+      preventDefault() { pendingEscPrevented = true },
+    })
+    await settleVue()
+    assert.equal(pendingEscPrevented, false)
+    assert.ok(reviewStore.getLifecycleRound(subjectId), 'Escape must be blocked during pendingCommand')
+
+    // Clearing pendingCommand allows Escape to close round cleanly
+    activeRound.pendingCommand = null
+    window.dispatchEvent({
+      type: 'keydown',
+      key: 'Escape',
+      defaultPrevented: false,
+      target: { tagName: 'BODY', isContentEditable: false },
+      preventDefault() {},
+    })
+    await settleVue()
+    assert.equal(reviewStore.getLifecycleRound(subjectId), null)
+  } finally {
+    if (globalThis.document) globalThis.document.querySelector = originalQuerySelector
+    app?.unmount?.()
+  }
+})
+
 test('WorkspaceNoteEditor retains dirty status when async save does not persist and renders conflict resolution banner', async () => {
   const { reactive } = await import('vue')
   const savedPayloads = []

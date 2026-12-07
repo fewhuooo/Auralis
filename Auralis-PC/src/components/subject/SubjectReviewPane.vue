@@ -607,6 +607,7 @@ const hashingBlockId = ref<string | null>(null)
 const recoveringRoundId = ref<string | null>(null)
 const adoptingCloudFor = ref<string | null>(null)
 const conflictAdoptionError = ref<string | null>(null)
+let isComponentUnmounted = false
 
 async function loadLocalBlocks(userId: string, deviceId: string, subjectId: string): Promise<KnowledgeBlockModel[]> {
   const repo = await getLocalRepository(userId, deviceId)
@@ -848,7 +849,7 @@ async function refresh(): Promise<void> {
   const identity = accountKey()
   const version = ++localLoadVersion
   localBlocksLoadFailure.value = null
-  const isCurrentLoad = () => localLoadVersion === version && props.subjectId === subjectId && accountKey() === identity
+  const isCurrentLoad = () => !isComponentUnmounted && localLoadVersion === version && props.subjectId === subjectId && accountKey() === identity
   const userId = authStore.user?.id
   const deviceId = authStore.serverDeviceId
   if (!userId || !deviceId || !authStore.isAuthenticated) {
@@ -897,11 +898,11 @@ async function adoptCloudProgress(knowledgeBlockId: string): Promise<void> {
   conflictAdoptionError.value = null
   try {
     await reviewStore.adoptCloudReviewProgress(subjectId, knowledgeBlockId)
-    if (props.subjectId !== subjectId || accountKey() !== identity) return
+    if (isComponentUnmounted || props.subjectId !== subjectId || accountKey() !== identity) return
     statsStore.invalidateSubjectStats(subjectId)
     await refresh()
   } catch (error) {
-    if (props.subjectId === subjectId && accountKey() === identity) {
+    if (!isComponentUnmounted && props.subjectId === subjectId && accountKey() === identity) {
       conflictAdoptionError.value = error instanceof Error ? error.message : '无法读取云端复习进度；本机记录仍已保留。'
     }
   } finally {
@@ -917,13 +918,13 @@ async function syncPendingBlocks(): Promise<void> {
   syncError.value = null
   try {
     await syncStore.flushNow()
-    if (accountKey() !== identity || props.subjectId !== subjectId || version !== syncPendingGeneration) return
+    if (isComponentUnmounted || accountKey() !== identity || props.subjectId !== subjectId || version !== syncPendingGeneration) return
     statsStore.invalidateSubjectStats(subjectId)
     await refresh()
-    if (accountKey() !== identity || props.subjectId !== subjectId || version !== syncPendingGeneration) return
+    if (isComponentUnmounted || accountKey() !== identity || props.subjectId !== subjectId || version !== syncPendingGeneration) return
     if (unsyncedIds.value.length) syncError.value = '仍有知识块未同步，请检查同步状态后重试。'
   } catch (error) {
-    if (accountKey() === identity && props.subjectId === subjectId && version === syncPendingGeneration) {
+    if (!isComponentUnmounted && accountKey() === identity && props.subjectId === subjectId && version === syncPendingGeneration) {
       syncError.value = error instanceof Error ? error.message : '同步失败，请重试。'
     }
   } finally {
@@ -1211,6 +1212,16 @@ watch(activeIds, (ids) => {
 })
 
 watch(() => props.subjectId, () => {
+  syncPendingGeneration += 1
+  syncingPending.value = false
+  syncError.value = null
+  conflictAdoptionError.value = null
+  adoptingCloudFor.value = null
+  localLoadVersion += 1
+  localBlocks.value = []
+  localBlocksLoadedScope.value = null
+  localBlocksLoadFailure.value = null
+  unsyncedIds.value = []
   localActionError.value = null
   void refresh()
 })
@@ -1229,6 +1240,8 @@ watch(accountKey, () => {
   syncPendingGeneration += 1
   syncingPending.value = false
   syncError.value = null
+  conflictAdoptionError.value = null
+  adoptingCloudFor.value = null
   localLoadVersion += 1
   localBlocks.value = []
   localBlocksLoadedScope.value = null
@@ -1241,17 +1254,23 @@ watch(accountKey, () => {
 let stopProjectionListener: (() => void) | null = null
 
 function handleReviewKeydown(event: KeyboardEvent): void {
-  if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || event.isComposing) {
+  if (event.defaultPrevented || event.repeat || event.ctrlKey || event.metaKey || event.altKey || event.isComposing) {
     return
   }
   const target = event.target as { isContentEditable?: boolean; tagName?: string } | null
   if (target && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT', 'OPTION'].includes(target.tagName ?? ''))) {
     return
   }
+  const modalEl = typeof document !== 'undefined' && typeof document.querySelector === 'function'
+    ? document.querySelector('[role="dialog"][aria-modal="true"], .el-overlay-message-box')
+    : null
+  if (modalEl && (modalEl.getAttribute?.('aria-modal') === 'true' || modalEl.classList?.contains?.('el-overlay-message-box'))) {
+    return
+  }
   const activeRound = round.value
   if (!activeRound) return
   if (event.key === 'Escape') {
-    if (!isRecoveringRound.value) {
+    if (!isRecoveringRound.value && !activeRound.pendingCommand && !hashingBlockId.value) {
       event.preventDefault()
       endRound()
     }
@@ -1330,6 +1349,7 @@ function handleReviewKeydown(event: KeyboardEvent): void {
 onMounted(() => {
   clockTimer = setInterval(() => { now.value = Date.now() }, 30_000)
   stopProjectionListener = subscribeProjectionChange((change) => {
+    if (isComponentUnmounted) return
     if (change.subjectId && change.subjectId !== props.subjectId) return
     if (change.resourceTypes.has('REVIEW_STATE')) {
       statsStore.invalidateSubjectStats(props.subjectId)
@@ -1344,6 +1364,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  isComponentUnmounted = true
   if (clockTimer) clearInterval(clockTimer)
   stopProjectionListener?.()
   window.removeEventListener('keydown', handleReviewKeydown)

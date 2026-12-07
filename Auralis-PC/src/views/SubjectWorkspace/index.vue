@@ -1911,7 +1911,7 @@ const handleDeleteFile = async (file: SourceFileModel) => {
     }
     deletingFileId.value = file.id
     await subjectStore.deleteSourceFile(file.id)
-    if (!isComponentMounted || subjectId.value !== targetSubjectId || authStore.loginGeneration !== loginGeneration) {
+    if (!isComponentMounted || authStore.loginGeneration !== loginGeneration) {
       return
     }
     if (subjectId.value === file.subjectId && selectedFileId.value === file.id) {
@@ -1926,7 +1926,7 @@ const handleDeleteFile = async (file: SourceFileModel) => {
     }
     ElMessage.success('已删除文件')
   } catch (error: any) {
-    if (error === 'cancel' || error instanceof SyncScopeChangedError
+    if (error === 'cancel' || (typeof SyncScopeChangedError !== 'undefined' && error instanceof SyncScopeChangedError)
       || !isComponentMounted || subjectId.value !== targetSubjectId || authStore.loginGeneration !== loginGeneration) {
       return
     }
@@ -2083,6 +2083,23 @@ const syncOverviewRecordsToNotes = async (
 watch(activeSourceFiles, async () => {
   if (!isComponentMounted) return
   await refreshOverviewCache().catch(() => false)
+}, { deep: true })
+
+watch(() => activeSourceFiles.value, (files) => {
+  if (!isComponentMounted) return
+  const activeIds = new Set(files.map(file => file.id))
+  if (selectedFileId.value && !activeIds.has(selectedFileId.value)) {
+    selectedFileId.value = null
+    if (selectedSummaryScope.value?.kind === 'file' && !activeIds.has(selectedSummaryScope.value.id)) {
+      selectedSummaryScope.value = null
+    }
+    if (centerView.value === 'preview') {
+      centerView.value = 'overview'
+    }
+  }
+  if (selectedAiSourceIds.value.some(id => !activeIds.has(id))) {
+    selectedAiSourceIds.value = selectedAiSourceIds.value.filter(id => activeIds.has(id))
+  }
 }, { deep: true })
 
 const openNoteInEditor = (noteId: string) => {
@@ -3775,6 +3792,10 @@ const sendChat = async () => {
     showNotReadyDialog.value = true
     return
   }
+  const targetSubjectId = subjectId.value
+  const loginGeneration = authStore.loginGeneration
+  const draftInput = chatInput.value
+  const draftQuote = quotedSelection.value
   const contentToSend = msg || '请围绕我引用的这段内容进行详细讲解和要点梳理。'
   chatInput.value = ''
   quotedSelection.value = ''
@@ -3793,11 +3814,24 @@ const sendChat = async () => {
       selectionText: selectionToSend,
     })
   } catch (error) {
-    if (!(error instanceof DOMException && error.name === 'AbortError')) {
-      const safe = classifyClientError(error, 'CHAT')
-      logClientError('[SubjectWorkspace] chat send failed', error, safe)
-      ElNotification({ title: 'AI 请求失败', message: safe.message, type: 'error', position: 'top-right' })
+    if (error instanceof SyncScopeChangedError || (error instanceof DOMException && error.name === 'AbortError')) {
+      return
     }
+    if (!isComponentMounted || subjectId.value !== targetSubjectId || authStore.loginGeneration !== loginGeneration) {
+      return
+    }
+    if (!chatStore.pendingMessage && !chatInput.value) {
+      chatInput.value = draftInput
+      if (!quotedSelection.value && draftQuote) {
+        quotedSelection.value = draftQuote
+      }
+      nextTick(() => {
+        autoResizeInput()
+      })
+    }
+    const safe = classifyClientError(error, 'CHAT')
+    logClientError('[SubjectWorkspace] chat send failed', error, safe)
+    ElNotification({ title: 'AI 请求失败', message: safe.message, type: 'error', position: 'top-right' })
   }
 }
 
@@ -3805,11 +3839,17 @@ const retryChat = async () => {
   if (!canSendWorkspaceChat.value) return
   const pending = pendingChatMessage.value
   if (!pending) return
+  const targetSubjectId = subjectId.value
+  const loginGeneration = authStore.loginGeneration
   isAutoScrollLocked.value = false
   scrollChatToBottom()
   try {
     await chatStore.retryPendingMessage(pending.id)
   } catch (error) {
+    if (error instanceof SyncScopeChangedError || (error instanceof DOMException && error.name === 'AbortError')
+      || !isComponentMounted || subjectId.value !== targetSubjectId || authStore.loginGeneration !== loginGeneration) {
+      return
+    }
     const safe = classifyClientError(error, 'CHAT')
     logClientError('[SubjectWorkspace] chat retry failed', error, safe)
     ElNotification({ title: 'AI 请求失败', message: safe.message, type: 'error', position: 'top-right' })
@@ -3818,10 +3858,16 @@ const retryChat = async () => {
 
 const handleRetryAssistantMessage = async (msgId: string) => {
   if (!canSendWorkspaceChat.value) return
+  const targetSubjectId = subjectId.value
+  const loginGeneration = authStore.loginGeneration
   isAutoScrollLocked.value = false
   try {
     await chatStore.retryPendingMessage(msgId)
   } catch (error) {
+    if (error instanceof SyncScopeChangedError || (error instanceof DOMException && error.name === 'AbortError')
+      || !isComponentMounted || subjectId.value !== targetSubjectId || authStore.loginGeneration !== loginGeneration) {
+      return
+    }
     const safe = classifyClientError(error, 'CHAT')
     logClientError('[SubjectWorkspace] assistant retry failed', error, safe)
     ElNotification({ title: 'AI 请求失败', message: safe.message, type: 'error', position: 'top-right' })
@@ -4171,7 +4217,7 @@ const addSelectionToChat = () => {
 
 const goToProcessingCenter = () => {
   showNotReadyDialog.value = false
-  router.push('/profile')
+  router.push('/asset')
 }
 const sendSelectionQuestion = async (prompt: string) => {
   if (!canSendWorkspaceChat.value || !selectedText.value) return
@@ -4179,9 +4225,15 @@ const sendSelectionQuestion = async (prompt: string) => {
     showNotReadyDialog.value = true
     return
   }
+  const targetSubjectId = subjectId.value
+  const loginGeneration = authStore.loginGeneration
   try {
     await chatStore.sendMessage(prompt, { ...aiChatReferenceOptions(), selectionText: selectedText.value })
   } catch (error) {
+    if (error instanceof SyncScopeChangedError || (error instanceof DOMException && error.name === 'AbortError')
+      || !isComponentMounted || subjectId.value !== targetSubjectId || authStore.loginGeneration !== loginGeneration) {
+      return
+    }
     const safe = classifyClientError(error, 'CHAT')
     logClientError('[SubjectWorkspace] selection chat failed', error, safe)
     ElNotification({ title: 'AI 请求失败', message: safe.message, type: 'error', position: 'top-right' })
@@ -4190,9 +4242,7 @@ const sendSelectionQuestion = async (prompt: string) => {
 const explainSelection = () => { void sendSelectionQuestion('请解释我选中的内容，并指出其中的关键概念。') }
 const askSelection = () => {
   if (!canSendWorkspaceChat.value) return
-  chatInput.value = '请围绕我选中的内容继续讲解：'
-  void sendSelectionQuestion(chatInput.value)
-  chatInput.value = ''
+  void sendSelectionQuestion('请围绕我选中的内容继续讲解：')
 }
 void explainSelection
 void askSelection
