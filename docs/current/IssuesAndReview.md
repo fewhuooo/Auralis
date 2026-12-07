@@ -1,6 +1,6 @@
 # Auralis 当前问题与审查登记
 
-更新时间：2026-12-04
+更新时间：2026-12-07
 
 文档状态：现行风险登记
 
@@ -21,10 +21,10 @@
 - **证据与影响**：`Auralis-Server` 提交 `2d526e0` 已下线移除 `/api/stats/*`、`Subject`/`Task`/`Note`/`Relation` REST 控制器、`GET /api/reviews/states`、`GET /api/reviews/queue` 与整库 `GET /api/sync/snapshot`；`Auralis-Mobile` 在 `refactor/unified-sync-and-sqlite` 分支上仅同步了 `api/generated/schema.ts` 而有意未改业务代码，移动端统计、复习列表/队列及资源同步页面调用当前与新后端不兼容。
 - **处理与关闭条件**：在独立 Mobile 适配任务中接入 `packages/local-core`（`@auralis/local-core` schema v17 + `LocalQueryService`）及分页同步流（`GET /api/sync/snapshot/pages`、`GET /api/focus-sessions`、`GET /api/reviews/lifecycle/changes`），并通过 Mobile/Tablet `vue-tsc`、`test:r4-mobile`、`test:tablet` 与真机联调后关闭（`RELATION` 与知识块选色字段已于 2026-12-04 随 `V54`/`2ad2514d` 提前在 Mobile 同步清理）。
 
-### P1-Unified-Sync-PG17-And-GUI-Gate：统一同步与纯 Tauri SQLite 的桌面实测门禁（PG17/MinIO 与 PC/Rust A 组自动化门禁已通过；`V54`/`v17` 后待重建库并重测容器与 GUI）
+### P1-Unified-Sync-PG17-And-GUI-Gate：统一同步与纯 Tauri SQLite 的桌面实测门禁（PG17/MinIO 与桌面 GUI 待提权启 Docker 后重建验证；P0/P1 代码与全端单测已于 2026-12-07 收口）
 
-- **证据与影响**：2026-12-04 基于提交 `122e5c83` 已启动 Docker Desktop 并完整通过 `pwsh -NoProfile -ExecutionPolicy Bypass -File scripts\test-server.ps1`（PostgreSQL 17.11 + MinIO Testcontainers：**935/935**，0 失败/0 错误/0 跳过，覆盖 Flyway `V1`–`V53` 迁移、`ArchitectureTests`、`MinioAssetStorageIntegrationTests`、`AssetRetentionConcurrencyIntegrationTests`、`PgVector*`、`OverviewDeadlineSlowDripTests` 及全量并发 Postgres 测试）与 `scripts\check-openapi.ps1`（18/18 + 双端 schema）；PC 端通过 `npm run type-check`、`vue-tsc -b && vite build`、`check:r4-pc`（132 个生产文件）、`test:r4-pc`（**961/961**）、独立 `r4-local-asset-service.test.mjs` + `r4-local-parsed-coordinator.test.mjs`（**32/32**）及 Rust `cargo test`（**86/86**），只读 Reviewer 发现的 2 项 `IMPORTANT` 竞态已修复并复测通过。随后在 `678b3f0a`/`2ad2514d`（Clean-Break `V54` + `@auralis/local-core` v17）完成 OpenAPI `18/18`、Server H2 `867/867`、PC `type-check`/`build`/`961+32` 与 Mobile `152+tablet`；因 Docker Desktop 未开启，基于 `V54` 的 PostgreSQL 17 + MinIO 全量容器测试、PG 重建/容器镜像部署，以及删旧 `< v17` `auralis.db` 后的 Windows 真实 Tauri GUI 完整实测尚未执行。
-- **处理与关闭条件**：在开启 Docker Desktop 重跑 `scripts\test-server.ps1`（PG17/MinIO）、按 Clean-Break 重建 PostgreSQL 业务库并重建部署后端容器，以及删除旧桌面 `< v17` `auralis.db` 完成单机初始化/重同步、核心页面流程及双设备同步 GUI 验收后关闭。
+- **证据与影响**：2026-12-04 基于提交 `122e5c83` 曾通过完整 `scripts\test-server.ps1`（PG17 + MinIO：**935/935**）。2026-12-07 在分支 `fix/p0-p1-audit-hardening`（`d445282a`～`e6c11482`）完成全站复查 P0/P1 加固后，主机重启前已在 `d445282a` 于真实 PG17 通过 `OverviewIdentityPostgresIntegrationTests`（**4/4**）；随后在 `deedc2d3` 通过 OpenAPI `18/18`、Server H2 过滤套件 `867/867`、Rust `cargo test --locked` `90/90`、Mobile `check:r4-mobile`（138 文件）/ `test:r4-mobile` `153/153` / `test:tablet`，以及在最终提交 `e6c11482` 通过 PC `type-check` / `build`（`6.47s`）/ `check:r4-pc`（132 文件）/ `test:r4-pc`（**970/970**）与独立 3 套件 **58/58**。因主机重启后 `com.docker.service` 处于停止状态且当前非提权终端执行 `sc start` 返回 `Access is denied`，基于最新代码的完整 PG17 + MinIO 容器全量测试（`scripts\test-server.ps1`）、PostgreSQL 重建/容器镜像部署，以及删旧 `< v17` `auralis.db` 后的 Windows 真实 Tauri GUI 与 Android 真机全链路实测仍未执行。
+- **处理与关闭条件**：① 在提权环境启动 Docker Desktop 并完整通过 `scripts\test-server.ps1`（PG17 + MinIO）；② 按 Clean-Break 重建 PostgreSQL 业务库并重建部署后端容器；③ 删除桌面端旧 `< v17` `auralis.db` 完成单机初始化/重同步、核心页面流程、工作台并发取消与双设备同步真机/GUI 验收后关闭。
 
 ### P1-PC-PerPage-PlanA-Audit：PC 逐页接入审查方案 A 收口状态（2026-12-02，源码/构建/单测/审查已完成，真实桌面 GUI 待验收）
 
@@ -35,29 +35,29 @@
   - **真实运行环境 / Tauri GUI 验收**：**尚未执行**；需在真实桌面端实测注销跳登录、Element Plus 全局浮层提示、`/asset` 队列红点/手动重解析、`/subject` 路由恢复/单文件 `FILE_AI` 入口/笔记防覆盖/块删除确认/异步重试与导入胶囊拖放。
 - **独立待办边界**：逐页审计中的结构性重构候选（方案 B/C）及下方 `P1-PC-Note-Artifact-Audit` 继续独立跟踪，不并入本轮关闭。
 
-### P1-PC-Note-Artifact-Audit：工作台笔记产物跨账号围栏与 AI 追加基线（2026-11-30 登记，待笔记产物重构处理）
+### P1-PC-Note-Artifact-Audit：工作台笔记产物跨账号围栏与 AI 追加基线（2026-12-07 已关闭，提交 `af647182`；真实 GUI 验收归并至 `P1-Unified-Sync-PG17-And-GUI-Gate`）
 
-- **跨账号异步围栏缺口（C1，延后随笔记产物重构一并收口）**：
-  - `SubjectWorkspace/index.vue` 中 `syncOverviewRecordsToNotes` 在 `N+1` 次串行 `await noteStore.syncOverviewToInitialNote(...)` 之间未复验 `authStore.loginGeneration` / `userId` / `serverDeviceId` / `subjectId` / `isComponentMounted`，而 `useNoteStore.syncOverviewToInitialNote` 在排队时按当前登录态动态解析本地仓储；此外 `useNoteStore` 多数写入口在 `withSerializedKey` 排队内部才捕获 `loginGeneration`（`applyPendingAiUpdate` 未校验）。注：`ensureOverviewRuntime` 已在 `a207eec2` 补齐 `(userId, serverDeviceId)` 范围校验并在 `origin: 'reset'` 时重置缓存。
-- **AI 笔记 `APPEND` 合并覆盖基线（C4，待评估是否下线该合并能力）**：
-  - `useNoteStore.ts:805` 在 `applyPendingAiUpdate(..., 'APPEND')` 时把拼接后的 `nextContent`（用户手写内容 + AI 新内容）直接写回 `baselines[noteId].baselineMarkdown`，导致下次 `syncOverviewToInitialNote` 比对判定为“未手动编辑（`isUnedited`）”并静默覆写整篇笔记、抹除用户手写内容。当前用户倾向于在后续笔记产物重构时直接取消“追加合并”语义，改为保持 AI 产物与手写笔记边界独立或单向复制。
+- **关闭与源码/测试结论**：
+  - `SubjectWorkspace/index.vue` 中 `syncOverviewRecordsToNotes` 已按 `authStore.loginGeneration` / `userId` / `serverDeviceId` / `subjectId` / `isComponentMounted` 与 `manualRunToken` 逐项复核边界；`useNoteStore.ts` 在所有写入口进入 `withSerializedKey` 前捕获 `loginGeneration` 并在 `syncOverviewToInitialNote` 已有笔记分支以 `scopeKey -> existing.id` 串行化直调 `writeNoteUpdate`（抛出 `SyncScopeChangedError` 隔离迟到写入）。
+  - `applyPendingAiUpdate(..., 'APPEND')` 已修正为保留原有用户 `baselineMarkdown`（不再将合并后文本覆盖回基线），仅写入新 `pending.contentMarkdown` 对应的独立基线并在写失败或作用域切换时保留待决 AI 草稿。已由 `r4-workspace-notes.test.mjs` 新增回归测试并通过 `970/970` 全量验证；Windows 真实 GUI 走查归并至上方 `P1-Unified-Sync-PG17-And-GUI-Gate` 统一跟踪。
 
-### P1-PC-GroupB-SubjectWorkspace-Audit：学科工作台专项 P1 待修清单（2026-12-04 全站复查 B 组，A 组已于 `c518b412`/`82dbf3aa`/`122e5c83` 关闭）
+### P1-PC-GroupB-SubjectWorkspace-Audit：学科工作台专项 P1 闭环清单（2026-12-07 已关闭，提交 `e934a73c`、`bc82f9fd`、`af647182`、`44c4b106`、`deedc2d3`、`e6c11482`；真实 GUI 验收归并至 `P1-Unified-Sync-PG17-And-GUI-Gate`）
 
 - **A 组关闭与 `A3` 说明**：全站复查 A 组（Timeline `taskId` TDZ、`A1`/`A2`/`A4`–`A14`）已随 `c518b412`、`82dbf3aa`、`122e5c83` 关闭；`A3`（编辑知识块正文后重放旧 `clientCommandId`）经核对 `docs/contracts/API.md` 与 `ReviewLifecycleServiceTests` 确认为契约要求行为（非缺陷）并已撤回。
-- **B 组待修 6 项（`Auralis-PC` 学科工作台 `/subject/:id`）**：
-  1. **离场过渡抢删目标路由参数**：`App.vue` 220ms `out-in` 过渡期间，旧 `SubjectWorkspace/index.vue` 实例同步清理 `?noteId`/`?sourceId`/`?view` 误删新目标路由查询参数。
-  2. **`useNoteStore` 跨账号与写序列化缺口**：`useNoteStore.ts` `findAiNoteInRepo` 缺少 `loginGeneration` 守卫，`syncOverviewToInitialNote` 写入未串行化（同时关联下方 `P1-PC-Note-Artifact-Audit`）。
-  3. **`WorkspaceNoteEditor` 自动保存竞态与脏状态边界**：`WorkspaceNoteEditor.vue` 自动保存竞态可能回滚用户后续编辑、`consumePendingDraft` 在保存失败时丢弃草稿、标题尾空格与保存后 `trim()` 不一致导致持续卡住「未保存」。
-  4. **AI 对话 4 项生命周期缺陷**（`useChatStore.ts`、`SubjectWorkspace/index.vue`）：未绑定会话重载丢失 `subjectId` 导致打开历史后输入禁用且删学科不清理；切换学科未提前清空 `messages`/`activeSessionId` 造成慢网/离线串味；首个 SSE 事件到达前点击「停止生成」无响应及轮询超时后卡死流态；删除活跃会话未中止在途流与复位 `isRecovering`/`activeRun`。
-  5. **`SubjectStatsPane` 切学科统计闪现**：`SubjectStatsPane.vue` `lastValidStats` 仅检查 `accountKey`/`loginGeneration` 而未绑定 `subjectId`，切换学科加载期间短暂显示上一个学科的统计数值。
-  6. **资料处理中心联动与 scopes 围栏**：`SubjectWorkspace/index.vue` `DocumentNotReadyDialog` 仍跳转 `/profile` 而非 `/asset`，且对已删除或非当前绑定资料误弹提示；`useSourceStore.ts` `retrySourceProcessing` 回调缺少 `isCurrentScope()` 围栏。
-- **处理与关闭条件**：在独立工作台修复或新功能改造分支按上述 6 项补齐范围围栏、行为回归测试与只读审查后逐项关闭。
+- **B 组 6 项修复与 Reviewer 收口**：
+  1. **离场过渡防抢删参数**：`SubjectWorkspace/index.vue` 清理 `?noteId`/`?sourceId`/`?view` 与异步恢复统一复核当前 `mountedPath`、`loginGeneration` 与选定作用域。
+  2. **`useNoteStore` 跨账号与写序列化**：`useNoteStore.ts` 全写入口前置世代捕获与 `SyncScopeChangedError` 围栏，捕获终端删除/版本冲突并序列化 `syncOverviewToInitialNote` / `applyPendingAiUpdate`。
+  3. **`WorkspaceNoteEditor` 自动保存竞态与脏状态**：引入 `pendingEmittedSaves` 对账保护 `A -> AB -> A` 编辑、`trim()` 标题比对与非乐观 `consumePendingDraft()` 保留失败草稿。
+  4. **AI 对话 4 项生命周期缺陷**：`useChatStore.ts` 与 `SubjectWorkspace/index.vue` 修复 `activeRecoveryToken` 解锁 `isRecovering`、`UNBOUND` 会话保留 `subjectId`、切换学科同步清空投影、首包前中止 SSE 流及删活跃会话清理在途运行与草稿。
+  5. **`SubjectStatsPane` 与 `SubjectReviewPane` 隔离**：`SubjectStatsPane` 将 `subjectId` 纳入 `lastValidStatsScope` 并隐藏切换时旧 tooltip；`SubjectReviewPane` 增加卸载与学科切换重置及按键/弹窗围栏。
+  6. **资料处理中心联动、范围降级与孤儿清理**：`DocumentNotReadyDialog` 改链 `/asset`，`useSourceStore` 补齐 `scheduleAwaitingClientDocuments`/`retrySourceProcessing` 围栏；`e6c11482` 同步修复只读 Reviewer 指出的 `selectedAiSourceIds` 降级保护、`handleRegisterFile` `uploadAttemptGeneration` + `cleanupUnreferencedAsset` 孤儿清理及 `chatInitialization` 后路由复核。
+- **验证与关闭边界**：上述 6 项及 Reviewer 3 项 `IMPORTANT` 均已补充行为回归并纳入最终 PC 全量验证（`type-check`、`build`、`check:r4-pc` 132 文件、`test:r4-pc` **970/970**、独立 3 套件 **58/58**）；真实 Tauri 桌面 GUI 实测统一归并 `P1-Unified-Sync-PG17-And-GUI-Gate` 闭环。
 
-### P2-Post-Audit-Followups：次优先级边界与 A 组 Reviewer 延后项（2026-12-04 复查 C 组 + Reviewer `OPTIONAL`）
+### P2-Post-Audit-Followups：次优先级边界与只读 Reviewer 延后项（2026-12-04～07 复查 C 组 + Reviewer `OPTIONAL`）
 
-- **C 组（P2）**：Timeline/Dashboard 允许已结束或逾期任务点击「进入专注」跳入 `/pomodoro` 后再被拒；`SearchPalette` `Ctrl+K` 未忽略大小写（Caps Lock 时失效）；`AppHeader` 缺 `resize` 同步系统快捷键最大化图标；`SubjectReviewPane` 空格键缺 `event.repeat` 防连击、非固定抽屉按 `Esc` 同步触发退出；`BackgroundParserHost.prepare()` `nextTick` 异常挂起、`ocr_sidecar.rs` 启动失败残留临时 PNG、`download_local_asset` 修复未覆盖与缺超时；后端 `PushRequest.mutations`/`ReadingContext.sourceIds` 空元素 NPE、部分 `\u0000`/时间下界/IPv6 `UrlSecurityPolicy`/`X-Overview-Request-Id`/`ChatReadTools` 参数异常边界；`AppSidebar` 与 `SubjectWorkspace` 内部残留中文硬编码。
-- **A 组只读 Reviewer 4 项 `OPTIONAL`**：`DocumentJobRunner` `packager.finish()` 至 `transition('PACKAGING')` 窄窗口取消缓存清理；`ParsedDocumentUploadCoordinator` `completeParsedDocument` 返回后复核取消；`useAssetStore.upload` `catch` 分支补充 `loginGeneration`/`resetEpoch` 围栏；`V51` `buildUniqueName` 在 120 UTF-16 码元处防切裂代理对。
+- **C 组（P2）**：Timeline/Dashboard 允许已结束或逾期任务点击「进入专注」跳入 `/pomodoro` 后再被拒；`SearchPalette` `Ctrl+K` 未忽略大小写（Caps Lock 时失效）；`AppHeader` 缺 `resize` 同步系统快捷键最大化图标；`BackgroundParserHost.prepare()` `nextTick` 异常挂起、`ocr_sidecar.rs` 启动失败残留临时 PNG、`download_local_asset` 修复未覆盖与缺超时（注：`SubjectReviewPane` 空格 `event.repeat`/模态 `Esc` 隔离及 Rust `asset` 下载锁/超时的主体已于 `44c4b106`/`e934a73c` 加固）；后端 `PushRequest.mutations`/`ReadingContext.sourceIds` 空元素 NPE、部分 `\u0000`/时间下界/IPv6 `UrlSecurityPolicy`/`X-Overview-Request-Id`/`ChatReadTools` 参数异常边界；`AppSidebar` 与 `SubjectWorkspace` 内部残留中文硬编码。
+- **A 组只读 Reviewer 4 项 `OPTIONAL`（2026-12-04）**：`DocumentJobRunner` `packager.finish()` 至 `transition('PACKAGING')` 窄窗口取消缓存清理；`ParsedDocumentUploadCoordinator` `completeParsedDocument` 返回后复核取消；`useAssetStore.upload` `catch` 分支补充 `loginGeneration`/`resetEpoch` 围栏；`V51` `buildUniqueName` 在 120 UTF-16 码元处防切裂代理对。
+- **P0/P1 加固只读 Reviewer 4 项 `OPTIONAL`（2026-12-07，`fix/p0-p1-audit-hardening`）**：`Profile/index.vue:1569-1571, 1667-1669`（`isLoggingOut`/`isDeletingAccount` 在 `finally` 中按身份世代条件复位）；`SubjectWorkspace/index.vue:3896-3907, 4119-4125`（`handleRegenerateAssistantMessage` 与 `submitChatActivity` 补充 `SyncScopeChangedError` 及陈旧结果抑制）；`Auralis-PC/src-tauri/src/document_upload.rs:630-633`（`execute_document_upload_put_with_signal` 补充 `.connect_timeout(Duration::from_secs(30))`）；`Dashboard/index.vue:1818-1839`（`watch(() => route.query.openBlock)` 补齐 `out-in` 路由一致检查）。
 - **处理与关闭条件**：按业务排期在对应模块维护时顺带收敛并补充行为回归验证后关闭。
 
 ### P2-Relation-Simplification-Evaluation：`Relation` 跨资源关联模型下线移除（2026-12-04 已关闭）
