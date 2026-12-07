@@ -2097,7 +2097,10 @@ watch(() => activeSourceFiles.value, (files) => {
       centerView.value = 'overview'
     }
   }
-  if (selectedAiSourceIds.value.some(id => !activeIds.has(id))) {
+  if (
+    (isScopeLocked.value || aiReferenceScope.value !== 'SELECTED_SOURCES')
+    && selectedAiSourceIds.value.some(id => !activeIds.has(id))
+  ) {
     selectedAiSourceIds.value = selectedAiSourceIds.value.filter(id => activeIds.has(id))
   }
 }, { deep: true })
@@ -2504,6 +2507,16 @@ const handleOnboardingFileDrop = (event: DragEvent) => {
 }
 
 const isUploading = ref(false)
+let uploadAttemptGeneration = 0
+
+watch(() => authStore.loginGeneration, () => {
+  uploadAttemptGeneration += 1
+  isUploading.value = false
+  uploadProgress.value = 0
+  uploadStage.value = ''
+  showRegisterModal.value = false
+  droppedFile.value = null
+}, { flush: 'sync' })
 
 watch(showRegisterModal, (open) => {
   if (!open && !isUploading.value) {
@@ -2535,6 +2548,7 @@ const handleRegisterFile = async (data: { file: File; name: string; subjectId: s
   const loginGeneration = authStore.loginGeneration
   const userId = authStore.user?.id
   const serverDeviceId = authStore.serverDeviceId
+  const attemptGen = ++uploadAttemptGeneration
   const isCurrentAuthScope = () => Boolean(
     userId
     && serverDeviceId
@@ -2543,9 +2557,16 @@ const handleRegisterFile = async (data: { file: File; name: string; subjectId: s
     && authStore.user?.id === userId
     && authStore.serverDeviceId === serverDeviceId,
   )
-  const isCurrentUiScope = () => isComponentMounted && isCurrentAuthScope()
+  const isCurrentUiScope = () => isComponentMounted && isCurrentAuthScope() && attemptGen === uploadAttemptGeneration
   if (!isCurrentUiScope()) return
 
+  const cleanupOrphan = async (assetId: string | null) => {
+    if (!assetId) return
+    const scope = userId && serverDeviceId ? { userId, serverDeviceId } : undefined
+    await assetStore.cleanupUnreferencedAsset?.(assetId, scope).catch(() => undefined)
+  }
+
+  let uploadedAssetId: string | null = null
   droppedFile.value = currentFile
   registerForm.value.name = rawName
   registerForm.value.subjectId = targetSubjectId
@@ -2559,18 +2580,28 @@ const handleRegisterFile = async (data: { file: File; name: string; subjectId: s
       uploadProgress.value = percent < 100 ? Math.round(percent * 0.7) : 70 // uploadProgress.value = percent
       uploadStage.value = stage
     })
-    if (!isCurrentAuthScope()) return
+    uploadedAssetId = asset.id
+    if (!isCurrentAuthScope()) {
+      await cleanupOrphan(uploadedAssetId)
+      return
+    }
     if (isCurrentUiScope()) {
       uploadProgress.value = 75
       uploadStage.value = '正在关联学科资料...'
     }
-    const newId = await sourceStore.createFileSource(
-      targetSubjectId,
-      targetName,
-      asset.id,
-      '[]',
-      asset.sizeBytes,
-    )
+    let newId: string
+    try {
+      newId = await sourceStore.createFileSource(
+        targetSubjectId,
+        targetName,
+        asset.id,
+        '[]',
+        asset.sizeBytes,
+      )
+    } catch (error) {
+      await cleanupOrphan(uploadedAssetId)
+      throw error
+    }
     if (!isCurrentUiScope()) return
 
     if (targetSubjectId === subjectId.value && !selectedFileId.value) {
@@ -2608,10 +2639,12 @@ const handleRegisterFile = async (data: { file: File; name: string; subjectId: s
       ElNotification({ title: '录入失败', message: e instanceof Error && e.message ? e.message : '文件上传或创建失败，请重试', type: 'error', position: 'top-right' })
     }
   } finally {
-    isUploading.value = false
-    if (!isCurrentUiScope()) {
-      uploadProgress.value = 0
-      uploadStage.value = ''
+    if (authStore.loginGeneration === loginGeneration && attemptGen === uploadAttemptGeneration) {
+      isUploading.value = false
+      if (!isCurrentUiScope()) {
+        uploadProgress.value = 0
+        uploadStage.value = ''
+      }
     }
   }
 }
@@ -4508,7 +4541,7 @@ onMounted(async () => {
       selectedAiSourceIds.value = [initialFile.id]
       selectedFileId.value = initialFile.id
       const sessionId = await chatInitialization
-      if (!isComponentMounted || currentSubjectSwitchGen !== mountGen || subjectId.value !== id || fileSelectionGen !== mountFileGen) return
+      if (!isComponentMounted || route.path !== mountedPath || currentSubjectSwitchGen !== mountGen || subjectId.value !== id || fileSelectionGen !== mountFileGen) return
       if (!sessionId && !chatStore.activeSession && !chatSessionInitialization) {
         await startFreshChatSession(initialFile.name)
       }

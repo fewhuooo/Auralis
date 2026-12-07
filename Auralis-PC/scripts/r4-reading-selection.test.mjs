@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { test } from 'node:test'
 import path from 'node:path'
+import ts from 'typescript'
+import { nextTick, ref, watch } from 'vue'
 import { t } from '../src/i18n.ts'
 import { messages } from '../src/views/SubjectWorkspace/workspaceMessages.ts'
 
@@ -288,4 +290,96 @@ test('aiSourceSelectedCount and readyAiSourceCount count only READY current-subj
   assert.deepEqual(evalCounts('SELECTED_SOURCES', null, ['ready-1', 'ready-1', 'pending-1', 'foreign-1']), { readyTotal: 2, selectedCount: 1 })
   assert.deepEqual(evalCounts('SELECTED_SOURCES', ready, ['ready-1', 'ready-2', 'pending-1']), { readyTotal: 2, selectedCount: 2 })
   assert.deepEqual(evalCounts('SUBJECT', null, []), { readyTotal: 2, selectedCount: 2 })
+})
+
+test('activeSourceFiles cleanup watcher preserves SELECTED_SOURCES fallback to SUBJECT/AUTO when unlocked', async () => {
+  const workspace = (await source('src/views/SubjectWorkspace/index.vue')).replaceAll('\r\n', '\n')
+  const firstStart = workspace.indexOf('watch(() => activeSourceFiles.value, (files) => {')
+  const firstEnd = workspace.indexOf('const openNoteInEditor =', firstStart)
+  assert.ok(firstStart >= 0 && firstEnd > firstStart)
+
+  const secondStart = workspace.indexOf('watch(\n  [activeSourceFiles, subjectId],')
+  const secondEnd = workspace.indexOf('const isAllAiSourcesSelected', secondStart)
+  assert.ok(secondStart >= 0 && secondEnd > secondStart)
+
+  const code = ts.transpileModule(`
+    let isComponentMounted = true;
+    ${workspace.slice(firstStart, firstEnd)}
+    ${workspace.slice(secondStart, secondEnd)}
+  `, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText
+
+  const runner = new Function(
+    'watch', 'activeSourceFiles', 'subjectId', 'selectedFileId',
+    'selectedSummaryScope', 'centerView', 'isScopeLocked', 'aiReferenceScope', 'selectedAiSourceIds',
+    code,
+  )
+
+  const runScenario = async ({ initialFiles, nextFiles, initialSelectedFileId, initialScopeIds, locked }) => {
+    const activeSourceFiles = ref(initialFiles)
+    const subjectId = ref('subject-a')
+    const selectedFileId = ref(initialSelectedFileId)
+    const selectedSummaryScope = ref(initialSelectedFileId ? { kind: 'file', id: initialSelectedFileId } : null)
+    const centerView = ref('preview')
+    const isScopeLocked = ref(locked)
+    const aiReferenceScope = ref('SELECTED_SOURCES')
+    const selectedAiSourceIds = ref(initialScopeIds)
+    const stops = []
+    runner(
+      (...args) => {
+        const stop = watch(...args)
+        stops.push(stop)
+        return stop
+      },
+      activeSourceFiles, subjectId, selectedFileId, selectedSummaryScope,
+      centerView, isScopeLocked, aiReferenceScope, selectedAiSourceIds,
+    )
+    try {
+      activeSourceFiles.value = nextFiles
+      await nextTick()
+      return {
+        selectedFileId: selectedFileId.value,
+        centerView: centerView.value,
+        aiReferenceScope: aiReferenceScope.value,
+        selectedAiSourceIds: selectedAiSourceIds.value,
+      }
+    } finally {
+      while (stops.length > 0) stops.pop()?.()
+    }
+  }
+
+  const f1 = { id: 'f1', subjectId: 'subject-a', ingestionStatus: 'READY', name: 'f1.pdf' }
+  const f2 = { id: 'f2', subjectId: 'subject-a', ingestionStatus: 'READY', name: 'f2.pdf' }
+
+  assert.deepEqual(
+    await runScenario({
+      initialFiles: [f1],
+      nextFiles: [],
+      initialSelectedFileId: 'f1',
+      initialScopeIds: ['f1'],
+      locked: false,
+    }),
+    { selectedFileId: null, centerView: 'overview', aiReferenceScope: 'SUBJECT', selectedAiSourceIds: [] },
+  )
+
+  assert.deepEqual(
+    await runScenario({
+      initialFiles: [f1, f2],
+      nextFiles: [f2],
+      initialSelectedFileId: 'f2',
+      initialScopeIds: ['f1', 'f2'],
+      locked: false,
+    }),
+    { selectedFileId: 'f2', centerView: 'preview', aiReferenceScope: 'AUTO', selectedAiSourceIds: ['f2'] },
+  )
+
+  assert.deepEqual(
+    await runScenario({
+      initialFiles: [f1, f2],
+      nextFiles: [f2],
+      initialSelectedFileId: 'f2',
+      initialScopeIds: ['f1', 'f2'],
+      locked: true,
+    }),
+    { selectedFileId: 'f2', centerView: 'preview', aiReferenceScope: 'SELECTED_SOURCES', selectedAiSourceIds: ['f2'] },
+  )
 })

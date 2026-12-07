@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import ts from 'typescript'
 import { parse } from '@vue/compiler-sfc'
-import { ref } from 'vue'
+import { reactive, ref, watch } from 'vue'
 import { validateUploadFile } from '../src/utils/filePreview.ts'
 
 const sourceSchedulingPolicy = import('../src/utils/sourceSchedulingPolicy.ts')
@@ -132,48 +132,70 @@ test('SubjectWorkspace handleRegisterFile guards re-entrancy, fences auth transi
   const workspaceSource = await readFile(new URL('../src/views/SubjectWorkspace/index.vue', import.meta.url), 'utf8')
   const { descriptor } = parse(workspaceSource, { filename: 'SubjectWorkspace/index.vue' })
   const ast = ts.createSourceFile('workspace-register.ts', descriptor.scriptSetup.content, ts.ScriptTarget.Latest, true)
-  const wanted = new Set(['showRegisterModal', 'registerForm', 'droppedFile', 'uploadProgress', 'uploadStage', 'isUploading', 'handleRegisterFile'])
+  const wanted = new Set([
+    'showRegisterModal', 'registerForm', 'droppedFile', 'uploadProgress', 'uploadStage',
+    'isUploading', 'uploadAttemptGeneration', 'handleRegisterFile',
+  ])
   const snippet = ast.statements
-    .filter((statement) => ts.isVariableStatement(statement)
-      && statement.declarationList.declarations.some((decl) => wanted.has(decl.name.getText(ast))))
+    .filter((statement) => {
+      if (ts.isVariableStatement(statement)) {
+        return statement.declarationList.declarations.some((decl) => wanted.has(decl.name.getText(ast)))
+      }
+      return ts.isExpressionStatement(statement)
+        && ts.isCallExpression(statement.expression)
+        && statement.expression.expression.getText(ast) === 'watch'
+        && statement.expression.arguments[0]?.getText(ast) === '() => authStore.loginGeneration'
+        && statement.getText(ast).includes('uploadAttemptGeneration')
+    })
     .map((statement) => statement.getText(ast))
     .join('\n')
 
   const factory = new Function(
-    'ref', 'ElMessage', 'ElNotification', 'validateUploadFile',
+    'ref', 'watch', 'ElMessage', 'ElNotification', 'validateUploadFile',
     'authStore', 'assetStore', 'sourceStore', 'subjectId', 'selectedFileId',
     'centerView', 'isScopeLocked', 'aiReferenceScope', 'selectedAiSourceIds',
     'getIsComponentMounted',
     ts.transpileModule(`
-      ${snippet.replace('const isCurrentUiScope = () => isComponentMounted && isCurrentAuthScope()', 'const isCurrentUiScope = () => getIsComponentMounted() && isCurrentAuthScope()')}
+      ${snippet.replaceAll('isComponentMounted', 'getIsComponentMounted()')}
       return { showRegisterModal, registerForm, droppedFile, uploadProgress, uploadStage, isUploading, handleRegisterFile }
     `, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText,
   )
 
-  const makeHarness = () => {
-    const authStore = {
+  const makeHarness = ({ failCreateSource = false } = {}) => {
+    const authStore = reactive({
       isAuthenticated: true,
       user: { id: 'u1' },
       serverDeviceId: 'd1',
       loginGeneration: Symbol('g1'),
-    }
+    })
     const createdSources = []
+    const cleanedOrphans = []
     const notifications = []
     const messages = { warning: [], error: [] }
     let mounted = true
-    let uploadGate = null
+    let uploadSeq = 0
+    const uploadGates = []
+    const unwatch = []
     const assetStore = {
       async upload(_file, onProgress) {
+        const seq = ++uploadSeq
+        const assetId = seq === 1 ? 'asset-99' : `asset-${99 + seq}`
         onProgress(50, '上传分片')
-        await new Promise((resolve) => { uploadGate = resolve })
+        await new Promise((resolve) => { uploadGates.push(resolve) })
         onProgress(100, '完成')
-        return { id: 'asset-99', sizeBytes: 2048 }
+        return { id: assetId, sizeBytes: 2048 }
+      },
+      async cleanupUnreferencedAsset(assetId, scope) {
+        cleanedOrphans.push({ assetId, scope })
       },
     }
     const sourceStore = {
       async createFileSource(sid, name, assetId, tags, bytes) {
+        if (failCreateSource) {
+          throw new Error('create failed')
+        }
         createdSources.push({ sid, name, assetId, tags, bytes })
-        return 'src-new-1'
+        return `src-new-${createdSources.length}`
       },
       async loadLocalSourceFiles() { return [] },
     }
@@ -186,6 +208,11 @@ test('SubjectWorkspace handleRegisterFile guards re-entrancy, fences auth transi
 
     const view = factory(
       ref,
+      (...args) => {
+        const stop = watch(...args)
+        unwatch.push(stop)
+        return stop
+      },
       { warning: (m) => messages.warning.push(m), error: (m) => messages.error.push(m) },
       (n) => notifications.push(n),
       validateUploadFile,
@@ -205,13 +232,17 @@ test('SubjectWorkspace handleRegisterFile guards re-entrancy, fences auth transi
       view,
       authStore,
       createdSources,
+      cleanedOrphans,
       notifications,
       selectedFileId,
       centerView,
       aiReferenceScope,
       selectedAiSourceIds,
-      resolveUpload: () => uploadGate?.(),
+      resolveUpload: () => uploadGates.shift()?.(),
       unmount: () => { mounted = false },
+      cleanup: () => {
+        while (unwatch.length > 0) unwatch.pop()?.()
+      },
     }
   }
 
@@ -219,40 +250,87 @@ test('SubjectWorkspace handleRegisterFile guards re-entrancy, fences auth transi
   const h1 = makeHarness()
   const pdf1 = { name: 'first.pdf', type: 'application/pdf', size: 1024 }
   const pdf2 = { name: 'intruder.pdf', type: 'application/pdf', size: 1024 }
-  const firstRun = h1.view.handleRegisterFile({ file: pdf1, name: '第一份资料', subjectId: 'sub-1' })
-  await Promise.resolve()
-  assert.equal(h1.view.isUploading.value, true)
-  await h1.view.handleRegisterFile({ file: pdf2, name: '入侵名称', subjectId: 'sub-2' })
-  assert.equal(h1.view.registerForm.value.name, '第一份资料')
-  assert.equal(h1.view.registerForm.value.subjectId, 'sub-1')
-  h1.resolveUpload()
-  await firstRun
-  assert.equal(h1.createdSources.length, 1)
-  assert.equal(h1.createdSources[0].name, '第一份资料')
-  assert.equal(h1.centerView.value, 'note')
-  assert.equal(h1.selectedFileId.value, 'src-new-1')
+  try {
+    const firstRun = h1.view.handleRegisterFile({ file: pdf1, name: '第一份资料', subjectId: 'sub-1' })
+    await Promise.resolve()
+    assert.equal(h1.view.isUploading.value, true)
+    await h1.view.handleRegisterFile({ file: pdf2, name: '入侵名称', subjectId: 'sub-2' })
+    assert.equal(h1.view.registerForm.value.name, '第一份资料')
+    assert.equal(h1.view.registerForm.value.subjectId, 'sub-1')
+    h1.resolveUpload()
+    await firstRun
+    assert.equal(h1.createdSources.length, 1)
+    assert.equal(h1.createdSources[0].name, '第一份资料')
+    assert.equal(h1.centerView.value, 'note')
+    assert.equal(h1.selectedFileId.value, 'src-new-1')
+  } finally {
+    h1.cleanup()
+  }
 
   // 2. Uploading on 'overview' auto-switches to 'preview' & updates AUTO AI scope
   const h2 = makeHarness()
-  h2.centerView.value = 'overview'
-  const overviewRun = h2.view.handleRegisterFile({ file: pdf1, name: '总览触发资料', subjectId: 'sub-1' })
-  await Promise.resolve()
-  h2.resolveUpload()
-  await overviewRun
-  assert.equal(h2.centerView.value, 'preview')
-  assert.equal(h2.aiReferenceScope.value, 'AUTO')
-  assert.deepEqual(h2.selectedAiSourceIds.value, ['src-new-1'])
+  try {
+    h2.centerView.value = 'overview'
+    const overviewRun = h2.view.handleRegisterFile({ file: pdf1, name: '总览触发资料', subjectId: 'sub-1' })
+    await Promise.resolve()
+    h2.resolveUpload()
+    await overviewRun
+    assert.equal(h2.centerView.value, 'preview')
+    assert.equal(h2.aiReferenceScope.value, 'AUTO')
+    assert.deepEqual(h2.selectedAiSourceIds.value, ['src-new-1'])
+  } finally {
+    h2.cleanup()
+  }
 
-  // 3. Account switch mid-upload aborts BEFORE createFileSource and leaves zero leakage
+  // 3. Account switch mid-upload resets UI immediately, cleans up orphan asset, and never clobbers Account B's new upload
   const h3 = makeHarness()
-  const switchedRun = h3.view.handleRegisterFile({ file: pdf1, name: '旧账号资料', subjectId: 'sub-1' })
-  await Promise.resolve()
-  h3.authStore.loginGeneration = Symbol('account-B')
-  h3.authStore.user = { id: 'u2' }
-  h3.resolveUpload()
-  await switchedRun
-  assert.equal(h3.createdSources.length, 0)
-  assert.equal(h3.notifications.length, 0)
-  assert.equal(h3.view.isUploading.value, false)
+  try {
+    const switchedRun = h3.view.handleRegisterFile({ file: pdf1, name: '旧账号资料', subjectId: 'sub-1' })
+    await Promise.resolve()
+    assert.equal(h3.view.isUploading.value, true)
+    h3.authStore.loginGeneration = Symbol('account-B')
+    h3.authStore.user = { id: 'u2' }
+    assert.equal(h3.view.isUploading.value, false)
+    assert.equal(h3.view.uploadProgress.value, 0)
+
+    const accountBRun = h3.view.handleRegisterFile({ file: pdf1, name: '新账号资料', subjectId: 'sub-2' })
+    await Promise.resolve()
+    assert.equal(h3.view.isUploading.value, true)
+    assert.equal(h3.view.uploadProgress.value, 35)
+    assert.equal(h3.view.uploadStage.value, '上传分片')
+
+    h3.resolveUpload()
+    await switchedRun
+    assert.deepEqual(h3.cleanedOrphans, [{ assetId: 'asset-99', scope: { userId: 'u1', serverDeviceId: 'd1' } }])
+    assert.equal(h3.createdSources.length, 0)
+    assert.equal(h3.notifications.length, 0)
+    assert.equal(h3.view.isUploading.value, true)
+    assert.equal(h3.view.uploadProgress.value, 35)
+    assert.equal(h3.view.uploadStage.value, '上传分片')
+
+    h3.resolveUpload()
+    await accountBRun
+    assert.equal(h3.createdSources.length, 1)
+    assert.equal(h3.createdSources[0].name, '新账号资料')
+    assert.equal(h3.view.isUploading.value, false)
+  } finally {
+    h3.cleanup()
+  }
+
+  // 4. createFileSource failure cleans up uploaded orphan asset and resets upload state
+  const h4 = makeHarness({ failCreateSource: true })
+  try {
+    const failedRun = h4.view.handleRegisterFile({ file: pdf1, name: '关联失败资料', subjectId: 'sub-1' })
+    await Promise.resolve()
+    h4.resolveUpload()
+    await failedRun
+    assert.deepEqual(h4.cleanedOrphans, [{ assetId: 'asset-99', scope: { userId: 'u1', serverDeviceId: 'd1' } }])
+    assert.equal(h4.view.isUploading.value, false)
+    assert.equal(h4.view.uploadProgress.value, 0)
+    assert.equal(h4.view.uploadStage.value, '')
+    assert.equal(h4.notifications.at(-1)?.title, '录入失败')
+  } finally {
+    h4.cleanup()
+  }
 })
 
