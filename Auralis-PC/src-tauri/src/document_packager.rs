@@ -949,17 +949,6 @@ impl DocumentPackagerState {
         self.store()?.open_decrypted_reader(cache_id, scope)
     }
 
-    pub fn begin_server_package(&self, header: PackageHeader) -> Result<String, String> {
-        let package_id = next_package_id();
-        let builder =
-            PackageBuilder::begin(self.store_for_new_package()?, package_id.clone(), header)?;
-        self.packages
-            .lock()
-            .map_err(|_| "DOCUMENT_PACKAGE_LOCK_FAILED".to_string())?
-            .insert(package_id.clone(), PendingPackage::Server(builder));
-        Ok(package_id)
-    }
-
     pub fn append_server_package(
         &self,
         package_id: &str,
@@ -1108,9 +1097,19 @@ pub async fn document_package_begin(
     state: State<'_, DocumentPackagerState>,
 ) -> Result<String, String> {
     let state = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || state.begin_server_package(header))
-        .await
-        .map_err(|_| "DOCUMENT_PACKAGE_TASK_JOIN_FAILED".to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        let package_id = next_package_id();
+        let builder =
+            PackageBuilder::begin(state.store_for_new_package()?, package_id.clone(), header)?;
+        state
+            .packages
+            .lock()
+            .map_err(|_| "DOCUMENT_PACKAGE_LOCK_FAILED".to_string())?
+            .insert(package_id.clone(), PendingPackage::Server(builder));
+        Ok(package_id)
+    })
+    .await
+    .map_err(|_| "DOCUMENT_PACKAGE_TASK_JOIN_FAILED".to_string())?
 }
 
 #[tauri::command]

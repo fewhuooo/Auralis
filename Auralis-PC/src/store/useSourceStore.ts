@@ -132,15 +132,14 @@ export const useSourceStore = defineStore('source', () => {
       && authStore.serverDeviceId === deviceId
     for (const model of models) {
       if (documentScheduler && shouldScheduleAwaitingClientDocument(model)) {
-        const expectedRevision = model.ingestionRevision
         void documentScheduler.schedule(model.id)
           .then((result) => {
             if (!isCurrentSchedule()) return
             const current = sources.value.find((source) => source.id === model.id)
-            if (!current || current.ingestionRevision !== expectedRevision) return
+            if (!current || current.ingestionRevision !== model.ingestionRevision) return
             const status = result && typeof result === 'object' ? (result as { status?: unknown }).status : undefined
-            if (status === 'READY' && expectedRevision && fileOverviewGenerator) {
-              void fileOverviewGenerator.generateReadyFileOverview(model.id, expectedRevision, 'SOURCE_READY')
+            if (status === 'READY' && model.ingestionRevision && fileOverviewGenerator) {
+              void fileOverviewGenerator.generateReadyFileOverview(model.id, model.ingestionRevision, 'SOURCE_READY')
                 .catch(() => console.warn('[SourceStore] file overview generation failed'))
             }
           })
