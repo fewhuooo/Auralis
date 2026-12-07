@@ -1084,9 +1084,32 @@ test('useAssetStore.upload rolls back native asset and skips enqueueSyncJob & re
     serverDeviceId: 'asset-fence-device',
   })
 
+  const originalWindowDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'window')
   try {
     const localAssetRepo = await getLocalAssetRepository(auth.user.id, auth.serverDeviceId)
     const repo = await getLocalRepository(auth.user.id, auth.serverDeviceId)
+    Object.defineProperty(globalThis, 'window', {
+      configurable: true,
+      value: {
+        __TAURI_INTERNALS__: {
+          invoke: async (cmd, args) => {
+            if (cmd === 'import_local_asset_bytes') {
+              return {
+                localAssetId: args.command.localAssetId,
+                safeExtension: args.command.safeExtension,
+                sizeBytes: args.command.expectedSize,
+                sha256: args.command.expectedSha256,
+                absolutePath: `C:/AppData/assets/${args.command.userScope}/${args.command.localAssetId}/content.${args.command.safeExtension}`,
+              }
+            }
+            if (cmd === 'delete_local_asset') {
+              return undefined
+            }
+            throw new Error(`Unexpected Tauri invoke in test: ${cmd}`)
+          },
+        },
+      },
+    })
     const assetStore = useAssetStore()
 
     // Case 1: Reset epoch bumps while importAsset is running -> rollback imported asset, zero sync job, zero ASSET projection
@@ -1123,6 +1146,8 @@ test('useAssetStore.upload rolls back native asset and skips enqueueSyncJob & re
   } finally {
     LocalAssetService.prototype.importAsset = originalImportAsset
     LocalAssetService.prototype.rollbackImportedAssetUnlocked = originalRollback
+    if (originalWindowDescriptor) Object.defineProperty(globalThis, 'window', originalWindowDescriptor)
+    else delete globalThis.window
     auth.clearSession()
     loader.deregister()
   }

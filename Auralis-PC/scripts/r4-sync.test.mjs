@@ -4057,3 +4057,136 @@ test('useSyncStore.resetOfflineData cancels active asset queue before native pur
   assert.deepEqual(deletedServerCaches.sort(), ['srv-cache-job-a11', 'srv-cache-parsed-a11']);
   assert.deepEqual(deletedLocalCaches, ['loc-cache-a11']);
 });
+
+test('useSyncStore.getAssetQueue reconciles native assets when isTauriEnvironment() is true and skips native reconcile outside Tauri', async (t) => {
+  const { createPinia, disposePinia, setActivePinia } = await import('pinia');
+  const { useAuthStore } = await import('../src/store/useAuthStore.ts');
+  const { useSyncStore } = await import('../src/store/useSyncStore.ts');
+  const { releaseLocalAssetSyncQueue } = await import('../src/services/localAssetSyncQueue.ts');
+  const { getLocalAssetRepository, getLocalRepository } = await import('../src/services/localDb.ts');
+
+  const pinia = createPinia();
+  const storageMap = new Map();
+  const originalAdapter = activeRequestAdapter;
+  const originalStorageDesc = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const originalNavigatorDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const originalWindowDesc = Object.getOwnPropertyDescriptor(globalThis, 'window');
+
+  const suffix = Date.now();
+  const userA = `non-tauri-reconcile-user-${suffix}`;
+  const devA = `non-tauri-reconcile-dev-${suffix}`;
+  const userB = `tauri-reconcile-user-${suffix}`;
+  const devB = `tauri-reconcile-dev-${suffix}`;
+
+  t.after(() => {
+    releaseLocalAssetSyncQueue(userA, devA);
+    releaseLocalAssetSyncQueue(userB, devB);
+    activeRequestAdapter = originalAdapter;
+    disposePinia(pinia);
+    if (originalWindowDesc) Object.defineProperty(globalThis, 'window', originalWindowDesc);
+    else delete globalThis.window;
+    if (originalStorageDesc) Object.defineProperty(globalThis, 'localStorage', originalStorageDesc);
+    else delete globalThis.localStorage;
+    if (originalNavigatorDesc) Object.defineProperty(globalThis, 'navigator', originalNavigatorDesc);
+    else delete globalThis.navigator;
+  });
+
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (key) => storageMap.get(String(key)) ?? null,
+      setItem: (key, value) => storageMap.set(String(key), String(value)),
+      removeItem: (key) => storageMap.delete(String(key)),
+      clear: () => storageMap.clear(),
+      key: (index) => [...storageMap.keys()][index] ?? null,
+      get length() { return storageMap.size; },
+    },
+  });
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    get: () => ({ onLine: true }),
+  });
+
+  activeRequestAdapter = async (config) => {
+    if (config.url?.includes('/api/sync/snapshot/pages')) {
+      return axiosResponse(config, {
+        latestCursor: 'cur-reconcile',
+        resourceType: config.params?.resourceType ?? 'SUBJECT',
+        items: [],
+        nextCursor: null,
+        hasMore: false,
+      });
+    }
+    if (config.url?.includes('/api/sync/pull')) {
+      return axiosResponse(config, { changes: [], nextCursor: 'cur-reconcile', hasMore: false, resetRequired: false });
+    }
+    if (config.url?.includes('/api/sync/push')) {
+      return axiosResponse(config, { results: [], serverCursor: 'cur-reconcile' });
+    }
+    return axiosResponse(config, { items: [], nextSeq: 0, hasMore: false });
+  };
+
+  setActivePinia(pinia);
+  await Promise.all([
+    getLocalAssetRepository(userA, devA),
+    getLocalRepository(userA, devA),
+    getLocalAssetRepository(userB, devB),
+    getLocalRepository(userB, devB),
+  ]);
+
+  const authStore = useAuthStore();
+  const syncStore = useSyncStore();
+  const invokedCmds = [];
+
+  // 1. Outside Tauri (`isTauriEnvironment() === false`): skips native `reconcile_local_assets`
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    value: {
+      localStorage: globalThis.localStorage,
+      addEventListener() {},
+      removeEventListener() {},
+      dispatchEvent() { return true; },
+    },
+  });
+  authStore.setSession({
+    user: { id: userA, email: 'non-tauri@example.test' },
+    tokens: { accessToken: 'tok-a', refreshToken: 'ref-a' },
+    sessionId: 'sess-a',
+    serverDeviceId: devA,
+  });
+  await syncStore.flushNow();
+  assert.equal(invokedCmds.length, 0);
+
+  // 2. Inside Tauri (`isTauriEnvironment() === true`): invokes `reconcile_local_assets` for active scope
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    value: {
+      __TAURI_INTERNALS__: {
+        invoke: async (cmd, args) => {
+          invokedCmds.push({ cmd, args });
+          if (cmd === 'reconcile_local_assets') {
+            return { files: [], removedStagingFiles: 0, quarantinedFiles: [] };
+          }
+          return undefined;
+        },
+      },
+      localStorage: globalThis.localStorage,
+      addEventListener() {},
+      removeEventListener() {},
+      dispatchEvent() { return true; },
+    },
+  });
+  authStore.setSession({
+    user: { id: userB, email: 'tauri@example.test' },
+    tokens: { accessToken: 'tok-b', refreshToken: 'ref-b' },
+    sessionId: 'sess-b',
+    serverDeviceId: devB,
+  });
+  await syncStore.flushNow();
+  assert.equal(
+    invokedCmds.some((entry) => entry.cmd === 'reconcile_local_assets'
+      && entry.args?.command?.userScope === userB
+      && entry.args?.command?.deviceId === devB),
+    true,
+  );
+});

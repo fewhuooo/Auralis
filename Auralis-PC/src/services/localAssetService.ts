@@ -1,7 +1,6 @@
 import {
   importLocalAsset,
   importLocalAssetBytes,
-  isTauriEnvironment,
   MAX_LOCAL_ASSET_BYTES,
   resolveLocalAssetNative,
   downloadLocalAsset,
@@ -27,7 +26,7 @@ import {
 
 export interface LocalAssetNativeAdapter {
   readonly isPersistent: boolean
-  readonly storageType: 'native-tauri' | 'transient-browser'
+  readonly storageType: 'native-tauri'
 
   importAsset(args: {
     userId: string
@@ -267,171 +266,6 @@ export class TauriLocalAssetNativeAdapter implements LocalAssetNativeAdapter {
   }
 }
 
-export class TransientBrowserAssetAdapter implements LocalAssetNativeAdapter {
-  readonly isPersistent = false
-  readonly storageType = 'transient-browser' as const
-  private readonly blobs = new Map<string, { descriptor: LocalAssetDescriptor; blob?: Blob }>()
-
-  async importAsset(args: {
-    userId: string
-    serverDeviceId: string
-    localAssetId: string
-    sourcePath?: string
-    file?: File
-    originalName: string
-    mimeType: string
-    safeExtension?: string
-    expectedSize?: number
-    expectedSha256?: string
-  }): Promise<LocalAssetDescriptor> {
-    console.warn('[LocalAsset] Browser fallback is running. Files are transient in memory and will NOT persist across reloads.')
-    const ext = (args.safeExtension || getFileExtension(args.originalName) || 'bin').toLowerCase().replace(/[^a-z0-9]/g, '') || 'bin'
-    let size = args.expectedSize ?? (args.file?.size ?? 0)
-    let sha256 = args.expectedSha256 ?? '0'.repeat(64)
-
-    if (args.file && (!args.expectedSha256 || args.expectedSize === undefined)) {
-      try {
-        const buffer = await args.file.arrayBuffer()
-        const bytes = new Uint8Array(buffer)
-        sha256 = await sha256Bytes(bytes)
-        size = bytes.byteLength
-      } catch {
-        // fallback to default
-      }
-    }
-
-    const descriptor: LocalAssetDescriptor = {
-      localAssetId: args.localAssetId,
-      safeExtension: ext,
-      sizeBytes: size,
-      sha256,
-      absolutePath: `browser://transient/${args.localAssetId}`,
-    }
-    this.blobs.set(args.localAssetId, { descriptor, blob: args.file })
-    return descriptor
-  }
-
-  async resolveAsset(args: {
-    userId: string
-    serverDeviceId: string
-    localAssetId: string
-    expectedSize?: number
-    expectedSha256?: string
-  }): Promise<LocalAssetDescriptor> {
-    const found = this.blobs.get(args.localAssetId)
-    if (!found) {
-      throw new Error('FILE_MISSING: Asset file missing from transient storage')
-    }
-    return found.descriptor
-  }
-
-  async downloadAsset(args: {
-    userId: string
-    serverDeviceId: string
-    localAssetId: string
-    remoteUrl: string
-    expectedSize: number
-    expectedSha256: string
-    safeExtension: string
-  }): Promise<LocalAssetDescriptor> {
-    const descriptor: LocalAssetDescriptor = {
-      localAssetId: args.localAssetId,
-      safeExtension: args.safeExtension,
-      sizeBytes: args.expectedSize,
-      sha256: args.expectedSha256,
-      absolutePath: `browser://transient/${args.localAssetId}`,
-    }
-    this.blobs.set(args.localAssetId, { descriptor })
-    return descriptor
-  }
-
-  async deleteAsset(args: {
-    userId: string
-    serverDeviceId: string
-    localAssetId: string
-  }): Promise<void> {
-    this.blobs.delete(args.localAssetId)
-  }
-
-  async reconcileAssets(_args: {
-    userId: string
-    serverDeviceId: string
-    knownLocalAssetIds: string[]
-  }): Promise<{ removedStagingFiles: number; quarantinedFiles?: string[]; files: LocalAssetDescriptor[] }> {
-    const files = [...this.blobs.values()].map(item => item.descriptor)
-    return { removedStagingFiles: 0, quarantinedFiles: [], files }
-  }
-
-  async getAssetBlob(args: {
-    userId: string
-    serverDeviceId: string
-    localAssetId: string
-  }): Promise<Blob> {
-    const found = this.blobs.get(args.localAssetId)
-    if (!found || !found.blob) {
-      throw new Error('LOCAL_ASSET_TRANSIENT_FILE_MISSING: Asset file missing from transient storage')
-    }
-    return found.blob
-  }
-
-  async uploadAssetToRemote(args: {
-    userId: string
-    serverDeviceId: string
-    localAssetId: string
-    uploadUrl: string
-    headers?: Record<string, string>
-    expectedSize: number
-    expectedSha256: string
-  }): Promise<{ status: number; bytesSent: number; payloadSha256: string }> {
-    const blob = await this.getAssetBlob({
-      userId: args.userId,
-      serverDeviceId: args.serverDeviceId,
-      localAssetId: args.localAssetId,
-    })
-    const res = await fetch(args.uploadUrl, {
-      method: 'PUT',
-      headers: args.headers,
-      body: blob,
-    })
-    return {
-      status: res.status,
-      bytesSent: args.expectedSize, // transient doesn't perfectly track bytes sent, using expected
-      payloadSha256: args.expectedSha256,
-    }
-  }
-
-  async readAssetBytes(args: {
-    userId: string
-    serverDeviceId: string
-    localAssetId: string
-    expectedSize: number
-    expectedSha256: string
-  }): Promise<LocalAssetReadResult> {
-    const found = this.blobs.get(args.localAssetId)
-    if (!found || !found.blob) {
-      throw new Error('FILE_MISSING: Asset file missing from transient storage')
-    }
-    const buffer = await found.blob.arrayBuffer()
-    const bytes = new Uint8Array(buffer)
-    const computedSha = await sha256Bytes(bytes)
-    if (bytes.byteLength !== args.expectedSize) {
-      throw new Error('LOCAL_ASSET_SIZE_MISMATCH')
-    }
-    if (computedSha.toLowerCase() !== args.expectedSha256.toLowerCase()) {
-      throw new Error('LOCAL_ASSET_HASH_MISMATCH')
-    }
-    return {
-      receipt: {
-        localAssetId: args.localAssetId,
-        safeExtension: found.descriptor.safeExtension,
-        sizeBytes: bytes.byteLength,
-        sha256: computedSha,
-      },
-      bytes,
-    }
-  }
-}
-
 export interface LocalAssetServiceOptions {
   nativeAdapter?: LocalAssetNativeAdapter
   idFactory?: () => string
@@ -452,12 +286,7 @@ export class LocalAssetService {
   constructor(repository: LocalAssetRepository, options: LocalAssetServiceOptions = {}) {
     this.repository = repository
     this.idFactory = options.idFactory ?? (() => globalThis.crypto?.randomUUID?.() ?? uuidv7())
-
-    if (options.nativeAdapter) {
-      this.adapter = options.nativeAdapter
-    } else {
-      this.adapter = isTauriEnvironment() ? new TauriLocalAssetNativeAdapter() : new TransientBrowserAssetAdapter()
-    }
+    this.adapter = options.nativeAdapter ?? new TauriLocalAssetNativeAdapter()
   }
 
   async importAsset(input: ImportAssetInput & { localAssetId?: string }): Promise<LocalAssetHandle> {
@@ -466,19 +295,17 @@ export class LocalAssetService {
     const expectedSize = input.expectedSize ?? input.sizeBytes
     const expectedSha256 = input.expectedSha256 ?? input.sha256
 
-    if (this.adapter.storageType === 'native-tauri') {
-      if (!input.sourcePath?.trim() && !input.file) {
-        throw new Error('LOCAL_ASSET_IMPORT_PRECONDITIONS_MISSING: Native import requires either sourcePath or file')
-      }
-      if (input.sourcePath?.trim()) {
-        if (
-          typeof expectedSize !== 'number'
-          || expectedSize < 0
-          || !expectedSha256?.trim()
-          || !/^[a-f0-9]{64}$/i.test(expectedSha256)
-        ) {
-          throw new Error('LOCAL_ASSET_IMPORT_PRECONDITIONS_MISSING: Native import requires sourcePath, safeExtension, expectedSize, and expectedSha256')
-        }
+    if (!input.sourcePath?.trim() && !input.file) {
+      throw new Error('LOCAL_ASSET_IMPORT_PRECONDITIONS_MISSING: Native import requires either sourcePath or file')
+    }
+    if (input.sourcePath?.trim()) {
+      if (
+        typeof expectedSize !== 'number'
+        || expectedSize < 0
+        || !expectedSha256?.trim()
+        || !/^[a-f0-9]{64}$/i.test(expectedSha256)
+      ) {
+        throw new Error('LOCAL_ASSET_IMPORT_PRECONDITIONS_MISSING: Native import requires sourcePath, safeExtension, expectedSize, and expectedSha256')
       }
     }
 

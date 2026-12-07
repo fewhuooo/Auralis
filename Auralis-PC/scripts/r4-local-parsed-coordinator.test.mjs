@@ -36,10 +36,10 @@ const {
 const { LocalRepository } = await import('../src/services/localRepository.ts')
 const { LocalAssetRepository } = await import('../src/services/localAssetRepository.ts')
 const { LocalParsedDocumentRepository } = await import('../src/services/localParsedDocumentRepository.ts')
+const { InMemoryLocalAssetAdapter } = await import('./helpers/inMemoryLocalAssetAdapter.mjs')
 const {
   LocalAssetService,
   TauriLocalAssetNativeAdapter,
-  TransientBrowserAssetAdapter,
 } = await import('../src/services/localAssetService.ts')
 const { LocalSourceDraftService } = await import('../src/services/localSourceDraftService.ts')
 const { LocalParsedDocumentCoordinator } = await import('../src/services/documentProcessing/LocalParsedDocumentCoordinator.ts')
@@ -289,7 +289,7 @@ test('readLocalAssetBytes rejects size or hash mismatch between receipt, command
   }
 })
 
-test('LocalAssetService.readAssetBytes: works across Native Tauri and Transient Browser adapters', async () => {
+test('LocalAssetService.readAssetBytes: works across Native Tauri and InMemory test adapters', async () => {
   const content = new TextEncoder().encode('Service read bytes test content')
   const hashBuffer = await crypto.subtle.digest('SHA-256', content)
   const sha256 = [...new Uint8Array(hashBuffer)].map((b) => b.toString(16).padStart(2, '0')).join('')
@@ -336,12 +336,12 @@ test('LocalAssetService.readAssetBytes: works across Native Tauri and Transient 
       tauriMock.restore()
     }
 
-    // Test with Browser Transient adapter
-    const browserAdapter = new TransientBrowserAssetAdapter()
-    await browserAdapter.importAsset({
+    // Test with InMemory test adapter
+    const inMemoryAdapter = new InMemoryLocalAssetAdapter()
+    await inMemoryAdapter.importAsset({
       userId: 'user-svc-1',
       serverDeviceId: 'dev-svc-1',
-      localAssetId: 'asset-browser-1',
+      localAssetId: 'asset-inmemory-1',
       file: new File([content], 'test.pdf', { type: 'application/pdf' }),
       originalName: 'test.pdf',
       mimeType: 'application/pdf',
@@ -351,26 +351,26 @@ test('LocalAssetService.readAssetBytes: works across Native Tauri and Transient 
     })
 
     await assetRepo.createAssetFile({
-      localAssetId: 'asset-browser-1',
+      localAssetId: 'asset-inmemory-1',
       originalName: 'test.pdf',
       safeExtension: 'pdf',
       mimeType: 'application/pdf',
       sizeBytes: content.length,
       sha256,
-      storageType: 'transient-browser',
-      relativePath: 'user-svc-1/asset-browser-1/content.pdf',
+      storageType: 'native-tauri',
+      relativePath: 'user-svc-1/asset-inmemory-1/content.pdf',
       state: 'SYNCED',
     })
 
-    const browserService = new LocalAssetService(assetRepo, {
-      nativeAdapter: browserAdapter,
+    const inMemoryService = new LocalAssetService(assetRepo, {
+      nativeAdapter: inMemoryAdapter,
     })
 
-    const browserResult = await browserService.readAssetBytes('asset-browser-1')
-    assert.equal(browserResult.receipt.localAssetId, 'asset-browser-1')
-    assert.equal(browserResult.receipt.sizeBytes, content.length)
-    assert.equal(browserResult.receipt.sha256, sha256)
-    assert.deepEqual(Array.from(browserResult.bytes), Array.from(content))
+    const inMemoryResult = await inMemoryService.readAssetBytes('asset-inmemory-1')
+    assert.equal(inMemoryResult.receipt.localAssetId, 'asset-inmemory-1')
+    assert.equal(inMemoryResult.receipt.sizeBytes, content.length)
+    assert.equal(inMemoryResult.receipt.sha256, sha256)
+    assert.deepEqual(Array.from(inMemoryResult.bytes), Array.from(content))
   } finally {
     sqlite.close()
   }

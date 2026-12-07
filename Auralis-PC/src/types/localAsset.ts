@@ -97,7 +97,7 @@ export interface LocalAssetHandle {
   descriptor: LocalAssetDescriptor
   state: LocalAssetState
   isPersistent: boolean
-  storageType: 'native-tauri' | 'transient-browser'
+  storageType: 'native-tauri'
 }
 
 export interface ImportAssetInput {

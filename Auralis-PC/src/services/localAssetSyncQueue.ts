@@ -60,7 +60,6 @@ function sanitizeErrorCode(error: unknown): string {
     'LOCAL_ASSET_SIZE_MISMATCH',
     'LOCAL_ASSET_HASH_MISMATCH',
     'LOCAL_ASSET_FILE_MISSING',
-    'LOCAL_ASSET_TRANSIENT_FILE_MISSING',
     'LOCAL_ASSET_FILE_AMBIGUOUS',
     'LOCAL_ASSET_BUSY',
     'NATIVE_UPLOAD_RECEIPT_MISMATCH',
@@ -94,7 +93,6 @@ function isTerminalUploadError(code: string, phase: LocalAssetSyncPhase): boolea
     'LOCAL_ASSET_UPLOAD_PAYLOAD_MISMATCH',
     'LOCAL_ASSET_SIZE_MISMATCH',
     'LOCAL_ASSET_HASH_MISMATCH',
-    'LOCAL_ASSET_TRANSIENT_FILE_MISSING',
     'LOCAL_ASSET_FILE_AMBIGUOUS',
   ].includes(code)
 }

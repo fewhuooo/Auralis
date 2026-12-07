@@ -23,11 +23,12 @@ export async function resolve(specifier, context, nextResolve) {
 register(`data:text/javascript;base64,${Buffer.from(loaderCode).toString('base64')}`, import.meta.url)
 
 const { LocalAssetRepository, computeLocalAssetRelativePath } = await import('../src/services/localAssetRepository.ts')
+const { InMemoryLocalAssetAdapter } = await import('./helpers/inMemoryLocalAssetAdapter.mjs')
+const localAssetServiceModule = await import('../src/services/localAssetService.ts')
 const {
   LocalAssetService,
   TauriLocalAssetNativeAdapter,
-  TransientBrowserAssetAdapter,
-} = await import('../src/services/localAssetService.ts')
+} = localAssetServiceModule
 
 const sampleSha = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
 
@@ -210,27 +211,22 @@ test('native import requires sourcePath, expectedSize, expectedSha256, and safeE
   }
 })
 
-test('browser fallback explicitly declares transient storage and non-persistent handle and computes hash', async () => {
+test('LocalAssetService defaults to TauriLocalAssetNativeAdapter without browser fallback and validates native preconditions', async () => {
   const sqlite = await createTestSqlDatabase()
   try {
+    assert.equal('TransientBrowserAssetAdapter' in localAssetServiceModule, false)
     const repository = new LocalAssetRepository('user-a', 'device-1', { sql: sqlite })
-    const browserAdapter = new TransientBrowserAssetAdapter()
-    const service = new LocalAssetService(repository, { nativeAdapter: browserAdapter })
+    const service = new LocalAssetService(repository)
 
-    const handle = await service.importAsset({
-      originalName: 'lecture.pdf',
-      mimeType: 'application/pdf',
-      sizeBytes: 500,
-      sha256: sampleSha,
-    })
-
-    assert.equal(handle.isPersistent, false, 'Browser fallback must explicitly be non-persistent')
-    assert.equal(handle.storageType, 'transient-browser')
-    assert.equal(handle.state, 'READY_LOCAL')
-    assert.equal('relativePath' in handle.descriptor, false, 'Descriptor must not declare relativePath')
-    assert.equal(handle.descriptor.safeExtension, 'pdf')
-    assert.equal(handle.descriptor.sizeBytes, 500)
-    assert.equal(handle.descriptor.sha256, sampleSha)
+    await assert.rejects(
+      () => service.importAsset({
+        originalName: 'lecture.pdf',
+        mimeType: 'application/pdf',
+        sizeBytes: 500,
+        sha256: sampleSha,
+      }),
+      /LOCAL_ASSET_IMPORT_PRECONDITIONS_MISSING/,
+    )
   } finally {
     sqlite.close()
   }
@@ -397,7 +393,7 @@ test('last-reference deletion preserves the managed file until every Source tomb
   const sqlite = await createTestSqlDatabase()
   try {
     const repository = new LocalAssetRepository('user-refs', 'device-refs', { sql: sqlite })
-    const adapter = new TransientBrowserAssetAdapter()
+    const adapter = new InMemoryLocalAssetAdapter()
     const service = new LocalAssetService(repository, { nativeAdapter: adapter })
     const handle = await service.importAsset({
       localAssetId: 'asset-shared-refs',
@@ -449,7 +445,7 @@ test('startup reconciliation retries a crash-window DELETING row idempotently', 
   const sqlite = await createTestSqlDatabase()
   try {
     const repository = new LocalAssetRepository('user-crash', 'device-crash', { sql: sqlite })
-    const adapter = new TransientBrowserAssetAdapter()
+    const adapter = new InMemoryLocalAssetAdapter()
     const originalDelete = adapter.deleteAsset.bind(adapter)
     let failDelete = true
     adapter.deleteAsset = async (args) => {
@@ -480,7 +476,7 @@ test('owner lifecycle lock serializes concurrent new Source reference versus las
   const sqlite = await createTestSqlDatabase()
   try {
     const repository = new LocalAssetRepository('user-race', 'device-race', { sql: sqlite })
-    const adapter = new TransientBrowserAssetAdapter()
+    const adapter = new InMemoryLocalAssetAdapter()
     const service = new LocalAssetService(repository, { nativeAdapter: adapter })
     const handle = await service.importAsset({
       localAssetId: 'asset-race-last-ref',
@@ -660,7 +656,7 @@ test('readAssetFile resolves local and server Asset identities without exposing 
   const sqlite = await createTestSqlDatabase()
   try {
     const repository = new LocalAssetRepository('user-read', 'device-read', { sql: sqlite })
-    const adapter = new TransientBrowserAssetAdapter()
+    const adapter = new InMemoryLocalAssetAdapter()
     const service = new LocalAssetService(repository, { nativeAdapter: adapter })
     const source = new File(['local-first bytes'], 'lecture.pdf', { type: 'application/pdf' })
 
@@ -753,7 +749,7 @@ test('releaseLocalAssetSyncQueueAndWait cancels active Tauri upload and awaits p
       await repository.enqueueSyncJob('la-active-1')
 
       let uploadExited = false
-      const assetService = new LocalAssetService(repository, { nativeAdapter: new TransientBrowserAssetAdapter() })
+      const assetService = new LocalAssetService(repository, { nativeAdapter: new InMemoryLocalAssetAdapter() })
       assetService.uploadAssetToRemote = async () => {
         uploadStarted()
         try {
@@ -834,7 +830,7 @@ test('LocalAssetSyncQueue.disposeAndWait retries local_asset_upload_cancel when 
       })
       await repository.enqueueSyncJob('la-retry-1')
 
-      const assetService = new LocalAssetService(repository, { nativeAdapter: new TransientBrowserAssetAdapter() })
+      const assetService = new LocalAssetService(repository, { nativeAdapter: new InMemoryLocalAssetAdapter() })
       assetService.uploadAssetToRemote = () => new Promise((_, reject) => {
         uploadStarted()
         setTimeout(() => { registeredInRust = true }, 15)

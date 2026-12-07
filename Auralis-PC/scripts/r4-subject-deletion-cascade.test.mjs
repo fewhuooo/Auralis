@@ -35,7 +35,8 @@ Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { lo
 const { createTestSqlDatabase } = await import('./helpers/sqliteTestAdapter.mjs')
 const { DocumentProcessingJobRepository, LocalRepository } = await import('../src/services/localRepository.ts')
 const { LocalAssetRepository } = await import('../src/services/localAssetRepository.ts')
-const { LocalAssetService, TransientBrowserAssetAdapter } = await import('../src/services/localAssetService.ts')
+const { InMemoryLocalAssetAdapter } = await import('./helpers/inMemoryLocalAssetAdapter.mjs')
+const { LocalAssetService } = await import('../src/services/localAssetService.ts')
 const { LocalSourceDraftService } = await import('../src/services/localSourceDraftService.ts')
 const { LocalAssetSyncQueue } = await import('../src/services/localAssetSyncQueue.ts')
 const { OverviewRepository } = await import('../src/services/overviewRepository.ts')
@@ -64,7 +65,7 @@ test('subject deletion coordinator local-tombstones descendants without child ou
     await repo.enqueueMutation(mutation('KNOWLEDGE_BLOCK', 'block-a'))
 
     const assetRepo = new LocalAssetRepository('user-a', 'device-a', { sql, now: () => now })
-    const assetService = new LocalAssetService(assetRepo, { nativeAdapter: new TransientBrowserAssetAdapter() })
+    const assetService = new LocalAssetService(assetRepo, { nativeAdapter: new InMemoryLocalAssetAdapter() })
     await assetService.importAsset({ localAssetId: 'asset-a', file: new File([''], 'a.pdf', { type: 'application/pdf' }), originalName: 'a.pdf', mimeType: 'application/pdf', expectedSize: 0, expectedSha256: sha })
     await assetRepo.createSourceDraft({ localSourceId: 'source-a', localAssetId: 'asset-a', subjectId: 'subject-a', title: 'A', localContentRevision: 'r1' })
     await assetRepo.enqueueSyncJob('asset-a')
@@ -109,7 +110,7 @@ test('subject deletion reconciliation is idempotent and preserves an asset refer
     await repo.upsert('SOURCE', 'source-a', { id: 'source-a', subjectId: 'subject-a', assetId: 'asset-shared' }, { version: 1 })
     await repo.upsert('SOURCE', 'source-b', { id: 'source-b', subjectId: 'subject-b', assetId: 'asset-shared' }, { version: 1 })
     const assetRepo = new LocalAssetRepository('user-a', 'device-a', { sql, now: () => now })
-    const assetService = new LocalAssetService(assetRepo, { nativeAdapter: new TransientBrowserAssetAdapter() })
+    const assetService = new LocalAssetService(assetRepo, { nativeAdapter: new InMemoryLocalAssetAdapter() })
     await assetRepo.createAssetFile({ localAssetId: 'asset-shared', serverAssetId: 'server-asset-shared', originalName: 'shared.pdf', mimeType: 'application/pdf', sizeBytes: 0, sha256: sha })
     await assetRepo.createSourceDraft({ localSourceId: 'source-a', localAssetId: 'asset-shared', subjectId: 'subject-a', title: 'A', localContentRevision: 'r1' })
     const coordinator = new SubjectDeletionCoordinator({ repo, assetRepo, assetService })
@@ -130,7 +131,7 @@ test('claimed queue release cannot create SOURCE after the parent delete marker 
   try {
     const repo = new LocalRepository('user-lock-race', 'device-lock-race', { sql, now: () => now })
     const assetRepo = new LocalAssetRepository('user-lock-race', 'device-lock-race', { sql, now: () => now })
-    const assetService = new LocalAssetService(assetRepo, { nativeAdapter: new TransientBrowserAssetAdapter() })
+    const assetService = new LocalAssetService(assetRepo, { nativeAdapter: new InMemoryLocalAssetAdapter() })
     await repo.upsert('SUBJECT', 'subject-lock-race', { id: 'subject-lock-race', name: 'Race' }, { version: 1 })
     await repo.upsert('SOURCE', 'source-lock-race', { id: 'source-lock-race', subjectId: 'subject-lock-race', assetId: 'asset-lock-race' }, { version: 0 })
     await assetService.importAsset({

@@ -241,7 +241,9 @@ export const useSyncStore = defineStore('sync', () => {
           // upload queue.  Native reconciliation receives the DB allowlist,
           // marks missing/hash-mismatched rows CORRUPT, and quarantines
           // unexplained files without exposing paths to the UI.
-          await assetService.reconcileLocalAssets()
+          if (isTauriEnvironment()) {
+            await assetService.reconcileLocalAssets()
+          }
           if (
             assetQueuePromiseToken !== currentToken ||
             !isQueueCurrent()
