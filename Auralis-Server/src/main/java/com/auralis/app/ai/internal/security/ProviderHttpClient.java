@@ -77,7 +77,7 @@ public class ProviderHttpClient {
             Object body, Class<T> responseType, long responseTimeoutMillis,
             AiProviderCallCancellation cancellation, long responseByteLimit) throws IOException {
         if (endpoint == null || path == null || !path.startsWith("/")
-                || apiKey == null || apiKey.isBlank() || responseType == null || responseByteLimit < 1) {
+                || !isValidApiKey(apiKey) || responseType == null || responseByteLimit < 1) {
             throw new IllegalArgumentException("Provider request is invalid");
         }
         byte[] requestBody;
@@ -190,7 +190,7 @@ public class ProviderHttpClient {
             OverviewCancellation cancellation,
             long responseByteLimit) throws IOException {
         if (endpoint == null || path == null || !path.startsWith("/")
-                || apiKey == null || apiKey.isBlank() || responseType == null || responseByteLimit < 1) {
+                || !isValidApiKey(apiKey) || responseType == null || responseByteLimit < 1) {
             throw new IllegalArgumentException("Provider request is invalid");
         }
         byte[] requestBody;
@@ -217,7 +217,7 @@ public class ProviderHttpClient {
             String apiKey,
             Class<T> responseType) throws IOException {
         if (endpoint == null || path == null || !path.startsWith("/")
-                || apiKey == null || apiKey.isBlank() || responseType == null) {
+                || !isValidApiKey(apiKey) || responseType == null) {
             throw new IllegalArgumentException("Provider request is invalid");
         }
         long startedAt = System.nanoTime();
@@ -259,7 +259,7 @@ public class ProviderHttpClient {
             Class<T> responseType,
             long responseTimeoutMillis) throws IOException {
         if (endpoint == null || path == null || !path.startsWith("/")
-                || apiKey == null || apiKey.isBlank() || responseType == null) {
+                || !isValidApiKey(apiKey) || responseType == null) {
             throw new IllegalArgumentException("Provider request is invalid");
         }
         byte[] requestBody;
@@ -341,7 +341,7 @@ public class ProviderHttpClient {
             Consumer<String> lineConsumer,
             AiProviderCallCancellation cancellation) throws IOException {
         if (endpoint == null || path == null || !path.startsWith("/")
-                || apiKey == null || apiKey.isBlank() || lineConsumer == null) {
+                || !isValidApiKey(apiKey) || lineConsumer == null) {
             throw new IllegalArgumentException("Provider streaming request is invalid");
         }
         byte[] requestBody;
@@ -472,6 +472,7 @@ public class ProviderHttpClient {
                                       byte[] requestBody, long connectTimeoutMillis, long responseTimeoutMillis,
                                       AiProviderCallCancellation cancellation, long responseByteLimit)
                 throws IOException {
+            requireValidApiKey(apiKey);
             URI target = buildTargetUri(endpoint, path);
             HttpsURLConnection connection = (HttpsURLConnection) target.toURL().openConnection();
             ProviderSocketRegistry registry = new ProviderSocketRegistry();
@@ -511,6 +512,7 @@ public class ProviderHttpClient {
         @Override
         public byte[] get(ResolvedProviderEndpoint endpoint, String path, String apiKey,
                           long connectTimeoutMillis, long responseTimeoutMillis) throws IOException {
+            requireValidApiKey(apiKey);
             URI target = buildTargetUri(endpoint, path);
             HttpsURLConnection connection = (HttpsURLConnection) target.toURL().openConnection();
             int connectTimeout = toIntTimeout(connectTimeoutMillis);
@@ -570,6 +572,7 @@ public class ProviderHttpClient {
                 long connectTimeoutMillis,
                 long responseTimeoutMillis,
                 AiProviderCallCancellation cancellation) throws IOException {
+            requireValidApiKey(apiKey);
             URI target = buildTargetUri(endpoint, path);
             HttpsURLConnection connection = (HttpsURLConnection) target.toURL().openConnection();
             int connectTimeout = toIntTimeout(connectTimeoutMillis);
@@ -670,6 +673,25 @@ public class ProviderHttpClient {
 
     private static int toIntTimeout(long timeoutMillis) {
         return Math.toIntExact(Math.min(Integer.MAX_VALUE, requirePositiveTimeout(timeoutMillis)));
+    }
+
+    private static boolean isValidApiKey(String apiKey) {
+        if (apiKey == null || apiKey.isBlank()) {
+            return false;
+        }
+        for (int index = 0; index < apiKey.length(); index++) {
+            char ch = apiKey.charAt(index);
+            if (ch <= 0x1F || ch == 0x7F) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static void requireValidApiKey(String apiKey) {
+        if (!isValidApiKey(apiKey)) {
+            throw new IllegalArgumentException("Provider API key is invalid");
+        }
     }
 
 }

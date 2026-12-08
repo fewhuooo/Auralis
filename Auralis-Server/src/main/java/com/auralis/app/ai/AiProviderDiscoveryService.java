@@ -93,6 +93,8 @@ public class AiProviderDiscoveryService {
             return List.copyOf(new ArrayList<>(models));
         } catch (DomainException exception) {
             throw exception;
+        } catch (IllegalArgumentException exception) {
+            throw new DomainException("VALIDATION_FAILED", "Saved AI provider API key is invalid");
         } catch (ProviderHttpException exception) {
             throw mapStatus(exception);
         } catch (ProviderResponseTooLargeException exception) {

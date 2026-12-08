@@ -259,4 +259,32 @@ class ProviderHttpClientTests {
         assertThat(connectField.getLong(client)).isEqualTo(1_234L);
         assertThat(responseField.getLong(client)).isEqualTo(56_789L);
     }
+
+    @Test
+    void rejectsControlCharactersInApiKeyAcrossJsonAndStreamEntrypointsWithoutCallingTransport() throws Exception {
+        ResolvedProviderEndpoint endpoint = new ResolvedProviderEndpoint(
+                "provider.test", 443, List.of(InetAddress.getByName("93.184.216.34")), "/v1");
+        ProviderHttpTransport transport = Mockito.mock(ProviderHttpTransport.class);
+        ProviderHttpClient client = new ProviderHttpClient(new ObjectMapper(), transport, 1024);
+
+        for (String invalidKey : List.of("secret\r\nX-Injected: bad", "secret\nbad", "secret\0", "secret\u007f")) {
+            assertThatThrownBy(() -> client.postJson(endpoint, "/chat/completions", invalidKey, Map.of(), JsonNode.class))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessage("Provider request is invalid")
+                    .hasMessageNotContaining("secret")
+                    .hasMessageNotContaining("X-Injected");
+            assertThatThrownBy(() -> client.getJson(endpoint, "/models", invalidKey, JsonNode.class))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessage("Provider request is invalid")
+                    .hasMessageNotContaining("secret")
+                    .hasMessageNotContaining("X-Injected");
+            assertThatThrownBy(() -> client.postStream(endpoint, "/chat/completions", invalidKey, Map.of(), line -> { }, null))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessage("Provider streaming request is invalid")
+                    .hasMessageNotContaining("secret")
+                    .hasMessageNotContaining("X-Injected");
+        }
+
+        Mockito.verifyNoInteractions(transport);
+    }
 }

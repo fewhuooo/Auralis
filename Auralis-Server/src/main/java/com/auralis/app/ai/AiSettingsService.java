@@ -57,6 +57,9 @@ public class AiSettingsService {
     @Transactional
     public AiSettingsView upsert(UUID userId, AiSettingsCommand command) {
         java.net.URI validatedBaseUrl = validate(command);
+        if (containsControlCharacter(command.apiKey())) {
+            throw new DomainException("VALIDATION_FAILED", "apiKey is invalid");
+        }
         String baseUrl = validatedBaseUrl.toString();
         String chatModel = command.chatModel().trim();
         identityService.lockUserForScheduling(userId);
@@ -184,6 +187,19 @@ public class AiSettingsService {
 
     private boolean blank(String value) {
         return value == null || value.isBlank();
+    }
+
+    private static boolean containsControlCharacter(String value) {
+        if (value == null) {
+            return false;
+        }
+        for (int index = 0; index < value.length(); index++) {
+            char ch = value.charAt(index);
+            if (ch <= 0x1F || ch == 0x7F) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private String safeHost(String baseUrl) {

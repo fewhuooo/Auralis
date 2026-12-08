@@ -34,6 +34,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class AiProviderDiscoveryServiceTests {
@@ -179,5 +180,38 @@ class AiProviderDiscoveryServiceTests {
                 0L);
 
         assertThat(response.content()).isEqualTo("OK");
+    }
+
+    @Test
+    void listModelsMapsControlCharacterApiKeyToValidationFailedWithoutCauseOrSecretLeak() {
+        AiSettingsService settings = mock(AiSettingsService.class);
+        ProviderEndpointPolicy endpointPolicy = mock(ProviderEndpointPolicy.class);
+        when(settings.requireSavedByok(USER_ID, PROVIDER)).thenReturn(new AiSettingsService.ResolvedSettings(
+                PROVIDER,
+                "configured-model",
+                new AiCredential("https://provider.test/v1", "saved-secret\r\nX-Injected: bad"),
+                com.auralis.app.ai.usage.AiCredentialSource.USER_SUPPLIED));
+        when(endpointPolicy.resolve(PROVIDER, URI.create("https://provider.test/v1"))).thenReturn(ENDPOINT);
+        ProviderHttpTransport transport = mock(ProviderHttpTransport.class);
+        AiProviderDiscoveryService service = new AiProviderDiscoveryService(
+                settings,
+                endpointPolicy,
+                new ProviderHttpClient(new ObjectMapper(), transport, 4096),
+                gateway(request -> {
+                    throw new AssertionError("testConnection is not expected");
+                }));
+
+        assertThatThrownBy(() -> service.listModels(USER_ID, PROVIDER))
+                .isInstanceOf(DomainException.class)
+                .hasMessage("Saved AI provider API key is invalid")
+                .hasMessageNotContaining("saved-secret")
+                .hasMessageNotContaining("X-Injected")
+                .satisfies(error -> {
+                    assertThat(((DomainException) error).code()).isEqualTo("VALIDATION_FAILED");
+                    assertThat(error.getCause()).isNull();
+                });
+
+        verify(settings).requireSavedByok(USER_ID, PROVIDER);
+        verifyNoInteractions(transport);
     }
 }
