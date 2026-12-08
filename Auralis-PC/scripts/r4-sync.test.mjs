@@ -4226,3 +4226,188 @@ test('createSyncScheduler timer catches background run errors while preserving e
     process.off('unhandledRejection', onUnhandled);
   }
 });
+
+test('useSyncStore.resetOfflineData stops before resetOfflineStorage and skips stale cursor/repository updates when session logs out or switches mid-reset', async (t) => {
+  const { createPinia, disposePinia, setActivePinia } = await import('pinia');
+  const { useAuthStore } = await import('../src/store/useAuthStore.ts');
+  const { useSyncStore } = await import('../src/store/useSyncStore.ts');
+  const { LocalRepository } = await import('../src/services/localRepository.ts');
+  const { LocalParsedDocumentRepository } = await import('../src/services/localParsedDocumentRepository.ts');
+  const { getLocalRepository, localDb } = await import('../src/services/localDb.ts');
+  const { releaseLocalAssetSyncQueue } = await import('../src/services/localAssetSyncQueue.ts');
+
+  const pinia = createPinia();
+  const storageMap = new Map();
+  const originalAdapter = activeRequestAdapter;
+  const originalDbInit = localDb.init;
+  const originalListAll = LocalParsedDocumentRepository.prototype.listAll;
+  const originalGetSyncState = LocalRepository.prototype.getSyncState;
+  const originalResetOfflineStorage = LocalRepository.prototype.resetOfflineStorage;
+  const originalStorageDesc = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const originalNavigatorDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+
+  const suffix = Date.now();
+  const userA = `reset-race-a-${suffix}`;
+  const devA = `reset-dev-a-${suffix}`;
+  const userB = `reset-race-b-${suffix}`;
+  const devB = `reset-dev-b-${suffix}`;
+
+  t.after(() => {
+    localDb.init = originalDbInit;
+    LocalParsedDocumentRepository.prototype.listAll = originalListAll;
+    LocalRepository.prototype.getSyncState = originalGetSyncState;
+    LocalRepository.prototype.resetOfflineStorage = originalResetOfflineStorage;
+    activeRequestAdapter = originalAdapter;
+    releaseLocalAssetSyncQueue(userA, devA);
+    releaseLocalAssetSyncQueue(userB, devB);
+    disposePinia(pinia);
+    if (originalStorageDesc) Object.defineProperty(globalThis, 'localStorage', originalStorageDesc);
+    else delete globalThis.localStorage;
+    if (originalNavigatorDesc) Object.defineProperty(globalThis, 'navigator', originalNavigatorDesc);
+    else delete globalThis.navigator;
+  });
+
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (key) => storageMap.get(String(key)) ?? null,
+      setItem: (key, value) => storageMap.set(String(key), String(value)),
+      removeItem: (key) => storageMap.delete(String(key)),
+      clear: () => storageMap.clear(),
+      key: (index) => [...storageMap.keys()][index] ?? null,
+      get length() { return storageMap.size; },
+    },
+  });
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    get: () => ({ onLine: true }),
+  });
+
+  const pullCursorsSeen = [];
+  activeRequestAdapter = async (config) => {
+    if (config.url?.includes('/api/sync/snapshot/pages')) {
+      return axiosResponse(config, {
+        latestCursor: 'cur-snapshot',
+        resourceType: config.params?.resourceType ?? 'SUBJECT',
+        items: [],
+        nextCursor: null,
+        hasMore: false,
+      });
+    }
+    if (config.url?.includes('/api/sync/pull')) {
+      const requestedCursor = config.params?.cursor ?? null;
+      pullCursorsSeen.push(requestedCursor);
+      return axiosResponse(config, {
+        changes: [],
+        nextCursor: requestedCursor ?? 'cur-pulled',
+        hasMore: false,
+        resetRequired: false,
+      });
+    }
+    if (config.url?.includes('/api/sync/push')) {
+      return axiosResponse(config, { results: [], serverCursor: 'cur-pushed' });
+    }
+    return axiosResponse(config, { items: [], nextSeq: 0, hasMore: false });
+  };
+
+  setActivePinia(pinia);
+  const authStore = useAuthStore();
+  const syncStore = useSyncStore();
+
+  const repoA = await getLocalRepository(userA, devA);
+  await repoA.saveCursor('cur-user-a', false);
+
+  const repoB = await getLocalRepository(userB, devB);
+  await repoB.saveCursor('cur-user-b', false);
+  await repoB.upsert('SUBJECT', 'sub-b', {
+    id: 'sub-b',
+    name: 'B学科',
+    icon: 'book',
+    description: '',
+    version: 1,
+  }, { version: 1, syncStatus: 'synced' });
+
+  // Case 1: Logout while `getLocalRepository` inside `resetOfflineData` awaits
+  authStore.setSession({
+    user: { id: userA, email: 'user-a@example.test' },
+    tokens: { accessToken: 'tok-a', refreshToken: 'ref-a' },
+    sessionId: 'sess-a',
+    serverDeviceId: devA,
+  });
+  await syncStore.flushNow();
+  assert.equal(syncStore.cursor, 'cur-user-a');
+
+  let armLogoutOnDbInit = false;
+  let logoutOnDbInit = false;
+  let trackGetSyncState = false;
+  let getSyncStateCalls = 0;
+  let resetStorageCalls = 0;
+
+  LocalRepository.prototype.getSyncState = async function (...args) {
+    if (trackGetSyncState) getSyncStateCalls += 1;
+    return originalGetSyncState.apply(this, args);
+  };
+  LocalParsedDocumentRepository.prototype.listAll = async function (...args) {
+    const rows = await originalListAll.apply(this, args);
+    if (armLogoutOnDbInit) {
+      armLogoutOnDbInit = false;
+      logoutOnDbInit = true;
+    }
+    return rows;
+  };
+  localDb.init = async function (...args) {
+    if (logoutOnDbInit) {
+      logoutOnDbInit = false;
+      authStore.clearSession();
+    }
+    return originalDbInit.apply(this, args);
+  };
+  LocalRepository.prototype.resetOfflineStorage = async function (...args) {
+    resetStorageCalls += 1;
+    return originalResetOfflineStorage.apply(this, args);
+  };
+
+  armLogoutOnDbInit = true;
+  trackGetSyncState = true;
+  await syncStore.resetOfflineData();
+  trackGetSyncState = false;
+
+  assert.equal(resetStorageCalls, 0);
+  assert.equal(getSyncStateCalls, 0);
+  assert.equal(syncStore.cursor, null);
+  assert.equal(syncStore.resetRequired, false);
+
+  // Case 2: Switch session from userA to userB while `resetOfflineStorage` awaits
+  authStore.setSession({
+    user: { id: userA, email: 'user-a@example.test' },
+    tokens: { accessToken: 'tok-a', refreshToken: 'ref-a' },
+    sessionId: 'sess-a-2',
+    serverDeviceId: devA,
+  });
+  await syncStore.flushNow();
+
+  let switchToUserBInReset = true;
+  LocalRepository.prototype.resetOfflineStorage = async function (...args) {
+    await originalResetOfflineStorage.apply(this, args);
+    if (switchToUserBInReset) {
+      switchToUserBInReset = false;
+      authStore.setSession({
+        user: { id: userB, email: 'user-b@example.test' },
+        tokens: { accessToken: 'tok-b', refreshToken: 'ref-b' },
+        sessionId: 'sess-b',
+        serverDeviceId: devB,
+      });
+      await syncStore.flushNow();
+    }
+  };
+
+  await syncStore.resetOfflineData();
+  assert.equal(syncStore.cursor, 'cur-user-b');
+  assert.equal(syncStore.resetRequired, false);
+
+  pullCursorsSeen.length = 0;
+  await syncStore.flushNow();
+  assert.deepEqual(pullCursorsSeen, ['cur-user-b']);
+  const userBSubject = await (await getLocalRepository(userB, devB)).read('SUBJECT', 'sub-b');
+  assert.equal(userBSubject?.value?.name, 'B学科');
+});

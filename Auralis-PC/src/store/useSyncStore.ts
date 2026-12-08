@@ -299,19 +299,16 @@ export const useSyncStore = defineStore('sync', () => {
     return assetQueuePromise
   }
 
-  async function getRepository(scope?: StoreSyncScopeTicket): Promise<LocalRepository> {
-    const userId = scope?.userId ?? authStore.user?.id
-    const serverDeviceId = scope?.serverDeviceId ?? authStore.serverDeviceId
-    if (!userId || !serverDeviceId) throw new Error('Sync requires an authenticated user and device')
-    if (scope) requireCurrentSyncScope(scope)
-    const key = `${userId}:${serverDeviceId}`
+  async function getRepository(scope: StoreSyncScopeTicket): Promise<LocalRepository> {
+    requireCurrentSyncScope(scope)
+    const key = `${scope.userId}:${scope.serverDeviceId}`
     if (!repository || repositoryKey !== key) {
-      const nextRepository = await getLocalRepository(userId, serverDeviceId)
-      if (scope) requireCurrentSyncScope(scope)
+      const nextRepository = await getLocalRepository(scope.userId, scope.serverDeviceId)
+      requireCurrentSyncScope(scope)
       repository = nextRepository
       repositoryKey = key
       const state = await repository.getSyncState()
-      if (scope) requireCurrentSyncScope(scope)
+      requireCurrentSyncScope(scope)
       cursor.value = state.cursor
       resetRequired.value = state.resetRequired
     }
@@ -671,9 +668,12 @@ export const useSyncStore = defineStore('sync', () => {
 
         repository = null
         repositoryKey = null
-        const repositoryForSync = await getRepository()
+        const repositoryForSync = await getLocalRepository(userId, serverDeviceId)
         if (!isResetCurrent()) return
         await repositoryForSync.resetOfflineStorage()
+        if (!isResetCurrent()) return
+        repository = repositoryForSync
+        repositoryKey = `${userId}:${serverDeviceId}`
       })
       if (!isResetCurrent()) return
 

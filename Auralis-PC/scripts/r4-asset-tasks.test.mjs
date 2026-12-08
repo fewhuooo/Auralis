@@ -1152,3 +1152,99 @@ test('useAssetStore.upload rolls back native asset and skips enqueueSyncJob & re
     loader.deregister()
   }
 })
+
+test('useSourceStore.loadLocalSourceFiles re-reads SQLite instead of committing stale rows after concurrent deleteSourceFile', async () => {
+  const loader = registerTsHooks()
+  let cleanup = () => {}
+  try {
+    const { useAuthStore } = await import('../src/store/useAuthStore.ts')
+    const { useSourceStore } = await import('../src/store/useSourceStore.ts')
+    const { useSyncStore } = await import('../src/store/useSyncStore.ts')
+    const { getLocalRepository } = await import('../src/services/localDb.ts')
+
+    setActivePinia(createPinia())
+    const syncStore = useSyncStore()
+    const originalRequestBackgroundSync = syncStore.requestBackgroundSync
+    syncStore.requestBackgroundSync = () => {}
+
+    const auth = useAuthStore()
+    auth.setSession({
+      user: { id: 'source-reload-fence-user', username: 'reload-fence' },
+      tokens: { accessToken: 'access-token', refreshToken: 'refresh-token' },
+      sessionId: 'reload-fence-session',
+      serverDeviceId: 'source-reload-fence-device',
+    })
+
+    const repo = await getLocalRepository(auth.user.id, auth.serverDeviceId)
+    const originalList = repo.list
+    cleanup = () => {
+      repo.list = originalList
+      syncStore.requestBackgroundSync = originalRequestBackgroundSync
+      auth.clearSession()
+    }
+
+    await repo.upsert('SUBJECT', 'sub-math', {
+      id: 'sub-math',
+      name: '高等数学',
+      icon: 'math',
+      description: '',
+      version: 1,
+    }, { version: 1, syncStatus: 'synced' })
+    await repo.upsert('SOURCE', 'src-keep', {
+      id: 'src-keep',
+      subjectId: 'sub-math',
+      type: 'FILE',
+      title: '保留资料.pdf',
+      assetId: 'asset-keep',
+      outline: '[]',
+      ingestionStatus: 'READY',
+      ingestionRevision: 'rev-keep',
+      version: 1,
+      createdAt: '2026-11-20T08:00:00.000Z',
+      updatedAt: '2026-11-20T08:00:00.000Z',
+    }, { version: 1, syncStatus: 'synced' })
+    await repo.upsert('SOURCE', 'src-delete-race', {
+      id: 'src-delete-race',
+      subjectId: 'sub-math',
+      type: 'FILE',
+      title: '并发删除资料.pdf',
+      assetId: 'asset-delete-race',
+      outline: '[]',
+      ingestionStatus: 'READY',
+      ingestionRevision: 'rev-del',
+      version: 1,
+      createdAt: '2026-11-20T09:00:00.000Z',
+      updatedAt: '2026-11-20T09:00:00.000Z',
+    }, { version: 1, syncStatus: 'synced' })
+
+    const sourceStore = useSourceStore()
+    await sourceStore.loadLocalSourceFiles('sub-math')
+    assert.deepEqual(
+      sourceStore.activeSourceFiles.map((item) => item.id).sort(),
+      ['src-delete-race', 'src-keep'],
+    )
+
+    let sourceListCalls = 0
+    let triggerConcurrentDelete = true
+    repo.list = async function (type, options) {
+      if (type === 'SOURCE' && options?.includeDeleted === false) {
+        sourceListCalls += 1
+      }
+      const rows = await originalList.call(this, type, options)
+      if (triggerConcurrentDelete && type === 'SOURCE' && options?.includeDeleted === false) {
+        triggerConcurrentDelete = false
+        await sourceStore.deleteSourceFile('src-delete-race')
+      }
+      return rows
+    }
+
+    const loaded = await sourceStore.loadLocalSourceFiles('sub-math')
+    assert.equal(sourceListCalls, 2)
+    assert.deepEqual(loaded.map((item) => item.id), ['src-keep'])
+    assert.deepEqual(sourceStore.activeSourceFiles.map((item) => item.id), ['src-keep'])
+    assert.equal(sourceStore.sources.some((item) => item.id === 'src-delete-race'), false)
+  } finally {
+    cleanup()
+    loader.deregister()
+  }
+})

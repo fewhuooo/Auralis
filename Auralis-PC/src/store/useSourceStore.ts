@@ -330,16 +330,20 @@ export const useSourceStore = defineStore('source', () => {
     // Scope the visible projection immediately. This prevents the previous
     // subject from being rendered while the requested rows are being read.
     activeSourceFiles.value = sources.value.filter((source) => source.subjectId === subjectId)
-    const local = await readLocal(subjectId)
-    if (requestGeneration !== sourceLoadGeneration || activeSubjectId.value !== subjectId || authStore.loginGeneration !== generation) {
-      // A superseded route caller must not consume another subject's rows.
-      return []
+    while (true) {
+      const epoch = projectionEpoch
+      const local = await readLocal(subjectId)
+      if (requestGeneration !== sourceLoadGeneration || activeSubjectId.value !== subjectId || authStore.loginGeneration !== generation) {
+        // A superseded route caller must not consume another subject's rows.
+        return []
+      }
+      if (epoch !== projectionEpoch) continue
+      replaceSources([
+        ...sources.value.filter((source) => source.subjectId !== subjectId),
+        ...local,
+      ], subjectId)
+      return activeSourceFiles.value
     }
-    replaceSources([
-      ...sources.value.filter((source) => source.subjectId !== subjectId),
-      ...local,
-    ], subjectId)
-    return activeSourceFiles.value
   }
 
   function clearActiveSourceFiles(): void {
