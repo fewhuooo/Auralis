@@ -64,7 +64,7 @@ export interface LocalParsedDocumentCoordinatorOptions {
   }>
   packager?: LocalPackagerAdapter
   deleteLocalCache?: (cacheId: string) => Promise<void>
-  parserFactory: (record: LocalParsedDocumentRecord, file: File) => Promise<LocalParser> | LocalParser
+  parserFactory: (record: LocalParsedDocumentRecord, file: File, signal?: AbortSignal) => Promise<LocalParser> | LocalParser
   maxAutomaticRetries?: number
 }
 
@@ -79,6 +79,7 @@ export class LocalParsedDocumentCoordinator {
   private readonly active = new Map<string, Promise<LocalParsedDocumentRecord>>()
   private readonly activeSourceIds = new Map<string, string>()
   private readonly cancelled = new Set<string>()
+  private readonly activeControllers = new Map<string, AbortController>()
 
   constructor(options: LocalParsedDocumentCoordinatorOptions) {
     this.repository = options.repository
@@ -118,10 +119,12 @@ export class LocalParsedDocumentCoordinator {
 
   async cancel(localSourceId: string): Promise<void> {
     this.cancelled.add(localSourceId)
+    this.abortControllersForSource(localSourceId)
   }
 
   async cancelAndWait(localSourceId: string): Promise<void> {
     this.cancelled.add(localSourceId)
+    this.abortControllersForSource(localSourceId)
     const matchingTasks: Promise<LocalParsedDocumentRecord>[] = []
     for (const [key, task] of this.active.entries()) {
       if (this.activeSourceIds.get(key) === localSourceId) {
@@ -139,7 +142,18 @@ export class LocalParsedDocumentCoordinator {
     for (const localSourceId of this.activeSourceIds.values()) {
       this.cancelled.add(localSourceId)
     }
+    for (const controller of this.activeControllers.values()) {
+      controller.abort(new Error('DOCUMENT_CANCELLED'))
+    }
     await Promise.allSettled(tasks)
+  }
+
+  private abortControllersForSource(localSourceId: string): void {
+    for (const [key, sourceId] of this.activeSourceIds.entries()) {
+      if (sourceId === localSourceId) {
+        this.activeControllers.get(key)?.abort(new Error('DOCUMENT_CANCELLED'))
+      }
+    }
   }
 
   private assertNotCancelled(localSourceId: string): void {
@@ -219,10 +233,16 @@ export class LocalParsedDocumentCoordinator {
       })
     }
 
+    const key = `${input.localSourceId}:${input.localContentRevision}`
     let retries = record.attempt
 
     while (true) {
       let packageId: string | null = null
+      const attemptController = new AbortController()
+      this.activeControllers.set(key, attemptController)
+      if (this.cancelled.has(input.localSourceId)) {
+        attemptController.abort(new Error('DOCUMENT_CANCELLED'))
+      }
       try {
         this.assertNotCancelled(input.localSourceId)
 
@@ -270,7 +290,7 @@ export class LocalParsedDocumentCoordinator {
           ocrModelVersion: record.ocrModelVersion ?? null,
         })
 
-        const parser = await this.parserFactory(record, file)
+        const parser = await this.parserFactory(record, file, attemptController.signal)
         this.assertNotCancelled(input.localSourceId)
 
         await parser(
@@ -438,6 +458,10 @@ export class LocalParsedDocumentCoordinator {
           detail,
         )
         return record
+      } finally {
+        if (this.activeControllers.get(key) === attemptController) {
+          this.activeControllers.delete(key)
+        }
       }
     }
   }

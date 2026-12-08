@@ -453,7 +453,7 @@ export class DocumentProcessingRuntime {
     const localParsedCoordinator = new LocalParsedDocumentCoordinator({
       repository: localParsedRepo,
       localAssetService,
-      parserFactory: async (record, file) => this.createLocalParser(record, file),
+      parserFactory: async (record, file, signal) => this.createLocalParser(record, file, signal),
     })
 
     await this.ensureEncryptionReady(repository)

@@ -1102,3 +1102,96 @@ test('DocumentJobRunner.cancelAndWait aborts an in-flight blocked parser via Abo
   assert.equal(jobState.phase, 'FAILED_LOCAL')
   assert.equal(jobState.errorCode, 'DOCUMENT_CANCELLED')
 })
+
+test('LocalParsedDocumentCoordinator.cancelAndWait aborts an in-flight blocked parser via AbortSignal cleanly', async () => {
+  const { LocalParsedDocumentCoordinator } = await import('../src/services/documentProcessing/LocalParsedDocumentCoordinator.ts')
+  let recordState = null
+  const repository = {
+    userId: 'user-1',
+    serverDeviceId: 'dev-1',
+    async get(localSourceId, localContentRevision) {
+      return recordState && recordState.localSourceId === localSourceId && recordState.localContentRevision === localContentRevision
+        ? { ...recordState }
+        : null
+    },
+    async create(input) {
+      recordState = {
+        ...input,
+        phase: input.phase ?? 'QUEUED',
+        attempt: 0,
+        checkpointPage: 0,
+        checkpointOrdinal: 0,
+        checkpointJson: null,
+        localCacheId: null,
+        localReceipt: null,
+        serverCacheId: null,
+        serverReceipt: null,
+        safeErrorCode: null,
+        safeErrorDetail: null,
+        createdAt: '2026-12-08T00:00:00.000Z',
+        updatedAt: '2026-12-08T00:00:00.000Z',
+      }
+      return { ...recordState }
+    },
+    async updatePhase(_localSourceId, _localContentRevision, phase, options = {}) {
+      recordState = { ...recordState, phase, ...options }
+      return { ...recordState }
+    },
+    async markFailed(_localSourceId, _localContentRevision, safeErrorCode, safeErrorDetail) {
+      recordState = { ...recordState, phase: 'FAILED_LOCAL', safeErrorCode, safeErrorDetail }
+      return { ...recordState }
+    },
+  }
+
+  let parserStartedResolve
+  const parserStarted = new Promise(resolve => { parserStartedResolve = resolve })
+  let observedSignal = null
+  const abortedPackages = []
+  const sha = 'b'.repeat(64)
+
+  const coordinator = new LocalParsedDocumentCoordinator({
+    repository,
+    readAssetBytes: async () => ({
+      receipt: {
+        localAssetId: 'local-asset-1',
+        safeExtension: 'docx',
+        sizeBytes: 3,
+        sha256: sha,
+      },
+      bytes: new Uint8Array([1, 2, 3]),
+    }),
+    packager: {
+      async begin() { return 'local-pkg-abort-1' },
+      async append() {},
+      async finish() { throw new Error('unexpected finish') },
+      async abort(packageId) { abortedPackages.push(packageId) },
+    },
+    parserFactory: (_record, _file, signal) => async () => {
+      observedSignal = signal
+      parserStartedResolve()
+      await new Promise((_, reject) => {
+        if (signal?.aborted) reject(new Error('DOCUMENT_CANCELLED'))
+        else signal?.addEventListener('abort', () => reject(new Error('DOCUMENT_CANCELLED')), { once: true })
+      })
+    },
+  })
+
+  const runPromise = coordinator.coordinate({
+    localSourceId: 'local-src-abort',
+    localContentRevision: 'rev-1',
+    localAssetId: 'local-asset-1',
+    sourceAssetSha256: sha,
+    originalName: 'draft.docx',
+  })
+
+  await parserStarted
+  await Promise.race([
+    coordinator.cancelAndWait('local-src-abort'),
+    new Promise((_, reject) => setTimeout(() => reject(new Error('LOCAL_COORDINATOR_CANCEL_DEADLOCK')), 1000)),
+  ])
+  const finalRecord = await runPromise
+  assert.equal(observedSignal?.aborted, true)
+  assert.deepEqual(abortedPackages, ['local-pkg-abort-1'])
+  assert.equal(finalRecord.phase, 'FAILED_LOCAL')
+  assert.equal(finalRecord.safeErrorCode, 'DOCUMENT_CANCELLED')
+})
