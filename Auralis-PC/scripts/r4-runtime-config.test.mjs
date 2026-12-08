@@ -43,7 +43,7 @@ test('Vite ignores generated File Viewer assets during development HMR', async (
   const vite = await readFile(new URL('../vite.config.ts', import.meta.url), 'utf8')
   assert.match(vite, /import \* as vueCompiler from ['"]vue\/compiler-sfc['"]\s/)
   assert.match(vite, /vue\(\{\s*compiler:\s*vueCompiler\s*\}\)/)
-  assert.match(vite, /watch:\s*\{[\s\S]*ignored:\s*\[[\s\S]*\*\*\/public\/file-viewer\/\*\*/)
+  assert.match(vite, /watch:\s*\{[\s\S]*ignored:\s*\[[\s\S]*\*\*\/public\/file-viewer\/\*\*[\s\S]*\*\*\/src-tauri\/\*\*/)
 })
 
 test('debug Tauri logging does not fail when the application log file already exists', async () => {

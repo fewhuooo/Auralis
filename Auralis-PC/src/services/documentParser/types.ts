@@ -30,6 +30,7 @@ export interface ParserFile {
 export interface PdfPageSource {
   getText(): Promise<string>
   renderBitmap(): Promise<Uint8Array>
+  cleanup?(): void
 }
 
 export interface PdfDocumentSource {

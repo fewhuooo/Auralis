@@ -38,18 +38,26 @@ export async function openPdfDocument(bytes: Uint8Array): Promise<PdfDocumentSou
             width: viewport.width,
             height: viewport.height,
           })
-          const context = canvas.getContext('2d') as CanvasRenderingContext2D | null
-          if (!context) throw new Error('PDF_CANVAS_UNAVAILABLE')
-          await page.render({ canvas, canvasContext: context, viewport }).promise
-          return new Uint8Array(await new Promise<ArrayBuffer>((resolve, reject) => {
-            canvas.toBlob((blob) => {
-              if (!blob) {
-                reject(new Error('PDF_BITMAP_RENDER_FAILED'))
-                return
-              }
-              blob.arrayBuffer().then(resolve, reject)
-            }, 'image/png')
-          }))
+          try {
+            const context = canvas.getContext('2d') as CanvasRenderingContext2D | null
+            if (!context) throw new Error('PDF_CANVAS_UNAVAILABLE')
+            await page.render({ canvas, canvasContext: context, viewport }).promise
+            return new Uint8Array(await new Promise<ArrayBuffer>((resolve, reject) => {
+              canvas.toBlob((blob) => {
+                if (!blob) {
+                  reject(new Error('PDF_BITMAP_RENDER_FAILED'))
+                  return
+                }
+                blob.arrayBuffer().then(resolve, reject)
+              }, 'image/png')
+            }))
+          } finally {
+            canvas.width = 0
+            canvas.height = 0
+          }
+        },
+        cleanup() {
+          page.cleanup()
         },
       }
     },
@@ -84,9 +92,13 @@ export class PdfTextAdapter {
       throw new Error('PDF_PAGE_INVALID')
     }
     const page = await this.source.getPage(pageNumber)
-    const text = normalizeText(await page.getText())
-    const classification = this.classifier.classify(text)
-    if (classification === 'text') return { pageNumber, classification, text }
-    return { pageNumber, classification, text: '', bitmap: await page.renderBitmap() }
+    try {
+      const text = normalizeText(await page.getText())
+      const classification = this.classifier.classify(text)
+      if (classification === 'text') return { pageNumber, classification, text }
+      return { pageNumber, classification, text: '', bitmap: await page.renderBitmap() }
+    } finally {
+      page.cleanup?.()
+    }
   }
 }

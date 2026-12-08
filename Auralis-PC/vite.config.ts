@@ -98,11 +98,10 @@ export default defineConfig(({ mode }) => {
   server: {
     port: 5173,
     strictPort: false,
-    // File Viewer copies a large generated asset tree during dev startup. It
-    // is served as static runtime data and must not trigger Vue HMR while the
-    // plugin compiler is still being initialized.
+    // File Viewer copies a large generated asset tree during dev startup and
+    // Rust builds churn src-tauri/target; ignore both so Vite's watcher stays lean.
     watch: {
-      ignored: ['**/public/file-viewer/**'],
+      ignored: ['**/public/file-viewer/**', '**/src-tauri/**'],
     },
     proxy,
   },
