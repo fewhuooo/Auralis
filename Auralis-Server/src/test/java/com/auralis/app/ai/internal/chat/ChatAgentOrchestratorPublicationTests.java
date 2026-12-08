@@ -171,4 +171,50 @@ class ChatAgentOrchestratorPublicationTests {
                     .validatePublicationOwner(userId, conversationId, runId, attemptId, fence);
         }
     }
+
+    @Test
+    void postClaimSetupFailureSettlesAttemptInsteadOfStrandingActive() {
+        UUID userId = UUID.randomUUID();
+        UUID conversationId = UUID.randomUUID();
+        UUID runId = UUID.randomUUID();
+        UUID attemptId = UUID.randomUUID();
+        UUID userMessageId = UUID.randomUUID();
+        UUID replyId = UUID.randomUUID();
+        long fence = 2L;
+        ChatRunEntity run = new ChatRunEntity(runId, userId, conversationId, "req-corrupt", "hash-corrupt",
+                "{}", "turn", userMessageId, runId, fence);
+        run.pointToAttempt(attemptId, replyId);
+        ChatAttemptEntity attempt = new ChatAttemptEntity(attemptId, runId, userId, "req-corrupt", "hash-corrupt",
+                1, "worker-a", fence, replyId, "[]", "{invalid-json", Instant.now().plusSeconds(30));
+
+        ChatRuntimePersistenceService persistence = mock(ChatRuntimePersistenceService.class);
+        when(persistence.claim(userId, conversationId, runId, attemptId, fence))
+                .thenReturn(ChatRuntimePersistenceService.ClaimResult.CLAIMED);
+        when(persistence.finish(eq(userId), eq(conversationId), eq(runId), eq(attemptId), eq(fence), anyMap(),
+                eq("FAILED"), any(), any(), anyLong(), any(), anyString(), any()))
+                .thenReturn(new ChatRuntimePersistenceService.Terminal(run, attempt, replyId));
+
+        ChatAgentOrchestrator orchestrator = new ChatAgentOrchestrator(
+                persistence,
+                mock(ConversationService.class),
+                mock(MessageRepository.class),
+                mock(AiSettingsService.class),
+                mock(AiInvocationGateway.class),
+                mock(ChatAgentModelAdapterFactory.class),
+                ChatAgentProperties.defaults(),
+                mock(ChatReadTools.class),
+                mock(AiUsageQueryService.class),
+                new ObjectMapper(),
+                mock(AuralisProperties.class));
+        List<com.auralis.app.ai.ChatSseEnvelope> emitted = new ArrayList<>();
+
+        orchestrator.executeAdmission(userId,
+                new ChatRuntimePersistenceService.Admission(run, attempt, userMessageId, false),
+                "req-corrupt", null, emitted::add);
+
+        assertThat(orchestrator.isAttemptActive(attemptId)).isFalse();
+        assertThat(emitted).anySatisfy(event -> assertThat(event.event()).isEqualTo("run.failed"));
+        verify(persistence).finish(eq(userId), eq(conversationId), eq(runId), eq(attemptId), eq(fence), anyMap(),
+                eq("FAILED"), any(), any(), anyLong(), any(), anyString(), any());
+    }
 }

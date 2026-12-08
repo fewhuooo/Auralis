@@ -239,4 +239,77 @@ class ChatRuntimeRecoveryServiceTests {
 
         verify(persistenceMock).recoverAfterRestart(userId, okConvId, okRunId, okAttemptId);
     }
+
+    @Test
+    void scheduledReconciliationRecoversInactiveExpiredSameInstanceAttemptsAndSkipsActiveOnes() {
+        ChatAgentOrchestrator orchestrator = org.mockito.Mockito.mock(ChatAgentOrchestrator.class);
+        ChatRuntimePersistenceService persistenceMock = org.mockito.Mockito.mock(ChatRuntimePersistenceService.class);
+        when(persistenceMock.workerInstanceId()).thenReturn("node-b");
+
+        UUID activeRunId = UUID.randomUUID();
+        UUID activeAttemptId = UUID.randomUUID();
+        ChatAttemptEntity activeLocal = new ChatAttemptEntity(activeAttemptId, activeRunId, userId, "req-active",
+                "hash-active", 1, "node-b", 1L, UUID.randomUUID(), "[]", "[]", Instant.now().minusSeconds(10));
+
+        UUID orphanRunId = UUID.randomUUID();
+        UUID orphanAttemptId = UUID.randomUUID();
+        UUID orphanConvId = UUID.randomUUID();
+        ChatRunEntity orphanRun = new ChatRunEntity(orphanRunId, userId, orphanConvId, "req-orphan", "hash-orphan",
+                "{}", "turn", UUID.randomUUID(), UUID.randomUUID(), 1L);
+        ChatAttemptEntity orphanLocal = new ChatAttemptEntity(orphanAttemptId, orphanRunId, userId, "req-orphan",
+                "hash-orphan", 1, "node-b", 1L, UUID.randomUUID(), "[]", "[]", Instant.now().minusSeconds(10));
+
+        when(attempts.findExpiredForeignAttempts(any(), any(), org.mockito.ArgumentMatchers.eq("node-b"), any()))
+                .thenReturn(java.util.List.of());
+        when(attempts.findExpiredLocalAttempts(any(), any(), org.mockito.ArgumentMatchers.eq("node-b"), any()))
+                .thenReturn(java.util.List.of(activeLocal, orphanLocal));
+        when(orchestrator.isAttemptActive(activeAttemptId)).thenReturn(true);
+        when(orchestrator.isAttemptActive(orphanAttemptId)).thenReturn(false);
+        when(runs.findById(orphanRunId)).thenReturn(Optional.of(orphanRun));
+
+        ChatRuntimeRecoveryService service = new ChatRuntimeRecoveryService(attempts, runs, persistenceMock, orchestrator);
+        service.reconcileExpiredAttempts();
+
+        verify(persistenceMock, never()).recoverExpiredOrphanedLocalAttempt(any(), any(), org.mockito.ArgumentMatchers.eq(activeRunId),
+                org.mockito.ArgumentMatchers.eq(activeAttemptId));
+        verify(persistenceMock).recoverExpiredOrphanedLocalAttempt(userId, orphanConvId, orphanRunId, orphanAttemptId);
+
+        // Also verify real persistence settles expired same-instance RUNNING -> UNKNOWN and PENDING -> FAILED
+        ChatAttemptEntity expiredSameInstance = new ChatAttemptEntity(attemptId, runId, userId, "request-1", "hash", 1,
+                persistence.workerInstanceId(), conversation.getChatFence(), attempt.getAllocatedReplyMessageId(),
+                "[]", "[]", Instant.now().minusSeconds(1));
+        expiredSameInstance.markRunning();
+        doReturn(Optional.of(expiredSameInstance)).when(attempts).findForUpdate(attemptId, runId, userId);
+
+        persistence.recoverExpiredOrphanedLocalAttempt(userId, conversationId, runId, attemptId);
+
+        assertThat(expiredSameInstance.getStatus()).isEqualTo("UNKNOWN");
+        assertThat(expiredSameInstance.getSafeErrorCode()).isEqualTo("CHAT_WORKER_OWNERSHIP_UNKNOWN");
+        assertThat(run.getStatus()).isEqualTo("UNKNOWN");
+
+        // Also verify expired same-instance PENDING releases conversation activeChatRunId
+        UUID pendingConvId = UUID.randomUUID();
+        UUID pendingRunId = UUID.randomUUID();
+        UUID pendingAttemptId = UUID.randomUUID();
+        ConversationEntity pendingConv = new ConversationEntity(pendingConvId, userId, "Chat", null);
+        pendingConv.enableChatProtocolOne();
+        long pendingFence = pendingConv.reserveChatRun(pendingRunId);
+        ChatRunEntity pendingRun = new ChatRunEntity(pendingRunId, userId, pendingConvId, "req-p", "hash-p",
+                "{}", "turn", UUID.randomUUID(), UUID.randomUUID(), pendingFence);
+        ChatAttemptEntity pendingAttempt = new ChatAttemptEntity(pendingAttemptId, pendingRunId, userId, "req-p",
+                "hash-p", 1, persistence.workerInstanceId(), pendingFence, UUID.randomUUID(), "[]", "[]",
+                Instant.now().minusSeconds(1));
+        pendingRun.pointToAttempt(pendingAttemptId, pendingAttempt.getAllocatedReplyMessageId());
+        when(conversations.findForUpdateByIdAndUserIdAndDeletedAtIsNull(pendingConvId, userId))
+                .thenReturn(Optional.of(pendingConv));
+        when(runs.findForUpdate(pendingRunId, userId, pendingConvId)).thenReturn(Optional.of(pendingRun));
+        when(attempts.findForUpdate(pendingAttemptId, pendingRunId, userId)).thenReturn(Optional.of(pendingAttempt));
+        when(messages.existsById(pendingAttempt.getAllocatedReplyMessageId())).thenReturn(false);
+
+        persistence.recoverExpiredOrphanedLocalAttempt(userId, pendingConvId, pendingRunId, pendingAttemptId);
+
+        assertThat(pendingAttempt.getStatus()).isEqualTo("FAILED");
+        assertThat(pendingAttempt.getSafeErrorCode()).isEqualTo("CHAT_ATTEMPT_NOT_DISPATCHED");
+        assertThat(pendingConv.getActiveChatRunId()).isNull();
+    }
 }

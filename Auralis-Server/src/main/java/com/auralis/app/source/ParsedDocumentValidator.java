@@ -265,7 +265,9 @@ public final class ParsedDocumentValidator {
     }
 
     private String normalizeText(String value) {
-        return Normalizer.normalize(value.replace("\r\n", "\n").replace('\r', '\n'), Normalizer.Form.NFC);
+        return Normalizer.normalize(
+                value.replace("\u0000", "").replace("\r\n", "\n").replace('\r', '\n'),
+                Normalizer.Form.NFC);
     }
 
     private void requireToken(JsonToken actual, JsonToken expected, String detail) {

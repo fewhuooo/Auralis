@@ -121,7 +121,7 @@ public class UrlSourceFetcher {
                 }
                 output.write(buffer, 0, count);
             }
-            String text = output.toString(StandardCharsets.UTF_8);
+            String text = output.toString(StandardCharsets.UTF_8).replace("\u0000", "");
             if (text.isBlank()) {
                 throw new DomainException("INGESTION_FAILED", "URL response is empty");
             }

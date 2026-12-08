@@ -27,6 +27,11 @@ public interface ChatAttemptRepository extends JpaRepository<ChatAttemptEntity, 
     List<ChatAttemptEntity> findExpiredForeignAttempts(@Param("statuses") List<String> statuses,
             @Param("now") java.time.Instant now, @Param("workerInstanceId") String workerInstanceId,
             Pageable pageable);
+    @Query("select a from ChatAttemptEntity a where a.status in :statuses and a.deadlineAt <= :now "
+            + "and a.workerInstanceId = :workerInstanceId order by a.deadlineAt asc, a.id asc")
+    List<ChatAttemptEntity> findExpiredLocalAttempts(@Param("statuses") List<String> statuses,
+            @Param("now") java.time.Instant now, @Param("workerInstanceId") String workerInstanceId,
+            Pageable pageable);
     Optional<ChatAttemptEntity> findTopByRunIdOrderByAttemptNoDesc(UUID runId);
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select a from ChatAttemptEntity a where a.id = :id and a.runId = :runId and a.userId = :userId")

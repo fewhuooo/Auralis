@@ -107,6 +107,7 @@ public class ChatAgentOrchestrator {
     private final ChatCitationProjector citationProjector;
     private final ChatRawContentCapture rawContentCapture;
     private final ConcurrentHashMap<UUID, OverviewCancellation> cancellations = new ConcurrentHashMap<>();
+    private final Set<UUID> activeAttempts = ConcurrentHashMap.newKeySet();
 
     public ChatAgentOrchestrator(ChatRuntimePersistenceService persistence, ConversationService conversations,
             MessageRepository messages, AiSettingsService settings, AiInvocationGateway gateway,
@@ -198,26 +199,12 @@ public class ChatAgentOrchestrator {
             }
             return;
         }
-        // Admission persisted the immutable deadline. A delayed SSE/body dispatch must not
-        // silently grant this attempt a fresh budget window.
-        Instant deadline = attempt.getDeadlineAt();
-        long remainingDeadlineMillis = Math.max(0, Duration.between(Instant.now(), deadline).toMillis());
-        ScheduledFuture<?> deadlineTask = DEADLINES.schedule(
-                () -> cancellation.cancel(OverviewCancellation.Reason.DEADLINE),
-                remainingDeadlineMillis, TimeUnit.MILLISECONDS);
-        ScheduledFuture<?> cancelPollTask = DEADLINES.scheduleAtFixedRate(() -> {
-            try {
-                if (persistence.cancellationRequested(userId, run.getId(), attemptId)
-                        || !persistence.executionOwner(userId, conversationId, run.getId(), attemptId, ownerFence)) {
-                    cancellation.cancel(OverviewCancellation.Reason.NO_INTEREST);
-                }
-            } catch (RuntimeException unavailable) {
-                cancellation.cancel(OverviewCancellation.Reason.NO_INTEREST);
-            }
-        }, 250, 250, TimeUnit.MILLISECONDS);
+        activeAttempts.add(attemptId);
+        ScheduledFuture<?> deadlineTask = null;
+        ScheduledFuture<?> cancelPollTask = null;
         List<Map<String, Object>> parts = new ArrayList<>();
         List<Map<String, Object>> toolTrace = new ArrayList<>();
-        List<ChatToolEvidence> privateToolEvidence = new ArrayList<>(evidenceCodec.decode(attempt.getPrivateToolEvidenceJson()));
+        List<ChatToolEvidence> privateToolEvidence = new ArrayList<>();
         List<DisplayBlockState> displayBlocks = new ArrayList<>();
         AtomicLong uncheckpointedBytes = new AtomicLong();
         AtomicReference<Instant> lastCheckpoint = new AtomicReference<>(Instant.now());
@@ -235,9 +222,29 @@ public class ChatAgentOrchestrator {
         java.util.concurrent.atomic.AtomicBoolean readyBusinessCommitted = new java.util.concurrent.atomic.AtomicBoolean();
         String safeError = null;
         String terminalStatus = "COMPLETED";
-        ChatRawContentCapture.AttemptCapture rawAttemptCapture = rawContentCapture == null
-                ? null : rawContentCapture.beginAttempt(run.getId(), attemptId);
+        ChatRawContentCapture.AttemptCapture rawAttemptCapture = null;
         try {
+        try {
+            // Admission persisted the immutable deadline. A delayed SSE/body dispatch must not
+            // silently grant this attempt a fresh budget window.
+            Instant deadline = attempt.getDeadlineAt();
+            long remainingDeadlineMillis = Math.max(0, Duration.between(Instant.now(), deadline).toMillis());
+            deadlineTask = DEADLINES.schedule(
+                    () -> cancellation.cancel(OverviewCancellation.Reason.DEADLINE),
+                    remainingDeadlineMillis, TimeUnit.MILLISECONDS);
+            cancelPollTask = DEADLINES.scheduleAtFixedRate(() -> {
+                try {
+                    if (persistence.cancellationRequested(userId, run.getId(), attemptId)
+                            || !persistence.executionOwner(userId, conversationId, run.getId(), attemptId, ownerFence)) {
+                        cancellation.cancel(OverviewCancellation.Reason.NO_INTEREST);
+                    }
+                } catch (RuntimeException unavailable) {
+                    cancellation.cancel(OverviewCancellation.Reason.NO_INTEREST);
+                }
+            }, 250, 250, TimeUnit.MILLISECONDS);
+            privateToolEvidence.addAll(evidenceCodec.decode(attempt.getPrivateToolEvidenceJson()));
+            rawAttemptCapture = rawContentCapture == null
+                    ? null : rawContentCapture.beginAttempt(run.getId(), attemptId);
             ChatRunContext runContext = buildRunContext(userId, run, admission, initialCommand);
             ChatRuntimePersistenceService.ExecutionProfile savedProfile = persistence.executionProfile(
                     userId, conversationId, run.getId());
@@ -822,8 +829,8 @@ public class ChatAgentOrchestrator {
                     }
                 });
             }
-            deadlineTask.cancel(false);
-            cancelPollTask.cancel(false);
+            if (deadlineTask != null) deadlineTask.cancel(false);
+            if (cancelPollTask != null) cancelPollTask.cancel(false);
             try {
                 if (adapter != null) adapter.close();
                 else if (scope != null && !scopeOwnedByAdapter) scope.close();
@@ -863,6 +870,13 @@ public class ChatAgentOrchestrator {
         } catch (DomainException lostFence) {
             // A stale worker cannot publish a terminal message or release another owner's slot.
         }
+        } finally {
+            activeAttempts.remove(attemptId);
+        }
+    }
+
+    public boolean isAttemptActive(UUID attemptId) {
+        return attemptId != null && activeAttempts.contains(attemptId);
     }
 
     public ChatRunStatusView status(UUID userId, UUID conversationId, UUID runId) {

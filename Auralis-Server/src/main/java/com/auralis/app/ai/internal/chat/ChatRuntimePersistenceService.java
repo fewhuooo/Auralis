@@ -428,6 +428,16 @@ public class ChatRuntimePersistenceService {
 
     @Transactional
     public void recoverAfterRestart(UUID userId, UUID conversationId, UUID runId, UUID attemptId) {
+        settleExpiredAttempt(userId, conversationId, runId, attemptId, false);
+    }
+
+    @Transactional
+    public void recoverExpiredOrphanedLocalAttempt(UUID userId, UUID conversationId, UUID runId, UUID attemptId) {
+        settleExpiredAttempt(userId, conversationId, runId, attemptId, true);
+    }
+
+    private void settleExpiredAttempt(UUID userId, UUID conversationId, UUID runId, UUID attemptId,
+            boolean sameInstanceOnly) {
         ConversationEntity conversation = conversations.findForUpdateByIdAndUserIdAndDeletedAtIsNull(conversationId, userId)
                 .orElseGet(() -> conversations.findForUpdateByIdAndUserId(conversationId, userId).orElse(null));
         if (conversation == null) {
@@ -440,7 +450,8 @@ public class ChatRuntimePersistenceService {
         ChatRunEntity run = lockRun(runId, userId, conversationId);
         ChatAttemptEntity attempt = lockAttempt(attemptId, runId, userId);
         if (!runId.equals(conversation.getActiveChatRunId()) || !run.getCurrentAttemptId().equals(attemptId)) return;
-        if (workerInstanceId.equals(attempt.getWorkerInstanceId()) || attempt.getDeadlineAt().isAfter(Instant.now())) return;
+        boolean sameInstance = workerInstanceId.equals(attempt.getWorkerInstanceId());
+        if (sameInstance != sameInstanceOnly || attempt.getDeadlineAt().isAfter(Instant.now())) return;
         if (hasCommittedActivity(attemptId, runId, userId)) {
             settleCommittedActivity(conversation, run, attempt);
             conversations.saveAndFlush(conversation);
@@ -452,8 +463,7 @@ public class ChatRuntimePersistenceService {
             conversations.saveAndFlush(conversation);
             return;
         }
-        if (("RUNNING".equals(attempt.getStatus()) || "CANCEL_REQUESTED".equals(attempt.getStatus()))
-                && !workerInstanceId.equals(attempt.getWorkerInstanceId())) {
+        if ("RUNNING".equals(attempt.getStatus()) || "CANCEL_REQUESTED".equals(attempt.getStatus())) {
             conversation.fenceUnknownChatRun(runId);
             run.markUnknown();
             attempt.markUnknown();

@@ -159,4 +159,47 @@ class AiIngestionTests {
             server.stop(0);
         }
     }
+
+    @Test
+    void stripsNulBytesInTextChunkerAndUrlFetcherAndRejectsNulOnlyContent() throws Exception {
+        List<TextChunk> chunks = new TextChunker(50, 0).chunk("abc\u0000def");
+        assertThat(chunks).extracting(TextChunk::content).containsExactly("abcdef");
+        assertThatThrownBy(() -> new TextChunker(10, 3).chunk("\u0000 \u0000"))
+                .isInstanceOf(IllegalArgumentException.class);
+
+        server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        server.createContext("/with-nul", exchange -> {
+            byte[] body = "hello\u0000world".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, body.length);
+            try (var output = exchange.getResponseBody()) {
+                output.write(body);
+            }
+        });
+        server.createContext("/only-nul", exchange -> {
+            byte[] body = "\u0000\u0000".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, body.length);
+            try (var output = exchange.getResponseBody()) {
+                output.write(body);
+            }
+        });
+        server.start();
+
+        AuralisProperties properties = mock(AuralisProperties.class);
+        AuralisProperties.Ai ai = mock(AuralisProperties.Ai.class);
+        when(properties.ai()).thenReturn(ai);
+        when(ai.urlMaxRedirects()).thenReturn(2);
+        when(ai.urlConnectTimeoutMillis()).thenReturn(1000L);
+        when(ai.urlReadTimeoutMillis()).thenReturn(1000L);
+        when(ai.ingestionMaxBytes()).thenReturn(1024L);
+        UrlSecurityPolicy policy = mock(UrlSecurityPolicy.class);
+        when(policy.validate(any(URI.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        when(policy.resolvePublicAddresses(any(URI.class)))
+                .thenReturn(List.of(InetAddress.getLoopbackAddress()));
+
+        UrlSourceFetcher fetcher = new UrlSourceFetcher(properties, policy);
+        String fetched = fetcher.fetch("http://127.0.0.1:" + server.getAddress().getPort() + "/with-nul");
+        assertThat(fetched).isEqualTo("helloworld");
+        assertThatThrownBy(() -> fetcher.fetch("http://127.0.0.1:" + server.getAddress().getPort() + "/only-nul"))
+                .isInstanceOf(com.auralis.app.shared.error.DomainException.class);
+    }
 }

@@ -22,10 +22,11 @@ public class TextChunker {
     }
 
     public List<TextChunk> chunk(String text) {
-        if (text == null || text.isBlank()) {
+        String sanitized = text == null ? null : text.replace("\u0000", "");
+        if (sanitized == null || sanitized.isBlank()) {
             throw new IllegalArgumentException("Text must not be blank");
         }
-        String normalized = text.trim();
+        String normalized = sanitized.trim();
         List<Line> lines = lines(normalized);
         List<ProtectedBlock> protectedBlocks = protectedBlocks(lines, maxChars);
         List<TextChunk> chunks = new ArrayList<>();

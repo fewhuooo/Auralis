@@ -147,6 +147,36 @@ class ParsedDocumentValidatorTests {
                 .hasMessageContaining("payloadSha256");
     }
 
+    @Test
+    void stripsNulBytesBeforeNormalizationAndRejectsNulOnlyBlocks() throws Exception {
+        String sanitizedExpected = "helloworld";
+        String jsonWithNul = "{\"schemaVersion\":1,\"sourceId\":\"" + SOURCE_ID
+                + "\",\"ingestionRevision\":\"" + REVISION
+                + "\",\"sourceAssetSha256\":\"" + ASSET_SHA
+                + "\",\"parser\":{\"id\":\"pdfjs\",\"version\":\"1\",\"normalizationVersion\":\"1\",\"ocrModelVersion\":null},"
+                + "\"blocks\":[{\"ordinal\":0,\"kind\":\"paragraph\",\"text\":\"hello\\u0000world\"}],"
+                + "\"characterCount\":" + sanitizedExpected.length()
+                + ",\"plainTextSha256\":\"" + sha256(sanitizedExpected + "\n") + "\"}";
+        byte[] gzip = gzip(jsonWithNul);
+
+        ParsedDocumentValidator.ValidatedParsedDocument validated = validator.validate(
+                new ByteArrayInputStream(gzip), metadata(gzip, 64_000, 100));
+        assertThat(validated.blocks()).singleElement()
+                .extracting(ParsedDocumentValidator.ValidatedBlock::text)
+                .isEqualTo("helloworld");
+
+        byte[] nulOnlyGzip = gzip("{\"schemaVersion\":1,\"sourceId\":\"" + SOURCE_ID
+                + "\",\"ingestionRevision\":\"" + REVISION
+                + "\",\"sourceAssetSha256\":\"" + ASSET_SHA
+                + "\",\"parser\":{\"id\":\"pdfjs\",\"version\":\"1\",\"normalizationVersion\":\"1\",\"ocrModelVersion\":null},"
+                + "\"blocks\":[{\"ordinal\":0,\"kind\":\"paragraph\",\"text\":\"\\u0000\\u0000\"}],"
+                + "\"characterCount\":0,\"plainTextSha256\":\"" + sha256("\n") + "\"}");
+        assertThatThrownBy(() -> validator.validate(
+                new ByteArrayInputStream(nulOnlyGzip), metadata(nulOnlyGzip, 64_000, 100)))
+                .isInstanceOf(DomainException.class)
+                .hasMessageContaining("blank");
+    }
+
     private ParsedDocumentValidator.Metadata metadata(byte[] gzip, long maxUncompressed, int maxRatio) throws Exception {
         return new ParsedDocumentValidator.Metadata(
                 SOURCE_ID, REVISION, ASSET_SHA, sha256(gzip), gzip.length,
