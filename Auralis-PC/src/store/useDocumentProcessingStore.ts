@@ -8,6 +8,7 @@ interface DocumentSourceScheduler {
   resume(sourceIds: string[]): Promise<unknown>
   retry(jobId: string): Promise<unknown>
   resumePausedDraft(sourceId: string): Promise<unknown>
+  cancel?(jobId: string): Promise<void>
 }
 
 export interface LocalOcrPageProgress {
@@ -290,6 +291,10 @@ export const useDocumentProcessingStore = defineStore('document-processing', () 
   }
 
   async function cancel(jobId: string): Promise<void> {
+    if (schedulerRef.value?.cancel) {
+      await schedulerRef.value.cancel(jobId)
+      return
+    }
     if (!runnerRef.value) throw new Error('DOCUMENT_JOB_RUNNER_UNAVAILABLE')
     await runnerRef.value.cancel(jobId)
   }

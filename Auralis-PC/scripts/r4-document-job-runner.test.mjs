@@ -482,3 +482,31 @@ test('DocumentJobRunner.cancel awaits in-flight parser unwind, invokes packager.
   assert.equal(cancelledJob.phase, phases.FAILED_LOCAL)
   assert.equal(cancelledJob.errorCode, 'DOCUMENT_CANCELLED')
 })
+
+test('cancelling an idle PAUSED_NETWORK job does not leave a stale cancelled tombstone blocking subsequent start', async () => {
+  const repository = new FakeRepository([
+    job('job-idle-cancel', { phase: phases.PAUSED_NETWORK, attempt: 1, errorCode: 'NETWORK_OFFLINE' }),
+  ])
+  let parseCount = 0
+  const runner = new DocumentJobRunner({
+    repository,
+    packager: packageAdapter(),
+    parserFactory: async () => async (sink) => {
+      parseCount += 1
+      await sink({ ordinal: 0, kind: 'paragraph', text: 'retried after idle cancel' })
+    },
+  })
+
+  await runner.cancel('job-idle-cancel')
+  const cancelled = await repository.get('job-idle-cancel')
+  assert.equal(cancelled.phase, phases.FAILED_LOCAL)
+  assert.equal(cancelled.errorCode, 'DOCUMENT_CANCELLED')
+
+  await repository.transition('job-idle-cancel', phases.QUEUED, { attempt: 0, errorCode: null, errorDetail: null })
+  await runner.start('job-idle-cancel', packageMetadata())
+
+  const retried = await repository.get('job-idle-cancel')
+  assert.equal(parseCount, 1)
+  assert.equal(retried.phase, phases.PACKAGING)
+  assert.equal(retried.payloadReceipt?.cacheId, 'cache-1')
+})

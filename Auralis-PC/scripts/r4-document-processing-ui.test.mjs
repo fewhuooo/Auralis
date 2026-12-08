@@ -732,3 +732,27 @@ test('DocumentProcessingCenter polling gates idle/failed states, hidden tabs, in
   t.mock.timers.tick(6000)
   assert.equal(storeRefreshCalls, 4)
 })
+
+test('DocumentProcessingStore.cancel routes through scheduler.cancel when attached and falls back to runner.cancel', async () => {
+  setActivePinia(createPinia())
+  const store = useDocumentProcessingStore()
+  const calls = []
+  store.attachRunner({
+    list: async () => [],
+    cancel: async (jobId) => { calls.push(`runner.cancel:${jobId}`) },
+  })
+  store.attachScheduler({
+    schedule: async () => ({ status: 'SKIPPED' }),
+    resume: async () => [],
+    retry: async () => ({ status: 'SKIPPED' }),
+    resumePausedDraft: async () => ({ status: 'SKIPPED' }),
+    cancel: async (jobId) => { calls.push(`scheduler.cancel:${jobId}`) },
+  })
+
+  await store.cancel('job-sched')
+  assert.deepEqual(calls, ['scheduler.cancel:job-sched'])
+
+  store.attachScheduler(null)
+  await store.cancel('job-runner')
+  assert.deepEqual(calls, ['scheduler.cancel:job-sched', 'runner.cancel:job-runner'])
+})

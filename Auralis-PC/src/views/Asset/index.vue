@@ -2120,7 +2120,7 @@ async function runCtxReparse(file: SourceFileModel) {
       scheduleResult = await docStore.resumePausedDraft(file.id)
     } else {
       const localJob = relevantProcessingJobs.value.find((job) => job.sourceId === file.id)
-      if (localJob && (localJob.phase === 'FAILED_LOCAL' || localJob.phase === 'PAUSED_NETWORK')) {
+      if (localJob && (localJob.phase === 'FAILED_LOCAL' || localJob.phase === 'FAILED_SERVER' || localJob.phase === 'PAUSED_NETWORK')) {
         scheduleResult = await docStore.retry(localJob.jobId)
       } else if (file.ingestionStatus === 'AWAITING_CLIENT') {
         scheduleResult = await sourceStore.resumeDocumentProcessing(file.id)

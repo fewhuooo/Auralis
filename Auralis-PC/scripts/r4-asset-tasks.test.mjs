@@ -989,6 +989,13 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
     assert.equal(notifications.at(-1).type, 'error')
     nextDocRetryResult = { status: 'STARTED' }
 
+    mockDocJobs.value = [
+      { jobId: 'j-server-fail', sourceId: 'file-awaiting-active', phase: 'FAILED_SERVER', ingestionRevision: 'rev-await' },
+    ]
+    await ctrl.runCtxReparse(awaitingActiveFile)
+    assert.deepEqual(docRetryCalls, ['j-awaiting-fail', 'j-awaiting-fail', 'j-server-fail'])
+    assert.equal(notifications.at(-1).type, 'success')
+
     // Dot polling activates on active local/server jobs for non-READY sources and ignores READY sources (A-F6)
     const savedStatuses = mockSources.value.map((item) => [item, item.ingestionStatus])
     for (const item of mockSources.value) item.ingestionStatus = 'READY'

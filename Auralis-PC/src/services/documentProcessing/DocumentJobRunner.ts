@@ -169,12 +169,18 @@ export class DocumentJobRunner {
   async cancel(jobId: string): Promise<void> {
     this.cancelled.add(jobId)
     this.activeControllers.get(jobId)?.abort(new Error('DOCUMENT_CANCELLED'))
-    const job = await this.repository.get(jobId)
-    if (job && !['READY', 'FAILED_LOCAL', 'FAILED_SERVER'].includes(job.phase)) {
-      await this.repository.transition(jobId, 'FAILED_LOCAL', {
-        errorCode: 'DOCUMENT_CANCELLED',
-        errorDetail: 'Cancelled by the user',
-      })
+    try {
+      const job = await this.repository.get(jobId)
+      if (job && !['READY', 'FAILED_LOCAL', 'FAILED_SERVER'].includes(job.phase)) {
+        await this.repository.transition(jobId, 'FAILED_LOCAL', {
+          errorCode: 'DOCUMENT_CANCELLED',
+          errorDetail: 'Cancelled by the user',
+        })
+      }
+    } finally {
+      if (!this.active.has(jobId)) {
+        this.cancelled.delete(jobId)
+      }
     }
   }
 

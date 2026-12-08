@@ -159,14 +159,20 @@ export class ParsedDocumentUploadCoordinator {
 
   async cancel(jobId: string): Promise<void> {
     this.cancelled.add(jobId)
-    const running = this.active.get(jobId)
-    if (!running) {
-      await this.cancelPut(jobId).catch(() => undefined)
-      return
+    try {
+      const running = this.active.get(jobId)
+      if (!running) {
+        await this.cancelPut(jobId).catch(() => undefined)
+        return
+      }
+      await awaitWithPeriodicCancel(running, (isRetry) =>
+        (!isRetry || this.activePutJobs.has(jobId) ? this.cancelPut(jobId) : Promise.resolve()),
+      )
+    } finally {
+      if (!this.active.has(jobId)) {
+        this.cancelled.delete(jobId)
+      }
     }
-    await awaitWithPeriodicCancel(running, (isRetry) =>
-      (!isRetry || this.activePutJobs.has(jobId) ? this.cancelPut(jobId) : Promise.resolve()),
-    )
   }
 
   async cancelAllActive(): Promise<void> {

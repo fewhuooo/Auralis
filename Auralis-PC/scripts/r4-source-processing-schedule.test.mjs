@@ -1016,3 +1016,118 @@ test('useSourceStore fences scheduleAwaitingClientDocuments overview triggers an
     authStore.clearSession()
   }
 })
+
+test('SourceJobScheduler.cancel aborts active uploads, clears idle cancel state, and allows scheduler.retry to reach READY', async () => {
+  const { DocumentJobRunner } = await import('../src/services/documentProcessing/DocumentJobRunner.ts')
+  const { ParsedDocumentUploadCoordinator } = await import('../src/services/documentProcessing/ParsedDocumentUploadCoordinator.ts')
+
+  const sql = await createTestSqlDatabase()
+  try {
+    const repository = new DocumentProcessingJobRepository('user-1', 'device-1', { sql })
+    const initialJob = await repository.create({
+      jobId: 'job-cancel-upload',
+      sourceId: 'src-cancel-1',
+      ingestionRevision: 'rev-1',
+    })
+    let allowSecondUpload = false
+    let uploadStarted
+    let releaseUpload
+    const waitUploadStarted = new Promise((resolve) => { uploadStarted = resolve })
+    const blockedUpload = new Promise((resolve) => { releaseUpload = resolve })
+    let uploadCancelled = 0
+    const serverStatus = { 'src-cancel-1': 'AWAITING_CLIENT', 'src-cancel-paused': 'AWAITING_CLIENT' }
+
+    const runner = new DocumentJobRunner({
+      repository,
+      packager: {
+        async begin() { return 'pkg-1' },
+        async append() {},
+        async finish() { return { ...receipt } },
+        async abort() {},
+      },
+      parserFactory: async () => async (sink) => {
+        await sink({ ordinal: 0, kind: 'paragraph', text: 'parsed body' })
+      },
+    })
+    const upload = new ParsedDocumentUploadCoordinator({
+      repository,
+      api: {
+        async createParsedDocumentUploadIntent() {
+          return { parsedDocumentId: 'pd-1', uploadUrl: 'https://upload.example/put', headers: {} }
+        },
+        async completeParsedDocument(sourceId) {
+          serverStatus[sourceId] = 'READY'
+          return { parsedDocumentId: 'pd-1', status: 'ACCEPTED', generation: 1, ingestionJobId: 'ing-1' }
+        },
+      },
+      put: {
+        async put() {
+          if (!allowSecondUpload) {
+            uploadStarted()
+            await blockedUpload
+            throw new Error('DOCUMENT_UPLOAD_CANCELLED')
+          }
+          return { bytesSent: receipt.payloadBytes, payloadSha256: receipt.payloadSha256 }
+        },
+      },
+      cancelPut: async () => {
+        uploadCancelled += 1
+        releaseUpload?.()
+      },
+    })
+
+    const parserInputs = new Map()
+    const scheduler = new SourceJobScheduler({
+      repository,
+      sourceApi: {
+        async get(sourceId) {
+          return source({ id: sourceId, ingestionRevision: 'rev-1', ingestionStatus: serverStatus[sourceId] })
+        },
+      },
+      upload,
+      downloadAsset: async () => ({ file: { name: 'a.pdf', size: 1 } }),
+      hashFile: async () => 'f'.repeat(64),
+      prepareInput: async (j, _src, file) => { parserInputs.set(j.jobId, file) },
+      runJob: async (jobId, metadata) => runner.start(jobId, metadata),
+      cancelJob: (jobId) => runner.cancelAndWait(jobId),
+      discardPreparedInput: (jobId) => { parserInputs.delete(jobId) },
+    })
+
+    const firstSchedule = scheduler.schedule('src-cancel-1')
+    await waitUploadStarted
+    await scheduler.cancel(initialJob.jobId)
+    const cancelledResult = await firstSchedule
+    assert.equal(uploadCancelled, 1)
+    assert.equal(cancelledResult.status, 'FAILED_LOCAL')
+    assert.equal(cancelledResult.reason, 'DOCUMENT_CANCELLED')
+    const afterCancel = await repository.get(initialJob.jobId)
+    assert.equal(afterCancel.phase, 'FAILED_LOCAL')
+    assert.equal(afterCancel.errorCode, 'DOCUMENT_CANCELLED')
+
+    allowSecondUpload = true
+    const retried = await scheduler.retry(initialJob.jobId)
+    assert.equal(retried.status, 'READY')
+    assert.equal((await repository.get(initialJob.jobId)).phase, 'READY')
+
+    // Cancelling an idle PAUSED_NETWORK job must also leave runner/upload clean so retry parses & reaches READY
+    await repository.create({
+      jobId: 'job-cancel-paused',
+      sourceId: 'src-cancel-paused',
+      ingestionRevision: 'rev-1',
+    })
+    await repository.transition('job-cancel-paused', 'PAUSED_NETWORK', {
+      errorCode: 'NETWORK_OFFLINE',
+      errorDetail: 'offline',
+    })
+    await scheduler.cancel('job-cancel-paused')
+    const cancelledPaused = await repository.get('job-cancel-paused')
+    assert.equal(cancelledPaused.phase, 'FAILED_LOCAL')
+    assert.equal(cancelledPaused.errorCode, 'DOCUMENT_CANCELLED')
+
+    const retriedPaused = await scheduler.retry('job-cancel-paused')
+    assert.equal(retriedPaused.status, 'READY')
+    assert.equal((await repository.get('job-cancel-paused')).phase, 'READY')
+  } finally {
+    sql.close()
+  }
+})

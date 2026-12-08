@@ -133,6 +133,10 @@ function validatedJobCacheId(job: DocumentProcessingJob): string | null {
   return validatedDocumentCacheId(job.payloadCacheId, job.payloadReceipt?.cacheId)
 }
 
+function isUploadCancelledError(error: unknown): boolean {
+  return error instanceof Error && error.message === 'DOCUMENT_UPLOAD_CANCELLED'
+}
+
 export class SourceJobScheduler {
   private readonly repository: JobRepository
   private readonly sourceApi: SourceApi
@@ -158,6 +162,7 @@ export class SourceJobScheduler {
   private readonly activeResumes = new Set<Promise<SourceScheduleResult[]>>()
   private readonly discardedSources = new Set<string>()
   private readonly sourceNotFoundSources = new Set<string>()
+  private readonly cancelledJobs = new Set<string>()
   private stopped = false
 
   constructor(options: SourceJobSchedulerOptions) {
@@ -225,12 +230,37 @@ export class SourceJobScheduler {
    */
   async retry(jobId: string): Promise<SourceScheduleResult> {
     if (this.stopped) return STOPPED_RESULT
+    this.cancelledJobs.delete(jobId)
     const job = await this.repository.get(jobId)
     if (this.stopped) return STOPPED_RESULT
     if (!job || !['FAILED_LOCAL', 'FAILED_SERVER', 'PAUSED_NETWORK'].includes(job.phase)) {
       return { status: job?.phase === 'READY' ? 'READY' : 'SKIPPED', jobId, reason: 'JOB_NOT_RETRYABLE' }
     }
     return this.schedule(job.sourceId, { retryJobId: jobId })
+  }
+
+  async cancel(jobId: string): Promise<void> {
+    this.cancelledJobs.add(jobId)
+    try {
+      const job = await this.repository.get(jobId)
+      await this.upload.cancel?.(jobId)
+      await this.cancelJob?.(jobId)
+      await this.discardPreparedInput?.(jobId)
+      const current = await this.repository.get(jobId)
+      if (current && !TERMINAL_PHASES.has(current.phase)) {
+        await this.repository.transition(jobId, 'FAILED_LOCAL', {
+          errorCode: 'DOCUMENT_CANCELLED',
+          errorDetail: 'Cancelled by the user',
+        })
+      }
+      const runningSource = job ? this.active.get(job.sourceId) : undefined
+      if (runningSource) {
+        await runningSource.catch(() => undefined)
+      }
+    } finally {
+      this.cancelledJobs.delete(jobId)
+      if (!this.stopped) await this.notifyJobChanged()
+    }
   }
 
   async resumePausedDraft(sourceId: string): Promise<SourceScheduleResult> {
@@ -534,13 +564,18 @@ export class SourceJobScheduler {
         },
       )
       if (this.stopped) return STOPPED_RESULT
+      if (this.discardedSources.has(sourceId)) return { status: 'SKIPPED', reason: 'SOURCE_DELETED' }
+      if (this.cancelledJobs.has(job.jobId)) return await this.cancelledResult(job)
 
       const bindFn = this.bindLocalCache ?? documentLocalCacheBind
       const serverReceipt = await bindFn(bindReq)
 
-      if (this.stopped || this.discardedSources.has(sourceId)) {
+      if (this.stopped || this.discardedSources.has(sourceId) || this.cancelledJobs.has(job.jobId)) {
         await this.cleanupDiscardedBoundCache(serverReceipt.cacheId)
-        return this.stopped ? STOPPED_RESULT : { status: 'SKIPPED', reason: 'SOURCE_DELETED' }
+        if (this.stopped) return STOPPED_RESULT
+        return this.cancelledJobs.has(job.jobId)
+          ? await this.cancelledResult(job)
+          : { status: 'SKIPPED', reason: 'SOURCE_DELETED' }
       }
 
       job = await this.repository.transition(job.jobId, 'UPLOADING', {
@@ -569,11 +604,15 @@ export class SourceJobScheduler {
         await this.cleanupDiscardedBoundCache(serverReceipt.cacheId)
         return this.stopped ? STOPPED_RESULT : { status: 'SKIPPED', reason: 'SOURCE_DELETED' }
       }
+      if (this.cancelledJobs.has(job.jobId)) return await this.cancelledResult(job)
 
       try {
         await this.upload.upload(job.jobId, serverReceipt, { sourceAssetSha256: serverReceipt.sourceAssetSha256 })
       } catch (uploadError) {
         if (this.stopped) return STOPPED_RESULT
+        if (this.cancelledJobs.has(job.jobId) || isUploadCancelledError(uploadError)) {
+          return await this.cancelledResult(job)
+        }
         if (isNetworkFailure(uploadError)) {
           await this.localParsedRepo!.updatePhase(
             localRecord.localSourceId,
@@ -585,6 +624,7 @@ export class SourceJobScheduler {
         throw uploadError
       }
       if (this.stopped) return STOPPED_RESULT
+      if (this.cancelledJobs.has(job.jobId)) return await this.cancelledResult(job)
 
       const completed = await this.repository.get(job.jobId)
       if (completed?.phase === 'READY') {
@@ -606,6 +646,7 @@ export class SourceJobScheduler {
     let input: SourceInput | null = null
     try {
       job = await this.repository.get(job.jobId) ?? job
+      if (this.cancelledJobs.has(job.jobId)) return await this.cancelledResult(job)
       if (job.phase === 'QUEUED' && job.payloadReceipt) {
         job = await this.repository.transition(job.jobId, 'UPLOADING', {
           attempt: 0,
@@ -618,6 +659,7 @@ export class SourceJobScheduler {
           await this.failJob(job, 'DOCUMENT_CACHE_RECEIPT_UNAVAILABLE', 'Encrypted payload receipt is unavailable for resumable upload')
           return { status: 'FAILED_LOCAL', jobId: job.jobId, reason: 'DOCUMENT_CACHE_RECEIPT_UNAVAILABLE' }
         }
+        if (this.cancelledJobs.has(job.jobId)) return await this.cancelledResult(job)
         // A paused upload is already backed by the encrypted payload receipt.
         // Do not redownload or rehash the original Asset just to resume the
         // storage PUT boundary.
@@ -625,19 +667,23 @@ export class SourceJobScheduler {
           sourceAssetSha256: job.payloadReceipt.sourceAssetSha256,
         })
         if (this.stopped) return STOPPED_RESULT
+        if (this.cancelledJobs.has(job.jobId)) return await this.cancelledResult(job)
       } else {
         input = await this.resolveInput(source.assetId, source)
         if (this.stopped) return STOPPED_RESULT
         if (this.discardedSources.has(sourceId)) return { status: 'SKIPPED', reason: 'SOURCE_DELETED' }
+        if (this.cancelledJobs.has(job.jobId)) return await this.cancelledResult(job)
         const assetSha256 = await this.hashFile(input.file)
         if (this.stopped) return STOPPED_RESULT
         if (this.discardedSources.has(sourceId)) return { status: 'SKIPPED', reason: 'SOURCE_DELETED' }
+        if (this.cancelledJobs.has(job.jobId)) return await this.cancelledResult(job)
         if (!/^[a-f0-9]{64}$/i.test(assetSha256)) {
           await this.failJob(job, 'SOURCE_ASSET_SHA_INVALID', 'The local Asset SHA-256 is invalid')
           return { status: 'FAILED_LOCAL', jobId: job.jobId, reason: 'SOURCE_ASSET_SHA_INVALID' }
         }
         const expectedSha256 = await this.expectedAssetSha256?.(source.assetId)
         if (this.stopped) return STOPPED_RESULT
+        if (this.cancelledJobs.has(job.jobId)) return await this.cancelledResult(job)
         if (expectedSha256 && !sameSha(assetSha256, expectedSha256)) {
           await this.failJob(job, 'SOURCE_ASSET_SHA_MISMATCH', 'The local Asset bytes do not match the expected Asset SHA-256')
           return { status: 'FAILED_LOCAL', jobId: job.jobId, reason: 'SOURCE_ASSET_SHA_MISMATCH' }
@@ -647,11 +693,13 @@ export class SourceJobScheduler {
           await this.prepareInput(job, source, input.file)
           if (this.stopped) return STOPPED_RESULT
           if (this.discardedSources.has(sourceId)) return { status: 'SKIPPED', reason: 'SOURCE_DELETED' }
+          if (this.cancelledJobs.has(job.jobId)) return await this.cancelledResult(job)
           await this.runJob(job.jobId, { sourceAssetSha256: assetSha256 })
           if (this.stopped) return STOPPED_RESULT
         } finally {
           await this.discardPreparedInput?.(job.jobId)
         }
+        if (this.cancelledJobs.has(job.jobId)) return await this.cancelledResult(job)
         const packaged = await this.repository.get(job.jobId)
         if (this.stopped) return STOPPED_RESULT
         if (!packaged) {
@@ -663,8 +711,10 @@ export class SourceJobScheduler {
         if (packaged.phase !== 'PACKAGING' || !packaged.payloadReceipt) {
           throw new Error('DOCUMENT_PACKAGING_INCOMPLETE')
         }
+        if (this.cancelledJobs.has(job.jobId)) return await this.cancelledResult(job)
         await this.upload.upload(job.jobId, packaged.payloadReceipt, { sourceAssetSha256: assetSha256 })
         if (this.stopped) return STOPPED_RESULT
+        if (this.cancelledJobs.has(job.jobId)) return await this.cancelledResult(job)
       }
 
       const completed = await this.repository.get(job.jobId)
@@ -686,8 +736,14 @@ export class SourceJobScheduler {
     } catch (error) {
       if (this.stopped) return STOPPED_RESULT
       if (this.discardedSources.has(sourceId)) return { status: 'SKIPPED', reason: 'SOURCE_DELETED' }
+      if (this.cancelledJobs.has(job.jobId) || isUploadCancelledError(error)) {
+        return await this.cancelledResult(job)
+      }
       const current = await this.repository.get(job.jobId)
       if (this.stopped) return STOPPED_RESULT
+      if (current?.phase === 'FAILED_LOCAL' && current.errorCode === 'DOCUMENT_CANCELLED') {
+        return { status: 'FAILED_LOCAL', jobId: job.jobId, reason: 'DOCUMENT_CANCELLED' }
+      }
       if (current?.phase === 'PAUSED_NETWORK') return { status: 'PAUSED_NETWORK', jobId: job.jobId }
       if (current && isNetworkFailure(error) && !TERMINAL_PHASES.has(current.phase)) {
         await this.pauseJobForNetwork(current, 'Source processing interrupted by a network failure')
@@ -823,6 +879,17 @@ export class SourceJobScheduler {
       errorCode: null,
       errorDetail: null,
     })
+  }
+
+  private async cancelledResult(job: DocumentProcessingJob): Promise<SourceScheduleResult> {
+    const current = await this.repository.get(job.jobId)
+    if (current && !TERMINAL_PHASES.has(current.phase)) {
+      await this.repository.transition(job.jobId, 'FAILED_LOCAL', {
+        errorCode: 'DOCUMENT_CANCELLED',
+        errorDetail: 'Cancelled by the user',
+      })
+    }
+    return { status: 'FAILED_LOCAL', jobId: job.jobId, reason: 'DOCUMENT_CANCELLED' }
   }
 
   private async failJob(job: DocumentProcessingJob, code: string, detail: string): Promise<void> {
