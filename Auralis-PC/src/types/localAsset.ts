@@ -131,14 +131,15 @@ export interface ReconciliationReport {
 
 /**
  * Computes the canonical relative storage path for a local asset in SQLite:
- * assets/{userScope}/{localAssetId}/content.{safeExtension}
+ * assets/{userScope}/{deviceId}/{localAssetId}/content.{safeExtension}
  */
 export function computeLocalAssetRelativePath(
   userScope: string,
+  deviceId: string,
   localAssetId: string,
   safeExtension: string,
 ): string {
   const cleanExt = safeExtension.toLowerCase().replace(/[^a-z0-9]/g, '') || 'bin'
-  return `assets/${userScope}/${localAssetId}/content.${cleanExt}`
+  return `assets/${userScope}/${deviceId}/${localAssetId}/content.${cleanExt}`
 }
 

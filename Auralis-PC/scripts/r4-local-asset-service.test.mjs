@@ -74,7 +74,7 @@ test('offline import validates exact Rust payload (serde camelCase) and establis
           safeExtension: args.command.safeExtension,
           sizeBytes: args.command.expectedSize,
           sha256: args.command.expectedSha256,
-          absolutePath: `C:/AppData/assets/${args.command.userScope}/${args.command.localAssetId}/content.pdf`,
+          absolutePath: `C:/AppData/assets/${args.command.userScope}/${args.command.deviceId}/${args.command.localAssetId}/content.pdf`,
         }
         filesOnDisk.set(args.command.localAssetId, descriptor)
         return descriptor
@@ -125,14 +125,14 @@ test('offline import validates exact Rust payload (serde camelCase) and establis
         const assetRow = await repository.getAssetFile(handle.localAssetId)
         assert.ok(assetRow)
         assert.equal(assetRow.state, 'READY_LOCAL')
-        assert.equal(assetRow.relativePath, `assets/user-a/${handle.localAssetId}/content.pdf`)
+        assert.equal(assetRow.relativePath, `assets/user-a/device-1/${handle.localAssetId}/content.pdf`)
         assert.equal('absolutePath' in assetRow, false, 'SQLite record must never persist absolutePath')
 
         // Verify raw SQL row has no absolute_path column
         const rawRow = sqlite.raw
           .prepare('SELECT * FROM local_asset_files WHERE user_id = ? AND device_id = ? AND local_asset_id = ?')
           .get('user-a', 'device-1', handle.localAssetId)
-        assert.equal(rawRow.relative_path, `assets/user-a/${handle.localAssetId}/content.pdf`)
+        assert.equal(rawRow.relative_path, `assets/user-a/device-1/${handle.localAssetId}/content.pdf`)
         assert.equal(rawRow.absolute_path, undefined)
 
         // Verify draft and sync job were created
@@ -245,7 +245,7 @@ test('resolve local asset checks native disk presence with exact payload and mar
           safeExtension: args.command.safeExtension,
           sizeBytes: args.command.expectedSize,
           sha256: args.command.expectedSha256,
-          absolutePath: `C:/AppData/assets/${args.command.userScope}/${args.command.localAssetId}/content.pdf`,
+          absolutePath: `C:/AppData/assets/${args.command.userScope}/${args.command.deviceId}/${args.command.localAssetId}/content.pdf`,
         }
         filesOnDisk.set(args.command.localAssetId, descriptor)
         return descriptor
@@ -326,7 +326,7 @@ test('delete unreferenced asset verifies void return and exact payload, blocked 
           safeExtension: args.command.safeExtension,
           sizeBytes: args.command.expectedSize,
           sha256: args.command.expectedSha256,
-          absolutePath: `C:/AppData/assets/${args.command.userScope}/${args.command.localAssetId}/content.pdf`,
+          absolutePath: `C:/AppData/assets/${args.command.userScope}/${args.command.deviceId}/${args.command.localAssetId}/content.pdf`,
         }
         filesOnDisk.set(args.command.localAssetId, descriptor)
         return descriptor
@@ -527,7 +527,7 @@ test('downloadRemoteAsset verifies exact Rust download payload and return descri
           safeExtension: 'pdf',
           sizeBytes: 2048,
           sha256: sampleSha,
-          absolutePath: 'C:/AppData/assets/user-a/asset-dl-1/content.pdf',
+          absolutePath: 'C:/AppData/assets/user-a/device-1/asset-dl-1/content.pdf',
         }
       }
       throw new Error(`Unexpected command: ${cmd}`)
@@ -554,7 +554,7 @@ test('downloadRemoteAsset verifies exact Rust download payload and return descri
       const dbRecord = await repository.getAssetFile('asset-dl-1')
       assert.ok(dbRecord)
       assert.equal(dbRecord.state, 'SYNCED')
-      assert.equal(dbRecord.relativePath, 'assets/user-a/asset-dl-1/content.pdf')
+      assert.equal(dbRecord.relativePath, 'assets/user-a/device-1/asset-dl-1/content.pdf')
     } finally {
       tauriMock.restore()
     }
@@ -576,7 +576,7 @@ test('reconciliation sends exact scope payload and TS compares returned files wi
           safeExtension: args.command.safeExtension,
           sizeBytes: args.command.expectedSize,
           sha256: args.command.expectedSha256,
-          absolutePath: `C:/AppData/assets/${args.command.userScope}/${args.command.localAssetId}/content.pdf`,
+          absolutePath: `C:/AppData/assets/${args.command.userScope}/${args.command.deviceId}/${args.command.localAssetId}/content.pdf`,
         }
         filesOnDisk.set(args.command.localAssetId, descriptor)
         return descriptor
@@ -601,7 +601,7 @@ test('reconciliation sends exact scope payload and TS compares returned files wi
               safeExtension: 'pdf',
               sizeBytes: 512,
               sha256: sampleSha,
-              absolutePath: 'C:/AppData/assets/user-a/orphan-on-disk-1/content.pdf',
+              absolutePath: 'C:/AppData/assets/user-a/device-1/orphan-on-disk-1/content.pdf',
             },
           ].filter(Boolean),
         }
@@ -859,6 +859,68 @@ test('LocalAssetSyncQueue.disposeAndWait retries local_asset_upload_cancel when 
       assert.equal(cancelSeen[0], false)
       assert.equal(cancelSeen.some((entry) => entry === true), true)
       assert.ok(cancelSeen.length >= 2)
+    } finally {
+      tauriMock.restore()
+    }
+  } finally {
+    sqlite.close()
+  }
+})
+
+test('LocalAssetService isolates SQLite relativePath and native reconcile deviceId across device switches for same user', async () => {
+  const sqlite = await createTestSqlDatabase()
+  try {
+    const repoDev1 = new LocalAssetRepository('user-switch', 'device-1', { sql: sqlite })
+    const repoDev2 = new LocalAssetRepository('user-switch', 'device-2', { sql: sqlite })
+    const reconcilePayloads = []
+    const tauriMock = setupTauriInvokeMock(async (cmd, args) => {
+      if (cmd === 'import_local_asset') {
+        return {
+          localAssetId: args.command.localAssetId,
+          safeExtension: args.command.safeExtension,
+          sizeBytes: args.command.expectedSize,
+          sha256: args.command.expectedSha256,
+          absolutePath: `C:/AppData/assets/${args.command.userScope}/${args.command.deviceId}/${args.command.localAssetId}/content.${args.command.safeExtension}`,
+        }
+      }
+      if (cmd === 'reconcile_local_assets') {
+        reconcilePayloads.push(args.command)
+        return { removedStagingFiles: 0, quarantinedFiles: [], files: [] }
+      }
+      throw new Error(`Unexpected command: ${cmd}`)
+    })
+
+    try {
+      const adapter = new TauriLocalAssetNativeAdapter()
+      const svcDev1 = new LocalAssetService(repoDev1, { nativeAdapter: adapter, idFactory: () => 'asset-dev-1' })
+      const svcDev2 = new LocalAssetService(repoDev2, { nativeAdapter: adapter, idFactory: () => 'asset-dev-2' })
+
+      await svcDev1.importAsset({
+        sourcePath: 'C:/docs/dev1.pdf',
+        originalName: 'dev1.pdf',
+        mimeType: 'application/pdf',
+        expectedSize: 128,
+        expectedSha256: sampleSha,
+      })
+      await svcDev2.importAsset({
+        sourcePath: 'C:/docs/dev2.pdf',
+        originalName: 'dev2.pdf',
+        mimeType: 'application/pdf',
+        expectedSize: 256,
+        expectedSha256: sampleSha,
+      })
+
+      const row1 = await repoDev1.getAssetFile('asset-dev-1')
+      const row2 = await repoDev2.getAssetFile('asset-dev-2')
+      assert.equal(row1?.relativePath, 'assets/user-switch/device-1/asset-dev-1/content.pdf')
+      assert.equal(row2?.relativePath, 'assets/user-switch/device-2/asset-dev-2/content.pdf')
+
+      await svcDev2.reconcileLocalAssets()
+      assert.deepEqual(reconcilePayloads, [{
+        userScope: 'user-switch',
+        deviceId: 'device-2',
+        knownLocalAssetIds: ['asset-dev-2'],
+      }])
     } finally {
       tauriMock.restore()
     }

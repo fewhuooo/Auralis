@@ -966,8 +966,39 @@ pub struct OcrSupervisor {
     restart_budget: RestartBudget,
 }
 
+struct TempImageGuard(PathBuf);
+
+impl Drop for TempImageGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+fn cleanup_stale_image_files(image_root: &Path) {
+    let Ok(entries) = std::fs::read_dir(image_root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if !file_type.is_file() {
+            continue;
+        }
+        let path = entry.path();
+        if path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
+        {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
 impl OcrSupervisor {
     pub fn new(resource_dir: PathBuf, image_root: PathBuf, runtime_temp: PathBuf) -> Self {
+        cleanup_stale_image_files(&image_root);
         Self {
             resource_dir,
             image_root,
@@ -1051,6 +1082,7 @@ impl OcrSupervisor {
             let image_path = self
                 .image_root
                 .join(unique_image_name(&command.task_id, command.page_number));
+            let _image_guard = TempImageGuard(image_path.clone());
             std::fs::write(&image_path, &command.image_bytes)
                 .map_err(|_| OcrError::SidecarUnavailable)?;
             let request = SidecarRequest::recognize(&command, &image_path);
@@ -1082,7 +1114,7 @@ impl OcrSupervisor {
                     Err(error) => break Err(error),
                 }
             };
-            let _ = std::fs::remove_file(&image_path);
+            drop(_image_guard);
             result
         })();
 
@@ -1591,5 +1623,55 @@ mod tests {
         assert_eq!(resolved, installed);
 
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn recognize_cleans_temp_png_on_ensure_session_error_and_new_purges_stale_pngs() {
+        let base = std::env::temp_dir().join(format!(
+            "auralis-ocr-temp-guard-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let resource_dir = base.join("resources");
+        let image_root = base.join("images");
+        let runtime_temp = base.join("runtime");
+        std::fs::create_dir_all(&resource_dir).expect("create resource_dir");
+        std::fs::create_dir_all(&image_root).expect("create image_root");
+        let stale_png = image_root.join("stale-page.png");
+        let keep_txt = image_root.join("note.txt");
+        std::fs::write(&stale_png, b"stale").expect("write stale png");
+        std::fs::write(&keep_txt, b"keep").expect("write keep txt");
+
+        let mut supervisor = OcrSupervisor::new(resource_dir, image_root.clone(), runtime_temp);
+        assert!(!stale_png.exists(), "OcrSupervisor::new must purge stale PNGs");
+        assert!(keep_txt.exists(), "non-PNG files must be preserved");
+
+        let err = supervisor
+            .recognize(OcrPageCommand {
+                task_id: "task-missing-sidecar".to_owned(),
+                page_number: 1,
+                image_bytes: WARMUP_PNG.to_vec(),
+                timeout_ms: 1000,
+            })
+            .unwrap_err();
+        assert!(matches!(err, OcrError::SidecarUnavailable));
+
+        let leftover_pngs: Vec<_> = std::fs::read_dir(&image_root)
+            .unwrap()
+            .flatten()
+            .filter(|entry| {
+                entry
+                    .path()
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
+            })
+            .collect();
+        assert!(
+            leftover_pngs.is_empty(),
+            "failed recognize() must not leave PNG files behind in image_root"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

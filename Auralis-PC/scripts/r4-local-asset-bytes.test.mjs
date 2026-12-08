@@ -59,7 +59,7 @@ test('importLocalAssetBytes validates exact Rust command and serde camelCase pay
       safeExtension: 'pdf',
       sizeBytes: 5,
       sha256: args.command.expectedSha256,
-      absolutePath: 'C:/assets/user-scope-1/d3b07384-d113-4f4b-a2c3-4d64f0286812/content.pdf',
+      absolutePath: 'C:/assets/user-scope-1/device-1/d3b07384-d113-4f4b-a2c3-4d64f0286812/content.pdf',
     }
   })
 
@@ -137,7 +137,7 @@ test('TauriLocalAssetNativeAdapter.importAsset converts File to Uint8Array, comp
       safeExtension: 'pdf',
       sizeBytes: bytes.length,
       sha256: expectedHash,
-      absolutePath: `C:/AppData/assets/user-x/${args.command.localAssetId}/content.pdf`,
+      absolutePath: `C:/AppData/assets/user-x/dev-y/${args.command.localAssetId}/content.pdf`,
     }
   })
 

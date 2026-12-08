@@ -325,9 +325,11 @@ fn ensure_entry_parent_contained(root: &Path, entry: &Path) -> Result<(), String
 fn managed_asset_dir(
     root: &Path,
     user_scope: &str,
+    device_id: &str,
     local_asset_id: &str,
 ) -> Result<PathBuf, String> {
     validate_logical_segment(user_scope)?;
+    validate_logical_segment(device_id)?;
     validate_logical_segment(local_asset_id)?;
     let assets = root.join(ASSETS_DIR);
     fs::create_dir_all(&assets).map_err(|_| "LOCAL_ASSET_DIRECTORY_FAILED".to_string())?;
@@ -335,7 +337,10 @@ fn managed_asset_dir(
     let scope = assets.join(user_scope);
     fs::create_dir_all(&scope).map_err(|_| "LOCAL_ASSET_DIRECTORY_FAILED".to_string())?;
     ensure_contained(root, &scope)?;
-    let asset = scope.join(local_asset_id);
+    let device = scope.join(device_id);
+    fs::create_dir_all(&device).map_err(|_| "LOCAL_ASSET_DIRECTORY_FAILED".to_string())?;
+    ensure_contained(root, &device)?;
+    let asset = device.join(local_asset_id);
     fs::create_dir_all(&asset).map_err(|_| "LOCAL_ASSET_DIRECTORY_FAILED".to_string())?;
     ensure_contained(root, &asset)?;
     Ok(asset)
@@ -344,11 +349,13 @@ fn managed_asset_dir(
 fn existing_asset_dir(
     root: &Path,
     user_scope: &str,
+    device_id: &str,
     local_asset_id: &str,
 ) -> Result<Option<PathBuf>, String> {
     validate_logical_segment(user_scope)?;
+    validate_logical_segment(device_id)?;
     validate_logical_segment(local_asset_id)?;
-    let Some(scope) = existing_asset_scope(root, user_scope)? else {
+    let Some(scope) = existing_asset_scope(root, user_scope, device_id)? else {
         return Ok(None);
     };
     let asset = scope.join(local_asset_id);
@@ -359,8 +366,13 @@ fn existing_asset_dir(
     Ok(Some(asset))
 }
 
-fn existing_asset_scope(root: &Path, user_scope: &str) -> Result<Option<PathBuf>, String> {
+fn existing_asset_scope(
+    root: &Path,
+    user_scope: &str,
+    device_id: &str,
+) -> Result<Option<PathBuf>, String> {
     validate_logical_segment(user_scope)?;
+    validate_logical_segment(device_id)?;
     let assets = root.join(ASSETS_DIR);
     if !assets.exists() {
         return Ok(None);
@@ -371,7 +383,12 @@ fn existing_asset_scope(root: &Path, user_scope: &str) -> Result<Option<PathBuf>
         return Ok(None);
     }
     ensure_contained(root, &scope)?;
-    Ok(Some(scope))
+    let device = scope.join(device_id);
+    if !device.exists() {
+        return Ok(None);
+    }
+    ensure_contained(root, &device)?;
+    Ok(Some(device))
 }
 
 pub fn managed_asset_path(
@@ -381,9 +398,9 @@ pub fn managed_asset_path(
     local_asset_id: &str,
     safe_extension: &str,
 ) -> Result<PathBuf, String> {
-    validate_logical_segment(device_id)?;
     let extension = normalize_extension(safe_extension)?;
-    Ok(managed_asset_dir(root, user_scope, local_asset_id)?.join(format!("content.{extension}")))
+    Ok(managed_asset_dir(root, user_scope, device_id, local_asset_id)?
+        .join(format!("content.{extension}")))
 }
 
 fn readonly_asset_path(
@@ -400,42 +417,52 @@ fn readonly_asset_path(
     let path = root
         .join(ASSETS_DIR)
         .join(user_scope)
+        .join(device_id)
         .join(local_asset_id)
         .join(format!("content.{extension}"));
     ensure_contained(root, &path)?;
     Ok(path)
 }
 
-fn staging_dir(root: &Path, user_scope: &str) -> Result<PathBuf, String> {
+fn staging_dir(root: &Path, user_scope: &str, device_id: &str) -> Result<PathBuf, String> {
     validate_logical_segment(user_scope)?;
+    validate_logical_segment(device_id)?;
     let staging = root.join(STAGING_DIR);
     fs::create_dir_all(&staging).map_err(|_| "LOCAL_ASSET_STAGING_FAILED".to_string())?;
     ensure_contained(root, &staging)?;
     let scope = staging.join(user_scope);
     fs::create_dir_all(&scope).map_err(|_| "LOCAL_ASSET_STAGING_FAILED".to_string())?;
     ensure_contained(root, &scope)?;
-    Ok(scope)
+    let device = scope.join(device_id);
+    fs::create_dir_all(&device).map_err(|_| "LOCAL_ASSET_STAGING_FAILED".to_string())?;
+    ensure_contained(root, &device)?;
+    Ok(device)
 }
 
-fn quarantine_dir(root: &Path, user_scope: &str) -> Result<PathBuf, String> {
+fn quarantine_dir(root: &Path, user_scope: &str, device_id: &str) -> Result<PathBuf, String> {
     validate_logical_segment(user_scope)?;
+    validate_logical_segment(device_id)?;
     let quarantine = root.join(QUARANTINE_DIR);
     fs::create_dir_all(&quarantine).map_err(|_| "LOCAL_ASSET_QUARANTINE_FAILED".to_string())?;
     ensure_contained(root, &quarantine)?;
     let scope = quarantine.join(user_scope);
     fs::create_dir_all(&scope).map_err(|_| "LOCAL_ASSET_QUARANTINE_FAILED".to_string())?;
     ensure_contained(root, &scope)?;
-    Ok(scope)
+    let device = scope.join(device_id);
+    fs::create_dir_all(&device).map_err(|_| "LOCAL_ASSET_QUARANTINE_FAILED".to_string())?;
+    ensure_contained(root, &device)?;
+    Ok(device)
 }
 
 fn quarantine_entry(
     root: &Path,
     user_scope: &str,
+    device_id: &str,
     entry: &Path,
     label: &str,
 ) -> Result<(), String> {
     ensure_entry_parent_contained(root, entry)?;
-    let destination_dir = quarantine_dir(root, user_scope)?;
+    let destination_dir = quarantine_dir(root, user_scope, device_id)?;
     let basename = entry
         .file_name()
         .map(|value| value.to_string_lossy().to_string())
@@ -538,8 +565,14 @@ fn descriptor_for(
     })
 }
 
-fn asset_lock_path(root: &Path, user_scope: &str, local_asset_id: &str) -> Result<PathBuf, String> {
+fn asset_lock_path(
+    root: &Path,
+    user_scope: &str,
+    device_id: &str,
+    local_asset_id: &str,
+) -> Result<PathBuf, String> {
     validate_logical_segment(user_scope)?;
+    validate_logical_segment(device_id)?;
     validate_logical_segment(local_asset_id)?;
     let locks = root.join(LOCKS_DIR);
     fs::create_dir_all(&locks).map_err(|_| "LOCAL_ASSET_LOCK_FAILED".to_string())?;
@@ -547,7 +580,10 @@ fn asset_lock_path(root: &Path, user_scope: &str, local_asset_id: &str) -> Resul
     let scope = locks.join(user_scope);
     fs::create_dir_all(&scope).map_err(|_| "LOCAL_ASSET_LOCK_FAILED".to_string())?;
     ensure_contained(root, &scope)?;
-    Ok(scope.join(format!(".{local_asset_id}.lock")))
+    let device = scope.join(device_id);
+    fs::create_dir_all(&device).map_err(|_| "LOCAL_ASSET_LOCK_FAILED".to_string())?;
+    ensure_contained(root, &device)?;
+    Ok(device.join(format!(".{local_asset_id}.lock")))
 }
 
 #[allow(dead_code)]
@@ -639,9 +675,10 @@ fn build_upload_headers(command: &LocalAssetUploadPutCommand) -> Result<HeaderMa
 fn unique_managed_content_path(
     root: &Path,
     user_scope: &str,
+    device_id: &str,
     local_asset_id: &str,
 ) -> Result<PathBuf, String> {
-    let asset = existing_asset_dir(root, user_scope, local_asset_id)?
+    let asset = existing_asset_dir(root, user_scope, device_id, local_asset_id)?
         .ok_or_else(|| "LOCAL_ASSET_FILE_MISSING".to_string())?;
     let mut entries = fs::read_dir(&asset)
         .map_err(|_| "LOCAL_ASSET_FILE_MISSING".to_string())?
@@ -692,11 +729,21 @@ fn read_verified_asset_upload_bytes(
     if cancelled.load(Ordering::SeqCst) {
         return Err("LOCAL_ASSET_UPLOAD_CANCELLED".to_string());
     }
-    let _scope = existing_asset_scope(root, &command.user_scope)?
+    let _scope = existing_asset_scope(root, &command.user_scope, &command.device_id)?
         .ok_or_else(|| "LOCAL_ASSET_FILE_MISSING".to_string())?;
-    let lock_path = asset_lock_path(root, &command.user_scope, &command.local_asset_id)?;
+    let lock_path = asset_lock_path(
+        root,
+        &command.user_scope,
+        &command.device_id,
+        &command.local_asset_id,
+    )?;
     let _lock = acquire_asset_lock(&lock_path)?;
-    let path = unique_managed_content_path(root, &command.user_scope, &command.local_asset_id)?;
+    let path = unique_managed_content_path(
+        root,
+        &command.user_scope,
+        &command.device_id,
+        &command.local_asset_id,
+    )?;
     let file = File::open(&path).map_err(|_| "LOCAL_ASSET_FILE_MISSING".to_string())?;
     let metadata = file
         .metadata()
@@ -828,11 +875,11 @@ fn read_managed_asset(
     if expected_size > MAX_LOCAL_ASSET_BYTES {
         return Err("LOCAL_ASSET_SIZE_LIMIT".to_string());
     }
-    let _scope = existing_asset_scope(root, user_scope)?
+    let _scope = existing_asset_scope(root, user_scope, device_id)?
         .ok_or_else(|| "LOCAL_ASSET_FILE_MISSING".to_string())?;
-    let lock_path = asset_lock_path(root, user_scope, local_asset_id)?;
+    let lock_path = asset_lock_path(root, user_scope, device_id, local_asset_id)?;
     let _lock = acquire_asset_lock(&lock_path)?;
-    let path = unique_managed_content_path(root, user_scope, local_asset_id).map_err(|error| {
+    let path = unique_managed_content_path(root, user_scope, device_id, local_asset_id).map_err(|error| {
         if matches!(
             error.as_str(),
             "LOCAL_ASSET_PATH_OUTSIDE_ROOT" | "LOCAL_ASSET_PATH_INVALID"
@@ -990,7 +1037,7 @@ fn import_reader<R: Read>(
     let destination =
         managed_asset_path(root, user_scope, device_id, local_asset_id, safe_extension)?;
     let extension = normalize_extension(safe_extension)?;
-    let lock_path = asset_lock_path(root, user_scope, local_asset_id)?;
+    let lock_path = asset_lock_path(root, user_scope, device_id, local_asset_id)?;
     let _lock = acquire_asset_lock(&lock_path)?;
     if destination.exists() {
         let existing = descriptor_for(destination, local_asset_id, extension)?;
@@ -1006,44 +1053,47 @@ fn import_reader<R: Read>(
         if expected_size > MAX_LOCAL_ASSET_BYTES {
             return Err("LOCAL_ASSET_SIZE_LIMIT".to_string());
         }
-        let staging = staging_dir(root, user_scope)?;
+        let staging = staging_dir(root, user_scope, device_id)?;
         let part = staging.join(format!(
             "{local_asset_id}.{}.content.{extension}.part",
             NONCE.fetch_add(1, Ordering::Relaxed)
         ));
-        let mut output = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&part)
-            .map_err(|_| "LOCAL_ASSET_STAGING_FAILED".to_string())?;
+        // Declare part_guard before opening the staging file so its handle closes
+        // before fs::rename or Drop-based cleanup runs on Windows.
         let part_guard = PartGuard::new(part.clone());
-        let mut hasher = Sha256::new();
-        let mut size = 0_u64;
-        let mut buffer = [0_u8; 128 * 1024];
-        let copy_result: Result<(), String> = loop {
-            let read = reader
-                .read(&mut buffer)
-                .map_err(|_| "LOCAL_ASSET_SOURCE_READ_FAILED".to_string())?;
-            if read == 0 {
-                break Ok(());
+        let (size, hash) = {
+            let mut output = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&part)
+                .map_err(|_| "LOCAL_ASSET_STAGING_FAILED".to_string())?;
+            let mut hasher = Sha256::new();
+            let mut size = 0_u64;
+            let mut buffer = [0_u8; 128 * 1024];
+            loop {
+                let read = reader
+                    .read(&mut buffer)
+                    .map_err(|_| "LOCAL_ASSET_SOURCE_READ_FAILED".to_string())?;
+                if read == 0 {
+                    break;
+                }
+                output
+                    .write_all(&buffer[..read])
+                    .map_err(|_| "LOCAL_ASSET_WRITE_FAILED".to_string())?;
+                size = size.saturating_add(read as u64);
+                if size > MAX_LOCAL_ASSET_BYTES {
+                    return Err("LOCAL_ASSET_SIZE_LIMIT".to_string());
+                }
+                hasher.update(&buffer[..read]);
             }
             output
-                .write_all(&buffer[..read])
+                .flush()
                 .map_err(|_| "LOCAL_ASSET_WRITE_FAILED".to_string())?;
-            size = size.saturating_add(read as u64);
-            if size > MAX_LOCAL_ASSET_BYTES {
-                return Err("LOCAL_ASSET_SIZE_LIMIT".to_string());
-            }
-            hasher.update(&buffer[..read]);
+            output
+                .sync_all()
+                .map_err(|_| "LOCAL_ASSET_FSYNC_FAILED".to_string())?;
+            (size, hex::encode(hasher.finalize()))
         };
-        copy_result?;
-        output
-            .flush()
-            .map_err(|_| "LOCAL_ASSET_WRITE_FAILED".to_string())?;
-        output
-            .sync_all()
-            .map_err(|_| "LOCAL_ASSET_FSYNC_FAILED".to_string())?;
-        let hash = hex::encode(hasher.finalize());
         validate_expected(size, &hash, expected_size, expected_sha256)?;
         if let Err(error) = fs::rename(&part, &destination) {
             return Err(if error.kind() == io::ErrorKind::AlreadyExists {
@@ -1144,12 +1194,12 @@ pub fn delete_file(
 ) -> Result<(), String> {
     validate_logical_segment(device_id)?;
     validate_logical_segment(local_asset_id)?;
-    let Some(_scope) = existing_asset_scope(root, user_scope)? else {
+    let Some(_scope) = existing_asset_scope(root, user_scope, device_id)? else {
         return Ok(());
     };
-    let lock_path = asset_lock_path(root, user_scope, local_asset_id)?;
+    let lock_path = asset_lock_path(root, user_scope, device_id, local_asset_id)?;
     let _lock = acquire_asset_lock(&lock_path)?;
-    let Some(asset) = existing_asset_dir(root, user_scope, local_asset_id)? else {
+    let Some(asset) = existing_asset_dir(root, user_scope, device_id, local_asset_id)? else {
         return Ok(());
     };
     let path = asset.join(format!("content.{}", normalize_extension(safe_extension)?));
@@ -1180,33 +1230,58 @@ fn reconcile_files_with_known(
     device_id: &str,
     known_local_asset_ids: Option<&[String]>,
 ) -> Result<ReconcileReport, String> {
+    validate_logical_segment(user_scope)?;
     validate_logical_segment(device_id)?;
     let mut removed = 0_u64;
     let staging_root = root.join(STAGING_DIR);
     let staging_scope_path = staging_root.join(user_scope);
+    let staging_device_path = staging_scope_path.join(device_id);
     let staging_scope = match fs::symlink_metadata(&staging_root) {
         Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
-            quarantine_entry(root, user_scope, &staging_root, "staging-root")?;
+            quarantine_entry(root, user_scope, device_id, &staging_root, "staging-root")?;
             removed += 1;
             None
         }
         Ok(_) => match fs::symlink_metadata(&staging_scope_path) {
             Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
-                quarantine_entry(root, user_scope, &staging_scope_path, "staging-scope")?;
+                quarantine_entry(
+                    root,
+                    user_scope,
+                    device_id,
+                    &staging_scope_path,
+                    "staging-scope",
+                )?;
                 removed += 1;
                 None
             }
-            Ok(_) => {
-                ensure_contained(root, &staging_scope_path)?;
-                Some(staging_scope_path)
-            }
+            Ok(_) => match fs::symlink_metadata(&staging_device_path) {
+                Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
+                    quarantine_entry(
+                        root,
+                        user_scope,
+                        device_id,
+                        &staging_device_path,
+                        "staging-device-scope",
+                    )?;
+                    removed += 1;
+                    None
+                }
+                Ok(_) => {
+                    ensure_contained(root, &staging_device_path)?;
+                    Some(staging_device_path)
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    Some(staging_dir(root, user_scope, device_id)?)
+                }
+                Err(_) => return Err("LOCAL_ASSET_RECONCILE_FAILED".to_string()),
+            },
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                Some(staging_dir(root, user_scope)?)
+                Some(staging_dir(root, user_scope, device_id)?)
             }
             Err(_) => return Err("LOCAL_ASSET_RECONCILE_FAILED".to_string()),
         },
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            Some(staging_dir(root, user_scope)?)
+            Some(staging_dir(root, user_scope, device_id)?)
         }
         Err(_) => return Err("LOCAL_ASSET_RECONCILE_FAILED".to_string()),
     };
@@ -1217,7 +1292,7 @@ fn reconcile_files_with_known(
             let entry = entry.map_err(|_| "LOCAL_ASSET_RECONCILE_FAILED".to_string())?;
             let path = entry.path();
             if path.is_file() || path.is_dir() || fs::symlink_metadata(&path).is_ok() {
-                quarantine_entry(root, user_scope, &path, "staging")?;
+                quarantine_entry(root, user_scope, device_id, &path, "staging")?;
                 removed += 1;
             }
         }
@@ -1225,7 +1300,7 @@ fn reconcile_files_with_known(
     let assets_root = root.join(ASSETS_DIR);
     if let Ok(metadata) = fs::symlink_metadata(&assets_root) {
         if metadata.file_type().is_symlink() || !metadata.is_dir() {
-            quarantine_entry(root, user_scope, &assets_root, "assets-root")?;
+            quarantine_entry(root, user_scope, device_id, &assets_root, "assets-root")?;
             return Ok(ReconcileReport {
                 removed_staging_files: removed,
                 quarantined_files: vec![ASSETS_DIR.to_string()],
@@ -1233,7 +1308,28 @@ fn reconcile_files_with_known(
             });
         }
     }
-    let scope = assets_root.join(user_scope);
+    let user_dir = assets_root.join(user_scope);
+    let user_metadata = match fs::symlink_metadata(&user_dir) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(ReconcileReport {
+                removed_staging_files: removed,
+                quarantined_files: Vec::new(),
+                files: Vec::new(),
+            });
+        }
+        Err(_) => return Err("LOCAL_ASSET_RECONCILE_FAILED".to_string()),
+    };
+    if user_metadata.file_type().is_symlink() || !user_metadata.is_dir() {
+        quarantine_entry(root, user_scope, device_id, &user_dir, "scope-link")?;
+        return Ok(ReconcileReport {
+            removed_staging_files: removed,
+            quarantined_files: vec![user_scope.to_string()],
+            files: Vec::new(),
+        });
+    }
+    ensure_contained(root, &user_dir)?;
+    let scope = user_dir.join(device_id);
     let scope_metadata = match fs::symlink_metadata(&scope) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -1246,10 +1342,10 @@ fn reconcile_files_with_known(
         Err(_) => return Err("LOCAL_ASSET_RECONCILE_FAILED".to_string()),
     };
     if scope_metadata.file_type().is_symlink() || !scope_metadata.is_dir() {
-        quarantine_entry(root, user_scope, &scope, "scope-link")?;
+        quarantine_entry(root, user_scope, device_id, &scope, "device-scope-link")?;
         return Ok(ReconcileReport {
             removed_staging_files: removed,
-            quarantined_files: vec![user_scope.to_string()],
+            quarantined_files: vec![device_id.to_string()],
             files: Vec::new(),
         });
     }
@@ -1263,7 +1359,7 @@ fn reconcile_files_with_known(
             .map_err(|_| "LOCAL_ASSET_RECONCILE_FAILED".to_string())?;
         if !asset_type.is_dir() {
             let label = asset.file_name().to_string_lossy().to_string();
-            quarantine_entry(root, user_scope, &asset.path(), "scope")?;
+            quarantine_entry(root, user_scope, device_id, &asset.path(), "scope")?;
             quarantined_files.push(label);
             continue;
         }
@@ -1271,7 +1367,7 @@ fn reconcile_files_with_known(
         validate_logical_segment(&id)?;
         if let Some(known) = known_local_asset_ids {
             if !known.iter().any(|known_id| known_id == &id) {
-                quarantine_entry(root, user_scope, &asset.path(), "unknown-asset")?;
+                quarantine_entry(root, user_scope, device_id, &asset.path(), "unknown-asset")?;
                 quarantined_files.push(id);
                 continue;
             }
@@ -1297,7 +1393,7 @@ fn reconcile_files_with_known(
             .collect();
 
         if content_entries.len() != 1 {
-            quarantine_entry(root, user_scope, &asset.path(), "asset")?;
+            quarantine_entry(root, user_scope, device_id, &asset.path(), "asset")?;
             quarantined_files.push(id);
             continue;
         }
@@ -1306,7 +1402,7 @@ fn reconcile_files_with_known(
             let is_known = entry.path() == content_entries[0].0;
             if !is_known {
                 let label = format!("{id}-{}", entry.file_name().to_string_lossy());
-                quarantine_entry(root, user_scope, &entry.path(), "content")?;
+                quarantine_entry(root, user_scope, device_id, &entry.path(), "content")?;
                 quarantined_files.push(label);
             }
         }
@@ -1369,11 +1465,15 @@ fn resolve_local_asset_sync(
     root: &Path,
     command: ResolveLocalAssetCommand,
 ) -> Result<LocalAssetDescriptor, String> {
-    let Some(asset) = existing_asset_dir(root, &command.user_scope, &command.local_asset_id)?
+    let Some(asset) = existing_asset_dir(
+        root,
+        &command.user_scope,
+        &command.device_id,
+        &command.local_asset_id,
+    )?
     else {
         return Err("LOCAL_ASSET_FILE_MISSING".to_string());
     };
-    validate_logical_segment(&command.device_id)?;
     let mut entries = fs::read_dir(asset)
         .map_err(|_| "LOCAL_ASSET_FILE_MISSING".to_string())?
         .filter_map(Result::ok)
@@ -1478,8 +1578,8 @@ fn finalize_downloaded_local_asset_sync(
 ) -> Result<LocalAssetDescriptor, String> {
     validate_logical_segment(device_id)?;
     let extension = normalize_extension(extension)?;
-    let _lock = acquire_asset_lock(&asset_lock_path(root, user_scope, local_asset_id)?)?;
-    let asset_dir = managed_asset_dir(root, user_scope, local_asset_id)?;
+    let _lock = acquire_asset_lock(&asset_lock_path(root, user_scope, device_id, local_asset_id)?)?;
+    let asset_dir = managed_asset_dir(root, user_scope, device_id, local_asset_id)?;
     let destination = asset_dir.join(format!("content.{extension}"));
     ensure_contained(root, &destination)?;
 
@@ -1539,13 +1639,23 @@ pub async fn download_local_asset(
         return Err("LOCAL_ASSET_URL_INVALID".to_string());
     }
     let root = crate::local_database::canonical_app_data_dir(&app)?;
-    let _ = readonly_asset_path(
-        &root,
-        &command.user_scope,
-        &command.device_id,
-        &command.local_asset_id,
-        &extension,
-    )?;
+    let root_for_validate = root.clone();
+    let user_scope_for_validate = command.user_scope.clone();
+    let device_id_for_validate = command.device_id.clone();
+    let asset_id_for_validate = command.local_asset_id.clone();
+    let ext_for_validate = extension.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _ = readonly_asset_path(
+            &root_for_validate,
+            &user_scope_for_validate,
+            &device_id_for_validate,
+            &asset_id_for_validate,
+            &ext_for_validate,
+        )?;
+        Ok::<(), String>(())
+    })
+    .await
+    .map_err(|_| "LOCAL_ASSET_PATH_INVALID".to_string())??;
     if command.expected_size > MAX_LOCAL_ASSET_BYTES {
         return Err("LOCAL_ASSET_SIZE_LIMIT".to_string());
     }
@@ -1574,10 +1684,11 @@ pub async fn download_local_asset(
 
     let root_for_stage = root.clone();
     let user_scope_for_stage = command.user_scope.clone();
+    let device_id_for_stage = command.device_id.clone();
     let asset_id_for_stage = command.local_asset_id.clone();
     let ext_for_stage = extension.clone();
     let (part, file) = tauri::async_runtime::spawn_blocking(move || {
-        let staging = staging_dir(&root_for_stage, &user_scope_for_stage)?;
+        let staging = staging_dir(&root_for_stage, &user_scope_for_stage, &device_id_for_stage)?;
         let part = staging.join(format!(
             "{asset_id_for_stage}.{}.content.{ext_for_stage}.part",
             NONCE.fetch_add(1, Ordering::Relaxed)
@@ -1677,12 +1788,22 @@ pub async fn download_local_asset(
 fn delete_local_asset_sync(root: &Path, command: DeleteLocalAssetCommand) -> Result<(), String> {
     validate_logical_segment(&command.device_id)?;
     validate_logical_segment(&command.local_asset_id)?;
-    let Some(_scope) = existing_asset_scope(root, &command.user_scope)? else {
+    let Some(_scope) = existing_asset_scope(root, &command.user_scope, &command.device_id)? else {
         return Ok(());
     };
-    let lock_path = asset_lock_path(root, &command.user_scope, &command.local_asset_id)?;
+    let lock_path = asset_lock_path(
+        root,
+        &command.user_scope,
+        &command.device_id,
+        &command.local_asset_id,
+    )?;
     let _lock = acquire_asset_lock(&lock_path)?;
-    let Some(asset) = existing_asset_dir(root, &command.user_scope, &command.local_asset_id)?
+    let Some(asset) = existing_asset_dir(
+        root,
+        &command.user_scope,
+        &command.device_id,
+        &command.local_asset_id,
+    )?
     else {
         return Ok(());
     };
@@ -1916,9 +2037,9 @@ mod tests {
         .is_err());
         assert!(!root
             .path()
-            .join("assets/user-a/asset-b/content.pdf")
+            .join("assets/user-a/device-a/asset-b/content.pdf")
             .exists());
-        let staging = root.path().join("asset-staging/user-a");
+        let staging = root.path().join("asset-staging/user-a/device-a");
         assert!(!staging.exists() || fs::read_dir(staging).unwrap().next().is_none());
     }
     #[test]
@@ -1961,7 +2082,7 @@ mod tests {
     #[test]
     fn interrupted_staging_is_reconciled_without_touching_ready_assets() {
         let root = TempRoot::new();
-        let staging = root.path().join("asset-staging/user-a");
+        let staging = root.path().join("asset-staging/user-a/device-a");
         fs::create_dir_all(&staging).unwrap();
         fs::write(staging.join("asset-a.content.pdf.part"), b"partial").unwrap();
         let input = source_file(root.path(), "source.pdf", b"ready");
@@ -1978,7 +2099,7 @@ mod tests {
         .unwrap();
         let report = reconcile_files(root.path(), "user-a", "device-a").unwrap();
         assert!(report.removed_staging_files >= 1);
-        assert!(root.path().join("asset-quarantine/user-a").exists());
+        assert!(root.path().join("asset-quarantine/user-a/device-a").exists());
         assert!(ready.absolute_path.exists());
     }
 
@@ -1997,7 +2118,7 @@ mod tests {
             &sha256_bytes(b"known"),
         )
         .unwrap();
-        let unknown_dir = root.path().join("assets/user-a/asset-unknown");
+        let unknown_dir = root.path().join("assets/user-a/device-a/asset-unknown");
         fs::create_dir_all(&unknown_dir).unwrap();
         fs::write(unknown_dir.join("content.pdf"), b"unknown").unwrap();
 
@@ -2014,7 +2135,7 @@ mod tests {
             .any(|id| id == "asset-unknown"));
         assert!(known.absolute_path.exists());
         assert!(!unknown_dir.exists());
-        assert!(root.path().join("asset-quarantine/user-a").exists());
+        assert!(root.path().join("asset-quarantine/user-a/device-a").exists());
         assert!(report
             .files
             .iter()
@@ -2040,7 +2161,7 @@ mod tests {
             .iter()
             .any(|value| value == "user-a"));
         assert!(!assets.join("user-a").exists());
-        assert!(root.path().join("asset-quarantine/user-a").exists());
+        assert!(root.path().join("asset-quarantine/user-a/device-a").exists());
         assert!(outside.path().join("external").exists());
     }
     #[test]
@@ -2097,7 +2218,7 @@ mod tests {
             .collect();
         assert!(results.iter().any(Result::is_ok));
         assert_eq!(
-            fs::read(root.path().join("assets/user-a/asset-a/content.pdf")).unwrap(),
+            fs::read(root.path().join("assets/user-a/device-a/asset-a/content.pdf")).unwrap(),
             b"concurrent"
         );
     }
@@ -2183,7 +2304,7 @@ mod tests {
         assert_eq!(error, "LOCAL_ASSET_SIZE_LIMIT");
         assert!(!root
             .path()
-            .join("assets/user-a/too-large/content.pdf")
+            .join("assets/user-a/device-a/too-large/content.pdf")
             .exists());
     }
 
@@ -2204,9 +2325,9 @@ mod tests {
         assert_eq!(error, "LOCAL_ASSET_HASH_MISMATCH");
         assert!(!root
             .path()
-            .join("assets/user-a/hash-mismatch/content.pdf")
+            .join("assets/user-a/device-a/hash-mismatch/content.pdf")
             .exists());
-        let staging = root.path().join("asset-staging/user-a");
+        let staging = root.path().join("asset-staging/user-a/device-a");
         assert!(!staging.exists() || fs::read_dir(staging).unwrap().next().is_none());
     }
 
@@ -2269,7 +2390,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(error, "LOCAL_ASSET_CONFLICT");
         assert_eq!(
-            fs::read(root.path().join("assets/user-a/asset-a/content.pdf")).unwrap(),
+            fs::read(root.path().join("assets/user-a/device-a/asset-a/content.pdf")).unwrap(),
             b"hello"
         );
     }
@@ -2399,7 +2520,7 @@ mod tests {
     #[test]
     fn managed_asset_upload_requires_exactly_one_regular_content_file() {
         let missing = TempRoot::new();
-        fs::create_dir_all(missing.path().join("assets/user-a")).unwrap();
+        fs::create_dir_all(missing.path().join("assets/user-a/device-a")).unwrap();
         let command = upload_command("http://127.0.0.1:9/upload".to_string(), b"verified");
         assert_eq!(
             upload_managed_asset(missing.path(), &command).unwrap_err(),
@@ -2409,7 +2530,9 @@ mod tests {
         let ambiguous = TempRoot::new();
         prepare_managed_asset(&ambiguous, b"verified");
         fs::write(
-            ambiguous.path().join("assets/user-a/asset-a/content.txt"),
+            ambiguous
+                .path()
+                .join("assets/user-a/device-a/asset-a/content.txt"),
             b"verified",
         )
         .unwrap();
@@ -2424,7 +2547,10 @@ mod tests {
         let root = TempRoot::new();
         let contents = b"verified";
         prepare_managed_asset(&root, contents);
-        let lock = acquire_asset_lock(&asset_lock_path(root.path(), "user-a", "asset-a").unwrap()).unwrap();
+        let lock = acquire_asset_lock(
+            &asset_lock_path(root.path(), "user-a", "device-a", "asset-a").unwrap(),
+        )
+        .unwrap();
         let command = upload_command("http://127.0.0.1:9/upload".to_string(), contents);
         assert_eq!(
             upload_managed_asset(root.path(), &command).unwrap_err(),
@@ -2484,7 +2610,7 @@ mod tests {
             "LOCAL_ASSET_FILE_MISSING"
         );
         fs::write(
-            root.path().join("assets/user-a/asset-a/content.pdf"),
+            root.path().join("assets/user-a/device-a/asset-a/content.pdf"),
             b"tampered",
         )
         .unwrap();
@@ -2513,7 +2639,7 @@ mod tests {
         let outside = TempRoot::new();
         let contents = b"private offline bytes";
         prepare_managed_asset(&root, contents);
-        let path = root.path().join("assets/user-a/asset-a/content.pdf");
+        let path = root.path().join("assets/user-a/device-a/asset-a/content.pdf");
         fs::remove_file(&path).unwrap();
         fs::write(outside.path().join("outside.pdf"), contents).unwrap();
         #[cfg(unix)]
@@ -2565,7 +2691,10 @@ mod tests {
             .unwrap_err(),
             "LOCAL_ASSET_SIZE_MISMATCH"
         );
-        let lock = acquire_asset_lock(&asset_lock_path(root.path(), "user-a", "asset-a").unwrap()).unwrap();
+        let lock = acquire_asset_lock(
+            &asset_lock_path(root.path(), "user-a", "device-a", "asset-a").unwrap(),
+        )
+        .unwrap();
         let source = source_file(root.path(), "replacement.pdf", contents);
         assert_eq!(
             import_file(
@@ -2608,7 +2737,7 @@ mod tests {
     #[test]
     fn managed_asset_read_rejects_oversized_file_before_hashing_or_allocating_frame() {
         let root = TempRoot::new();
-        let asset_dir = root.path().join("assets/user-a/asset-large");
+        let asset_dir = root.path().join("assets/user-a/device-a/asset-large");
         fs::create_dir_all(&asset_dir).unwrap();
         let path = asset_dir.join("content.pdf");
         let file = File::create(&path).unwrap();
@@ -2663,7 +2792,7 @@ mod tests {
         let root = TempRoot::new();
         let contents = b"reconcile safe bytes";
         prepare_managed_asset(&root, contents);
-        let lock_path = asset_lock_path(root.path(), "user-a", "asset-a").unwrap();
+        let lock_path = asset_lock_path(root.path(), "user-a", "device-a", "asset-a").unwrap();
         let held_lock = acquire_asset_lock(&lock_path).unwrap();
 
         let report = reconcile_files_with_known(
@@ -2676,8 +2805,14 @@ mod tests {
 
         assert!(report.quarantined_files.is_empty());
         assert_eq!(report.files.len(), 1);
-        assert!(!root.path().join("assets/user-a/.asset-a.lock").exists());
-        assert!(root.path().join("asset-locks/user-a/.asset-a.lock").exists());
+        assert!(!root
+            .path()
+            .join("assets/user-a/device-a/.asset-a.lock")
+            .exists());
+        assert!(root
+            .path()
+            .join("asset-locks/user-a/device-a/.asset-a.lock")
+            .exists());
         drop(held_lock);
     }
 
@@ -2765,14 +2900,14 @@ mod tests {
     #[test]
     fn finalize_downloaded_local_asset_replaces_corrupted_and_wrong_extension_files() {
         let root = TempRoot::new();
-        let asset_dir = root.path().join("assets/user-a/asset-dl-1");
+        let asset_dir = root.path().join("assets/user-a/device-a/asset-dl-1");
         fs::create_dir_all(&asset_dir).unwrap();
         let stale_wrong_ext = asset_dir.join("content.txt");
         let corrupted_dest = asset_dir.join("content.pdf");
         fs::write(&stale_wrong_ext, b"stale wrong extension").unwrap();
         fs::write(&corrupted_dest, b"corrupted").unwrap();
 
-        let staging = staging_dir(root.path(), "user-a").unwrap();
+        let staging = staging_dir(root.path(), "user-a", "device-a").unwrap();
         let part = staging.join("asset-dl-1.download.content.pdf.part");
         let valid_bytes = b"%PDF-1.7 valid downloaded body";
         fs::write(&part, valid_bytes).unwrap();
@@ -2813,5 +2948,135 @@ mod tests {
         .unwrap();
         assert_eq!(second.sha256, expected_sha);
         assert!(!part2.exists());
+    }
+
+    #[test]
+    fn reconcile_and_operations_isolate_assets_across_devices_for_same_user() {
+        let root = TempRoot::new();
+        let bytes_a = b"device a content";
+        let bytes_b = b"device b content";
+        let desc_a = import_bytes(
+            root.path(),
+            "user-a",
+            "device-a",
+            "asset-a",
+            "pdf",
+            bytes_a.len() as u64,
+            &sha256_bytes(bytes_a),
+            bytes_a,
+        )
+        .unwrap();
+        let desc_b = import_bytes(
+            root.path(),
+            "user-a",
+            "device-b",
+            "asset-b",
+            "pdf",
+            bytes_b.len() as u64,
+            &sha256_bytes(bytes_b),
+            bytes_b,
+        )
+        .unwrap();
+
+        assert!(desc_a.absolute_path.ends_with(
+            Path::new("assets")
+                .join("user-a")
+                .join("device-a")
+                .join("asset-a")
+                .join("content.pdf")
+        ));
+        assert!(desc_b.absolute_path.ends_with(
+            Path::new("assets")
+                .join("user-a")
+                .join("device-b")
+                .join("asset-b")
+                .join("content.pdf")
+        ));
+
+        let known_b = vec!["asset-b".to_string()];
+        let report_b =
+            reconcile_files_with_known(root.path(), "user-a", "device-b", Some(&known_b)).unwrap();
+        assert!(report_b.quarantined_files.is_empty());
+        assert_eq!(report_b.files.len(), 1);
+        assert_eq!(report_b.files[0].local_asset_id, "asset-b");
+        assert!(desc_a.absolute_path.exists());
+
+        let report_fresh_c = reconcile_files_with_known(
+            root.path(),
+            "user-a",
+            "device-c",
+            Some(&Vec::new()),
+        )
+        .unwrap();
+        assert!(report_fresh_c.quarantined_files.is_empty());
+        assert!(report_fresh_c.files.is_empty());
+        assert!(desc_a.absolute_path.exists());
+        assert!(desc_b.absolute_path.exists());
+
+        assert!(resolve_file(
+            root.path(),
+            "user-a",
+            "device-b",
+            "asset-a",
+            "pdf",
+            bytes_a.len() as u64,
+            &sha256_bytes(bytes_a),
+        )
+        .is_err());
+        assert!(read_managed_asset(
+            root.path(),
+            "user-a",
+            "device-b",
+            "asset-a",
+            bytes_a.len() as u64,
+            &sha256_bytes(bytes_a),
+        )
+        .is_err());
+
+        let lock_a = acquire_asset_lock(
+            &asset_lock_path(root.path(), "user-a", "device-a", "shared-id").unwrap(),
+        )
+        .unwrap();
+        let lock_b = acquire_asset_lock(
+            &asset_lock_path(root.path(), "user-a", "device-b", "shared-id").unwrap(),
+        )
+        .unwrap();
+        drop((lock_a, lock_b));
+
+        delete_file(root.path(), "user-a", "device-b", "asset-a", "pdf").unwrap();
+        assert!(desc_a.absolute_path.exists());
+    }
+
+    #[test]
+    fn import_reader_closes_staging_file_before_part_guard_cleanup_on_error() {
+        struct FailingAfterChunkReader {
+            sent_first: bool,
+        }
+        impl Read for FailingAfterChunkReader {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                if !self.sent_first {
+                    self.sent_first = true;
+                    buf[..4].copy_from_slice(b"part");
+                    return Ok(4);
+                }
+                Err(io::Error::other("simulated source read error"))
+            }
+        }
+
+        let root = TempRoot::new();
+        let error = import_reader(
+            root.path(),
+            "user-a",
+            "device-a",
+            "asset-fail",
+            "pdf",
+            10,
+            &sha256_bytes(b"unused"),
+            FailingAfterChunkReader { sent_first: false },
+        )
+        .unwrap_err();
+        assert_eq!(error, "LOCAL_ASSET_SOURCE_READ_FAILED");
+        let staging = root.path().join("asset-staging/user-a/device-a");
+        assert!(fs::read_dir(staging).unwrap().next().is_none());
     }
 }

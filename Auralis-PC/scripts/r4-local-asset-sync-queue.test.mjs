@@ -1048,7 +1048,7 @@ test('LocalSourceDraftService: releaseDraftsForAsset handles mid-flight interrup
 
     await assetRepo.createAssetFile({
       localAssetId,
-      relativePath: `assets/user-draft-1/${localAssetId}/content.pdf`,
+      relativePath: `assets/user-draft-1/dev-draft-1/${localAssetId}/content.pdf`,
       originalName: 'draft.pdf',
       mimeType: 'application/pdf',
       sizeBytes: 1,
@@ -1137,7 +1137,7 @@ test('LocalSourceDraftService: releaseDraftsForAsset detects mutation conflict/p
 
     await assetRepo.createAssetFile({
       localAssetId,
-      relativePath: `assets/user-draft-2/${localAssetId}/content.pdf`,
+      relativePath: `assets/user-draft-2/dev-draft-2/${localAssetId}/content.pdf`,
       originalName: 'draft.pdf',
       mimeType: 'application/pdf',
       sizeBytes: 1,

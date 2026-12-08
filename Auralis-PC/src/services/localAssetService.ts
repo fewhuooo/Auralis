@@ -323,9 +323,10 @@ export class LocalAssetService {
       expectedSha256,
     })
 
-    // Compute SQLite relative_path from trusted logical identity: assets/{userScope}/{localAssetId}/content.{safeExtension}
+    // Compute SQLite relative_path from trusted logical identity: assets/{userScope}/{deviceId}/{localAssetId}/content.{safeExtension}
     const relativePath = computeLocalAssetRelativePath(
       this.repository.userId,
+      this.repository.serverDeviceId,
       localAssetId,
       descriptor.safeExtension,
     )
@@ -445,6 +446,7 @@ export class LocalAssetService {
 
     const relativePath = computeLocalAssetRelativePath(
       this.repository.userId,
+      this.repository.serverDeviceId,
       localAssetId,
       descriptor.safeExtension,
     )

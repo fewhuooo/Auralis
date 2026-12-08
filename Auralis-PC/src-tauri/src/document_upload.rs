@@ -548,6 +548,9 @@ pub async fn document_upload_put(
         job_id: request.job_id.clone(),
         attempt_id,
     };
+    if signal.is_cancelled() {
+        return Err("DOCUMENT_UPLOAD_CANCELLED".to_string());
+    }
     let scope = CacheScope {
         user_id: request.user_id.clone(),
         server_device_id: request.server_device_id.clone(),
@@ -555,7 +558,13 @@ pub async fn document_upload_put(
         job_id: request.job_id.clone(),
         ingestion_revision: request.ingestion_revision.clone(),
     };
-    let reader = state.open_decrypted_reader(&request.cache_id, &scope)?;
+    let state_for_open = state.inner().clone();
+    let cache_id = request.cache_id.clone();
+    let reader = tauri::async_runtime::spawn_blocking(move || {
+        state_for_open.open_decrypted_reader(&cache_id, &scope)
+    })
+    .await
+    .map_err(|_| "DOCUMENT_UPLOAD_CACHE_OPEN_TASK_JOIN_FAILED".to_string())??;
     execute_document_upload_put_with_signal(request, headers, reader, signal).await
 }
 

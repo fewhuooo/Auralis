@@ -94,7 +94,7 @@ test('schema enforces owner and device scope and state checks on local_asset_fil
       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
       [
         'user-1', 'device-1', 'asset-1', null,
-        'assets/user-1/asset-1/content.pdf', 'doc.pdf', 'application/pdf', 1024,
+        'assets/user-1/device-1/asset-1/content.pdf', 'doc.pdf', 'application/pdf', 1024,
         'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
         'READY_LOCAL', '2026-09-16T00:00:00.000Z', '2026-09-16T00:00:00.000Z', '2026-09-16T00:00:00.000Z'
       ]
@@ -107,7 +107,7 @@ test('schema enforces owner and device scope and state checks on local_asset_fil
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
         [
           'user-1', 'device-1', 'asset-1',
-          'assets/user-1/asset-1/content.pdf', 'doc.pdf', 'application/pdf', 1024,
+          'assets/user-1/device-1/asset-1/content.pdf', 'doc.pdf', 'application/pdf', 1024,
           'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
           'READY_LOCAL', '2026-09-16T00:00:00.000Z', '2026-09-16T00:00:00.000Z', '2026-09-16T00:00:00.000Z'
         ]
@@ -121,7 +121,7 @@ test('schema enforces owner and device scope and state checks on local_asset_fil
       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
       [
         'user-2', 'device-1', 'asset-1',
-        'assets/user-2/asset-1/content.pdf', 'doc.pdf', 'application/pdf', 1024,
+        'assets/user-2/device-1/asset-1/content.pdf', 'doc.pdf', 'application/pdf', 1024,
         'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
         'READY_LOCAL', '2026-09-16T00:00:00.000Z', '2026-09-16T00:00:00.000Z', '2026-09-16T00:00:00.000Z'
       ]
@@ -134,7 +134,7 @@ test('schema enforces owner and device scope and state checks on local_asset_fil
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
         [
           'user-1', 'device-1', 'asset-invalid-state',
-          'assets/user-1/asset-invalid/content.pdf', 'doc.pdf', 'application/pdf', 1024,
+          'assets/user-1/device-1/asset-invalid/content.pdf', 'doc.pdf', 'application/pdf', 1024,
           'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
           'INVALID_STATE', '2026-09-16T00:00:00.000Z', '2026-09-16T00:00:00.000Z', '2026-09-16T00:00:00.000Z'
         ]

@@ -131,7 +131,7 @@ export class LocalAssetRepository {
       const safeExtension = input.safeExtension || (input.originalName.includes('.') ? input.originalName.split('.').pop()! : 'bin')
       const relativePath = input.relativePath?.trim()
         ? input.relativePath.trim()
-        : computeLocalAssetRelativePath(this.userId, input.localAssetId, safeExtension)
+        : computeLocalAssetRelativePath(this.userId, this.serverDeviceId, input.localAssetId, safeExtension)
 
       if (/^([a-zA-Z]:|[\\/]{2}|[\\/])/.test(relativePath)) {
         throw new Error('LOCAL_ASSET_RELATIVE_PATH_INVALID: absolute paths must never be persisted in SQLite')

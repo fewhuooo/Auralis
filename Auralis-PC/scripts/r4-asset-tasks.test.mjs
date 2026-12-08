@@ -1099,7 +1099,7 @@ test('useAssetStore.upload rolls back native asset and skips enqueueSyncJob & re
                 safeExtension: args.command.safeExtension,
                 sizeBytes: args.command.expectedSize,
                 sha256: args.command.expectedSha256,
-                absolutePath: `C:/AppData/assets/${args.command.userScope}/${args.command.localAssetId}/content.${args.command.safeExtension}`,
+                absolutePath: `C:/AppData/assets/${args.command.userScope}/${args.command.deviceId}/${args.command.localAssetId}/content.${args.command.safeExtension}`,
               }
             }
             if (cmd === 'delete_local_asset') {

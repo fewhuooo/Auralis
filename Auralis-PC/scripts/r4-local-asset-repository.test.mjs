@@ -31,7 +31,7 @@ test('local asset repository isolates user and device scopes in SQLite', async (
 
     await repoA1.createAssetFile({
       localAssetId: 'asset-1',
-      relativePath: 'assets/user-a/asset-1/content.pdf',
+      relativePath: 'assets/user-a/device-1/asset-1/content.pdf',
       originalName: 'report.pdf',
       mimeType: 'application/pdf',
       sizeBytes: 2048,
@@ -64,7 +64,7 @@ test('local asset file legal state transitions succeed and illegal transitions r
 
     await repo.createAssetFile({
       localAssetId: 'asset-1',
-      relativePath: 'assets/user-a/asset-1/content.pdf',
+      relativePath: 'assets/user-a/device-1/asset-1/content.pdf',
       originalName: 'report.pdf',
       mimeType: 'application/pdf',
       sizeBytes: 2048,
@@ -123,7 +123,7 @@ test('server asset ID mapping maps and queries accurately', async () => {
 
     await repo.createAssetFile({
       localAssetId: 'asset-local-1',
-      relativePath: 'assets/user-a/asset-1/content.pdf',
+      relativePath: 'assets/user-a/device-1/asset-1/content.pdf',
       originalName: 'report.pdf',
       mimeType: 'application/pdf',
       sizeBytes: 2048,
@@ -142,7 +142,7 @@ test('server asset ID mapping maps and queries accurately', async () => {
     // Creating second asset and trying to map duplicate server ID fails
     await repo.createAssetFile({
       localAssetId: 'asset-local-2',
-      relativePath: 'assets/user-a/asset-2/content.pdf',
+      relativePath: 'assets/user-a/device-1/asset-2/content.pdf',
       originalName: 'report2.pdf',
       mimeType: 'application/pdf',
       sizeBytes: 1024,
@@ -166,7 +166,7 @@ test('source drafts CRUD and server binding work with scope isolation', async ()
 
     await repo.createAssetFile({
       localAssetId: 'asset-1',
-      relativePath: 'assets/user-a/asset-1/content.pdf',
+      relativePath: 'assets/user-a/device-1/asset-1/content.pdf',
       originalName: 'math.pdf',
       mimeType: 'application/pdf',
       sizeBytes: 1,
@@ -206,7 +206,7 @@ test('source reference counting detects drafts, local resource records, and muta
 
     await repo.createAssetFile({
       localAssetId: 'asset-1',
-      relativePath: 'assets/user-a/asset-1/content.pdf',
+      relativePath: 'assets/user-a/device-1/asset-1/content.pdf',
       originalName: 'report.pdf',
       mimeType: 'application/pdf',
       sizeBytes: 2048,
@@ -335,8 +335,8 @@ test('SQLite relative_path is computed from logical identity and rejects absolut
     const repo = new LocalAssetRepository('user-a', 'device-1', { sql: sqlite })
 
     // 1. computeLocalAssetRelativePath helper
-    const path = computeLocalAssetRelativePath('user-a', 'asset-x', 'pdf')
-    assert.equal(path, 'assets/user-a/asset-x/content.pdf')
+    const path = computeLocalAssetRelativePath('user-a', 'device-1', 'asset-x', 'pdf')
+    assert.equal(path, 'assets/user-a/device-1/asset-x/content.pdf')
 
     // 2. Default computation on createAssetFile
     const file = await repo.createAssetFile({
@@ -347,13 +347,13 @@ test('SQLite relative_path is computed from logical identity and rejects absolut
       sha256: sampleSha,
       safeExtension: 'pdf',
     })
-    assert.equal(file.relativePath, 'assets/user-a/asset-auto/content.pdf')
+    assert.equal(file.relativePath, 'assets/user-a/device-1/asset-auto/content.pdf')
 
     // 3. Raw SQLite table verification: never persists absolute paths
     const raw = sqlite.raw
       .prepare('SELECT * FROM local_asset_files WHERE local_asset_id = ?')
       .get('asset-auto')
-    assert.equal(raw.relative_path, 'assets/user-a/asset-auto/content.pdf')
+    assert.equal(raw.relative_path, 'assets/user-a/device-1/asset-auto/content.pdf')
     assert.equal(raw.absolute_path, undefined)
 
     // 4. Reject persisting absolute paths
