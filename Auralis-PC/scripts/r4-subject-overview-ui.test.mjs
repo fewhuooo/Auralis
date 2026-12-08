@@ -347,6 +347,7 @@ test('workspace mounts and switches local files and knowledge blocks while Chat 
     selectedText: ref('selection'),
     isAiStreaming: ref(false),
     showProcessingRequired: ref(false),
+    guardWorkspaceChatSourcesReady: () => true,
     chatInputRef: ref(null),
     isAutoScrollLocked: ref(false),
     aiChatReferenceOptions: () => ({}),
