@@ -13,6 +13,22 @@ const loaded = ref(false)
 let loadResolve: (() => void) | null = null
 let loadReject: ((error: Error) => void) | null = null
 let prepareGeneration = 0
+let activeWaitCleanup: (() => void) | null = null
+const OFFICE_LOAD_TIMEOUT_MS = 30_000
+const VIEWER_ERROR_SELECTOR = '.error-panel, .error-card, [part~="error-state"]'
+
+function cleanupPendingWait(): void {
+  const cleanup = activeWaitCleanup
+  activeWaitCleanup = null
+  cleanup?.()
+}
+
+function readRenderedError(root: HTMLElement | null): Error | null {
+  const errorElement = root?.querySelector(VIEWER_ERROR_SELECTOR)
+  if (!errorElement) return null
+  const detail = (errorElement.textContent ?? '').replace(/\s+/g, ' ').trim().slice(0, 180)
+  return new Error(detail ? `OFFICE_DOCUMENT_LOAD_FAILED: ${detail}` : 'OFFICE_DOCUMENT_LOAD_FAILED')
+}
 
 const viewerOptions = withFullViewerOptions({
   styleIsolation: 'none' as const,
@@ -29,6 +45,7 @@ const viewerOptions = withFullViewerOptions({
 })
 
 function settlePendingLoadWithError(error: Error): void {
+  cleanupPendingWait()
   const pendingReject = loadReject
   loadResolve = null
   loadReject = null
@@ -37,6 +54,9 @@ function settlePendingLoadWithError(error: Error): void {
 
 function rejectLoad(error: Error): void {
   loadError.value = error
+  viewerRef.value?.destroy()
+  activeFile.value = null
+  loaded.value = false
   settlePendingLoadWithError(error)
 }
 
@@ -46,6 +66,7 @@ function handleLoadStart(): void {
 }
 
 function handleLoadComplete(): void {
+  cleanupPendingWait()
   loaded.value = true
   loadResolve?.()
   loadResolve = null
@@ -56,7 +77,8 @@ function handleUnloadComplete(): void {
   loaded.value = false
 }
 
-async function prepare(file: File): Promise<void> {
+async function prepare(file: File, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) throw new Error('DOCUMENT_CANCELLED')
   const gen = ++prepareGeneration
   settlePendingLoadWithError(new Error('BackgroundParserHost superseded'))
   if (activeFile.value) {
@@ -64,14 +86,26 @@ async function prepare(file: File): Promise<void> {
     activeFile.value = null
     await nextTick()
     if (gen !== prepareGeneration) throw new Error('BackgroundParserHost disposed')
+    if (signal?.aborted) throw new Error('DOCUMENT_CANCELLED')
   }
   loadError.value = null
   loaded.value = false
   activeFile.value = file
   await nextTick()
   if (gen !== prepareGeneration) throw new Error('BackgroundParserHost disposed')
+  if (signal?.aborted) {
+    viewerRef.value?.destroy()
+    activeFile.value = null
+    loaded.value = false
+    throw new Error('DOCUMENT_CANCELLED')
+  }
   if (!viewerRef.value) throw new Error('BackgroundParserHost viewer is unavailable')
   if (loadError.value) throw loadError.value
+  const initialError = readRenderedError(hostRoot.value)
+  if (initialError) {
+    rejectLoad(initialError)
+    throw initialError
+  }
   await new Promise<void>((resolve, reject) => {
     if (gen !== prepareGeneration) {
       reject(new Error('BackgroundParserHost disposed'))
@@ -85,8 +119,41 @@ async function prepare(file: File): Promise<void> {
       reject(loadError.value)
       return
     }
+    let observer: MutationObserver | null = null
+    let timer: ReturnType<typeof setTimeout> | null = null
+    const onAbort = () => {
+      if (gen === prepareGeneration) rejectLoad(new Error('DOCUMENT_CANCELLED'))
+    }
+    activeWaitCleanup = () => {
+      if (timer !== null) clearTimeout(timer)
+      observer?.disconnect()
+      signal?.removeEventListener('abort', onAbort)
+    }
     loadResolve = resolve
     loadReject = reject
+    timer = setTimeout(() => {
+      if (gen === prepareGeneration) rejectLoad(new Error('OFFICE_DOCUMENT_LOAD_TIMEOUT'))
+    }, OFFICE_LOAD_TIMEOUT_MS)
+    if (signal) {
+      if (signal.aborted) {
+        onAbort()
+        return
+      }
+      signal.addEventListener('abort', onAbort, { once: true })
+    }
+    if (hostRoot.value && typeof MutationObserver !== 'undefined') {
+      observer = new MutationObserver(() => {
+        if (gen !== prepareGeneration) return
+        const mutatedError = readRenderedError(hostRoot.value)
+        if (mutatedError) rejectLoad(mutatedError)
+      })
+      observer.observe(hostRoot.value, {
+        childList: true,
+        subtree: true,
+        characterData: true,
+        attributes: true,
+      })
+    }
   })
   if (loadError.value) throw loadError.value
 }
@@ -161,7 +228,6 @@ defineExpose<BackgroundParserHostHandle>(parserHost)
       @load-start="handleLoadStart"
       @load-complete="handleLoadComplete"
       @unload-complete="handleUnloadComplete"
-      @load-error="rejectLoad"
     />
   </div>
 </template>

@@ -514,7 +514,7 @@ export class DocumentProcessingRuntime {
     const runner = new DocumentJobRunner({
       repository,
       packager,
-      parserFactory: async (job) => this.createParser(job, parserInputs),
+      parserFactory: async (job, signal) => this.createParser(job, parserInputs, signal),
       deleteCache: async (cacheId) => { await documentCacheDelete(cacheId) },
     })
     const upload = new ParsedDocumentUploadCoordinator({
@@ -636,48 +636,36 @@ export class DocumentProcessingRuntime {
     }
   }
 
-  private async createParser(job: DocumentProcessingJob, parserInputs: ReadonlyMap<string, RuntimeFile>): Promise<(sink: Parameters<typeof parseDocument>[1], onProgress: (event: DocumentParserProgress) => Promise<void>) => Promise<void>> {
+  private async createParser(
+    job: DocumentProcessingJob,
+    parserInputs: ReadonlyMap<string, RuntimeFile>,
+    signal?: AbortSignal,
+  ): Promise<(sink: Parameters<typeof parseDocument>[1], onProgress: (event: DocumentParserProgress) => Promise<void>) => Promise<void>> {
     const file = parserInputs.get(job.jobId)
     if (!file) throw new Error('DOCUMENT_INPUT_UNAVAILABLE')
-    return (sink, onProgress) => serialized(async () => {
-      const extension = extensionOf(file.name)
-      const ocr = new TauriOcrAdapter()
-      const input: DocumentParserInput = {
-        file,
-        taskId: job.jobId,
-        ocr,
-      }
-      if (extension === 'pdf') {
-        input.pdf = await openPdfDocument(new Uint8Array(await file.arrayBuffer()))
-      } else if (extension === 'pptx') {
-        input.pptx = await openPptxDocument(new Uint8Array(await file.arrayBuffer()))
-      } else if (isOfficeExtension(file.name)) {
-        const bridge = new FileViewerParserBridge(getBackgroundParserHost)
-        input.office = {
-          get pageCount() {
-            const pageCount = getBackgroundParserHost()?.getPageCount?.() ?? 0
-            if (!Number.isInteger(pageCount) || pageCount < 1) throw new Error('DOCUMENT_FILE_TYPE_UNSUPPORTED')
-            return pageCount
-          },
-          bridge,
-        }
-      } else {
-        throw new Error('DOCUMENT_FILE_TYPE_UNSUPPORTED')
-      }
-      await parseDocument(input, sink, { onProgress })
-    })
+    return this.createSerializedParser(file, job.jobId, signal)
   }
 
   private async createLocalParser(
     record: LocalParsedDocumentRecord,
     file: File,
+    signal?: AbortSignal,
   ): Promise<(sink: Parameters<typeof parseDocument>[1], onProgress: (event: DocumentParserProgress) => Promise<void>) => Promise<void>> {
+    return this.createSerializedParser(file, record.localSourceId, signal)
+  }
+
+  private createSerializedParser(
+    file: RuntimeFile,
+    taskId: string,
+    signal?: AbortSignal,
+  ): (sink: Parameters<typeof parseDocument>[1], onProgress: (event: DocumentParserProgress) => Promise<void>) => Promise<void> {
     return (sink, onProgress) => serialized(async () => {
+      if (signal?.aborted) throw new Error('DOCUMENT_CANCELLED')
       const extension = extensionOf(file.name)
       const ocr = new TauriOcrAdapter()
       const input: DocumentParserInput = {
         file,
-        taskId: record.localSourceId,
+        taskId,
         ocr,
       }
       if (extension === 'pdf') {
@@ -697,7 +685,12 @@ export class DocumentProcessingRuntime {
       } else {
         throw new Error('DOCUMENT_FILE_TYPE_UNSUPPORTED')
       }
-      await parseDocument(input, sink, { onProgress })
+      if (signal?.aborted) {
+        await input.pdf?.destroy?.()
+        await input.pptx?.destroy?.()
+        throw new Error('DOCUMENT_CANCELLED')
+      }
+      await parseDocument(input, sink, { onProgress, signal })
     })
   }
 }

@@ -146,8 +146,8 @@ export async function parseDocument(
 
   if (!isOfficeFile(input.file) || !input.office) throw new Error('OFFICE_SOURCE_REQUIRED')
   const office = new OfficeTextAdapter(input.office)
-  await office.prepare(input.file)
   try {
+    await office.prepare(input.file, options.signal)
     const extraction = await office.extractOrFallback()
     if (extraction.outcome === 'extract') {
       for (const chunk of extraction.chunks) {

@@ -438,7 +438,7 @@ test('runtime wires accepted document completion to one background read sync req
 
 test('runtime passes parser progress into the durable document runner', async () => {
   const runtime = await source('src/services/documentProcessing/runtime.ts')
-  assert.match(runtime, /parseDocument\(input, sink, \{\s*onProgress\s*\}\)/)
+  assert.match(runtime, /parseDocument\(input, sink, \{\s*onProgress,\s*signal\s*\}\)/)
 })
 
 test('runtime forwards the scheduler-owned Asset SHA without hashing the parser input again', async () => {
@@ -938,4 +938,167 @@ test('BackgroundParserHost settles pending prepare promises on dispose, unmount,
     ctrl.rejectLoad(new Error('EARLY_LOAD_FAILURE'))
   }
   await assert.rejects(ctrl.parserHost.prepare(new File(['c'], 'c.docx')), /EARLY_LOAD_FAILURE/)
+})
+
+test('BackgroundParserHost detects FileViewer DOM error panel, settles immediately on abort, and recovers cleanly for the next file', async () => {
+  const { ref } = await import('vue')
+  const ts = (await import('typescript')).default
+  const sfc = (await source('src/components/preview/BackgroundParserHost.vue')).replaceAll('\r\n', '\n')
+  const scriptStart = sfc.indexOf('const activeFile = ref')
+  const scriptEnd = sfc.indexOf('defineExpose<')
+  assert.ok(scriptStart >= 0 && scriptEnd > scriptStart)
+  const hostBody = sfc.slice(scriptStart, scriptEnd)
+
+  let destroyedCount = 0
+  let errorText = null
+  const observers = []
+  const OriginalMutationObserver = globalThis.MutationObserver
+  globalThis.MutationObserver = class FakeMutationObserver {
+    constructor(callback) {
+      this.callback = callback
+      this.disconnected = false
+      observers.push(this)
+    }
+    observe() {}
+    disconnect() {
+      this.disconnected = true
+    }
+    trigger() {
+      if (!this.disconnected) this.callback([], this)
+    }
+  }
+
+  let nextTickHook = null
+  const mockViewer = {
+    destroy: () => { destroyedCount += 1 },
+    getDocumentTextChunks: () => [],
+    collectDocumentAnchors: async () => [],
+    applyViewState: async () => undefined,
+    getViewState: () => ({ pageCount: 1 }),
+  }
+
+  const factory = new Function(
+    'ref',
+    'nextTick',
+    'onUnmounted',
+    'withFullViewerOptions',
+    ts.transpile(`
+      ${hostBody}
+      return { parserHost, hostRoot, viewerRef, activeFile, handleLoadComplete }
+    `, { target: ts.ScriptTarget.ES2022 }),
+  )
+
+  try {
+    const ctrl = factory(
+      ref,
+      async () => { await nextTickHook?.() },
+      () => {},
+      (options) => options,
+    )
+    ctrl.hostRoot.value = {
+      querySelector: (selector) => errorText && selector.includes('error-panel')
+        ? { textContent: errorText }
+        : null,
+    }
+
+    // Case 1: DOM error panel rendered asynchronously via MutationObserver rejects instead of hanging
+    nextTickHook = () => {
+      ctrl.viewerRef.value = mockViewer
+      errorText = null
+    }
+    const pendingCorrupt = ctrl.parserHost.prepare(new File(['bad'], 'corrupt.docx'))
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(observers.length, 1)
+    errorText = 'Failed to parse encrypted DOCX'
+    observers[0].trigger()
+    await assert.rejects(pendingCorrupt, /OFFICE_DOCUMENT_LOAD_FAILED: Failed to parse encrypted DOCX/)
+    assert.equal(observers[0].disconnected, true)
+    assert.equal(destroyedCount, 1)
+    assert.equal(ctrl.activeFile.value, null)
+
+    // Case 2: Subsequent valid Office file still resolves cleanly once @load-complete arrives
+    errorText = null
+    nextTickHook = () => { ctrl.viewerRef.value = mockViewer }
+    const pendingValid = ctrl.parserHost.prepare(new File(['ok'], 'valid.docx'))
+    await new Promise(resolve => setImmediate(resolve))
+    ctrl.handleLoadComplete()
+    await pendingValid
+    assert.equal(observers[1].disconnected, true)
+
+    // Case 3: AbortSignal rejects an active prepare() cleanly without waiting for timeout
+    const controller = new AbortController()
+    nextTickHook = () => { ctrl.viewerRef.value = mockViewer }
+    const pendingAbort = ctrl.parserHost.prepare(new File(['slow'], 'slow.doc'), controller.signal)
+    await new Promise(resolve => setImmediate(resolve))
+    controller.abort()
+    await assert.rejects(pendingAbort, /DOCUMENT_CANCELLED/)
+    assert.equal(observers[2].disconnected, true)
+    assert.equal(destroyedCount, 3)
+    assert.equal(ctrl.activeFile.value, null)
+  } finally {
+    globalThis.MutationObserver = OriginalMutationObserver
+  }
+})
+
+test('DocumentJobRunner.cancelAndWait aborts an in-flight blocked parser via AbortSignal cleanly', async () => {
+  const { DocumentJobRunner } = await import('../src/services/documentProcessing/DocumentJobRunner.ts')
+  let jobState = {
+    jobId: 'job-abort-office',
+    userId: 'user-1',
+    serverDeviceId: 'dev-1',
+    sourceId: 'src-abort-office',
+    ingestionRevision: 'rev-1',
+    phase: 'QUEUED',
+    attempt: 0,
+    checkpoint: { pageNumber: 0, blockOrdinal: 0 },
+    payloadCacheId: null,
+    payloadReceipt: null,
+    errorCode: null,
+    errorDetail: null,
+    createdAt: '2026-12-08T00:00:00.000Z',
+    updatedAt: '2026-12-08T00:00:00.000Z',
+  }
+  const repository = {
+    async get(jobId) { return jobId === jobState.jobId ? { ...jobState } : null },
+    async list() { return [{ ...jobState }] },
+    async transition(jobId, phase, options = {}) {
+      assert.equal(jobId, jobState.jobId)
+      jobState = { ...jobState, phase, ...options }
+      return { ...jobState }
+    },
+  }
+  let parserStartedResolve
+  const parserStarted = new Promise(resolve => { parserStartedResolve = resolve })
+  let observedSignal = null
+  const abortedPackages = []
+  const packager = {
+    async begin() { return 'pkg-abort-1' },
+    async append() {},
+    async finish() { throw new Error('unexpected finish') },
+    async abort(packageId) { abortedPackages.push(packageId) },
+  }
+  const runner = new DocumentJobRunner({
+    repository,
+    packager,
+    parserFactory: (_job, signal) => async () => {
+      observedSignal = signal
+      parserStartedResolve()
+      await new Promise((_, reject) => {
+        if (signal?.aborted) reject(new Error('DOCUMENT_CANCELLED'))
+        else signal?.addEventListener('abort', () => reject(new Error('DOCUMENT_CANCELLED')), { once: true })
+      })
+    },
+  })
+
+  const runPromise = runner.start(jobState.jobId, { sourceAssetSha256: 'a'.repeat(64) })
+  await parserStarted
+  await Promise.race([
+    runner.cancelAndWait(jobState.jobId),
+    new Promise((_, reject) => setTimeout(() => reject(new Error('CANCEL_AND_WAIT_DEADLOCK')), 1000)),
+  ])
+  await runPromise
+  assert.equal(observedSignal?.aborted, true)
+  assert.deepEqual(abortedPackages, ['pkg-abort-1'])
+  assert.equal(jobState.phase, 'FAILED_LOCAL')
+  assert.equal(jobState.errorCode, 'DOCUMENT_CANCELLED')
 })

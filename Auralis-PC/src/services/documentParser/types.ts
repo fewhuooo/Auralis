@@ -102,7 +102,7 @@ export interface OfficeExtractionSource {
 }
 
 export interface OfficeParserBridgeSource {
-  prepare(file: ParserFile): Promise<void>
+  prepare(file: ParserFile, signal?: AbortSignal): Promise<void>
   extractOrFallback(): Promise<OfficeExtractionSource>
   renderPageBitmap(pageNumber: number): Promise<Uint8Array | Blob>
   dispose(): void
@@ -135,5 +135,6 @@ export interface DocumentParserInput {
 export interface DocumentParserOptions {
   textLayerMinChars?: number
   maxBlockChars?: number
+  signal?: AbortSignal
   onProgress?: (event: DocumentParserProgress) => void | Promise<void>
 }

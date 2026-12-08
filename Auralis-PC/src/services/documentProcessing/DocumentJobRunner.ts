@@ -96,7 +96,7 @@ function safeOcrDetail(error: OcrDocumentEmptyError, attempt: number): string {
 export interface DocumentJobRunnerOptions {
   repository: JobRepository
   packager: PackageAdapter
-  parserFactory: (job: DocumentProcessingJob) => Promise<Parser> | Parser
+  parserFactory: (job: DocumentProcessingJob, signal?: AbortSignal) => Promise<Parser> | Parser
   deleteCache?: (cacheId: string) => Promise<void>
   maxAutomaticRetries?: number
 }
@@ -109,6 +109,7 @@ export class DocumentJobRunner {
   private readonly maxAutomaticRetries: number
   private readonly active = new Map<string, Promise<void>>()
   private readonly cancelled = new Set<string>()
+  private readonly activeControllers = new Map<string, AbortController>()
 
   constructor(options: DocumentJobRunnerOptions) {
     this.repository = options.repository
@@ -167,6 +168,7 @@ export class DocumentJobRunner {
 
   async cancel(jobId: string): Promise<void> {
     this.cancelled.add(jobId)
+    this.activeControllers.get(jobId)?.abort(new Error('DOCUMENT_CANCELLED'))
     const job = await this.repository.get(jobId)
     if (job && !['READY', 'FAILED_LOCAL', 'FAILED_SERVER'].includes(job.phase)) {
       await this.repository.transition(jobId, 'FAILED_LOCAL', {
@@ -187,6 +189,7 @@ export class DocumentJobRunner {
     const tasks = [...this.active.values()]
     for (const jobId of this.active.keys()) {
       this.cancelled.add(jobId)
+      this.activeControllers.get(jobId)?.abort(new Error('DOCUMENT_CANCELLED'))
     }
     await Promise.allSettled(tasks)
   }
@@ -199,6 +202,11 @@ export class DocumentJobRunner {
 
     while (true) {
       let packageId: string | null = null
+      const attemptController = new AbortController()
+      this.activeControllers.set(jobId, attemptController)
+      if (this.cancelled.has(jobId)) {
+        attemptController.abort(new Error('DOCUMENT_CANCELLED'))
+      }
       try {
         this.assertNotCancelled(jobId)
         if (!metadata) throw new Error('DOCUMENT_PACKAGE_METADATA_REQUIRED')
@@ -223,7 +231,7 @@ export class DocumentJobRunner {
           normalizationVersion: metadata.normalizationVersion ?? 'nfkc-lf-trim',
           ocrModelVersion: metadata.ocrModelVersion ?? null,
         })
-        const parser = await this.parserFactory(job)
+        const parser = await this.parserFactory(job, attemptController.signal)
         this.assertNotCancelled(jobId)
         await parser(async (block) => {
           this.assertNotCancelled(jobId)
@@ -325,6 +333,10 @@ export class DocumentJobRunner {
           errorDetail: empty ? safeOcrDetail(error, retries) : error instanceof Error ? error.message : String(error),
         })
         return
+      } finally {
+        if (this.activeControllers.get(jobId) === attemptController) {
+          this.activeControllers.delete(jobId)
+        }
       }
     }
   }

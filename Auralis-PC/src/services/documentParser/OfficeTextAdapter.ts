@@ -12,8 +12,8 @@ export class OfficeTextAdapter {
     return this.source.pageCount
   }
 
-  async prepare(file: ParserFile): Promise<void> {
-    await this.source.bridge.prepare(file)
+  async prepare(file: ParserFile, signal?: AbortSignal): Promise<void> {
+    await this.source.bridge.prepare(file, signal)
   }
 
   async extractOrFallback(): Promise<OfficeExtractionSource> {

@@ -11,7 +11,7 @@ export const OFFICE_EXTENSIONS = new Set(['doc', 'docx', 'ppt', 'pptx'])
 export type OfficeParserOutcome = 'extract' | typeof OFFICE_BITMAP_FALLBACK
 
 export interface BackgroundParserHostHandle {
-  prepare(file: File): Promise<void>
+  prepare(file: File, signal?: AbortSignal): Promise<void>
   extractChunks(): FileViewerDocumentChunk[]
   extractAnchors(): Promise<FileViewerDocumentAnchor[]>
   renderPageBitmap(pageNumber: number): Promise<Blob>
@@ -78,9 +78,9 @@ export class FileViewerParserBridge {
     return host
   }
 
-  async prepare(file: File): Promise<void> {
+  async prepare(file: File, signal?: AbortSignal): Promise<void> {
     if (!isOfficeFile(file)) throw new OfficeParserError(`Unsupported Office extension: ${file.name}`)
-    await this.currentHost().prepare(file)
+    await this.currentHost().prepare(file, signal)
     this.preparedFile = file
   }
 
