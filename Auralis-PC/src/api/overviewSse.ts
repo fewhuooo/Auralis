@@ -1,8 +1,9 @@
 import { getClientRuntimeConfig } from '@/config/runtime'
 import { useAuthStore } from '@/store/useAuthStore'
-import { ApiProblemError, toApiProblem } from './httpError.ts'
+import { readApiProblemFromResponse } from './sse.ts'
 import { refreshAccessToken, SyncScopeChangedError, type SyncRequestScopeTicket } from './request.ts'
 import { validateGeneratedOverviewResponse } from './overviewResponseValidator.ts'
+import { uuidv7 } from '../utils/uuid.ts'
 import type { GeneratedOverviewResponse, OverviewMode, OverviewRequestContext } from '@/types/overview'
 
 export interface OverviewSseTransportOptions {
@@ -72,7 +73,7 @@ function parseDataValue(rawValue: string): unknown {
 }
 
 function defaultRequestId(): string {
-  return globalThis.crypto?.randomUUID?.() ?? `overview-${Date.now()}-${Math.random().toString(36).slice(2)}`
+  return globalThis.crypto?.randomUUID?.() ?? uuidv7()
 }
 
 function getAuthToken(): string | null {
@@ -244,24 +245,7 @@ export async function postOverviewSse<TRequest extends { mode: OverviewMode }>(
       }
 
       if (!response.ok) {
-        let errorBody: unknown
-        try {
-          errorBody = await response.json()
-        } catch {
-          try {
-            errorBody = await response.text()
-          } catch {
-            errorBody = null
-          }
-        }
-        const problem = toApiProblem({
-          response: {
-            status: response.status,
-            data: errorBody,
-            headers: Object.fromEntries(response.headers?.entries?.() ?? []),
-          },
-        })
-        throw new ApiProblemError(problem)
+        throw await readApiProblemFromResponse(response)
       }
 
       if (!response.body) {

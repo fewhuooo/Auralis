@@ -105,6 +105,30 @@ export async function* parseSseStream<T = unknown>(
   if (trailingEvent) yield trailingEvent
 }
 
+export async function readApiProblemFromResponse(response: Response): Promise<ApiProblemError> {
+  let errorBody: unknown
+  if (typeof response.text === 'function') {
+    const rawText = await response.text().catch(() => '')
+    if (rawText) {
+      try {
+        errorBody = JSON.parse(rawText)
+      } catch {
+        errorBody = rawText
+      }
+    }
+  } else if (typeof response.json === 'function') {
+    errorBody = await response.json().catch(() => undefined)
+  }
+  const problem = toApiProblem({
+    response: {
+      status: response.status,
+      data: errorBody,
+      headers: Object.fromEntries(response.headers?.entries?.() ?? []),
+    },
+  })
+  return new ApiProblemError(problem)
+}
+
 /**
  * Connects to an SSE endpoint and streams parsed SSE events.
  */
@@ -126,20 +150,7 @@ export async function* fetchSseStream<T = unknown>(
   }
 
   if (!response.ok) {
-    let errorBody: unknown
-    try {
-      errorBody = await response.json()
-    } catch {
-      errorBody = await response.text()
-    }
-    const problem = toApiProblem({
-      response: {
-        status: response.status,
-        data: errorBody,
-        headers: Object.fromEntries(response.headers.entries()),
-      },
-    })
-    throw new ApiProblemError(problem)
+    throw await readApiProblemFromResponse(response)
   }
 
   if (!response.body) {

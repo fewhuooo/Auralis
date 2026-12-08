@@ -48,7 +48,8 @@ export async function resolve(specifier, context, nextResolve) {
 `;
 register(`data:text/javascript;base64,${Buffer.from(loaderCode).toString('base64')}`, import.meta.url);
 
-const { parseSseStream } = await import('../src/api/sse.ts');
+const { fetchSseStream, parseSseStream } = await import('../src/api/sse.ts');
+const { streamWithAccessTokenRefresh } = await import('../src/api/authenticatedSse.ts');
 const { reconcileProcessingSource } = await import('../src/services/documentProcessing/runtime.ts');
 const {
   useReviewApi,
@@ -1141,4 +1142,61 @@ test('RealtimeController fences stale ticket rejections and stale socket close a
   assert.equal(controller.getStatus(), 'connected');
   assert.equal(reconnectTicketCount, 2);
   controller.stop();
+});
+
+test('fetchSseStream maps non-JSON error Response via single read and triggers silent refresh on non-JSON 401', async () => {
+  const originalFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async () => new Response('<html>502 Bad Gateway</html>', {
+      status: 502,
+      headers: { 'content-type': 'text/html' },
+    });
+
+    await assert.rejects(
+      async () => {
+        for await (const _event of fetchSseStream('/api/ai/messages/stream', { method: 'POST' })) {
+          // should not yield
+        }
+      },
+      (error) => error instanceof ApiProblemError && error.status === 502,
+    );
+
+    const seenTokens = [];
+    let refreshCount = 0;
+    globalThis.fetch = async (_url, init) => {
+      const headers = new Headers(init?.headers);
+      seenTokens.push(headers.get('Authorization'));
+      if (seenTokens.length === 1) {
+        return new Response('Unauthorized', {
+          status: 401,
+          headers: { 'content-type': 'text/plain' },
+        });
+      }
+      return new Response('event: done\ndata: {"ok":true}\n\n', {
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+      });
+    };
+
+    const events = [];
+    for await (const event of streamWithAccessTokenRefresh(
+      'expired-token',
+      (token) => fetchSseStream('/api/ai/messages/stream', {
+        method: 'POST',
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      }),
+      async () => {
+        refreshCount += 1;
+        return 'fresh-token';
+      },
+    )) {
+      events.push(event);
+    }
+
+    assert.equal(refreshCount, 1);
+    assert.deepEqual(seenTokens, ['Bearer expired-token', 'Bearer fresh-token']);
+    assert.deepEqual(events, [{ event: 'done', data: { ok: true }, id: undefined }]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });

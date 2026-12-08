@@ -2478,3 +2478,77 @@ test('resolveGenerationEditConflict USE_AI validates subject file overviews thro
     rawSql.close()
   }
 })
+
+test('postOverviewSse parses real non-JSON error Response without body-already-read TypeError and falls back to UUIDv7 requestId when crypto.randomUUID is missing', async () => {
+  const { ApiProblemError } = await import('../src/api/httpError.ts')
+  await assert.rejects(
+    postOverviewSse('/api/ai/source-overviews', { sourceId: 'source-1', mode: 'ALL' }, undefined, {
+      fetch: async () => new Response('<html>502 Bad Gateway</html>', {
+        status: 502,
+        headers: { 'content-type': 'text/html' },
+      }),
+    }),
+    (err) => err instanceof ApiProblemError && err.status === 502,
+  )
+
+  const originalCryptoDesc = Object.getOwnPropertyDescriptor(globalThis, 'crypto')
+  const rawSql = await createTestSqlDatabase()
+  try {
+    Object.defineProperty(globalThis, 'crypto', {
+      configurable: true,
+      value: {},
+    })
+
+    const sentRequests = []
+    let callCount = 0
+    const repository = new OverviewRepository('uuid-fallback-user', 'device-1', { sql: rawSql })
+    const service = new OverviewGenerationService({
+      api: {
+        async generateSubjectOverview(request, context) {
+          sentRequests.push({ request, requestId: context?.requestId })
+          context?.onRequestDispatched?.(context?.requestId ?? '')
+          callCount += 1
+          if (callCount === 1) throw new Error('MODEL_UNAVAILABLE')
+          return response('OUTLINE')
+        },
+      },
+      repository,
+      listLocalFileOverviews: async () => [{
+        sourceId: 'source-1',
+        ingestionRevision: 'rev-1',
+        title: 'Source',
+        status: 'READY',
+        outlineMarkdown,
+        summaryMarkdown,
+      }],
+    })
+
+    const first = await service.regenerateSubjectOverview('subject-1', 'OUTLINE')
+    assert.equal(first.status, 'FAILED')
+    const retry = await service.regenerateSubjectOverview('subject-1', 'OUTLINE')
+    assert.equal(retry.status, 'STARTED')
+
+    const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+    assert.equal(sentRequests.length, 2)
+    assert.match(sentRequests[0].requestId, uuidRegex)
+    assert.match(sentRequests[1].requestId, uuidRegex)
+    assert.match(sentRequests[1].request.retryOfRequestId, uuidRegex)
+    assert.equal(sentRequests[1].request.retryOfRequestId, sentRequests[0].requestId)
+
+    let headerRequestId = null
+    await postOverviewSse('/api/ai/source-overviews', { sourceId: 'source-1', mode: 'OUTLINE' }, undefined, {
+      fetch: async (_url, init) => {
+        headerRequestId = new Headers(init?.headers).get('X-Overview-Request-Id')
+        return new Response(
+          'event: result\ndata: ' + JSON.stringify(response('OUTLINE')) + '\n\n',
+          { status: 200, headers: { 'content-type': 'text/event-stream' } },
+        )
+      },
+    })
+    assert.match(headerRequestId, uuidRegex)
+  } finally {
+    rawSql.close()
+    if (originalCryptoDesc) Object.defineProperty(globalThis, 'crypto', originalCryptoDesc)
+    else delete globalThis.crypto
+  }
+})

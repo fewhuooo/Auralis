@@ -1,6 +1,7 @@
 import { computeSubjectInputFingerprint, isOverviewSaveNotCurrent } from './overviewRepository.ts'
 import { classifyOverviewFailure } from './overviewFailurePolicy.ts'
 import { autoOverviewEnabled } from '@/services/desktopPreferences'
+import { uuidv7 } from '../utils/uuid.ts'
 import type {
   FileOverviewRecord,
   OverviewApi,
@@ -76,7 +77,7 @@ const DIAGNOSTIC_PREFIX = '[FILE_OVERVIEW_TRIGGER]'
 const DIAGNOSTIC_FIELDS = new Set(['event', 'trigger', 'requestId', 'sourceId', 'revision', 'mode', 'outcome', 'errorCode', 'durationMs'])
 
 function defaultRequestId(): string {
-  return globalThis.crypto?.randomUUID?.() ?? `overview-${Date.now()}-${Math.random().toString(36).slice(2)}`
+  return globalThis.crypto?.randomUUID?.() ?? uuidv7()
 }
 
 function monotonicNow(): number {

@@ -1,4 +1,5 @@
 import { postOverviewSse } from './overviewSse.ts'
+import { uuidv7 } from '../utils/uuid.ts'
 import type {
   OverviewApi,
   OverviewRequestContext,
@@ -9,7 +10,7 @@ import type {
 
 /** Authenticated, stateless structured-generation endpoints. */
 function overviewRequestId(): string {
-  return globalThis.crypto?.randomUUID?.() ?? `overview-${Date.now()}-${Math.random().toString(36).slice(2)}`
+  return globalThis.crypto?.randomUUID?.() ?? uuidv7()
 }
 
 export const useOverviewApi: OverviewApi = {
