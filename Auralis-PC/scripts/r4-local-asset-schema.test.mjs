@@ -37,10 +37,10 @@ class TemporarySqlite {
   }
 }
 
-test('clean database initializes to schema v8 with the three new local asset tables', async () => {
+test('clean database initializes to schema v17 with the local asset tables', async () => {
   const sqlite = new TemporarySqlite()
   try {
-    assert.equal(LOCAL_SCHEMA_VERSION, 8, 'LOCAL_SCHEMA_VERSION must be 8')
+    assert.equal(LOCAL_SCHEMA_VERSION, 17, 'LOCAL_SCHEMA_VERSION must be 17')
     await createVersionedLocalSchema(sqlite)
 
     const tableNames = sqlite.database.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((r) => r.name)
@@ -49,84 +49,19 @@ test('clean database initializes to schema v8 with the three new local asset tab
     assert.ok(tableNames.includes('local_source_drafts'), 'local_source_drafts table must exist')
 
     const versions = sqlite.database.prepare('SELECT version FROM local_schema_migrations ORDER BY version').all().map((r) => r.version)
-    assert.deepEqual(versions, [8])
+    assert.deepEqual(versions, [LOCAL_SCHEMA_VERSION])
   } finally {
     sqlite.close()
   }
 })
 
-test('v7 database upgrades cleanly to v8 while preserving all existing tables and data', async () => {
+test('pre-v17 database rejects initialization with LOCAL_SCHEMA_REBUILD_REQUIRED', async () => {
   const sqlite = new TemporarySqlite()
   try {
-    // Setup existing v7 schema
     await sqlite.execute("CREATE TABLE local_schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)")
-    await sqlite.execute("INSERT INTO local_schema_migrations (version, applied_at) VALUES (2, '2026-08-20T00:00:00.000Z')")
     await sqlite.execute("INSERT INTO local_schema_migrations (version, applied_at) VALUES (7, '2026-09-10T00:00:00.000Z')")
 
-    // Create existing v7 tables with sample data
-    await sqlite.execute(`CREATE TABLE sync_metadata (
-      user_id TEXT NOT NULL,
-      device_id TEXT NOT NULL,
-      cursor TEXT,
-      reset_required INTEGER NOT NULL DEFAULT 0,
-      schema_version INTEGER NOT NULL DEFAULT 7,
-      PRIMARY KEY (user_id, device_id)
-    )`)
-    await sqlite.execute("INSERT INTO sync_metadata (user_id, device_id, cursor, schema_version) VALUES ('user-1', 'device-1', 'cursor-10', 7)")
-
-    await sqlite.execute(`CREATE TABLE local_resource_records (
-      user_id TEXT NOT NULL,
-      resource_type TEXT NOT NULL,
-      resource_id TEXT NOT NULL,
-      version INTEGER NOT NULL DEFAULT 0,
-      deleted_at TEXT,
-      sync_status TEXT NOT NULL DEFAULT 'synced',
-      payload TEXT NOT NULL,
-      PRIMARY KEY (user_id, resource_type, resource_id)
-    )`)
-    await sqlite.execute('INSERT INTO local_resource_records (user_id, resource_type, resource_id, payload) VALUES ($1, $2, $3, $4)', ['user-1', 'SOURCE', 'source-1', '{"id":"source-1"}'])
-
-    await sqlite.execute(`CREATE TABLE document_processing_jobs (
-      job_id TEXT PRIMARY KEY,
-      user_id TEXT NOT NULL,
-      device_id TEXT NOT NULL,
-      source_id TEXT NOT NULL,
-      ingestion_revision TEXT NOT NULL,
-      phase TEXT NOT NULL,
-      attempt INTEGER NOT NULL DEFAULT 0,
-      checkpoint_page INTEGER NOT NULL DEFAULT 0,
-      checkpoint_ordinal INTEGER NOT NULL DEFAULT 0,
-      checkpoint_json TEXT,
-      payload_cache_id TEXT,
-      payload_receipt_json TEXT,
-      error_code TEXT,
-      error_detail TEXT,
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL,
-      UNIQUE (user_id, device_id, source_id, ingestion_revision)
-    )`)
-    await sqlite.execute(`INSERT INTO document_processing_jobs
-      (job_id, user_id, device_id, source_id, ingestion_revision, phase, created_at, updated_at)
-      VALUES ('job-1', 'user-1', 'device-1', 'source-1', 'rev-1', 'READY', '2026-09-10T00:00:00.000Z', '2026-09-10T00:00:00.000Z')`)
-
-    // Upgrade to v8
-    await createVersionedLocalSchema(sqlite)
-
-    // Verify v7 data preserved
-    const meta = sqlite.database.prepare("SELECT * FROM sync_metadata WHERE user_id = 'user-1'").get()
-    assert.ok(meta)
-    assert.equal(meta.cursor, 'cursor-10')
-
-    const docJob = sqlite.database.prepare("SELECT * FROM document_processing_jobs WHERE job_id = 'job-1'").get()
-    assert.ok(docJob)
-    assert.equal(docJob.phase, 'READY')
-
-    // Verify v8 tables created
-    const assetFilesTable = sqlite.database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'local_asset_files'").get()
-    assert.ok(assetFilesTable)
-
-    const versions = sqlite.database.prepare('SELECT version FROM local_schema_migrations ORDER BY version').all().map((r) => r.version)
-    assert.deepEqual(versions, [2, 7, 8])
+    await assert.rejects(() => createVersionedLocalSchema(sqlite), /LOCAL_SCHEMA_REBUILD_REQUIRED/)
   } finally {
     sqlite.close()
   }
@@ -142,7 +77,7 @@ test('schema initialization is repeatable and idempotent', async () => {
     await createVersionedLocalSchema(sqlite)
 
     const versions = sqlite.database.prepare('SELECT version FROM local_schema_migrations ORDER BY version').all().map((r) => r.version)
-    assert.deepEqual(versions, [8])
+    assert.deepEqual(versions, [LOCAL_SCHEMA_VERSION])
   } finally {
     sqlite.close()
   }

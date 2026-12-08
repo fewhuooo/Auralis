@@ -30,6 +30,14 @@ const { LocalAssetService } = await import('../src/services/localAssetService.ts
 const { LocalSourceDraftService } = await import('../src/services/localSourceDraftService.ts')
 const { LocalAssetSyncQueue, getOrCreateLocalAssetSyncQueue, releaseLocalAssetSyncQueue } = await import('../src/services/localAssetSyncQueue.ts')
 
+async function seedActiveSubject(localRepo, subjectId) {
+  await localRepo.upsert('SUBJECT', subjectId, { id: subjectId, name: subjectId, version: 1 }, {
+    version: 1,
+    deletedAt: null,
+    syncStatus: 'synced',
+  })
+}
+
 test('LocalAssetSyncQueue: full pipeline uploads asset, maps serverAssetId, releases draft with same localSourceId, idempotently completes', async () => {
   const sqlite = await createTestSqlDatabase()
   let queue
@@ -59,7 +67,8 @@ test('LocalAssetSyncQueue: full pipeline uploads asset, maps serverAssetId, rele
       sizeBytes: testFile.size,
     })
 
-    // Create draft in draftService
+    // Create active subject and draft in draftService
+    await seedActiveSubject(localRepo, 'sub-science')
     await draftService.createDraft({
       localSourceId,
       localAssetId,
@@ -214,6 +223,7 @@ test('LocalAssetSyncQueue: replay handling when upload-intent returns uploadStat
       sizeBytes: testFile.size,
     })
 
+    await seedActiveSubject(localRepo, 'sub-1')
     await draftService.createDraft({
       localSourceId,
       localAssetId,
@@ -868,6 +878,7 @@ test('LocalAssetSyncQueue: dispose during completeUpload (with started barrier) 
       mimeType: testFile.type,
       sizeBytes: testFile.size,
     })
+    await seedActiveSubject(localRepo, 'sub-1')
     await draftService.createDraft({
       localSourceId,
       localAssetId,
@@ -1044,6 +1055,7 @@ test('LocalSourceDraftService: releaseDraftsForAsset handles mid-flight interrup
       sha256: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
     })
 
+    await seedActiveSubject(localRepo, 'sub-test')
     await draftService.createDraft({
       localSourceId,
       localAssetId,
@@ -1132,6 +1144,7 @@ test('LocalSourceDraftService: releaseDraftsForAsset detects mutation conflict/p
       sha256: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
     })
 
+    await seedActiveSubject(localRepo, 'sub-test')
     const draft = await draftService.createDraft({
       localSourceId,
       localAssetId,

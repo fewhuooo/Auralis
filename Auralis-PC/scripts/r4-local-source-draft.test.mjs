@@ -41,6 +41,12 @@ test('LocalSourceDraftService: createDraft writes projection and draft, never wr
       state: 'READY_LOCAL',
     })
 
+    await localRepo.upsert('SUBJECT', 'subject-math', { id: 'subject-math', name: 'Math', version: 1 }, {
+      version: 1,
+      deletedAt: null,
+      syncStatus: 'synced',
+    })
+
     // Create draft
     const draft = await draftService.createDraft({
       localSourceId,
@@ -86,6 +92,12 @@ test('LocalSourceDraftService: releaseDraftsForAsset maps serverAssetId and rele
       sizeBytes: 2048,
       sha256: 'a'.repeat(64),
       state: 'READY_LOCAL',
+    })
+
+    await localRepo.upsert('SUBJECT', 'subject-math', { id: 'subject-math', name: 'Math', version: 1 }, {
+      version: 1,
+      deletedAt: null,
+      syncStatus: 'synced',
     })
 
     await draftService.createDraft({

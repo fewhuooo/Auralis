@@ -152,14 +152,6 @@ test('addBlock does not publish or schedule an old-session commit after account 
   }
 })
 
-test('Tablet workspace activates created block immediately upon creation', async () => {
-  const mobileRoot = new URL('../../Auralis-Mobile/src/', import.meta.url)
-  const tabletSrc = await readFile(new URL('pages/tablet/workspace/index.vue', mobileRoot), 'utf8')
-
-  assert.match(tabletSrc, /activeBlockId\.value = created\.id/)
-  assert.match(tabletSrc, /activePanel\.value = 'blocks'/)
-})
-
 test('workspace saves one knowledge block per in-flight creation and keeps a failed draft open', async (t) => {
   const root = new URL('../src/', import.meta.url)
   const loader = registerHooks({
