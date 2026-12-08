@@ -488,4 +488,178 @@ test('SubjectWorkspace subscribes to overview cache updates and refreshes view r
   assert.match(workspace, /getLatestFileOverview/)
 })
 
+test('SubjectWorkspace processing refresh polls only when mounted, visible, non-overlapping, and workspace has active processing', async (t) => {
+  const workspace = (await read('src/views/SubjectWorkspace/index.vue')).replaceAll('\r\n', '\n')
+  const startIdx = workspace.indexOf('let processingRefreshTimer:')
+  const stopFnIdx = workspace.indexOf('const stopProcessingRefresh =', startIdx)
+  const endIdx = workspace.indexOf('\n}\n', stopFnIdx) + 3
+  assert.ok(startIdx >= 0 && stopFnIdx > startIdx && endIdx > stopFnIdx)
+  const pollingSnippet = workspace.slice(startIdx, endIdx)
+
+  t.mock.timers.enable({ apis: ['setInterval'] })
+  const documentProcessingStore = reactive({
+    hasPendingJobs: false,
+    pausedDraftSourceIds: [],
+    refresh: async () => undefined,
+  })
+  const activeSourceFiles = ref([
+    { id: 'f-ready', type: 'FILE', ingestionStatus: 'READY' },
+    { id: 'f-failed', type: 'FILE', ingestionStatus: 'FAILED' },
+    { id: 'u-pending', type: 'URL', ingestionStatus: 'PENDING' },
+  ])
+  const mockDocument = { visibilityState: 'visible' }
+  let refreshCalls = 0
+  let rejectPending = null
+  documentProcessingStore.refresh = () => {
+    refreshCalls += 1
+    return new Promise((_resolve, reject) => {
+      rejectPending = reject
+    })
+  }
+
+  const factory = new Function(
+    'documentProcessingStore',
+    'activeSourceFiles',
+    'document',
+    ts.transpile(`
+      ${pollingSnippet}
+      return {
+        startProcessingRefresh,
+        stopProcessingRefresh,
+        tickProcessingRefresh,
+        setMounted: (mounted: boolean) => { isComponentMounted = mounted },
+        isInFlight: () => processingRefreshInFlight,
+      }
+    `, { target: ts.ScriptTarget.ES2022 }),
+  )
+  const ctrl = factory(documentProcessingStore, activeSourceFiles, mockDocument)
+  const flushMicrotasks = () => new Promise(resolve => setImmediate(resolve))
+
+  ctrl.startProcessingRefresh()
+  t.mock.timers.tick(3000)
+  assert.equal(refreshCalls, 0)
+
+  ctrl.setMounted(true)
+  ctrl.startProcessingRefresh()
+  t.mock.timers.tick(3000)
+  assert.equal(refreshCalls, 0)
+
+  activeSourceFiles.value = [{ id: 'f-active', type: 'FILE', ingestionStatus: 'INDEXING' }]
+  mockDocument.visibilityState = 'hidden'
+  t.mock.timers.tick(1500)
+  assert.equal(refreshCalls, 0)
+
+  mockDocument.visibilityState = 'visible'
+  t.mock.timers.tick(1500)
+  assert.equal(refreshCalls, 1)
+  assert.equal(ctrl.isInFlight(), true)
+
+  t.mock.timers.tick(3000)
+  assert.equal(refreshCalls, 1)
+
+  rejectPending(new Error('transient refresh error'))
+  await flushMicrotasks()
+  assert.equal(ctrl.isInFlight(), false)
+
+  activeSourceFiles.value = []
+  documentProcessingStore.pausedDraftSourceIds = ['f-paused']
+  t.mock.timers.tick(1500)
+  assert.equal(refreshCalls, 2)
+
+  ctrl.stopProcessingRefresh()
+  assert.equal(ctrl.isInFlight(), false)
+  t.mock.timers.tick(3000)
+  assert.equal(refreshCalls, 2)
+})
+
+test('SubjectWorkspace pane resize cleans up document/window listeners and body styles on blur and unmount', async () => {
+  const workspace = (await read('src/views/SubjectWorkspace/index.vue')).replaceAll('\r\n', '\n')
+  const startIdx = workspace.indexOf('const tier2Width = ref(25)')
+  const rightIdx = workspace.indexOf('const startResizeRight =', startIdx)
+  const endIdx = workspace.indexOf('\n}\n', rightIdx) + 3
+  assert.ok(startIdx >= 0 && rightIdx > startIdx && endIdx > rightIdx)
+  const resizeSnippet = workspace.slice(startIdx, endIdx)
+
+  const docListeners = new Map()
+  const winListeners = new Map()
+  let containerWidth = 0
+  const mockDocument = {
+    body: { style: { cursor: '', userSelect: '' } },
+    querySelector: () => ({ getBoundingClientRect: () => ({ width: containerWidth }) }),
+    addEventListener: (type, fn) => {
+      if (!docListeners.has(type)) docListeners.set(type, new Set())
+      docListeners.get(type).add(fn)
+    },
+    removeEventListener: (type, fn) => {
+      docListeners.get(type)?.delete(fn)
+    },
+  }
+  const mockWindow = {
+    innerWidth: 1000,
+    addEventListener: (type, fn) => {
+      if (!winListeners.has(type)) winListeners.set(type, new Set())
+      winListeners.get(type).add(fn)
+    },
+    removeEventListener: (type, fn) => {
+      winListeners.get(type)?.delete(fn)
+    },
+  }
+
+  const factory = new Function(
+    'ref',
+    'document',
+    'window',
+    ts.transpile(`
+      ${resizeSnippet}
+      return { tier2Width, rightWidth, isResizing, startResizeLeft, startResizeRight, stopActiveResize }
+    `, { target: ts.ScriptTarget.ES2022 }),
+  )
+  const ctrl = factory(ref, mockDocument, mockWindow)
+  let prevented = 0
+  const makeMouseEvent = (clientX) => ({ clientX, preventDefault: () => { prevented += 1 } })
+
+  ctrl.startResizeLeft(makeMouseEvent(250))
+  assert.equal(prevented, 1)
+  assert.equal(ctrl.isResizing.value, false)
+  assert.equal(docListeners.get('mousemove')?.size ?? 0, 0)
+  assert.equal(mockDocument.body.style.cursor, '')
+
+  containerWidth = 1000
+  ctrl.startResizeLeft(makeMouseEvent(250))
+  assert.equal(ctrl.isResizing.value, true)
+  assert.equal(mockDocument.body.style.cursor, 'col-resize')
+  assert.equal(mockDocument.body.style.userSelect, 'none')
+  assert.equal(docListeners.get('mousemove').size, 1)
+  assert.equal(docListeners.get('mouseup').size, 1)
+  assert.equal(winListeners.get('blur').size, 1)
+
+  for (const fn of docListeners.get('mousemove')) fn({ clientX: 350 })
+  assert.equal(ctrl.tier2Width.value, 35)
+
+  for (const fn of [...winListeners.get('blur')]) fn()
+  assert.equal(ctrl.isResizing.value, false)
+  assert.equal(mockDocument.body.style.cursor, '')
+  assert.equal(mockDocument.body.style.userSelect, '')
+  assert.equal(docListeners.get('mousemove').size, 0)
+  assert.equal(docListeners.get('mouseup').size, 0)
+  assert.equal(winListeners.get('blur').size, 0)
+
+  ctrl.startResizeRight(makeMouseEvent(500))
+  for (const fn of docListeners.get('mousemove')) fn({ clientX: 400 })
+  assert.equal(ctrl.rightWidth.value, 35)
+
+  ctrl.startResizeLeft(makeMouseEvent(350))
+  assert.equal(docListeners.get('mousemove').size, 1)
+  assert.equal(docListeners.get('mouseup').size, 1)
+  assert.equal(winListeners.get('blur').size, 1)
+
+  ctrl.stopActiveResize()
+  assert.equal(ctrl.isResizing.value, false)
+  assert.equal(mockDocument.body.style.cursor, '')
+  assert.equal(mockDocument.body.style.userSelect, '')
+  assert.equal(docListeners.get('mousemove').size, 0)
+  assert.equal(docListeners.get('mouseup').size, 0)
+  assert.equal(winListeners.get('blur').size, 0)
+})
+
 

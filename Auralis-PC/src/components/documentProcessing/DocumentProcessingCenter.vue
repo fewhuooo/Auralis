@@ -189,6 +189,7 @@ const copyFeedback = ref<Partial<Record<string, 'copied' | 'failed'>>>({})
 const jobViews = computed(() => new Map(store.jobs.map((job) => [job.jobId, formatOcrDiagnostics(job, t)])))
 let timer: ReturnType<typeof setInterval> | null = null
 let sourcePollTicks = 0
+let pollingInFlight = false
 
 watch(
   () => [authStore.isAuthenticated, authStore.user?.id ?? '', authStore.serverDeviceId ?? '', authStore.sessionId ?? ''],
@@ -237,6 +238,23 @@ const copyDiagnostics = async (job: typeof jobs.value[number]) => {
   copyFeedback.value = updateCopyFeedback(copyFeedback.value, job.jobId, status)
 }
 const refreshSources = async () => { await sourceStore.loadSources().catch(() => undefined) }
+
+const hasActiveQueueWork = () =>
+  store.hasPendingJobs
+  || jobs.value.some((job) => isActive(job.phase))
+  || serverProcessingSources.value.some((source) => source.ingestionStatus !== 'FAILED')
+
+const tickQueuePolling = () => {
+  if (pollingInFlight || document.visibilityState === 'hidden' || !hasActiveQueueWork()) return
+  pollingInFlight = true
+  const tasks: Array<Promise<unknown>> = [store.refresh().catch(() => undefined)]
+  if (serverProcessingSources.value.length && ++sourcePollTicks % 4 === 0) {
+    tasks.push(refreshSources())
+  }
+  void Promise.allSettled(tasks).finally(() => {
+    pollingInFlight = false
+  })
+}
 const resumeProgressLabel = (sourceId: string) => resumeStages.value[sourceId] === 'schedule'
   ? t(messages.starting)
   : t(messages.syncing)
@@ -345,12 +363,15 @@ const retrySource = async (sourceId: string) => {
 
 onMounted(() => {
   void refresh()
-  timer = setInterval(() => {
-    void store.refresh().catch(() => undefined)
-    if (serverProcessingSources.value.length && ++sourcePollTicks % 4 === 0) void refreshSources()
-  }, 1500)
+  timer = setInterval(tickQueuePolling, 1500)
 })
-onUnmounted(() => { if (timer) clearInterval(timer) })
+onUnmounted(() => {
+  if (timer) {
+    clearInterval(timer)
+    timer = null
+  }
+  pollingInFlight = false
+})
 </script>
 
 <style scoped>

@@ -621,3 +621,114 @@ test('DocumentProcessingCenter retrySource deduplicates clicks and fences stale 
   assert.equal(ctrl.sourceActionErrors.value['src-1'], undefined)
   assert.equal(refreshCalls, 0)
 })
+
+test('DocumentProcessingCenter polling gates idle/failed states, hidden tabs, in-flight overlap, and source sync cadence', async (t) => {
+  const { reactive, ref } = await import('vue')
+  const ts = (await import('typescript')).default
+  const center = (await source('src/components/documentProcessing/DocumentProcessingCenter.vue')).replaceAll('\r\n', '\n')
+
+  const timerStart = center.indexOf('let timer:')
+  const timerEnd = center.indexOf('\n', center.indexOf('let pollingInFlight =', timerStart)) + 1
+  const isActiveStart = center.indexOf('const isActive =')
+  const isActiveEnd = center.indexOf('\n', isActiveStart) + 1
+  const helperStart = center.indexOf('const hasActiveQueueWork =')
+  const tickStart = center.indexOf('const tickQueuePolling =', helperStart)
+  const helperEnd = center.indexOf('\n}\n', tickStart) + 3
+  const mountedStart = center.indexOf('onMounted(() => {')
+  const unmountedStart = center.indexOf('onUnmounted(() => {', mountedStart)
+  const mountedEnd = center.indexOf('\n})\n', unmountedStart) + 4
+
+  assert.ok(timerStart >= 0 && timerEnd > timerStart)
+  assert.ok(isActiveStart >= 0 && isActiveEnd > isActiveStart)
+  assert.ok(helperStart >= 0 && tickStart > helperStart && helperEnd > tickStart)
+  assert.ok(mountedStart >= 0 && unmountedStart > mountedStart && mountedEnd > unmountedStart)
+
+  t.mock.timers.enable({ apis: ['setInterval'] })
+  let storeRefreshCalls = 0
+  let sourceRefreshCalls = 0
+  let mountRefreshCalls = 0
+  let resolveStoreRefresh = null
+  const mockDocument = { visibilityState: 'visible' }
+  const jobs = ref([])
+  const serverProcessingSources = ref([])
+  const store = reactive({
+    hasPendingJobs: false,
+    refresh: () => {
+      storeRefreshCalls += 1
+      return new Promise((resolve) => {
+        resolveStoreRefresh = resolve
+      })
+    },
+  })
+
+  let mountedCb = null
+  let unmountedCb = null
+  const onMounted = (fn) => { mountedCb = fn }
+  const onUnmounted = (fn) => { unmountedCb = fn }
+  const refresh = async () => { mountRefreshCalls += 1 }
+  const refreshSources = async () => { sourceRefreshCalls += 1 }
+
+  const factory = new Function(
+    'store',
+    'jobs',
+    'serverProcessingSources',
+    'document',
+    'onMounted',
+    'onUnmounted',
+    'refresh',
+    'refreshSources',
+    ts.transpile(`
+      ${center.slice(timerStart, timerEnd)}
+      ${center.slice(isActiveStart, isActiveEnd)}
+      ${center.slice(helperStart, helperEnd)}
+      ${center.slice(mountedStart, mountedEnd)}
+    `, { target: ts.ScriptTarget.ES2022 }),
+  )
+  factory(store, jobs, serverProcessingSources, mockDocument, onMounted, onUnmounted, refresh, refreshSources)
+  const flushMicrotasks = () => new Promise(resolve => setImmediate(resolve))
+
+  mountedCb()
+  assert.equal(mountRefreshCalls, 1)
+
+  t.mock.timers.tick(6000)
+  assert.equal(storeRefreshCalls, 0)
+  assert.equal(sourceRefreshCalls, 0)
+
+  jobs.value = [
+    { sourceId: 's-fail-local', phase: 'FAILED_LOCAL' },
+    { sourceId: 's-fail-srv', phase: 'FAILED_SERVER' },
+  ]
+  serverProcessingSources.value = [{ id: 's-failed', ingestionStatus: 'FAILED' }]
+  t.mock.timers.tick(6000)
+  assert.equal(storeRefreshCalls, 0)
+  assert.equal(sourceRefreshCalls, 0)
+
+  jobs.value = [{ sourceId: 's-active', phase: 'PARSING' }]
+  mockDocument.visibilityState = 'hidden'
+  t.mock.timers.tick(1500)
+  assert.equal(storeRefreshCalls, 0)
+
+  mockDocument.visibilityState = 'visible'
+  serverProcessingSources.value = [{ id: 's-srv', ingestionStatus: 'PARSING' }]
+  t.mock.timers.tick(1500)
+  assert.equal(storeRefreshCalls, 1)
+  assert.equal(sourceRefreshCalls, 0)
+
+  t.mock.timers.tick(3000)
+  assert.equal(storeRefreshCalls, 1)
+
+  resolveStoreRefresh()
+  await flushMicrotasks()
+
+  for (let i = 0; i < 3; i += 1) {
+    t.mock.timers.tick(1500)
+    resolveStoreRefresh()
+    await flushMicrotasks()
+  }
+  assert.equal(storeRefreshCalls, 4)
+  assert.equal(sourceRefreshCalls, 1)
+
+  unmountedCb()
+  t.mock.timers.tick(6000)
+  assert.equal(storeRefreshCalls, 4)
+})

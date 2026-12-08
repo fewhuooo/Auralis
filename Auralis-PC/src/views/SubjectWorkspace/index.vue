@@ -1356,55 +1356,55 @@ const toggleTier2Panel = () => { tier2Open.value = !tier2Open.value }
 const tier2Width = ref(25)
 const rightWidth = ref(25)
 const isResizing = ref(false)
+let activeResizeCleanup: (() => void) | null = null
 
-const startResizeLeft = (e: MouseEvent) => {
+const stopActiveResize = () => {
+  activeResizeCleanup?.()
+}
+
+const beginPaneResize = (e: MouseEvent, onDrag: (deltaPercent: number) => void) => {
   e.preventDefault()
-  isResizing.value = true
-  const startX = e.clientX
-  const startW = tier2Width.value
+  stopActiveResize()
   const containerEl = document.querySelector('.workspace-container')
   const containerWidth = containerEl ? containerEl.getBoundingClientRect().width : window.innerWidth
+  if (containerWidth <= 0) return
+  isResizing.value = true
+  const startX = e.clientX
   const onMove = (ev: MouseEvent) => {
-    const deltaX = ev.clientX - startX
-    const deltaPercent = (deltaX / containerWidth) * 100
-    tier2Width.value = Math.max(15, Math.min(45, startW + deltaPercent))
+    const deltaPercent = ((ev.clientX - startX) / containerWidth) * 100
+    onDrag(deltaPercent)
   }
-  const onUp = () => {
+  const cleanup = () => {
+    if (activeResizeCleanup === cleanup) {
+      activeResizeCleanup = null
+    }
     isResizing.value = false
     document.removeEventListener('mousemove', onMove)
-    document.removeEventListener('mouseup', onUp)
+    document.removeEventListener('mouseup', cleanup)
+    window.removeEventListener('blur', cleanup)
     document.body.style.cursor = ''
     document.body.style.userSelect = ''
   }
+  activeResizeCleanup = cleanup
   document.body.style.cursor = 'col-resize'
   document.body.style.userSelect = 'none'
   document.addEventListener('mousemove', onMove)
-  document.addEventListener('mouseup', onUp)
+  document.addEventListener('mouseup', cleanup)
+  window.addEventListener('blur', cleanup)
+}
+
+const startResizeLeft = (e: MouseEvent) => {
+  const startW = tier2Width.value
+  beginPaneResize(e, (deltaPercent) => {
+    tier2Width.value = Math.max(15, Math.min(45, startW + deltaPercent))
+  })
 }
 
 const startResizeRight = (e: MouseEvent) => {
-  e.preventDefault()
-  isResizing.value = true
-  const startX = e.clientX
   const startW = rightWidth.value
-  const containerEl = document.querySelector('.workspace-container')
-  const containerWidth = containerEl ? containerEl.getBoundingClientRect().width : window.innerWidth
-  const onMove = (ev: MouseEvent) => {
-    const deltaX = ev.clientX - startX
-    const deltaPercent = (deltaX / containerWidth) * 100
+  beginPaneResize(e, (deltaPercent) => {
     rightWidth.value = Math.max(15, Math.min(45, startW - deltaPercent))
-  }
-  const onUp = () => {
-    isResizing.value = false
-    document.removeEventListener('mousemove', onMove)
-    document.removeEventListener('mouseup', onUp)
-    document.body.style.cursor = ''
-    document.body.style.userSelect = ''
-  }
-  document.body.style.cursor = 'col-resize'
-  document.body.style.userSelect = 'none'
-  document.addEventListener('mousemove', onMove)
-  document.addEventListener('mouseup', onUp)
+  })
 }
 
 // ===== File summary =====
@@ -4367,14 +4367,36 @@ const startFreshChatSession = (fallbackTitle = '学科对话', createNew = false
 }
 
 let processingRefreshTimer: ReturnType<typeof setInterval> | null = null
+let processingRefreshInFlight = false
 let unsubscribeWorkspaceProjection: (() => void) | null = null
 let currentSubjectSwitchGen = 0
 let fileSelectionGen = 0
 let isComponentMounted = false
 
+const hasWorkspaceProcessingActivity = () =>
+  documentProcessingStore.hasPendingJobs
+  || documentProcessingStore.pausedDraftSourceIds.length > 0
+  || activeSourceFiles.value.some((file) =>
+    (!file.type || file.type === 'FILE')
+    && Boolean(file.ingestionStatus)
+    && file.ingestionStatus !== 'READY'
+    && file.ingestionStatus !== 'FAILED',
+  )
+
+const tickProcessingRefresh = () => {
+  if (!isComponentMounted || processingRefreshInFlight) return
+  if (document.visibilityState === 'hidden' || !hasWorkspaceProcessingActivity()) return
+  processingRefreshInFlight = true
+  void documentProcessingStore.refresh()
+    .catch(() => undefined)
+    .finally(() => {
+      processingRefreshInFlight = false
+    })
+}
+
 const startProcessingRefresh = () => {
   if (!isComponentMounted || processingRefreshTimer !== null) return
-  processingRefreshTimer = setInterval(() => { void documentProcessingStore.refresh() }, 1500)
+  processingRefreshTimer = setInterval(tickProcessingRefresh, 1500)
 }
 
 const stopProcessingRefresh = () => {
@@ -4382,6 +4404,7 @@ const stopProcessingRefresh = () => {
     clearInterval(processingRefreshTimer)
     processingRefreshTimer = null
   }
+  processingRefreshInFlight = false
 }
 
 const handleDocSelectionChange = () => {
@@ -4857,6 +4880,7 @@ onUnmounted(() => {
   unsubscribeWorkspaceProjection?.()
   unsubscribeWorkspaceProjection = null
   isComponentMounted = false
+  stopActiveResize()
   stopAllManualOverviews()
   currentSubjectSwitchGen++
   fileSelectionGen++
