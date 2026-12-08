@@ -983,7 +983,7 @@
 
     <DocumentNotReadyDialog
       v-model="showNotReadyDialog"
-      :file-name="selectedFile?.name || t(messages.currentFile)"
+      :file-name="blockingProcessingFile?.name || selectedFile?.name || t(messages.currentFile)"
       @cancel="showNotReadyDialog = false"
       @go-profile="goToProcessingCenter"
     />
@@ -3142,12 +3142,55 @@ const showProcessingRequired = computed(() => {
           : [])
   return sourceIds.some((sourceId) => {
     const file = activeSourceFiles.value.find((item) => item.id === sourceId)
-    return !file || file.ingestionStatus !== 'READY'
-      || documentProcessingStore.jobs.some((job) => job.sourceId === sourceId && job.phase !== 'READY')
+    return Boolean(file && (file.ingestionStatus !== 'READY'
+      || documentProcessingStore.jobs.some((job) => job.sourceId === sourceId && job.phase !== 'READY')))
   })
 })
 const showFileMenu = ref(false)
 const showModelMenu = showFileMenu
+
+const scopedChatSourceIds = computed<string[]>(() => {
+  const bound = boundScope.value
+  if (bound) {
+    if (bound.retrievalMode === 'AUTO') return bound.currentSourceId ? [bound.currentSourceId] : []
+    if (bound.retrievalMode === 'SELECTED_SOURCES') return bound.sourceIds || []
+    return []
+  }
+  if (aiReferenceScope.value === 'AUTO') return selectedFileId.value ? [selectedFileId.value] : []
+  if (aiReferenceScope.value === 'SELECTED_SOURCES') return selectedAiSourceIds.value
+  return []
+})
+
+const hasDeletedBoundSource = computed(() =>
+  scopedChatSourceIds.value.some((sourceId) => !activeSourceFiles.value.some((item) => item.id === sourceId)),
+)
+
+const blockingProcessingFile = computed<SourceFileModel | null>(() => {
+  for (const sourceId of scopedChatSourceIds.value) {
+    const file = activeSourceFiles.value.find((item) => item.id === sourceId)
+    if (!file) continue
+    const hasPendingJob = documentProcessingStore.jobs.some((job) => job.sourceId === sourceId && job.phase !== 'READY')
+    if (file.ingestionStatus !== 'READY' || hasPendingJob) return file
+  }
+  return null
+})
+
+const guardWorkspaceChatSourcesReady = (): boolean => {
+  if (hasDeletedBoundSource.value) {
+    ElNotification({
+      title: '参考资料已移除',
+      message: '当前对话关联的参考资料已被删除，请开启新对话后再继续提问。',
+      type: 'warning',
+      position: 'top-right',
+    })
+    return false
+  }
+  if (showProcessingRequired.value) {
+    showNotReadyDialog.value = true
+    return false
+  }
+  return true
+}
 
 const notifyScopeLocked = () => {
   ElNotification({
@@ -3825,10 +3868,7 @@ const sendChat = async () => {
   const msg = chatInput.value.trim()
   const selectionToSend = quotedSelection.value ? quotedSelection.value.slice(0, 4000) : undefined
   if (!msg && !selectionToSend) return
-  if (showProcessingRequired.value) {
-    showNotReadyDialog.value = true
-    return
-  }
+  if (!guardWorkspaceChatSourcesReady()) return
   const targetSubjectId = subjectId.value
   const loginGeneration = authStore.loginGeneration
   const draftInput = chatInput.value
@@ -4258,10 +4298,7 @@ const goToProcessingCenter = () => {
 }
 const sendSelectionQuestion = async (prompt: string) => {
   if (!canSendWorkspaceChat.value || !selectedText.value) return
-  if (showProcessingRequired.value) {
-    showNotReadyDialog.value = true
-    return
-  }
+  if (!guardWorkspaceChatSourcesReady()) return
   const targetSubjectId = subjectId.value
   const loginGeneration = authStore.loginGeneration
   try {

@@ -862,3 +862,83 @@ test('createStructuredLocalSchema rejects incompatible pre-v17 databases with LO
     sqlite.close()
   }
 })
+
+test('searchLocal preserves sort_key order for SUBJECT-only search and getSubjectOverviewStaleness accepts FAILED-retry or partial usable file overviews', async () => {
+  const sqlite = await createTestSqlDatabase()
+  try {
+    const userId = 'order-user'
+    const deviceId = 'order-dev'
+    const repo = new LocalRepository(userId, deviceId, { sql: sqlite })
+    const query = new LocalQueryService(sqlite)
+
+    await repo.upsert('SUBJECT', 'sub-early', {
+      id: 'sub-early',
+      name: 'Algorithms Early',
+      sortKey: 'a',
+      updatedAt: '2026-10-08T01:00:00.000Z',
+    }, { version: 1 })
+    await repo.upsert('SUBJECT', 'sub-late', {
+      id: 'sub-late',
+      name: 'Algorithms Late',
+      sortKey: 'b',
+      updatedAt: '2026-10-09T12:00:00.000Z',
+    }, { version: 1 })
+
+    const subjectOnly = await query.searchLocal(userId, { query: 'Algorithms', types: ['SUBJECT'] })
+    assert.deepEqual(subjectOnly.items.map((item) => item.id), ['sub-early', 'sub-late'])
+
+    await repo.upsert('SOURCE', 'src-failed-retry', {
+      id: 'src-failed-retry',
+      subjectId: 'sub-early',
+      type: 'FILE',
+      title: 'Notes.pdf',
+      ingestionStatus: 'READY',
+      ingestionRevision: 'rev-1',
+    }, { version: 1 })
+    await repo.upsert('SOURCE', 'src-outline-only', {
+      id: 'src-outline-only',
+      subjectId: 'sub-early',
+      type: 'FILE',
+      title: 'Slides.pdf',
+      ingestionStatus: 'READY',
+      ingestionRevision: 'rev-1',
+    }, { version: 1 })
+
+    await sqlite.execute(
+      `INSERT INTO ai_overview_cache
+        (user_id, device_id, scope_type, scope_id, revision_key, schema_version, title, outline_markdown, summary_markdown, status, error_code, updated_at)
+       VALUES
+        ($1, $2, 'FILE', 'src-failed-retry', 'rev-1', 2, 'Notes', '# Retry kept outline', 'Retry kept summary', 'FAILED', 'MODEL_TIMEOUT', '2026-10-08T02:00:00.000Z'),
+        ($1, $2, 'FILE', 'src-outline-only', 'rev-1', 2, 'Slides', '# Outline only', NULL, 'READY', NULL, '2026-10-08T02:00:00.000Z')`,
+      [userId, deviceId],
+    )
+
+    const expectedFp = computeSubjectInputFingerprintSync([
+      {
+        sourceId: 'src-failed-retry',
+        ingestionRevision: 'rev-1',
+        outlineMarkdown: '# Retry kept outline',
+        summaryMarkdown: 'Retry kept summary',
+      },
+      {
+        sourceId: 'src-outline-only',
+        ingestionRevision: 'rev-1',
+        outlineMarkdown: '# Outline only',
+        summaryMarkdown: null,
+      },
+    ])
+    await sqlite.execute(
+      `INSERT INTO ai_overview_cache
+        (user_id, device_id, scope_type, scope_id, revision_key, schema_version, title, outline_markdown, summary_markdown, input_fingerprint, status, updated_at)
+       VALUES ($1, $2, 'SUBJECT', 'sub-early', 'subject-v1', 2, 'Algorithms Early', '# Out', 'Sum', $3, 'READY', '2026-10-08T03:00:00.000Z')`,
+      [userId, deviceId, expectedFp],
+    )
+
+    const staleness = await query.getSubjectOverviewStaleness(userId, deviceId, 'sub-early')
+    assert.equal(staleness.isStale, false)
+    assert.equal(staleness.reason, 'CURRENT')
+    assert.equal(staleness.currentFingerprint, expectedFp)
+  } finally {
+    sqlite.close()
+  }
+})

@@ -383,3 +383,55 @@ test('activeSourceFiles cleanup watcher preserves SELECTED_SOURCES fallback to S
     { selectedFileId: 'f2', centerView: 'preview', aiReferenceScope: 'SELECTED_SOURCES', selectedAiSourceIds: ['f2'] },
   )
 })
+
+test('bound deleted source triggers deleted-source warning instead of DocumentNotReadyDialog for processing files', async () => {
+  const workspace = await source('src/views/SubjectWorkspace/index.vue')
+  const gateStart = workspace.indexOf('const showProcessingRequired =')
+  const gateEnd = workspace.indexOf('const notifyScopeLocked =', gateStart)
+  assert.ok(gateStart >= 0 && gateEnd > gateStart)
+  const slice = workspace
+    .slice(gateStart, gateEnd)
+    .replaceAll('computed<string[]>', 'computed')
+    .replaceAll('computed<SourceFileModel | null>', 'computed')
+    .replaceAll('): boolean =>', ') =>')
+
+  const notifications = []
+  const showNotReadyDialog = { value: false }
+  const files = { value: [{ id: 'ready-1', subjectId: 'sub-1', ingestionStatus: 'READY', name: 'ready.pdf' }] }
+  const boundScope = { value: { retrievalMode: 'SELECTED_SOURCES', sourceIds: ['deleted-1'] } }
+
+  const state = new Function(
+    'computed', 'ref', 'boundScope', 'aiReferenceScope', 'selectedFileId',
+    'selectedAiSourceIds', 'activeSourceFiles', 'documentProcessingStore',
+    'showNotReadyDialog', 'ElNotification',
+    `${slice}
+    return { showProcessingRequired, hasDeletedBoundSource, blockingProcessingFile, guardWorkspaceChatSourcesReady }`,
+  )(
+    (fn) => ({ get value() { return fn() } }),
+    (initial) => ({ value: initial }),
+    boundScope,
+    { value: 'SUBJECT' },
+    { value: 'ready-1' },
+    { value: [] },
+    files,
+    { jobs: [] },
+    showNotReadyDialog,
+    (payload) => { notifications.push(payload) },
+  )
+
+  assert.equal(state.showProcessingRequired.value, false)
+  assert.equal(state.hasDeletedBoundSource.value, true)
+  assert.equal(state.blockingProcessingFile.value, null)
+  assert.equal(state.guardWorkspaceChatSourcesReady(), false)
+  assert.equal(showNotReadyDialog.value, false)
+  assert.equal(notifications.length, 1)
+  assert.match(notifications[0].message, /已被删除/)
+
+  files.value.push({ id: 'proc-2', subjectId: 'sub-1', ingestionStatus: 'PARSING', name: 'lecture2.pdf' })
+  boundScope.value = { retrievalMode: 'SELECTED_SOURCES', sourceIds: ['ready-1', 'proc-2'] }
+  assert.equal(state.hasDeletedBoundSource.value, false)
+  assert.equal(state.showProcessingRequired.value, true)
+  assert.equal(state.blockingProcessingFile.value?.name, 'lecture2.pdf')
+  assert.equal(state.guardWorkspaceChatSourcesReady(), false)
+  assert.equal(showNotReadyDialog.value, true)
+})

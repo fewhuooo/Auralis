@@ -714,3 +714,30 @@ test('requestCancel aborts pre-first-event stream, recoverUnknownAttempt unlocks
   assert.equal(store.getActivityDraft('c1', 'del-active'), undefined)
   assert.equal(store.getActivityDraft('c1', 'keep-other'), 'draft-keep')
 })
+
+test('loadMessages restores previous session, messages, and activeRun when conversation fetch fails unless superseded', async (t) => {
+  const { store } = setup()
+  const priorMessages = [{ id: 'm-a1', conversationId: 'A', role: 'USER', status: 'COMPLETED', content: 'old question', parts: [] }]
+  const priorRun = { conversationId: 'A', runId: 'run-a1', requestId: 'req-a1', executionActive: false, status: 'COMPLETED' }
+  store.messages = [...priorMessages]
+  store.activeRun = priorRun
+
+  t.mock.method(request, 'get', async () => {
+    throw new Error('CONVERSATION_LOAD_FAILED')
+  })
+  await assert.rejects(store.loadMessages('B'), /CONVERSATION_LOAD_FAILED/)
+  assert.equal(store.activeSessionId, 'A')
+  assert.deepEqual(store.messages, priorMessages)
+  assert.deepEqual(store.activeRun, priorRun)
+
+  let rejectPendingB
+  const pendingBPromise = new Promise((_, reject) => { rejectPendingB = reject })
+  let calls = 0
+  t.mock.method(request, 'get', async () => (++calls === 1 ? pendingBPromise : detail('A', 'refreshed A')))
+  const failingLoad = assert.rejects(store.loadMessages('B'), /late failure/)
+  await store.loadMessages('A')
+  rejectPendingB(new Error('late failure'))
+  await failingLoad
+  assert.equal(store.activeSessionId, 'A')
+  assert.equal(store.messages[0]?.content, 'refreshed A')
+})

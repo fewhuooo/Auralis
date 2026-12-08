@@ -43,7 +43,7 @@ export function isOfficeFile(file: Pick<File, 'name'>): boolean {
 }
 
 function normalizeText(value: unknown): string {
-  return typeof value === 'string' ? value.replace(/\r\n?/g, '\n').trim() : ''
+  return typeof value === 'string' ? value.replace(/\u0000/g, '').replace(/\r\n?/g, '\n').trim() : ''
 }
 
 function orderedChunks(chunks: FileViewerDocumentChunk[]): FileViewerDocumentChunk[] {

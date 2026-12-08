@@ -573,7 +573,7 @@ export class OverviewResultsSyncService {
     for (const source of sources) {
       if (!source.ingestionRevision) continue
       const record = await this.repository.getFileOverview(source.id, source.ingestionRevision)
-      if (record && record.status === 'READY') files.push(record)
+      if (record && (record.outlineMarkdown?.trim() || record.summaryMarkdown?.trim())) files.push(record)
     }
     if (files.length !== sources.length || files.length === 0) return null
     return computeSubjectInputFingerprint(files)

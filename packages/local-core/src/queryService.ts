@@ -1138,12 +1138,14 @@ export class LocalQueryService {
       }
     }
 
-    items.sort((left, right) => {
-      const leftTime = left.updatedAt ?? ''
-      const rightTime = right.updatedAt ?? ''
-      if (leftTime !== rightTime) return rightTime.localeCompare(leftTime)
-      return left.id.localeCompare(right.id)
-    })
+    if (!(targetTypes.length === 1 && targetTypes[0] === 'SUBJECT')) {
+      items.sort((left, right) => {
+        const leftTime = left.updatedAt ?? ''
+        const rightTime = right.updatedAt ?? ''
+        if (leftTime !== rightTime) return rightTime.localeCompare(leftTime)
+        return left.id.localeCompare(right.id)
+      })
+    }
 
     return {
       query: normalized,
@@ -1204,15 +1206,15 @@ export class LocalQueryService {
     }>(
       `SELECT scope_id, revision_key, outline_markdown, summary_markdown, status
        FROM ai_overview_cache
-       WHERE user_id = $1 AND device_id = $2 AND scope_type = 'FILE' AND status = 'READY'`,
+       WHERE user_id = $1 AND device_id = $2 AND scope_type = 'FILE'`,
       [userId, deviceId],
     )
 
-    const fileCacheByKey = new Map<string, { outlineMarkdown: string; summaryMarkdown: string }>()
+    const fileCacheByKey = new Map<string, { outlineMarkdown: string | null; summaryMarkdown: string | null }>()
     for (const row of fileCacheRows) {
-      const outline = row.outline_markdown ?? ''
-      const summary = row.summary_markdown ?? ''
-      if (outline.trim().length > 0 && summary.trim().length > 0) {
+      const outline = row.outline_markdown ?? null
+      const summary = row.summary_markdown ?? null
+      if ((outline ?? '').trim().length > 0 || (summary ?? '').trim().length > 0) {
         fileCacheByKey.set(`${row.scope_id}:${row.revision_key}`, {
           outlineMarkdown: outline,
           summaryMarkdown: summary,

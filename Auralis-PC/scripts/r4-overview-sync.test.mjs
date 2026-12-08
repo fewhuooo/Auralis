@@ -1338,3 +1338,36 @@ test('listOverviewOutbox and getLatestFileOverview break same-millisecond ties b
     sql.close()
   }
 })
+
+test('subject sync flushes cleanly when a file overview retains usable markdown after a failed retry', async () => {
+  const sql = await createTestSqlDatabase()
+  try {
+    const repository = new OverviewRepository('retry-failed-file-user', 'retry-failed-file-dev', { sql })
+    const inputSource = source('file-retried', 'rev-r1')
+    const api = fakeApi({
+      getFile: async (sourceId, revision) => fileView(sourceId, revision, { outlineVersion: 2, summaryVersion: 3 }),
+    })
+    const syncService = service(repository, api)
+    await syncService.reconcile(options([inputSource]))
+
+    // Simulate a manual retry failing on this file while keeping previously generated markdown
+    await repository.markFileOverviewFailed('file-retried', 'rev-r1', 'ALL', 'MODEL_TIMEOUT', 'retry timed out')
+    const failedFileRecord = await repository.getFileOverview('file-retried', 'rev-r1')
+    assert.equal(failedFileRecord?.status, 'FAILED')
+
+    const fingerprint = await computeSubjectInputFingerprint([failedFileRecord])
+    await repository.saveSubjectOverviewPart({
+      subjectId: 'subject-a',
+      mode: 'ALL',
+      inputFingerprint: fingerprint,
+      response: { schemaVersion: 2, title: 'Subject with retried file', outlineMarkdown, summaryMarkdown },
+    })
+
+    await syncService.reconcile(options([inputSource], ['subject-a']))
+
+    assert.equal(api.calls.putSubjects.length, 1)
+    assert.equal((await repository.listOverviewOutbox()).length, 0)
+  } finally {
+    sql.close()
+  }
+})

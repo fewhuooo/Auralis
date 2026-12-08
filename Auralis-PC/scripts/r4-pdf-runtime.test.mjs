@@ -3,6 +3,8 @@ import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { test } from 'node:test'
 import { PdfTextAdapter, openPdfDocument } from '../src/services/documentParser/PdfTextAdapter.ts'
+import { parseDocument } from '../src/services/documentParser/DocumentParser.ts'
+import { FileViewerParserBridge } from '../src/services/documentParser/fileViewerBridge.ts'
 
 const root = path.resolve(import.meta.dirname, '..')
 
@@ -199,4 +201,52 @@ test('openPdfDocument resets canvas backing store and bridges page.cleanup on su
     if (originalDocument === undefined) delete globalThis.document
     else globalThis.document = originalDocument
   }
+})
+
+test('parseDocument and FileViewerParserBridge strip NUL characters from extracted text blocks', async () => {
+  const blocks = []
+  await parseDocument(
+    {
+      file: { name: 'nul-bytes.pdf', type: 'application/pdf' },
+      pdf: {
+        pageCount: 1,
+        async getPage() {
+          return {
+            async getText() { return 'Hello\u0000 World\n\u0000' },
+            async renderBitmap() { return new Uint8Array([1, 2, 3]) },
+            cleanup() {},
+          }
+        },
+      },
+    },
+    async (block) => { blocks.push(block) },
+  )
+  assert.deepEqual(blocks.map((block) => block.text), ['Hello World'])
+
+  const bridge = new FileViewerParserBridge({
+    value: {
+      async prepare() {},
+      extractChunks() {
+        return [
+          {
+            id: 'c1',
+            text: 'Part\u0000 A',
+            startLine: 1,
+            anchor: { id: 'a1', index: 0, line: 1, text: 'Part\u0000 A' },
+          },
+          {
+            id: 'c2',
+            text: '\u0000  \u0000',
+            startLine: 2,
+            anchor: { id: 'a2', index: 1, line: 2, text: '\u0000' },
+          },
+        ]
+      },
+      extractAnchors() { return [] },
+      async renderPageBitmap() { throw new Error('unexpected bitmap fallback') },
+      dispose() {},
+    },
+  })
+  await bridge.prepare({ name: 'notes.docx' })
+  assert.deepEqual(bridge.extractChunks().map((chunk) => chunk.text), ['Part A'])
 })

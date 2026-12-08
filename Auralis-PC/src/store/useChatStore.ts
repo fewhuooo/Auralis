@@ -502,7 +502,11 @@ export const useChatStore = defineStore('chat', () => {
   }
 
   async function loadMessages(sessionId: string): Promise<ChatMessage[]> {
+    const session = sessions.value.find((item) => item.id === sessionId)
+    if (!session) throw new Error('Conversation is not available')
     const previousSessionId = activeSessionId.value
+    const previousMessages = [...messages.value]
+    const previousActiveRun = activeRun.value
     abortStream()
     if (previousSessionId !== sessionId) {
       messages.value = []
@@ -510,12 +514,20 @@ export const useChatStore = defineStore('chat', () => {
     }
     lastError.value = null
     lastErrorCode.value = null
-    const session = sessions.value.find((item) => item.id === sessionId)
-    if (!session) throw new Error('Conversation is not available')
     activeSessionId.value = sessionId
     const isCurrent = conversationGuard()
 
-    const detail = await getConversation(session.remoteId)
+    let detail: Awaited<ReturnType<typeof getConversation>>
+    try {
+      detail = await getConversation(session.remoteId)
+    } catch (error) {
+      if (isCurrent()) {
+        activeSessionId.value = previousSessionId
+        messages.value = previousMessages
+        activeRun.value = previousActiveRun
+      }
+      throw error
+    }
     if (!isCurrent()) throw new SyncScopeChangedError()
     if (detail.chatScopeState) {
       session.chatScopeState = detail.chatScopeState

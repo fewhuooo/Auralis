@@ -6,6 +6,7 @@ export function normalizeText(value: unknown): string {
   if (typeof value !== 'string') return ''
   return value
     .normalize('NFKC')
+    .replace(/\u0000/g, '')
     .replace(/\r\n?/g, '\n')
     .split('\n')
     .map((line) => line.trim())
