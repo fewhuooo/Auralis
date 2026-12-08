@@ -833,7 +833,7 @@ export class ReviewRepository {
       `SELECT mutation_type FROM local_mutations
        WHERE user_id = ? AND resource_type = 'KNOWLEDGE_BLOCK' AND resource_id = ?
          AND status IN ('pending', 'inflight', 'conflict', 'error')
-       ORDER BY created_at ASC LIMIT 1`,
+       ORDER BY created_at ASC, rowid ASC LIMIT 1`,
       [userId, knowledgeBlockId],
     )
     return rows[0]?.mutation_type ?? null

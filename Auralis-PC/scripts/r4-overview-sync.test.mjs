@@ -1283,3 +1283,58 @@ test('computeOverviewManifestFingerprint falls back to pure-JS SHA-256 when cryp
     }
   }
 })
+
+test('listOverviewOutbox and getLatestFileOverview break same-millisecond ties by rowid insertion order', async () => {
+  const sql = await createTestSqlDatabase()
+  const originalCryptoDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'crypto')
+  const writeIds = [
+    'ffffffff-ffff-4fff-8fff-ffffffffffff',
+    '00000000-0000-4000-8000-000000000001',
+    'ffffffff-ffff-4fff-8fff-fffffffffff2',
+    '00000000-0000-4000-8000-000000000002',
+  ]
+  let idIdx = 0
+  Object.defineProperty(globalThis, 'crypto', {
+    configurable: true,
+    value: { randomUUID: () => writeIds[idIdx++] ?? `99999999-9999-4999-8999-${String(idIdx).padStart(12, '0')}` },
+  })
+  try {
+    const fixedNow = '2026-12-08T00:00:00.000Z'
+    const repository = new OverviewRepository('tie-user', 'tie-device', { sql, now: () => fixedNow })
+    const fileRevZ = await repository.saveFileOverviewPart({
+      sourceId: 'file-tie',
+      ingestionRevision: 'rev-z',
+      mode: 'ALL',
+      response: { schemaVersion: 2, title: 'Rev Z', outlineMarkdown, summaryMarkdown },
+    })
+    const inputFingerprint = await computeSubjectInputFingerprint([fileRevZ])
+    await repository.saveSubjectOverviewPart({
+      subjectId: 'sub-tie',
+      mode: 'ALL',
+      inputFingerprint,
+      response: { schemaVersion: 2, title: 'Subject Tie', outlineMarkdown, summaryMarkdown },
+    })
+
+    const outbox = await repository.listOverviewOutbox()
+    assert.deepEqual(outbox.map(item => [item.scopeType, item.clientWriteId]), [
+      ['FILE', 'ffffffff-ffff-4fff-8fff-ffffffffffff'],
+      ['SUBJECT', '00000000-0000-4000-8000-000000000001'],
+    ])
+
+    await repository.saveFileOverviewPart({
+      sourceId: 'file-tie',
+      ingestionRevision: 'rev-a',
+      mode: 'ALL',
+      response: { schemaVersion: 2, title: 'Rev A newer insert', outlineMarkdown, summaryMarkdown },
+    })
+    const latest = await repository.getLatestFileOverview('file-tie')
+    assert.equal(latest?.ingestionRevision, 'rev-a')
+  } finally {
+    if (originalCryptoDescriptor) {
+      Object.defineProperty(globalThis, 'crypto', originalCryptoDescriptor)
+    } else {
+      delete globalThis.crypto
+    }
+    sql.close()
+  }
+})

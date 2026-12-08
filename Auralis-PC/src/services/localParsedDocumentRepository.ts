@@ -218,7 +218,7 @@ export class LocalParsedDocumentRepository {
     const rows = await this.sql.select<LocalParsedDocumentRow>(
       `SELECT * FROM local_parsed_documents
        WHERE user_id = $1 AND device_id = $2 AND local_source_id = $3
-       ORDER BY created_at DESC`,
+       ORDER BY created_at DESC, rowid DESC`,
       [this.userId, this.serverDeviceId, localSourceId],
     )
     return rows.map(localParsedDocumentFromRow)
@@ -229,7 +229,7 @@ export class LocalParsedDocumentRepository {
     const rows = await this.sql.select<LocalParsedDocumentRow>(
       `SELECT * FROM local_parsed_documents
        WHERE user_id = $1 AND device_id = $2 AND local_asset_id = $3
-       ORDER BY created_at DESC`,
+       ORDER BY created_at DESC, rowid DESC`,
       [this.userId, this.serverDeviceId, localAssetId],
     )
     return rows.map(localParsedDocumentFromRow)
@@ -240,7 +240,7 @@ export class LocalParsedDocumentRepository {
     const rows = await this.sql.select<LocalParsedDocumentRow>(
       `SELECT * FROM local_parsed_documents
        WHERE user_id = $1 AND device_id = $2 AND phase = $3
-       ORDER BY updated_at ASC`,
+       ORDER BY updated_at ASC, rowid ASC`,
       [this.userId, this.serverDeviceId, phase],
     )
     return rows.map(localParsedDocumentFromRow)
@@ -251,7 +251,7 @@ export class LocalParsedDocumentRepository {
     const rows = await this.sql.select<LocalParsedDocumentRow>(
       `SELECT * FROM local_parsed_documents
        WHERE user_id = $1 AND device_id = $2
-       ORDER BY created_at DESC`,
+       ORDER BY created_at DESC, rowid DESC`,
       [this.userId, this.serverDeviceId],
     )
     return rows.map(localParsedDocumentFromRow)
@@ -457,7 +457,7 @@ export class LocalParsedDocumentRepository {
       const candidates = await this.sql.select<LocalParsedDocumentRow>(
         `SELECT local_source_id, local_content_revision FROM local_parsed_documents
          WHERE user_id = $1 AND device_id = $2 AND phase = 'QUEUED'
-         ORDER BY created_at ASC
+         ORDER BY created_at ASC, rowid ASC
          LIMIT 10`,
         [this.userId, this.serverDeviceId],
       )

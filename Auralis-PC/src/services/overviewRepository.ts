@@ -285,7 +285,7 @@ export class OverviewRepository {
       outline_markdown,summary_markdown,outline_generated_at,summary_generated_at,
       input_fingerprint,status,error_code,error_detail,updated_at
       FROM ai_overview_cache WHERE user_id=$1 AND device_id=$2 AND scope_type=$3 AND scope_id=$4
-      ORDER BY updated_at DESC LIMIT 1`,
+      ORDER BY updated_at DESC, rowid DESC LIMIT 1`,
     [this.userId, this.serverDeviceId, scopeType, scopeId])
     return rows[0] ? fromRow(rows[0]) : null
   }
@@ -440,7 +440,7 @@ export class OverviewRepository {
     if (!database) await this.ensureSql()
     const rows = await (database ?? this.sql).select<OutboxRow>(`SELECT client_write_id,scope_type,scope_id,revision_key,state,intent_json,request_json,error_code,created_at,updated_at
       FROM overview_sync_outbox WHERE user_id=$1 AND device_id=$2 AND scope_type=$3 AND scope_id=$4 AND revision_key=$5
-      ORDER BY created_at ASC`,[this.userId,this.serverDeviceId,scopeType,scopeId,revisionKey])
+      ORDER BY created_at ASC, rowid ASC`,[this.userId,this.serverDeviceId,scopeType,scopeId,revisionKey])
     return rows.map(outboxFromRow)
   }
 
@@ -489,7 +489,7 @@ export class OverviewRepository {
         FROM ai_overview_cache WHERE user_id=$1 AND device_id=$2 ${scopeClause}`, params),
       this.sql.select<OutboxRow>(`SELECT client_write_id,scope_type,scope_id,revision_key,state,intent_json,request_json,error_code,created_at,updated_at
         FROM overview_sync_outbox WHERE user_id=$1 AND device_id=$2 ${scopeClause}
-        ORDER BY created_at ASC`, params),
+        ORDER BY created_at ASC, rowid ASC`, params),
       this.sql.select<StateRow & { scope_type: 'FILE' | 'SUBJECT'; scope_id: string; revision_key: string }>(
         `SELECT scope_type,scope_id,revision_key,state_json
         FROM overview_sync_states WHERE user_id=$1 AND device_id=$2 ${scopeClause}`, params),
@@ -522,7 +522,7 @@ export class OverviewRepository {
   async listOverviewOutbox(): Promise<OverviewOutboxRecord[]> {
     await this.ensureSql()
     const rows = await this.sql.select<OutboxRow>(`SELECT client_write_id,scope_type,scope_id,revision_key,state,intent_json,request_json,error_code,created_at,updated_at
-      FROM overview_sync_outbox WHERE user_id=$1 AND device_id=$2 ORDER BY created_at ASC`,[this.userId,this.serverDeviceId])
+      FROM overview_sync_outbox WHERE user_id=$1 AND device_id=$2 ORDER BY created_at ASC, rowid ASC`,[this.userId,this.serverDeviceId])
     return rows.map(outboxFromRow)
   }
 

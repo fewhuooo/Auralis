@@ -284,7 +284,7 @@ export class FocusSessionRepository {
        FROM local_mutations
        WHERE user_id = $1 AND resource_type = 'TASK' AND resource_id = $2
          AND mutation_type = 'CREATE'
-       ORDER BY CASE status WHEN 'pending' THEN 0 WHEN 'inflight' THEN 1 ELSE 2 END ASC
+       ORDER BY CASE status WHEN 'pending' THEN 0 WHEN 'inflight' THEN 1 ELSE 2 END ASC, created_at DESC, rowid DESC
        LIMIT 1`,
       [this.userId, taskId],
     )

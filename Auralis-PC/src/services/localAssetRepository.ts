@@ -198,7 +198,7 @@ export class LocalAssetRepository {
       query += ' AND state = $3'
       params.push(filter.state)
     }
-    query += ' ORDER BY created_at DESC'
+    query += ' ORDER BY created_at DESC, rowid DESC'
     const rows = await this.sql.select<LocalAssetFileRow>(query, params)
     return rows.map(localAssetFileFromRow)
   }
@@ -390,7 +390,7 @@ export class LocalAssetRepository {
       query += ` AND state = $${params.length + 1}`
       params.push(filter.state)
     }
-    query += ' ORDER BY created_at DESC'
+    query += ' ORDER BY created_at DESC, rowid DESC'
     const rows = await this.sql.select<LocalSourceDraftRow>(query, params)
     return rows.map(localSourceDraftFromRow)
   }
@@ -619,7 +619,7 @@ export class LocalAssetRepository {
         `SELECT * FROM local_asset_sync_jobs
          WHERE user_id = $1 AND device_id = $2 AND phase = 'PENDING'
            AND (next_retry_at IS NULL OR next_retry_at <= $3)
-         ORDER BY created_at ASC
+         ORDER BY created_at ASC, rowid ASC
          LIMIT 1`,
         [this.userId, this.serverDeviceId, currentTime],
       )

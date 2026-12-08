@@ -1066,7 +1066,7 @@ export class LocalRepository {
               base_version, payload, status, created_at, error
        FROM local_mutations
        WHERE user_id = $1 AND status = 'pending'${typeClause}
-       ORDER BY created_at ASC`,
+       ORDER BY created_at ASC, rowid ASC`,
       params,
     )
     return rows.map(mutationFromRow)
@@ -1082,7 +1082,7 @@ export class LocalRepository {
               base_version, payload, status, created_at, error, remote_payload, remote_version
        FROM local_mutations
         WHERE user_id = $1 AND status IN ('pending', 'inflight', 'conflict', 'error')${typeClause}
-       ORDER BY created_at ASC`,
+       ORDER BY created_at ASC, rowid ASC`,
       params,
     )
     return rows.map(mutationFromRow)
@@ -1503,7 +1503,7 @@ export class LocalRepository {
                 base_version, payload, status, created_at, error
          FROM local_mutations
          WHERE user_id = $1 AND status IN ('pending', 'inflight', 'conflict', 'error')
-         ORDER BY created_at ASC`,
+         ORDER BY created_at ASC, rowid ASC`,
         [this.userId],
       )
       const pending = mutationRows.map(mutationFromRow)

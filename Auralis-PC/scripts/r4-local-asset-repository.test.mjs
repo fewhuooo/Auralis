@@ -372,3 +372,47 @@ test('SQLite relative_path is computed from logical identity and rejects absolut
     sqlite.close()
   }
 })
+
+test('claimNextSyncJob and listAssetFiles preserve deterministic rowid order at identical timestamps', async () => {
+  const sqlite = await createTestSqlDatabase()
+  try {
+    const fixedNow = '2026-12-08T00:00:00.000Z'
+    const ids = ['job-z', 'job-a']
+    let idx = 0
+    const repo = new LocalAssetRepository('user-tie', 'device-1', {
+      sql: sqlite,
+      now: () => fixedNow,
+      idFactory: () => ids[idx++],
+    })
+
+    await repo.createAssetFile({
+      localAssetId: 'asset-z',
+      originalName: 'first.pdf',
+      mimeType: 'application/pdf',
+      sizeBytes: 100,
+      sha256: sampleSha,
+      safeExtension: 'pdf',
+    })
+    await repo.createAssetFile({
+      localAssetId: 'asset-a',
+      originalName: 'second.pdf',
+      mimeType: 'application/pdf',
+      sizeBytes: 100,
+      sha256: sampleSha,
+      safeExtension: 'pdf',
+    })
+
+    const listed = await repo.listAssetFiles()
+    assert.deepEqual(listed.map(item => item.localAssetId), ['asset-a', 'asset-z'])
+
+    await repo.enqueueSyncJob('asset-z')
+    await repo.enqueueSyncJob('asset-a')
+
+    const firstClaim = await repo.claimNextSyncJob(fixedNow)
+    const secondClaim = await repo.claimNextSyncJob(fixedNow)
+    assert.equal(firstClaim?.jobId, 'job-z')
+    assert.equal(secondClaim?.jobId, 'job-a')
+  } finally {
+    sqlite.close()
+  }
+})
