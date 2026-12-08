@@ -1,6 +1,6 @@
 # Auralis 当前问题与审查登记
 
-更新时间：2026-12-07
+更新时间：2026-12-08
 
 文档状态：现行风险登记
 
@@ -72,7 +72,7 @@
 - **处理结论（Clean-Break，不兼容旧端且支持重建数据库）**：随同一批 Clean-Break 改造（`678b3f0a`、`2ad2514d`）彻底移除 `knowledge_blocks.color_override` 及双端知识块选色能力。
   - **后端与契约**：从 `KnowledgeBlockEntity` / `Command` / `View` / `Dtos` / `Service` 移除 `colorOverride`，并通过 `V54` 执行 `ALTER TABLE knowledge_blocks DROP COLUMN IF EXISTS color_override`；未清洗 `change_log` 中历史 `'KNOWLEDGE_BLOCK'` JSON 荷载（服务端 `DomainWritePort` 与端侧均显式投影忽略，由重建数据库清空）。
   - **共享核心、PC、Mobile 与种子脚本**：`@auralis/local-core` v17 移除 `knowledge_blocks.color_override` 列及提取；移除 PC `WorkspaceKnowledgeBlockDialog.vue` / `KnowledgeBlockViewDialog.vue` / `SubjectWorkspace/index.vue` 与 Mobile/Tablet `WorkspaceKnowledgeBlockModal.vue` / `localDb.ts` / `blockSyncMapper.ts` / `useBlockStore.ts` / `syncController.ts` 的 `colorOverride`/`color` 字段与选色 UI（保留 `localDb.cleanTaskMutationPayload` 任务颜色迁移测试），同步更新 `scripts/seed-knowledge-blocks.mjs`。
-- **验证与残留边界**：上述契约、H2、PC 与 Mobile 自动化测试均已通过，只读 Reviewer `0 BLOCKER`；另有 4 项 `OPTIONAL` 延后不改（历史 `'KNOWLEDGE_BLOCK'` 账本 JSON 未清洗、`V54` 带数据升级仅测 H2 未测 PG17、`SyncControllerJsonCompatibilityTests` 移除了 `"colorOverride":null` 忽略断言、`ResourceChangeDeferral` 注释及 Mobile 旧库历史 `knowledge_blocks.color` 列未补删），另主工作树 `D:\CodeBase\Active\Auralis\docs\current\PCUsageLogic.md:76` 留有一处“按……颜色……筛选”旧措辞未跨工作树改写。
+- **验证与残留边界**：上述契约、H2、PC 与 Mobile 自动化测试均已通过，只读 Reviewer `0 BLOCKER`；另有 4 项 `OPTIONAL` 延后不改（历史 `'KNOWLEDGE_BLOCK'` 账本 JSON 未清洗、`V54` 带数据升级仅测 H2 未测 PG17、`SyncControllerJsonCompatibilityTests` 移除了 `"colorOverride":null` 忽略断言、`ResourceChangeDeferral` 注释及 Mobile 旧库历史 `knowledge_blocks.color` 列未补删）；主工作树 `docs/current/PCUsageLogic.md` 中的“按……颜色……筛选”旧措辞已于 12-08 合入 `main` 时清理关闭。
 
 ### P1-PC-Knowledge-Late-Publish：知识块迟到写入发布（源码修复）
 
@@ -222,5 +222,5 @@
 ## 手机后端接入专项边界（2026-11-16）
 
 - **已修复：上传补算哈希后的幂等重放**。`AssetService.verifyImmutableMetadata` 不再把缺省 SHA 与补算后的持久值冲突；显式 SHA 和其他元信息仍严格比较。`AssetShaBackfillTests` 覆盖同一 READY 返回及失败重试不降低校验，自动验证见 Status；真实手机上传/PC 接手待联调。
-- **已修复：用户级本地自然日趋势**。`GET /api/stats/weekly` 支持可选 IANA `timeZone`，省略仍按 UTC。后端回归覆盖香港午夜、夏令时、非法参数及用户隔离；手机页面接入与真机验收另行进行。
+- **已修复：用户级本地自然日趋势（接口已于 2026-12-01 下线）**。`GET /api/stats/weekly` 曾支持可选 IANA `timeZone`；自 2026-12-01 统一同步重构后 `/api/stats/*` 已全面下线，本地自然日趋势计算由端侧 `@auralis/local-core` `LocalQueryService` 承担（`Auralis-Mobile` 待后续重构接入）。
 - **已修复：资料接收与读取占用数据库事务**。Asset HEAD、流式 SHA 补算、解析接收及读取已移出事务；短事务复核账号、状态与修订。解析清理先作废过期上传，再在锁外删除载荷。自动测试覆盖锁外读取、迟到失败、注销、资料删除/修订变化和清理竞争。真实慢网及手机上传后由 PC 接手的业务验收仍待进行。
