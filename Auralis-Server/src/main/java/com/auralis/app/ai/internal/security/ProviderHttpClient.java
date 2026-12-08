@@ -675,17 +675,21 @@ public class ProviderHttpClient {
         return Math.toIntExact(Math.min(Integer.MAX_VALUE, requirePositiveTimeout(timeoutMillis)));
     }
 
-    private static boolean isValidApiKey(String apiKey) {
-        if (apiKey == null || apiKey.isBlank()) {
+    public static boolean containsControlCharacter(String value) {
+        if (value == null) {
             return false;
         }
-        for (int index = 0; index < apiKey.length(); index++) {
-            char ch = apiKey.charAt(index);
+        for (int index = 0; index < value.length(); index++) {
+            char ch = value.charAt(index);
             if (ch <= 0x1F || ch == 0x7F) {
-                return false;
+                return true;
             }
         }
-        return true;
+        return false;
+    }
+
+    public static boolean isValidApiKey(String apiKey) {
+        return apiKey != null && !apiKey.isBlank() && !containsControlCharacter(apiKey);
     }
 
     private static void requireValidApiKey(String apiKey) {

@@ -44,6 +44,9 @@ public class AiProviderDiscoveryService {
 
     public AiModelListView listModels(UUID userId, AiProviderType provider) {
         AiSettingsService.ResolvedSettings saved = settingsService.requireSavedByok(userId, provider);
+        if (!ProviderHttpClient.isValidApiKey(saved.credential().apiKey())) {
+            throw new DomainException("VALIDATION_FAILED", "Saved AI provider API key is invalid");
+        }
         try (AiTaskScope scope = invocationGateway.beginTask(new AiTaskContext(
                 userId, AiFeature.PROVIDER_SETUP, "models:" + UUID.randomUUID()))) {
             List<String> models = scope.metadata(AiStage.PROVIDER_METADATA, provider, null, saved.source(),
@@ -54,6 +57,9 @@ public class AiProviderDiscoveryService {
 
     public AiConnectionTestView testConnection(UUID userId, AiProviderType provider) {
         AiSettingsService.ResolvedSettings saved = settingsService.requireSavedByok(userId, provider);
+        if (!ProviderHttpClient.isValidApiKey(saved.credential().apiKey())) {
+            throw new DomainException("VALIDATION_FAILED", "Saved AI provider API key is invalid");
+        }
         AiProviderRequest request = new AiProviderRequest(saved.chatModel(),
                 List.of(new AiProviderRequest.Message(AiMessageRole.USER, "Reply with OK.")), 0.0, 32);
         try {

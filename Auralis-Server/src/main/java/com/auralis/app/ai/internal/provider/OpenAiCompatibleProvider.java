@@ -223,6 +223,9 @@ public class OpenAiCompatibleProvider implements AiProviderPort {
                 || credential.apiKey() == null || credential.apiKey().isBlank()) {
             throw new DomainException("MODEL_UNAVAILABLE", "AI provider is not configured");
         }
+        if (!ProviderHttpClient.isValidApiKey(credential.apiKey())) {
+            throw new DomainException("VALIDATION_FAILED", "AI provider API key is invalid");
+        }
     }
 
     protected Map<String, Object> requestBody(AiProviderRequest request, AiCredential credential) {

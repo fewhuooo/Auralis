@@ -191,15 +191,13 @@ class AiProviderDiscoveryServiceTests {
                 "configured-model",
                 new AiCredential("https://provider.test/v1", "saved-secret\r\nX-Injected: bad"),
                 com.auralis.app.ai.usage.AiCredentialSource.USER_SUPPLIED));
-        when(endpointPolicy.resolve(PROVIDER, URI.create("https://provider.test/v1"))).thenReturn(ENDPOINT);
         ProviderHttpTransport transport = mock(ProviderHttpTransport.class);
+        AiInvocationGateway invocationGateway = mock(AiInvocationGateway.class);
         AiProviderDiscoveryService service = new AiProviderDiscoveryService(
                 settings,
                 endpointPolicy,
                 new ProviderHttpClient(new ObjectMapper(), transport, 4096),
-                gateway(request -> {
-                    throw new AssertionError("testConnection is not expected");
-                }));
+                invocationGateway);
 
         assertThatThrownBy(() -> service.listModels(USER_ID, PROVIDER))
                 .isInstanceOf(DomainException.class)
@@ -212,6 +210,66 @@ class AiProviderDiscoveryServiceTests {
                 });
 
         verify(settings).requireSavedByok(USER_ID, PROVIDER);
-        verifyNoInteractions(transport);
+        verifyNoInteractions(invocationGateway, endpointPolicy, transport);
+    }
+
+    @Test
+    void testConnectionMapsControlCharacterApiKeyToValidationFailedWithoutCauseOrSecretLeak() {
+        AiSettingsService settings = mock(AiSettingsService.class);
+        ProviderEndpointPolicy endpointPolicy = mock(ProviderEndpointPolicy.class);
+        when(settings.requireSavedByok(USER_ID, PROVIDER)).thenReturn(new AiSettingsService.ResolvedSettings(
+                PROVIDER,
+                "configured-model",
+                new AiCredential("https://provider.test/v1", "saved-secret\r\nX-Injected: bad"),
+                com.auralis.app.ai.usage.AiCredentialSource.USER_SUPPLIED));
+        ProviderHttpTransport transport = mock(ProviderHttpTransport.class);
+        AiInvocationGateway invocationGateway = mock(AiInvocationGateway.class);
+        AiProviderDiscoveryService service = new AiProviderDiscoveryService(
+                settings,
+                endpointPolicy,
+                new ProviderHttpClient(new ObjectMapper(), transport, 4096),
+                invocationGateway);
+
+        assertThatThrownBy(() -> service.testConnection(USER_ID, PROVIDER))
+                .isInstanceOf(DomainException.class)
+                .hasMessage("Saved AI provider API key is invalid")
+                .hasMessageNotContaining("saved-secret")
+                .hasMessageNotContaining("X-Injected")
+                .satisfies(error -> {
+                    assertThat(((DomainException) error).code()).isEqualTo("VALIDATION_FAILED");
+                    assertThat(error.getCause()).isNull();
+                });
+
+        verify(settings).requireSavedByok(USER_ID, PROVIDER);
+        verifyNoInteractions(invocationGateway, endpointPolicy, transport);
+    }
+
+    @Test
+    void providerCompleteRejectsControlCharacterApiKeyWithValidationFailedWithoutCallingTransport() {
+        ProviderEndpointPolicy endpointPolicy = mock(ProviderEndpointPolicy.class);
+        ProviderHttpTransport transport = mock(ProviderHttpTransport.class);
+        SiliconFlowAiProvider siliconFlowProvider = new SiliconFlowAiProvider(
+                endpointPolicy, new ProviderHttpClient(new ObjectMapper(), transport, 4096));
+
+        AiProviderRequest request = new AiProviderRequest(
+                "Qwen/Qwen2.5-7B-Instruct",
+                List.of(new AiProviderRequest.Message(com.auralis.app.ai.AiMessageRole.USER, "ping")),
+                0.0,
+                32);
+
+        assertThatThrownBy(() -> siliconFlowProvider.complete(
+                request,
+                new AiCredential("https://api.siliconflow.cn/v1", "saved-secret\r\nX-Injected: bad"),
+                0L))
+                .isInstanceOf(DomainException.class)
+                .hasMessage("AI provider API key is invalid")
+                .hasMessageNotContaining("saved-secret")
+                .hasMessageNotContaining("X-Injected")
+                .satisfies(error -> {
+                    assertThat(((DomainException) error).code()).isEqualTo("VALIDATION_FAILED");
+                    assertThat(error.getCause()).isNull();
+                });
+
+        verifyNoInteractions(endpointPolicy, transport);
     }
 }

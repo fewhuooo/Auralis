@@ -47,6 +47,9 @@ public class OpenAiCompatibleEmbeddingProvider implements EmbeddingProviderPort 
                 || credential.model() == null || credential.model().isBlank()) {
             throw new DomainException("MODEL_UNAVAILABLE", "Embedding provider is not configured");
         }
+        if (!ProviderHttpClient.isValidApiKey(credential.apiKey())) {
+            throw new DomainException("VALIDATION_FAILED", "Embedding provider API key is invalid");
+        }
         try {
             ResolvedProviderEndpoint endpoint = endpointPolicy.resolve(
                     AiProviderType.OPENAI_COMPATIBLE, URI.create(credential.baseUrl().trim()));
