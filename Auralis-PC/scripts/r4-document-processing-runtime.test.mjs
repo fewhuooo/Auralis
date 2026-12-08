@@ -877,3 +877,65 @@ test('DocumentProcessingRuntime wires native abort, deleteCache, and upload canc
     else delete globalThis.navigator
   }
 })
+
+test('BackgroundParserHost settles pending prepare promises on dispose, unmount, and early load errors', async () => {
+  const { ref } = await import('vue')
+  const ts = (await import('typescript')).default
+  const sfc = (await source('src/components/preview/BackgroundParserHost.vue')).replaceAll('\r\n', '\n')
+  const scriptStart = sfc.indexOf('const activeFile = ref')
+  const scriptEnd = sfc.indexOf('defineExpose<')
+  assert.ok(scriptStart >= 0 && scriptEnd > scriptStart)
+  const hostBody = sfc.slice(scriptStart, scriptEnd)
+
+  let destroyedCount = 0
+  let unmountHook = null
+  let nextTickHook = null
+  const mockViewer = {
+    destroy: () => { destroyedCount += 1 },
+    getDocumentTextChunks: () => [],
+    collectDocumentAnchors: async () => [],
+    applyViewState: async () => undefined,
+    getViewState: () => ({ pageCount: 1 }),
+  }
+
+  const factory = new Function(
+    'ref',
+    'nextTick',
+    'onUnmounted',
+    'withFullViewerOptions',
+    ts.transpile(`
+      ${hostBody}
+      return { parserHost, viewerRef, rejectLoad, activeFile }
+    `, { target: ts.ScriptTarget.ES2022 }),
+  )
+
+  const ctrl = factory(
+    ref,
+    async () => { await nextTickHook?.() },
+    (fn) => { unmountHook = fn },
+    (options) => options,
+  )
+
+  // Case 1: dispose() rejects an in-flight prepare() instead of hanging forever
+  nextTickHook = () => { ctrl.viewerRef.value = mockViewer }
+  const pending1 = ctrl.parserHost.prepare(new File(['a'], 'a.docx'))
+  await new Promise(resolve => setImmediate(resolve))
+  ctrl.parserHost.dispose()
+  await assert.rejects(pending1, /BackgroundParserHost disposed/)
+  assert.equal(destroyedCount, 1)
+  assert.equal(ctrl.activeFile.value, null)
+
+  // Case 2: component unmount triggers dispose() and rejects an active prepare()
+  nextTickHook = () => { ctrl.viewerRef.value = mockViewer }
+  const pending2 = ctrl.parserHost.prepare(new File(['b'], 'b.docx'))
+  await new Promise(resolve => setImmediate(resolve))
+  unmountHook?.()
+  await assert.rejects(pending2, /BackgroundParserHost disposed/)
+
+  // Case 3: early @load-error during nextTick rejects immediately without hanging in Promise constructor
+  nextTickHook = () => {
+    ctrl.viewerRef.value = mockViewer
+    ctrl.rejectLoad(new Error('EARLY_LOAD_FAILURE'))
+  }
+  await assert.rejects(ctrl.parserHost.prepare(new File(['c'], 'c.docx')), /EARLY_LOAD_FAILURE/)
+})

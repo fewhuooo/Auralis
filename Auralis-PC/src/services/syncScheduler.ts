@@ -31,7 +31,7 @@ export function createSyncScheduler(input: { delayMs: number; run: () => Promise
 
   const schedule = (): void => {
     if (disposed || timer || running) return
-    timer = setTimeout(() => { void runRequested() }, input.delayMs)
+    timer = setTimeout(() => { void runRequested().catch(() => undefined) }, input.delayMs)
   }
 
   return {

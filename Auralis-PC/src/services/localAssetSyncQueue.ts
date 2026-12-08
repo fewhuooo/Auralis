@@ -189,7 +189,9 @@ export class LocalAssetSyncQueue {
 
     if (options.wakeOnOnline !== false && typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
       this.onlineHandler = () => {
-        void this.wakeUp()
+        void this.wakeUp().catch((error) => {
+          console.error('[LocalAssetSyncQueue] online wakeUp failed:', error)
+        })
       }
       window.addEventListener('online', this.onlineHandler)
     }

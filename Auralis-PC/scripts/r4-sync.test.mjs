@@ -4190,3 +4190,39 @@ test('useSyncStore.getAssetQueue reconciles native assets when isTauriEnvironmen
     true,
   );
 });
+
+test('createSyncScheduler timer catches background run errors while preserving explicit flushNow rejections and recovery', async () => {
+  const { createSyncScheduler } = await import('../src/services/syncScheduler.ts');
+  const unhandled = [];
+  const onUnhandled = (reason) => { unhandled.push(reason); };
+  process.on('unhandledRejection', onUnhandled);
+
+  let mode = 'timer-fail';
+  let runs = 0;
+  const scheduler = createSyncScheduler({
+    delayMs: 1,
+    run: async () => {
+      runs += 1;
+      if (mode === 'timer-fail') throw new Error('TIMER_SYNC_FAILED');
+      if (mode === 'flush-fail') throw new Error('EXPLICIT_FLUSH_ERR');
+    },
+  });
+
+  try {
+    scheduler.request();
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    assert.equal(runs, 1);
+    assert.equal(unhandled.length, 0);
+
+    mode = 'ok';
+    await scheduler.flushNow();
+    assert.equal(runs, 2);
+
+    mode = 'flush-fail';
+    await assert.rejects(() => scheduler.flushNow(), /EXPLICIT_FLUSH_ERR/);
+    assert.equal(unhandled.length, 0);
+  } finally {
+    scheduler.dispose();
+    process.off('unhandledRejection', onUnhandled);
+  }
+});

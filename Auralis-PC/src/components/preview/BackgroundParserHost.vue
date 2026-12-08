@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, ref } from 'vue'
+import { nextTick, onUnmounted, ref } from 'vue'
 import { FileViewer as BaseFileViewer } from '@file-viewer/vue3'
 import { withFullViewerOptions } from '@file-viewer/vue3-full'
 import type { FileViewerDocumentAnchor, FileViewerDocumentChunk, FileViewerExpose } from '@file-viewer/vue3'
@@ -12,6 +12,7 @@ const loadError = ref<Error | null>(null)
 const loaded = ref(false)
 let loadResolve: (() => void) | null = null
 let loadReject: ((error: Error) => void) | null = null
+let prepareGeneration = 0
 
 const viewerOptions = withFullViewerOptions({
   styleIsolation: 'none' as const,
@@ -27,11 +28,16 @@ const viewerOptions = withFullViewerOptions({
   },
 })
 
-function rejectLoad(error: Error): void {
-  loadError.value = error
-  loadReject?.(error)
+function settlePendingLoadWithError(error: Error): void {
+  const pendingReject = loadReject
   loadResolve = null
   loadReject = null
+  pendingReject?.(error)
+}
+
+function rejectLoad(error: Error): void {
+  loadError.value = error
+  settlePendingLoadWithError(error)
 }
 
 function handleLoadStart(): void {
@@ -51,24 +57,36 @@ function handleUnloadComplete(): void {
 }
 
 async function prepare(file: File): Promise<void> {
+  const gen = ++prepareGeneration
+  settlePendingLoadWithError(new Error('BackgroundParserHost superseded'))
   if (activeFile.value) {
     viewerRef.value?.destroy()
     activeFile.value = null
     await nextTick()
+    if (gen !== prepareGeneration) throw new Error('BackgroundParserHost disposed')
   }
   loadError.value = null
   loaded.value = false
   activeFile.value = file
   await nextTick()
+  if (gen !== prepareGeneration) throw new Error('BackgroundParserHost disposed')
   if (!viewerRef.value) throw new Error('BackgroundParserHost viewer is unavailable')
+  if (loadError.value) throw loadError.value
   await new Promise<void>((resolve, reject) => {
+    if (gen !== prepareGeneration) {
+      reject(new Error('BackgroundParserHost disposed'))
+      return
+    }
+    if (loaded.value) {
+      resolve()
+      return
+    }
+    if (loadError.value) {
+      reject(loadError.value)
+      return
+    }
     loadResolve = resolve
     loadReject = reject
-    if (loaded.value) {
-      loadResolve = null
-      loadReject = null
-      resolve()
-    }
   })
   if (loadError.value) throw loadError.value
 }
@@ -104,13 +122,17 @@ function getPageCount(): number {
 }
 
 function dispose(): void {
-  loadResolve = null
-  loadReject = null
+  prepareGeneration += 1
+  settlePendingLoadWithError(new Error('BackgroundParserHost disposed'))
   viewerRef.value?.destroy()
   viewerRef.value = null
   activeFile.value = null
   loaded.value = false
 }
+
+onUnmounted(() => {
+  dispose()
+})
 
 const parserHost: BackgroundParserHostHandle = {
   prepare,

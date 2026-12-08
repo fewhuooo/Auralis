@@ -1252,3 +1252,42 @@ test('LocalAssetSyncQueue: online window event listener is registered in constru
     releaseLocalAssetSyncQueue('u-win', 'd-win')
   }
 })
+
+test('LocalAssetSyncQueue: online handler catches unexpected wakeUp rejections without unhandledRejection', async () => {
+  const previousWindow = globalThis.window
+  const listeners = new Map()
+  globalThis.window = {
+    addEventListener: (event, handler) => { listeners.set(event, handler) },
+    removeEventListener: (event, handler) => {
+      if (listeners.get(event) === handler) listeners.delete(event)
+    },
+  }
+  const unhandled = []
+  const onUnhandled = (reason) => { unhandled.push(reason) }
+  process.on('unhandledRejection', onUnhandled)
+  const originalConsoleError = console.error
+  console.error = () => undefined
+
+  try {
+    const queue = new LocalAssetSyncQueue({
+      assetRepository: {
+        userId: 'u-err',
+        serverDeviceId: 'd-err',
+        claimNextSyncJob: async () => { throw new Error('SQLITE_UNAVAILABLE') },
+      },
+      assetService: {},
+      draftService: {},
+    })
+
+    const onlineHandler = listeners.get('online')
+    assert.equal(typeof onlineHandler, 'function')
+    onlineHandler()
+    await new Promise(resolve => setTimeout(resolve, 25))
+    assert.equal(unhandled.length, 0)
+    queue.dispose()
+  } finally {
+    process.off('unhandledRejection', onUnhandled)
+    console.error = originalConsoleError
+    globalThis.window = previousWindow
+  }
+})
