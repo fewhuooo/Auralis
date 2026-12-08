@@ -24,7 +24,8 @@ register(`data:text/javascript;base64,${Buffer.from(loaderCode).toString('base64
 
 const { OverviewGenerationService } = await import('../src/services/overviewGenerationService.ts')
 const { setAutoOverviewEnabled } = await import('../src/services/desktopPreferences.ts')
-const { OverviewRepository } = await import('../src/services/overviewRepository.ts')
+const { OverviewRepository, computeSubjectInputFingerprint } = await import('../src/services/overviewRepository.ts')
+const { LocalSqlQueue, serializeLocalSqlDatabase } = await import('../src/services/localSqlQueue.ts')
 const { validateGeneratedOverviewResponse } = await import('../src/api/overviewResponseValidator.ts')
 const { classifyOverviewFailure, overviewFailureMessage } = await import('../src/services/overviewFailurePolicy.ts')
 const source = async (relativePath) => readFile(path.resolve(import.meta.dirname, '..', relativePath), 'utf8')
@@ -2404,4 +2405,76 @@ test('cloud CAS conflict and generation edit conflict remain distinct and local 
     current = await repository.getFileOverview('source-1','rev-1')
     assert.deepEqual(current?.generationConflicts?.[0]?.result.outlineMarkdown, aiOutline)
   } finally { sql.close() }
+})
+
+test('resolveGenerationEditConflict USE_AI validates subject file overviews through transaction database without deadlocking global LocalSqlQueue', async () => {
+  const rawSql = await createTestSqlDatabase()
+  const serializedSql = serializeLocalSqlDatabase(rawSql, new LocalSqlQueue())
+  try {
+    const repository = new OverviewRepository('generation-conflict-queue-user', 'device-1', { sql: serializedSql })
+    const fileOverview = await repository.saveFileOverviewPart({
+      sourceId: 'source-1',
+      ingestionRevision: 'rev-1',
+      mode: 'ALL',
+      response: response('ALL'),
+    })
+    const inputFingerprint = await computeSubjectInputFingerprint([fileOverview])
+    await repository.saveSubjectOverviewPart({
+      subjectId: 'subject-1',
+      mode: 'ALL',
+      inputFingerprint,
+      response: response('ALL'),
+    })
+
+    let startResolve
+    const started = new Promise(resolve => { startResolve = resolve })
+    let generationResolve
+    const generated = new Promise(resolve => { generationResolve = resolve })
+    const aiOutline = '## AI subject chapter\nSupported content'
+    const service = new OverviewGenerationService({
+      api: { async generateSubjectOverview() { startResolve(); return generated } },
+      repository,
+      listLocalFileOverviews: async () => [{
+        sourceId: 'source-1',
+        ingestionRevision: 'rev-1',
+        title: fileOverview.title,
+        status: 'READY',
+        outlineMarkdown: fileOverview.outlineMarkdown,
+        summaryMarkdown: fileOverview.summaryMarkdown,
+      }],
+    })
+
+    const attempt = service.regenerateSubjectOverview('subject-1', 'OUTLINE')
+    await started
+    await repository.saveSubjectOverviewPart({
+      subjectId: 'subject-1',
+      mode: 'OUTLINE',
+      inputFingerprint,
+      response: { ...response('OUTLINE'), outlineMarkdown: '## Edited before AI arrives\nSupported content' },
+    })
+    generationResolve({ ...response('OUTLINE'), outlineMarkdown: aiOutline })
+    const outcome = await attempt
+    assert.equal(outcome.status, 'LOCAL_EDIT_CONFLICT')
+
+    const resolution = await Promise.race([
+      repository.resolveGenerationEditConflict(
+        outcome.clientWriteId,
+        'USE_AI',
+        () => true,
+        async (database) => {
+          const fileRecord = await repository.getFileOverview('source-1', 'rev-1', database)
+          if (!fileRecord) return false
+          const currentFingerprint = await computeSubjectInputFingerprint([fileRecord])
+          return currentFingerprint === inputFingerprint
+        },
+      ),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('SQLITE_QUEUE_DEADLOCK_TIMEOUT')), 2000)),
+    ])
+
+    assert.equal(resolution.status, 'APPLIED')
+    const current = await repository.getSubjectOverview('subject-1')
+    assert.deepEqual(current?.outlineMarkdown, aiOutline)
+  } finally {
+    rawSql.close()
+  }
 })

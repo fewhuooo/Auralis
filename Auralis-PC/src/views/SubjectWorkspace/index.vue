@@ -1158,6 +1158,7 @@ import { useOverviewApi } from '@/api/useOverviewApi'
 import { useSourceApi } from '@/api/useSourceApi'
 import { SyncScopeChangedError } from '@/api/request'
 import { computeSubjectInputFingerprint, type OverviewRepository } from '@/services/overviewRepository'
+import type { LocalSqlDatabase } from '@/services/localSchema'
 import { OverviewResultsSyncService, runOverviewConflictResolutionOnce } from '@/services/overviewResultsSyncService'
 import { subscribeOverviewCacheUpdated } from '@/services/overviewSyncWakeup'
 import { subscribeProjectionChange } from '@/services/localProjectionEvents'
@@ -1585,11 +1586,14 @@ const resolveGenerationEditConflict = async (scopeType: 'FILE' | 'SUBJECT', scop
       && item.scopeType === scopeType && item.scopeId === scopeId && item.revisionKey === revisionKey
       && item.state === 'CONFLICT' && item.errorCode === 'OVERVIEW_GENERATION_EDIT_CONFLICT')
     if (!candidate || !isCurrent()) return
-    const validateInputs = async () => {
+    const validateInputs = async (database?: LocalSqlDatabase) => {
       if (scopeType !== 'SUBJECT' || choice !== 'USE_AI') return isCurrent()
-      const files = (await Promise.all(activeSourceFiles.value.filter(file => file.ingestionStatus === 'READY' && file.ingestionRevision)
-        .map(file => capturedRepository.getFileOverview(file.id,file.ingestionRevision!))))
-        .filter((record): record is FileOverviewRecord => Boolean(record && hasUsableOverview(record)))
+      const readyFiles = activeSourceFiles.value.filter(file => file.ingestionStatus === 'READY' && file.ingestionRevision)
+      const files: FileOverviewRecord[] = []
+      for (const file of readyFiles) {
+        const record = await capturedRepository.getFileOverview(file.id, file.ingestionRevision!, database)
+        if (record && hasUsableOverview(record)) files.push(record)
+      }
       if (!isCurrent()) return false
       const currentFingerprint = await computeSubjectInputFingerprint(files)
       return isCurrent() && Boolean(candidate.inputFingerprint && currentFingerprint === candidate.inputFingerprint)

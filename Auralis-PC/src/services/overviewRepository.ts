@@ -470,10 +470,10 @@ export class OverviewRepository {
     }
   }
 
-  private async hydrateSyncStatus(record: OverviewCacheRecord): Promise<OverviewCacheRecord> {
+  private async hydrateSyncStatus(record: OverviewCacheRecord, database?: LocalSqlDatabase): Promise<OverviewCacheRecord> {
     const [intents, syncState] = await Promise.all([
-      this.getOutboxForScope(record.scopeType, record.scopeId, record.revisionKey),
-      this.getOverviewSyncState(record.scopeType, record.scopeId, record.revisionKey),
+      this.getOutboxForScope(record.scopeType, record.scopeId, record.revisionKey, database),
+      this.getOverviewSyncState(record.scopeType, record.scopeId, record.revisionKey, database),
     ])
     return this.attachSyncStatus(record, intents, syncState)
   }
@@ -526,9 +526,9 @@ export class OverviewRepository {
     return rows.map(outboxFromRow)
   }
 
-  async getOverviewSyncState(scopeType: 'FILE' | 'SUBJECT', scopeId: string, revisionKey: string): Promise<OverviewSyncState | null> {
-    await this.ensureSql()
-    const rows = await this.sql.select<StateRow>(`SELECT state_json FROM overview_sync_states
+  async getOverviewSyncState(scopeType: 'FILE' | 'SUBJECT', scopeId: string, revisionKey: string, database?: LocalSqlDatabase): Promise<OverviewSyncState | null> {
+    if (!database) await this.ensureSql()
+    const rows = await (database ?? this.sql).select<StateRow>(`SELECT state_json FROM overview_sync_states
       WHERE user_id=$1 AND device_id=$2 AND scope_type=$3 AND scope_id=$4 AND revision_key=$5`,[this.userId,this.serverDeviceId,scopeType,scopeId,revisionKey])
     return rows[0] ? parse<OverviewSyncState>(rows[0].state_json) : null
   }
@@ -674,7 +674,7 @@ export class OverviewRepository {
   }
 
   async resolveGenerationEditConflict(clientWriteId: string, choice: 'KEEP_LOCAL' | 'USE_AI', isStillCurrent?: () => boolean,
-    validateInputs?: () => Promise<boolean>): Promise<GenerationEditConflictResolution> {
+    validateInputs?: (database?: LocalSqlDatabase) => Promise<boolean>): Promise<GenerationEditConflictResolution> {
     const all = await this.listOverviewOutbox()
     const candidate = all.find(item => item.clientWriteId === clientWriteId && item.state === 'CONFLICT' && isGenerationEditConflict(item))
     if (!candidate) throw new Error('OVERVIEW_GENERATION_CONFLICT_MISSING')
@@ -706,7 +706,7 @@ export class OverviewRepository {
           result = { status: 'CHANGED', generationConflicts: [{ clientWriteId, mode: refreshed.mode, result: refreshed.result }] }
         } else {
           assertSaveCurrent(isStillCurrent)
-          if (validateInputs && !await validateInputs()) throw new Error('OVERVIEW_INPUT_CHANGED')
+          if (validateInputs && !await validateInputs(database)) throw new Error('OVERVIEW_INPUT_CHANGED')
           const next = this.merge(current,candidate.scopeType,candidate.scopeId,candidate.revisionKey,exact.mode,exact.result,
             exact.inputFingerprint)
           const created = await this.persistSuccessful(next,exact.mode,database,isStillCurrent)
@@ -757,11 +757,11 @@ export class OverviewRepository {
     }
   }
 
-  async getFileOverview(sourceId: string, ingestionRevision: string): Promise<FileOverviewRecord | null> {
+  async getFileOverview(sourceId: string, ingestionRevision: string, database?: LocalSqlDatabase): Promise<FileOverviewRecord | null> {
     requireValue(sourceId, 'OVERVIEW_SCOPE_INVALID')
     requireFileRevision(ingestionRevision)
-    const record = await this.get('FILE', sourceId, ingestionRevision)
-    return record ? { ...await this.hydrateSyncStatus(record), scopeType: 'FILE', sourceId, ingestionRevision } : null
+    const record = await this.get('FILE', sourceId, ingestionRevision, database)
+    return record ? { ...await this.hydrateSyncStatus(record, database), scopeType: 'FILE', sourceId, ingestionRevision } : null
   }
 
   async captureGenerationBaseline(scopeType: 'FILE' | 'SUBJECT', scopeId: string, revisionKey: string, mode: OverviewMode): Promise<string> {
