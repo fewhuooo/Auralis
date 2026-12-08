@@ -292,7 +292,7 @@ public final class ChatAgentModelAdapter implements StreamingChatModel, AutoClos
                     || chunk.toolIndex() >= properties.maxToolCalls()) invalidStream();
             ToolAccumulator call = calls.computeIfAbsent(chunk.toolIndex(), ignored -> new ToolAccumulator());
             var delta = chunk.toolCallDelta();
-            if (delta.id() != null) {
+            if (delta.id() != null && !delta.id().isBlank()) {
                 if (call.id != null && !call.id.equals(delta.id())) invalidStream();
                 call.id = delta.id();
             }

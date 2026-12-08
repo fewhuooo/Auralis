@@ -22,6 +22,10 @@ import com.auralis.app.ai.internal.security.ProviderEndpointPolicy;
 import com.auralis.app.ai.internal.security.ProviderHttpClient;
 import com.auralis.app.ai.internal.security.ProviderHttpTransport;
 import com.auralis.app.ai.internal.security.ResolvedProviderEndpoint;
+import com.auralis.app.ai.AiSettingsService;
+import com.auralis.app.ai.TextGenerationCommand;
+import com.auralis.app.ai.TextGenerationService;
+import com.auralis.app.ai.TextGenerationView;
 import com.auralis.app.shared.config.AuralisProperties;
 import tools.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
@@ -1143,6 +1147,47 @@ class AiInvocationGatewayTests {
                 ai(limits), heartbeat, transactions);
     }
 
+    @Test
+    void textGenerationExecutesThroughRealUsageGuardAndUsesExtendedTimeout() throws Exception {
+        TestDb db = database();
+        UUID userId = db.user();
+        AuralisProperties.Limits limits = new AuralisProperties.Limits(
+                4, 2, 100_000, 200_000, 2_000_000,
+                60_000, 1_000, 4096, 32_000, 24, 524_288, 512, 16_777_216);
+        AuralisProperties.Ai aiProps = ai(limits);
+        AuralisProperties props = mock(AuralisProperties.class);
+        when(props.ai()).thenReturn(aiProps);
+
+        AiSettingsService settings = mock(AiSettingsService.class);
+        when(settings.resolve(userId, AiProviderType.OPENAI_COMPATIBLE)).thenReturn(
+                new AiSettingsService.ResolvedSettings(
+                        AiProviderType.OPENAI_COMPATIBLE,
+                        "test-model",
+                        new AiCredential("https://provider.test/v1", "synthetic-key"),
+                        AiCredentialSource.PLATFORM));
+
+        TestProvider provider = new TestProvider();
+        ScheduledExecutorService heartbeat = Executors.newScheduledThreadPool(2);
+        AiUsageGuard guard = new AiUsageGuard(db.jdbc(), db.transactions(), Clock.systemUTC(), limits);
+        AiUsageGatewayService gateway = new AiUsageGatewayService(guard,
+                new AiProviderRegistry(List.of(provider)),
+                new EmbeddingProviderRegistry(List.of(new TestEmbeddingProvider())),
+                aiProps, heartbeat, db.transactions());
+        TextGenerationService service = new TextGenerationService(settings, gateway, props);
+        try {
+            TextGenerationView view = service.generate(
+                    userId, new TextGenerationCommand("summary", "Summarize this passage.", "req-tg-1"));
+            assertThat(view.text()).isEqualTo("ok");
+            assertThat(provider.completeCalls()).isEqualTo(1);
+            assertThat(provider.lastTimeoutMillis()).isEqualTo(120_000L);
+            assertThat(db.jdbc().queryForObject(
+                    "select count(*) from ai_usage_reservations where operation_kind = 'TEXT_GENERATION'",
+                    Integer.class)).isEqualTo(1);
+        } finally {
+            heartbeat.shutdownNow();
+        }
+    }
+
     private AuralisProperties.Ai ai(AuralisProperties.Limits limits) {
         return ai(limits, AuralisProperties.OverviewLimits.withoutAdditionalCaps());
     }
@@ -1215,6 +1260,7 @@ class AiInvocationGatewayTests {
                 new java.util.concurrent.CopyOnWriteArrayList<>();
         private volatile Runnable beforeComplete = () -> { };
         private volatile AiProviderRequest lastRequest;
+        private volatile long lastTimeoutMillis;
 
         @Override public AiProviderType type() { return AiProviderType.OPENAI_COMPATIBLE; }
         @Override public AiProviderResponse complete(AiProviderRequest request, AiCredential credential) {
@@ -1224,11 +1270,13 @@ class AiInvocationGatewayTests {
                                                     long timeoutMillis) {
             assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
             lastRequest = request;
+            lastTimeoutMillis = timeoutMillis;
             requests.add(request);
             calls.incrementAndGet();
             beforeComplete.run();
             return new AiProviderResponse("ok", 4L, 4L, "stop");
         }
+        long lastTimeoutMillis() { return lastTimeoutMillis; }
         @Override public AiProviderResponse complete(AiProviderRequest request, AiCredential credential,
                 long timeoutMillis, OverviewCancellation cancellation) {
             if (cancellation != null && cancellation.isCancelled()) {

@@ -64,6 +64,14 @@ public class ProviderHttpClient {
         this.responseTimeoutMillis = requirePositiveTimeout(responseTimeoutMillis);
     }
 
+    public long responseTimeoutMillis() {
+        return responseTimeoutMillis;
+    }
+
+    public long maxResponseBytes() {
+        return maxResponseBytes;
+    }
+
     public <T> T postJson(
             ResolvedProviderEndpoint endpoint,
             String path,
@@ -340,10 +348,23 @@ public class ProviderHttpClient {
             Object body,
             Consumer<String> lineConsumer,
             AiProviderCallCancellation cancellation) throws IOException {
+        postStream(endpoint, path, apiKey, body, lineConsumer, responseTimeoutMillis, cancellation, maxResponseBytes);
+    }
+
+    public void postStream(
+            ResolvedProviderEndpoint endpoint,
+            String path,
+            String apiKey,
+            Object body,
+            Consumer<String> lineConsumer,
+            long responseTimeoutMillis,
+            AiProviderCallCancellation cancellation,
+            long responseByteLimit) throws IOException {
         if (endpoint == null || path == null || !path.startsWith("/")
-                || !isValidApiKey(apiKey) || lineConsumer == null) {
+                || !isValidApiKey(apiKey) || lineConsumer == null || responseByteLimit < 1) {
             throw new IllegalArgumentException("Provider streaming request is invalid");
         }
+        long effectiveTimeoutMillis = requirePositiveTimeout(responseTimeoutMillis);
         byte[] requestBody;
         try {
             requestBody = objectMapper.writeValueAsBytes(body);
@@ -370,7 +391,7 @@ public class ProviderHttpClient {
                 } catch (RuntimeException callbackFailure) {
                     throw ProviderStreamDiagnosticException.consumerCallback(callbackFailure);
                 }
-            }, connectTimeoutMillis, responseTimeoutMillis, cancellation);
+            }, connectTimeoutMillis, effectiveTimeoutMillis, cancellation, responseByteLimit);
             LOGGER.info(
                     "AI_PROVIDER_HTTP_SUCCESS kind=stream host={} port={} path={} status=2xx lineCount={} responseBytes={} elapsedMs={}",
                     endpoint.host(), endpoint.port(), path, lineCount.get(), responseBytes.get(),
@@ -572,6 +593,21 @@ public class ProviderHttpClient {
                 long connectTimeoutMillis,
                 long responseTimeoutMillis,
                 AiProviderCallCancellation cancellation) throws IOException {
+            postStream(endpoint, path, apiKey, requestBody, lineConsumer,
+                    connectTimeoutMillis, responseTimeoutMillis, cancellation, maxResponseBytes);
+        }
+
+        @Override
+        public void postStream(
+                ResolvedProviderEndpoint endpoint,
+                String path,
+                String apiKey,
+                byte[] requestBody,
+                java.util.function.Consumer<String> lineConsumer,
+                long connectTimeoutMillis,
+                long responseTimeoutMillis,
+                AiProviderCallCancellation cancellation,
+                long responseByteLimit) throws IOException {
             requireValidApiKey(apiKey);
             URI target = buildTargetUri(endpoint, path);
             HttpsURLConnection connection = (HttpsURLConnection) target.toURL().openConnection();
@@ -607,7 +643,7 @@ public class ProviderHttpClient {
                     String line;
                     while ((line = reader.readLine()) != null) {
                         total += line.getBytes(StandardCharsets.UTF_8).length + 1L;
-                        if (total > maxResponseBytes) {
+                        if (total > responseByteLimit) {
                             throw new ProviderResponseTooLargeException();
                         }
                         lineConsumer.accept(line);

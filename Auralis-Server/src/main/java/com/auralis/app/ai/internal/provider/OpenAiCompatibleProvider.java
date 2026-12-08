@@ -49,6 +49,7 @@ public class OpenAiCompatibleProvider implements AiProviderPort {
     private static final ObjectMapper STREAM_OBJECT_MAPPER = new ObjectMapper();
     private static final Logger LOGGER = LoggerFactory.getLogger(OpenAiCompatibleProvider.class);
     private static final int MAX_LOGGED_MODEL_IDENTIFIER_CHARS = 64;
+    private static final long MIN_STREAM_RESPONSE_BYTES = 16L * 1024 * 1024;
 
     private final AiProviderType providerType;
     private final ProviderEndpointPolicy endpointPolicy;
@@ -56,6 +57,9 @@ public class OpenAiCompatibleProvider implements AiProviderPort {
 
     @Value("${auralis.ai.thinking-enabled:false}")
     private boolean thinkingEnabled;
+
+    @Value("${auralis.ai.overview-response-timeout-millis:120000}")
+    private long streamResponseTimeoutMillis = 120_000L;
 
     @Autowired
     public OpenAiCompatibleProvider(ProviderEndpointPolicy endpointPolicy, ProviderHttpClient httpClient) {
@@ -183,8 +187,10 @@ public class OpenAiCompatibleProvider implements AiProviderPort {
                 body.put("stream_options", Map.of("include_usage", true));
             }
             StreamState state = new StreamState(!request.tools().isEmpty());
+            long streamTimeoutMillis = Math.max(httpClient.responseTimeoutMillis(), streamResponseTimeoutMillis);
+            long streamMaxBytes = Math.max(httpClient.maxResponseBytes(), MIN_STREAM_RESPONSE_BYTES);
             httpClient.postStream(endpoint, "/chat/completions", credential.apiKey(), body,
-                    line -> parseStreamLine(line, state, sink), cancellation);
+                    line -> parseStreamLine(line, state, sink), streamTimeoutMillis, cancellation, streamMaxBytes);
             if (cancellation != null && cancellation.isCancelled()) {
                 throw new AiStreamAbortException("Provider call was cancelled");
             }
@@ -505,7 +511,7 @@ public class OpenAiCompatibleProvider implements AiProviderPort {
                         throw new DomainException("MODEL_PROVIDER_ERROR", "AI provider returned invalid tool-call index");
                     }
                     int index = indexNode.intValue();
-                    String id = toolDelta.path("id").asString(null);
+                    String id = nonemptyText(toolDelta.path("id")) ? toolDelta.path("id").asString() : null;
                     String name = toolDelta.path("function").path("name").asString(null);
                     JsonNode arguments = toolDelta.path("function").path("arguments");
                     String argumentsFragment = arguments.isTextual() ? arguments.asString() : null;

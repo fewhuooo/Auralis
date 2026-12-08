@@ -202,6 +202,25 @@ class ChatAgentModelAdapterToolDeltaTests {
         assertThat(normalFailures).isEmpty();
     }
 
+    @Test
+    void ignoresBlankToolCallIdsOnContinuationDeltas() {
+        List<PartialToolCall> partials = new ArrayList<>();
+        List<CompleteToolCall> completed = new ArrayList<>();
+        List<Throwable> failures = new ArrayList<>();
+        ChatAgentModelAdapter adapter = adapter(new TestCancellation(), List.of(
+                toolDelta(0, "call-0", "lookup", "{\"q\":"),
+                toolDelta(0, "", null, "\"blank-id\"}"),
+                toolDelta(0, "   ", null, null),
+                terminal("tool_calls")));
+
+        adapter.doChat(request(), handler(partials, completed, failures));
+
+        assertThat(failures).isEmpty();
+        assertThat(completed).hasSize(1);
+        assertThat(completed.getFirst().toolExecutionRequest().id()).isEqualTo("call-0");
+        assertThat(completed.getFirst().toolExecutionRequest().arguments()).isEqualTo("{\"q\":\"blank-id\"}");
+    }
+
     private ChatAgentModelAdapter adapter(TestCancellation cancellation, List<AiProviderChunk> chunks) {
         UUID userId = UUID.randomUUID();
         UUID runId = UUID.randomUUID();

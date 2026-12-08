@@ -449,4 +449,50 @@ class AiProviderSecurityTests {
         assertThat(response.outputTokens()).isNull();
         assertThat(response.usage()).isNull();
     }
+
+    @Test
+    void streamsExtendedTimeoutAndByteCapAndIgnoresBlankContinuationToolDeltaIds() {
+        ProviderEndpointPolicy policy = mock(ProviderEndpointPolicy.class);
+        ResolvedProviderEndpoint endpoint = new ResolvedProviderEndpoint(
+                "provider.test", 443, List.of(), "/v1");
+        when(policy.resolve(AiProviderType.OPENAI_COMPATIBLE, URI.create("https://provider.test/v1")))
+                .thenReturn(endpoint);
+        AtomicLong capturedTimeout = new AtomicLong();
+        AtomicLong capturedMaxBytes = new AtomicLong();
+        ProviderHttpTransport transport = new ProviderHttpTransport() {
+            @Override
+            public byte[] post(ResolvedProviderEndpoint resolved, String path, String apiKey, byte[] body) {
+                throw new AssertionError("streaming must use postStream");
+            }
+
+            @Override
+            public void postStream(ResolvedProviderEndpoint resolved, String path, String apiKey, byte[] body,
+                                   java.util.function.Consumer<String> lineConsumer, long connectTimeoutMillis,
+                                   long responseTimeoutMillis, com.auralis.app.ai.AiProviderCallCancellation cancellation,
+                                   long maxResponseBytes) {
+                capturedTimeout.set(responseTimeoutMillis);
+                capturedMaxBytes.set(maxResponseBytes);
+                lineConsumer.accept("data: {\"id\":\"resp-1\",\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call-0\",\"function\":{\"name\":\"search\",\"arguments\":\"{\\\"q\\\":\"}}]}}]}");
+                lineConsumer.accept("data: {\"id\":\"resp-1\",\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"\",\"function\":{\"arguments\":\"\\\"test\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}");
+                lineConsumer.accept("data: [DONE]");
+            }
+        };
+        OpenAiCompatibleProvider provider = new OpenAiCompatibleProvider(
+                policy, new ProviderHttpClient(new ObjectMapper(), transport, 1_048_576L, 3_000L, 10_000L));
+        List<AiProviderChunk> chunks = new ArrayList<>();
+
+        provider.streamInto(
+                new AiProviderRequest("model",
+                        List.of(new AiProviderRequest.Message(AiMessageRole.USER, "hello")),
+                        List.of(new com.auralis.app.ai.AiProviderToolDefinition(
+                                "search", "search", "{\"type\":\"object\"}")),
+                        null, null, false, false, 0),
+                new AiCredential("https://provider.test/v1", "sk-secret-value"), null, chunks::add);
+
+        assertThat(capturedTimeout.get()).isGreaterThanOrEqualTo(120_000L);
+        assertThat(capturedMaxBytes.get()).isGreaterThanOrEqualTo(16L * 1024 * 1024);
+        assertThat(chunks).hasSize(3);
+        assertThat(chunks.get(0).toolCallDelta().id()).isEqualTo("call-0");
+        assertThat(chunks.get(1).toolCallDelta().id()).isNull();
+    }
 }

@@ -287,4 +287,38 @@ class ProviderHttpClientTests {
 
         Mockito.verifyNoInteractions(transport);
     }
+
+    @Test
+    void passesExplicitStreamTimeoutAndResponseByteLimitToTransport() throws Exception {
+        ResolvedProviderEndpoint endpoint = new ResolvedProviderEndpoint(
+                "provider.test", 443, List.of(InetAddress.getByName("93.184.216.34")), "/v1");
+        AtomicLong streamTimeout = new AtomicLong();
+        AtomicLong streamMaxBytes = new AtomicLong();
+        ProviderHttpTransport transport = new ProviderHttpTransport() {
+            @Override
+            public byte[] post(ResolvedProviderEndpoint resolved, String path, String apiKey, byte[] body) {
+                throw new AssertionError("expected postStream");
+            }
+
+            @Override
+            public void postStream(ResolvedProviderEndpoint resolved, String path, String apiKey, byte[] body,
+                                   Consumer<String> lineConsumer, long connectTimeoutMillis,
+                                   long responseTimeoutMillis, com.auralis.app.ai.AiProviderCallCancellation cancellation,
+                                   long maxResponseBytes) {
+                streamTimeout.set(responseTimeoutMillis);
+                streamMaxBytes.set(maxResponseBytes);
+                lineConsumer.accept("data: [DONE]");
+            }
+        };
+
+        ProviderHttpClient client = new ProviderHttpClient(new ObjectMapper(), transport, 1_048_576L, 3_000L, 10_000L);
+        client.postStream(endpoint, "/chat/completions", "secret", Map.of(), line -> { },
+                120_000L, null, 16L * 1024 * 1024);
+
+        assertThat(streamTimeout).hasValue(120_000L);
+        assertThat(streamMaxBytes).hasValue(16L * 1024 * 1024);
+        assertThatThrownBy(() -> client.postStream(endpoint, "/chat/completions", "secret", Map.of(),
+                line -> { }, 120_000L, null, 0L))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
 }

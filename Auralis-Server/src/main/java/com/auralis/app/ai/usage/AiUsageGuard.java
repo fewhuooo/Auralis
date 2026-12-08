@@ -76,10 +76,11 @@ public class AiUsageGuard implements AiUsageQueryService {
         if (context.operationKind() == AiOperationKind.CHAT_AGENT_TURN && context.budgetTaskId() == null) {
             throw new IllegalArgumentException("Chat Agent runs require a stable logical-run budget id");
         }
-        boolean stableChatRun = context.operationKind() == AiOperationKind.CHAT_AGENT_TURN
+        boolean stableChatRun = (context.operationKind() == AiOperationKind.CHAT_AGENT_TURN
+                || context.operationKind() == AiOperationKind.TEXT_GENERATION)
                 && context.feature() == AiFeature.CHAT && context.budgetTaskId() != null;
         if (context.budgetTaskId() != null && !isOverview(context.feature()) && !stableChatRun) {
-            throw new IllegalArgumentException("Stable task budget ids are supported only for Overview and Chat Agent runs");
+            throw new IllegalArgumentException("Stable task budget ids are supported only for Overview and Chat runs");
         }
         UUID overviewBudgetTaskId = context.budgetTaskId();
         boolean namespacedOperation = context.operationKind() == AiOperationKind.CHAT_AGENT_TURN
@@ -106,9 +107,11 @@ public class AiUsageGuard implements AiUsageQueryService {
             UUID taskId = context.feature() == AiFeature.INGESTION
                     ? UUID.nameUUIDFromBytes((context.userId() + ":" + taskHash).getBytes(StandardCharsets.UTF_8))
                     : overviewBudgetTaskId == null ? UUID.randomUUID()
-                    : stableChatRun
+                    : context.operationKind() == AiOperationKind.CHAT_AGENT_TURN
                             ? AiTaskContext.chatAgentLedgerTaskId(context.userId(), context.budgetTaskId())
-                            : AiTaskContext.overviewLedgerTaskId(context.userId(), context.feature(), overviewBudgetTaskId);
+                            : context.operationKind() == AiOperationKind.TEXT_GENERATION
+                                    ? AiTaskContext.textGenerationLedgerTaskId(context.userId(), context.budgetTaskId())
+                                    : AiTaskContext.overviewLedgerTaskId(context.userId(), context.feature(), overviewBudgetTaskId);
             UUID ownerId = UUID.randomUUID();
             Instant leaseUntil = now.plusMillis(limits.reservationLeaseMillis());
             jdbc.update("update ai_usage_locks set feature=?, task_key_hash=?, current_task_id=?, owner_id=?, "

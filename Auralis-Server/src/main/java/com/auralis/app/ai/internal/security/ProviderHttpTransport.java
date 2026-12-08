@@ -107,4 +107,18 @@ public interface ProviderHttpTransport {
         postStream(endpoint, path, apiKey, requestBody, lineConsumer, connectTimeoutMillis, responseTimeoutMillis);
         if (cancellation != null && cancellation.isCancelled()) throw new IOException("Provider call was cancelled");
     }
+
+    default void postStream(
+            ResolvedProviderEndpoint endpoint,
+            String path,
+            String apiKey,
+            byte[] requestBody,
+            Consumer<String> lineConsumer,
+            long connectTimeoutMillis,
+            long responseTimeoutMillis,
+            AiProviderCallCancellation cancellation,
+            long maxResponseBytes) throws IOException {
+        postStream(endpoint, path, apiKey, requestBody, lineConsumer,
+                connectTimeoutMillis, responseTimeoutMillis, cancellation);
+    }
 }

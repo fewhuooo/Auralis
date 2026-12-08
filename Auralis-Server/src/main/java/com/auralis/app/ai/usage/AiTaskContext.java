@@ -43,6 +43,14 @@ public record AiTaskContext(UUID userId, AiFeature feature, String taskKey, UUID
                 .getBytes(StandardCharsets.UTF_8));
     }
 
+    /** Stable ledger identity for one idempotent Text Generation request. */
+    public static UUID textGenerationLedgerTaskId(UUID userId, UUID budgetTaskId) {
+        Objects.requireNonNull(userId, "userId");
+        Objects.requireNonNull(budgetTaskId, "budgetTaskId");
+        return UUID.nameUUIDFromBytes(("auralis:text-generation-ledger:" + userId + ":" + budgetTaskId)
+                .getBytes(StandardCharsets.UTF_8));
+    }
+
     private static AiOperationKind defaultKind(AiFeature feature) {
         if (feature == null) return null;
         return switch (feature) {

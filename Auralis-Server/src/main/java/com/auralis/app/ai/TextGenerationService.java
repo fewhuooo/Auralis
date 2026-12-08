@@ -41,9 +41,12 @@ public class TextGenerationService {
                 new AiProviderRequest.Message(AiMessageRole.SYSTEM, instruction(operation)),
                 new AiProviderRequest.Message(AiMessageRole.USER, command.input().trim())),
                 0.2, 4096);
+        long timeoutMillis = Math.max(
+                properties.ai().requestTimeoutMillis(),
+                properties.ai().overviewResponseTimeoutMillis());
         try (AiTaskScope scope = gateway.beginTask(context)) {
             var result = scope.completeChat(AiStage.CHAT_COMPLETION, resolved.provider(), request,
-                    resolved.credential(), resolved.source(), properties.ai().requestTimeoutMillis(),
+                    resolved.credential(), resolved.source(), timeoutMillis,
                     new OverviewCancellation());
             if (result.value() == null || result.value().content() == null) {
                 throw new DomainException("MODEL_PROVIDER_ERROR", "Text generation returned no content");
