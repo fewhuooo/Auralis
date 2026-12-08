@@ -494,6 +494,67 @@ test('shared processing dot polling starts when runner attaches after dot mounts
   }
 })
 
+test('shared processing dot polling stays single-timer and stops cleanly under per-call action proxy wrapping and scope disposal', async (t) => {
+  const { setImmediate: nextTurn } = await import('node:timers/promises')
+  const { createApp } = await import('vue')
+  t.mock.timers.enable({ apis: ['setInterval'] })
+  const pinia = createPinia()
+  createApp({ render: () => null }).use(pinia)
+  // Mimic Pinia dev-mode devtoolsPlugin patchActionForGrouping passing a fresh Proxy as `this` per action call.
+  pinia.use(({ store, options }) => {
+    const originals = Object.fromEntries(
+      Object.keys(options.actions || {}).map((actionName) => [actionName, store[actionName]]),
+    )
+    for (const [actionName, original] of Object.entries(originals)) {
+      store[actionName] = function (...args) {
+        const trackedStore = new Proxy(store, {
+          get: (...proxyArgs) => Reflect.get(...proxyArgs),
+          set: (...proxyArgs) => Reflect.set(...proxyArgs),
+        })
+        return original.apply(trackedStore, args)
+      }
+    }
+  })
+  setActivePinia(pinia)
+  const store = useDocumentProcessingStore(pinia)
+  const dotKey = Symbol('proxy-wrapped-dot')
+  let listCalls = 0
+
+  try {
+    store.attachRunner({
+      list: async () => {
+        listCalls += 1
+        return []
+      },
+    })
+
+    for (let i = 0; i < 5; i += 1) {
+      store.setProcessingDotActive(dotKey, true, false)
+    }
+
+    t.mock.timers.tick(2500)
+    await nextTurn()
+    assert.equal(listCalls, 1)
+
+    store.setProcessingDotActive(dotKey, false, false)
+    t.mock.timers.tick(5000)
+    await nextTurn()
+    assert.equal(listCalls, 1)
+
+    store.setProcessingDotActive(dotKey, true, false)
+    t.mock.timers.tick(2500)
+    await nextTurn()
+    assert.equal(listCalls, 2)
+
+    pinia._e.stop()
+    t.mock.timers.tick(5000)
+    await nextTurn()
+    assert.equal(listCalls, 2)
+  } finally {
+    pinia._e.stop()
+  }
+})
+
 test('DocumentProcessingCenter retrySource deduplicates clicks and fences stale auth-scope errors (A-F7)', async () => {
   const { reactive, ref, watch } = await import('vue')
   const ts = (await import('typescript')).default
