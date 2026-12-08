@@ -68,7 +68,9 @@ FILE 恢复时按当前 owner/revision 的 ACCEPTED ParsedDocument 确保索引�
 
 当前详细生成使用 `overview-markdown-v2`，公开内容与 PC 存储以本文上方 schemaVersion 2 / SQLite schema 14 说明和 [API](API.md) 为准。旧 dynamic-window v9 的 INDEX / ROUTE / WRITER 私有载荷只作为历史执行记录保留，不参与当前生成恢复；不自动转换或删除旧数据。旧算法变更经过见[历史实施记录](../archive/design-and-plans/superseded-2026-11-15/2026-11-10-overview-dynamic-window-implementation.md)，现行生成与保存边界见 [Markdown 方案](../archive/design-and-plans/plans/overview/2026-11-12-overview-markdown-replacement.md)。
 
-### 2026-10-31 PC 排期命令本地串行队列（无 schema 迁移）
+### 2026-10-31 PC 排期命令本地串行队列（历史记录；现行已改为普通 `TASK` CRUD 与 `@auralis/local-core` v17）
+
+> **现行口径（2026-12-08）**：自统一同步重构后，`SCHEDULE_INSERTION` / `SCHEDULE_SWAP`（含 `placementMode: "STRICT"`）服务端与客户端运行时排期命令、以及浏览器 `localStorage` 降级路径均已退役。现行 PC 运行时统一使用纯 Tauri 原生 SQLite（`@auralis/local-core` v17）与仅含 `CREATE`/`UPDATE`/`DELETE`/`RESTORE` 的 `SyncMutationType`。下方段落保留作历史实施追溯。
 
 排期 outbox 沿用现有 JSON payload，新增私有 `_localExpectedTasks` 保存本命令预期成员投影、`_localScheduleSent` 持久化首次领取标记，继续以 `_localAffectedTaskIds` 建立成员围栏；这些元数据均不进入 Sync wire payload。提交时的排期基线 fingerprint 仅作为本次仓储事务的瞬时前置条件，不持久化为新字段。命令顺序以持久化 createdAt/ID 确定，同毫秒追加保持实际提交先后。
 
@@ -344,7 +346,9 @@ Sync push 在每条 mutation 的独立事务内先预留幂等键，再完成领
 
 领域写入的预期拒绝沿用该事务边界。原事务回滚资源、change log 和幂等占位，独立事务重新按原请求指纹占位并冻结回执。排期拒绝的当前任务组从新事务读取；普通版本冲突保存领域异常携带的当前资源。已有同键回执仍优先。
 
-### 2026-10-12 V31 PC Timeline 排期 Sync 命令
+### 2026-10-12 V31 PC Timeline 排期 Sync 命令（历史迁移；运行时命令已退役）
+
+> **现行口径（2026-12-08）**：`V31` 数据库迁移文件继续保留以维护 Flyway 迁移链完整性，但 `SyncMutationType` 与 `DomainWritePort` 已移除 `SCHEDULE_INSERTION` / `SCHEDULE_SWAP` 运行时分发。下方保留作历史迁移追溯。
 
 `V31__allow_task_schedule_commands_in_sync.sql` 将 `inbound_mutations.mutation_type` 扩至 `VARCHAR(32)`，并允许 `SCHEDULE_INSERTION`、`SCHEDULE_SWAP`。这两个值只属于 inbound command；`change_log` 的 mutation CHECK 仍仅允许 CRUD，排期命令执行后的 Task 变更照常以 `UPDATE` 记录。PC 本地 repository 在一个数据库事务中写入单条排期 outbox 命令与所有受影响 Task 的乐观投影；未结算命令会为其成员建立本地同步围栏，内部成员 ID 不发送到服务端。浏览器状态改写要求 Web Locks API 并通过同源锁串行化；缺少该 API 时拒绝 localStorage 写入，错误码为 `LOCAL_STORAGE_LOCK_UNAVAILABLE`，避免并发覆盖整份状态。服务端在同一 `REQUIRES_NEW` 幂等事务中调用现有 Task 排期领域服务，并将结果 Task 数组和 mutation 回执一起保存。
 

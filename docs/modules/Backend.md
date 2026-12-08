@@ -1,6 +1,6 @@
 # Spring Boot 后端模块
 
-更新时间：2026-12-04
+更新时间：2026-12-08
 
 文档状态：现行模块说明
 
@@ -53,17 +53,13 @@
 
 涉及学科所属资源的写事务先收集 Subject ID，去重并按 UUID 顺序经 `SubjectLockCoordinator` 加锁，再锁具体资源，最后重新读取和校验归属、活动状态与版本。首次未加锁读取仅用于发现锁集合，不直接据其值写入。
 
-Task 排期写入先锁所属 User，再按 Subject → Task 顺序加锁，覆盖冲突查询和整个写入事务。换位、插入顺延按稳定 Task 顺序获取所需锁；不得持有 Task/Subject 锁后反向获取 User 锁。Source/Asset 路径遵循 Subject → Source → Asset；保留清理锁 Asset 后不反向锁 Subject/Source。
+Task 写入当 `subjectId == null` 时先经 `identityService.lockUserForScheduling` 锁定所属 User，再对非空 `subjectId` 按 UUID 顺序经 `SubjectLockCoordinator` 加锁并锁定 Task；服务端旧排期换位/顺延事务已下线，不再存在跨多 Task 批量排期锁链。Source/Asset 路径遵循 Subject → Source → Asset；保留清理锁 Asset 后不反向锁 Subject/Source。
 
 Subject 删除在同一事务内通过公开事件级联软删除活动 Source、知识块、Task 与关联 Note，并产生版本及 DELETE 事件；Source 跨学科移动会同步更新所有活跃关联 Note（含 `FILE_AI` 与 `STANDALONE`），`NoteService.restore` 按序锁定笔记所在学科与来源当前所属学科，并复核链接与来源活动状态。恢复 Subject 不恢复子资源。Source 单独删除保留知识块；知识块来源和学科均未改变时可继续编辑，创建、改绑和移科仍要求来源活动有效。`SourceService.update` 对 `TEXT`/`URL` 仅修改元数据时保留现有 `ingestionStatus` 且不重新入队，`POST /api/sources/{id}/reingest` 拦截已处于 `READY` 的资料；`WebConfiguration` 对 `/api/**` CORS 放行 `PATCH`，`GlobalExceptionHandler` 将 `SOURCE_NOT_READY` 与 `CHAT_CONTEXT_UNAVAILABLE` 映射为 HTTP `409`。
 
 ## 任务、复习与同步
 
-Task 使用半开时间区间检查同用户活动排期；首尾相接允许，空时长按 30 分钟处理。排期或有效时长/截止时间改变、恢复及重新进入活动排期时要求结束时间不晚于截止时间。普通元信息修改不批量修正历史越界排期。
-
-换位和插入顺延是整组原子事务，完成任务固定、取消任务不占时间；窗口、版本、截止时间或第三方冲突导致整组拒绝。PC 经 Sync 的 `SCHEDULE_SWAP` / `SCHEDULE_INSERTION` 承载同一领域语义，change log 仍发布各 Task 的普通 UPDATE。请求源 ID/baseVersion 必须与 mutation 外层一致。
-
-REST 与 Sync 共用 Task 排期事务。周列跨天以 `placementMode: "STRICT"` 指定窗口内的半小时起点，只检查和写入源任务。空槽顺延、卡片主体放置和换位按各自规则执行。普通插入将窗口外和零分钟任务排除出顺延集合，最后按完整区间检查冲突。试测周列跨天需使用支持该模式的后端。字段规则见 [API 契约](../contracts/API.md)。
+Task 统一经 Sync CRUD（`CREATE`/`UPDATE`/`DELETE`/`RESTORE`）写入，支持可空 `subjectId` 与可选 `location`（V48），校验标题/备注/地点/排序键长度、禁用 `\0` 字符、非负 `durationMinutes` 与 `baseVersion` CAS。原 `/api/tasks/schedule-swaps`、`/api/tasks/schedule-insertions` 端点、`TaskSchedulingService` 及 `SCHEDULE_SWAP`/`SCHEDULE_INSERTION`（含 `placementMode: "STRICT"`）Sync 入站命令已移除；服务端不再强制排期时间区间互斥与顺延重排，允许重叠时段任务并存。字段规则见 [API 契约](../contracts/API.md)。
 
 Sync 按用户、设备、mutation ID 和指纹幂等处理，批次逐条执行。预期业务异常回滚该条领域事务后，在独立事务保存 CONFLICT/REJECTED 回执并继续；未知基础设施错误继续传播。创建主键冲突不得覆盖已有资源。pull/snapshot 保留用户独立高水位、墓碑与过期 cursor 重置语义；保留清理入口自身建立事务。
 
@@ -154,6 +150,6 @@ Realtime 使用 `POST /api/realtime/ticket` 获取一次性 ticket，再连接 `
 
 Asset 上传重放省略 SHA 时保留已存 SHA；明确提供 SHA 时仍要求一致。该规则修复手机无 SHA 上传经 PC 接手补算后原请求重放被拒，文件名、大小、MIME、用户隔离及对象完成校验保持。其余客户端接入缺口见 Mobile/Tablet 模块，不能以本轮后端验证代替页面可用性。
 
-用户级 `GET /api/stats/weekly` 接受可选 IANA `timeZone`，省略按 UTC；显式时区使用当地日界线，保持连续七天与原返回格式。
+原 `/api/stats/*`（含用户级 `GET /api/stats/weekly`）已于 2026-12-01 下线移除，现行周趋势、全局总览与学科统计统一由客户端 `@auralis/local-core` `LocalQueryService` 基于本地 SQLite 与本地 IANA 时区计算。
 
 Asset 完成的 HEAD、SHA 补算的对象流、ParsedDocument 完成及读取的对象验证均在事务外执行。短事务读取快照并在最终落盘或返回前复核，以 User → Subject → Source 或 User → Asset 协调竞态；接受解析、推进 INDEXING 与索引入队保持原子。清理过期解析上传先在 Source 锁下作废，再在事务外删除载荷，确认成功后记录对象删除时间。失败 Asset 保留同键重传，避免删除覆盖中的对象。

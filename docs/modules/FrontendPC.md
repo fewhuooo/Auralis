@@ -1,6 +1,6 @@
 # PC 前端模块
 
-更新时间：2026-12-04
+更新时间：2026-12-08
 
 文档状态：现行模块说明
 
@@ -158,16 +158,10 @@ API 包装集中在 `src/api/`：`request.ts` 管理普通请求；`aiClient.ts`
 
 ## 任务、时间线与专注
 
-- Dashboard 只展示线性日程和待办；槽位拖放统一由 Timeline 承担。Task 读写统一使用 title/description/durationMinutes，startTime 仅为 scheduledAt 的时分展示投影；无数据颜色字段，外观来自主题令牌。
+- Dashboard 只展示线性日程和待办；周网格排期拖放由 Timeline 承担。Task 读写统一使用 `title`/`description`/`durationMinutes`/`location` 与可空 `subjectId`，`startTime` 仅为 `scheduledAt` 的时分展示投影；无数据颜色字段，外观来自主题令牌。
 - Dashboard 周日期条在星期缩写下方只显示日序号数字，避免本地化日期格式附加“日”等单位。
-- Timeline 的空槽插入、卡片主体放置、标题换位、周列跨天和拖回待办都交给 Task Store。预览与提交共用排期计算，以任务 ID、原排期的实际时刻与落点完整日期核对操作。等价时间戳写法允许当前拖放继续，实际改期时提示重试。取消拖动立即清除高亮。
-- 排期通过现行本地命令队列持久化，本地提交后立即更新页面，后台按顺序同步。周视图拖到同一天保留原位，跨天默认发送 `SCHEDULE_INSERTION` 的 `STRICT` 放置。取消排期结算前拖回周视图，放置命令排在取消之后。已有普通创建或更新的任务，在排期队列结算后沿用单任务更新链，避免抢先占用尚未腾出的时段。时长、重叠、截止时间与固定任务约束继续在领域规则校验。
-- 连续换位的前一笔回执在计算后、写入前推进版本时，本地事务复核排期、任务状态、时长和截止时间。计算基线一致时使用当前版本，只修改两个开始时刻并保留最新任务资料。实际排期基线变化时提示重试。服务端拒绝后，本地恢复结束即发布任务刷新和错误提示，随后独立执行增量下拉。
-- 日视图行间留白计入上一行的落点。卡片主体的计算落点与源任务当前位置相同，显示「已在目标时段」。日视图和周视图的排期区域禁用文字选取，任务编辑表单仍可选取和复制文字。
-- 创建任务保存期间防止重复提交，保存失败保留草稿。删除结果使用现有消息反馈。
-- 时间线日视图和周视图卡片的 × 为「移回待办」，复用取消排期队列并保留任务内容；本地写入期间禁用重复点击，失败显示排期错误。
-- 已完成排期任务保留原槽位并固定，禁止移动、替换或取消；恢复为未完成后才允许调整。仅接受 `TODO/IN_PROGRESS/DONE/CANCELLED` 领域状态。
-- 取消排期返回匹配源任务的 `REJECTED/RESOURCE_NOT_FOUND` 且无 current 时，使用快照恢复受影响任务、结算队首并撤回未发送后继；快照缺失则按原 mutation ID 重试。
+- Timeline 采用左侧迷你月历 + 待办池与右侧全天周网格（`00:00–24:00`），通过 `layoutDayEvents` 将同日重叠时段任务并列排布；新建、排期、改期与移回待办（`scheduledAt: null`）统一通过 `useTaskStore` 提交普通 `TASK` `CREATE`/`UPDATE`/`DELETE` 本地投影与 outbox 命令（本地提交后立即更新页面，后台按顺序同步；原 `SCHEDULE_SWAP`/`SCHEDULE_INSERTION`/`STRICT` 服务端原子换位/顺延命令与队列已退役）。
+- 创建与编辑任务提交期间防止重复触发并校验 `\0` 与长度上限，保存失败保留草稿；`useTaskStore` 按 `recoverOverdueTasks` 将已结束排期或已过截止时间的活动任务自动标记为 `DONE`，并通过 `isScheduledCompletionLocked` 锁定已结束的完成态排期任务（不可再移动、改期、取消完成或移回待办）；仅接受 `TODO/IN_PROGRESS/DONE/CANCELLED` 领域状态。
 - 专注任务列表和当前任务说明显示具体月、日与时间；跨年补全年份，按界面语言格式化。
 - 专注计时生命周期独立于 TimerCore 挂载，支持排期任务和自由学习。活动状态与最终 focus event 按账号/设备原子保存，上传使用稳定 `clientSessionId`；本地 SQLite `focus_sessions` 区分本设备待上传 `pendingSessions` outbox 与全账号多设备 `localSessions`（由 `GET /api/focus-sessions?afterSeq=` 及 `FOCUS_UPDATED` 实时事件增量拉取）。`todayFocus` 采用全设备今日已完成记录 + 本机运行中实时秒数（Option A），全局 `overview.focusSeconds`/`focusCompletedCount` 采用全账号累计已完成总和，防止同一会话在本地和云端回传后重复叠加。
 
@@ -224,7 +218,7 @@ npm.cmd run tauri -- build --no-bundle
 
 ### 时间线隔离试测
 
-在 `Auralis-Server` 启动回环地址上的内存测试后端。测试后端每次重启时清空其测试数据。周列跨天需要支持 `STRICT` 放置的后端。
+在 `Auralis-Server` 启动回环地址上的内存测试后端（每次重启时清空测试数据）。
 
 ```powershell
 .\mvnw.cmd -B -ntp spring-boot:test-run '-Dspring-boot.run.profiles=test' '-Dspring-boot.run.arguments=--server.port=18080 --server.address=127.0.0.1'
@@ -240,7 +234,7 @@ $timelineTrialConfig = Join-Path $env:TEMP 'auralis-timeline-test-tauri.json'
 npm.cmd run tauri -- dev --config $timelineTrialConfig
 ```
 
-注册测试账号并新建学科和几项未来任务。日视图分别拖向空槽、卡片主体和标题栏，检查重叠任务顺延、放到卡片结束后第一个半小时槽和两卡换位。连续快速换位时观察前一笔回执是否误报改期。周视图拖到另一日期和原日期，检查首个可用时段、其他任务原位和同日位置。最后拖回待办，并按 `Esc` 取消一次拖动检查高亮。试测离线重放时保持后端运行，在桌面端开发者工具模拟离线，连续拖放后恢复连接并检查同步。
+注册测试账号并新建学科与几项未完成任务。在周网格拖动或点击空白时段排期、调整时长、移入重叠时段检查并列排布，以及拖回或操作移回待办，按 `Esc` 或取消确认弹窗验证不误提交；试测离线重放时保持后端运行，在桌面端开发者工具模拟离线，执行排期/改期/移回待办后恢复连接并检查普通 `TASK/UPDATE` 同步收敛。
 
 ## 修改后的回写
 
