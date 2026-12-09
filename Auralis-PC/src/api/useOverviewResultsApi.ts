@@ -1,4 +1,5 @@
 import request from './request.ts'
+import type { SyncRequestScopeTicket, SyncScopedAxiosRequestConfig } from './request.ts'
 import { ApiProblemError } from './httpError.ts'
 import type {
   OverviewResultCommand,
@@ -6,7 +7,7 @@ import type {
   OverviewSubjectStatusItem,
   OverviewSubjectStatusKind,
   OverviewSubjectStatusesResponse,
-} from '@/types/overview'
+} from '../types/overview.ts'
 
 function asOverviewResult(value: unknown): OverviewResultView {
   if (!value || typeof value !== 'object') throw new Error('OVERVIEW_RESULT_INVALID')
@@ -89,35 +90,55 @@ function asOverviewSubjectStatusesResponse(value: unknown): OverviewSubjectStatu
 
 function notFound(error: unknown): boolean { return error instanceof ApiProblemError && error.status === 404 }
 
+function scopedConfig(scope?: SyncRequestScopeTicket): SyncScopedAxiosRequestConfig | undefined {
+  return scope ? { __auralisSyncScope: scope } : undefined
+}
+
 export const useOverviewResultsApi = {
-  async getFile(sourceId: string, ingestionRevision: string): Promise<OverviewResultView | null> {
+  async getFile(sourceId: string, ingestionRevision: string, scope?: SyncRequestScopeTicket): Promise<OverviewResultView | null> {
     try {
       const result = await request.get(`/api/overview-results/sources/${encodeURIComponent(sourceId)}`, {
         params: { ingestionRevision },
+        ...scopedConfig(scope),
       })
       return asOverviewResult(result)
     } catch (error) { if (notFound(error)) return null; throw error }
   },
-  async putFile(sourceId: string, command: OverviewResultCommand): Promise<OverviewResultView> {
-    const result = await request.put(`/api/overview-results/sources/${encodeURIComponent(sourceId)}`, command)
+  async putFile(sourceId: string, command: OverviewResultCommand, scope?: SyncRequestScopeTicket): Promise<OverviewResultView> {
+    const result = await request.put(
+      `/api/overview-results/sources/${encodeURIComponent(sourceId)}`,
+      command,
+      scopedConfig(scope),
+    )
     return asOverviewResult(result)
   },
-  async getSubject(subjectId: string): Promise<OverviewResultView | null> {
+  async getSubject(subjectId: string, scope?: SyncRequestScopeTicket): Promise<OverviewResultView | null> {
     try {
-      const result = await request.get(`/api/overview-results/subjects/${encodeURIComponent(subjectId)}`)
+      const result = await request.get(
+        `/api/overview-results/subjects/${encodeURIComponent(subjectId)}`,
+        scopedConfig(scope),
+      )
       return asOverviewResult(result)
     } catch (error) { if (notFound(error)) return null; throw error }
   },
-  async putSubject(subjectId: string, command: OverviewResultCommand): Promise<OverviewResultView> {
-    const result = await request.put(`/api/overview-results/subjects/${encodeURIComponent(subjectId)}`, command)
+  async putSubject(subjectId: string, command: OverviewResultCommand, scope?: SyncRequestScopeTicket): Promise<OverviewResultView> {
+    const result = await request.put(
+      `/api/overview-results/subjects/${encodeURIComponent(subjectId)}`,
+      command,
+      scopedConfig(scope),
+    )
     return asOverviewResult(result)
   },
-  async getSubjectStatuses(subjectIds: string[]): Promise<OverviewSubjectStatusesResponse> {
+  async getSubjectStatuses(subjectIds: string[], scope?: SyncRequestScopeTicket): Promise<OverviewSubjectStatusesResponse> {
     if (!Array.isArray(subjectIds) || subjectIds.length < 1 || subjectIds.length > 100
       || subjectIds.some(id => typeof id !== 'string' || !id.trim())) {
       throw new Error('OVERVIEW_SUBJECT_IDS_INVALID')
     }
-    const result = await request.post('/api/overview-results/subjects/statuses', { subjectIds })
+    const result = await request.post(
+      '/api/overview-results/subjects/statuses',
+      { subjectIds },
+      scopedConfig(scope),
+    )
     return asOverviewSubjectStatusesResponse(result)
   },
 }

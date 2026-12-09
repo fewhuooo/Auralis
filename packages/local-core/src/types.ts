@@ -46,6 +46,7 @@ export interface LocalMutation {
 }
 
 export type ReviewRating = 'AGAIN' | 'HARD' | 'GOOD' | 'EASY'
+export type LifecycleRating = 'GOOD' | 'HARD' | 'AGAIN'
 export type NextReviewStage = 'EARLY_RECALL' | 'CROSS_DAY' | 'FINAL_VERIFICATION' | null
 export type ReviewCommandAction =
   | 'LEARNING_COMPLETED'
@@ -53,6 +54,7 @@ export type ReviewCommandAction =
   | 'REVIEW_CONFIRMED'
   | 'REVIEW_CORRECTED'
   | 'LEARNING_REOPENED'
+export type LifecycleAction = ReviewCommandAction
 export type ReviewResolution = 'CONFIRMED' | 'CORRECTED_AGAIN' | 'AGAIN_SELECTED' | 'SUPERSEDED'
 export type ReviewIntentStatus = 'pending' | 'inflight' | 'applied' | 'conflict' | 'archived' | 'error'
 
@@ -69,14 +71,16 @@ export interface EffectiveReview {
   reviewId: string
   knowledgeBlockVersion?: number
   contentHash?: string | null
-  selectedRating: ReviewRating
+  selectedRating: LifecycleRating
   selectedAt: string
-  effectiveRating: ReviewRating | null
+  effectiveRating: LifecycleRating | null
   resolution: ReviewResolution | null
-  schedulingBaseline?: SchedulingBaseline | null
+  schedulingBaseline?: SchedulingBaseline
   resolvedAt: string | null
   pending?: boolean
 }
+
+export type EffectiveReviewView = EffectiveReview
 
 export interface CommandHistory {
   commandId: string
@@ -85,12 +89,14 @@ export interface CommandHistory {
   occurredAt: string
   baseVersion: number
   knowledgeBlockVersion: number
-  reviewId?: string | null
-  rating?: ReviewRating | null
-  durationSeconds?: number | null
+  reviewId: string | null
+  rating: LifecycleRating | null
+  durationSeconds: number | null
   baseUpdatedAt?: string | null
   contentHash?: string | null
 }
+
+export type LifecycleHistoryCommandView = CommandHistory
 
 export interface LifecycleStateView {
   id?: string
@@ -134,6 +140,8 @@ export interface CanonicalAnchor {
   effectiveReviews: EffectiveReview[]
 }
 
+export type LocalReviewCanonicalAnchor = CanonicalAnchor
+
 export interface LocalReviewPreparation {
   anchorFingerprint: string | null
   anchorSubjectId: string | null
@@ -143,6 +151,20 @@ export interface LocalReviewPreparation {
   knownLocalCreate: boolean
   allowContentInvalidation: boolean
   sequence: number
+}
+
+export interface LocalReviewIntent {
+  clientCommandId: string
+  userId: string
+  deviceId: string
+  knowledgeBlockId: string
+  action: LifecycleAction
+  occurredAt: string
+  payload: Record<string, unknown>
+  status: ReviewIntentStatus
+  createdAt: string
+  prepared: boolean
+  preparation: LocalReviewPreparation
 }
 
 export interface LocalReviewIntentRow {
@@ -183,6 +205,8 @@ export interface ReviewStateSummary {
   state: LifecycleStateView | null
   hasValidPendingSelection: boolean
 }
+
+export type LocalReviewStateSummary = ReviewStateSummary
 
 export interface FocusSessionRecord {
   userId: string

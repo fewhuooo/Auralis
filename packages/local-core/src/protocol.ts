@@ -15,6 +15,26 @@ export interface ApiProblemDetails {
   [key: string]: unknown
 }
 
+export class ApiProblemError extends Error {
+  readonly problem: ApiProblemDetails
+  readonly status: number
+
+  constructor(problem: ApiProblemDetails) {
+    super(problem.detail || problem.title)
+    this.name = 'ApiProblemError'
+    this.problem = problem
+    this.status = problem.status
+  }
+}
+
+export interface RealtimeEvent {
+  type: string
+  resourceType: string
+  resourceId: string
+  cursor: string
+  occurredAt: string
+}
+
 export interface RealtimeEventLike {
   type: string
   resourceType: string

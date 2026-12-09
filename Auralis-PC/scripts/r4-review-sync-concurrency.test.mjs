@@ -987,3 +987,133 @@ test('Phase 1.5 clears presence marker when local state is already ahead or mark
     useReviewApi.getLifecycleHistory = originals.getLifecycleHistory
   }
 })
+
+test('ReviewSyncService defers behind-KB review preparation when deferOnStaleCoreVersion is set and flags needsCoreSync cleanly', async () => {
+  const { createTestSqlDatabase } = await import('./helpers/sqliteTestAdapter.mjs')
+  const { ReviewRepository } = await import('../src/services/reviewRepository.ts')
+  const { ReviewSyncService } = await import('../src/services/reviewSyncService.ts')
+  const { createLocalRepository } = await import('../src/services/localRepository.ts')
+  const { computeKnowledgeBlockContentHash, LocalReviewService } = await import('../src/services/localReviewService.ts')
+  const { useReviewApi } = await import('../src/api/useReviewApi.ts')
+
+  const userId = 'review-defer-user'
+  const deviceId = 'review-defer-device'
+  const subjectId = 'subject-defer'
+  const kbId = 'kb-defer-local'
+  const missingKbId = 'kb-remote-missing'
+  const originals = {
+    getLifecycleChanges: useReviewApi.getLifecycleChanges,
+    getLifecycleHistory: useReviewApi.getLifecycleHistory,
+    completeLearning: useReviewApi.completeLearning,
+  }
+  const sql = await createTestSqlDatabase()
+  try {
+    const repo = createLocalRepository(userId, deviceId, { sql, schemaReady: Promise.resolve() })
+    const localReview = new LocalReviewService(sql, repo)
+    const reviewRepo = new ReviewRepository(sql)
+    await repo.upsert('SUBJECT', subjectId, { id: subjectId, name: 'Defer Subject' }, { version: 1, syncStatus: 'synced' })
+    const body = 'Defer version body'
+    const hash = await computeKnowledgeBlockContentHash({ content: body })
+    await repo.upsert('KNOWLEDGE_BLOCK', kbId, {
+      id: kbId,
+      subjectId,
+      title: 'KB Defer',
+      content: body,
+    }, { version: 1, syncStatus: 'synced' })
+
+    await localReview.executeCommand(
+      userId,
+      deviceId,
+      kbId,
+      'cmd-defer-1',
+      'LEARNING_COMPLETED',
+      null,
+      '2026-10-08T10:00:00.000Z',
+      0,
+      hash,
+      {
+        clientCommandId: 'cmd-defer-1',
+        knowledgeBlockId: kbId,
+        knowledgeBlockVersion: 1,
+        baseVersion: 0,
+        contentHash: hash,
+        occurredAt: '2026-10-08T10:00:00.000Z',
+        expectedStateAbsent: true,
+      },
+    )
+
+    let serverKbVersion = 2
+    let includeMissingInChanges = true
+    let postCount = 0
+    useReviewApi.getLifecycleChanges = async () => ({
+      items: includeMissingInChanges
+        ? [{ seq: 1, history: { knowledgeBlockId: missingKbId, knowledgeBlockVersion: 1, protocolVersion: 2, state: null, commands: [], effectiveReviews: [] } }]
+        : [],
+      nextSeq: includeMissingInChanges ? 1 : 0,
+      hasMore: false,
+    })
+    useReviewApi.getLifecycleHistory = async ({ knowledgeBlockId }) => ({
+      knowledgeBlockId,
+      knowledgeBlockVersion: serverKbVersion,
+      protocolVersion: 2,
+      state: null,
+      commands: [],
+      effectiveReviews: [],
+    })
+    useReviewApi.completeLearning = async (request) => {
+      postCount += 1
+      return {
+        commandId: 'srv-cmd-defer-1',
+        clientCommandId: request.clientCommandId,
+        action: 'LEARNING_COMPLETED',
+        occurredAt: request.occurredAt,
+        knowledgeBlockVersion: request.knowledgeBlockVersion,
+        state: {
+          knowledgeBlockId: kbId,
+          dueAt: '2026-10-11T10:00:00.000Z',
+          version: 0,
+          knowledgeBlockVersion: request.knowledgeBlockVersion,
+          needsLearning: false,
+          mastered: false,
+          stableSuccessCount: 0,
+          nextReviewStage: 'CROSS_DAY',
+          lastPracticeAt: request.occurredAt,
+          lastReviewId: null,
+          pendingReviewId: null,
+          contentHash: hash,
+        },
+        effectiveReview: null,
+      }
+    }
+
+    const syncService = new ReviewSyncService(sql, repo)
+    const deferredResult = await syncService.syncAllPending(userId, deviceId, undefined, { deferOnStaleCoreVersion: true })
+    assert.equal(deferredResult.needsCoreSync, true)
+    assert.equal(deferredResult.conflictCount, 0)
+    assert.equal(deferredResult.syncedCommandCount, 0)
+    assert.equal(postCount, 0)
+    const intentWhileBehind = await reviewRepo.getIntent(sql, userId, deviceId, 'cmd-defer-1')
+    assert.equal(intentWhileBehind?.status, 'pending')
+
+    // Once Core pull updates the KB version and hydrates missing blocks, Review sync proceeds cleanly.
+    includeMissingInChanges = false
+    await repo.upsert('KNOWLEDGE_BLOCK', kbId, {
+      id: kbId,
+      subjectId,
+      title: 'KB Defer',
+      content: body,
+    }, { version: 2, syncStatus: 'synced' })
+
+    const syncedResult = await syncService.syncAllPending(userId, deviceId, undefined, { deferOnStaleCoreVersion: true })
+    assert.equal(syncedResult.needsCoreSync, false)
+    assert.equal(syncedResult.conflictCount, 0)
+    assert.equal(syncedResult.syncedCommandCount, 1)
+    assert.equal(postCount, 1)
+    assert.equal(await reviewRepo.getIntent(sql, userId, deviceId, 'cmd-defer-1'), null)
+  } finally {
+    sql.close()
+    useReviewApi.getLifecycleChanges = originals.getLifecycleChanges
+    useReviewApi.getLifecycleHistory = originals.getLifecycleHistory
+    useReviewApi.completeLearning = originals.completeLearning
+  }
+})

@@ -1,16 +1,6 @@
-import { isProblemDetails, type ApiProblemDetails } from './protocol.ts';
+import { ApiProblemError, isProblemDetails, type ApiProblemDetails } from '../services/localCore.ts';
 
-export class ApiProblemError extends Error {
-  readonly problem: ApiProblemDetails;
-  readonly status: number;
-
-  constructor(problem: ApiProblemDetails) {
-    super(problem.detail || problem.title);
-    this.name = 'ApiProblemError';
-    this.problem = problem;
-    this.status = problem.status;
-  }
-}
+export { ApiProblemError };
 
 interface FailedResponse {
   response?: {

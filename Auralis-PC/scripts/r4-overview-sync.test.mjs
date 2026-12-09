@@ -28,6 +28,7 @@ const { OverviewRepository, computeSubjectInputFingerprint } = await import('../
 const { computeOverviewManifestFingerprint, OverviewResultsSyncService, runOverviewConflictResolutionOnce } = await import('../src/services/overviewResultsSyncService.ts')
 const { OVERVIEW_INTENT_CREATED_EVENT, subscribeOverviewIntentCreated } = await import('../src/services/overviewSyncWakeup.ts')
 const { ApiProblemError } = await import('../src/api/httpError.ts')
+const { SyncScopeChangedError } = await import('../src/api/request.ts')
 const syncStoreSource = await readFile(new URL('../src/store/useSyncStore.ts', import.meta.url), 'utf8')
 const fileOutlineUiSource = await readFile(new URL('../src/components/subject/FileOutlineList.vue', import.meta.url), 'utf8')
 const subjectOverviewUiSource = await readFile(new URL('../src/components/subject/SubjectOverviewSection.vue', import.meta.url), 'utf8')
@@ -1367,6 +1368,76 @@ test('subject sync flushes cleanly when a file overview retains usable markdown 
 
     assert.equal(api.calls.putSubjects.length, 1)
     assert.equal((await repository.listOverviewOutbox()).length, 0)
+  } finally {
+    sql.close()
+  }
+})
+
+test('OverviewResultsSyncService forwards scope tickets and preserves recoverable outbox state on SyncScopeChangedError', async () => {
+  const sql = await createTestSqlDatabase()
+  try {
+    const repository = new OverviewRepository('scope-overview-user', 'scope-overview-dev', { sql })
+    const fileSource = source('file-scope', 'rev-scope-1', 'subject-scope')
+    await repository.saveFileOverviewPart({
+      sourceId: fileSource.id,
+      ingestionRevision: fileSource.ingestionRevision,
+      mode: 'ALL',
+      response: { schemaVersion: 2, title: 'Scope file', outlineMarkdown, summaryMarkdown },
+    })
+
+    const receivedScopes = []
+    let scopeCurrent = true
+    const ticket = {
+      key: Symbol('overview-scope'),
+      isCurrent: () => scopeCurrent,
+    }
+    const api = {
+      async getFile(sourceId, revision, scope) {
+        receivedScopes.push(['getFile', sourceId, scope?.key])
+        return null
+      },
+      async putFile(sourceId, command, scope) {
+        receivedScopes.push(['putFile', sourceId, scope?.key])
+        scopeCurrent = false
+        throw new SyncScopeChangedError()
+      },
+      async getSubject(subjectId, scope) {
+        receivedScopes.push(['getSubject', subjectId, scope?.key])
+        return null
+      },
+      async putSubject(subjectId, command, scope) {
+        receivedScopes.push(['putSubject', subjectId, scope?.key])
+        return subjectView(subjectId, command)
+      },
+      async getSubjectStatuses(subjectIds, scope) {
+        receivedScopes.push(['getSubjectStatuses', subjectIds.join(','), scope?.key])
+        return {
+          items: subjectIds.map(subjectId => ({
+            subjectId,
+            status: 'MISSING',
+            version: null,
+            outlineVersion: null,
+            summaryVersion: null,
+            updatedAt: null,
+          })),
+        }
+      },
+    }
+
+    await service(repository, api).reconcile({
+      sources: [fileSource],
+      subjectIds: ['subject-scope'],
+      isCurrent: () => scopeCurrent,
+      scope: ticket,
+    })
+
+    assert.deepEqual(receivedScopes, [
+      ['getFile', fileSource.id, ticket.key],
+      ['putFile', fileSource.id, ticket.key],
+    ])
+    const fileOutbox = await repository.listOverviewOutbox()
+    assert.equal(fileOutbox.length, 1)
+    assert.equal(fileOutbox[0].state, 'INFLIGHT', 'SyncScopeChangedError must not downgrade outbox intent to ERROR')
   } finally {
     sql.close()
   }

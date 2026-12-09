@@ -1,4 +1,16 @@
-import type { LocalMutation } from './types.ts'
+import type {
+  CommandHistory,
+  EffectiveReview,
+  LifecycleAction,
+  LifecycleRating,
+  LifecycleStateView,
+  LocalMutation,
+} from './types.ts'
+import type {
+  OverviewResultCommand,
+  OverviewResultView,
+  OverviewSubjectStatusesResponse,
+} from './overviewTypes.ts'
 import type { FocusSessionEvent } from './pomodoroSessionRuntime.ts'
 
 export interface SyncRequestScopeTicket {
@@ -163,4 +175,120 @@ export interface FocusSessionListPage {
 export interface FocusSessionApiPort {
   create(event: FocusSessionEvent, scope?: SyncRequestScopeTicket): Promise<FocusSessionApiItem>
   list(query?: FocusSessionListQuery, scope?: SyncRequestScopeTicket): Promise<FocusSessionListPage>
+}
+
+export interface ReviewStateView extends Omit<
+  LifecycleStateView,
+  | 'knowledgeBlockId'
+  | 'dueAt'
+  | 'version'
+  | 'knowledgeBlockVersion'
+  | 'needsLearning'
+  | 'mastered'
+  | 'stableSuccessCount'
+  | 'nextReviewStage'
+  | 'lastPracticeAt'
+  | 'lastReviewId'
+  | 'pendingReviewId'
+  | 'contentHash'
+> {
+  knowledgeBlockId?: string
+  dueAt?: string
+  version?: number
+  knowledgeBlockVersion?: number
+  needsLearning?: boolean
+  mastered?: boolean
+  stableSuccessCount?: number
+  nextReviewStage?: string | null
+  lastPracticeAt?: string | null
+  lastReviewId?: string | null
+  pendingReviewId?: string | null
+  contentHash?: string | null
+}
+
+export interface CursorPageReviewStateView {
+  items?: ReviewStateView[]
+  nextCursor?: string
+  hasMore?: boolean
+}
+
+export interface LifecycleCommandBase {
+  clientCommandId: string
+  knowledgeBlockId: string
+  knowledgeBlockVersion: number
+  baseVersion: number
+  contentHash: string
+  expectedStateAbsent: boolean
+  occurredAt?: string | null
+}
+
+export interface LearningCompletionRequest extends LifecycleCommandBase {
+  reviewId?: string
+}
+
+export interface ReviewAttemptRequest extends LifecycleCommandBase {
+  reviewId: string
+  rating: LifecycleRating
+  durationSeconds?: number
+}
+
+export interface LearningReopenRequest extends LifecycleCommandBase {
+  reviewId?: string
+}
+
+export interface LifecycleCommandResponse {
+  commandId: string
+  clientCommandId: string
+  action: LifecycleAction
+  occurredAt: string
+  knowledgeBlockVersion: number
+  state: LifecycleStateView
+  effectiveReview: EffectiveReview | null
+}
+
+export interface LifecycleHistoryQuery {
+  knowledgeBlockId: string
+}
+
+export interface LifecycleHistoryResponse {
+  knowledgeBlockId: string
+  knowledgeBlockVersion: number
+  protocolVersion?: number
+  state: LifecycleStateView | null
+  commands: CommandHistory[]
+  effectiveReviews: EffectiveReview[]
+}
+
+export interface LifecycleChangesQuery {
+  afterSeq?: number
+  limit?: number
+}
+
+export interface LifecycleChangeItem {
+  seq: number
+  history: LifecycleHistoryResponse
+}
+
+export interface LifecycleChangesResponse {
+  items: LifecycleChangeItem[]
+  nextSeq: number
+  hasMore: boolean
+}
+
+export interface ReviewSyncApiPort {
+  selectReview(data: ReviewAttemptRequest, scope?: SyncRequestScopeTicket): Promise<LifecycleCommandResponse>
+  confirmReview(reviewId: string, data: LifecycleCommandBase, scope?: SyncRequestScopeTicket): Promise<LifecycleCommandResponse>
+  correctReview(reviewId: string, data: LifecycleCommandBase, scope?: SyncRequestScopeTicket): Promise<LifecycleCommandResponse>
+  completeLearning(data: LearningCompletionRequest, scope?: SyncRequestScopeTicket): Promise<LifecycleCommandResponse>
+  reopenLearning(data: LearningReopenRequest, scope?: SyncRequestScopeTicket): Promise<LifecycleCommandResponse>
+  getLifecycleHistory(params: LifecycleHistoryQuery, scope?: SyncRequestScopeTicket): Promise<LifecycleHistoryResponse>
+  getLifecycleChanges(params?: LifecycleChangesQuery, scope?: SyncRequestScopeTicket): Promise<LifecycleChangesResponse>
+}
+
+export interface OverviewResultsApiPort {
+  getFile(sourceId: string, ingestionRevision: string, scope?: SyncRequestScopeTicket): Promise<OverviewResultView | null>
+  putFile(sourceId: string, command: OverviewResultCommand, scope?: SyncRequestScopeTicket): Promise<OverviewResultView>
+  getSubject(subjectId: string, scope?: SyncRequestScopeTicket): Promise<OverviewResultView | null>
+  putSubject(subjectId: string, command: OverviewResultCommand, scope?: SyncRequestScopeTicket): Promise<OverviewResultView>
+  getSubjectStatuses(subjectIds: string[], scope?: SyncRequestScopeTicket): Promise<OverviewSubjectStatusesResponse>
 }

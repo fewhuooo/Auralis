@@ -4,15 +4,22 @@ export type {
   DashboardOverviewStats,
   DashboardSummary,
   EffectiveReview,
+  EffectiveReviewView,
   FocusSessionRecord,
+  LifecycleAction,
+  LifecycleHistoryCommandView,
+  LifecycleRating,
   LifecycleStateView,
   LocalEntity,
   LocalMutation,
   LocalMutationStatus,
   LocalMutationType,
+  LocalReviewCanonicalAnchor,
+  LocalReviewIntent,
   LocalReviewIntentRow,
   LocalReviewPreparation,
   LocalReviewRecord,
+  LocalReviewStateSummary,
   LocalSearchQuery,
   LocalSearchResourceType,
   LocalSearchResult,
@@ -44,9 +51,11 @@ export { uuidv7 } from './uuid.ts'
 export type {
   ApiFieldError,
   ApiProblemDetails,
+  RealtimeEvent,
   RealtimeEventLike,
 } from './protocol.ts'
 export {
+  ApiProblemError,
   dedupeEventKey,
   isNewerCursor,
   isProblemDetails,
@@ -55,11 +64,25 @@ export {
 } from './protocol.ts'
 export type {
   CoreSyncApiPort,
+  CursorPageReviewStateView,
   ExtractedApiErrorInfo,
   FocusSessionApiItem,
   FocusSessionApiPort,
   FocusSessionListPage,
   FocusSessionListQuery,
+  LearningCompletionRequest,
+  LearningReopenRequest,
+  LifecycleChangeItem,
+  LifecycleChangesQuery,
+  LifecycleChangesResponse,
+  LifecycleCommandBase,
+  LifecycleCommandResponse,
+  LifecycleHistoryQuery,
+  LifecycleHistoryResponse,
+  OverviewResultsApiPort,
+  ReviewAttemptRequest,
+  ReviewStateView,
+  ReviewSyncApiPort,
   SyncChange,
   SyncChangeMutationType,
   SyncMutationDecision,
@@ -211,3 +234,85 @@ export {
   FocusSessionSyncService,
   toRemoteFocusSessionItem,
 } from './focusSessionSyncService.ts'
+export type {
+  FileFingerprintInput,
+  FileOverviewRecord,
+  OverviewCacheRecord,
+  OverviewCacheStatus,
+  OverviewCacheUpdatedDetail,
+  OverviewInputDescriptor,
+  OverviewIntentCreatedDetail,
+  OverviewIntentOrigin,
+  OverviewMode,
+  OverviewOutboxRecord,
+  OverviewOutboxState,
+  OverviewResponse,
+  OverviewResultCommand,
+  OverviewResultView,
+  OverviewScopeSnapshot,
+  OverviewSourceManifestEntry,
+  OverviewSubjectStatusItem,
+  OverviewSubjectStatusesResponse,
+  OverviewSubjectStatusKind,
+  OverviewSyncState,
+  SubjectOverviewRecord,
+} from './overviewTypes.ts'
+export type {
+  LifecycleEngineOptions,
+  ReviewSchedulingBaseline,
+} from './reviewLifecycleEngine.ts'
+export { ReviewLifecycleEngine } from './reviewLifecycleEngine.ts'
+export type {
+  ReviewKbResourceRow,
+  ReviewSubjectResourceRow,
+} from './reviewRepository.ts'
+export {
+  parseLocalReviewIntentRow,
+  ReviewRepository,
+} from './reviewRepository.ts'
+export {
+  computeKnowledgeBlockContentHash,
+  LocalReviewService,
+} from './localReviewService.ts'
+export type {
+  ReviewSyncOptions,
+  ReviewSyncResult,
+} from './reviewSyncService.ts'
+export { CoreReviewSyncService } from './reviewSyncService.ts'
+export type {
+  GenerationEditConflictResolution,
+  OverviewRepositoryOptions,
+  OverviewScopeDeletionTicket,
+  OverviewScopeFenceToken,
+  OverviewScopeType,
+  SaveFileOverviewPartInput,
+  SaveSubjectOverviewPartInput,
+} from './overviewRepository.ts'
+export {
+  beginOverviewScopeDeletion,
+  cancelOverviewScopeDeletion,
+  completeOverviewScopeDeletion,
+  computeSubjectInputFingerprint,
+  CoreOverviewRepository,
+  isOverviewGenerationEditConflict,
+  isOverviewSaveNotCurrent,
+  reactivateRestoredOverviewScope,
+  resetOverviewScopeLifecycle,
+} from './overviewRepository.ts'
+export type {
+  OverviewSyncOptions,
+  OverviewSyncSource,
+} from './overviewResultsSyncService.ts'
+export {
+  computeOverviewManifestFingerprint,
+  CoreOverviewResultsSyncService,
+  runOverviewConflictResolutionOnce,
+} from './overviewResultsSyncService.ts'
+export type {
+  CoreRealtimeControllerOptions,
+  RealtimeMessageEventLike,
+  RealtimeStatus,
+  RealtimeWebSocketLike,
+  TicketResponseLike,
+} from './realtimeController.ts'
+export { CoreRealtimeController } from './realtimeController.ts'

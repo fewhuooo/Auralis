@@ -585,6 +585,80 @@ test('RealtimeController requests one background sync when a replacement socket 
   controller.stop();
 });
 
+test('RealtimeController tracks per-type cursors without cross-space pollution and forwards event context to requestSync', async () => {
+  MockWebSocket.reset();
+  const syncPayloads = [];
+
+  const controller = new RealtimeController({
+    getServerDeviceId: () => 'dev-uuid-cursor-per-type',
+    requestTicket: async () => ({
+      ticket: 'ticket-cursor-types',
+      websocketUrl: '/ws/events?ticket=ticket-cursor-types',
+    }),
+    getRuntimeConfig: () => ({
+      apiBaseUrl: 'https://api.auralis.test',
+      websocketBaseUrl: 'wss://api.auralis.test',
+      isTauri: false,
+    }),
+    websocketFactory: (url) => new MockWebSocket(url),
+    maxRetryDelayMs: 5,
+    requestSync: (event) => {
+      syncPayloads.push(event);
+    },
+  });
+
+  controller.start();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  const ws = MockWebSocket.instances[0];
+  ws.simulateOpen();
+
+  ws.simulateMessage({
+    type: 'SYNC_CHANGED',
+    resourceType: 'TASK',
+    resourceId: 'task-1',
+    cursor: 100,
+  });
+  ws.simulateMessage({
+    type: 'REVIEW_UPDATED',
+    resourceType: 'KNOWLEDGE_BLOCK',
+    resourceId: 'kb-1',
+    cursor: 3,
+  });
+  ws.simulateMessage({
+    type: 'FOCUS_UPDATED',
+    resourceType: 'FOCUS_SESSION',
+    resourceId: 'focus-1',
+    cursor: 7,
+  });
+
+  assert.equal(controller.getCursorForType('SYNC_CHANGED'), '100');
+  assert.equal(controller.getCursorForType('REVIEW_UPDATED'), '3');
+  assert.equal(controller.getCursorForType('FOCUS_UPDATED'), '7');
+  assert.equal(controller.getCursorForType('OVERVIEW_UPDATED'), null);
+  assert.deepEqual(
+    syncPayloads.map((event) => [event?.type, event?.resourceType, event?.resourceId, event?.cursor]),
+    [
+      ['SYNC_CHANGED', 'TASK', 'task-1', '100'],
+      ['REVIEW_UPDATED', 'KNOWLEDGE_BLOCK', 'kb-1', '3'],
+      ['FOCUS_UPDATED', 'FOCUS_SESSION', 'focus-1', '7'],
+    ],
+  );
+
+  // Reconnect triggers requestSync with undefined so coordinator can schedule a full convergence pass.
+  ws.simulateClose(1006, 'disconnect');
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const reconnectWs = MockWebSocket.instances[1];
+  reconnectWs.simulateOpen();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(syncPayloads.length, 4);
+  assert.equal(syncPayloads[3], undefined);
+
+  controller.stop();
+  assert.equal(controller.getCursorForType('SYNC_CHANGED'), null);
+  assert.equal(controller.getCursorForType('REVIEW_UPDATED'), null);
+  assert.equal(controller.getCursorForType('FOCUS_UPDATED'), null);
+});
+
 test('processing-owned reconciliation converges a missed READY Source without a realtime message', async () => {
   const localSource = { id: 'source-missed-ready', type: 'FILE', ingestionStatus: 'INDEXING' };
   const serverSource = { id: 'source-missed-ready', type: 'FILE', ingestionStatus: 'READY' };
