@@ -466,7 +466,12 @@ export class SyncCoordinator {
       }
     }
 
-    if (!canContinue()) return currentOutcome()
+    if (!canContinue()) {
+      if (!this.disposed && this.options.scope.isCurrent()) {
+        this.markDirty([...planned], focusMode)
+      }
+      return currentOutcome()
+    }
 
     const isPullOnlyFocus = planned.size === 1 && planned.has('focus') && focusMode === 'pull_only'
     this.isPulling = true
@@ -489,19 +494,28 @@ export class SyncCoordinator {
         const assetRun = this.options.runAsset
         const previousAssetWork = this.assetWorkPromise
         const startAsset = async (): Promise<void> => {
-          if (previousAssetWork) {
-            await previousAssetWork.catch(() => undefined)
-            this.requireCurrent()
-            if (!canContinue()) return
-          }
-          this.setChannelSyncing('asset', true)
           try {
+            if (previousAssetWork) {
+              await previousAssetWork.catch(() => undefined)
+              this.requireCurrent()
+              if (!canContinue()) return
+            }
+            if (!this.options.isOnline()) {
+              assetSawOffline = true
+              return
+            }
+            this.setChannelSyncing('asset', true)
             await assetRun({
               ...baseContext,
               focusMode,
               deferReviewOnStaleCoreVersion: false,
             })
             this.requireCurrent()
+            if (!this.options.isOnline()) {
+              this.setChannelSyncing('asset', false)
+              assetSawOffline = true
+              return
+            }
             this.recordChannelSuccess('asset')
             assetSucceeded = true
           } catch (error) {
@@ -585,11 +599,11 @@ export class SyncCoordinator {
             this.emitSnapshot()
           }
           if (
-            !passStartedManual
-            && isManual()
-            && (this.syncRequested || this.dirtyChannels.size > 0)
-            && this.options.isOnline()
-            && canContinue()
+            !isManual()
+            || (!passStartedManual
+              && (this.syncRequested || this.dirtyChannels.size > 0)
+              && this.options.isOnline()
+              && canContinue())
           ) {
             return currentOutcome()
           }
@@ -609,65 +623,82 @@ export class SyncCoordinator {
       }
 
       if (planned.has('overview') && this.options.runOverview && canContinue()) {
-        this.setChannelSyncing('overview', true)
-        try {
-          await this.options.runOverview({
-            ...baseContext,
-            focusMode,
-            deferReviewOnStaleCoreVersion: false,
-          })
-          this.requireCurrent()
-          this.recordChannelSuccess('overview')
-          succeededChannels.add('overview')
-        } catch (error) {
-          handleChannelFailure('overview', error)
+        if (!this.options.isOnline()) {
+          offlineChannels.add('overview')
+        } else {
+          this.setChannelSyncing('overview', true)
+          try {
+            await this.options.runOverview({
+              ...baseContext,
+              focusMode,
+              deferReviewOnStaleCoreVersion: false,
+            })
+            this.requireCurrent()
+            this.recordChannelSuccess('overview')
+            succeededChannels.add('overview')
+          } catch (error) {
+            handleChannelFailure('overview', error)
+          }
         }
       }
 
       if (planned.has('review') && this.options.runReview && canContinue()) {
-        const ranCore = planned.has('core')
-        const deferOnStale = !ranCore && !this.reviewEscalatedInFlight
-        this.setChannelSyncing('review', true)
-        try {
-          const reviewOutcome = await this.options.runReview({
-            ...baseContext,
-            focusMode,
-            deferReviewOnStaleCoreVersion: deferOnStale,
-          })
-          this.requireCurrent()
-          if (deferOnStale && reviewOutcome.needsCoreSync && canContinue()) {
-            this.reviewEscalatedInFlight = true
-            this.dirtyChannels.add('core')
-            this.dirtyChannels.add('review')
-            this.syncRequested = true
-            this.setChannelSyncing('review', false)
-          } else {
-            this.channels.review.domainBlocker = reviewOutcome.protocolBlocked
-              ? { code: 'PROTOCOL_BLOCKED' }
-              : reviewOutcome.conflictCount > 0
-                ? { code: 'CONFLICT' }
-                : null
-            this.recordChannelSuccess('review')
-            succeededChannels.add('review')
+        if (!this.options.isOnline()) {
+          offlineChannels.add('review')
+        } else {
+          const ranCore = planned.has('core')
+          const deferOnStale = !ranCore && !this.reviewEscalatedInFlight
+          this.setChannelSyncing('review', true)
+          try {
+            const reviewOutcome = await this.options.runReview({
+              ...baseContext,
+              focusMode,
+              deferReviewOnStaleCoreVersion: deferOnStale,
+            })
+            this.requireCurrent()
+            if (deferOnStale && reviewOutcome.needsCoreSync && canContinue()) {
+              this.reviewEscalatedInFlight = true
+              this.dirtyChannels.add('core')
+              this.dirtyChannels.add('review')
+              this.syncRequested = true
+              this.setChannelSyncing('review', false)
+            } else {
+              this.channels.review.domainBlocker = reviewOutcome.protocolBlocked
+                ? { code: 'PROTOCOL_BLOCKED' }
+                : reviewOutcome.conflictCount > 0
+                  ? { code: 'CONFLICT' }
+                  : null
+              this.recordChannelSuccess('review')
+              succeededChannels.add('review')
+            }
+          } catch (error) {
+            handleChannelFailure('review', error)
           }
-        } catch (error) {
-          handleChannelFailure('review', error)
         }
       }
 
       if (planned.has('focus') && this.options.runFocus && canContinue()) {
-        this.setChannelSyncing('focus', true)
-        try {
-          await this.options.runFocus({
-            ...baseContext,
-            focusMode,
-            deferReviewOnStaleCoreVersion: false,
-          })
-          this.requireCurrent()
-          this.recordChannelSuccess('focus')
-          succeededChannels.add('focus')
-        } catch (error) {
-          handleChannelFailure('focus', error)
+        if (!this.options.isOnline()) {
+          offlineChannels.add('focus')
+        } else {
+          this.setChannelSyncing('focus', true)
+          try {
+            await this.options.runFocus({
+              ...baseContext,
+              focusMode,
+              deferReviewOnStaleCoreVersion: false,
+            })
+            this.requireCurrent()
+            if (!this.options.isOnline()) {
+              this.setChannelSyncing('focus', false)
+              offlineChannels.add('focus')
+            } else {
+              this.recordChannelSuccess('focus')
+              succeededChannels.add('focus')
+            }
+          } catch (error) {
+            handleChannelFailure('focus', error)
+          }
         }
       }
 

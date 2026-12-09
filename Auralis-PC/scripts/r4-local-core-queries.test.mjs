@@ -275,8 +275,8 @@ test('LocalQueryService.getSubjectStats and LocalSubjectStats.compute agree on s
     await repo.upsert('SOURCE', 'src-server-alias', { id: 'src-server-alias', subjectId: 'sub-1', type: 'FILE', title: 'Ch1', localSourceId: 'local-1' }, { version: 1 })
     await repo.upsert('SOURCE', 'src-url', { id: 'src-url', subjectId: 'sub-1', type: 'URL', title: 'Docs' }, { version: 1 })
     await repo.upsert('KNOWLEDGE_BLOCK', 'kb-1', { id: 'kb-1', subjectId: 'sub-1', title: 'Kinematics', content: 'v = dx/dt', createdAt: new Date().toISOString() }, { version: 1 })
-    await repo.upsert('TASK', 'task-done', { id: 'task-done', subjectId: 'sub-1', title: 'Solved', status: 'completed', completedAt: new Date().toISOString() }, { version: 1 })
-    await repo.upsert('TASK', 'task-todo', { id: 'task-todo', subjectId: 'sub-1', title: 'Pending', status: 'pending' }, { version: 1 })
+    await repo.upsert('TASK', 'task-done', { id: 'task-done', subjectId: 'sub-1', title: 'Solved', status: 'DONE', completedAt: new Date().toISOString() }, { version: 1 })
+    await repo.upsert('TASK', 'task-todo', { id: 'task-todo', subjectId: 'sub-1', title: 'Pending', status: 'TODO' }, { version: 1 })
     await repo.upsert('TASK', 'task-cancelled', { id: 'task-cancelled', subjectId: 'sub-1', title: 'Drop', status: 'CANCELLED' }, { version: 1 })
 
     const nowIso = new Date().toISOString()

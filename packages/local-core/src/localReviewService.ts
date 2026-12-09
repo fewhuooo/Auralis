@@ -634,7 +634,7 @@ export class LocalReviewService {
         effectiveReviews: nextEffective,
         historyImported: currentRecord?.historyImported ?? false,
         canonicalAnchor: anchor,
-        isPresenceMarker: false,
+        isPresenceMarker: currentRecord?.isPresenceMarker ?? false,
         updatedAt: committedAt,
       }
       const intent: LocalReviewIntent = {

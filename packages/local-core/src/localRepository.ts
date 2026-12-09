@@ -1394,10 +1394,10 @@ export class CoreLocalRepository {
         ['SUBJECT_DELETE_REJECTED_RESTORED', JSON.stringify(restoredValue), input.remoteVersion ?? null, this.userId, input.clientMutationId],
       )
       await database.execute(
-        `INSERT INTO sync_metadata (user_id, device_id, cursor, reset_required, schema_version)
-         VALUES ($1, $2, NULL, 1, $3)
+        `INSERT INTO sync_metadata (user_id, device_id, cursor, reset_required, review_sync_seq, schema_version)
+         VALUES ($1, $2, NULL, 1, NULL, $3)
          ON CONFLICT (user_id, device_id) DO UPDATE SET
-           reset_required = 1, schema_version = excluded.schema_version`,
+           reset_required = 1, review_sync_seq = NULL, schema_version = excluded.schema_version`,
         [this.userId, this.serverDeviceId, LOCAL_CORE_SCHEMA_VERSION],
       )
       return true
@@ -1632,11 +1632,3 @@ export class CoreLocalRepository {
 
 export const LocalRepository = CoreLocalRepository
 export type LocalRepository = CoreLocalRepository
-
-export function createLocalRepository(
-  userId: string,
-  serverDeviceId: string,
-  options: LocalRepositoryOptions,
-): LocalRepository {
-  return new CoreLocalRepository(userId, serverDeviceId, options)
-}

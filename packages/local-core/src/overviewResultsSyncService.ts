@@ -9,6 +9,7 @@ import type {
   FileOverviewRecord,
   OverviewCacheRecord,
   OverviewMode,
+  OverviewOutboxRecord,
   OverviewResultView,
   OverviewSourceManifestEntry,
   OverviewSubjectStatusItem,
@@ -40,6 +41,7 @@ export interface OverviewSyncOptions {
   subjectIds: string[]
   isCurrent: () => boolean
   scope?: SyncRequestScopeTicket
+  forceFollowUp?: boolean
   isSourceCurrent?: (source: OverviewSyncSource) => boolean | Promise<boolean>
   isSubjectCurrent?: (subjectId: string) => boolean | Promise<boolean>
   getCurrentSources?: () => Promise<OverviewSyncSource[]>
@@ -186,7 +188,15 @@ function errorStatus(error: unknown): 'CONFLICT' | 'ERROR' | 'PENDING' | 'STALE'
   const info = extractApiErrorInfo(error)
   if (info.code && ['INGESTION_REVISION_STALE', 'RESOURCE_DELETED'].includes(info.code)) return 'STALE'
   if (info.status === 409 || info.code === 'RESOURCE_VERSION_CONFLICT') return 'CONFLICT'
-  if (isOfflineTransportFailure(error) || (info.status !== null && (info.status === 0 || info.status >= 500))) return 'PENDING'
+  if (
+    isOfflineTransportFailure(error)
+    || (info.status !== null && (info.status === 0 || info.status === 401 || info.status === 429 || info.status >= 500))
+    || info.code === 'AUTHENTICATION_REQUIRED'
+    || info.code === 'AUTH_REFRESH_UNAVAILABLE'
+    || (error instanceof Error && (error.name === 'AuthenticationRequiredError' || error.name === 'RefreshAuthenticationRequiredError'))
+  ) {
+    return 'PENDING'
+  }
   return 'ERROR'
 }
 
@@ -215,7 +225,7 @@ export class CoreOverviewResultsSyncService {
   reconcile(options: OverviewSyncOptions): Promise<OverviewReconcileResult> {
     const key = `${this.userId}:${this.serverDeviceId}`
     const existing = inFlightByScope.get(key)
-    if (existing && existing.scopeKey === options.scope?.key && existing.isCurrent()) {
+    if (!options.forceFollowUp && existing && existing.scopeKey === options.scope?.key && existing.isCurrent()) {
       return existing.promise
     }
     const run = (): Promise<OverviewReconcileResult> => (
@@ -318,7 +328,7 @@ export class CoreOverviewResultsSyncService {
       }
     }
     if (!await this.repository.retryOverviewConflictLocally(scopeType, scopeId, revisionKey)) throw new Error('OVERVIEW_SCOPE_CHANGED')
-    await this.reconcile(options)
+    await this.reconcile({ ...options, forceFollowUp: true })
   }
 
   private async reconcileInternal(options: OverviewSyncOptions): Promise<OverviewReconcileResult> {
@@ -501,6 +511,19 @@ export class CoreOverviewResultsSyncService {
     return expected.length === current.length && expected.every((value, index) => value === current[index])
   }
 
+  private async nextPendingOverviewIntent(
+    scopeType: 'FILE' | 'SUBJECT',
+    scopeId: string,
+    revisionKey: string,
+    skippedIds: ReadonlySet<string>,
+  ): Promise<OverviewOutboxRecord | null> {
+    const intents = (await this.repository.listOverviewOutbox()).filter(item => item.scopeType === scopeType
+      && item.scopeId === scopeId && item.revisionKey === revisionKey
+      && item.state !== 'STALE' && !isOverviewGenerationEditConflict(item)
+      && !skippedIds.has(item.clientWriteId))
+    return intents[0] ?? null
+  }
+
   private async flushFileIntents(
     source: OverviewSyncSource,
     initialState: OverviewSyncState | null,
@@ -511,11 +534,11 @@ export class CoreOverviewResultsSyncService {
     const revision = source.ingestionRevision
     if (!revision) return
     let state = initialState
-    let intents = (await this.repository.listOverviewOutbox()).filter(item => item.scopeType === 'FILE'
-      && item.scopeId === source.id && item.revisionKey === revision && item.state !== 'STALE' && !isOverviewGenerationEditConflict(item))
-    for (const intent of intents) {
+    const skippedIds = new Set<string>()
+    while (true) {
+      const intent = await this.nextPendingOverviewIntent('FILE', source.id, revision, skippedIds)
+      if (!intent || intent.state === 'CONFLICT' || intent.state === 'ERROR') return
       if (!await this.isSourceCurrent(source, options)) return
-      if (intent.state === 'CONFLICT' || intent.state === 'ERROR') return
       let requestBody = intent.requestBody
       if (!requestBody) {
         const result = {
@@ -536,7 +559,10 @@ export class CoreOverviewResultsSyncService {
           result,
         }
         const materialized = await this.repository.materializeOverviewIntent(intent.clientWriteId, requestBody)
-        if (!materialized?.requestBody) continue
+        if (!materialized?.requestBody) {
+          skippedIds.add(intent.clientWriteId)
+          continue
+        }
         requestBody = materialized.requestBody
       }
       await this.repository.setOverviewIntentState(intent.clientWriteId, 'INFLIGHT')
@@ -580,8 +606,6 @@ export class CoreOverviewResultsSyncService {
         return
       }
       state = await this.repository.getOverviewSyncState('FILE', source.id, revision)
-      intents = (await this.repository.listOverviewOutbox()).filter(item => item.scopeType === 'FILE'
-        && item.scopeId === source.id && item.revisionKey === revision && item.state !== 'STALE' && !isOverviewGenerationEditConflict(item))
     }
   }
 
@@ -704,11 +728,11 @@ export class CoreOverviewResultsSyncService {
     reportTransportError: (error: unknown) => void,
   ): Promise<void> {
     let state = initialState
-    let intents = (await this.repository.listOverviewOutbox()).filter(item => item.scopeType === 'SUBJECT'
-      && item.scopeId === subjectId && item.revisionKey === 'subject-v1' && item.state !== 'STALE' && !isOverviewGenerationEditConflict(item))
-    for (const intent of intents) {
+    const skippedIds = new Set<string>()
+    while (true) {
+      const intent = await this.nextPendingOverviewIntent('SUBJECT', subjectId, 'subject-v1', skippedIds)
+      if (!intent || intent.state === 'CONFLICT' || intent.state === 'ERROR') return
       if (!await this.isSubjectCurrent(subjectId, options) || !await this.subjectInputsCurrent(subjectId, sources, options)) return
-      if (intent.state === 'CONFLICT' || intent.state === 'ERROR') return
       let requestBody = intent.requestBody
       if (!requestBody) {
         const result = {
@@ -750,7 +774,10 @@ export class CoreOverviewResultsSyncService {
           result,
         }
         const materialized = await this.repository.materializeOverviewIntent(intent.clientWriteId, requestBody)
-        if (!materialized?.requestBody) continue
+        if (!materialized?.requestBody) {
+          skippedIds.add(intent.clientWriteId)
+          continue
+        }
         requestBody = materialized.requestBody
       }
       await this.repository.setOverviewIntentState(intent.clientWriteId, 'INFLIGHT')
@@ -798,8 +825,6 @@ export class CoreOverviewResultsSyncService {
         return
       }
       state = await this.repository.getOverviewSyncState('SUBJECT', subjectId, 'subject-v1')
-      intents = (await this.repository.listOverviewOutbox()).filter(item => item.scopeType === 'SUBJECT'
-        && item.scopeId === subjectId && item.revisionKey === 'subject-v1' && item.state !== 'STALE' && !isOverviewGenerationEditConflict(item))
     }
   }
 }

@@ -13,8 +13,6 @@ export type SessionDisposeReason = 'auth-change' | 'reset' | 'unmount'
 
 export interface SessionRuntimeExtension {
   readonly name: string
-  readonly bootPhase?: 'eager' | 'deferred'
-  start?(): Promise<void> | void
   beforeFreeze?(reason: Exclude<SessionDisposeReason, 'reset'>): Promise<void> | void
   stop?(reason: SessionDisposeReason): Promise<void> | void
 }
@@ -92,12 +90,6 @@ export class UserSessionRuntime<TRepository, TOverviewRepo, TFocusRepo, TReviewR
       const idx = this.extensions.indexOf(extension)
       if (idx >= 0) this.extensions.splice(idx, 1)
     }
-  }
-
-  async startExtensions(bootPhase: 'eager' | 'deferred' = 'eager'): Promise<void> {
-    if (this.disposed) return
-    const matching = this.extensions.filter((ext) => (ext.bootPhase ?? 'eager') === bootPhase)
-    await Promise.allSettled(matching.map((ext) => ext.start?.()))
   }
 
   dispose(reason: SessionDisposeReason): Promise<void> {

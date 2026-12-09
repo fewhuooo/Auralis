@@ -46,7 +46,6 @@ export {
   ALL_SYNC_CHANNELS,
   SYNC_ERROR_PRIORITY_ORDER,
   createInitialChannelStatuses,
-  createLocalRepository,
   createPomodoroRuntime,
   createStableMutation,
   createStructuredLocalSchema,

@@ -174,7 +174,6 @@ export {
   asSubjectConflictSnapshot,
   asTaskConflictSnapshot,
   CoreLocalRepository,
-  createLocalRepository,
   LocalConflictError,
   LocalRepository,
   mutationFromRow,

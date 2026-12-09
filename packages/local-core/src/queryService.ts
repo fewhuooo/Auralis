@@ -187,10 +187,9 @@ function dedupeSources<T extends DedupeSourceCandidateRow>(rows: readonly T[]): 
 }
 
 function normalizeTaskStatus(rawStatus: unknown): 'TODO' | 'IN_PROGRESS' | 'DONE' | 'CANCELLED' | null {
-  if (rawStatus === 'TODO' || rawStatus === 'pending' || rawStatus === 'scheduled') return 'TODO'
-  if (rawStatus === 'IN_PROGRESS' || rawStatus === 'learning') return 'IN_PROGRESS'
-  if (rawStatus === 'DONE' || rawStatus === 'completed') return 'DONE'
-  if (rawStatus === 'CANCELLED' || rawStatus === 'cancelled') return 'CANCELLED'
+  if (rawStatus === 'TODO' || rawStatus === 'IN_PROGRESS' || rawStatus === 'DONE' || rawStatus === 'CANCELLED') {
+    return rawStatus
+  }
   return null
 }
 
@@ -875,7 +874,7 @@ export class LocalQueryService {
            ON s.user_id = t.user_id AND s.subject_id = t.subject_id
          WHERE t.user_id = $1 AND t.deleted_at IS NULL
            AND (t.subject_id IS NULL OR t.subject_id = '' OR (s.subject_id IS NOT NULL AND s.deleted_at IS NULL))
-           AND t.status IN ('TODO', 'IN_PROGRESS', 'pending', 'scheduled', 'learning')`,
+           AND t.status IN ('TODO', 'IN_PROGRESS')`,
         [userId],
       ),
       this.db.select<SourceRow>(
