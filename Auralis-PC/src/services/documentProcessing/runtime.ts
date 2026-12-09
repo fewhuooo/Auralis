@@ -40,6 +40,7 @@ import { useDocumentProcessingStore } from '@/store/useDocumentProcessingStore'
 import { useSourceStore } from '@/store/useSourceStore'
 import { attachSubjectDeletionRuntime } from '@/services/subjectDeletionCoordinator'
 import { subscribeProjectionChange } from '@/services/localProjectionEvents'
+import { registerPcSessionExtensionFactory } from '@/services/sessionRuntime'
 import { useSyncStore } from '@/store/useSyncStore'
 import { attachOfflineResetRuntime } from '@/store/useSyncStore'
 import { useOverviewApi } from '@/api/useOverviewApi'
@@ -215,6 +216,7 @@ export async function reconcileProcessingSources(
 export interface DocumentProcessingRuntimeSnapshot {
   userId: string
   serverDeviceId: string
+  sessionId: string | null
   repository: DocumentProcessingJobRepository
   runner: DocumentJobRunner
   localParsedCoordinator: LocalParsedDocumentCoordinator
@@ -235,7 +237,7 @@ function shouldSkipSyncUpdateEvent(event?: Event): boolean {
 
 export class DocumentProcessingRuntime {
   private key: string | null = null
-  private pendingScope: { userId: string; serverDeviceId: string } | null = null
+  private pendingScope: { userId: string; serverDeviceId: string; sessionId: string | null } | null = null
   private snapshot: DocumentProcessingRuntimeSnapshot | null = null
   private starting: Promise<void> | null = null
   private lifecycleGeneration = 0
@@ -253,14 +255,19 @@ export class DocumentProcessingRuntime {
     const snapshot = this.snapshot
     if (!snapshot) return
     const generation = this.lifecycleGeneration
-    const scope = { userId: snapshot.userId, serverDeviceId: snapshot.serverDeviceId }
+    const scope = {
+      userId: snapshot.userId,
+      serverDeviceId: snapshot.serverDeviceId,
+      sessionId: snapshot.sessionId,
+    }
     const isCurrentScope = (): boolean => this.lifecycleGeneration === generation
       && this.snapshot === snapshot
       && useAuthStore().user?.id === scope.userId
       && useAuthStore().serverDeviceId === scope.serverDeviceId
+      && (scope.sessionId === undefined || useAuthStore().sessionId === scope.sessionId)
     if (!isCurrentScope()) return
     const sourceStore = useSourceStore()
-    void sourceStore.refreshLocalProjection(scope)
+    void sourceStore.refreshLocalProjection({ userId: scope.userId, serverDeviceId: scope.serverDeviceId })
       .then(() => {
         if (!isCurrentScope()) return
         return this.resumePending('RESUME_SYNC')
@@ -303,17 +310,49 @@ export class DocumentProcessingRuntime {
     void this.stopInternal()
   }
 
-  async stopForReset(scope: { userId: string; serverDeviceId: string }): Promise<(() => Promise<void>) | null> {
+  async stopForSession(identity: { userId: string; serverDeviceId: string; sessionId: string }): Promise<void> {
+    const matchingKey = `${identity.userId}:${identity.serverDeviceId}:${identity.sessionId}`
+    const snap = this.snapshot
+    const isActiveForScope = snap?.userId === identity.userId
+      && snap.serverDeviceId === identity.serverDeviceId
+      && (snap.sessionId === null || snap.sessionId === identity.sessionId)
+    const isStartingForScope = Boolean(this.starting)
+      && this.pendingScope?.userId === identity.userId
+      && this.pendingScope?.serverDeviceId === identity.serverDeviceId
+      && (this.pendingScope.sessionId === null || this.pendingScope.sessionId === identity.sessionId)
+    const isKeyForScope = this.key === matchingKey
+      || this.key === `${identity.userId}:${identity.serverDeviceId}:`
+    if (!isActiveForScope && !isStartingForScope && !isKeyForScope) {
+      return
+    }
+    const inFlightStart = isStartingForScope ? this.starting : null
+    const cancelActive = this.stopInternal()
+    await Promise.allSettled([
+      inFlightStart,
+      cancelActive,
+    ])
+  }
+
+  async stopForReset(scope: { userId: string; serverDeviceId: string; sessionId?: string | null }): Promise<(() => Promise<void>) | null> {
     const auth = useAuthStore()
-    if (!auth.isAuthenticated || auth.user?.id !== scope.userId || auth.serverDeviceId !== scope.serverDeviceId) {
+    if (
+      !auth.isAuthenticated
+      || auth.user?.id !== scope.userId
+      || auth.serverDeviceId !== scope.serverDeviceId
+      || (scope.sessionId !== undefined && auth.sessionId !== scope.sessionId)
+    ) {
       return null
     }
-    const matchingKey = `${scope.userId}:${scope.serverDeviceId}`
+    const expectedSessionId = scope.sessionId !== undefined ? scope.sessionId : auth.sessionId
+    const matchingKey = `${scope.userId}:${scope.serverDeviceId}:${expectedSessionId ?? ''}`
     const snap = this.snapshot
-    const isActiveForScope = snap?.userId === scope.userId && snap.serverDeviceId === scope.serverDeviceId
+    const isActiveForScope = snap?.userId === scope.userId
+      && snap.serverDeviceId === scope.serverDeviceId
+      && (expectedSessionId === undefined || snap.sessionId === undefined || snap.sessionId === expectedSessionId)
     const isStartingForScope = Boolean(this.starting)
       && this.pendingScope?.userId === scope.userId
       && this.pendingScope?.serverDeviceId === scope.serverDeviceId
+      && (expectedSessionId === undefined || this.pendingScope.sessionId === undefined || this.pendingScope.sessionId === expectedSessionId)
     if (!isActiveForScope && !isStartingForScope && this.key !== matchingKey) {
       return null
     }
@@ -326,7 +365,8 @@ export class DocumentProcessingRuntime {
     return async () => {
       const currentAuth = useAuthStore()
       if (currentAuth.isAuthenticated && currentAuth.user?.id === scope.userId
-        && currentAuth.serverDeviceId === scope.serverDeviceId) {
+        && currentAuth.serverDeviceId === scope.serverDeviceId
+        && currentAuth.sessionId === expectedSessionId) {
         await this.start()
       }
     }
@@ -357,7 +397,10 @@ export class DocumentProcessingRuntime {
     this.sourceReconciliation = null
   }
 
-  private startSourceReconciliation(sourceIds: string[], scope: { userId: string; serverDeviceId: string }): void {
+  private startSourceReconciliation(
+    sourceIds: string[],
+    scope: { userId: string; serverDeviceId: string; sessionId: string | null },
+  ): void {
     if (this.sourceReconciliation || sourceIds.length === 0) return
     const generation = this.lifecycleGeneration
     const controller = new AbortController()
@@ -366,6 +409,7 @@ export class DocumentProcessingRuntime {
       && this.sourceReconciliationController === controller
       && useAuthStore().user?.id === scope.userId
       && useAuthStore().serverDeviceId === scope.serverDeviceId
+      && (scope.sessionId === undefined || useAuthStore().sessionId === scope.sessionId)
     const task = reconcileProcessingSources({
       sourceIds,
       signal: controller.signal,
@@ -383,9 +427,9 @@ export class DocumentProcessingRuntime {
       requestReadSync: async () => {
         if (!isCurrent()) return
         const syncStore = useSyncStore()
-        await syncStore.flushBackground().catch(() => undefined)
+        await syncStore.flushBackground(['core']).catch(() => undefined)
         if (!isCurrent()) return
-        await useSourceStore().refreshLocalProjection(scope).catch(() => undefined)
+        await useSourceStore().refreshLocalProjection({ userId: scope.userId, serverDeviceId: scope.serverDeviceId }).catch(() => undefined)
         if (!isCurrent()) return
       },
     })
@@ -398,7 +442,9 @@ export class DocumentProcessingRuntime {
     })
   }
 
-  private startProcessingSourceReconciliations(scope: { userId: string; serverDeviceId: string }): void {
+  private startProcessingSourceReconciliations(
+    scope: { userId: string; serverDeviceId: string; sessionId: string | null },
+  ): void {
     const sourceStore = useSourceStore()
     const sourceIds = sourceStore.sources
       .filter((source) => source.type === 'FILE' && PROCESSING_SOURCE_STATUSES.has(source.ingestionStatus as ProcessingSourceStatus))
@@ -410,11 +456,16 @@ export class DocumentProcessingRuntime {
     const snapshot = this.snapshot
     if (!snapshot) return
     const generation = this.lifecycleGeneration
-    const scope = { userId: snapshot.userId, serverDeviceId: snapshot.serverDeviceId }
+    const scope = {
+      userId: snapshot.userId,
+      serverDeviceId: snapshot.serverDeviceId,
+      sessionId: snapshot.sessionId,
+    }
     const isCurrent = (): boolean => this.lifecycleGeneration === generation
       && this.snapshot === snapshot
       && useAuthStore().user?.id === scope.userId
       && useAuthStore().serverDeviceId === scope.serverDeviceId
+      && (scope.sessionId === undefined || useAuthStore().sessionId === scope.sessionId)
     const jobs = await snapshot.repository.list()
     if (!isCurrent()) return
     const sourceStore = useSourceStore()
@@ -435,9 +486,12 @@ export class DocumentProcessingRuntime {
     return this.snapshot
   }
 
-  private isCurrentStart(generation: number, userId: string, serverDeviceId: string): boolean {
+  private isCurrentStart(generation: number, userId: string, serverDeviceId: string, sessionId: string | null): boolean {
     const auth = useAuthStore()
-    return this.lifecycleGeneration === generation && auth.user?.id === userId && auth.serverDeviceId === serverDeviceId
+    return this.lifecycleGeneration === generation
+      && auth.user?.id === userId
+      && auth.serverDeviceId === serverDeviceId
+      && auth.sessionId === sessionId
   }
 
   private async startInternal(generation: number): Promise<void> {
@@ -445,14 +499,15 @@ export class DocumentProcessingRuntime {
     const authStore = useAuthStore()
     const userId = authStore.user?.id
     const serverDeviceId = authStore.serverDeviceId
+    const sessionId = authStore.sessionId ?? null
     if (!userId || !serverDeviceId) {
       this.stop()
       return
     }
-    const key = `${userId}:${serverDeviceId}`
+    const key = `${userId}:${serverDeviceId}:${sessionId ?? ''}`
     if (this.key === key && this.snapshot) return
     this.clearRuntimeState()
-    this.pendingScope = { userId, serverDeviceId }
+    this.pendingScope = { userId, serverDeviceId, sessionId }
     attachOfflineResetRuntime({
       stopForReset: (scope) => this.stopForReset(scope),
     })
@@ -472,7 +527,7 @@ export class DocumentProcessingRuntime {
     })
 
     await this.ensureEncryptionReady(repository)
-    if (!this.isCurrentStart(generation, userId, serverDeviceId)) return
+    if (!this.isCurrentStart(generation, userId, serverDeviceId, sessionId)) return
     const assetStore = useAssetStore()
     const sourceStore = useSourceStore()
     const processingStore = useDocumentProcessingStore()
@@ -490,7 +545,7 @@ export class DocumentProcessingRuntime {
         return jobs.some((job) => job.sourceId === sourceId && job.ingestionRevision === ingestionRevision && job.phase === 'READY')
       },
       isFileScopeRestorable: async (sourceId) => {
-        if (!this.isCurrentStart(generation,userId,serverDeviceId)) return false
+        if (!this.isCurrentStart(generation,userId,serverDeviceId,sessionId)) return false
         const sourceRow = await localRepo.read<Record<string, unknown>>('SOURCE',sourceId)
         const sourceValue = sourceRow?.value
         if (!sourceRow || sourceRow.deletedAt || !sourceValue || sourceValue.id !== sourceId || sourceValue.type !== 'FILE'
@@ -499,7 +554,7 @@ export class DocumentProcessingRuntime {
           localRepo.read('SUBJECT',sourceValue.subjectId),
           localRepo.listUnresolved(),
         ])
-        return this.isCurrentStart(generation,userId,serverDeviceId) && Boolean(subjectRow && !subjectRow.deletedAt)
+        return this.isCurrentStart(generation,userId,serverDeviceId,sessionId) && Boolean(subjectRow && !subjectRow.deletedAt)
           && !unresolved.some((mutation) => mutation.mutationType === 'DELETE'
             && (mutation.resourceType === 'SOURCE' && mutation.resourceId === sourceId
               || mutation.resourceType === 'SUBJECT' && mutation.resourceId === sourceValue.subjectId))
@@ -578,10 +633,10 @@ export class DocumentProcessingRuntime {
       },
     })
 
-    if (!this.isCurrentStart(generation, userId, serverDeviceId)) return
+    if (!this.isCurrentStart(generation, userId, serverDeviceId, sessionId)) return
     this.pendingScope = null
     this.key = key
-    this.snapshot = { userId, serverDeviceId, repository, runner, localParsedCoordinator, scheduler, overviewGeneration }
+    this.snapshot = { userId, serverDeviceId, sessionId, repository, runner, localParsedCoordinator, scheduler, overviewGeneration }
     attachSubjectDeletionRuntime({
       discardSource: (sourceId) => scheduler.discard(sourceId),
       discardFileOverview: (sourceId) => overviewGeneration.discardFileOverview(sourceId),
@@ -610,26 +665,26 @@ export class DocumentProcessingRuntime {
     if (warmup && !warmup.ready) {
       console.warn('[DocumentRuntime] OCR warmup deferred', warmup.errorCode)
     }
-    if (!this.isCurrentStart(generation, userId, serverDeviceId)) return
+    if (!this.isCurrentStart(generation, userId, serverDeviceId, sessionId)) return
 
-    await useSyncStore().flushBackground().catch((error) => {
+    await useSyncStore().flushBackground(['asset', 'core']).catch((error) => {
       console.warn('[DocumentRuntime] pending sync bootstrap deferred', error)
     })
-    if (!this.isCurrentStart(generation, userId, serverDeviceId)) return
+    if (!this.isCurrentStart(generation, userId, serverDeviceId, sessionId)) return
 
     await sourceStore.loadSources().catch((error) => {
       console.warn('[DocumentRuntime] source bootstrap deferred', error)
     })
-    if (!this.isCurrentStart(generation, userId, serverDeviceId)) return
+    if (!this.isCurrentStart(generation, userId, serverDeviceId, sessionId)) return
     await this.resumePending('RESUME_BOOTSTRAP')
-    if (!this.isCurrentStart(generation, userId, serverDeviceId)) return
+    if (!this.isCurrentStart(generation, userId, serverDeviceId, sessionId)) return
 
     if (typeof window !== 'undefined') window.addEventListener('online', this.onlineHandler)
     if (typeof window !== 'undefined') window.addEventListener('auralis-sync-updated', this.syncHandler)
     this.unsubscribeProjection = subscribeProjectionChange((change) => {
       if (change.origin !== 'reset') return
       processingStore.resetLocalState()
-      if (this.isCurrentStart(generation, userId, serverDeviceId)) {
+      if (this.isCurrentStart(generation, userId, serverDeviceId, sessionId)) {
         void processingStore.refresh().catch(() => undefined)
       }
     })
@@ -719,3 +774,11 @@ export class DocumentProcessingRuntime {
 }
 
 export const documentProcessingRuntime = new DocumentProcessingRuntime()
+
+registerPcSessionExtensionFactory((pcRuntime) => ({
+  name: 'document-processing-runtime',
+  stop: async (reason) => {
+    if (reason === 'reset') return
+    await documentProcessingRuntime.stopForSession(pcRuntime.identity)
+  },
+}))

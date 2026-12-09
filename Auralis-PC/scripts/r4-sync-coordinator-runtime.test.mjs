@@ -26,12 +26,24 @@ const { useAuthStore } = await import('../src/store/useAuthStore.ts')
 const { useSyncStore } = await import('../src/store/useSyncStore.ts')
 const { usePomodoroStore } = await import('../src/store/usePomodoroStore.ts')
 const { useSourceStore } = await import('../src/store/useSourceStore.ts')
+const { useChatStore } = await import('../src/store/useChatStore.ts')
 const { default: request } = await import('../src/api/request.ts')
 const { useSyncApi } = await import('../src/api/useSyncApi.ts')
-const { getLocalRepository, getFocusSessionRepository, getLocalAssetRepository } = await import('../src/services/localDb.ts')
+const {
+  getLocalRepository,
+  getOverviewRepository,
+  getFocusSessionRepository,
+  getLocalAssetRepository,
+  getReviewRepository,
+  getScopedSqlDatabase,
+} = await import('../src/services/localDb.ts')
+const { getOrCreateLocalAssetService } = await import('../src/services/localAssetService.ts')
+const { getOrCreateLocalSourceDraftService } = await import('../src/services/localSourceDraftService.ts')
+const { bumpLocalAssetResetEpoch, withLocalAssetLifecycleLock } = await import('../src/services/localAssetLifecycleLock.ts')
+const { publishProjectionChange } = await import('../src/services/localProjectionEvents.ts')
 const { LocalRepository } = await import('../src/services/localRepository.ts')
 const { pcSessionRuntimeManager, registerPcSessionExtensionFactory } = await import('../src/services/sessionRuntime.ts')
-const { DocumentProcessingRuntime } = await import('../src/services/documentProcessing/runtime.ts')
+const { DocumentProcessingRuntime, documentProcessingRuntime } = await import('../src/services/documentProcessing/runtime.ts')
 const {
   CoreOverviewRepository,
   CoreOverviewResultsSyncService,
@@ -1346,4 +1358,464 @@ test('SyncCoordinator cancels pending debounce timer when drained and never trig
   } finally {
     await coordinator.disposeAndWait()
   }
+})
+
+test('single-track PcSessionRuntime unifies localDb repos, freezes old session handles, and invalidates asset/draft service caches on re-login (#1)', async (t) => {
+  setupBrowserEnv(t)
+  request.defaults.adapter = async (config) => okResponse(config, {})
+
+  const suffix = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+  const userId = `u1-single-track-${suffix}`
+  const deviceId = `d1-single-track-${suffix}`
+
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  t.after(() => disposePinia(pinia))
+
+  const authStore = useAuthStore()
+  authStore.setSession({
+    user: { id: userId, email: `${userId}@example.test` },
+    tokens: { accessToken: 'tok-1', refreshToken: 'ref-1' },
+    sessionId: 'sess-1',
+    serverDeviceId: deviceId,
+  })
+
+  const runtime1 = pcSessionRuntimeManager.getCurrent()
+  assert.ok(runtime1, 'authStore.setSession must activate PcSessionRuntime immediately before useSyncStore')
+
+  const [localRepo1, reviewRepo1, focusRepo1, overviewRepo1, assetRepo1] = await Promise.all([
+    getLocalRepository(userId, deviceId),
+    getReviewRepository(userId, deviceId),
+    getFocusSessionRepository(userId, deviceId),
+    getOverviewRepository(userId, deviceId),
+    getLocalAssetRepository(userId, deviceId),
+  ])
+  const scopedSql1 = getScopedSqlDatabase(userId, deviceId)
+
+  assert.equal(localRepo1, runtime1.localRepository)
+  assert.equal(reviewRepo1, runtime1.reviewRepository)
+  assert.equal(focusRepo1, runtime1.focusRepository)
+  assert.equal(overviewRepo1, runtime1.overviewRepository)
+  assert.equal(assetRepo1, runtime1.localAssetRepository)
+  assert.equal(scopedSql1, runtime1.db)
+
+  useSyncStore()
+  assert.equal(pcSessionRuntimeManager.getCurrent(), runtime1, 'useSyncStore must reuse active auth runtime')
+
+  const assetSvc1 = getOrCreateLocalAssetService(assetRepo1)
+  const draftSvc1 = getOrCreateLocalSourceDraftService(assetRepo1, localRepo1)
+  assert.equal(getOrCreateLocalAssetService(assetRepo1), assetSvc1)
+  assert.equal(getOrCreateLocalSourceDraftService(assetRepo1, localRepo1), draftSvc1)
+
+  authStore.setSession({
+    user: { id: userId, email: `${userId}@example.test` },
+    tokens: { accessToken: 'tok-2', refreshToken: 'ref-2' },
+    sessionId: 'sess-2',
+    serverDeviceId: deviceId,
+  })
+  const runtime2 = pcSessionRuntimeManager.getCurrent()
+  assert.ok(runtime2 && runtime2 !== runtime1)
+
+  await assert.rejects(
+    () => localRepo1.upsert('SUBJECT', 'late-frozen-subj', { id: 'late-frozen-subj', name: 'Late' }, { version: 1, syncStatus: 'synced' }),
+    SessionDatabaseFrozenError,
+  )
+  await assert.rejects(() => scopedSql1.execute('SELECT 1'), SessionDatabaseFrozenError)
+
+  const [assetRepo2, localRepo2] = await Promise.all([
+    getLocalAssetRepository(userId, deviceId),
+    getLocalRepository(userId, deviceId),
+  ])
+  const assetSvc2 = getOrCreateLocalAssetService(assetRepo2)
+  const draftSvc2 = getOrCreateLocalSourceDraftService(assetRepo2, localRepo2)
+  assert.notEqual(assetSvc2, assetSvc1, 're-login must invalidate stale cached LocalAssetService')
+  assert.notEqual(draftSvc2, draftSvc1, 're-login must invalidate stale cached LocalSourceDraftService')
+  await localRepo2.upsert('SUBJECT', 'fresh-subj', { id: 'fresh-subj', name: 'Fresh' }, { version: 1, syncStatus: 'synced' })
+})
+
+test('DocumentProcessingRuntime reconciliation and useSourceStore.resumeDocumentProcessing trigger selective sync (#2)', async (t) => {
+  setupBrowserEnv(t)
+  const requests = []
+  request.defaults.adapter = async (config) => {
+    const url = String(config.url ?? '')
+    requests.push(url)
+    if (url.includes('/api/sync/snapshot/pages')) {
+      return okResponse(config, {
+        latestCursor: 'cur-sel-1',
+        resourceType: config.params?.resourceType ?? 'SUBJECT',
+        items: [],
+        nextCursor: null,
+        hasMore: false,
+      })
+    }
+    if (url.includes('/api/sync/pull')) {
+      return okResponse(config, { changes: [], nextCursor: 'cur-sel-1', hasMore: false, resetRequired: false })
+    }
+    if (url.includes('/api/sync/push')) {
+      return okResponse(config, { results: [], serverCursor: 'cur-sel-1' })
+    }
+    return okResponse(config, {})
+  }
+
+  const suffix = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+  const userId = `sel-sync-${suffix}`
+  const deviceId = `sel-dev-${suffix}`
+
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  t.after(() => disposePinia(pinia))
+
+  const authStore = useAuthStore()
+  authStore.setSession({
+    user: { id: userId, email: `${userId}@example.test` },
+    tokens: { accessToken: 'tok-sel', refreshToken: 'ref-sel' },
+    sessionId: 'sess-sel',
+    serverDeviceId: deviceId,
+  })
+  const localRepo = await getLocalRepository(userId, deviceId)
+  await localRepo.saveCursor('cur-sel-0', false)
+  const sourceStore = useSourceStore()
+  useSyncStore()
+
+  sourceStore.sources = [{
+    id: 'src-proc-1',
+    subjectId: 'subj-1',
+    type: 'FILE',
+    name: 'Doc',
+    filePath: '',
+    fileType: 'pdf',
+    fileSize: 10,
+    catalogJson: '[]',
+    blockCount: 0,
+    ingestionStatus: 'PARSING',
+    ingestionRevision: 'rev-1',
+    version: 1,
+    deletedAt: null,
+  }]
+
+  const docRuntime = new DocumentProcessingRuntime({ sourceReconciliationMaxAttempts: 1, sourceReconciliationWaitMs: 0 })
+  docRuntime.snapshot = {
+    userId,
+    serverDeviceId: deviceId,
+    sessionId: 'sess-sel',
+    repository: { list: async () => [] },
+    runner: null,
+    localParsedCoordinator: null,
+    scheduler: { resume: async () => {} },
+    overviewGeneration: { resumePending: async () => {}, cancelAll() {} },
+  }
+  try {
+    await docRuntime.resumePending('RESUME_SYNC')
+    await docRuntime.sourceReconciliation
+    assert.equal(requests.some((u) => u.includes('/api/sync/pull')), true)
+    assert.equal(
+      requests.some((u) => u.includes('/api/overview-results/') || u.includes('/api/reviews/') || u.includes('/api/focus-sessions')),
+      false,
+    )
+
+    requests.length = 0
+    await localRepo.upsert('SOURCE', 'src-resume-1', {
+      id: 'src-resume-1',
+      subjectId: 'subj-1',
+      type: 'FILE',
+      title: 'Resume Source',
+      assetId: '01950000-0000-7000-8000-000000000801',
+      outline: '[]',
+      version: 1,
+      ingestionStatus: 'AWAITING_CLIENT',
+    }, { version: 1, syncStatus: 'synced' })
+    sourceStore.attachDocumentScheduler({
+      schedule: async () => ({ status: 'RESUMED', sourceId: 'src-resume-1', reason: 'manual' }),
+    })
+    await sourceStore.resumeDocumentProcessing('src-resume-1')
+    assert.equal(requests.some((u) => u.includes('/api/sync/pull')), true)
+    assert.equal(
+      requests.some((u) => u.includes('/api/overview-results/') || u.includes('/api/reviews/') || u.includes('/api/focus-sessions')),
+      false,
+    )
+  } finally {
+    sourceStore.attachDocumentScheduler(null)
+    docRuntime.stop()
+  }
+})
+
+test('Focus, Review, and Overview 503 surface in SyncCoordinator and Focus carries AbortSignal without reverse loop (#4 & #5)', async (t) => {
+  setupBrowserEnv(t)
+  const suffix = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+  const userId = `honest-err-${suffix}`
+  const deviceId = `honest-dev-${suffix}`
+
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  t.after(() => disposePinia(pinia))
+
+  const authStore = useAuthStore()
+  authStore.setSession({
+    user: { id: userId, email: `${userId}@example.test` },
+    tokens: { accessToken: 'tok-h', refreshToken: 'ref-h' },
+    sessionId: 'sess-h',
+    serverDeviceId: deviceId,
+  })
+  const pomodoroStore = usePomodoroStore()
+  await pomodoroStore.initialize()
+  let pomodoroFlushCalls = 0
+  pomodoroStore.flushPending = async () => {
+    pomodoroFlushCalls += 1
+    return 0
+  }
+  const localRepo = await getLocalRepository(userId, deviceId)
+  await localRepo.saveCursor('cur-h0', false)
+  const focusRepo = await getFocusSessionRepository(userId, deviceId)
+  const syncStore = useSyncStore()
+  await localRepo.upsert('SUBJECT', 'subj-h1', { id: 'subj-h1', name: 'Honest Subject' }, { version: 1, syncStatus: 'synced' })
+  await localRepo.upsert('SOURCE', 'src-h1', {
+    id: 'src-h1',
+    subjectId: 'subj-h1',
+    type: 'FILE',
+    title: 'Honest Doc',
+    ingestionStatus: 'READY',
+    ingestionRevision: 'rev-h1',
+    version: 1,
+  }, { version: 1, syncStatus: 'synced' })
+  const kbContent = 'Honest KB body'
+  await localRepo.upsert('KNOWLEDGE_BLOCK', 'kb-h1', {
+    id: 'kb-h1',
+    subjectId: 'subj-h1',
+    title: 'Honest KB',
+    content: kbContent,
+    version: 1,
+  }, { version: 1, syncStatus: 'synced' })
+  const kbHash = await computeKnowledgeBlockContentHashSync({ content: kbContent })
+  await new LocalReviewService(getScopedSqlDatabase(userId, deviceId), localRepo).executeCommand(
+    userId, deviceId, 'kb-h1', 'cli-rev-503', 'LEARNING_COMPLETED', null,
+    '2026-12-09T02:00:00.000Z', 0, kbHash, {
+      clientCommandId: 'cli-rev-503',
+      knowledgeBlockId: 'kb-h1',
+      knowledgeBlockVersion: 1,
+      baseVersion: 0,
+      contentHash: kbHash,
+      occurredAt: '2026-12-09T02:00:00.000Z',
+      expectedStateAbsent: true,
+    },
+  )
+  await focusRepo.finalize(createPomodoroRuntime(), {
+    clientSessionId: 'cli-focus-503',
+    taskId: null,
+    startedAt: '2026-12-09T01:00:00.000Z',
+    endedAt: '2026-12-09T01:25:00.000Z',
+    durationSeconds: 1500,
+    completed: true,
+  })
+
+  const focusSignals = []
+  let mode = '503'
+  let pullSignalCaptured = null
+  let resolvePullEntered
+  const pullEntered = new Promise((resolve) => { resolvePullEntered = resolve })
+  const err503 = (config) => Object.assign(new Error('Service Unavailable'), {
+    config,
+    response: { status: 503, statusText: 'Service Unavailable', data: { code: 'SERVICE_UNAVAILABLE' } },
+  })
+  request.defaults.adapter = async (config) => {
+    const url = String(config.url ?? '')
+    if (url.includes('/api/focus-sessions')) {
+      focusSignals.push(config.signal)
+      if (mode === '503') throw err503(config)
+      if (mode === 'hang-get' && String(config.method ?? 'get').toLowerCase() === 'get') {
+        pullSignalCaptured = config.signal
+        resolvePullEntered()
+        return new Promise((_resolve, reject) => {
+          config.signal?.addEventListener('abort', () => reject(new SyncScopeChangedError()), { once: true })
+        })
+      }
+      if (String(config.method ?? 'get').toLowerCase() === 'post') {
+        const payload = parseBody(config)
+        return okResponse(config, {
+          id: 'srv-f503-ok',
+          userSeq: 1,
+          clientSessionId: payload.clientSessionId,
+          taskId: null,
+          startedAt: payload.startedAt,
+          endedAt: payload.endedAt,
+          durationSeconds: payload.durationSeconds,
+          completed: true,
+        })
+      }
+      return okResponse(config, {
+        items: [{
+          id: 'srv-uni-2',
+          userSeq: 2,
+          clientSessionId: 'cli-pulled-uni',
+          taskId: null,
+          startedAt: '2026-12-09T03:00:00.000Z',
+          endedAt: '2026-12-09T03:25:00.000Z',
+          durationSeconds: 1500,
+          completed: true,
+        }],
+        nextSeq: 2,
+        hasMore: false,
+      })
+    }
+    if (url.includes('/api/reviews/')) {
+      throw err503(config)
+    }
+    if (url.includes('/api/overview-results/subjects/status')) {
+      const body = parseBody(config)
+      return okResponse(config, { items: (body.subjectIds ?? []).map((id) => ({ subjectId: id, status: 'MISSING' })) })
+    }
+    if (url.includes('/api/overview-results/')) {
+      throw err503(config)
+    }
+    return okResponse(config, { cursor: 'c', changes: [], nextCursor: 'c', hasMore: false, resetRequired: false })
+  }
+
+  await assert.rejects(() => syncStore.flushNow(['focus']), /Service Unavailable/)
+  assert.equal(syncStore.channelStatuses.focus.state, 'error')
+  assert.equal(pomodoroFlushCalls, 0)
+  assert.ok(focusSignals[0] instanceof AbortSignal)
+
+  await assert.rejects(() => syncStore.flushNow(['review']), /Service Unavailable/)
+  assert.equal(syncStore.channelStatuses.review.state, 'error')
+
+  await assert.rejects(() => syncStore.flushNow(['overview']), /Service Unavailable/)
+  assert.equal(syncStore.channelStatuses.overview.state, 'error')
+
+  mode = 'ok'
+  const revBefore = pomodoroStore.syncRevision
+  await syncStore.flushNow(['focus'])
+  await new Promise((resolve) => setTimeout(resolve, 15))
+  assert.equal(pomodoroFlushCalls, 0)
+  assert.equal(pomodoroStore.localSessions.some((item) => item.clientSessionId === 'cli-pulled-uni'), true)
+  assert.equal(pomodoroStore.syncRevision > revBefore, true)
+
+  mode = 'hang-get'
+  const hungPull = syncStore.flushNow(['focus'])
+  await pullEntered
+  assert.equal(pullSignalCaptured?.aborted, false)
+  authStore.clearSession()
+  await pcSessionRuntimeManager.waitForPreviousDisposals()
+  assert.equal(pullSignalCaptured?.aborted, true, 'logout must abort in-flight Focus request AbortSignal immediately')
+  await hungPull.catch(() => undefined)
+})
+
+test('createFileSource respects reset epoch fence and DocumentProcessingRuntime disposes on non-reset session end (#6)', async (t) => {
+  setupBrowserEnv(t)
+  request.defaults.adapter = async (config) => okResponse(config, {})
+
+  const suffix = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+  const userId = `fence-6-${suffix}`
+  const deviceId = `fence-dev-${suffix}`
+  const assetId = '01950000-0000-7000-8000-000000000777'
+
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  t.after(() => disposePinia(pinia))
+
+  const authStore = useAuthStore()
+  authStore.setSession({
+    user: { id: userId, email: `${userId}@example.test` },
+    tokens: { accessToken: 'tok-f6', refreshToken: 'ref-f6' },
+    sessionId: 'sess-f6',
+    serverDeviceId: deviceId,
+  })
+  const sourceStore = useSourceStore()
+  const localRepo = await getLocalRepository(userId, deviceId)
+  await localRepo.upsert('SUBJECT', 'subj-f6', { id: 'subj-f6', name: 'Fence Subject' }, { version: 1, syncStatus: 'synced' })
+
+  let lockEnteredResolve
+  let lockReleaseResolve
+  const lockEntered = new Promise((resolve) => { lockEnteredResolve = resolve })
+  const lockGate = new Promise((resolve) => { lockReleaseResolve = resolve })
+  const lockTask = withLocalAssetLifecycleLock(userId, deviceId, async () => {
+    lockEnteredResolve()
+    await lockGate
+  })
+  await lockEntered
+
+  const queuedCreate = sourceStore.createFileSource('subj-f6', 'Queued Source', assetId, '[]', 128)
+  bumpLocalAssetResetEpoch(userId, deviceId)
+  lockReleaseResolve()
+  await lockTask
+  await assert.rejects(queuedCreate, SyncScopeChangedError)
+  const sourcesAfter = await localRepo.list('SOURCE', { includeDeleted: true })
+  assert.equal(sourcesAfter.length, 0, 'createFileSource queued behind reset epoch must not write to cleared DB')
+
+  documentProcessingRuntime.stop()
+  let schedulerCancelled = 0
+  documentProcessingRuntime.snapshot = {
+    userId,
+    serverDeviceId: deviceId,
+    sessionId: 'sess-f6',
+    repository: { list: async () => [] },
+    runner: null,
+    localParsedCoordinator: null,
+    scheduler: { cancelAllActive: async () => { schedulerCancelled += 1 } },
+    overviewGeneration: { cancelAll() {} },
+  }
+  try {
+    assert.equal(await documentProcessingRuntime.stopForReset({ userId, serverDeviceId: deviceId, sessionId: 'other-sess' }), null)
+    assert.ok(documentProcessingRuntime.getSnapshot())
+    authStore.clearSession()
+    await pcSessionRuntimeManager.waitForPreviousDisposals()
+    assert.equal(documentProcessingRuntime.getSnapshot(), null, 'non-reset session disposal must stop DocumentProcessingRuntime')
+    assert.equal(schedulerCancelled >= 1, true)
+  } finally {
+    documentProcessingRuntime.stop()
+  }
+})
+
+test('useChatStore clears in-memory state and owner localStorage keys on origin === reset (#9)', async (t) => {
+  setupBrowserEnv(t)
+  const suffix = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+  const userId = `chat-reset-${suffix}`
+  const deviceId = `chat-dev-${suffix}`
+
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  t.after(() => disposePinia(pinia))
+
+  const authStore = useAuthStore()
+  authStore.setSession({
+    user: { id: userId, email: `${userId}@example.test` },
+    tokens: { accessToken: 'tok-chat', refreshToken: 'ref-chat' },
+    sessionId: 'sess-chat',
+    serverDeviceId: deviceId,
+  })
+  const chatStore = useChatStore()
+  chatStore.sessions = [{
+    id: 'chat-1',
+    remoteId: 'chat-1',
+    title: 'Active Chat',
+    version: 1,
+    chatSupported: true,
+    createdAt: '2026-12-09T00:00:00.000Z',
+    updatedAt: '2026-12-09T00:00:00.000Z',
+    subjectId: 'subj-1',
+  }]
+  chatStore.activeSessionId = 'chat-1'
+  chatStore.messages = [{
+    id: 'msg-1',
+    sessionId: 'chat-1',
+    role: 'USER',
+    content: 'hello',
+    createdAt: '2026-12-09T00:00:00.000Z',
+    status: 'SENT',
+  }]
+  chatStore.lastError = 'old error'
+  chatStore.setActivityDraft('comp-1', ['opt-1'], 'chat-1')
+
+  localStorage.setItem(`auralis.chat.protocol1.${userId}.subj-1`, 'chat-1')
+  localStorage.setItem(`auralis.chat.protocol1.${userId}.subj-2`, 'chat-2')
+  localStorage.setItem('auralis.chat.protocol1.other-owner.subj-1', 'keep-other')
+
+  publishProjectionChange({ origin: 'reset', resourceTypes: new Set(['SUBJECT', 'STATS']) })
+
+  assert.deepEqual(chatStore.sessions, [])
+  assert.equal(chatStore.activeSessionId, null)
+  assert.deepEqual(chatStore.messages, [])
+  assert.equal(chatStore.lastError, null)
+  assert.deepEqual(chatStore.activityDrafts, {})
+  assert.equal(localStorage.getItem(`auralis.chat.protocol1.${userId}.subj-1`), null)
+  assert.equal(localStorage.getItem(`auralis.chat.protocol1.${userId}.subj-2`), null)
+  assert.equal(localStorage.getItem('auralis.chat.protocol1.other-owner.subj-1'), 'keep-other')
 })

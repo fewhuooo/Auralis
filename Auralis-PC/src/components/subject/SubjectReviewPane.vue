@@ -917,7 +917,7 @@ async function syncPendingBlocks(): Promise<void> {
   syncingPending.value = true
   syncError.value = null
   try {
-    await syncStore.flushNow()
+    await syncStore.flushNow(['core', 'review'])
     if (isComponentUnmounted || accountKey() !== identity || props.subjectId !== subjectId || version !== syncPendingGeneration) return
     statsStore.invalidateSubjectStats(subjectId)
     await refresh()

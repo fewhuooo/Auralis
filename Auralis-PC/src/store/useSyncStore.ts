@@ -78,7 +78,7 @@ const reviewSyncErrorMessages: Record<ReviewSyncErrorCode, Message> = {
 }
 
 export interface OfflineResetRuntimeHooks {
-  stopForReset?: (scope: { userId: string; serverDeviceId: string }) => Promise<(() => Promise<void>) | null>
+  stopForReset?: (scope: { userId: string; serverDeviceId: string; sessionId?: string | null }) => Promise<(() => Promise<void>) | null>
 }
 
 export interface SyncUpdatedEventDetail {
@@ -707,7 +707,7 @@ export const useSyncStore = defineStore('sync', () => {
       if (!isResetCurrent()) return
 
       resetOverviewScopeLifecycle(userId, serverDeviceId)
-      restartDocumentRuntime = (await offlineResetRuntimeHooks.stopForReset?.({ userId, serverDeviceId })) ?? null
+      restartDocumentRuntime = (await offlineResetRuntimeHooks.stopForReset?.({ userId, serverDeviceId, sessionId })) ?? null
       if (!isResetCurrent()) return
 
       await usePomodoroStore().resetLocalState().catch(() => undefined)

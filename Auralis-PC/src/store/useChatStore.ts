@@ -1421,6 +1421,32 @@ export const useChatStore = defineStore('chat', () => {
     activityDrafts.value = next
   }
 
+  function clearForOfflineReset(): void {
+    sessionsLoadGeneration += 1
+    const ownerId = useAuthStore().user?.id
+    if (ownerId && typeof localStorage !== 'undefined') {
+      const prefix = `auralis.chat.protocol1.${ownerId}.`
+      const matchingKeys: string[] = []
+      for (let i = 0; i < localStorage.length; i += 1) {
+        const key = localStorage.key(i)
+        if (key && key.startsWith(prefix)) matchingKeys.push(key)
+      }
+      for (const key of matchingKeys) {
+        localStorage.removeItem(key)
+      }
+    }
+    abortStream()
+    sessions.value = []
+    activeSessionId.value = null
+    messages.value = []
+    lastError.value = null
+    lastErrorCode.value = null
+    activeRun.value = null
+    activeRecoveryToken.value = null
+    recoveryLoginGeneration.value = null
+    activityDrafts.value = {}
+  }
+
   function clearDeletedSubject(subjectId: string): void {
     if (!subjectId) return
     const ownerId = useAuthStore().user?.id
@@ -1461,6 +1487,10 @@ export const useChatStore = defineStore('chat', () => {
   }
 
   const unsubscribeProjection = subscribeProjectionChange((change) => {
+    if (change.origin === 'reset') {
+      clearForOfflineReset()
+      return
+    }
     if (!change.deletedSubjectIds?.size) return
     for (const id of change.deletedSubjectIds) clearDeletedSubject(id)
   })

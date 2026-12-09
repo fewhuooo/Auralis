@@ -460,7 +460,7 @@ test('runtime uses the owner-scoped local-first Asset input resolver for parser 
 test('Tauri document runtime flushes pending sync mutations before bootstrapping sources', async () => {
   const runtime = await source('src/services/documentProcessing/runtime.ts')
   assert.match(runtime, /import\s+\{\s*useSyncStore\s*\}\s+from\s+'@\/store\/useSyncStore'/)
-  const syncIndex = runtime.indexOf('await useSyncStore().flushBackground()')
+  const syncIndex = runtime.indexOf("await useSyncStore().flushBackground(['asset', 'core'])")
   const sourceBootstrapIndex = runtime.indexOf('await sourceStore.loadSources().catch', syncIndex)
   assert.ok(syncIndex >= 0, 'runtime must attempt an initial sync cycle')
   assert.ok(sourceBootstrapIndex > syncIndex, 'source bootstrap must run after the initial sync attempt')

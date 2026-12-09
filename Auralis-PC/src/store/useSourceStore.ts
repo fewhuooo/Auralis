@@ -5,7 +5,7 @@ import { useSourceApi, type SourceUpdateRequest, type SourceView } from '@/api/u
 import { SyncScopeChangedError } from '@/api/request'
 import { getLocalRepository, getLocalAssetRepository } from '@/services/localDb'
 import { getOrCreateLocalAssetService } from '@/services/localAssetService'
-import { withLocalAssetLifecycleLock } from '@/services/localAssetLifecycleLock'
+import { getLocalAssetResetEpoch, withLocalAssetLifecycleLock } from '@/services/localAssetLifecycleLock'
 import type { LocalRepository } from '@/services/localRepository'
 import { getOrCreateLocalSourceDraftService } from '@/services/localSourceDraftService'
 import { mapSourceView, sortSources, type SourceFileModel } from '@/services/domainMappers'
@@ -373,9 +373,11 @@ export const useSourceStore = defineStore('source', () => {
     const loginGeneration = authStore.loginGeneration
     if (!ownerId || !deviceId) throw new Error('Sources require an authenticated user and device')
 
+    const resetEpoch = getLocalAssetResetEpoch(ownerId, deviceId)
     const requireCurrentScope = (): void => {
       if (authStore.loginGeneration !== loginGeneration || authStore.user?.id !== ownerId
-        || authStore.serverDeviceId !== deviceId) throw new SyncScopeChangedError()
+        || authStore.serverDeviceId !== deviceId
+        || getLocalAssetResetEpoch(ownerId, deviceId) !== resetEpoch) throw new SyncScopeChangedError()
     }
     const [repo, assetRepo] = await Promise.all([
       getLocalRepository(ownerId, deviceId),
@@ -453,10 +455,12 @@ export const useSourceStore = defineStore('source', () => {
     if (!authStore.isAuthenticated || !userId || !serverDeviceId) {
       throw new Error('Sources require an authenticated user and device')
     }
+    const resetEpoch = getLocalAssetResetEpoch(userId, serverDeviceId)
     const requireCurrentScope = (): void => {
       if (authStore.loginGeneration !== loginGeneration
         || authStore.user?.id !== userId
-        || authStore.serverDeviceId !== serverDeviceId) {
+        || authStore.serverDeviceId !== serverDeviceId
+        || getLocalAssetResetEpoch(userId, serverDeviceId) !== resetEpoch) {
         throw new SyncScopeChangedError()
       }
     }
@@ -572,9 +576,11 @@ export const useSourceStore = defineStore('source', () => {
     if (!userId || !serverDeviceId) throw new Error('Sources require an authenticated user and device')
     const deletionTicket = beginOverviewScopeDeletion(userId,serverDeviceId,'FILE',id)
     let tombstoneCommitted = false
+    const resetEpoch = getLocalAssetResetEpoch(userId, serverDeviceId)
     const isCurrentScope = (): boolean => authStore.loginGeneration === loginGeneration
       && authStore.user?.id === userId
       && authStore.serverDeviceId === serverDeviceId
+      && getLocalAssetResetEpoch(userId, serverDeviceId) === resetEpoch
     try {
       const [repo, assetRepo] = await Promise.all([
         getLocalRepository(userId, serverDeviceId),
@@ -671,7 +677,7 @@ export const useSourceStore = defineStore('source', () => {
     const result = await runManualSourceResume({
       isScopeCurrent,
       onProgress,
-      flushSync: () => useSyncStore().flushNow(),
+      flushSync: () => useSyncStore().flushNow(['asset', 'core']),
       readLocalSource: async () => {
         const repo = await getLocalRepository(userId, serverDeviceId)
         if (!isScopeCurrent()) throw new Error('DOCUMENT_PROCESSING_SCOPE_CHANGED')
