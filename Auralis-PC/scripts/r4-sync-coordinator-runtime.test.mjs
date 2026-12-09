@@ -2401,3 +2401,202 @@ test('PENDING overview outbox escalates core, RealtimeController deduplicates WS
   await syncStore.resetOfflineData()
   assert.equal(stopForResetCalls, 0, 'failed DocumentProcessingRuntime.start must clear offlineResetRuntimeHooks')
 })
+
+test('SyncCoordinator preserves unretried manual channel errors across follow-up passes and clears them once retried successfully', async () => {
+  // 1. Pass 1 overview 503 + review needsCoreSync triggers Pass 2 for core+review only; flushNow must still reject with Overview 503.
+  let overviewCalls1 = 0
+  let coreCalls1 = 0
+  let reviewCalls1 = 0
+  const coord1 = new SyncCoordinator({
+    scope: { key: Symbol('manual-err-keep'), isCurrent: () => true },
+    isOnline: () => true,
+    isAutoSyncEnabled: () => true,
+    classifyError: (err) => ({ message: String(err instanceof Error ? err.message : err), code: 'SERVICE_UNAVAILABLE' }),
+    runCore: async () => {
+      coreCalls1 += 1
+      return {
+        cursor: `c1-${coreCalls1}`,
+        changedResourceTypes: new Set(),
+        ordinarySettled: 0,
+        hasMorePending: false,
+        hadSnapshotReset: false,
+        sourceReadyOrDeletedChanged: false,
+      }
+    },
+    runOverview: async () => {
+      overviewCalls1 += 1
+      throw Object.assign(new Error('Overview 503'), { status: 503 })
+    },
+    runReview: async ({ deferReviewOnStaleCoreVersion }) => {
+      reviewCalls1 += 1
+      if (reviewCalls1 === 1) {
+        assert.equal(deferReviewOnStaleCoreVersion, true)
+        return { protocolBlocked: false, conflictCount: 0, syncedCommandCount: 0, needsCoreSync: true }
+      }
+      return { protocolBlocked: false, conflictCount: 0, syncedCommandCount: 0, needsCoreSync: false }
+    },
+  })
+
+  await assert.rejects(() => coord1.flushNow(['overview', 'review']), /Overview 503/)
+  assert.equal(overviewCalls1, 1)
+  assert.equal(coreCalls1, 1)
+  assert.equal(reviewCalls1, 2)
+  assert.equal(coord1.getSnapshot().channels.overview.state, 'error')
+  await coord1.disposeAndWait()
+
+  // 2. Follow-up core returning sourceReadyOrDeletedChanged re-plans overview and succeeds; manual error clears and flushNow resolves.
+  let overviewCalls2 = 0
+  let coreCalls2 = 0
+  let reviewCalls2 = 0
+  const coord2 = new SyncCoordinator({
+    scope: { key: Symbol('manual-err-clear'), isCurrent: () => true },
+    isOnline: () => true,
+    isAutoSyncEnabled: () => true,
+    classifyError: (err) => ({ message: String(err instanceof Error ? err.message : err), code: 'SERVICE_UNAVAILABLE' }),
+    runCore: async () => {
+      coreCalls2 += 1
+      return {
+        cursor: `c2-${coreCalls2}`,
+        changedResourceTypes: new Set(),
+        ordinarySettled: 0,
+        hasMorePending: false,
+        hadSnapshotReset: false,
+        sourceReadyOrDeletedChanged: true,
+      }
+    },
+    runOverview: async () => {
+      overviewCalls2 += 1
+      if (overviewCalls2 === 1) {
+        throw Object.assign(new Error('Overview 503'), { status: 503 })
+      }
+    },
+    runReview: async () => {
+      reviewCalls2 += 1
+      if (reviewCalls2 === 1) {
+        return { protocolBlocked: false, conflictCount: 0, syncedCommandCount: 0, needsCoreSync: true }
+      }
+      return { protocolBlocked: false, conflictCount: 0, syncedCommandCount: 0, needsCoreSync: false }
+    },
+  })
+
+  await coord2.flushNow(['overview', 'review'])
+  assert.equal(overviewCalls2, 2)
+  assert.equal(coreCalls2, 1)
+  assert.equal(reviewCalls2, 2)
+  assert.equal(coord2.getSnapshot().channels.overview.state, 'idle')
+  await coord2.disposeAndWait()
+})
+
+test('SyncCoordinator coalesces manual flushNow into a failing background core pass and recovers in follow-up manual pass', async () => {
+  // 1. Background core fails 503 after manual flushNow() coalesces -> follow-up manual pass runs core and resolves.
+  let coreCalls1 = 0
+  const observedManualFlags1 = []
+  let enteredFirstCore1
+  let releaseFirstCore1
+  const firstCoreEntered1 = new Promise((resolve) => { enteredFirstCore1 = resolve })
+  const firstCoreGate1 = new Promise((resolve) => { releaseFirstCore1 = resolve })
+
+  const coord1 = new SyncCoordinator({
+    scope: { key: Symbol('bg-core-recover'), isCurrent: () => true },
+    isOnline: () => true,
+    isAutoSyncEnabled: () => true,
+    classifyError: (err) => ({ message: String(err instanceof Error ? err.message : err), code: 'SERVICE_UNAVAILABLE' }),
+    runAsset: async () => undefined,
+    runCore: async ({ manual }) => {
+      coreCalls1 += 1
+      observedManualFlags1.push(manual)
+      if (coreCalls1 === 1) {
+        enteredFirstCore1()
+        await firstCoreGate1
+        throw Object.assign(new Error('Background core 503'), { status: 503 })
+      }
+      return {
+        cursor: `c-rec-${coreCalls1}`,
+        changedResourceTypes: new Set(),
+        ordinarySettled: 0,
+        hasMorePending: false,
+        hadSnapshotReset: false,
+        sourceReadyOrDeletedChanged: false,
+      }
+    },
+    runOverview: async () => undefined,
+    runReview: async () => ({ protocolBlocked: false, conflictCount: 0, syncedCommandCount: 0, needsCoreSync: false }),
+    runFocus: async () => undefined,
+  })
+
+  const bgFlight1 = coord1.flushBackground(['core'])
+  await firstCoreEntered1
+  const manualFlight1 = coord1.flushNow()
+  releaseFirstCore1()
+  await Promise.all([bgFlight1, manualFlight1])
+  assert.equal(coreCalls1, 2)
+  assert.deepEqual(observedManualFlags1, [false, true])
+  assert.equal(coord1.getSnapshot().channels.core.state, 'idle')
+  await coord1.disposeAndWait()
+
+  // 2. Same coalescing flow where the manual follow-up core pass also fails -> flushNow rejects with Manual core 502.
+  let coreCalls2 = 0
+  let enteredFirstCore2
+  let releaseFirstCore2
+  const firstCoreEntered2 = new Promise((resolve) => { enteredFirstCore2 = resolve })
+  const firstCoreGate2 = new Promise((resolve) => { releaseFirstCore2 = resolve })
+
+  const coord2 = new SyncCoordinator({
+    scope: { key: Symbol('bg-core-fail'), isCurrent: () => true },
+    isOnline: () => true,
+    isAutoSyncEnabled: () => true,
+    classifyError: (err) => ({ message: String(err instanceof Error ? err.message : err), code: 'BAD_GATEWAY' }),
+    runAsset: async () => undefined,
+    runCore: async () => {
+      coreCalls2 += 1
+      if (coreCalls2 === 1) {
+        enteredFirstCore2()
+        await firstCoreGate2
+        throw Object.assign(new Error('Background core 503'), { status: 503 })
+      }
+      throw Object.assign(new Error('Manual core 502'), { status: 502 })
+    },
+    runOverview: async () => undefined,
+    runReview: async () => ({ protocolBlocked: false, conflictCount: 0, syncedCommandCount: 0, needsCoreSync: false }),
+    runFocus: async () => undefined,
+  })
+
+  const bgFlight2 = coord2.flushBackground(['core'])
+  await firstCoreEntered2
+  const manualFlight2 = coord2.flushNow()
+  releaseFirstCore2()
+  await assert.rejects(() => Promise.all([bgFlight2, manualFlight2]), /Manual core 502/)
+  assert.equal(coreCalls2, 2)
+  assert.equal(coord2.getSnapshot().channels.core.state, 'error')
+  await coord2.disposeAndWait()
+
+  // 3. Scope becoming stale between passes with pending dirty channels throws SyncScopeChangedError, not SyncOfflineError.
+  let isCurrentScope = true
+  let sawReviewEscalate = false
+  const coord3 = new SyncCoordinator({
+    scope: { key: Symbol('scope-between-passes'), isCurrent: () => isCurrentScope },
+    isOnline: () => true,
+    isAutoSyncEnabled: () => true,
+    classifyError: (err) => ({ message: String(err instanceof Error ? err.message : err), code: 'SYNC_FAILED' }),
+    onSnapshotChange: (snap) => {
+      if (sawReviewEscalate && snap.channels.review.state !== 'syncing') {
+        isCurrentScope = false
+      }
+    },
+    runCore: async () => ({
+      cursor: 'c-never',
+      changedResourceTypes: new Set(),
+      ordinarySettled: 0,
+      hasMorePending: false,
+      hadSnapshotReset: false,
+      sourceReadyOrDeletedChanged: false,
+    }),
+    runReview: async () => {
+      sawReviewEscalate = true
+      return { protocolBlocked: false, conflictCount: 0, syncedCommandCount: 0, needsCoreSync: true }
+    },
+  })
+
+  await assert.rejects(() => coord3.flushNow(['review']), SyncScopeChangedError)
+  await coord3.disposeAndWait()
+})
