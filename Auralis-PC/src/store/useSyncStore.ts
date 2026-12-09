@@ -4,7 +4,7 @@ import { useAuthStore } from '@/store/useAuthStore'
 import { usePomodoroStore } from '@/store/usePomodoroStore'
 import { useSyncApi } from '@/api/useSyncApi'
 import { autoSyncEnabled } from '@/services/desktopPreferences'
-import { completeUpload, createUploadIntent, uploadToObjectStorage } from '@/api/useAssetApi'
+import { completeUpload, createUploadIntent } from '@/api/useAssetApi'
 import {
   beginLocalDatabaseResetBarrier,
   getDocumentProcessingJobRepositoryForReset,
@@ -89,22 +89,9 @@ export interface SyncUpdatedEventDetail {
 }
 
 let offlineResetRuntimeHooks: OfflineResetRuntimeHooks = {}
-let activeRealtimeEventSyncListeners = 0
-
-export function hasActiveRealtimeEventSyncListener(): boolean {
-  return activeRealtimeEventSyncListeners > 0
-}
 
 export function attachOfflineResetRuntime(hooks: OfflineResetRuntimeHooks | null): void {
   offlineResetRuntimeHooks = hooks ?? {}
-}
-
-function encodeKeyPart(value: string): string {
-  return encodeURIComponent(value).replace(/%/g, '_')
-}
-
-function storage(): Storage | null {
-  return typeof window === 'undefined' ? null : window.localStorage
 }
 
 export function isOnline(): boolean {
@@ -112,19 +99,6 @@ export function isOnline(): boolean {
 }
 
 export { SyncOfflineError }
-
-export const getClientId = (): string => {
-  const authStore = useAuthStore()
-  const userId = authStore.user?.id ?? 'anonymous'
-  const serverDeviceId = authStore.serverDeviceId ?? 'browser'
-  const key = `auralis:v2:${encodeKeyPart(userId)}:${encodeKeyPart(serverDeviceId)}:client-id`
-  const local = storage()
-  const existing = local?.getItem(key)
-  if (existing) return existing
-  const generated = globalThis.crypto?.randomUUID?.() ?? `pc_${Date.now()}_${Math.random().toString(36).slice(2)}`
-  local?.setItem(key, generated)
-  return generated
-}
 
 export const useSyncStore = defineStore('sync', () => {
   const cursor = ref<string | null>(null)
@@ -226,7 +200,6 @@ export const useSyncStore = defineStore('sync', () => {
             draftService,
             api: {
               createUploadIntent: (data) => createUploadIntent(data, runtime.scopeTicket),
-              uploadToObjectStorage,
               completeUpload: (assetId) => completeUpload(assetId, runtime.scopeTicket),
             },
             onWakeup: () => {
@@ -432,8 +405,6 @@ export const useSyncStore = defineStore('sync', () => {
           return { protocolBlocked: false, conflictCount: 0, syncedCommandCount: 0, needsCoreSync: false }
         }
         const { ReviewSyncService } = await import('@/services/reviewSyncService')
-        const { localDb } = await import('@/services/localDb')
-        await localDb.init()
         if (!runtime.isCurrent()) throw new SyncScopeChangedError()
         if (!context.canContinue()) {
           return { protocolBlocked: false, conflictCount: 0, syncedCommandCount: 0, needsCoreSync: false }
@@ -595,34 +566,9 @@ export const useSyncStore = defineStore('sync', () => {
     { flush: 'sync' },
   )
 
-  const overviewRealtimeHandler = (event: Event): void => {
-    const detail = (event as CustomEvent<unknown>).detail
-    if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return
-    const record = detail as Record<string, unknown>
-    const type = record.type
-    if (typeof type !== 'string' || !type) return
-    const hasOwnerFields = record.userId !== undefined || record.deviceId !== undefined || record.sessionId !== undefined
-    if (hasOwnerFields) {
-      const runtime = ensureActiveRuntime()
-      if (!runtime || !runtime.isCurrent()) return
-      if (
-        record.userId !== runtime.identity.userId
-        || record.deviceId !== runtime.identity.serverDeviceId
-        || record.sessionId !== runtime.identity.sessionId
-      ) {
-        return
-      }
-    }
-    requestRealtimeEventSync(detail as RealtimeEvent)
-  }
-
   const overviewOnlineHandler = (): void => { requestBackgroundSync('online') }
   let unsubscribeOverviewIntent: (() => void) | null = null
-  let hasRealtimeWindowListener = false
   if (typeof window !== 'undefined') {
-    window.addEventListener('auralis-realtime-event', overviewRealtimeHandler)
-    activeRealtimeEventSyncListeners += 1
-    hasRealtimeWindowListener = true
     window.addEventListener('online', overviewOnlineHandler)
     unsubscribeOverviewIntent = subscribeOverviewIntentCreated(
       window,
@@ -662,10 +608,20 @@ export const useSyncStore = defineStore('sync', () => {
     runtime?.getSyncCoordinator()?.requestBackgroundSync(reason, channels, options)
   }
 
-  function requestRealtimeEventSync(event?: RealtimeEvent | null): void {
+  function requestRealtimeEventSync(event?: (RealtimeEvent & { userId?: string; deviceId?: string; sessionId?: string }) | null): void {
     if (!authStore.isAuthenticated || !autoSyncEnabled.value) return
     const runtime = ensureActiveRuntime()
-    runtime?.getSyncCoordinator()?.handleRealtimeEvent(event)
+    if (!runtime || !runtime.isCurrent()) return
+    if (event && (event.userId !== undefined || event.deviceId !== undefined || event.sessionId !== undefined)) {
+      if (
+        event.userId !== runtime.identity.userId
+        || event.deviceId !== runtime.identity.serverDeviceId
+        || event.sessionId !== runtime.identity.sessionId
+      ) {
+        return
+      }
+    }
+    runtime.getSyncCoordinator()?.handleRealtimeEvent(event)
   }
 
   async function resetOfflineData(): Promise<void> {
@@ -688,23 +644,25 @@ export const useSyncStore = defineStore('sync', () => {
 
     const resetKey = scopeIdentityKey(userId, serverDeviceId, sessionId)
     resettingScopes.add(resetKey)
-    const releaseDbResetBarrier = beginLocalDatabaseResetBarrier(userId, serverDeviceId)
     activeRuntime = null
     clearProjectedState()
     bumpLocalAssetResetEpoch(userId, serverDeviceId)
     clearLocalAssetQueueRefs()
 
+    let releaseDbResetBarrier: (() => void) | null = null
     let restartDocumentRuntime: (() => Promise<void>) | null = null
     let shouldRestartBeforeReturn = true
+    let resetCompleted = false
     try {
+      resetOverviewScopeLifecycle(userId, serverDeviceId)
+      restartDocumentRuntime = (await offlineResetRuntimeHooks.stopForReset?.({ userId, serverDeviceId, sessionId })) ?? null
+      if (!isResetCurrent()) return
+
+      releaseDbResetBarrier = beginLocalDatabaseResetBarrier(userId, serverDeviceId)
       await deactivatePcSessionRuntime('reset')
       if (!isResetCurrent()) return
 
       await releaseLocalAssetSyncQueueAndWait(userId, serverDeviceId)
-      if (!isResetCurrent()) return
-
-      resetOverviewScopeLifecycle(userId, serverDeviceId)
-      restartDocumentRuntime = (await offlineResetRuntimeHooks.stopForReset?.({ userId, serverDeviceId, sessionId })) ?? null
       if (!isResetCurrent()) return
 
       await usePomodoroStore().resetLocalState().catch(() => undefined)
@@ -775,18 +733,10 @@ export const useSyncStore = defineStore('sync', () => {
       resetOverviewScopeLifecycle(userId, serverDeviceId)
       clearProjectedState()
       resetRequired.value = true
-
-      publishProjectionChange({
-        origin: 'reset',
-        resourceTypes: new Set(['SUBJECT', 'SOURCE', 'KNOWLEDGE_BLOCK', 'TASK', 'NOTE', 'ASSET', 'REVIEW_STATE', 'STATS']),
-      })
-      publishUpdated({
-        resourceTypes: ['SUBJECT', 'SOURCE', 'KNOWLEDGE_BLOCK', 'TASK', 'NOTE', 'ASSET', 'REVIEW_STATE', 'STATS'],
-        hadSnapshotReset: true,
-      })
       shouldRestartBeforeReturn = false
+      resetCompleted = true
     } finally {
-      releaseDbResetBarrier()
+      releaseDbResetBarrier?.()
       resettingScopes.delete(resetKey)
       if (isResetCurrent() && !getActivePcSessionRuntime()) {
         const reactivated = activateCurrentAuthRuntime()
@@ -797,6 +747,16 @@ export const useSyncStore = defineStore('sync', () => {
       if (shouldRestartBeforeReturn && isResetCurrent() && restartDocumentRuntime) {
         void restartDocumentRuntime().catch((error) => console.warn('[useSyncStore] document runtime restart failed', error))
       }
+    }
+    if (resetCompleted && isResetCurrent()) {
+      publishProjectionChange({
+        origin: 'reset',
+        resourceTypes: new Set(['SUBJECT', 'SOURCE', 'KNOWLEDGE_BLOCK', 'TASK', 'NOTE', 'ASSET', 'REVIEW_STATE', 'STATS']),
+      })
+      publishUpdated({
+        resourceTypes: ['SUBJECT', 'SOURCE', 'KNOWLEDGE_BLOCK', 'TASK', 'NOTE', 'ASSET', 'REVIEW_STATE', 'STATS'],
+        hadSnapshotReset: true,
+      })
     }
     try {
       if (isResetCurrent() && isOnline() && getActivePcSessionRuntime()?.isCurrent()) {
@@ -817,11 +777,6 @@ export const useSyncStore = defineStore('sync', () => {
     clearLocalAssetQueueRefs()
     void deactivatePcSessionRuntimeIfCurrent(disposedRuntime, 'unmount').catch(() => undefined)
     if (typeof window !== 'undefined') {
-      window.removeEventListener('auralis-realtime-event', overviewRealtimeHandler)
-      if (hasRealtimeWindowListener) {
-        hasRealtimeWindowListener = false
-        activeRealtimeEventSyncListeners = Math.max(0, activeRealtimeEventSyncListeners - 1)
-      }
       window.removeEventListener('online', overviewOnlineHandler)
     }
     unsubscribeOverviewIntent?.()

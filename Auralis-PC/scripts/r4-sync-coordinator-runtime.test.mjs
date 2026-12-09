@@ -174,15 +174,13 @@ test('FOCUS_UPDATED realtime event triggers ONLY GET /api/focus-sessions without
   const syncStore = useSyncStore()
   t.mock.timers.enable({ apis: ['setTimeout'] })
 
-  fakeWindow.dispatchEvent(new CustomEvent('auralis-realtime-event', {
-    detail: {
-      type: 'FOCUS_UPDATED',
-      resourceType: 'FOCUS_SESSION',
-      resourceId: 'srv-focus-only-1',
-      cursor: '3',
-      occurredAt: '2026-12-09T01:25:01.000Z',
-    },
-  }))
+  syncStore.requestRealtimeEventSync({
+    type: 'FOCUS_UPDATED',
+    resourceType: 'FOCUS_SESSION',
+    resourceId: 'srv-focus-only-1',
+    cursor: '3',
+    occurredAt: '2026-12-09T01:25:01.000Z',
+  })
 
   t.mock.timers.tick(500)
   for (let i = 0; i < 40 && (syncStore.isSyncing || requests.length === 0); i += 1) {
@@ -828,9 +826,13 @@ test('resetOfflineData active-reset barrier blocks mid-wipe same-session reactiv
   assert.equal(pcSessionRuntimeManager.getCurrent(), null, 'runtime must stay deactivated during active reset')
 
   fakeWindow.dispatchEvent(new Event('online'))
-  fakeWindow.dispatchEvent(new CustomEvent('auralis-realtime-event', {
-    detail: { type: 'FOCUS_UPDATED', resourceType: 'FOCUS_SESSION', resourceId: 'f-1', cursor: '1', occurredAt: '2026-12-09T05:00:00.000Z' },
-  }))
+  syncStore.requestRealtimeEventSync({
+    type: 'FOCUS_UPDATED',
+    resourceType: 'FOCUS_SESSION',
+    resourceId: 'f-1',
+    cursor: '1',
+    occurredAt: '2026-12-09T05:00:00.000Z',
+  })
   syncStore.requestBackgroundSync('write', ['core'])
   await syncStore.flushNow()
   t.mock.timers.tick(500)

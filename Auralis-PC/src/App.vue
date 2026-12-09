@@ -66,6 +66,7 @@ import { useKnowledgeStore } from '@/store/useKnowledgeStore'
 import { useNoteStore } from '@/store/useNoteStore'
 import { usePomodoroStore } from '@/store/usePomodoroStore'
 import { preloadAuthenticatedRoutes } from '@/router/routePreload'
+import { ALL_SYNC_CHANNELS } from '@/services/localCore'
 import { runStartupBootstrap, type StartupBootstrapStage } from '@/services/startupBootstrap'
 import { realtimeController, type RealtimeStatus } from '@/services/realtimeController'
 import { projectConnectionStatus, type ConnectionProjection } from '@/services/connectionStatusProjection'
@@ -144,8 +145,8 @@ const startAuthenticatedRuntime = (): void => {
     isScopeCurrent,
     isOnline: () => browserOnline.value,
     isAutoSyncEnabled: () => autoSyncEnabled.value,
-    hydrateLocalData: hydrateStartupData,
-    syncCloudData: () => syncStore.flushBackground(),
+        hydrateLocalData: hydrateStartupData,
+    syncCloudData: () => syncStore.flushBackground(ALL_SYNC_CHANNELS),
     preloadRoutes: preloadAuthenticatedRoutes,
     onStageChange: (stage) => {
       if (isScopeCurrent()) {

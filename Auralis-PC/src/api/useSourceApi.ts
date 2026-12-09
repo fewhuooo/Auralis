@@ -1,4 +1,4 @@
-import request from './request.ts'
+import request, { buildScopedRequestConfig, type ScopedRequestOptions } from './request.ts'
 import type { components } from './generated/schema.ts'
 
 export type SourceView = components['schemas']['SourceResponse']
@@ -22,8 +22,8 @@ export type ParsedDocumentUploadIntentResponse = components['schemas']['ParsedDo
 export type ParsedDocumentCompleteResponse = components['schemas']['ParsedDocumentCompleteResponse']
 
 export const useSourceApi = {
-  get(id: string): Promise<SourceView> {
-    return request.get(`/api/sources/${encodeURIComponent(id)}`) as unknown as Promise<SourceView>
+  get(id: string, options?: ScopedRequestOptions): Promise<SourceView> {
+    return request.get(`/api/sources/${encodeURIComponent(id)}`, buildScopedRequestConfig(options)) as unknown as Promise<SourceView>
   },
   reingest(id: string, data: SourceVersionRequest): Promise<SourceView> {
     return request.post(`/api/sources/${encodeURIComponent(id)}/reingest`, data) as unknown as Promise<SourceView>
@@ -31,15 +31,23 @@ export const useSourceApi = {
   createParsedDocumentUploadIntent(
     sourceId: string,
     data: ParsedDocumentUploadIntentRequest,
+    options?: ScopedRequestOptions,
   ): Promise<ParsedDocumentUploadIntentResponse> {
     return request.post(
       `/api/sources/${encodeURIComponent(sourceId)}/parsed-documents/upload-intents`,
       data,
+      buildScopedRequestConfig(options),
     ) as unknown as Promise<ParsedDocumentUploadIntentResponse>
   },
-  completeParsedDocument(sourceId: string, parsedDocumentId: string): Promise<ParsedDocumentCompleteResponse> {
+  completeParsedDocument(
+    sourceId: string,
+    parsedDocumentId: string,
+    options?: ScopedRequestOptions,
+  ): Promise<ParsedDocumentCompleteResponse> {
     return request.post(
       `/api/sources/${encodeURIComponent(sourceId)}/parsed-documents/${encodeURIComponent(parsedDocumentId)}/complete`,
+      undefined,
+      buildScopedRequestConfig(options),
     ) as unknown as Promise<ParsedDocumentCompleteResponse>
   },
 }

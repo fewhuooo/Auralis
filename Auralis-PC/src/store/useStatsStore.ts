@@ -2,7 +2,7 @@ import { computed, onScopeDispose, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
 import { SyncScopeChangedError, type SyncRequestScopeTicket } from '@/api/request'
 import { useAuthStore } from '@/store/useAuthStore'
-import { LocalQueryService, type SubjectStatsView } from '@/services/localCore'
+import { LocalQueryService, SessionDatabaseFrozenError, type SubjectStatsView } from '@/services/localCore'
 import { type StatsOverviewModel } from '@/services/domainMappers'
 import { subscribeProjectionChange } from '@/services/localProjectionEvents'
 import { detectLocalIanaTimeZone } from '@/utils/statsMetrics'
@@ -359,6 +359,9 @@ export const useStatsStore = defineStore('stats', () => {
       weekly.value = { days: summary.weekly.days }
       hasLoadedDashboard = true
     } catch (error) {
+      if (error instanceof SessionDatabaseFrozenError || error instanceof SyncScopeChangedError) {
+        return
+      }
       if (isCurrent()) {
         lastError.value = error instanceof Error ? error.message : '统计数据加载失败'
       }

@@ -1,6 +1,5 @@
 import {
   createUploadIntent,
-  uploadToObjectStorage,
   completeUpload,
   type UploadIntentRequest,
   type UploadIntentResponse,
@@ -8,6 +7,7 @@ import {
 } from '@/api/useAssetApi'
 import { ApiProblemError } from '@/api/httpError'
 import { awaitWithPeriodicCancel, isTauriEnvironment, localAssetUploadCancel } from '@/api/tauri'
+import { SessionDatabaseFrozenError, SyncScopeChangedError } from '@/services/localCore'
 import type { LocalAssetRepository } from '@/services/localAssetRepository'
 import type { LocalAssetService } from '@/services/localAssetService'
 import type { LocalSourceDraftService } from '@/services/localSourceDraftService'
@@ -15,12 +15,6 @@ import type { LocalAssetSyncPhase } from '@/types/localAsset'
 
 export interface AssetSyncApi {
   createUploadIntent(data: UploadIntentRequest): Promise<UploadIntentResponse>
-  uploadToObjectStorage(
-    uploadUrl: string,
-    file: Blob | File,
-    headers?: Record<string, string>,
-    onProgress?: (percent: number) => void,
-  ): Promise<void>
   completeUpload(assetId: string): Promise<AssetView>
 }
 
@@ -123,13 +117,18 @@ class AssetDeleteFencedError extends Error {
 
 function isDisposedError(error: unknown): boolean {
   if (!error) return false
+  if (error instanceof SyncScopeChangedError || error instanceof SessionDatabaseFrozenError) {
+    return true
+  }
   if (typeof error === 'object' && 'code' in error) {
     const code = String((error as { code?: unknown }).code)
     if (
       code === 'QUEUE_DISPOSED' ||
       code === 'QUEUE_RELEASED_DURING_INIT' ||
       code === 'LOCAL_ASSET_QUEUE_DISPOSED' ||
-      code === 'LOCAL_ASSET_DELETE_FENCED'
+      code === 'LOCAL_ASSET_DELETE_FENCED' ||
+      code === 'SYNC_SCOPE_CHANGED' ||
+      code === 'SESSION_DATABASE_FROZEN'
     ) {
       return true
     }
@@ -140,7 +139,9 @@ function isDisposedError(error: unknown): boolean {
       error.message === 'QUEUE_RELEASED_DURING_INIT' ||
       error.message === 'LOCAL_ASSET_QUEUE_DISPOSED' ||
       error.message === 'LOCAL_SOURCE_DRAFT_INTERRUPTED' ||
-      error.message === 'LOCAL_ASSET_DELETE_FENCED'
+      error.message === 'LOCAL_ASSET_DELETE_FENCED' ||
+      error.message === 'SYNC_SCOPE_CHANGED' ||
+      error.message === 'SESSION_DATABASE_FROZEN'
     ) {
       return true
     }
@@ -180,7 +181,6 @@ export class LocalAssetSyncQueue {
     this.draftService = options.draftService
     this.api = options.api ?? {
       createUploadIntent,
-      uploadToObjectStorage,
       completeUpload,
     }
     this.onWakeup = options.onWakeup
@@ -512,17 +512,6 @@ export async function getOrCreateLocalAssetSyncQueue(options: LocalAssetSyncQueu
 
   queueInitPromises.set(key, initPromise)
   return initPromise
-}
-
-export function releaseLocalAssetSyncQueue(userId: string, serverDeviceId: string): void {
-  const key = `${userId}:${serverDeviceId}`
-  const instance = queueCache.get(key)
-  if (instance) {
-    instance.dispose()
-    queueCache.delete(key)
-  }
-  queueInitPromises.delete(key)
-  queueInitTokens.delete(key)
 }
 
 export async function releaseLocalAssetSyncQueueAndWait(userId: string, serverDeviceId: string): Promise<void> {

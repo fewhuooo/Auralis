@@ -1,6 +1,7 @@
 import { onScopeDispose, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
 import { getDownloadUrl, type AssetView } from '@/api/useAssetApi'
+import type { ScopedRequestOptions } from '@/api/request'
 import { useAuthStore } from '@/store/useAuthStore'
 import { getLocalRepository, getLocalAssetRepository } from '@/services/localDb'
 import { mapAssetView, type AssetModel } from '@/services/domainMappers'
@@ -227,13 +228,13 @@ export const useAssetStore = defineStore('asset', () => {
     }
   }
 
-  async function downloadAssetInfo(assetId: string, owner = requireOwner()) {
+  async function downloadAssetInfo(assetId: string, owner = requireOwner(), requestOptions?: ScopedRequestOptions) {
     const localAssetRepo = await getLocalAssetRepository(owner.userId, owner.serverDeviceId)
     const localRecord = await localAssetRepo.getAssetFile(assetId)
       ?? await localAssetRepo.getAssetFileByServerId(assetId)
     assertOwner(owner)
 
-    const response = await getDownloadUrl(localRecord?.serverAssetId || assetId)
+    const response = await getDownloadUrl(localRecord?.serverAssetId || assetId, requestOptions)
     if (!response.url) throw new Error('Asset download response missing URL')
     if (!response.originalName || !response.mimeType) throw new Error('Asset download response missing file metadata')
     assertOwner(owner)
@@ -262,7 +263,7 @@ export const useAssetStore = defineStore('asset', () => {
 
   async function resolveSourceInput(
     assetId: string,
-    options?: { allowCloudFallbackOnCorruption?: boolean; signal?: AbortSignal },
+    options?: { allowCloudFallbackOnCorruption?: boolean; signal?: AbortSignal; scope?: ScopedRequestOptions },
   ): Promise<AssetInput> {
     const owner = requireOwner()
     const local = await resolveLocalFile(assetId, {
@@ -271,11 +272,20 @@ export const useAssetStore = defineStore('asset', () => {
     assertOwner(owner)
     if (local) return local
 
-    const { url, originalName, mimeType } = await downloadAssetInfo(assetId, owner)
+    const requestOptions: ScopedRequestOptions | undefined = options?.scope
+      ? options.scope
+      : options?.signal
+        ? { signal: options.signal }
+        : undefined
+    const { url, originalName, mimeType } = await downloadAssetInfo(assetId, owner, requestOptions)
     assertOwner(owner)
     const safeUrl = isSafeExternalHttpUrl(url)
     if (!safeUrl) throw new Error('ASSET_UNSAFE_DOWNLOAD_URL')
-    const response = await fetch(safeUrl, { signal: options?.signal }).catch((error: unknown) => {
+    const scopeSignal = options?.scope && 'signal' in options.scope ? options.scope.signal : undefined
+    const fetchSignal = options?.signal && scopeSignal && typeof AbortSignal !== 'undefined' && typeof AbortSignal.any === 'function'
+      ? AbortSignal.any([options.signal, scopeSignal])
+      : (options?.signal ?? scopeSignal)
+    const response = await fetch(safeUrl, { signal: fetchSignal }).catch((error: unknown) => {
       if (error instanceof Error && error.name === 'AbortError') throw error
       throw new Error('NETWORK_OFFLINE')
     })

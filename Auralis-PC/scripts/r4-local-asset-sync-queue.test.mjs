@@ -28,7 +28,7 @@ const { LocalAssetRepository } = await import('../src/services/localAssetReposit
 const { InMemoryLocalAssetAdapter } = await import('./helpers/inMemoryLocalAssetAdapter.mjs')
 const { LocalAssetService } = await import('../src/services/localAssetService.ts')
 const { LocalSourceDraftService } = await import('../src/services/localSourceDraftService.ts')
-const { LocalAssetSyncQueue, getOrCreateLocalAssetSyncQueue, releaseLocalAssetSyncQueue } = await import('../src/services/localAssetSyncQueue.ts')
+const { LocalAssetSyncQueue, getOrCreateLocalAssetSyncQueue, releaseLocalAssetSyncQueueAndWait } = await import('../src/services/localAssetSyncQueue.ts')
 
 async function seedActiveSubject(localRepo, subjectId) {
   await localRepo.upsert('SUBJECT', subjectId, { id: subjectId, name: subjectId, version: 1 }, {
@@ -137,7 +137,7 @@ test('LocalAssetSyncQueue: full pipeline uploads asset, maps serverAssetId, rele
     assert.equal(wakeupCount, 1, 'Wakeup should be triggered after draft release')
   } finally {
     queue?.dispose()
-    releaseLocalAssetSyncQueue('user-1', 'dev-1')
+    await releaseLocalAssetSyncQueueAndWait('user-1', 'dev-1')
     sqlite.close()
   }
 })
@@ -276,7 +276,7 @@ test('LocalAssetSyncQueue: replay handling when upload-intent returns uploadStat
     assert.equal(unresolved[0].payload.assetId, serverAssetId)
   } finally {
     queue?.dispose()
-    releaseLocalAssetSyncQueue('user-1', 'dev-1')
+    await releaseLocalAssetSyncQueueAndWait('user-1', 'dev-1')
     sqlite.close()
   }
 })
@@ -333,7 +333,7 @@ test('LocalAssetSyncQueue: network failure applies bounded backoff without affec
     assert.equal(assetFile.state, 'READY_LOCAL', 'Local asset must remain available despite cloud sync failure')
   } finally {
     queue?.dispose()
-    releaseLocalAssetSyncQueue('user-1', 'dev-1')
+    await releaseLocalAssetSyncQueueAndWait('user-1', 'dev-1')
     sqlite.close()
   }
 })
@@ -510,7 +510,7 @@ test('LocalAssetSyncQueue: recoverInflightJobs resets interrupted jobs to PENDIN
     assert.equal(recoveredJob.phase, 'PENDING')
   } finally {
     queue?.dispose()
-    releaseLocalAssetSyncQueue('user-1', 'dev-1')
+    await releaseLocalAssetSyncQueueAndWait('user-1', 'dev-1')
     sqlite.close()
   }
 })
@@ -548,7 +548,7 @@ test('LocalAssetSyncQueue: native invoke receipt mismatch aborts upload and sche
     assert.ok(updatedJob.safeErrorDetail.includes('NATIVE_UPLOAD_RECEIPT_MISMATCH'))
   } finally {
     queue?.dispose()
-    releaseLocalAssetSyncQueue('user-1', 'dev-1')
+    await releaseLocalAssetSyncQueueAndWait('user-1', 'dev-1')
     sqlite.close()
   }
 })
@@ -612,7 +612,7 @@ test('LocalAssetSyncQueue: native retryable/expired errors are correctly classif
 
   } finally {
     queue?.dispose()
-    releaseLocalAssetSyncQueue('user-1', 'dev-1')
+    await releaseLocalAssetSyncQueueAndWait('user-1', 'dev-1')
     sqlite.close()
   }
 })
@@ -648,7 +648,7 @@ test('getOrCreateLocalAssetSyncQueue: init failure is retryable, release-during-
     assert.equal(recoverCount, 2)
     assert.ok(q1)
 
-    releaseLocalAssetSyncQueue('user-2', 'dev-2')
+    await releaseLocalAssetSyncQueueAndWait('user-2', 'dev-2')
 
     let resolveRecover
     let recoverPromise = new Promise(r => { resolveRecover = r })
@@ -664,9 +664,10 @@ test('getOrCreateLocalAssetSyncQueue: init failure is retryable, release-during-
 
     const initPromise = getOrCreateLocalAssetSyncQueue(options)
 
-    releaseLocalAssetSyncQueue('user-3', 'dev-3')
+    const releasePromise = releaseLocalAssetSyncQueueAndWait('user-3', 'dev-3')
 
     resolveRecover()
+    await releasePromise
 
     await assert.rejects(
       initPromise,
@@ -677,8 +678,8 @@ test('getOrCreateLocalAssetSyncQueue: init failure is retryable, release-during-
     const q2 = await getOrCreateLocalAssetSyncQueue(options)
     assert.ok(q2)
   } finally {
-    releaseLocalAssetSyncQueue('user-2', 'dev-2')
-    releaseLocalAssetSyncQueue('user-3', 'dev-3')
+    await releaseLocalAssetSyncQueueAndWait('user-2', 'dev-2')
+    await releaseLocalAssetSyncQueueAndWait('user-3', 'dev-3')
   }
 })
 
@@ -764,7 +765,7 @@ test('LocalAssetSyncQueue: dispose during createUploadIntent (with started barri
     assert.equal(releasedDrafts.length, 0, 'No draft should be released after dispose')
   } finally {
     queue?.dispose()
-    releaseLocalAssetSyncQueue('user-disp-1', 'dev-disp-1')
+    await releaseLocalAssetSyncQueueAndWait('user-disp-1', 'dev-disp-1')
     sqlite.close()
   }
 })
@@ -848,7 +849,7 @@ test('LocalAssetSyncQueue: dispose during native PUT uploadAssetToRemote (with s
     assert.equal(releasedDrafts.length, 0)
   } finally {
     queue?.dispose()
-    releaseLocalAssetSyncQueue('user-disp-2', 'dev-disp-2')
+    await releaseLocalAssetSyncQueueAndWait('user-disp-2', 'dev-disp-2')
     sqlite.close()
   }
 })
@@ -934,7 +935,7 @@ test('LocalAssetSyncQueue: dispose during completeUpload (with started barrier) 
     assert.equal(releasedDrafts.length, 0, 'No draft outbox mutation should be committed after dispose')
   } finally {
     queue?.dispose()
-    releaseLocalAssetSyncQueue('user-disp-3', 'dev-disp-3')
+    await releaseLocalAssetSyncQueueAndWait('user-disp-3', 'dev-disp-3')
     sqlite.close()
   }
 })
@@ -987,7 +988,7 @@ test('LocalAssetSyncQueue: dispose during catch block error handling prevents tr
     assert.equal(assetFile.state, 'READY_LOCAL', 'Asset must not be transitioned to SYNC_FAILED when disposed')
   } finally {
     queue?.dispose()
-    releaseLocalAssetSyncQueue('user-disp-4', 'dev-disp-4')
+    await releaseLocalAssetSyncQueueAndWait('user-disp-4', 'dev-disp-4')
     sqlite.close()
   }
 })
@@ -1030,7 +1031,7 @@ test('LocalAssetSyncQueue: retryNow early returns without action when disposed',
     assert.equal(updatedJob.nextRetryAt, futureTime, 'nextRetryAt must not be changed by retryNow when disposed')
   } finally {
     queue?.dispose()
-    releaseLocalAssetSyncQueue('user-disp-5', 'dev-disp-5')
+    await releaseLocalAssetSyncQueueAndWait('user-disp-5', 'dev-disp-5')
     sqlite.close()
   }
 })
@@ -1119,7 +1120,7 @@ test('LocalSourceDraftService: releaseDraftsForAsset handles mid-flight interrup
     const finalDraft = await draftService.getDraft(localSourceId)
     assert.equal(finalDraft.state, 'SYNCING')
   } finally {
-    releaseLocalAssetSyncQueue('user-draft-1', 'dev-draft-1')
+    await releaseLocalAssetSyncQueueAndWait('user-draft-1', 'dev-draft-1')
     sqlite.close()
   }
 })
@@ -1179,7 +1180,7 @@ test('LocalSourceDraftService: releaseDraftsForAsset detects mutation conflict/p
     const draftAfterConflict = await draftService.getDraft(localSourceId)
     assert.equal(draftAfterConflict.state, 'DRAFT', 'Draft must remain DRAFT on mutation conflict')
   } finally {
-    releaseLocalAssetSyncQueue('user-draft-2', 'dev-draft-2')
+    await releaseLocalAssetSyncQueueAndWait('user-draft-2', 'dev-draft-2')
     sqlite.close()
   }
 })
@@ -1216,7 +1217,7 @@ test('LocalAssetSyncQueue: missing asset metadata branch with dispose prevents c
     assert.notEqual(currentJob.phase, 'SYNCED', 'Job must not be marked complete if disposed during missing asset handling')
   } finally {
     queue?.dispose()
-    releaseLocalAssetSyncQueue('user-disp-6', 'dev-disp-6')
+    await releaseLocalAssetSyncQueueAndWait('user-disp-6', 'dev-disp-6')
     sqlite.close()
   }
 })
@@ -1249,7 +1250,7 @@ test('LocalAssetSyncQueue: online window event listener is registered in constru
     assert.equal(listeners.has('online'), false, 'online event listener must be removed on dispose')
   } finally {
     globalThis.window = previousWindow
-    releaseLocalAssetSyncQueue('u-win', 'd-win')
+    await releaseLocalAssetSyncQueueAndWait('u-win', 'd-win')
   }
 })
 

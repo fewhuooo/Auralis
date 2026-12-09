@@ -121,7 +121,25 @@ export const useKnowledgeStore = defineStore('knowledge', () => {
   }
 
   const unsubscribeProjection = subscribeProjectionChange((change) => {
-    if (!authStore.isAuthenticated || change.origin === 'knowledge') return
+    if (change.origin === 'knowledge') return
+    if (change.origin === 'reset') {
+      blockLoadSequence += 1
+      latestBlockLoadPromise = null
+      latestBlockLoadGeneration = null
+      recentBlocks.value = []
+      isLoading.value = false
+      lastError.value = null
+      knowledgeBlockConflicts.value = {}
+      pendingKnowledgeBlockUpdates.value = {}
+      if (authStore.isAuthenticated) {
+        const generation = authStore.loginGeneration
+        void loadLocalBlocks().catch((error) => {
+          if (authStore.loginGeneration === generation) console.warn('[Knowledge] Local projection refresh failed', error)
+        })
+      }
+      return
+    }
+    if (!authStore.isAuthenticated) return
     if (change.resourceTypes.has('KNOWLEDGE_BLOCK') || change.resourceTypes.has('SOURCE') || change.resourceTypes.has('SUBJECT')) {
       const generation = authStore.loginGeneration
       void loadLocalBlocks().catch((error) => {

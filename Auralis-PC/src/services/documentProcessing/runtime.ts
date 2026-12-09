@@ -10,7 +10,7 @@ import {
   ocrWarmup,
 } from '@/api/tauri'
 import { e2ee } from '@/api/e2ee'
-import { useSourceApi, type SourceView } from '@/api/useSourceApi'
+import { useSourceApi, type ParsedDocumentUploadIntentRequest, type SourceView } from '@/api/useSourceApi'
 import {
   getDocumentProcessingJobRepository,
   getOverviewRepository,
@@ -40,7 +40,7 @@ import { useDocumentProcessingStore } from '@/store/useDocumentProcessingStore'
 import { useSourceStore } from '@/store/useSourceStore'
 import { attachSubjectDeletionRuntime } from '@/services/subjectDeletionCoordinator'
 import { subscribeProjectionChange } from '@/services/localProjectionEvents'
-import { registerPcSessionExtensionFactory } from '@/services/sessionRuntime'
+import { pcSessionRuntimeManager, registerPcSessionExtensionFactory } from '@/services/sessionRuntime'
 import { useSyncStore } from '@/store/useSyncStore'
 import { attachOfflineResetRuntime } from '@/store/useSyncStore'
 import { useOverviewApi } from '@/api/useOverviewApi'
@@ -348,11 +348,11 @@ export class DocumentProcessingRuntime {
     const snap = this.snapshot
     const isActiveForScope = snap?.userId === scope.userId
       && snap.serverDeviceId === scope.serverDeviceId
-      && (expectedSessionId === undefined || snap.sessionId === undefined || snap.sessionId === expectedSessionId)
+      && (expectedSessionId === undefined || snap.sessionId == null || snap.sessionId === expectedSessionId)
     const isStartingForScope = Boolean(this.starting)
       && this.pendingScope?.userId === scope.userId
       && this.pendingScope?.serverDeviceId === scope.serverDeviceId
-      && (expectedSessionId === undefined || this.pendingScope.sessionId === undefined || this.pendingScope.sessionId === expectedSessionId)
+      && (expectedSessionId === undefined || this.pendingScope.sessionId == null || this.pendingScope.sessionId === expectedSessionId)
     if (!isActiveForScope && !isStartingForScope && this.key !== matchingKey) {
       return null
     }
@@ -533,10 +533,20 @@ export class DocumentProcessingRuntime {
       const assetStore = useAssetStore()
       const sourceStore = useSourceStore()
       const processingStore = useDocumentProcessingStore()
+      const currentScopeTicket = () => pcSessionRuntimeManager.getCurrentFor(userId, serverDeviceId, sessionId ?? undefined)?.scopeTicket
+      const scopedSourceGet = {
+        get: (sourceId: string) => useSourceApi.get(sourceId, currentScopeTicket()),
+      }
+      const scopedDocumentApi = {
+        createParsedDocumentUploadIntent: (sourceId: string, body: ParsedDocumentUploadIntentRequest) =>
+          useSourceApi.createParsedDocumentUploadIntent(sourceId, body, currentScopeTicket()),
+        completeParsedDocument: (sourceId: string, parsedDocumentId: string) =>
+          useSourceApi.completeParsedDocument(sourceId, parsedDocumentId, currentScopeTicket()),
+      }
       const overviewGeneration = new OverviewGenerationService({
         api: useOverviewApi,
         repository: overviewRepository,
-        sourceApi: useSourceApi,
+        sourceApi: scopedSourceGet,
         listReadyFiles: async () => (await repository.list())
           .filter((job) => job.phase === 'READY')
           .map((job) => ({ sourceId: job.sourceId, ingestionRevision: job.ingestionRevision })),
@@ -591,6 +601,7 @@ export class DocumentProcessingRuntime {
       })
       const upload = new ParsedDocumentUploadCoordinator({
         repository,
+        api: scopedDocumentApi,
         cancelPut: async (jobId) => {
           if (isTauriEnvironment()) await documentUploadCancel(jobId)
         },
@@ -600,14 +611,14 @@ export class DocumentProcessingRuntime {
       })
       const scheduler = new SourceJobScheduler({
         repository,
-        sourceApi: useSourceApi,
+        sourceApi: scopedSourceGet,
         upload,
         localDraftService,
         localParsedRepo,
         localAssetRepo,
         localParsedCoordinator,
         resolveLocalInput: (assetId) => assetStore.resolveLocalFile(assetId),
-        downloadAsset: (assetId) => assetStore.resolveSourceInput(assetId),
+        downloadAsset: (assetId) => assetStore.resolveSourceInput(assetId, { scope: currentScopeTicket() }),
         hashFile: sha256File,
         expectedAssetSha256: (assetId) => assetStore.getAssetSha256(assetId),
         prepareInput: async (job, _source, file) => {
@@ -660,6 +671,16 @@ export class DocumentProcessingRuntime {
         })),
       })
 
+      if (typeof window !== 'undefined') window.addEventListener('online', this.onlineHandler)
+      if (typeof window !== 'undefined') window.addEventListener('auralis-sync-updated', this.syncHandler)
+      this.unsubscribeProjection = subscribeProjectionChange((change) => {
+        if (change.origin !== 'reset') return
+        processingStore.resetLocalState()
+        if (this.isCurrentStart(generation, userId, serverDeviceId, sessionId)) {
+          void processingStore.refresh().catch(() => undefined)
+        }
+      })
+
       const warmup = await ocrWarmup().catch((error) => {
         console.warn('[DocumentRuntime] OCR warmup deferred', error)
         return null
@@ -678,18 +699,10 @@ export class DocumentProcessingRuntime {
         console.warn('[DocumentRuntime] source bootstrap deferred', error)
       })
       if (!this.isCurrentStart(generation, userId, serverDeviceId, sessionId)) return
-      await this.resumePending('RESUME_BOOTSTRAP')
-      if (!this.isCurrentStart(generation, userId, serverDeviceId, sessionId)) return
-
-      if (typeof window !== 'undefined') window.addEventListener('online', this.onlineHandler)
-      if (typeof window !== 'undefined') window.addEventListener('auralis-sync-updated', this.syncHandler)
-      this.unsubscribeProjection = subscribeProjectionChange((change) => {
-        if (change.origin !== 'reset') return
-        processingStore.resetLocalState()
-        if (this.isCurrentStart(generation, userId, serverDeviceId, sessionId)) {
-          void processingStore.refresh().catch(() => undefined)
-        }
+      await this.resumePending('RESUME_BOOTSTRAP').catch((error) => {
+        console.warn('[DocumentRuntime] bootstrap resume deferred', error)
       })
+      if (!this.isCurrentStart(generation, userId, serverDeviceId, sessionId)) return
     } finally {
       if (this.lifecycleGeneration === generation && !this.snapshot) {
         this.pendingScope = null

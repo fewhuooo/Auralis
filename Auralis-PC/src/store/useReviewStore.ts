@@ -1379,6 +1379,7 @@ export const useReviewStore = defineStore('review', () => {
       origin: 'review',
       subjectId,
     })
+    useSyncStore().requestBackgroundSync('write', ['review'])
   }
 
   return {

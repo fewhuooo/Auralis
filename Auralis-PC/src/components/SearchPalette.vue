@@ -65,6 +65,7 @@ import { IconBooks, IconChecklist, IconFileText, IconHexagon, IconNotes, IconSea
 import { t, type Message } from '@/i18n'
 import { useAuthStore } from '@/store/useAuthStore'
 import type { LocalSearchResourceType } from '@/services/localCore'
+import { subscribeProjectionChange } from '@/services/localProjectionEvents'
 import {
   GLOBAL_SEARCH_TYPE_ORDER,
   resolveGlobalSearchRoute,
@@ -208,7 +209,8 @@ watch([query, isVisible], ([value, visible], _, onCleanup) => {
     return
   }
   const userId = authStore.user?.id
-  if (!userId) {
+  const serverDeviceId = authStore.serverDeviceId
+  if (!userId || !serverDeviceId) {
     searchResults.value = []
     isSearching.value = false
     return
@@ -217,7 +219,7 @@ watch([query, isVisible], ([value, visible], _, onCleanup) => {
   let active = true
   const searchTimeout = setTimeout(async () => {
     try {
-      const items = await searchGlobalLocal(userId, value)
+      const items = await searchGlobalLocal(userId, value, { serverDeviceId })
       if (!active || !canSearch.value) return
       searchResults.value = items
     } catch (error) {
@@ -296,12 +298,22 @@ const openEvent = () => {
   open()
 }
 
+let unsubscribeProjection: (() => void) | null = null
+
 onMounted(() => {
   window.addEventListener('keydown', handleKeydown)
   window.addEventListener('open-search-palette', openEvent)
+  unsubscribeProjection = subscribeProjectionChange((change) => {
+    if (change.origin !== 'reset') return
+    searchResults.value = []
+    selectedIndex.value = -1
+    isSearching.value = false
+  })
 })
 
 onUnmounted(() => {
+  unsubscribeProjection?.()
+  unsubscribeProjection = null
   window.removeEventListener('keydown', handleKeydown)
   window.removeEventListener('open-search-palette', openEvent)
 })

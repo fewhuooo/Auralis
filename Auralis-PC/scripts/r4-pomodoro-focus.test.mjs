@@ -915,9 +915,13 @@ test('pullRemoteSessions syncs cross-device focus sessions (Option A), advances 
   const repo = await getFocusSessionRepository('focus-pull-user', 'dev-pc')
 
   // Dispatch real FOCUS_UPDATED realtime event and verify debounced background sync pulls cross-device sessions cleanly.
-  fakeWindow.dispatchEvent(new CustomEvent('auralis-realtime-event', {
-    detail: { type: 'FOCUS_UPDATED', resourceType: 'FOCUS_SESSION', resourceId: 'remote-session-1' },
-  }))
+  syncStore.requestRealtimeEventSync({
+    type: 'FOCUS_UPDATED',
+    resourceType: 'FOCUS_SESSION',
+    resourceId: 'remote-session-1',
+    cursor: '1',
+    occurredAt: new Date().toISOString(),
+  })
 
   // Wait for both realtime-triggered background sync and the syncStore idle cycle to settle.
   const deadline = Date.now() + 2500

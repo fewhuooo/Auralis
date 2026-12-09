@@ -72,9 +72,10 @@ test('the search palette accepts only current results after debounce, supports t
   const scope = effectScope()
   const search = scope.run(() => setupComponent(searchPalette, {}, {
     '@/store/useAuthStore': {
-      useAuthStore: () => ({ isAuthenticated: true, loginGeneration: Symbol(), user: { id: 'user-1' } }),
+      useAuthStore: () => ({ isAuthenticated: true, loginGeneration: Symbol(), user: { id: 'user-1' }, serverDeviceId: 'dev-1' }),
     },
     '@/services/localCore': {},
+    '@/services/localProjectionEvents': { subscribeProjectionChange: () => () => {} },
     '@/services/globalSearch': {
       GLOBAL_SEARCH_TYPE_ORDER,
       resolveGlobalSearchRoute,
@@ -229,6 +230,7 @@ test('the palette searches all 5 local SQLite tables and discards reads from a r
   const createPalette = () => scope.run(() => setupComponent(searchPalette, {}, {
     '@/store/useAuthStore': { useAuthStore },
     '@/services/localCore': {},
+    '@/services/localProjectionEvents': { subscribeProjectionChange: () => () => {} },
     '@/services/globalSearch': globalSearch,
     '@tabler/icons-vue': stubIcons,
     'vue-router': { useRouter: () => ({ push: assert.fail }) },

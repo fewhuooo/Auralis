@@ -2905,8 +2905,8 @@ test('useSyncStore.resetOfflineData cancels/awaits in-flight sync cycle, wipes d
     assert.equal(pomodoroStore.isRunning, false);
     assert.equal(pomodoroStore.runtime.activeSession, null);
   } finally {
-    const { releaseLocalAssetSyncQueue } = await import('../src/services/localAssetSyncQueue.ts');
-    if (userId && deviceId) releaseLocalAssetSyncQueue(userId, deviceId);
+    const { releaseLocalAssetSyncQueueAndWait } = await import('../src/services/localAssetSyncQueue.ts');
+    if (userId && deviceId) await releaseLocalAssetSyncQueueAndWait(userId, deviceId);
     disposePinia(pinia);
   }
 });
@@ -2929,8 +2929,8 @@ test('useSyncStore.resetOfflineData restores activeSyncScope and clears isSyncin
   const pinia = createPinia();
 
   t.after(async () => {
-    const { releaseLocalAssetSyncQueue } = await import('../src/services/localAssetSyncQueue.ts');
-    if (userId && deviceId) releaseLocalAssetSyncQueue(userId, deviceId);
+    const { releaseLocalAssetSyncQueueAndWait } = await import('../src/services/localAssetSyncQueue.ts');
+    if (userId && deviceId) await releaseLocalAssetSyncQueueAndWait(userId, deviceId);
     LocalRepository.prototype.resetOfflineStorage = originalResetOfflineStorage;
     activeRequestAdapter = originalAdapter;
     disposePinia(pinia);
@@ -3021,8 +3021,8 @@ test('useSyncStore.resetOfflineData drains in-flight Pomodoro remote pull before
   const pinia = createPinia();
 
   t.after(async () => {
-    const { releaseLocalAssetSyncQueue } = await import('../src/services/localAssetSyncQueue.ts');
-    if (userId && deviceId) releaseLocalAssetSyncQueue(userId, deviceId);
+    const { releaseLocalAssetSyncQueueAndWait } = await import('../src/services/localAssetSyncQueue.ts');
+    if (userId && deviceId) await releaseLocalAssetSyncQueueAndWait(userId, deviceId);
     activeRequestAdapter = originalAdapter;
     disposePinia(pinia);
     if (originalStorageDesc) Object.defineProperty(globalThis, 'localStorage', originalStorageDesc);
@@ -4157,7 +4157,7 @@ test('useSyncStore.getAssetQueue reconciles native assets when isTauriEnvironmen
   const { createPinia, disposePinia, setActivePinia } = await import('pinia');
   const { useAuthStore } = await import('../src/store/useAuthStore.ts');
   const { useSyncStore } = await import('../src/store/useSyncStore.ts');
-  const { releaseLocalAssetSyncQueue } = await import('../src/services/localAssetSyncQueue.ts');
+  const { releaseLocalAssetSyncQueueAndWait } = await import('../src/services/localAssetSyncQueue.ts');
   const { getLocalAssetRepository, getLocalRepository } = await import('../src/services/localDb.ts');
 
   const pinia = createPinia();
@@ -4173,9 +4173,9 @@ test('useSyncStore.getAssetQueue reconciles native assets when isTauriEnvironmen
   const userB = `tauri-reconcile-user-${suffix}`;
   const devB = `tauri-reconcile-dev-${suffix}`;
 
-  t.after(() => {
-    releaseLocalAssetSyncQueue(userA, devA);
-    releaseLocalAssetSyncQueue(userB, devB);
+  t.after(async () => {
+    await releaseLocalAssetSyncQueueAndWait(userA, devA);
+    await releaseLocalAssetSyncQueueAndWait(userB, devB);
     activeRequestAdapter = originalAdapter;
     disposePinia(pinia);
     if (originalWindowDesc) Object.defineProperty(globalThis, 'window', originalWindowDesc);
@@ -4336,7 +4336,7 @@ test('useSyncStore.resetOfflineData stops before resetOfflineStorage and skips s
   const { LocalRepository } = await import('../src/services/localRepository.ts');
   const { LocalParsedDocumentRepository } = await import('../src/services/localParsedDocumentRepository.ts');
   const { getLocalRepository, localDb } = await import('../src/services/localDb.ts');
-  const { releaseLocalAssetSyncQueue } = await import('../src/services/localAssetSyncQueue.ts');
+  const { releaseLocalAssetSyncQueueAndWait } = await import('../src/services/localAssetSyncQueue.ts');
 
   const pinia = createPinia();
   const storageMap = new Map();
@@ -4354,14 +4354,14 @@ test('useSyncStore.resetOfflineData stops before resetOfflineStorage and skips s
   const userB = `reset-race-b-${suffix}`;
   const devB = `reset-dev-b-${suffix}`;
 
-  t.after(() => {
+  t.after(async () => {
     localDb.init = originalDbInit;
     LocalParsedDocumentRepository.prototype.listAll = originalListAll;
     LocalRepository.prototype.getSyncState = originalGetSyncState;
     LocalRepository.prototype.resetOfflineStorage = originalResetOfflineStorage;
     activeRequestAdapter = originalAdapter;
-    releaseLocalAssetSyncQueue(userA, devA);
-    releaseLocalAssetSyncQueue(userB, devB);
+    await releaseLocalAssetSyncQueueAndWait(userA, devA);
+    await releaseLocalAssetSyncQueueAndWait(userB, devB);
     disposePinia(pinia);
     if (originalStorageDesc) Object.defineProperty(globalThis, 'localStorage', originalStorageDesc);
     else delete globalThis.localStorage;

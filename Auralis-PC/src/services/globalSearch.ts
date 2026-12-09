@@ -27,12 +27,21 @@ export interface GlobalSearchRouteTarget {
 export async function searchGlobalLocal(
   userId: string,
   query: string,
-  database?: LocalSqlDatabase,
+  databaseOrOptions?: LocalSqlDatabase | { database?: LocalSqlDatabase; serverDeviceId?: string },
 ): Promise<GlobalSearchItem[]> {
   const normalized = query.trim()
   if (!userId || !normalized) return []
 
-  const db = database ?? await (await import('./localDb.ts')).localDb.init()
+  const options = databaseOrOptions && typeof (databaseOrOptions as LocalSqlDatabase).select === 'function'
+    ? { database: databaseOrOptions as LocalSqlDatabase }
+    : (databaseOrOptions as { database?: LocalSqlDatabase; serverDeviceId?: string } | undefined)
+  let db = options?.database
+  if (!db) {
+    if (!options?.serverDeviceId) return []
+    const { getScopedSqlDatabase, localDb } = await import('./localDb.ts')
+    await localDb.init()
+    db = getScopedSqlDatabase(userId, options.serverDeviceId)
+  }
   const queryService = new LocalQueryService(db)
 
   const rawItems = (await Promise.all(

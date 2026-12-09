@@ -2736,9 +2736,9 @@ test('a durable local review wakes the current SyncStore scheduler and online re
     return oldClearTimeout(handle)
   }
   try {
-    window.dispatchEvent(new CustomEvent('auralis-realtime-event', { detail: {
+    syncStore.requestRealtimeEventSync({
       type: 'REVIEW_UPDATED', userId: 'other-user', deviceId, sessionId,
-    } }))
+    })
     assert.equal(scheduled.length, 0, 'a stale owner event cannot wake the active session')
 
     reviewStore.startLifecycleRound({ subjectId: subject.id, knowledgeBlocks: [{ id: block.id, version: 1 }], groupSize: 5 })
@@ -2757,7 +2757,6 @@ test('a durable local review wakes the current SyncStore scheduler and online re
     globalThis.clearTimeout = oldClearTimeout
     if (priorNavigator) Object.defineProperty(globalThis, 'navigator', priorNavigator)
     else delete globalThis.navigator
-    windowListeners.delete('auralis-realtime-event')
     windowListeners.delete('online')
     windowListeners.delete('auralis-sync-updated')
   }
@@ -3029,7 +3028,6 @@ test('force-ending during the local review commit preserves the completed atomic
     globalThis.clearTimeout = oldClearTimeout
     if (priorNavigator) Object.defineProperty(globalThis, 'navigator', priorNavigator)
     else delete globalThis.navigator
-    windowListeners.delete('auralis-realtime-event')
     windowListeners.delete('online')
     windowListeners.delete('auralis-sync-updated')
   }

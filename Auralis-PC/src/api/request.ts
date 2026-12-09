@@ -34,6 +34,24 @@ export interface SyncScopedAxiosRequestConfig extends AxiosRequestConfig {
   __auralisSyncScope?: SyncRequestScopeTicket;
 }
 
+export type ScopedRequestOptions = SyncRequestScopeTicket | {
+  scope?: SyncRequestScopeTicket;
+  signal?: AbortSignal;
+};
+
+export function buildScopedRequestConfig(
+  options?: ScopedRequestOptions,
+): SyncScopedAxiosRequestConfig | undefined {
+  if (!options) return undefined;
+  if ('isCurrent' in options) {
+    return { __auralisSyncScope: options };
+  }
+  const config: SyncScopedAxiosRequestConfig = {};
+  if (options.scope) config.__auralisSyncScope = options.scope;
+  if (options.signal) config.signal = options.signal;
+  return Object.keys(config).length > 0 ? config : undefined;
+}
+
 interface RefreshFlight {
   promise: Promise<string>
   scopes: Set<SyncRequestScopeTicket>
@@ -205,6 +223,32 @@ export function refreshAccessToken(scope?: SyncRequestScopeTicket): Promise<stri
   return refreshInSession(captureAuthSession(useAuthStore()), scope)
 }
 
+function awaitRefreshWithScopeAbort(
+  promise: Promise<string>,
+  scope: SyncRequestScopeTicket | undefined,
+): Promise<string> {
+  const signal = scope?.signal
+  if (!signal) return promise
+  if (signal.aborted) return Promise.reject(new SyncScopeChangedError())
+  return new Promise<string>((resolve, reject) => {
+    const onAbort = () => {
+      signal.removeEventListener('abort', onAbort)
+      reject(new SyncScopeChangedError())
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(
+      (token) => {
+        signal.removeEventListener('abort', onAbort)
+        resolve(token)
+      },
+      (error) => {
+        signal.removeEventListener('abort', onAbort)
+        reject(error)
+      },
+    )
+  })
+}
+
 export function refreshInSession(
   session: AuthRequestSession,
   scope?: SyncRequestScopeTicket,
@@ -229,7 +273,7 @@ export function refreshInSession(
   if (forLogout) flight.forLogout = true
   refreshFlights.set(session.generation, flight)
 
-  return flight.promise.then(
+  return awaitRefreshWithScopeAbort(flight.promise, scope).then(
     (token) => {
       if (!isSessionCurrent()) throw new SyncScopeChangedError()
       return token
@@ -297,6 +341,9 @@ function createResponseInterceptor(instance: AxiosInstance): void {
         return instance.request(originalRequest)
       }
 
+      if (axios.isCancel(error) || error.code === 'ERR_CANCELED') {
+        throw error
+      }
       throw createApiProblemError(error)
     },
   )

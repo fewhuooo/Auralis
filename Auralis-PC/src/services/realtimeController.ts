@@ -29,15 +29,7 @@ async function defaultRequestTicket(): Promise<TicketResponseLike> {
 
 async function requestStoreSync(event?: RealtimeEvent): Promise<void> {
   try {
-    const { useSyncStore, hasActiveRealtimeEventSyncListener } = await import('../store/useSyncStore.ts')
-    if (
-      event !== undefined
-      && typeof window !== 'undefined'
-      && typeof window.dispatchEvent === 'function'
-      && hasActiveRealtimeEventSyncListener()
-    ) {
-      return
-    }
+    const { useSyncStore } = await import('../store/useSyncStore.ts')
     const syncStore = useSyncStore()
     if (event && typeof syncStore.requestRealtimeEventSync === 'function') {
       syncStore.requestRealtimeEventSync(event)
@@ -71,16 +63,7 @@ export class RealtimeController extends CoreRealtimeController {
           }
         }
       },
-      onEvent: (realtimeEvent) => {
-        customOnEvent?.(realtimeEvent)
-        if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
-          try {
-            window.dispatchEvent(new CustomEvent('auralis-realtime-event', { detail: realtimeEvent }))
-          } catch {
-            // Ignore event dispatch errors
-          }
-        }
-      },
+      onEvent: customOnEvent,
       onSyncSignal: options.onSyncSignal,
       requestSync: options.requestSync ?? requestStoreSync,
       initialCursor: options.initialCursor,

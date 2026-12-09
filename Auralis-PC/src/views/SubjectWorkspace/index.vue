@@ -1148,7 +1148,7 @@ import { useDocumentProcessingStore } from '@/store/useDocumentProcessingStore'
 import type { ChatCitationView } from '@/types/chatProtocol'
 import { copyTextSafely } from '@/utils/clipboard'
 import { LocalQueryService } from '@/services/localCore'
-import { getLocalRepository, getOverviewRepository, localDb } from '@/services/localDb'
+import { getLocalRepository, getOverviewRepository, getScopedSqlDatabase } from '@/services/localDb'
 import { LocalConflictError } from '@/services/localRepository'
 import { OverviewGenerationService, hasUsableOverview } from '@/services/overviewGenerationService'
 import { overviewFailureMessage } from '@/services/overviewFailurePolicy'
@@ -1703,7 +1703,7 @@ const refreshOverviewCache = async () => {
     ? repository.getFileOverview(file.id, file.ingestionRevision)
     : repository.getLatestFileOverview(file.id)))
   const subjectOverview = await repository.getSubjectOverview(requestedSubjectId)
-  const staleness = await new LocalQueryService(await localDb.init())
+  const staleness = await new LocalQueryService(getScopedSqlDatabase(repository.userId, repository.serverDeviceId))
     .getSubjectOverviewStaleness(repository.userId, repository.serverDeviceId, requestedSubjectId)
   const isStale = staleness.isStale
   if (!isComponentMounted || generation !== overviewCacheRefreshGeneration || subjectId.value !== requestedSubjectId

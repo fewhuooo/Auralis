@@ -303,6 +303,20 @@ export const useSourceStore = defineStore('source', () => {
   const unsubscribeProjection = subscribeProjectionChange((change) => {
     if (change.origin === 'source') return
     const authStore = useAuthStore()
+    if (change.origin === 'reset') {
+      ++sourceLoadGeneration
+      ++projectionEpoch
+      ++loadRequestSeq
+      sources.value = []
+      activeSourceFiles.value = []
+      activeSubjectId.value = null
+      isLoading.value = false
+      lastError.value = null
+      if (authStore.isAuthenticated && authStore.user?.id && authStore.serverDeviceId) {
+        void hydrateSources().catch((error) => console.warn('[SourceStore] projection hydration failed', error))
+      }
+      return
+    }
     if (!authStore.isAuthenticated || !authStore.user?.id || !authStore.serverDeviceId) return
     if (change.resourceTypes.has('SOURCE')) void hydrateSources()
       .catch((error) => console.warn('[SourceStore] projection hydration failed', error))

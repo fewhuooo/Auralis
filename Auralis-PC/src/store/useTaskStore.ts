@@ -8,6 +8,7 @@ import {
 } from '@/api/useTaskApi'
 import { useAuthStore } from '@/store/useAuthStore'
 import { getLocalRepository } from '@/services/localDb'
+import { SessionDatabaseFrozenError, SyncScopeChangedError } from '@/services/localCore'
 import { LocalConflictError, type LocalCommitInput, type LocalRepository } from '@/services/localRepository'
 import { isCanonicalTaskStatus, mapTaskView, type TaskModel, type TaskStatus } from '@/services/domainMappers'
 import { uuidv7 } from '@/utils/uuid'
@@ -642,6 +643,9 @@ export const useTaskStore = defineStore('task', () => {
           return latestLoadPromise && latestLoadScopeKey === scopeKey && latestLoadSeq === loadSeq
             ? await latestLoadPromise
             : allTasks.value
+        }
+        if (error instanceof SessionDatabaseFrozenError || error instanceof SyncScopeChangedError) {
+          return allTasks.value
         }
         lastError.value = error instanceof Error ? error.message : '任务本地缓存加载失败'
         rebuildSchedule()
