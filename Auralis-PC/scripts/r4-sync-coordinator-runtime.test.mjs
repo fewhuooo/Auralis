@@ -3067,3 +3067,122 @@ test('useAssetStore, useSubjectStore, and useKnowledgeStore fence writes when au
   await knowledgeStore.removeBlock('kb-fw', 1)
   assert.equal(kbCommitAttempts, 0, 'addBlock/updateBlock/removeBlock must not call commitMutation after auth change')
 })
+
+test('useAssetStore.resolveSourceInput propagates scope and caller abort semantics without misclassifying as NETWORK_OFFLINE', async (t) => {
+  setupBrowserEnv(t)
+  const { useAssetStore } = await import('../src/store/useAssetStore.ts')
+  const originalFetch = globalThis.fetch
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  const auth = useAuthStore()
+  t.after(() => {
+    globalThis.fetch = originalFetch
+    auth.clearSession()
+    disposePinia(pinia)
+  })
+
+  const suffix = Date.now()
+  const userId = `rsi-${suffix}`
+  const deviceId = `dev-rsi-${suffix}`
+
+  let lastDownloadConfig = null
+  request.defaults.adapter = async (config) => {
+    const url = String(config.url ?? '')
+    if (url.includes('/download-url')) {
+      lastDownloadConfig = config
+      return okResponse(config, {
+        url: 'https://files.example.test/doc.pdf',
+        originalName: 'doc.pdf',
+        mimeType: 'application/pdf',
+      })
+    }
+    return okResponse(config, {})
+  }
+
+  // Case A: runtime deactivated with string reason 'reset' during fetch -> SyncScopeChangedError
+  auth.setSession({
+    user: { id: userId, email: 'rsi@example.test' },
+    tokens: { accessToken: 'tok-rsi-1', refreshToken: 'ref-rsi-1' },
+    sessionId: 'sess-rsi-1',
+    serverDeviceId: deviceId,
+  })
+  const runtimeA = pcSessionRuntimeManager.getCurrent()
+  assert.ok(runtimeA)
+  const assetStore = useAssetStore()
+  globalThis.fetch = async (_url, init) => {
+    await pcSessionRuntimeManager.deactivate('reset')
+    assert.equal(init?.signal?.aborted, true)
+    assert.equal(init?.signal?.reason, 'reset')
+    throw init?.signal?.reason
+  }
+  await assert.rejects(
+    () => assetStore.resolveSourceInput('missing-asset-a', { scope: runtimeA.scopeTicket }),
+    (err) => err instanceof SyncScopeChangedError,
+  )
+
+  // Case B: runtime deactivated with 'auth-change' during response.blob() -> SyncScopeChangedError
+  auth.setSession({
+    user: { id: userId, email: 'rsi@example.test' },
+    tokens: { accessToken: 'tok-rsi-2', refreshToken: 'ref-rsi-2' },
+    sessionId: 'sess-rsi-2',
+    serverDeviceId: deviceId,
+  })
+  const runtimeB = pcSessionRuntimeManager.getCurrent()
+  assert.ok(runtimeB)
+  globalThis.fetch = async (_url, init) => ({
+    ok: true,
+    status: 200,
+    blob: async () => {
+      await pcSessionRuntimeManager.deactivate('auth-change')
+      assert.equal(init?.signal?.aborted, true)
+      assert.equal(init?.signal?.reason, 'auth-change')
+      throw init?.signal?.reason
+    },
+  })
+  await assert.rejects(
+    () => assetStore.resolveSourceInput('missing-asset-b', { scope: runtimeB.scopeTicket }),
+    (err) => err instanceof SyncScopeChangedError,
+  )
+
+  // Case C: both scope ticket and caller AbortSignal preserved to axios and fetch; non-Error abort reason preserved
+  auth.setSession({
+    user: { id: userId, email: 'rsi@example.test' },
+    tokens: { accessToken: 'tok-rsi-3', refreshToken: 'ref-rsi-3' },
+    sessionId: 'sess-rsi-3',
+    serverDeviceId: deviceId,
+  })
+  const runtimeC = pcSessionRuntimeManager.getCurrent()
+  assert.ok(runtimeC)
+  const callerController = new AbortController()
+  let observedAxiosSignal = null
+  const origAdapter = request.defaults.adapter
+  request.defaults.adapter = async (config) => {
+    observedAxiosSignal = config.signal
+    return origAdapter(config)
+  }
+  globalThis.fetch = async (_url, init) => {
+    callerController.abort('caller-cancel')
+    assert.equal(init?.signal?.aborted, true)
+    assert.equal(observedAxiosSignal?.aborted, true)
+    assert.equal(runtimeC.scopeTicket.isCurrent(), true)
+    throw init?.signal?.reason
+  }
+  await assert.rejects(
+    () => assetStore.resolveSourceInput('missing-asset-c', { scope: runtimeC.scopeTicket, signal: callerController.signal }),
+    (err) => err === 'caller-cancel',
+  )
+  assert.equal(lastDownloadConfig?.__auralisSyncScope?.key, runtimeC.scopeTicket.key)
+  assert.ok(observedAxiosSignal && observedAxiosSignal !== runtimeC.scopeTicket.signal)
+
+  // Case D: genuine transport failure while scope and signal remain active -> Error('NETWORK_OFFLINE')
+  const runtimeD = pcSessionRuntimeManager.getCurrent()
+  assert.ok(runtimeD)
+  const activeController = new AbortController()
+  globalThis.fetch = async () => {
+    throw new TypeError('Failed to fetch')
+  }
+  await assert.rejects(
+    () => assetStore.resolveSourceInput('missing-asset-d', { scope: runtimeD.scopeTicket, signal: activeController.signal }),
+    (err) => err instanceof Error && err.message === 'NETWORK_OFFLINE',
+  )
+})

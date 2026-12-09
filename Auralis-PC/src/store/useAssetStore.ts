@@ -1,7 +1,7 @@
 import { onScopeDispose, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
 import { getDownloadUrl, type AssetView } from '@/api/useAssetApi'
-import type { ScopedRequestOptions } from '@/api/request'
+import { SyncScopeChangedError, type ScopedRequestOptions } from '@/api/request'
 import { useAuthStore } from '@/store/useAuthStore'
 import { getLocalRepository, getLocalAssetRepository } from '@/services/localDb'
 import { mapAssetView, type AssetModel } from '@/services/domainMappers'
@@ -262,36 +262,55 @@ export const useAssetStore = defineStore('asset', () => {
     assetId: string,
     options?: { allowCloudFallbackOnCorruption?: boolean; signal?: AbortSignal; scope?: ScopedRequestOptions },
   ): Promise<AssetInput> {
+    const scopeTicket = options?.scope ? ('isCurrent' in options.scope ? options.scope : options.scope.scope) : undefined
+    const scopedOptionSignal = options?.scope && !('isCurrent' in options.scope) ? options.scope.signal : undefined
+    const callerSignal = combineAbortSignals([options?.signal, scopedOptionSignal])
+    if (scopeTicket && !scopeTicket.isCurrent()) throw new SyncScopeChangedError()
+
     const owner = requireOwner()
     const local = await resolveLocalFile(assetId, {
       allowCloudFallbackOnCorruption: options?.allowCloudFallbackOnCorruption,
     })
-    assertOwner(owner)
+    if (scopeTicket && !scopeTicket.isCurrent()) {
+      local?.cleanup()
+      throw new SyncScopeChangedError()
+    }
+    try {
+      assertOwner(owner)
+    } catch (error) {
+      local?.cleanup()
+      throw error
+    }
     if (local) return local
 
-    const requestOptions: ScopedRequestOptions | undefined = options?.scope
-      ? options.scope
-      : options?.signal
-        ? { signal: options.signal }
-        : undefined
+    const requestOptions: ScopedRequestOptions | undefined = scopeTicket || callerSignal
+      ? { ...(scopeTicket ? { scope: scopeTicket } : {}), ...(callerSignal ? { signal: callerSignal } : {}) }
+      : undefined
     const { url, originalName, mimeType } = await downloadAssetInfo(assetId, owner, requestOptions)
+    if (scopeTicket && !scopeTicket.isCurrent()) throw new SyncScopeChangedError()
     assertOwner(owner)
     const safeUrl = isSafeExternalHttpUrl(url)
     if (!safeUrl) throw new Error('ASSET_UNSAFE_DOWNLOAD_URL')
-    const scopeSignal = options?.scope && 'signal' in options.scope ? options.scope.signal : undefined
-    const fetchSignal = options?.signal && scopeSignal && typeof AbortSignal !== 'undefined' && typeof AbortSignal.any === 'function'
-      ? AbortSignal.any([options.signal, scopeSignal])
-      : (options?.signal ?? scopeSignal)
-    const response = await fetch(safeUrl, { signal: fetchSignal }).catch((error: unknown) => {
-      if (error instanceof Error && error.name === 'AbortError') throw error
+
+    const fetchSignal = combineAbortSignals([callerSignal, scopeTicket?.signal])
+    const rethrowFetchFailure = (error: unknown): never => {
+      if (scopeTicket && (!scopeTicket.isCurrent() || scopeTicket.signal?.aborted)) {
+        throw new SyncScopeChangedError()
+      }
+      assertOwner(owner)
+      if (callerSignal?.aborted) throw error
+      if ((error instanceof Error || (typeof DOMException !== 'undefined' && error instanceof DOMException)) && error.name === 'AbortError') {
+        throw error
+      }
       throw new Error('NETWORK_OFFLINE')
-    })
+    }
+
+    const response = await fetch(safeUrl, { signal: fetchSignal }).catch(rethrowFetchFailure)
+    if (scopeTicket && !scopeTicket.isCurrent()) throw new SyncScopeChangedError()
     assertOwner(owner)
     if (!response.ok) throw new Error(`ASSET_DOWNLOAD_FAILED_${response.status}`)
-    const blob = await response.blob().catch((error: unknown) => {
-      if (error instanceof Error && error.name === 'AbortError') throw error
-      throw new Error('NETWORK_OFFLINE')
-    })
+    const blob = await response.blob().catch(rethrowFetchFailure)
+    if (scopeTicket && !scopeTicket.isCurrent()) throw new SyncScopeChangedError()
     assertOwner(owner)
     return {
       file: new File([blob], originalName, { type: mimeType }),
@@ -375,3 +394,13 @@ export const useAssetStore = defineStore('asset', () => {
     cleanupUnreferencedAsset,
   }
 })
+
+function combineAbortSignals(signals: Array<AbortSignal | undefined>): AbortSignal | undefined {
+  const active = Array.from(new Set(signals.filter((signal): signal is AbortSignal => Boolean(signal))))
+  if (active.length === 0) return undefined
+  if (active.length === 1) return active[0]
+  if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.any === 'function') {
+    return AbortSignal.any(active)
+  }
+  return active.find((signal) => signal.aborted) ?? active[0]
+}
