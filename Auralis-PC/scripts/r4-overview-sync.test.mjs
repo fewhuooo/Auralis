@@ -238,7 +238,7 @@ test('only committed complete local writes wake sync; failures, remote installs 
 })
 
 test('the active sync store maps committed Overview intents to a write sync request', () => {
-  assert.match(syncStoreSource, /subscribeOverviewIntentCreated\(window,[\s\S]{0,300}requestBackgroundSync\('write'\)\)/)
+  assert.match(syncStoreSource, /subscribeOverviewIntentCreated\([\s\S]{0,300}requestBackgroundSync\('write',\s*\['overview'\]\)/)
 })
 
 test('terminal sync error notices are not shown in File and Subject Overview panels', () => {

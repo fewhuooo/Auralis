@@ -19,6 +19,7 @@ import { ApiProblemError } from '@/api/httpError'
 import { SyncScopeChangedError, type SyncRequestScopeTicket } from '@/api/request'
 import { publishProjectionChange, subscribeProjectionChange } from '@/services/localProjectionEvents'
 import { useAuthStore } from '@/store/useAuthStore'
+import { useSyncStore } from '@/store/useSyncStore'
 import { mapReviewStateView, type ReviewStateModel } from '@/services/domainMappers'
 
 interface SessionIdentity {
@@ -879,11 +880,7 @@ export const useReviewStore = defineStore('review', () => {
           origin: 'review',
           subjectId: round.subjectId,
         })
-        if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
-          window.dispatchEvent(new CustomEvent('auralis-realtime-event', {
-            detail: { type: 'REVIEW_UPDATED', userId: ticket.userId, deviceId: ticket.deviceId, sessionId: ticket.sessionId, knowledgeBlockId: pending.request.knowledgeBlockId },
-          }))
-        }
+        useSyncStore().requestBackgroundSync('write', ['review'])
         return response
       } catch (error) {
         const currentRound = lifecycleRoundsBySubjectId.value[round.subjectId]

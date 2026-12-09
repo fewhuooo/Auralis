@@ -2769,7 +2769,9 @@ test('a late ReviewSync result cannot publish or set an error after the SyncStor
   const { useSyncStore } = await import('../src/store/useSyncStore.ts')
   const { useSyncApi } = await import('../src/api/useSyncApi.ts')
   const { ReviewSyncService } = await import('../src/services/reviewSyncService.ts')
-  const { localDb, getLocalRepository, getLocalSqlDatabase } = await import('../src/services/localDb.ts')
+  const { FreezableSqlDatabase } = await import('../src/services/localCore.ts')
+  const { pcSessionRuntimeManager } = await import('../src/services/sessionRuntime.ts')
+  const { localDb, getLocalRepository } = await import('../src/services/localDb.ts')
   await localDb.init()
 
   const originalSnapshot = useSyncApi.getSnapshot
@@ -2824,8 +2826,13 @@ test('a late ReviewSync result cannot publish or set an error after the SyncStor
     })
     settleReviewSync({ protocolBlocked: false, conflictCount: 1 })
     await assert.rejects(runningCycle, /SYNC_SCOPE_CHANGED/)
-    assert.equal(reviewSyncDatabase, getLocalSqlDatabase(),
-      'ReviewSyncService must receive the initialized LocalSqlDatabase/fallback sentinel, not the localDb facade')
+    await pcSessionRuntimeManager.waitForPreviousDisposals()
+    assert.equal(reviewSyncDatabase instanceof FreezableSqlDatabase, true,
+      'ReviewSyncService must receive the session FreezableSqlDatabase')
+    assert.notEqual(reviewSyncDatabase, localDb,
+      'ReviewSyncService must not receive the localDb facade')
+    assert.equal(reviewSyncDatabase.isFrozen(), true,
+      'old session FreezableSqlDatabase must freeze after account switch')
     assert.equal(syncStore.reviewSyncError, null, 'the stale account result cannot set the current account review error')
     assert.deepEqual(updatedEvents, [], 'the stale account result cannot publish a projection refresh')
     assert.equal(syncStore.isSyncing, false, 'the old cycle cannot change the new account activity flags')

@@ -1796,7 +1796,7 @@ onMounted(async () => {
     void fetchAiUsage()
   }
   void pomodoroStore.initialize().then(() => {
-    if (hasPendingFocusSessions.value) syncStore.requestBackgroundSync('read')
+    if (hasPendingFocusSessions.value) syncStore.requestBackgroundSync('write', ['focus'])
   }).catch((error) => console.error('Failed to initialize focus sessions:', error))
 
   await Promise.all([

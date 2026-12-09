@@ -160,6 +160,8 @@ test('sync error remains projected until a complete subsequent cycle succeeds', 
     sessionId: 'final-fix-session',
     serverDeviceId: 'final-fix-device',
   })
+  const { default: request } = await import('../src/api/request.ts')
+  const originalAdapter = request.defaults.adapter
   const originalPush = useSyncApi.pushChanges
   const originalPull = useSyncApi.pullChanges
   let failed = true
@@ -167,6 +169,13 @@ test('sync error remains projected until a complete subsequent cycle succeeds', 
   let pushCalls = 0
   let pullCalls = 0
   try {
+    request.defaults.adapter = async (config) => ({
+      data: { items: [], nextSeq: 0, hasMore: false },
+      status: 200,
+      statusText: 'OK',
+      headers: {},
+      config,
+    })
     useSyncApi.pushChanges = async () => {
       pushCalls += 1
       if (failed) throw { response: { status: 503, data: { title: 'Unavailable', status: 503, detail: 'provider secret' } } }
@@ -206,6 +215,7 @@ test('sync error remains projected until a complete subsequent cycle succeeds', 
     assert.equal(sync.lastSyncError, null)
     assert.equal(sync.lastSyncErrorCode, null)
   } finally {
+    request.defaults.adapter = originalAdapter
     useSyncApi.pushChanges = originalPush
     useSyncApi.pullChanges = originalPull
   }

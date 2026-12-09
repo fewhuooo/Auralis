@@ -730,3 +730,7 @@ export function getOrCreateLocalAssetService(repository: LocalAssetRepository): 
   }
   return instance
 }
+
+export function clearLocalAssetServiceCache(userId: string, serverDeviceId: string): void {
+  assetServiceCache.delete(`${userId}:${serverDeviceId}`)
+}

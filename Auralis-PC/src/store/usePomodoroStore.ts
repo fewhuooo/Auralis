@@ -4,6 +4,7 @@ import type { SyncRequestScopeTicket } from '@/api/request'
 import { useAuthStore } from '@/store/useAuthStore'
 import { useFocusSessionApi } from '@/api/useFocusSessionApi'
 import { getFocusSessionRepository } from '@/services/localDb'
+import { registerPcSessionExtensionFactory } from '@/services/sessionRuntime'
 import {
   FocusSessionSyncService,
   type FocusSessionRecord as SharedFocusSessionRecord,
@@ -253,7 +254,7 @@ export const usePomodoroStore = defineStore('pomodoro', () => {
       publishProjectionChange({ resourceTypes: new Set(['STATS']) })
       void import('@/store/useSyncStore').then(({ useSyncStore }) => {
         if (isDisposed || !isScopeCurrent(expectedScope)) return
-        useSyncStore().requestBackgroundSync('write')
+        useSyncStore().requestBackgroundSync('write', ['focus'])
       }).catch((error) => console.error('Failed to schedule focus session sync:', error))
     }
     return true
@@ -430,7 +431,7 @@ export const usePomodoroStore = defineStore('pomodoro', () => {
             publishProjectionChange({ resourceTypes: new Set(['STATS']) })
             void import('@/store/useSyncStore').then(({ useSyncStore }) => {
               if (isDisposed || !isScopeCurrent(scope)) return
-              useSyncStore().requestBackgroundSync('write')
+              useSyncStore().requestBackgroundSync('write', ['focus'])
             }).catch((error) => console.error('Failed to schedule focus session sync:', error))
           }
         }
@@ -487,14 +488,20 @@ export const usePomodoroStore = defineStore('pomodoro', () => {
     }
   }
 
-  async function flushPending(canContinue: () => boolean = () => true): Promise<number> {
+  async function flushPending(
+    canContinue: () => boolean = () => true,
+    externalScope?: SyncRequestScopeTicket,
+  ): Promise<number> {
     const expectedScope = currentScope(authStore)
     if (!expectedScope || (typeof navigator !== 'undefined' && navigator.onLine === false)) return 0
+    if (externalScope && !externalScope.isCurrent()) return 0
     await initialize()
     const scopedSyncService = syncService
     const requestScope: SyncRequestScopeTicket = {
       key: Symbol('focus-session-sync-scope'),
-      isCurrent: () => !isDisposed && isScopeCurrent(expectedScope),
+      isCurrent: () => !isDisposed
+        && isScopeCurrent(expectedScope)
+        && (!externalScope || externalScope.isCurrent()),
     }
     if (!scopedSyncService || !requestScope.isCurrent()) return 0
     const { sent } = await scopedSyncService.flushPending(requestScope, canContinue)
@@ -667,8 +674,30 @@ export const usePomodoroStore = defineStore('pomodoro', () => {
     document.addEventListener('visibilitychange', handleVisibilityChange)
   }
 
+  const unregisterSessionExtension = registerPcSessionExtensionFactory((pcRuntime) => ({
+    name: 'pomodoro-logout-archive',
+    beforeFreeze: async () => {
+      if (isDisposed) return
+      const nowMs = Date.now()
+      const matchesRuntime = activeScope
+        && activeScope.userId === pcRuntime.identity.userId
+        && activeScope.deviceId === pcRuntime.identity.serverDeviceId
+        && activeScope.sessionId === pcRuntime.identity.sessionId
+      if (
+        repository
+        && matchesRuntime
+        && (runtime.value.activeSession || runtime.value.runStartedAtMs !== null)
+      ) {
+        detachedSnapshots.push({ repository, runtime: runtime.value, nowMs })
+        clearLiveState(nowMs)
+      }
+      await serializeTransition(() => drainDetachedSnapshots())
+    },
+  }))
+
   onScopeDispose(() => {
     isDisposed = true
+    unregisterSessionExtension()
     stopTicker()
     clearMinuteClock()
     if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {

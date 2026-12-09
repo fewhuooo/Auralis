@@ -10,28 +10,46 @@ import {
   getLocalAssetRepository,
   getLocalParsedDocumentRepository,
   getLocalRepository,
-  getOverviewRepository,
 } from '@/services/localDb'
 import { documentCacheDelete, documentLocalCacheDelete, isTauriEnvironment } from '@/api/tauri'
-import { validatedDocumentCacheId } from '@/services/documentProcessing/cacheSafety.ts'
+import { validatedDocumentCacheId } from '@/services/documentProcessing/cacheSafety'
 import { bumpLocalAssetResetEpoch, withLocalAssetLifecycleLock } from '@/services/localAssetLifecycleLock'
-import type { LocalRepository } from '@/services/localRepository'
+import {
+  SyncCoordinator,
+  SyncOfflineError,
+  SyncScopeChangedError,
+  createInitialChannelStatuses,
+  type CoreChannelOutcome,
+  type FocusSyncMode,
+  type RealtimeEvent,
+  type ReviewChannelOutcome,
+  type SyncChannel,
+  type SyncChannelStatus,
+  type SyncCoordinatorSnapshot,
+  type SyncResourceType,
+  type SyncTriggerReason,
+} from '@/services/localCore'
+import {
+  activatePcSessionRuntime,
+  deactivatePcSessionRuntime,
+  getActivePcSessionRuntime,
+  type PcSessionRuntime,
+} from '@/services/sessionRuntime'
 import { publishProjectionChange } from '@/services/localProjectionEvents'
 import { runSyncCycle } from '@/services/syncCycle'
-import { SyncScopeChangedError, type SyncRequestScopeTicket } from '@/api/request'
-import { createSyncScheduler } from '@/services/syncScheduler'
-import { getOrCreateLocalAssetService } from '@/services/localAssetService'
-import { getOrCreateLocalSourceDraftService } from '@/services/localSourceDraftService'
+import { clearLocalAssetServiceCache, getOrCreateLocalAssetService } from '@/services/localAssetService'
+import { clearLocalSourceDraftServiceCache, getOrCreateLocalSourceDraftService } from '@/services/localSourceDraftService'
 import {
   getOrCreateLocalAssetSyncQueue,
   releaseLocalAssetSyncQueueAndWait,
   QueueReleasedError,
   type LocalAssetSyncQueue,
 } from '@/services/localAssetSyncQueue'
-import { classifyClientError, logClientError } from '@/services/clientErrorPolicy.ts'
+import { classifyClientError, logClientError } from '@/services/clientErrorPolicy'
 import { reconcileOverviewResults, type OverviewSyncSource } from '@/services/overviewResultsSyncService'
 import { subscribeOverviewIntentCreated } from '@/services/overviewSyncWakeup'
 import { clearRecentLearningHistory } from '@/services/recentLearningTracker'
+import { clearNoteAiBaselines } from '@/store/useNoteStore'
 import { resetOverviewScopeLifecycle } from '@/services/overviewRepository'
 import { t, type Message } from '@/i18n'
 
@@ -54,6 +72,11 @@ export interface OfflineResetRuntimeHooks {
   stopForReset?: (scope: { userId: string; serverDeviceId: string }) => Promise<(() => Promise<void>) | null>
 }
 
+export interface SyncUpdatedEventDetail {
+  resourceTypes: string[]
+  hadSnapshotReset: boolean
+}
+
 let offlineResetRuntimeHooks: OfflineResetRuntimeHooks = {}
 
 export function attachOfflineResetRuntime(hooks: OfflineResetRuntimeHooks | null): void {
@@ -72,9 +95,7 @@ export function isOnline(): boolean {
   return typeof navigator === 'undefined' || navigator.onLine !== false
 }
 
-export class SyncOfflineError extends Error {
-  readonly code = 'SYNC_OFFLINE'
-}
+export { SyncOfflineError }
 
 export function runCoreSyncWithAssetQueueWakeup<T>(
   assetQueue: Pick<LocalAssetSyncQueue, 'wakeUp'>,
@@ -115,21 +136,10 @@ export const useSyncStore = defineStore('sync', () => {
   const lastSyncError = ref<string | null>(null)
   const lastSyncErrorCode = ref<string | null>(null)
   const reviewSyncErrorCode = ref<ReviewSyncErrorCode | null>(null)
+  const channelStatuses = ref<Record<SyncChannel, SyncChannelStatus>>(createInitialChannelStatuses())
   const reviewSyncError = computed<string | null>(() =>
     reviewSyncErrorCode.value ? t(reviewSyncErrorMessages[reviewSyncErrorCode.value]) : null)
   const isSyncing = computed(() => isPulling.value || isPushing.value)
-
-  let repository: LocalRepository | null = null
-  let repositoryKey: string | null = null
-  let cyclePromise: Promise<void> | null = null
-  let cyclePromiseKey: symbol | null = null
-  let syncRequestedKey: symbol | null = null
-  let syncRequested = false
-  let cycleMode: { manual: boolean } | null = null
-  const scheduler = createSyncScheduler({
-    delayMs: 500,
-    run: () => flushBackground().catch(() => undefined),
-  })
 
   let assetQueuePromise: Promise<LocalAssetSyncQueue> | null = null
   let assetQueuePromiseToken: object | null = null
@@ -139,87 +149,53 @@ export const useSyncStore = defineStore('sync', () => {
   const authStore = useAuthStore()
   let syncScopeGeneration = 0
   let isDisposed = false
+  let activeRuntime: PcSessionRuntime | null = null
 
-  interface StoreSyncScopeTicket extends SyncRequestScopeTicket {
-    userId: string
-    serverDeviceId: string
-    sessionId: string
-    generation: number
+  function clearProjectedState(): void {
+    cursor.value = null
+    resetRequired.value = false
+    lastSyncError.value = null
+    lastSyncErrorCode.value = null
+    reviewSyncErrorCode.value = null
+    isPushing.value = false
+    isPulling.value = false
+    channelStatuses.value = createInitialChannelStatuses()
   }
 
-  function createSyncScopeTicket(): StoreSyncScopeTicket | null {
-    const userId = authStore.user?.id
-    const serverDeviceId = authStore.serverDeviceId
-    const sessionId = authStore.sessionId
-    if (!userId || !serverDeviceId || !sessionId) return null
-    const generation = syncScopeGeneration
-    const key = Symbol('core-sync-scope')
-    return {
-      key,
-      userId,
-      serverDeviceId,
-      sessionId,
-      generation,
-      isCurrent: () => syncScopeGeneration === generation
-        && authStore.isAuthenticated
-        && authStore.user?.id === userId
-        && authStore.serverDeviceId === serverDeviceId
-        && authStore.sessionId === sessionId,
+  function applyCoordinatorSnapshot(snapshot: SyncCoordinatorSnapshot): void {
+    cursor.value = snapshot.cursor
+    resetRequired.value = snapshot.resetRequired
+    isPulling.value = snapshot.isPulling
+    isPushing.value = snapshot.isPushing
+    lastSyncError.value = snapshot.lastSyncError
+    lastSyncErrorCode.value = snapshot.lastSyncErrorCode
+    channelStatuses.value = snapshot.channels
+    const blockerCode = snapshot.channels.review.domainBlocker?.code
+    reviewSyncErrorCode.value = blockerCode === 'PROTOCOL_BLOCKED'
+      ? 'PROTOCOL_BLOCKED'
+      : blockerCode === 'CONFLICT'
+        ? 'CONFLICT'
+        : null
+  }
+
+  function clearLocalAssetQueueRefs(userId?: string | null, serverDeviceId?: string | null): void {
+    if (
+      !userId
+      || !serverDeviceId
+      || (assetQueueUserId === userId && assetQueueDeviceId === serverDeviceId)
+    ) {
+      assetQueueUserId = null
+      assetQueueDeviceId = null
+      assetQueuePromise = null
+      assetQueuePromiseToken = null
     }
   }
 
-  let activeSyncScope = createSyncScopeTicket()
-
-  function requireCurrentSyncScope(scope: StoreSyncScopeTicket): void {
-    if (!scope.isCurrent()) throw new SyncScopeChangedError()
-  }
-
-  watch(autoSyncEnabled, (enabled) => {
-    if (enabled) requestBackgroundSync('online')
-  })
-
-  watch(
-    () => ({ userId: authStore.user?.id, deviceId: authStore.serverDeviceId, sessionId: authStore.sessionId }),
-    (newVal, oldVal) => {
-      if (oldVal && (oldVal.userId !== newVal.userId || oldVal.deviceId !== newVal.deviceId || oldVal.sessionId !== newVal.sessionId)) {
-        syncScopeGeneration += 1
-        scheduler.cancel()
-        activeSyncScope = createSyncScopeTicket()
-        syncRequestedKey = null
-        syncRequested = false
-        cycleMode = null
-        cursor.value = null
-        resetRequired.value = false
-        lastSyncError.value = null
-        lastSyncErrorCode.value = null
-        reviewSyncErrorCode.value = null
-        isPushing.value = false
-        isPulling.value = false
-        if (oldVal.userId && oldVal.deviceId) {
-          void releaseLocalAssetSyncQueueAndWait(oldVal.userId, oldVal.deviceId).catch(() => undefined)
-        }
-        if (assetQueueUserId === oldVal.userId && assetQueueDeviceId === oldVal.deviceId) {
-          assetQueueUserId = null
-          assetQueueDeviceId = null
-          assetQueuePromise = null
-          assetQueuePromiseToken = null
-        }
-      }
-    },
-    { flush: 'sync', deep: true }
-  )
-
-  function getAssetQueue(scope?: StoreSyncScopeTicket): Promise<LocalAssetSyncQueue> {
-    const queueScope = scope ?? activeSyncScope
-    const userId = queueScope?.userId
-    const serverDeviceId = queueScope?.serverDeviceId
-    if (!queueScope || !userId || !serverDeviceId) return Promise.reject(new Error('Sync requires an authenticated user and device'))
-    requireCurrentSyncScope(queueScope)
-
-    const isQueueCurrent = (): boolean => queueScope.isCurrent()
-      && authStore.user?.id === userId
-      && authStore.serverDeviceId === serverDeviceId
-
+  function getAssetQueue(runtime: PcSessionRuntime): Promise<LocalAssetSyncQueue> {
+    if (!runtime.isCurrent()) {
+      return Promise.reject(new SyncScopeChangedError())
+    }
+    const { userId, serverDeviceId } = runtime.identity
     if (assetQueueUserId !== userId || assetQueueDeviceId !== serverDeviceId || !assetQueuePromise) {
       if (assetQueueUserId && assetQueueDeviceId) {
         void releaseLocalAssetSyncQueueAndWait(assetQueueUserId, assetQueueDeviceId).catch(() => undefined)
@@ -229,24 +205,17 @@ export const useSyncStore = defineStore('sync', () => {
 
       const currentToken = {}
       assetQueuePromiseToken = currentToken
-      const p = (async () => {
+      const pendingQueue = (async () => {
         try {
-          const assetRepository = await getLocalAssetRepository(userId, serverDeviceId)
-          const rep = await getLocalRepository(userId, serverDeviceId)
+          const assetRepository = runtime.localAssetRepository
           const assetService = getOrCreateLocalAssetService(assetRepository)
-          const draftService = getOrCreateLocalSourceDraftService(assetRepository, rep)
+          const draftService = getOrCreateLocalSourceDraftService(assetRepository, runtime.localRepository)
 
-          // Reconcile only the captured owner/device before starting its
-          // upload queue.  Native reconciliation receives the DB allowlist,
-          // marks missing/hash-mismatched rows CORRUPT, and quarantines
-          // unexplained files without exposing paths to the UI.
+          // Reconcile only the captured owner/device before starting its upload queue.
           if (isTauriEnvironment()) {
             await assetService.reconcileLocalAssets()
           }
-          if (
-            assetQueuePromiseToken !== currentToken ||
-            !isQueueCurrent()
-          ) {
+          if (assetQueuePromiseToken !== currentToken || !runtime.isCurrent()) {
             throw new QueueReleasedError()
           }
 
@@ -255,76 +224,57 @@ export const useSyncStore = defineStore('sync', () => {
             assetService,
             draftService,
             api: {
-              createUploadIntent: (data) => createUploadIntent(data, queueScope),
+              createUploadIntent: (data) => createUploadIntent(data, runtime.scopeTicket),
               uploadToObjectStorage,
-              completeUpload: (assetId) => completeUpload(assetId, queueScope),
+              completeUpload: (assetId) => completeUpload(assetId, runtime.scopeTicket),
             },
             onWakeup: () => {
-              if (!isQueueCurrent()) return
-              if (cyclePromiseKey === queueScope.key && cycleMode?.manual) {
-                syncRequestedKey = queueScope.key
-                syncRequested = true
+              if (!runtime.isCurrent()) return
+              const coordinator = runtime.getSyncCoordinator()
+              if (!coordinator) return
+              if (isSyncing.value) {
+                coordinator.markChannelsDirty(['core'])
                 return
               }
-              requestBackgroundSync('write')
+              coordinator.requestBackgroundSync('write', ['core'])
             },
             onRetryDue: () => {
-              if (isQueueCurrent()) void flushBackground().catch(() => undefined)
+              if (!runtime.isCurrent()) return
+              void runtime.getSyncCoordinator()?.flushBackground(['asset']).catch(() => undefined)
             },
             wakeOnOnline: false,
           })
 
-          if (
-            assetQueuePromiseToken !== currentToken ||
-            !isQueueCurrent()
-          ) {
+          if (assetQueuePromiseToken !== currentToken || !runtime.isCurrent()) {
             void releaseLocalAssetSyncQueueAndWait(userId, serverDeviceId).catch(() => undefined)
             throw new QueueReleasedError()
           }
 
           return queue
-        } catch (e) {
+        } catch (error) {
           if (assetQueuePromiseToken === currentToken) {
-            assetQueuePromise = null
-            assetQueuePromiseToken = null
-            assetQueueUserId = null
-            assetQueueDeviceId = null
+            clearLocalAssetQueueRefs()
           }
-          throw e
+          throw error
         }
       })()
-      assetQueuePromise = p
+      assetQueuePromise = pendingQueue
     }
     return assetQueuePromise
   }
 
-  async function getRepository(scope: StoreSyncScopeTicket): Promise<LocalRepository> {
-    requireCurrentSyncScope(scope)
-    const key = `${scope.userId}:${scope.serverDeviceId}`
-    if (!repository || repositoryKey !== key) {
-      const nextRepository = await getLocalRepository(scope.userId, scope.serverDeviceId)
-      requireCurrentSyncScope(scope)
-      repository = nextRepository
-      repositoryKey = key
-      const state = await repository.getSyncState()
-      requireCurrentSyncScope(scope)
-      cursor.value = state.cursor
-      resetRequired.value = state.resetRequired
-    }
-    return repository
+  function publishUpdated(detail?: SyncUpdatedEventDetail): void {
+    if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') return
+    window.dispatchEvent(new CustomEvent('auralis-sync-updated', detail ? { detail } : undefined))
   }
 
-  async function reconcileOverviews(scope: StoreSyncScopeTicket): Promise<void> {
-    if (!scope.isCurrent()) return
-    const userId = scope.userId
-    const serverDeviceId = scope.serverDeviceId
-    const scopedRepository = await getRepository(scope)
-    requireCurrentSyncScope(scope)
+  async function reconcileOverviews(runtime: PcSessionRuntime): Promise<void> {
+    if (!runtime.isCurrent()) return
     const [sourceRows, subjectRows] = await Promise.all([
-      scopedRepository.list<Record<string, unknown>>('SOURCE', { includeDeleted: false }),
-      scopedRepository.list<Record<string, unknown>>('SUBJECT', { includeDeleted: false }),
+      runtime.localRepository.list<Record<string, unknown>>('SOURCE', { includeDeleted: false }),
+      runtime.localRepository.list<Record<string, unknown>>('SUBJECT', { includeDeleted: false }),
     ])
-    const isCurrent = (): boolean => scope.isCurrent()
+    const isCurrent = (): boolean => runtime.isCurrent()
     if (!isCurrent()) return
     const mapSources = (rows: typeof sourceRows): OverviewSyncSource[] => rows.flatMap(row => {
       const value = row.value
@@ -343,241 +293,332 @@ export const useSyncStore = defineStore('sync', () => {
     const subjectIds = subjectRows.flatMap(row => typeof row.id === 'string' ? [row.id] : [])
     const isSourceCurrent = async (expected: OverviewSyncSource): Promise<boolean> => {
       if (!isCurrent()) return false
-      const row = await scopedRepository.read<Record<string, unknown>>('SOURCE', expected.id)
+      const row = await runtime.localRepository.read<Record<string, unknown>>('SOURCE', expected.id)
       const value = row?.value
       return isCurrent() && Boolean(row && !row.deletedAt && value && value.id === expected.id && value.type === 'FILE'
         && value.ingestionStatus === 'READY' && value.ingestionRevision === expected.ingestionRevision)
     }
     const isSubjectCurrent = async (subjectId: string): Promise<boolean> => {
       if (!isCurrent()) return false
-      const row = await scopedRepository.read<Record<string, unknown>>('SUBJECT', subjectId)
+      const row = await runtime.localRepository.read<Record<string, unknown>>('SUBJECT', subjectId)
       return isCurrent() && Boolean(row && !row.deletedAt && row.id === subjectId)
     }
     const getCurrentSources = async (): Promise<OverviewSyncSource[]> => {
       if (!isCurrent()) return []
-      const rows = await scopedRepository.list<Record<string, unknown>>('SOURCE', { includeDeleted: false })
+      const rows = await runtime.localRepository.list<Record<string, unknown>>('SOURCE', { includeDeleted: false })
       return isCurrent() ? mapSources(rows) : []
     }
-    const overviewRepository = await getOverviewRepository(userId,serverDeviceId)
-    requireCurrentSyncScope(scope)
-    if (!isCurrent()) return
-    await reconcileOverviewResults(overviewRepository,{ sources, subjectIds, isCurrent, isSourceCurrent, isSubjectCurrent, getCurrentSources })
+    await reconcileOverviewResults(runtime.overviewRepository, {
+      sources,
+      subjectIds,
+      isCurrent,
+      isSourceCurrent,
+      isSubjectCurrent,
+      getCurrentSources,
+      scope: runtime.scopeTicket,
+    })
   }
+
+  function createCoordinatorForRuntime(runtime: PcSessionRuntime): SyncCoordinator {
+    let initialCoreHydrated = false
+    const coordinator = new SyncCoordinator({
+      scope: runtime.scopeTicket,
+      isOnline,
+      isAutoSyncEnabled: () => autoSyncEnabled.value,
+      classifyError: (error) => {
+        const safe = classifyClientError(error, 'SYNC')
+        return { message: safe.message, code: safe.code }
+      },
+      logDeferredError: (channel, error) => {
+        const safe = classifyClientError(error, 'SYNC')
+        logClientError(`[useSyncStore] ${channel} sync failed`, error, safe)
+      },
+      isScopeInterruptedError: (error) => error instanceof QueueReleasedError,
+      onSnapshotChange: (snapshot) => {
+        if (!runtime.isCurrent()) return
+        applyCoordinatorSnapshot(snapshot)
+      },
+      hasPendingCoreMutations: async (resourceTypes: readonly SyncResourceType[]) => {
+        const unresolved = await runtime.localRepository.listUnresolved()
+        return unresolved.some(
+          (mutation) => (mutation.status === 'pending' || mutation.status === 'inflight')
+            && resourceTypes.includes(mutation.resourceType as SyncResourceType),
+        )
+      },
+      hasPendingFocusTaskDependency: () => runtime.focusRepository.hasPendingTaskDependency(),
+      needsCoreBeforeReview: async () => {
+        const state = await runtime.localRepository.getSyncState()
+        return state.resetRequired || state.cursor === null
+      },
+      needsCoreBeforeOverview: async () => {
+        const state = await runtime.localRepository.getSyncState()
+        if (state.resetRequired || state.cursor === null) return true
+        const outbox = await runtime.overviewRepository.listOverviewOutbox()
+        const activeIntents = outbox.filter((row) => row.state === 'PREPARED' || row.state === 'INFLIGHT')
+        if (activeIntents.length === 0) return false
+        for (const intent of activeIntents) {
+          if (intent.scopeType === 'FILE') {
+            const sourceRow = await runtime.localRepository.read<Record<string, unknown>>('SOURCE', intent.scopeId)
+            const value = sourceRow?.value
+            if (
+              !sourceRow
+              || sourceRow.deletedAt !== null
+              || value?.type !== 'FILE'
+              || value?.ingestionStatus !== 'READY'
+              || value?.ingestionRevision !== intent.revisionKey
+            ) {
+              return true
+            }
+          } else if (intent.scopeType === 'SUBJECT') {
+            const subjectRow = await runtime.localRepository.read<Record<string, unknown>>('SUBJECT', intent.scopeId)
+            if (!subjectRow || subjectRow.deletedAt !== null) return true
+          }
+        }
+        return false
+      },
+      runAsset: async (context) => {
+        if (!context.canContinue()) return
+        const assetQueue = await getAssetQueue(runtime)
+        if (!runtime.isCurrent()) throw new SyncScopeChangedError()
+        await assetQueue.wakeUp(() => context.canContinue() && isOnline())
+      },
+      runCore: async (): Promise<CoreChannelOutcome> => {
+        initialCoreHydrated = true
+        const result = await runSyncCycle({
+          repository: runtime.localRepository,
+          api: useSyncApi,
+          serverDeviceId: runtime.identity.serverDeviceId,
+          scope: runtime.scopeTicket,
+          isCurrent: runtime.scopeTicket.isCurrent,
+        })
+        if (!runtime.isCurrent()) throw new SyncScopeChangedError()
+        if (result.changedResourceTypes.size > 0) {
+          publishProjectionChange({
+            resourceTypes: result.changedResourceTypes,
+            ...(result.rejectedTaskIds.length > 0 ? { rejectedTaskIds: new Set(result.rejectedTaskIds) } : {}),
+            ...(result.rejectedSubjectCreates?.length ? { rejectedSubjectCreates: result.rejectedSubjectCreates } : {}),
+          })
+          publishUpdated({
+            resourceTypes: [...result.changedResourceTypes],
+            hadSnapshotReset: result.hadSnapshotReset,
+          })
+        }
+        const hasMorePending = result.ordinarySettled > 0
+          ? (await runtime.localRepository.listPending()).length > 0
+          : false
+        return {
+          cursor: result.cursor,
+          changedResourceTypes: result.changedResourceTypes,
+          ordinarySettled: result.ordinarySettled,
+          hasMorePending,
+          hadSnapshotReset: result.hadSnapshotReset,
+          sourceReadyOrDeletedChanged: result.sourceReadyOrDeletedChanged,
+        }
+      },
+      runOverview: async (context) => {
+        if (!context.canContinue()) return
+        await reconcileOverviews(runtime)
+      },
+      runReview: async (context): Promise<ReviewChannelOutcome> => {
+        if (!context.canContinue()) {
+          return { protocolBlocked: false, conflictCount: 0, syncedCommandCount: 0, needsCoreSync: false }
+        }
+        const { ReviewSyncService } = await import('@/services/reviewSyncService')
+        const { localDb } = await import('@/services/localDb')
+        await localDb.init()
+        if (!runtime.isCurrent()) throw new SyncScopeChangedError()
+        if (!context.canContinue()) {
+          return { protocolBlocked: false, conflictCount: 0, syncedCommandCount: 0, needsCoreSync: false }
+        }
+        const reviewSync = new ReviewSyncService(runtime.db, runtime.localRepository)
+        const reviewResult = await reviewSync.syncAllPending(
+          runtime.identity.userId,
+          runtime.identity.serverDeviceId,
+          runtime.scopeTicket,
+          { deferOnStaleCoreVersion: context.deferReviewOnStaleCoreVersion },
+        )
+        if (!runtime.isCurrent()) throw new SyncScopeChangedError()
+        const normalized = reviewResult as Partial<ReviewChannelOutcome> | undefined
+        const outcome: ReviewChannelOutcome = {
+          protocolBlocked: Boolean(normalized?.protocolBlocked),
+          conflictCount: Number(normalized?.conflictCount ?? 0),
+          syncedCommandCount: Number(normalized?.syncedCommandCount ?? 0),
+          needsCoreSync: Boolean(normalized?.needsCoreSync),
+        }
+        if (!context.deferReviewOnStaleCoreVersion || !outcome.needsCoreSync) {
+          publishProjectionChange({ resourceTypes: new Set(['REVIEW_STATE', 'STATS']) })
+          publishUpdated({ resourceTypes: ['REVIEW_STATE', 'STATS'], hadSnapshotReset: false })
+        }
+        return outcome
+      },
+      runFocus: async (context) => {
+        if (!context.canContinue()) return
+        const pomodoroStore = usePomodoroStore()
+        if (context.focusMode === 'push_pull') {
+          await pomodoroStore.flushPending(context.canContinue, context.scope)
+        }
+        if (!runtime.isCurrent()) throw new SyncScopeChangedError()
+        if (context.canContinue()) {
+          await pomodoroStore.pullRemoteSessions(context.canContinue, context.scope)
+        }
+      },
+      readCoreStateAfterError: async () => {
+        initialCoreHydrated = true
+        return runtime.localRepository.getSyncState().catch(() => null)
+      },
+    })
+
+    runtime.attachSyncCoordinator(coordinator)
+    void runtime.localRepository.getSyncState().then((state) => {
+      if (!initialCoreHydrated && runtime.isCurrent()) {
+        coordinator.setInitialCoreState(state.cursor, state.resetRequired)
+      }
+    }).catch(() => undefined)
+    return coordinator
+  }
+
+  function activateCurrentAuthRuntime(): PcSessionRuntime | null {
+    const userId = authStore.user?.id
+    const serverDeviceId = authStore.serverDeviceId
+    const sessionId = authStore.sessionId
+    if (!authStore.isAuthenticated || !userId || !serverDeviceId || !sessionId || isDisposed) {
+      return null
+    }
+    if (
+      activeRuntime
+      && !activeRuntime.isDisposed()
+      && activeRuntime.identity.userId === userId
+      && activeRuntime.identity.serverDeviceId === serverDeviceId
+      && activeRuntime.identity.sessionId === sessionId
+    ) {
+      return activeRuntime
+    }
+    const runtime = activatePcSessionRuntime(
+      { userId, serverDeviceId, sessionId },
+      () => !isDisposed
+        && authStore.isAuthenticated
+        && authStore.user?.id === userId
+        && authStore.serverDeviceId === serverDeviceId
+        && authStore.sessionId === sessionId,
+    )
+    runtime.registerExtension({
+      name: 'sync-store-asset-queue',
+      stop: async () => {
+        clearLocalAssetQueueRefs(userId, serverDeviceId)
+        await releaseLocalAssetSyncQueueAndWait(userId, serverDeviceId).catch(() => undefined)
+      },
+    })
+    createCoordinatorForRuntime(runtime)
+    activeRuntime = runtime
+    return runtime
+  }
+
+  function ensureActiveRuntime(): PcSessionRuntime | null {
+    if (activeRuntime && activeRuntime.isCurrent()) return activeRuntime
+    const managed = getActivePcSessionRuntime()
+    if (managed && managed.isCurrent() && managed.getSyncCoordinator()) {
+      activeRuntime = managed
+      return managed
+    }
+    return activateCurrentAuthRuntime()
+  }
+
+  activateCurrentAuthRuntime()
+
+  watch(autoSyncEnabled, (enabled) => {
+    if (enabled) requestBackgroundSync('online')
+  })
+
+  watch(
+    () => ({ userId: authStore.user?.id, deviceId: authStore.serverDeviceId, sessionId: authStore.sessionId }),
+    (newVal, oldVal) => {
+      if (oldVal && (oldVal.userId !== newVal.userId || oldVal.deviceId !== newVal.deviceId || oldVal.sessionId !== newVal.sessionId)) {
+        syncScopeGeneration += 1
+        clearProjectedState()
+        clearLocalAssetQueueRefs(oldVal.userId, oldVal.deviceId)
+        activeRuntime = null
+        if (authStore.isAuthenticated && newVal.userId && newVal.deviceId && newVal.sessionId) {
+          activateCurrentAuthRuntime()
+        } else {
+          void deactivatePcSessionRuntime('auth-change').catch(() => undefined)
+        }
+        return
+      }
+      if (!activeRuntime && authStore.isAuthenticated && newVal.userId && newVal.deviceId && newVal.sessionId) {
+        activateCurrentAuthRuntime()
+      }
+    },
+    { flush: 'sync', deep: true },
+  )
 
   const overviewRealtimeHandler = (event: Event): void => {
     const detail = (event as CustomEvent<unknown>).detail
     if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return
-    const type = (detail as Record<string, unknown>).type
-    if (type !== 'OVERVIEW_UPDATED' && type !== 'REVIEW_UPDATED' && type !== 'FOCUS_UPDATED') return
-    if (type === 'REVIEW_UPDATED') {
-      const current = activeSyncScope
-      const identity = detail as Record<string, unknown>
-      if (!current || !current.isCurrent() || identity.userId !== current.userId
-        || identity.deviceId !== current.serverDeviceId || identity.sessionId !== current.sessionId) return
+    const record = detail as Record<string, unknown>
+    const type = record.type
+    if (typeof type !== 'string' || !type) return
+    const hasOwnerFields = record.userId !== undefined || record.deviceId !== undefined || record.sessionId !== undefined
+    if (hasOwnerFields) {
+      const runtime = ensureActiveRuntime()
+      if (!runtime || !runtime.isCurrent()) return
+      if (
+        record.userId !== runtime.identity.userId
+        || record.deviceId !== runtime.identity.serverDeviceId
+        || record.sessionId !== runtime.identity.sessionId
+      ) {
+        return
+      }
     }
-    // Pull the latest Subject/Source projection first; runCycle performs the
-    // bounded Overview/Review/Focus reconciliation after that core snapshot is current.
-    requestBackgroundSync('realtime')
+    requestRealtimeEventSync(detail as RealtimeEvent)
   }
+
   const overviewOnlineHandler = (): void => { requestBackgroundSync('online') }
   let unsubscribeOverviewIntent: (() => void) | null = null
   if (typeof window !== 'undefined') {
-    window.addEventListener('auralis-realtime-event',overviewRealtimeHandler)
-    window.addEventListener('online',overviewOnlineHandler)
-    unsubscribeOverviewIntent = subscribeOverviewIntentCreated(window, detail => authStore.isAuthenticated && authStore.user?.id === detail.userId
-      && authStore.serverDeviceId === detail.serverDeviceId, () => requestBackgroundSync('write'))
+    window.addEventListener('auralis-realtime-event', overviewRealtimeHandler)
+    window.addEventListener('online', overviewOnlineHandler)
+    unsubscribeOverviewIntent = subscribeOverviewIntentCreated(
+      window,
+      detail => authStore.isAuthenticated && authStore.user?.id === detail.userId
+        && authStore.serverDeviceId === detail.serverDeviceId,
+      () => requestBackgroundSync('write', ['overview']),
+    )
   }
 
-  function publishUpdated(): void {
-    if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') return
-    window.dispatchEvent(new CustomEvent('auralis-sync-updated'))
+  async function flushNow(channels?: readonly SyncChannel[]): Promise<void> {
+    const runtime = ensureActiveRuntime()
+    if (!runtime || !runtime.isCurrent()) return
+    await runtime.getSyncCoordinator()?.flushNow(channels)
   }
 
-  async function runCycle(scope: StoreSyncScopeTicket, canContinue: () => boolean, isManual: () => boolean): Promise<void> {
-    requireCurrentSyncScope(scope)
-    const repositoryForSync = await getRepository(scope)
-    requireCurrentSyncScope(scope)
-
-    isPushing.value = true
-    isPulling.value = true
-    try {
-      const assetQueue = await getAssetQueue(scope)
-      requireCurrentSyncScope(scope)
-      if (!canContinue()) return
-      const result = await runCoreSyncWithAssetQueueWakeup(assetQueue, scope.isCurrent, () => runSyncCycle({
-        repository: repositoryForSync,
-        api: useSyncApi,
-        serverDeviceId: scope.serverDeviceId,
-        scope,
-        isCurrent: scope.isCurrent,
-      }), () => canContinue() && isOnline(), isManual)
-      requireCurrentSyncScope(scope)
-      cursor.value = result.cursor
-      resetRequired.value = false
-      if (result.changedResourceTypes.size > 0) {
-        publishProjectionChange({
-          resourceTypes: result.changedResourceTypes,
-          ...(result.rejectedTaskIds.length > 0 ? { rejectedTaskIds: new Set(result.rejectedTaskIds) } : {}),
-          ...(result.rejectedSubjectCreates?.length ? { rejectedSubjectCreates: result.rejectedSubjectCreates } : {}),
-        })
-        publishUpdated()
-      }
-      // This call is deliberately part of the completed core cycle: startup's
-      // initial sync can finish before runtime event listeners are registered.
-      if (canContinue()) {
-        try {
-          await reconcileOverviews(scope)
-        } catch (error) {
-          if (!scope.isCurrent()) throw new SyncScopeChangedError()
-          console.warn('[useSyncStore] Overview reconciliation deferred', error)
-        }
-      }
-      requireCurrentSyncScope(scope)
-
-      if (canContinue()) {
-        try {
-          const { ReviewSyncService } = await import('@/services/reviewSyncService')
-          const { localDb, getLocalSqlDatabase } = await import('@/services/localDb')
-          await localDb.init()
-          requireCurrentSyncScope(scope)
-          if (canContinue()) {
-            const reviewSync = new ReviewSyncService(getLocalSqlDatabase(), repositoryForSync)
-            const reviewResult = await reviewSync.syncAllPending(scope.userId, scope.serverDeviceId, scope)
-            requireCurrentSyncScope(scope)
-            reviewSyncErrorCode.value = reviewResult.protocolBlocked
-              ? 'PROTOCOL_BLOCKED'
-              : reviewResult.conflictCount > 0
-                ? 'CONFLICT'
-                : null
-            publishProjectionChange({ resourceTypes: new Set(['REVIEW_STATE', 'STATS']) })
-            publishUpdated()
-          }
-        } catch (error) {
-          if (!scope.isCurrent()) throw new SyncScopeChangedError()
-          console.warn('[useSyncStore] Review sync deferred', error)
-        }
-      }
-      requireCurrentSyncScope(scope)
-      // A focus record can reference a task just pushed by the core cycle.
-      if (canContinue()) {
-        const pomodoroStore = usePomodoroStore()
-        await pomodoroStore.flushPending(canContinue).catch((error) => {
-          if (scope.isCurrent()) console.warn('[useSyncStore] Focus session sync deferred', error)
-        })
-        if (canContinue()) {
-          await pomodoroStore.pullRemoteSessions(canContinue, scope).catch((error) => {
-            if (scope.isCurrent()) console.warn('[useSyncStore] Focus session pull deferred', error)
-          })
-        }
-      }
-      requireCurrentSyncScope(scope)
-
-      // A previous failure remains visible until this complete cycle succeeds.
-      lastSyncError.value = null
-      lastSyncErrorCode.value = null
-      // A terminal receipt can unlock another persisted intention. Drain through the existing single flight.
-      if (result.ordinarySettled > 0) {
-        const pending = await repositoryForSync.listPending()
-        requireCurrentSyncScope(scope)
-        if (pending.length > 0) {
-          syncRequestedKey = scope.key
-          syncRequested = true
-        }
-      }
-    } catch (error) {
-      if (!scope.isCurrent()) {
-        if (error instanceof QueueReleasedError) throw error
-        throw new SyncScopeChangedError()
-      }
-      const safe = classifyClientError(error, 'SYNC')
-      logClientError('[useSyncStore] sync failed', error, safe)
-      lastSyncError.value = safe.message
-      lastSyncErrorCode.value = safe.code
-      // A rejected Subject repair persists reset_required before requesting
-      // the snapshot. Reflect that durable state even when the request fails,
-      // so the next cycle and the UI both remain on the reset path.
-      const state = await repositoryForSync.getSyncState().catch(() => null)
-      requireCurrentSyncScope(scope)
-      if (state) {
-        cursor.value = state.cursor
-        resetRequired.value = state.resetRequired
-      }
-      throw error
-    } finally {
-      if (scope.isCurrent()) {
-        isPushing.value = false
-        isPulling.value = false
-      }
-    }
-  }
-
-  async function flush(manual: boolean): Promise<void> {
-    const scope = activeSyncScope
-    if (!scope || !scope.isCurrent() || !authStore.isAuthenticated) return
-    if (!isOnline()) {
-      if (manual) throw new SyncOfflineError('SYNC_OFFLINE')
-      return
-    }
-    if (!manual && !autoSyncEnabled.value) return
-    const scopeKey = scope.key
-    if (cyclePromise && cyclePromiseKey === scope.key && cycleMode) {
-      if (manual) cycleMode.manual = true
-      syncRequestedKey = scope.key
-      syncRequested = true
-      return cyclePromise
-    }
-
-    const mode = { manual }
-    cycleMode = mode
-    const canContinue = (): boolean => scope.isCurrent() && (mode.manual || autoSyncEnabled.value)
-    const pending = Promise.resolve().then(async () => {
-      try {
-        do {
-          requireCurrentSyncScope(scope)
-          if (syncRequestedKey === scopeKey) {
-            syncRequested = false
-            syncRequestedKey = null
-          }
-          if (!canContinue()) break
-          await runCycle(scope, canContinue, () => mode.manual)
-        } while (syncRequested && isOnline())
-      } finally {
-        if (cyclePromiseKey === scopeKey) {
-          cyclePromise = null
-          cyclePromiseKey = null
-          cycleMode = null
-          if (syncRequestedKey === scopeKey) {
-            syncRequested = false
-            syncRequestedKey = null
-          }
-        }
-      }
-    })
-    cyclePromiseKey = scopeKey
-    cyclePromise = pending
-    return pending
-  }
-
-  async function flushNow(): Promise<void> {
-    await flush(true)
-  }
-
-  async function flushBackground(): Promise<void> {
-    await flush(false)
+  async function flushBackground(channels?: readonly SyncChannel[]): Promise<void> {
+    const runtime = ensureActiveRuntime()
+    if (!runtime || !runtime.isCurrent()) return
+    await runtime.getSyncCoordinator()?.flushBackground(channels)
   }
 
   async function getUnfinishedAssetUploadStatus(): Promise<'pending' | 'failed' | null> {
-    const scope = activeSyncScope
-    if (!scope?.isCurrent()) return null
-    const assetRepository = await getLocalAssetRepository(scope.userId, scope.serverDeviceId)
-    const status = await assetRepository.getUnfinishedUploadStatus()
-    requireCurrentSyncScope(scope)
+    const runtime = ensureActiveRuntime()
+    if (!runtime || !runtime.isCurrent()) return null
+    const status = await runtime.localAssetRepository.getUnfinishedUploadStatus()
+    if (!runtime.isCurrent()) throw new SyncScopeChangedError()
     return status
   }
 
-  function requestBackgroundSync(_reason: 'startup' | 'write' | 'realtime' | 'online' | 'read'): void {
+  function requestBackgroundSync(
+    reason: Exclude<SyncTriggerReason, 'manual'>,
+    channels?: readonly SyncChannel[],
+    options?: { focusMode?: FocusSyncMode },
+  ): void {
     if (!authStore.isAuthenticated || !autoSyncEnabled.value) return
-    scheduler.request()
+    const runtime = ensureActiveRuntime()
+    runtime?.getSyncCoordinator()?.requestBackgroundSync(reason, channels, options)
+  }
+
+  function requestRealtimeEventSync(event?: RealtimeEvent | null): void {
+    if (!authStore.isAuthenticated || !autoSyncEnabled.value) return
+    const runtime = ensureActiveRuntime()
+    runtime?.getSyncCoordinator()?.handleRealtimeEvent(event)
   }
 
   async function resetOfflineData(): Promise<void> {
@@ -597,34 +638,23 @@ export const useSyncStore = defineStore('sync', () => {
     const isResetCurrent = (): boolean => !isDisposed
       && syncScopeGeneration === resetGeneration
       && isIdentityCurrent()
-    scheduler.cancel()
-    activeSyncScope = null
-    syncRequestedKey = null
-    syncRequested = false
-    cycleMode = null
-    isPulling.value = false
-    isPushing.value = false
+
+    activeRuntime = null
+    clearProjectedState()
     bumpLocalAssetResetEpoch(userId, serverDeviceId)
-    if (assetQueueUserId === userId && assetQueueDeviceId === serverDeviceId) {
-      assetQueueUserId = null
-      assetQueueDeviceId = null
-      assetQueuePromise = null
-      assetQueuePromiseToken = null
-    }
-    const inFlightCycle = cyclePromise
+    clearLocalAssetQueueRefs(userId, serverDeviceId)
+
     let restartDocumentRuntime: (() => Promise<void>) | null = null
     let shouldRestartBeforeReturn = true
     try {
+      await deactivatePcSessionRuntime('reset')
+      if (!isResetCurrent()) return
+
       await releaseLocalAssetSyncQueueAndWait(userId, serverDeviceId)
       if (!isResetCurrent()) return
 
       resetOverviewScopeLifecycle(userId, serverDeviceId)
       restartDocumentRuntime = (await offlineResetRuntimeHooks.stopForReset?.({ userId, serverDeviceId })) ?? null
-      if (!isResetCurrent()) return
-
-      if (inFlightCycle) {
-        await inFlightCycle.catch(() => undefined)
-      }
       if (!isResetCurrent()) return
 
       await usePomodoroStore().resetLocalState().catch(() => undefined)
@@ -665,14 +695,10 @@ export const useSyncStore = defineStore('sync', () => {
         }
         if (!isResetCurrent()) return
 
-        repository = null
-        repositoryKey = null
         const repositoryForSync = await getLocalRepository(userId, serverDeviceId)
         if (!isResetCurrent()) return
         await repositoryForSync.resetOfflineStorage()
         if (!isResetCurrent()) return
-        repository = repositoryForSync
-        repositoryKey = `${userId}:${serverDeviceId}`
       })
       if (!isResetCurrent()) return
 
@@ -692,31 +718,35 @@ export const useSyncStore = defineStore('sync', () => {
       if (!isResetCurrent()) return
 
       clearRecentLearningHistory({ userId, serverDeviceId })
+      clearNoteAiBaselines(userId, serverDeviceId)
+      clearLocalAssetServiceCache(userId, serverDeviceId)
+      clearLocalSourceDraftServiceCache(userId, serverDeviceId)
       resetOverviewScopeLifecycle(userId, serverDeviceId)
-      cursor.value = null
+      clearProjectedState()
       resetRequired.value = true
-      lastSyncError.value = null
-      lastSyncErrorCode.value = null
-      reviewSyncErrorCode.value = null
-      isPulling.value = false
-      isPushing.value = false
 
       publishProjectionChange({
         origin: 'reset',
         resourceTypes: new Set(['SUBJECT', 'SOURCE', 'KNOWLEDGE_BLOCK', 'TASK', 'NOTE', 'ASSET', 'REVIEW_STATE', 'STATS']),
       })
-      publishUpdated()
+      publishUpdated({
+        resourceTypes: ['SUBJECT', 'SOURCE', 'KNOWLEDGE_BLOCK', 'TASK', 'NOTE', 'ASSET', 'REVIEW_STATE', 'STATS'],
+        hadSnapshotReset: true,
+      })
       shouldRestartBeforeReturn = false
     } finally {
-      if (isResetCurrent() && !activeSyncScope) {
-        activeSyncScope = createSyncScopeTicket()
+      if (isResetCurrent() && !getActivePcSessionRuntime()) {
+        const reactivated = activateCurrentAuthRuntime()
+        if (reactivated && !shouldRestartBeforeReturn) {
+          reactivated.getSyncCoordinator()?.setInitialCoreState(null, true)
+        }
       }
       if (shouldRestartBeforeReturn && isResetCurrent() && restartDocumentRuntime) {
         void restartDocumentRuntime().catch((error) => console.warn('[useSyncStore] document runtime restart failed', error))
       }
     }
     try {
-      if (isResetCurrent() && isOnline() && activeSyncScope?.isCurrent()) {
+      if (isResetCurrent() && isOnline() && getActivePcSessionRuntime()?.isCurrent()) {
         await flushNow()
       }
     } finally {
@@ -729,18 +759,9 @@ export const useSyncStore = defineStore('sync', () => {
   onScopeDispose(() => {
     isDisposed = true
     syncScopeGeneration += 1
-    activeSyncScope = null
-    syncRequested = false
-    syncRequestedKey = null
-    cycleMode = null
-    scheduler.dispose()
-    if (assetQueueUserId && assetQueueDeviceId) {
-      void releaseLocalAssetSyncQueueAndWait(assetQueueUserId, assetQueueDeviceId).catch(() => undefined)
-      assetQueueUserId = null
-      assetQueueDeviceId = null
-      assetQueuePromise = null
-      assetQueuePromiseToken = null
-    }
+    activeRuntime = null
+    clearLocalAssetQueueRefs()
+    void deactivatePcSessionRuntime('unmount').catch(() => undefined)
     if (typeof window !== 'undefined') {
       window.removeEventListener('auralis-realtime-event', overviewRealtimeHandler)
       window.removeEventListener('online', overviewOnlineHandler)
@@ -758,7 +779,9 @@ export const useSyncStore = defineStore('sync', () => {
     lastSyncError,
     lastSyncErrorCode,
     reviewSyncError,
+    channelStatuses,
     requestBackgroundSync,
+    requestRealtimeEventSync,
     getUnfinishedAssetUploadStatus,
     flushBackground,
     flushNow,

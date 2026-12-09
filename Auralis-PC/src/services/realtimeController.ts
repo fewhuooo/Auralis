@@ -27,10 +27,14 @@ async function defaultRequestTicket(): Promise<TicketResponseLike> {
   return requestRealtimeTicket()
 }
 
-async function requestStoreSync(): Promise<void> {
+async function requestStoreSync(event?: RealtimeEvent): Promise<void> {
   try {
     const { useSyncStore } = await import('../store/useSyncStore.ts')
     const syncStore = useSyncStore()
+    if (event && typeof syncStore.requestRealtimeEventSync === 'function') {
+      syncStore.requestRealtimeEventSync(event)
+      return
+    }
     if (typeof syncStore.requestBackgroundSync === 'function') {
       syncStore.requestBackgroundSync('realtime')
     }

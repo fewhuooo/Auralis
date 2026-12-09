@@ -316,3 +316,38 @@ export type {
   TicketResponseLike,
 } from './realtimeController.ts'
 export { CoreRealtimeController } from './realtimeController.ts'
+export type { FreezableDatabaseState } from './freezableSqlDatabase.ts'
+export {
+  FreezableSqlDatabase,
+  SessionDatabaseFrozenError,
+} from './freezableSqlDatabase.ts'
+export type {
+  CoreChannelOutcome,
+  FocusSyncMode,
+  ReviewChannelOutcome,
+  SyncChannel,
+  SyncChannelError,
+  SyncChannelRunContext,
+  SyncChannelStatus,
+  SyncCoordinatorOptions,
+  SyncCoordinatorSnapshot,
+  SyncDomainBlocker,
+  SyncTriggerReason,
+} from './syncCoordinator.ts'
+export {
+  ALL_SYNC_CHANNELS,
+  createInitialChannelStatuses,
+  SYNC_ERROR_PRIORITY_ORDER,
+  SyncCoordinator,
+  SyncOfflineError,
+} from './syncCoordinator.ts'
+export type {
+  SessionDisposeReason,
+  SessionRuntimeExtension,
+  SessionScopeIdentity,
+  UserSessionRuntimeOptions,
+} from './sessionRuntime.ts'
+export {
+  SessionRuntimeManager,
+  UserSessionRuntime,
+} from './sessionRuntime.ts'

@@ -266,3 +266,7 @@ export function getOrCreateLocalSourceDraftService(
   }
   return instance
 }
+
+export function clearLocalSourceDraftServiceCache(userId: string, serverDeviceId: string): void {
+  draftServiceCache.delete(`${userId}:${serverDeviceId}`)
+}

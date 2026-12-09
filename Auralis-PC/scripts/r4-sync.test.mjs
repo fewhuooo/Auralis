@@ -451,9 +451,9 @@ test('realtime sync signals request background synchronization', () => {
 });
 
 test('sync cycle reruns when a mutation is queued during an active cycle', () => {
-  const source = fs.readFileSync(new URL('../src/store/useSyncStore.ts', import.meta.url), 'utf8');
-  assert.match(source, /syncRequested\s*=\s*true/);
-  assert.match(source, /while\s*\(syncRequested\s*&&\s*isOnline\(\)\)/);
+  const source = fs.readFileSync(new URL('../../packages/local-core/src/syncCoordinator.ts', import.meta.url), 'utf8');
+  assert.match(source, /this\.syncRequested\s*=\s*true/);
+  assert.match(source, /while\s*\(\(this\.syncRequested\s*\|\|\s*this\.dirtyChannels\.size\s*>\s*0\)\s*&&\s*this\.options\.isOnline\(\)/);
 });
 
 test('automatic sync pauses queued work, manual sync can drain it, and re-enabling resumes pending writes', async (t) => {
@@ -542,9 +542,8 @@ test('automatic sync pauses queued work, manual sync can drain it, and re-enabli
 
 test('Pinia sync store delegates transport and projection reconciliation to the shared cycle', () => {
   const source = fs.readFileSync(new URL('../src/store/useSyncStore.ts', import.meta.url), 'utf8');
-  assert.match(source, /import\s*\{\s*runSyncCycle\s*\}\s*from\s*'@\/services\/syncCycle'/);
-  assert.match(source, /await\s+runCoreSyncWithAssetQueueWakeup\(assetQueue,\s*scope\.isCurrent,\s*\(\)\s*=>\s*runSyncCycle\(/);
-  assert.doesNotMatch(source, /await\s+assetQueue\.wakeUp\(\)/);
+  assert.match(source, /new SyncCoordinator\(/);
+  assert.match(source, /runSyncCycle\(/);
   assert.doesNotMatch(source, /async function applyPushResult/);
   assert.doesNotMatch(source, /async function pullLoop/);
 });

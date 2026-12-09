@@ -209,7 +209,7 @@ export const useAssetStore = defineStore('asset', () => {
       pendingUploads.value = pendingUploads.value.filter((item) => item.clientUploadId !== clientUploadId)
       reportProgress(100, '本地导入完成')
 
-      useSyncStore().requestBackgroundSync('write')
+      useSyncStore().requestBackgroundSync('write', ['asset'])
 
       return model
     } catch (error) {

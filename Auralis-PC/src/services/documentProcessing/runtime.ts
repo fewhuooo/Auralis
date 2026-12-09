@@ -228,6 +228,11 @@ export interface DocumentProcessingRuntimeSnapshot {
  * stops it on logout, while all document bytes remain in memory or the native
  * encrypted cache rather than in repository rows.
  */
+function shouldSkipSyncUpdateEvent(event?: Event): boolean {
+  const detail = (event as CustomEvent<{ resourceTypes?: unknown; hadSnapshotReset?: unknown }> | undefined)?.detail
+  return Boolean(detail && Array.isArray(detail.resourceTypes) && !detail.hadSnapshotReset && !detail.resourceTypes.includes('SOURCE'))
+}
+
 export class DocumentProcessingRuntime {
   private key: string | null = null
   private pendingScope: { userId: string; serverDeviceId: string } | null = null
@@ -243,7 +248,8 @@ export class DocumentProcessingRuntime {
   private readonly onlineHandler = (): void => {
     void this.resumePending('RESUME_ONLINE').catch(() => console.warn('[DocumentRuntime] online resume failed'))
   }
-  private readonly syncHandler = (): void => {
+  private readonly syncHandler = (event?: Event): void => {
+    if (shouldSkipSyncUpdateEvent(event)) return
     const snapshot = this.snapshot
     if (!snapshot) return
     const generation = this.lifecycleGeneration
