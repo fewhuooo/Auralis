@@ -1148,8 +1148,10 @@ test('useAssetStore.upload rolls back native asset and skips enqueueSyncJob & re
     const fileB = new File(['auth fence bytes'], 'auth-fence.pdf', { type: 'application/pdf' })
     await assert.rejects(() => assetStore.upload(fileB), /ASSET_IDENTITY_CHANGED/)
     assert.equal(rolledBackIds.length, 2)
-    assert.equal(await localAssetRepo.getAssetFile(rolledBackIds[1]), null)
-    assert.equal(await repo.read('ASSET', rolledBackIds[1]), null)
+    const postLogoutAssetRepo = await getLocalAssetRepository('asset-fence-user', 'asset-fence-device')
+    const postLogoutRepo = await getLocalRepository('asset-fence-user', 'asset-fence-device')
+    assert.equal(await postLogoutAssetRepo.getAssetFile(rolledBackIds[1]), null)
+    assert.equal(await postLogoutRepo.read('ASSET', rolledBackIds[1]), null)
   } finally {
     LocalAssetService.prototype.importAsset = originalImportAsset
     LocalAssetService.prototype.rollbackImportedAssetUnlocked = originalRollback

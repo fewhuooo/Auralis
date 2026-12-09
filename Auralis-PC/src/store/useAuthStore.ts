@@ -1,5 +1,5 @@
-import { defineStore, type PiniaPluginContext } from 'pinia'
-import { ref, computed, watch } from 'vue'
+import { defineStore, getActivePinia, type PiniaPluginContext } from 'pinia'
+import { ref, computed, onScopeDispose, watch } from 'vue'
 import {
   useAuthApi,
   type AuthResult,
@@ -16,6 +16,11 @@ import {
   type AuthSessionStatus,
 } from '@/auth/authSessionState'
 import { deleteAvatarCache, getAvatarCache, saveAvatarCache } from '@/services/avatarCache'
+import {
+  activatePcSessionRuntime,
+  deactivatePcSessionRuntimeIfCurrent,
+  type PcSessionRuntime,
+} from '@/services/sessionRuntime'
 
 export { isValidSession }
 
@@ -115,11 +120,59 @@ export const useAuthStore = defineStore(
     ))
     const requiresReauthentication = computed(() => authStatus.value === 'reauthentication-required')
 
+    const owningPinia = getActivePinia()
+    let isDisposed = false
+    let activeAuthRuntime: PcSessionRuntime | null = null
+
     watch(
       [() => user.value?.id, serverDeviceId, sessionId, authStatus, () => Boolean(tokens.value?.accessToken)],
       () => { loginGeneration.value = Symbol('auth-session') },
       { flush: 'sync' },
     )
+
+    watch(
+      () => (
+        isAuthenticated.value && user.value?.id && serverDeviceId.value && sessionId.value
+          ? { userId: user.value.id, serverDeviceId: serverDeviceId.value, sessionId: sessionId.value }
+          : null
+      ),
+      (next, prev) => {
+        if (
+          next
+          && prev
+          && next.userId === prev.userId
+          && next.serverDeviceId === prev.serverDeviceId
+          && next.sessionId === prev.sessionId
+        ) {
+          return
+        }
+        if (next) {
+          activeAuthRuntime = activatePcSessionRuntime(
+            next,
+            () => !isDisposed
+              && (!owningPinia || getActivePinia() === owningPinia)
+              && isAuthenticated.value
+              && user.value?.id === next.userId
+              && serverDeviceId.value === next.serverDeviceId
+              && sessionId.value === next.sessionId,
+          )
+          return
+        }
+        if (prev) {
+          const disposed = activeAuthRuntime
+          activeAuthRuntime = null
+          void deactivatePcSessionRuntimeIfCurrent(disposed, 'auth-change').catch(() => undefined)
+        }
+      },
+      { flush: 'sync', immediate: true },
+    )
+
+    onScopeDispose(() => {
+      isDisposed = true
+      const disposed = activeAuthRuntime
+      activeAuthRuntime = null
+      void deactivatePcSessionRuntimeIfCurrent(disposed, 'unmount').catch(() => undefined)
+    })
 
     function setSession(result: AuthResult | null | undefined): void {
       if (!result || !result.user || !result.tokens || !result.sessionId || !result.serverDeviceId) {

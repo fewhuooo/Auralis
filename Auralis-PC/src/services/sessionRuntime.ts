@@ -1,4 +1,5 @@
 import {
+  FocusSessionSyncService,
   SessionRuntimeManager,
   UserSessionRuntime,
   type LocalSqlDatabase,
@@ -6,7 +7,10 @@ import {
   type SessionRuntimeExtension,
   type SessionScopeIdentity,
 } from './localCore.ts'
-import { getLocalSqlDatabase, localDb } from './localDb.ts'
+import { getLocalSqlDatabase, localDb, registerActiveSessionRuntimeProvider } from './localDb.ts'
+import { withLocalAssetLifecycleLock } from './localAssetLifecycleLock.ts'
+import { publishProjectionChange } from './localProjectionEvents.ts'
+import { useFocusSessionApi } from '../api/useFocusSessionApi.ts'
 import {
   DocumentProcessingJobRepository,
   LocalRepository,
@@ -27,6 +31,7 @@ export class PcSessionRuntime extends UserSessionRuntime<
   readonly localAssetRepository: LocalAssetRepository
   readonly localParsedDocumentRepository: LocalParsedDocumentRepository
   readonly documentProcessingJobRepository: DocumentProcessingJobRepository
+  readonly focusSyncService: FocusSessionSyncService
 
   constructor(
     identity: SessionScopeIdentity,
@@ -67,12 +72,40 @@ export class PcSessionRuntime extends UserSessionRuntime<
         schemaReady: Promise.resolve(),
       },
     )
+    this.focusSyncService = new FocusSessionSyncService({
+      repository: this.focusRepository,
+      api: {
+        create: (event, requestScope) => useFocusSessionApi.create(event, requestScope),
+        list: (query, requestScope) => useFocusSessionApi.list(query, requestScope),
+      },
+      onChanged: async ({ sent, pulled }) => {
+        if (!this.isCurrent()) return
+        if (sent > 0 || pulled > 0) {
+          publishProjectionChange({ origin: 'sync', resourceTypes: new Set(['STATS', 'FOCUS']) })
+        }
+      },
+      onWarn: (message, error) => console.warn(message, error),
+    })
+    this.registerExtension({
+      name: 'focus-session-sync-service',
+      stop: async () => {
+        await this.focusSyncService.waitForIdle().catch(() => undefined)
+      },
+    })
+    this.registerExtension({
+      name: 'local-asset-lifecycle-lock',
+      beforeFreeze: async () => {
+        await withLocalAssetLifecycleLock(identity.userId, identity.serverDeviceId, async () => undefined)
+          .catch(() => undefined)
+      },
+    })
   }
 }
 
 export type PcSessionExtensionFactory = (runtime: PcSessionRuntime) => SessionRuntimeExtension | null
 
 export const pcSessionRuntimeManager = new SessionRuntimeManager<PcSessionRuntime>()
+registerActiveSessionRuntimeProvider(() => pcSessionRuntimeManager.getCurrent())
 
 const extensionFactories = new Set<PcSessionExtensionFactory>()
 const attachedExtensionUnsubscribers = new WeakMap<PcSessionRuntime, Map<PcSessionExtensionFactory, () => void>>()
@@ -122,6 +155,14 @@ export function activatePcSessionRuntime(
 }
 
 export async function deactivatePcSessionRuntime(reason: SessionDisposeReason = 'auth-change'): Promise<void> {
+  await pcSessionRuntimeManager.deactivate(reason)
+}
+
+export async function deactivatePcSessionRuntimeIfCurrent(
+  runtime: PcSessionRuntime | null,
+  reason: SessionDisposeReason = 'auth-change',
+): Promise<void> {
+  if (!runtime || pcSessionRuntimeManager.getCurrent() !== runtime) return
   await pcSessionRuntimeManager.deactivate(reason)
 }
 

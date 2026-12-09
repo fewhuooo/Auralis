@@ -1,5 +1,5 @@
 import { computed, onScopeDispose, ref, watch } from 'vue'
-import { defineStore } from 'pinia'
+import { defineStore, getActivePinia } from 'pinia'
 import { useAuthStore } from '@/store/useAuthStore'
 import { usePomodoroStore } from '@/store/usePomodoroStore'
 import { useSyncApi } from '@/api/useSyncApi'
@@ -32,6 +32,7 @@ import {
 import {
   activatePcSessionRuntime,
   deactivatePcSessionRuntime,
+  deactivatePcSessionRuntimeIfCurrent,
   getActivePcSessionRuntime,
   pcSessionRuntimeManager,
   type PcSessionRuntime,
@@ -153,6 +154,7 @@ export const useSyncStore = defineStore('sync', () => {
   let assetQueuePromiseToken: object | null = null
   let assetQueueRuntimeKey: symbol | null = null
   const runtimesWithAssetQueue = new WeakSet<PcSessionRuntime>()
+  const runtimesWithSyncExtensions = new WeakSet<PcSessionRuntime>()
   const resettingScopes = new Set<string>()
 
   function scopeIdentityKey(userId: string, serverDeviceId: string, sessionId: string): string {
@@ -471,13 +473,15 @@ export const useSyncStore = defineStore('sync', () => {
       },
       runFocus: async (context) => {
         if (!context.canContinue()) return
-        const pomodoroStore = usePomodoroStore()
         if (context.focusMode === 'push_pull') {
-          await pomodoroStore.flushPending(context.canContinue, context.scope)
+          const pushResult = await runtime.focusSyncService.flushPending(context.scope, context.canContinue)
+          if (pushResult.lastError !== undefined) {
+            throw pushResult.lastError
+          }
         }
         if (!runtime.isCurrent()) throw new SyncScopeChangedError()
         if (context.canContinue()) {
-          await pomodoroStore.pullRemoteSessions(context.canContinue, context.scope)
+          await runtime.focusSyncService.pullRemoteSessions(context.scope, context.canContinue)
         }
       },
       readCoreStateAfterError: async () => {
@@ -494,6 +498,8 @@ export const useSyncStore = defineStore('sync', () => {
     }).catch(() => undefined)
     return coordinator
   }
+
+  const owningPinia = getActivePinia()
 
   function activateCurrentAuthRuntime(): PcSessionRuntime | null {
     const userId = authStore.user?.id
@@ -514,25 +520,41 @@ export const useSyncStore = defineStore('sync', () => {
     ) {
       return activeRuntime
     }
-    const runtime = activatePcSessionRuntime(
-      { userId, serverDeviceId, sessionId },
-      () => !isDisposed
-        && authStore.isAuthenticated
-        && authStore.user?.id === userId
-        && authStore.serverDeviceId === serverDeviceId
-        && authStore.sessionId === sessionId,
+    const managed = getActivePcSessionRuntime()
+    const runtime = (
+      managed
+      && !managed.isDisposed()
+      && managed.isCurrent()
+      && managed.identity.userId === userId
+      && managed.identity.serverDeviceId === serverDeviceId
+      && managed.identity.sessionId === sessionId
     )
-    runtime.registerExtension({
-      name: 'sync-store-asset-queue',
-      stop: async () => {
-        const ownsQueue = runtimesWithAssetQueue.has(runtime)
-        clearLocalAssetQueueRefs(runtime.key)
-        if (ownsQueue) {
-          await releaseLocalAssetSyncQueueAndWait(userId, serverDeviceId).catch(() => undefined)
-        }
-      },
-    })
-    createCoordinatorForRuntime(runtime)
+      ? managed
+      : activatePcSessionRuntime(
+        { userId, serverDeviceId, sessionId },
+        () => !isDisposed
+          && (!owningPinia || getActivePinia() === owningPinia)
+          && authStore.isAuthenticated
+          && authStore.user?.id === userId
+          && authStore.serverDeviceId === serverDeviceId
+          && authStore.sessionId === sessionId,
+      )
+    if (!runtimesWithSyncExtensions.has(runtime)) {
+      runtimesWithSyncExtensions.add(runtime)
+      runtime.registerExtension({
+        name: 'sync-store-asset-queue',
+        stop: async () => {
+          const ownsQueue = runtimesWithAssetQueue.has(runtime)
+          clearLocalAssetQueueRefs(runtime.key)
+          if (ownsQueue) {
+            await releaseLocalAssetSyncQueueAndWait(userId, serverDeviceId).catch(() => undefined)
+          }
+        },
+      })
+    }
+    if (!runtime.getSyncCoordinator()) {
+      createCoordinatorForRuntime(runtime)
+    }
     activeRuntime = runtime
     return runtime
   }
@@ -791,9 +813,10 @@ export const useSyncStore = defineStore('sync', () => {
   onScopeDispose(() => {
     isDisposed = true
     syncScopeGeneration += 1
+    const disposedRuntime = activeRuntime
     activeRuntime = null
     clearLocalAssetQueueRefs()
-    void deactivatePcSessionRuntime('unmount').catch(() => undefined)
+    void deactivatePcSessionRuntimeIfCurrent(disposedRuntime, 'unmount').catch(() => undefined)
     if (typeof window !== 'undefined') {
       window.removeEventListener('auralis-realtime-event', overviewRealtimeHandler)
       window.removeEventListener('online', overviewOnlineHandler)

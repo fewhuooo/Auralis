@@ -505,17 +505,15 @@ test('initialize during concurrent account switch finishes with the active accou
   await repoA.saveRuntime(runtimeModule.createPomodoroRuntime({ focusDurationSeconds: 45 * 60 }))
   await repoB.saveRuntime(runtimeModule.createPomodoroRuntime({ focusDurationSeconds: 15 * 60 }))
 
-  const origLoadA = repoA.loadRuntime.bind(repoA)
   const loadAStarted = createDeferred()
   const releaseLoadA = createDeferred()
-  repoA.loadRuntime = async () => {
-    loadAStarted.resolve()
-    await releaseLoadA.promise
-    return origLoadA()
-  }
+  let activeRepoA = null
+  let origLoadA = null
+  let activeRepoB = null
+  let origSaveB = null
   t.after(() => {
     releaseLoadA.resolve()
-    repoA.loadRuntime = origLoadA
+    if (activeRepoA && origLoadA) activeRepoA.loadRuntime = origLoadA
   })
 
   authStore.setSession({
@@ -524,6 +522,13 @@ test('initialize during concurrent account switch finishes with the active accou
     sessionId: 'sess-a',
     serverDeviceId: deviceA,
   })
+  activeRepoA = await getFocusSessionRepository(userA, deviceA)
+  origLoadA = activeRepoA.loadRuntime.bind(activeRepoA)
+  activeRepoA.loadRuntime = async () => {
+    loadAStarted.resolve()
+    await releaseLoadA.promise
+    return origLoadA()
+  }
   const store = usePomodoroStore()
   t.after(() => store.$dispose())
 
@@ -547,17 +552,18 @@ test('initialize during concurrent account switch finishes with the active accou
   assert.equal(store.phaseDurationSeconds, 15 * 60)
 
   // Now stall Account B's saveRuntime inside setFocusDurationSeconds and log out mid-await.
-  const origSaveB = repoB.saveRuntime.bind(repoB)
+  activeRepoB = await getFocusSessionRepository(userB, deviceB)
+  origSaveB = activeRepoB.saveRuntime.bind(activeRepoB)
   const saveBStarted = createDeferred()
   const releaseSaveB = createDeferred()
-  repoB.saveRuntime = async (runtime) => {
+  activeRepoB.saveRuntime = async (runtime) => {
     saveBStarted.resolve()
     await releaseSaveB.promise
     return origSaveB(runtime)
   }
   t.after(() => {
     releaseSaveB.resolve()
-    repoB.saveRuntime = origSaveB
+    if (activeRepoB && origSaveB) activeRepoB.saveRuntime = origSaveB
   })
 
   const durationPromise = store.setFocusDurationSeconds(50 * 60)
@@ -1227,7 +1233,36 @@ test('start and paused break resume roll back SQLite runtime when scope changes 
   const authStore = useAuthStore()
   const userId = 'focus-rollback-owner'
   const deviceId = 'focus-rollback-device'
-  const repo = await getFocusSessionRepository(userId, deviceId)
+
+  let saveCalls = 0
+  let saveStarted = createDeferred()
+  let releaseSave = createDeferred()
+  let trappedRepo = null
+  let restoreTrappedSave = null
+  const trapSaveRuntime = async () => {
+    restoreTrappedSave?.()
+    const target = await getFocusSessionRepository(userId, deviceId)
+    const originalSave = target.saveRuntime.bind(target)
+    trappedRepo = target
+    target.saveRuntime = async (runtime) => {
+      saveCalls += 1
+      if (saveCalls === 1) {
+        saveStarted.resolve()
+        await releaseSave.promise
+      }
+      return originalSave(runtime)
+    }
+    restoreTrappedSave = () => {
+      if (trappedRepo === target) {
+        target.saveRuntime = originalSave
+        trappedRepo = null
+      }
+    }
+  }
+  t.after(() => {
+    releaseSave.resolve()
+    restoreTrappedSave?.()
+  })
 
   authStore.setSession({
     user: { id: userId, email: `${userId}@example.test` },
@@ -1238,24 +1273,7 @@ test('start and paused break resume roll back SQLite runtime when scope changes 
   const store = usePomodoroStore()
   t.after(() => store.$dispose())
   await store.initialize()
-
-  // Intercept saveRuntime on start() so logout occurs while waiting on persistence.
-  const origSave = repo.saveRuntime.bind(repo)
-  let saveCalls = 0
-  let saveStarted = createDeferred()
-  let releaseSave = createDeferred()
-  repo.saveRuntime = async (runtime) => {
-    saveCalls += 1
-    if (saveCalls === 1) {
-      saveStarted.resolve()
-      await releaseSave.promise
-    }
-    return origSave(runtime)
-  }
-  t.after(() => {
-    releaseSave.resolve()
-    repo.saveRuntime = origSave
-  })
+  await trapSaveRuntime()
 
   const startPromise = store.start('task-rb')
   await waitForSignal(saveStarted.promise, 'start saveRuntime')
@@ -1263,7 +1281,7 @@ test('start and paused break resume roll back SQLite runtime when scope changes 
   releaseSave.resolve()
 
   await assert.rejects(startPromise, /FOCUS_SESSION_SCOPE_CHANGED/)
-  const savedAfterStartAbort = await repo.loadRuntime()
+  const savedAfterStartAbort = await (await getFocusSessionRepository(userId, deviceId)).loadRuntime()
   assert.equal(savedAfterStartAbort?.runStartedAtMs ?? null, null,
     'aborted start must roll back running timer so next login cannot fabricate a session')
   assert.equal(savedAfterStartAbort?.activeSession ?? null, null)
@@ -1278,7 +1296,7 @@ test('start and paused break resume roll back SQLite runtime when scope changes 
     activeSession: null,
     durations: { focusDurationSeconds: 1500, breakDurationSeconds: 300, longBreakDurationSeconds: 900 },
   }
-  await origSave(pausedBreak)
+  await (await getFocusSessionRepository(userId, deviceId)).saveRuntime(pausedBreak)
   authStore.setSession({
     user: { id: userId, email: `${userId}@example.test` },
     tokens: { accessToken: 'tok-rb-2', refreshToken: 'ref-rb-2' },
@@ -1290,12 +1308,13 @@ test('start and paused break resume roll back SQLite runtime when scope changes 
   saveCalls = 0
   saveStarted = createDeferred()
   releaseSave = createDeferred()
+  await trapSaveRuntime()
   const resumePromise = store.resume()
   await waitForSignal(saveStarted.promise, 'break resume saveRuntime')
   authStore.clearSession()
   releaseSave.resolve()
   await resumePromise
-  const savedAfterBreakAbort = await repo.loadRuntime()
+  const savedAfterBreakAbort = await (await getFocusSessionRepository(userId, deviceId)).loadRuntime()
   assert.equal(savedAfterBreakAbort?.runStartedAtMs ?? null, null,
     'aborted break resume must restore paused break instead of leaving a running timer in SQLite')
 
@@ -1313,7 +1332,7 @@ test('start and paused break resume roll back SQLite runtime when scope changes 
     },
     durations: { focusDurationSeconds: 1500, breakDurationSeconds: 300, longBreakDurationSeconds: 900 },
   }
-  await origSave(runningFocus)
+  await (await getFocusSessionRepository(userId, deviceId)).saveRuntime(runningFocus)
   authStore.setSession({
     user: { id: userId, email: `${userId}@example.test` },
     tokens: { accessToken: 'tok-rb-3', refreshToken: 'ref-rb-3' },
@@ -1325,12 +1344,13 @@ test('start and paused break resume roll back SQLite runtime when scope changes 
   saveCalls = 0
   saveStarted = createDeferred()
   releaseSave = createDeferred()
+  await trapSaveRuntime()
   const pausePromise = store.pause()
   await waitForSignal(saveStarted.promise, 'pause saveRuntime')
   authStore.clearSession()
   releaseSave.resolve()
   await pausePromise
-  const savedAfterPause = await repo.loadRuntime()
+  const savedAfterPause = await (await getFocusSessionRepository(userId, deviceId)).loadRuntime()
   assert.equal(savedAfterPause?.runStartedAtMs ?? null, null,
     'pause mid-logout must not roll back to running')
 })

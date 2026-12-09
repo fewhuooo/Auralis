@@ -4,7 +4,7 @@ import { useAuthStore } from '@/store/useAuthStore'
 import { useReviewStore } from '@/store/useReviewStore'
 import { useStatsStore } from '@/store/useStatsStore'
 import { type SubjectCreateRequest, type SubjectView } from '@/api/useSubjectApi'
-import { getDocumentProcessingJobRepository, getLocalAssetRepository, getLocalRepository, getLocalSqlDatabase, getOverviewRepository } from '@/services/localDb'
+import { getDocumentProcessingJobRepository, getLocalAssetRepository, getLocalRepository, getOverviewRepository, getScopedSqlDatabase } from '@/services/localDb'
 import { LocalQueryService } from '@/services/localCore'
 import type { LocalRepository } from '@/services/localRepository'
 import { SubjectDeletionCoordinator } from '@/services/subjectDeletionCoordinator'
@@ -115,7 +115,7 @@ export const useSubjectStore = defineStore('subject', () => {
     const repo = await getLocalRepository(scope.userId, scope.serverDeviceId)
     const [rows, countsBySubject] = await Promise.all([
       repo.list<SubjectView>('SUBJECT', { includeDeleted: false }),
-      new LocalQueryService(getLocalSqlDatabase()).getSubjectResourceCounts(scope.userId),
+      new LocalQueryService(getScopedSqlDatabase(scope.userId, scope.serverDeviceId)).getSubjectResourceCounts(scope.userId),
     ])
     return rows
       .map((row) => asSubjectDto(row.value))

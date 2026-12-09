@@ -719,15 +719,16 @@ export class LocalAssetService {
   }
 }
 
-const assetServiceCache = new Map<string, LocalAssetService>()
+const assetServiceCache = new Map<string, { repository: LocalAssetRepository; instance: LocalAssetService }>()
 
 export function getOrCreateLocalAssetService(repository: LocalAssetRepository): LocalAssetService {
   const key = `${repository.userId}:${repository.serverDeviceId}`
-  let instance = assetServiceCache.get(key)
-  if (!instance) {
-    instance = new LocalAssetService(repository)
-    assetServiceCache.set(key, instance)
+  const cached = assetServiceCache.get(key)
+  if (cached && cached.repository === repository) {
+    return cached.instance
   }
+  const instance = new LocalAssetService(repository)
+  assetServiceCache.set(key, { repository, instance })
   return instance
 }
 

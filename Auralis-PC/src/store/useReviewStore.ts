@@ -333,11 +333,11 @@ export const useReviewStore = defineStore('review', () => {
     subjectStatesErrorBySubjectId.value[subjectId] = null
     const isLatest = () => stateRequestVersion(subjectId) === requestVersion
     try {
-      const { localDb, getLocalSqlDatabase, getLocalRepository } = await import('@/services/localDb')
+      const { localDb, getScopedSqlDatabase, getLocalRepository } = await import('@/services/localDb')
       const { LocalReviewService } = await import('@/services/localReviewService')
       await localDb.init()
       const localRepository = await getLocalRepository(ticket.userId, ticket.deviceId)
-      const localService = new LocalReviewService(getLocalSqlDatabase(), localRepository)
+      const localService = new LocalReviewService(getScopedSqlDatabase(ticket.userId, ticket.deviceId), localRepository)
 
       assertCurrent(ticket)
       const response = await localService.getSubjectStates(ticket.userId, ticket.deviceId, subjectId)
@@ -372,11 +372,11 @@ export const useReviewStore = defineStore('review', () => {
 
   async function loadAllSubjectsDueSummary(): Promise<Record<string, SubjectDueSummaryCounts>> {
     const ticket = createScopeTicket()
-    const { localDb, getLocalSqlDatabase, getLocalRepository } = await import('@/services/localDb')
+    const { localDb, getScopedSqlDatabase, getLocalRepository } = await import('@/services/localDb')
     const { LocalReviewService } = await import('@/services/localReviewService')
     await localDb.init()
     const localRepository = await getLocalRepository(ticket.userId, ticket.deviceId)
-    const localService = new LocalReviewService(getLocalSqlDatabase(), localRepository)
+    const localService = new LocalReviewService(getScopedSqlDatabase(ticket.userId, ticket.deviceId), localRepository)
 
     assertCurrent(ticket)
     const summary = await localService.getAllSubjectsDueSummary(ticket.userId, ticket.deviceId)
@@ -386,11 +386,11 @@ export const useReviewStore = defineStore('review', () => {
 
   async function loadAllSubjectsReviewSummary(): Promise<Record<string, SubjectReviewSummaryCounts>> {
     const ticket = createScopeTicket()
-    const { localDb, getLocalSqlDatabase, getLocalRepository } = await import('@/services/localDb')
+    const { localDb, getScopedSqlDatabase, getLocalRepository } = await import('@/services/localDb')
     const { LocalReviewService } = await import('@/services/localReviewService')
     await localDb.init()
     const localRepository = await getLocalRepository(ticket.userId, ticket.deviceId)
-    const localService = new LocalReviewService(getLocalSqlDatabase(), localRepository)
+    const localService = new LocalReviewService(getScopedSqlDatabase(ticket.userId, ticket.deviceId), localRepository)
 
     assertCurrent(ticket)
     const summary = await localService.getAllSubjectsReviewSummary(ticket.userId, ticket.deviceId)
@@ -843,11 +843,11 @@ export const useReviewStore = defineStore('review', () => {
   async function lifecycleApiCall(pending: LifecyclePendingCommand, ticket: ReviewScopeTicket, expectedSubjectId: string): Promise<LifecycleCommandResponse> {
     const request = { ...pending.request }
     if (pending.reviewId) (request as Record<string, unknown>).reviewId = pending.reviewId
-    const { localDb, getLocalSqlDatabase, getLocalRepository } = await import('@/services/localDb')
+    const { localDb, getScopedSqlDatabase, getLocalRepository } = await import('@/services/localDb')
     const { LocalReviewService } = await import('@/services/localReviewService')
     await localDb.init()
     const localRepository = await getLocalRepository(ticket.userId, ticket.deviceId)
-    const localService = new LocalReviewService(getLocalSqlDatabase(), localRepository)
+    const localService = new LocalReviewService(getScopedSqlDatabase(ticket.userId, ticket.deviceId), localRepository)
     const action = pending.action
     const kbId = (request as any).knowledgeBlockId
     const clientCommandId = (request as any).clientCommandId
@@ -1168,10 +1168,10 @@ export const useReviewStore = defineStore('review', () => {
     let preserveOriginalCommandId = false
     if (pending.reviewId && !latest.pendingReviewId && !latest.lastReviewId
       && latest.version > pending.request.baseVersion) {
-      const { localDb, getLocalSqlDatabase } = await import('@/services/localDb')
+      const { localDb, getScopedSqlDatabase } = await import('@/services/localDb')
       const { ReviewRepository } = await import('@/services/reviewRepository')
       await localDb.init()
-      const reviewRepository = new ReviewRepository(getLocalSqlDatabase())
+      const reviewRepository = new ReviewRepository(getScopedSqlDatabase(round.scopeTicket.userId, round.scopeTicket.deviceId))
       const localRecord = await reviewRepository.getReviewRecord(round.scopeTicket.userId, round.scopeTicket.deviceId, blockId)
       assertCurrent(round.scopeTicket)
       const afterHistoryRound = lifecycleRoundsBySubjectId.value[subjectId]
@@ -1305,11 +1305,11 @@ export const useReviewStore = defineStore('review', () => {
     historyLoadingBySubjectBlock.value[key] = true
     historyErrorBySubjectBlock.value[key] = null
     try {
-      const { localDb, getLocalSqlDatabase, getLocalRepository } = await import('@/services/localDb')
+      const { localDb, getScopedSqlDatabase, getLocalRepository } = await import('@/services/localDb')
       const { LocalReviewService } = await import('@/services/localReviewService')
       await localDb.init()
       const localRepository = await getLocalRepository(ticket.userId, ticket.deviceId)
-      const localService = new LocalReviewService(getLocalSqlDatabase(), localRepository)
+      const localService = new LocalReviewService(getScopedSqlDatabase(ticket.userId, ticket.deviceId), localRepository)
       const lifecycleHistory = await localService.getLifecycleHistory(ticket.userId, ticket.deviceId, knowledgeBlockId)
       assertCurrent(ticket)
       if (!lifecycleHistory || lifecycleHistory.knowledgeBlockId !== knowledgeBlockId
@@ -1348,11 +1348,11 @@ export const useReviewStore = defineStore('review', () => {
 
   async function loadSubjectReviewConflicts(subjectId: string): Promise<string[]> {
     const ticket = createScopeTicket()
-    const { localDb, getLocalSqlDatabase, getLocalRepository } = await import('@/services/localDb')
+    const { localDb, getScopedSqlDatabase, getLocalRepository } = await import('@/services/localDb')
     const { LocalReviewService } = await import('@/services/localReviewService')
     await localDb.init()
     const localRepository = await getLocalRepository(ticket.userId, ticket.deviceId)
-    const localService = new LocalReviewService(getLocalSqlDatabase(), localRepository)
+    const localService = new LocalReviewService(getScopedSqlDatabase(ticket.userId, ticket.deviceId), localRepository)
     const conflicts = await localService.getSubjectConflicts(ticket.userId, ticket.deviceId, subjectId)
     assertCurrent(ticket)
     reviewConflictsBySubjectId.value[subjectId] = conflicts
@@ -1361,11 +1361,11 @@ export const useReviewStore = defineStore('review', () => {
 
   async function adoptCloudReviewProgress(subjectId: string, knowledgeBlockId: string): Promise<void> {
     const ticket = createScopeTicket()
-    const { localDb, getLocalSqlDatabase, getLocalRepository } = await import('@/services/localDb')
+    const { localDb, getScopedSqlDatabase, getLocalRepository } = await import('@/services/localDb')
     const { LocalReviewService } = await import('@/services/localReviewService')
     await localDb.init()
     const localRepository = await getLocalRepository(ticket.userId, ticket.deviceId)
-    const localService = new LocalReviewService(getLocalSqlDatabase(), localRepository)
+    const localService = new LocalReviewService(getScopedSqlDatabase(ticket.userId, ticket.deviceId), localRepository)
     const history = await useReviewApi.getLifecycleHistory({ knowledgeBlockId }, ticket)
     assertCurrent(ticket)
     if (history.protocolVersion !== 2) throw new Error('服务器复习同步协议尚未更新；本机进度仍被保留。')

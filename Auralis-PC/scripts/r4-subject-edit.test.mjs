@@ -1097,7 +1097,7 @@ test('useSubjectStore clears state on session switch and fences in-flight loads 
     sessionId: 'sess-a',
     serverDeviceId: 'dev-a',
   })
-  const repoA = await getLocalRepository('scope-user-a', 'dev-a')
+  let repoA = await getLocalRepository('scope-user-a', 'dev-a')
   await repoA.upsert('SUBJECT', 'subj-a', {
     id: 'subj-a',
     name: 'Account A Subject',
@@ -1111,7 +1111,7 @@ test('useSubjectStore clears state on session switch and fences in-flight loads 
     sessionId: 'sess-b',
     serverDeviceId: 'dev-b',
   })
-  const repoB = await getLocalRepository('scope-user-b', 'dev-b')
+  let repoB = await getLocalRepository('scope-user-b', 'dev-b')
   await repoB.upsert('SUBJECT', 'subj-b', {
     id: 'subj-b',
     name: 'Account B Subject',
@@ -1125,6 +1125,7 @@ test('useSubjectStore clears state on session switch and fences in-flight loads 
     sessionId: 'sess-a',
     serverDeviceId: 'dev-a',
   })
+  repoA = await getLocalRepository('scope-user-a', 'dev-a')
   const subjectStore = useSubjectStore()
   await subjectStore.loadSubjects()
   subjectStore.setActiveSubject('subj-a', { skipSourceLoad: true })
@@ -1132,7 +1133,7 @@ test('useSubjectStore clears state on session switch and fences in-flight loads 
   assert.equal(subjectStore.activeSubjectId, 'subj-a')
 
   const loadGate = deferred()
-  const originalListA = repoA.list.bind(repoA)
+  let originalListA = repoA.list.bind(repoA)
   repoA.list = async (...args) => {
     const rows = await originalListA(...args)
     if (args[0] === 'SUBJECT') await loadGate.promise
@@ -1150,6 +1151,7 @@ test('useSubjectStore clears state on session switch and fences in-flight loads 
       sessionId: 'sess-b',
       serverDeviceId: 'dev-b',
     })
+    repoB = await getLocalRepository('scope-user-b', 'dev-b')
     assert.deepEqual(subjectStore.subjects, [])
     assert.equal(subjectStore.activeSubjectId, null)
     assert.equal(subjectStore.isLoading, false)
@@ -1168,6 +1170,8 @@ test('useSubjectStore clears state on session switch and fences in-flight loads 
       sessionId: 'sess-a',
       serverDeviceId: 'dev-a',
     })
+    repoA = await getLocalRepository('scope-user-a', 'dev-a')
+    originalListA = repoA.list.bind(repoA)
     const staleGateA = deferred()
     repoA.list = async (...args) => {
       const rows = await originalListA(...args)
@@ -1181,6 +1185,7 @@ test('useSubjectStore clears state on session switch and fences in-flight loads 
       sessionId: 'sess-b',
       serverDeviceId: 'dev-b',
     })
+    repoB = await getLocalRepository('scope-user-b', 'dev-b')
     const originalListB = repoB.list.bind(repoB)
     const bGate = deferred()
     let bCalls = 0
@@ -1217,6 +1222,8 @@ test('useSubjectStore clears state on session switch and fences in-flight loads 
       sessionId: 'sess-a',
       serverDeviceId: 'dev-a',
     })
+    repoA = await getLocalRepository('scope-user-a', 'dev-a')
+    originalListA = repoA.list.bind(repoA)
     const addGate = deferred()
     repoA.list = async (...args) => {
       const rows = await originalListA(...args)

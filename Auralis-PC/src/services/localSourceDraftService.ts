@@ -252,18 +252,23 @@ export class LocalSourceDraftService {
   }
 }
 
-const draftServiceCache = new Map<string, LocalSourceDraftService>()
+const draftServiceCache = new Map<string, {
+  assetRepository: LocalAssetRepository
+  localRepository: LocalRepository
+  instance: LocalSourceDraftService
+}>()
 
 export function getOrCreateLocalSourceDraftService(
   assetRepo: LocalAssetRepository,
   localRepo: LocalRepository,
 ): LocalSourceDraftService {
   const key = `${assetRepo.userId}:${assetRepo.serverDeviceId}`
-  let instance = draftServiceCache.get(key)
-  if (!instance) {
-    instance = new LocalSourceDraftService(assetRepo, localRepo)
-    draftServiceCache.set(key, instance)
+  const cached = draftServiceCache.get(key)
+  if (cached && cached.assetRepository === assetRepo && cached.localRepository === localRepo) {
+    return cached.instance
   }
+  const instance = new LocalSourceDraftService(assetRepo, localRepo)
+  draftServiceCache.set(key, { assetRepository: assetRepo, localRepository: localRepo, instance })
   return instance
 }
 

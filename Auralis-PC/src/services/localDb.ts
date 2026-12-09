@@ -15,12 +15,55 @@ import { LocalAssetRepository } from '@/services/localAssetRepository';
 import { LocalParsedDocumentRepository } from '@/services/localParsedDocumentRepository';
 import { ReviewRepository } from '@/services/reviewRepository';
 
+export interface ActiveSessionRuntimeRepos {
+  readonly identity: {
+    readonly userId: string;
+    readonly serverDeviceId: string;
+  };
+  readonly db: LocalSqlDatabase;
+  readonly localRepository: LocalRepository;
+  readonly overviewRepository: OverviewRepository;
+  readonly focusRepository: FocusSessionRepository;
+  readonly reviewRepository: ReviewRepository;
+  readonly localAssetRepository: LocalAssetRepository;
+  readonly localParsedDocumentRepository: LocalParsedDocumentRepository;
+  readonly documentProcessingJobRepository: DocumentProcessingJobRepository;
+  isCurrent(): boolean;
+}
+
 let db: LocalSqlDatabase | undefined;
+let activeRuntimeProvider: (() => ActiveSessionRuntimeRepos | null) | null = null;
 const localDatabaseRuntime = new LocalDatabaseRuntime<LocalSqlDatabase>();
 const localSqlQueue = new LocalSqlQueue();
 
+export function registerActiveSessionRuntimeProvider(
+  provider: (() => ActiveSessionRuntimeRepos | null) | null,
+): void {
+  activeRuntimeProvider = provider;
+}
+
+function getMatchingActiveRuntime(userId: string, serverDeviceId: string): ActiveSessionRuntimeRepos | null {
+  const active = activeRuntimeProvider?.() ?? null;
+  if (
+    active
+    && active.isCurrent()
+    && active.identity.userId === userId
+    && active.identity.serverDeviceId === serverDeviceId
+  ) {
+    return active;
+  }
+  return null;
+}
+
 export const getLocalSqlDatabase = (): LocalSqlDatabase => {
   if (!db) throw new Error('LOCAL_DATABASE_NOT_INITIALIZED');
+  return db;
+};
+
+export const getScopedSqlDatabase = (userId: string, serverDeviceId: string): LocalSqlDatabase => {
+  if (!db) throw new Error('LOCAL_DATABASE_NOT_INITIALIZED');
+  const active = getMatchingActiveRuntime(userId, serverDeviceId);
+  if (active) return active.db;
   return db;
 };
 
@@ -53,6 +96,8 @@ export const localDb = {
 /** Returns the current owner/device-scoped resource repository. */
 export async function getLocalRepository(userId: string, serverDeviceId: string): Promise<LocalRepository> {
   const database = await localDb.init();
+  const active = getMatchingActiveRuntime(userId, serverDeviceId);
+  if (active) return active.localRepository;
   return localDatabaseRuntime.getOrCreate(
     `repository:${userId}:${serverDeviceId}`,
     () => createLocalRepository(userId, serverDeviceId, {
@@ -72,6 +117,8 @@ export async function getDocumentProcessingJobRepository(
   serverDeviceId: string,
 ): Promise<DocumentProcessingJobRepository> {
   const database = await localDb.init();
+  const active = getMatchingActiveRuntime(userId, serverDeviceId);
+  if (active) return active.documentProcessingJobRepository;
   return localDatabaseRuntime.getOrCreate(
     `document-jobs:${userId}:${serverDeviceId}`,
     () => new DocumentProcessingJobRepository(userId, serverDeviceId, {
@@ -84,6 +131,8 @@ export async function getDocumentProcessingJobRepository(
 /** Returns the owner/device-scoped derived overview cache on the shared DB. */
 export async function getOverviewRepository(userId: string, serverDeviceId: string): Promise<OverviewRepository> {
   const database = await localDb.init();
+  const active = getMatchingActiveRuntime(userId, serverDeviceId);
+  if (active) return active.overviewRepository;
   return localDatabaseRuntime.getOrCreate(
     `overviews:${userId}:${serverDeviceId}`,
     () => new OverviewRepository(userId, serverDeviceId, {
@@ -96,6 +145,8 @@ export async function getOverviewRepository(userId: string, serverDeviceId: stri
 /** Returns the durable, owner/device-scoped Pomodoro runtime and focus outbox. */
 export async function getFocusSessionRepository(userId: string, serverDeviceId: string): Promise<FocusSessionRepository> {
   const database = await localDb.init();
+  const active = getMatchingActiveRuntime(userId, serverDeviceId);
+  if (active) return active.focusRepository;
   return localDatabaseRuntime.getOrCreate(
     `focus-sessions:${userId}:${serverDeviceId}`,
     () => new FocusSessionRepository(userId, serverDeviceId, {
@@ -108,6 +159,8 @@ export async function getFocusSessionRepository(userId: string, serverDeviceId: 
 /** Returns the owner/device-scoped LocalAssetRepository on the shared DB. */
 export async function getLocalAssetRepository(userId: string, serverDeviceId: string): Promise<LocalAssetRepository> {
   const database = await localDb.init();
+  const active = getMatchingActiveRuntime(userId, serverDeviceId);
+  if (active) return active.localAssetRepository;
   return localDatabaseRuntime.getOrCreate(
     `local-assets:${userId}:${serverDeviceId}`,
     () => new LocalAssetRepository(userId, serverDeviceId, {
@@ -123,6 +176,8 @@ export async function getLocalParsedDocumentRepository(
   serverDeviceId: string,
 ): Promise<LocalParsedDocumentRepository> {
   const database = await localDb.init();
+  const active = getMatchingActiveRuntime(userId, serverDeviceId);
+  if (active) return active.localParsedDocumentRepository;
   return localDatabaseRuntime.getOrCreate(
     `local-parsed-docs:${userId}:${serverDeviceId}`,
     () => new LocalParsedDocumentRepository(userId, serverDeviceId, {
@@ -138,6 +193,8 @@ export async function getReviewRepository(
   serverDeviceId: string,
 ): Promise<ReviewRepository> {
   const database = await localDb.init();
+  const active = getMatchingActiveRuntime(userId, serverDeviceId);
+  if (active) return active.reviewRepository;
   return localDatabaseRuntime.getOrCreate(
     `reviews:${userId}:${serverDeviceId}`,
     () => new ReviewRepository(database),

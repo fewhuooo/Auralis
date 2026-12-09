@@ -2613,13 +2613,16 @@ test('useSyncStore.resetOfflineData clears overview/focus SQLite tables, refresh
     assert.equal(emittedTypes.includes('SUBJECT'), true);
     assert.equal(emittedTypes.includes('REVIEW_STATE'), true);
     assert.equal(syncStore.resetRequired, true);
-    assert.deepEqual(await focusRepo.listAllAccountSessions(), []);
-    assert.deepEqual(await focusRepo.listPending(), []);
-    assert.deepEqual(await overviewRepo.listCachedOverviews(), []);
-    assert.deepEqual(await overviewRepo.listOverviewOutbox(), []);
-    assert.equal(await overviewRepo.getOverviewSyncState('SUBJECT', 'sub-reset-offline', 'subject-v1'), null);
-    assert.equal(await repository.read('SUBJECT', 'sub-reset-offline'), null);
-    assert.equal((await repository.getSyncState()).resetRequired, true);
+    const postResetFocusRepo = await getFocusSessionRepository(userId, deviceId);
+    const postResetOverviewRepo = await getOverviewRepository(userId, deviceId);
+    const postResetRepo = await getLocalRepository(userId, deviceId);
+    assert.deepEqual(await postResetFocusRepo.listAllAccountSessions(), []);
+    assert.deepEqual(await postResetFocusRepo.listPending(), []);
+    assert.deepEqual(await postResetOverviewRepo.listCachedOverviews(), []);
+    assert.deepEqual(await postResetOverviewRepo.listOverviewOutbox(), []);
+    assert.equal(await postResetOverviewRepo.getOverviewSyncState('SUBJECT', 'sub-reset-offline', 'subject-v1'), null);
+    assert.equal(await postResetRepo.read('SUBJECT', 'sub-reset-offline'), null);
+    assert.equal((await postResetRepo.getSyncState()).resetRequired, true);
   } finally {
     unsubscribe();
     disposePinia(pinia);
@@ -2782,7 +2785,14 @@ test('useSyncStore.resetOfflineData cancels/awaits in-flight sync cycle, wipes d
           resetRequired: false,
         });
       }
-      if (config.url?.includes('/api/sync/push')) {
+      if (config.url?.includes('/api/overview-results/subjects/status')) {
+      const body = typeof config.data === 'string' ? JSON.parse(config.data) : config.data
+      const subjectIds = Array.isArray(body?.subjectIds) ? body.subjectIds : []
+      return axiosResponse(config, {
+        items: subjectIds.map((subjectId) => ({ subjectId, status: 'MISSING' })),
+      });
+    }
+    if (config.url?.includes('/api/sync/push')) {
         return axiosResponse(config, { results: [], serverCursor: 'cur-stale' });
       }
       return axiosResponse(config, { items: [], nextSeq: 0, hasMore: false });
@@ -2802,8 +2812,9 @@ test('useSyncStore.resetOfflineData cancels/awaits in-flight sync cycle, wipes d
     await inFlight.catch(() => undefined);
     await new Promise((resolve) => setTimeout(resolve, 20));
 
-    assert.equal(await repo.read('SUBJECT', 'sub-stale'), null, 'interrupted pre-reset sync must not commit stale remote changes after reset');
-    assert.equal(await repo.read('SUBJECT', 'sub-r1'), null);
+    const postResetRepo = await getLocalRepository(userId, deviceId);
+    assert.equal(await postResetRepo.read('SUBJECT', 'sub-stale'), null, 'interrupted pre-reset sync must not commit stale remote changes after reset');
+    assert.equal(await postResetRepo.read('SUBJECT', 'sub-r1'), null);
     assert.deepEqual(await sql.select('SELECT * FROM local_source_drafts WHERE user_id = $1 AND device_id = $2', [userId, deviceId]), []);
     assert.deepEqual(await sql.select('SELECT * FROM local_asset_sync_jobs WHERE user_id = $1 AND device_id = $2', [userId, deviceId]), []);
     assert.deepEqual(await sql.select('SELECT * FROM local_asset_files WHERE user_id = $1 AND device_id = $2', [userId, deviceId]), []);
@@ -3582,6 +3593,13 @@ test('useSyncStore.resetOfflineData stops document runtime before wiping assets,
     if (config.url?.includes('/api/sync/pull')) {
       return axiosResponse(config, { changes: [], nextCursor: 'cur-loc', hasMore: false, resetRequired: false });
     }
+    if (config.url?.includes('/api/overview-results/subjects/status')) {
+      const body = typeof config.data === 'string' ? JSON.parse(config.data) : config.data
+      const subjectIds = Array.isArray(body?.subjectIds) ? body.subjectIds : []
+      return axiosResponse(config, {
+        items: subjectIds.map((subjectId) => ({ subjectId, status: 'MISSING' })),
+      });
+    }
     if (config.url?.includes('/api/sync/push')) {
       return axiosResponse(config, { results: [], serverCursor: 'cur-loc' });
     }
@@ -4119,6 +4137,13 @@ test('useSyncStore.getAssetQueue reconciles native assets when isTauriEnvironmen
     if (config.url?.includes('/api/sync/pull')) {
       return axiosResponse(config, { changes: [], nextCursor: 'cur-reconcile', hasMore: false, resetRequired: false });
     }
+    if (config.url?.includes('/api/overview-results/subjects/status')) {
+      const body = typeof config.data === 'string' ? JSON.parse(config.data) : config.data
+      const subjectIds = Array.isArray(body?.subjectIds) ? body.subjectIds : []
+      return axiosResponse(config, {
+        items: subjectIds.map((subjectId) => ({ subjectId, status: 'MISSING' })),
+      });
+    }
     if (config.url?.includes('/api/sync/push')) {
       return axiosResponse(config, { results: [], serverCursor: 'cur-reconcile' });
     }
@@ -4301,6 +4326,13 @@ test('useSyncStore.resetOfflineData stops before resetOfflineStorage and skips s
         nextCursor: requestedCursor ?? 'cur-pulled',
         hasMore: false,
         resetRequired: false,
+      });
+    }
+    if (config.url?.includes('/api/overview-results/subjects/status')) {
+      const body = typeof config.data === 'string' ? JSON.parse(config.data) : config.data
+      const subjectIds = Array.isArray(body?.subjectIds) ? body.subjectIds : []
+      return axiosResponse(config, {
+        items: subjectIds.map((subjectId) => ({ subjectId, status: 'MISSING' })),
       });
     }
     if (config.url?.includes('/api/sync/push')) {
@@ -4519,6 +4551,13 @@ test('useSyncStore cancels active native local_asset_upload_put on session logou
     }
     if (config.url?.includes('/api/sync/pull')) {
       return axiosResponse(config, { changes: [], nextCursor: 'cur-logout-asset', hasMore: false, resetRequired: false });
+    }
+    if (config.url?.includes('/api/overview-results/subjects/status')) {
+      const body = typeof config.data === 'string' ? JSON.parse(config.data) : config.data
+      const subjectIds = Array.isArray(body?.subjectIds) ? body.subjectIds : []
+      return axiosResponse(config, {
+        items: subjectIds.map((subjectId) => ({ subjectId, status: 'MISSING' })),
+      });
     }
     if (config.url?.includes('/api/sync/push')) {
       return axiosResponse(config, { results: [], serverCursor: 'cur-logout-asset' });

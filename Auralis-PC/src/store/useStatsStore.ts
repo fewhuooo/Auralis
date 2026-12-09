@@ -286,10 +286,10 @@ export const useStatsStore = defineStore('stats', () => {
     isCurrent: () => boolean,
   ): Promise<LocalQueryService | null> {
     if (!identity || !isCurrent()) return null
-    const { localDb, getLocalSqlDatabase } = await import('@/services/localDb')
+    const { localDb, getScopedSqlDatabase } = await import('@/services/localDb')
     await localDb.init()
     if (!isCurrent()) return null
-    return new LocalQueryService(getLocalSqlDatabase())
+    return new LocalQueryService(getScopedSqlDatabase(identity.userId, identity.deviceId))
   }
 
   async function loadOverview(params: StatsQuery = { at: new Date().toISOString() }): Promise<PcStatsOverviewModel> {
@@ -393,12 +393,12 @@ export const useStatsStore = defineStore('stats', () => {
     subjectStatsError.value = null
 
     try {
-      const { localDb, getLocalSqlDatabase, getLocalRepository } = await import('@/services/localDb')
+      const { localDb, getScopedSqlDatabase, getLocalRepository } = await import('@/services/localDb')
       const { LocalSubjectStats } = await import('@/services/localSubjectStats')
       await localDb.init()
       const localRepository = await getLocalRepository(ticket.userId, ticket.deviceId)
       const view = await LocalSubjectStats.compute(
-        getLocalSqlDatabase(), ticket.userId, ticket.deviceId, subjectId, query.days, query.timeZone, localRepository,
+        getScopedSqlDatabase(ticket.userId, ticket.deviceId), ticket.userId, ticket.deviceId, subjectId, query.days, query.timeZone, localRepository,
       )
       if (!ticket.isCurrent()) throw new SyncScopeChangedError()
       if (subjectStatsRequestVersions.get(key) !== requestVersion) throw new SyncScopeChangedError()

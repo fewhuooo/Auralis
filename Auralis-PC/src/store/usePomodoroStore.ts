@@ -9,7 +9,7 @@ import {
   FocusSessionSyncService,
   type FocusSessionRecord as SharedFocusSessionRecord,
 } from '@/services/localCore'
-import { publishProjectionChange } from '@/services/localProjectionEvents'
+import { publishProjectionChange, subscribeProjectionChange } from '@/services/localProjectionEvents'
 import type { FocusSessionEvent, PomodoroRuntimeState, PomodoroTransition } from '@/services/pomodoroSessionRuntime'
 import {
   createPomodoroRuntime,
@@ -499,6 +499,7 @@ export const usePomodoroStore = defineStore('pomodoro', () => {
     const scopedSyncService = syncService
     const requestScope: SyncRequestScopeTicket = {
       key: Symbol('focus-session-sync-scope'),
+      signal: externalScope?.signal,
       isCurrent: () => !isDisposed
         && isScopeCurrent(expectedScope)
         && (!externalScope || externalScope.isCurrent()),
@@ -519,6 +520,7 @@ export const usePomodoroStore = defineStore('pomodoro', () => {
     const scopedSyncService = syncService
     const requestScope: SyncRequestScopeTicket = {
       key: Symbol('focus-session-pull-scope'),
+      signal: externalScope?.signal,
       isCurrent: () => !isDisposed
         && isScopeCurrent(expectedScope)
         && (!externalScope || externalScope.isCurrent()),
@@ -695,8 +697,21 @@ export const usePomodoroStore = defineStore('pomodoro', () => {
     },
   }))
 
+  const unsubscribeProjection = subscribeProjectionChange((change) => {
+    if (isDisposed || change.origin !== 'sync' || !change.resourceTypes?.has('FOCUS')) return
+    if (!activeScope || !isScopeCurrent(activeScope)) return
+    void refreshSessionsFromStorage()
+      .then(() => {
+        if (!isDisposed && activeScope && isScopeCurrent(activeScope)) {
+          syncRevision.value += 1
+        }
+      })
+      .catch((error) => console.warn('[usePomodoroStore] Failed to refresh sessions after sync:', error))
+  })
+
   onScopeDispose(() => {
     isDisposed = true
+    unsubscribeProjection()
     unregisterSessionExtension()
     stopTicker()
     clearMinuteClock()
