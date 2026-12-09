@@ -149,7 +149,7 @@ export class SyncCoordinator {
     this.options = options
     this.scheduler = createSyncScheduler({
       delayMs: options.delayMs ?? 500,
-      run: () => this.flushBackground().catch(() => undefined),
+      run: () => this.flushScheduled().catch(() => undefined),
     })
   }
 
@@ -262,14 +262,23 @@ export class SyncCoordinator {
   }
 
   async flushNow(channels?: readonly SyncChannel[]): Promise<void> {
-    await this.flush(true, channels)
+    await this.flush(true, channels, true)
   }
 
   async flushBackground(channels?: readonly SyncChannel[]): Promise<void> {
-    await this.flush(false, channels)
+    await this.flush(false, channels, true)
   }
 
-  private async flush(manual: boolean, explicitChannels?: readonly SyncChannel[]): Promise<void> {
+  private async flushScheduled(): Promise<void> {
+    if (this.dirtyChannels.size === 0) return
+    await this.flush(false, undefined, false)
+  }
+
+  private async flush(
+    manual: boolean,
+    explicitChannels?: readonly SyncChannel[],
+    defaultAllWhenEmpty = true,
+  ): Promise<void> {
     if (this.disposed || !this.options.scope.isCurrent()) return
     if (!this.options.isOnline()) {
       if (manual) throw new SyncOfflineError('SYNC_OFFLINE')
@@ -279,8 +288,10 @@ export class SyncCoordinator {
 
     if (explicitChannels && explicitChannels.length > 0) {
       this.markDirty(explicitChannels, 'push_pull')
-    } else if (manual || this.dirtyChannels.size === 0) {
+    } else if (manual || (defaultAllWhenEmpty && this.dirtyChannels.size === 0)) {
       this.markDirty(ALL_SYNC_CHANNELS, 'push_pull')
+    } else if (this.dirtyChannels.size === 0) {
+      return
     }
 
     if (this.cyclePromise && this.cycleMode) {
@@ -360,6 +371,7 @@ export class SyncCoordinator {
 
   private async runPass(canContinue: () => boolean, isManual: () => boolean): Promise<void> {
     this.requireCurrent()
+    this.scheduler.cancel()
     const planned = new Set(this.dirtyChannels)
     let focusMode: FocusSyncMode = this.pendingFocusMode
     this.dirtyChannels.clear()

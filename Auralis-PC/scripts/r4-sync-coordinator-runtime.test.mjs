@@ -1267,3 +1267,83 @@ test('UserSessionRuntime dispose aborts scoped Axios requests immediately via Ab
     rawSql.close()
   }
 })
+
+test('SyncCoordinator cancels pending debounce timer when drained and never triggers a spurious full sync when dirtyChannels is empty', async () => {
+  let assetCalls = 0
+  let coreCalls = 0
+  let overviewCalls = 0
+  let reviewCalls = 0
+  let focusCalls = 0
+
+  let releaseInFlightCore = null
+  let inFlightCoreEntered = null
+  let waitSecondCore = false
+
+  const coordinator = new SyncCoordinator({
+    scope: { key: Symbol('s'), isCurrent: () => true },
+    isOnline: () => true,
+    isAutoSyncEnabled: () => true,
+    delayMs: 30,
+    classifyError: (error) => ({ message: String(error), code: null }),
+    runAsset: async () => { assetCalls += 1 },
+    runCore: async () => {
+      coreCalls += 1
+      if (waitSecondCore && coreCalls === 2) {
+        inFlightCoreEntered?.()
+        await new Promise((resolve) => { releaseInFlightCore = resolve })
+      }
+      return {
+        cursor: `c-${coreCalls}`,
+        changedResourceTypes: new Set(),
+        ordinarySettled: 0,
+        hasMorePending: false,
+        hadSnapshotReset: false,
+        sourceReadyOrDeletedChanged: false,
+      }
+    },
+    runOverview: async () => { overviewCalls += 1 },
+    runReview: async () => {
+      reviewCalls += 1
+      return { protocolBlocked: false, conflictCount: 0, syncedCommandCount: 0, needsCoreSync: false }
+    },
+    runFocus: async () => { focusCalls += 1 },
+  })
+
+  try {
+    // 1. Arm debounce timer via requestBackgroundSync('read') (core only), then drain immediately before timer fires
+    coordinator.requestBackgroundSync('read')
+    await coordinator.flushBackground()
+    assert.equal(coreCalls, 1)
+    assert.equal(assetCalls, 0)
+    assert.equal(overviewCalls, 0)
+    assert.equal(reviewCalls, 0)
+    assert.equal(focusCalls, 0)
+
+    // Wait well past delayMs (30ms) — stale timer must be cancelled and never trigger a 5-channel full sync
+    await new Promise((resolve) => setTimeout(resolve, 80))
+    assert.equal(coreCalls, 1)
+    assert.equal(assetCalls, 0)
+    assert.equal(overviewCalls, 0)
+    assert.equal(reviewCalls, 0)
+    assert.equal(focusCalls, 0)
+
+    // 2. While flushNow(['core']) is in flight, arm timer with requestBackgroundSync('write', ['focus'])
+    waitSecondCore = true
+    const enteredPromise = new Promise((resolve) => { inFlightCoreEntered = resolve })
+    const coreFlight = coordinator.flushNow(['core'])
+    await enteredPromise
+    coordinator.requestBackgroundSync('write', ['focus'])
+    releaseInFlightCore()
+    await coreFlight
+
+    // The in-flight do...while loop already drained focus; wait past delayMs to assert zero spurious full sync
+    await new Promise((resolve) => setTimeout(resolve, 80))
+    assert.equal(coreCalls, 2)
+    assert.equal(focusCalls, 1)
+    assert.equal(assetCalls, 0)
+    assert.equal(overviewCalls, 0)
+    assert.equal(reviewCalls, 0)
+  } finally {
+    await coordinator.disposeAndWait()
+  }
+})
