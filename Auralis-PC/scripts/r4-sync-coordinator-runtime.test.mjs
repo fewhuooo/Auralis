@@ -30,19 +30,22 @@ const { useChatStore } = await import('../src/store/useChatStore.ts')
 const { default: request } = await import('../src/api/request.ts')
 const { useSyncApi } = await import('../src/api/useSyncApi.ts')
 const {
+  beginLocalDatabaseResetBarrier,
   getLocalRepository,
   getOverviewRepository,
   getFocusSessionRepository,
   getLocalAssetRepository,
   getReviewRepository,
   getScopedSqlDatabase,
+  localDb,
 } = await import('../src/services/localDb.ts')
 const { getOrCreateLocalAssetService } = await import('../src/services/localAssetService.ts')
 const { getOrCreateLocalSourceDraftService } = await import('../src/services/localSourceDraftService.ts')
 const { bumpLocalAssetResetEpoch, withLocalAssetLifecycleLock } = await import('../src/services/localAssetLifecycleLock.ts')
 const { publishProjectionChange } = await import('../src/services/localProjectionEvents.ts')
 const { LocalRepository } = await import('../src/services/localRepository.ts')
-const { pcSessionRuntimeManager, registerPcSessionExtensionFactory } = await import('../src/services/sessionRuntime.ts')
+const { RealtimeController } = await import('../src/services/realtimeController.ts')
+const { getActivePcSessionRuntime, pcSessionRuntimeManager, registerPcSessionExtensionFactory } = await import('../src/services/sessionRuntime.ts')
 const { DocumentProcessingRuntime, documentProcessingRuntime } = await import('../src/services/documentProcessing/runtime.ts')
 const {
   CoreOverviewRepository,
@@ -52,6 +55,7 @@ const {
   SessionDatabaseFrozenError,
   SessionRuntimeManager,
   SyncCoordinator,
+  SyncOfflineError,
   SyncScopeChangedError,
   UserSessionRuntime,
   computeKnowledgeBlockContentHashSync,
@@ -1832,4 +1836,568 @@ test('useChatStore clears in-memory state and owner localStorage keys on origin 
   await syncStore.resetOfflineData()
   assert.equal(localStorage.getItem(`auralis.chat.protocol1.${userId}.subj-unmounted`), null)
   assert.equal(localStorage.getItem('auralis.chat.protocol1.other-owner.subj-1'), 'keep-other')
+})
+
+test('localDb reset barrier and scoped SQL guards block reset, mid-init logout, logged-out, and cross-account access', async (t) => {
+  setupBrowserEnv(t)
+  const suffix = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+  const userA = `guard-a-${suffix}`
+  const devA = `guard-dev-a-${suffix}`
+  const userB = `guard-b-${suffix}`
+  const devB = `guard-dev-b-${suffix}`
+
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  t.after(() => disposePinia(pinia))
+
+  const authStore = useAuthStore()
+  authStore.setSession({
+    user: { id: userA, email: `${userA}@example.test` },
+    tokens: { accessToken: 'tok-ga', refreshToken: 'ref-ga' },
+    sessionId: 'sess-ga',
+    serverDeviceId: devA,
+  })
+  await getLocalRepository(userA, devA)
+
+  const releaseBarrier = beginLocalDatabaseResetBarrier(userA, devA)
+  try {
+    await assert.rejects(() => getLocalRepository(userA, devA), SessionDatabaseFrozenError)
+    assert.throws(() => getScopedSqlDatabase(userA, devA), SessionDatabaseFrozenError)
+  } finally {
+    releaseBarrier()
+  }
+
+  const okRepo = await getLocalRepository(userA, devA)
+  assert.ok(okRepo)
+
+  const originalInit = localDb.init
+  let releaseInit
+  const initGate = new Promise((resolve) => { releaseInit = resolve })
+  let initEntered
+  const enteredPromise = new Promise((resolve) => { initEntered = resolve })
+  localDb.init = async (...args) => {
+    initEntered()
+    await initGate
+    return originalInit.apply(localDb, args)
+  }
+  try {
+    const midInitRepoPromise = getLocalRepository(userA, devA)
+    await enteredPromise
+    authStore.clearSession()
+    releaseInit()
+    const midInitRepo = await midInitRepoPromise
+    await assert.rejects(() => midInitRepo.list('SUBJECT'), SessionDatabaseFrozenError)
+    assert.throws(() => getScopedSqlDatabase(userA, devA), SessionDatabaseFrozenError)
+  } finally {
+    localDb.init = originalInit
+  }
+
+  authStore.setSession({
+    user: { id: userB, email: `${userB}@example.test` },
+    tokens: { accessToken: 'tok-gb', refreshToken: 'ref-gb' },
+    sessionId: 'sess-gb',
+    serverDeviceId: devB,
+  })
+  await getLocalRepository(userB, devB)
+  assert.throws(() => getScopedSqlDatabase(userA, devA), SessionDatabaseFrozenError)
+})
+
+test('SyncCoordinator runs coalesced manual pass after background error, rejects mid-pass offline, and resets reviewEscalatedInFlight', async () => {
+  let online = true
+  let reviewPass = 0
+  const executedManualFlags = []
+  let reviewGateResolve
+  const reviewEntered = new Promise((resolve) => {
+    reviewGateResolve = resolve
+  })
+  let releaseFirstReview
+  const firstReviewBarrier = new Promise((resolve) => {
+    releaseFirstReview = resolve
+  })
+
+  const coordinator = new SyncCoordinator({
+    scope: { key: Symbol('coalesce-fix'), isCurrent: () => true },
+    isOnline: () => online,
+    isAutoSyncEnabled: () => true,
+    classifyError: (err) => ({ message: err instanceof Error ? err.message : String(err), code: 'SYNC_FAILED' }),
+    runCore: async () => ({
+      cursor: 'c-1',
+      changedResourceTypes: new Set(),
+      ordinarySettled: 0,
+      hasMorePending: false,
+      hadSnapshotReset: false,
+      sourceReadyOrDeletedChanged: false,
+    }),
+    runReview: async (ctx) => {
+      reviewPass += 1
+      executedManualFlags.push(ctx.manual)
+      if (reviewPass === 1) {
+        reviewGateResolve()
+        await firstReviewBarrier
+        throw new Error('background 503')
+      }
+      return { protocolBlocked: false, conflictCount: 0, syncedCommandCount: 0, needsCoreSync: false }
+    },
+    runOverview: async () => undefined,
+    runAsset: async () => undefined,
+    runFocus: async () => undefined,
+  })
+
+  const bgPromise = coordinator.flushBackground(['review'])
+  await reviewEntered
+  const manualPromise = coordinator.flushNow()
+  releaseFirstReview()
+
+  await Promise.all([bgPromise, manualPromise])
+  assert.deepEqual(executedManualFlags, [false, true], 'coalesced manual flushNow must run a fresh pass instead of aborting on background error')
+
+  // Mid-pass offline failure on non-core channel during manual flushNow must reject SyncOfflineError.
+  const offlineCoordinator = new SyncCoordinator({
+    scope: { key: Symbol('mid-pass-offline'), isCurrent: () => true },
+    isOnline: () => online,
+    isAutoSyncEnabled: () => true,
+    classifyError: (err) => ({ message: err instanceof Error ? err.message : String(err), code: 'SYNC_FAILED' }),
+    runCore: async () => ({
+      cursor: 'c-2',
+      changedResourceTypes: new Set(),
+      ordinarySettled: 0,
+      hasMorePending: false,
+      hadSnapshotReset: false,
+      sourceReadyOrDeletedChanged: false,
+    }),
+    runFocus: async () => {
+      online = false
+      throw new TypeError('Failed to fetch')
+    },
+    runReview: async () => ({ protocolBlocked: false, conflictCount: 0, syncedCommandCount: 0, needsCoreSync: false }),
+    runOverview: async () => undefined,
+    runAsset: async () => undefined,
+  })
+  await assert.rejects(() => offlineCoordinator.flushNow(), SyncOfflineError)
+
+  // Escalated core completion inside the same coalesced cycle resets reviewEscalatedInFlight.
+  online = true
+  let staleCheckArgs = []
+  let cyclePhase = 0
+  const reviewEscalationCoordinator = new SyncCoordinator({
+    scope: { key: Symbol('review-escalation-reset'), isCurrent: () => true },
+    isOnline: () => true,
+    isAutoSyncEnabled: () => true,
+    classifyError: (err) => ({ message: err instanceof Error ? err.message : String(err), code: 'SYNC_FAILED' }),
+    runCore: async () => ({
+      cursor: 'c-3',
+      changedResourceTypes: new Set(),
+      ordinarySettled: 0,
+      hasMorePending: false,
+      hadSnapshotReset: false,
+      sourceReadyOrDeletedChanged: false,
+    }),
+    runReview: async (ctx) => {
+      cyclePhase += 1
+      staleCheckArgs.push(ctx.deferReviewOnStaleCoreVersion)
+      if (cyclePhase === 1) {
+        return { protocolBlocked: false, conflictCount: 0, syncedCommandCount: 0, needsCoreSync: true }
+      }
+      if (cyclePhase === 2) {
+        reviewEscalationCoordinator.markChannelsDirty(['review'])
+        return { protocolBlocked: false, conflictCount: 0, syncedCommandCount: 0, needsCoreSync: false }
+      }
+      if (cyclePhase === 3) {
+        return { protocolBlocked: false, conflictCount: 0, syncedCommandCount: 0, needsCoreSync: true }
+      }
+      return { protocolBlocked: false, conflictCount: 0, syncedCommandCount: 0, needsCoreSync: false }
+    },
+    runOverview: async () => undefined,
+    runAsset: async () => undefined,
+    runFocus: async () => undefined,
+  })
+  await reviewEscalationCoordinator.flushBackground(['review'])
+  assert.deepEqual(staleCheckArgs, [true, false, true, false])
+})
+
+test('Focus projection restores after resetOfflineData, updates before flushNow returns, and reflects detached task on retry failure', async (t) => {
+  setupBrowserEnv(t)
+  const suffix = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+  const userId = `focus-proj-${suffix}`
+  const deviceId = `focus-proj-dev-${suffix}`
+
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  t.after(() => disposePinia(pinia))
+
+  const now = new Date()
+  const startIso = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 9, 0, 0).toISOString()
+  const endIso = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 9, 30, 0).toISOString()
+  let focusScenario = 'normal'
+  const deadTaskId = 'task-dead-focus-proj'
+
+  request.defaults.adapter = async (config) => {
+    const url = String(config.url ?? '')
+    const method = String(config.method ?? 'get').toLowerCase()
+    if (url.includes('/api/sync/snapshot/pages')) {
+      return okResponse(config, {
+        snapshotCursor: 'cur-fp-1',
+        resourceType: config.params?.resourceType ?? 'SUBJECT',
+        items: [],
+        hasMore: false,
+        nextPageToken: null,
+      })
+    }
+    if (url.includes('/api/sync/pull')) {
+      return okResponse(config, { changes: [], nextCursor: 'cur-fp-1', hasMore: false, resetRequired: false })
+    }
+    if (url.includes('/api/focus-sessions') && method === 'post') {
+      const payload = parseBody(config)
+      if (focusScenario === 'detach-then-503') {
+        if (payload.taskId) {
+          throw Object.assign(new Error('Task missing'), {
+            config,
+            response: { status: 404, data: { title: 'Task missing', code: 'RESOURCE_NOT_FOUND', status: 404 } },
+          })
+        }
+        throw Object.assign(new Error('Service Unavailable'), {
+          config,
+          response: { status: 503, data: { title: 'Service Unavailable', code: 'SERVICE_UNAVAILABLE', status: 503 } },
+        })
+      }
+      return okResponse(config, {
+        id: 'srv-fp-post-1',
+        userSeq: 1,
+        clientSessionId: payload.clientSessionId,
+        taskId: payload.taskId ?? null,
+        startedAt: payload.startedAt,
+        endedAt: payload.endedAt,
+        durationSeconds: payload.durationSeconds,
+        completed: payload.completed,
+      })
+    }
+    if (url.includes('/api/focus-sessions') && method === 'get') {
+      if (focusScenario === 'after-reset') {
+        return okResponse(config, {
+          items: [{
+            id: 'srv-fp-pulled-after-reset',
+            userSeq: 2,
+            clientSessionId: 'cli-fp-pulled-after-reset',
+            taskId: null,
+            startedAt: startIso,
+            endedAt: endIso,
+            durationSeconds: 1800,
+            completed: true,
+          }],
+          nextSeq: 2,
+          hasMore: false,
+        })
+      }
+      return okResponse(config, { items: [], nextSeq: 0, hasMore: false })
+    }
+    return okResponse(config, {})
+  }
+
+  const authStore = useAuthStore()
+  authStore.setSession({
+    user: { id: userId, email: `${userId}@example.test` },
+    tokens: { accessToken: 'tok-fp', refreshToken: 'ref-fp' },
+    sessionId: 'sess-fp',
+    serverDeviceId: deviceId,
+  })
+
+  const localRepo = await getLocalRepository(userId, deviceId)
+  await localRepo.saveCursor('cur-fp-0', false)
+  const focusRepo = await getFocusSessionRepository(userId, deviceId)
+  const pomodoroStore = usePomodoroStore()
+  const syncStore = useSyncStore()
+  await pomodoroStore.initialize()
+
+  // (1) flushNow(['focus']) resolves only after pomodoroStore.pendingSessions updates.
+  await focusRepo.finalize(createPomodoroRuntime(), {
+    clientSessionId: 'cli-fp-await-1',
+    taskId: null,
+    startedAt: startIso,
+    endedAt: endIso,
+    durationSeconds: 1800,
+    completed: true,
+  })
+  await pomodoroStore.refreshSessionsFromStorage()
+  assert.equal(pomodoroStore.pendingSessions.length, 1)
+  await syncStore.flushNow(['focus'])
+  assert.equal(pomodoroStore.pendingSessions.length, 0, 'pendingSessions must be cleared before flushNow resolves')
+
+  // (2) detached: true + sent: 0 still emits FOCUS projection update.
+  focusScenario = 'detach-then-503'
+  await focusRepo.finalize(createPomodoroRuntime(), {
+    clientSessionId: 'cli-fp-detach-1',
+    taskId: deadTaskId,
+    startedAt: startIso,
+    endedAt: endIso,
+    durationSeconds: 900,
+    completed: false,
+  })
+  await pomodoroStore.refreshSessionsFromStorage()
+  assert.equal(pomodoroStore.pendingSessions[0]?.taskId, deadTaskId)
+  await assert.rejects(() => syncStore.flushNow(['focus']), /Service Unavailable/)
+  assert.equal(pomodoroStore.pendingSessions.find((s) => s.clientSessionId === 'cli-fp-detach-1')?.taskId, null)
+
+  // (3) Online resetOfflineData followed by flushNow restores pomodoroStore without re-calling initialize().
+  focusScenario = 'after-reset'
+  await syncStore.resetOfflineData()
+  assert.equal(
+    pomodoroStore.localSessions.some((s) => s.clientSessionId === 'cli-fp-pulled-after-reset'),
+    true,
+    'pomodoroStore must accept post-reset sync FOCUS notifications even before initialize() is called again',
+  )
+  assert.equal(pomodoroStore.focusSecondsToday >= 1800, true)
+})
+
+test('resetOfflineData replacement runtime stays owned by useAuthStore and s1 -> s2 sync waits for s1 disposal', async (t) => {
+  const { setOnline } = setupBrowserEnv(t)
+  const suffix = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+  const userId = `own-${suffix}`
+  const deviceId = `own-dev-${suffix}`
+
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  t.after(() => disposePinia(pinia))
+
+  const authStore = useAuthStore()
+  const syncStore = useSyncStore()
+  setOnline(false)
+  authStore.setSession({
+    user: { id: userId, email: `${userId}@example.test` },
+    tokens: { accessToken: 'tok-own-1', refreshToken: 'ref-own-1' },
+    sessionId: 'sess-own-1',
+    serverDeviceId: deviceId,
+  })
+  const runtime1 = getActivePcSessionRuntime()
+  assert.ok(runtime1)
+
+  await syncStore.resetOfflineData()
+  const runtime2 = getActivePcSessionRuntime()
+  assert.ok(runtime2)
+  assert.notEqual(runtime2, runtime1)
+
+  authStore.clearSession()
+  assert.equal(runtime2.isDisposed(), true, 'useAuthStore must dispose reset-recreated runtime2 immediately on logout')
+  assert.equal(getActivePcSessionRuntime(), null)
+  await pcSessionRuntimeManager.waitForPreviousDisposals()
+
+  // Same-account s1 -> s2 transition: s2 SyncCoordinator waits for s1 beforeFreeze completion.
+  let beforeFreezeEntered
+  const enteredPromise = new Promise((resolve) => { beforeFreezeEntered = resolve })
+  let releaseBeforeFreeze
+  const gatePromise = new Promise((resolve) => { releaseBeforeFreeze = resolve })
+  let archivedS1 = false
+  const unregisterExt = registerPcSessionExtensionFactory((rt) => ({
+    name: 'test-slow-freeze',
+    beforeFreeze: async () => {
+      if (rt.identity.sessionId === 'sess-s1') {
+        beforeFreezeEntered()
+        await gatePromise
+        archivedS1 = true
+      }
+    },
+  }))
+  t.after(unregisterExt)
+
+  setOnline(true)
+  let s2SawArchived = null
+  request.defaults.adapter = async (config) => {
+    if (String(config.url ?? '').includes('/api/focus-sessions')) {
+      s2SawArchived = archivedS1
+      return okResponse(config, { items: [], nextSeq: 0, hasMore: false })
+    }
+    return okResponse(config, {})
+  }
+
+  authStore.setSession({
+    user: { id: userId, email: `${userId}@example.test` },
+    tokens: { accessToken: 'tok-s1', refreshToken: 'ref-s1' },
+    sessionId: 'sess-s1',
+    serverDeviceId: deviceId,
+  })
+  authStore.setSession({
+    user: { id: userId, email: `${userId}@example.test` },
+    tokens: { accessToken: 'tok-s2', refreshToken: 'ref-s2' },
+    sessionId: 'sess-s2',
+    serverDeviceId: deviceId,
+  })
+
+  await enteredPromise
+  const s2FlushPromise = syncStore.flushNow(['focus'])
+  await new Promise((resolve) => setTimeout(resolve, 25))
+  assert.equal(s2SawArchived, null, 's2 sync pass must wait for s1 beforeFreeze before issuing network calls')
+
+  releaseBeforeFreeze()
+  await s2FlushPromise
+  assert.equal(s2SawArchived, true)
+})
+
+test('PENDING overview outbox escalates core, RealtimeController deduplicates WS event sync, and DocumentProcessingRuntime cleans hooks on failure', async (t) => {
+  const { fakeWindow } = setupBrowserEnv(t)
+  const suffix = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+  const userId = `misc-fix-${suffix}`
+  const deviceId = `misc-dev-${suffix}`
+
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  t.after(() => disposePinia(pinia))
+
+  const authStore = useAuthStore()
+  authStore.setSession({
+    user: { id: userId, email: `${userId}@example.test` },
+    tokens: { accessToken: 'tok-misc', refreshToken: 'ref-misc' },
+    sessionId: 'sess-misc',
+    serverDeviceId: deviceId,
+  })
+
+  const localRepo = await getLocalRepository(userId, deviceId)
+  await localRepo.saveCursor('cur-misc-0', false)
+  const sql = getScopedSqlDatabase(userId, deviceId)
+  const nowIso = '2026-12-09T04:00:00.000Z'
+  await sql.execute(
+    `INSERT INTO overview_sync_outbox
+      (user_id, device_id, client_write_id, scope_type, scope_id, revision_key, state, intent_json, request_json, error_code, created_at, updated_at)
+     VALUES ($1, $2, $3, 'FILE', $4, 'rev-pending-1', 'PENDING', $5, NULL, 'OVERVIEW_TRANSPORT_RETRY', $6, $6)`,
+    [
+      userId,
+      deviceId,
+      'cw-pending-1',
+      'src-pending-1',
+      JSON.stringify({
+        clientWriteId: 'cw-pending-1',
+        scopeType: 'FILE',
+        scopeId: 'src-pending-1',
+        revisionKey: 'rev-pending-1',
+        state: 'PENDING',
+        errorCode: 'OVERVIEW_TRANSPORT_RETRY',
+        origin: 'GENERATION',
+        mode: 'ALL',
+        outlineGeneratedAt: nowIso,
+        summaryGeneratedAt: nowIso,
+        result: { schemaVersion: 2, title: 'Pending Overview', outlineMarkdown: '# Out', summaryMarkdown: '# Sum' },
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      }),
+      nowIso,
+    ],
+  )
+
+  const syncStore = useSyncStore()
+  const requestCalls = []
+  request.defaults.adapter = async (config) => {
+    const url = String(config.url ?? '')
+    requestCalls.push(url)
+    if (url.includes('/api/sync/pull')) {
+      return okResponse(config, { changes: [], nextCursor: 'cur-misc-1', hasMore: false, resetRequired: false })
+    }
+    if (url.includes('/api/overview-results/subjects/statuses')) {
+      return okResponse(config, { items: [] })
+    }
+    if (url.includes('/api/reviews/lifecycle/changes')) {
+      return okResponse(config, { items: [], nextSeq: 0, hasMore: false })
+    }
+    if (url.includes('/api/sync/snapshot/pages')) {
+      return okResponse(config, {
+        snapshotCursor: 'cur-misc-2',
+        resourceType: config.params?.resourceType ?? 'SUBJECT',
+        items: [],
+        hasMore: false,
+        nextPageToken: null,
+      })
+    }
+    return okResponse(config, {})
+  }
+
+  await syncStore.flushNow(['overview'])
+  assert.equal(requestCalls.some((u) => u.includes('/api/sync/pull')), true, 'PENDING overview intent must escalate core channel')
+
+  // RealtimeController deduplicates WS event when useSyncStore listener is active, while reconnect keeps syncing.
+  const coordinator = getActivePcSessionRuntime()?.getSyncCoordinator()
+  assert.ok(coordinator)
+  let handleRealtimeCalls = 0
+  let requestBackgroundCalls = 0
+  const origHandleRealtime = coordinator.handleRealtimeEvent.bind(coordinator)
+  const origRequestBackground = coordinator.requestBackgroundSync.bind(coordinator)
+  coordinator.handleRealtimeEvent = (...args) => {
+    handleRealtimeCalls += 1
+    return origHandleRealtime(...args)
+  }
+  coordinator.requestBackgroundSync = (...args) => {
+    requestBackgroundCalls += 1
+    return origRequestBackground(...args)
+  }
+  t.after(() => {
+    coordinator.handleRealtimeEvent = origHandleRealtime
+    coordinator.requestBackgroundSync = origRequestBackground
+  })
+
+  const sockets = []
+  const controller = new RealtimeController({
+    getServerDeviceId: () => deviceId,
+    requestTicket: async () => ({ ticket: 'rt-1', websocketUrl: '/ws/events?ticket=rt-1' }),
+    getRuntimeConfig: () => ({ apiBaseUrl: 'http://127.0.0.1:8080', websocketBaseUrl: 'ws://127.0.0.1:8080', isTauri: false }),
+    websocketFactory: (url) => {
+      const ws = {
+        url,
+        readyState: 0,
+        onopen: null,
+        onmessage: null,
+        onerror: null,
+        onclose: null,
+        close() { this.readyState = 3 },
+      }
+      sockets.push(ws)
+      return ws
+    },
+    maxRetryDelayMs: 5,
+  })
+  t.after(() => controller.stop())
+
+  controller.start()
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(sockets.length, 1)
+  sockets[0].readyState = 1
+  sockets[0].onopen?.()
+  sockets[0].onmessage?.({
+    data: JSON.stringify({
+      type: 'REVIEW_UPDATED',
+      resourceType: 'REVIEW_STATE',
+      resourceId: 'kb-ws-1',
+      cursor: '11',
+    }),
+  })
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(handleRealtimeCalls, 1, 'WS message must invoke SyncCoordinator.handleRealtimeEvent once, not twice')
+  assert.equal(requestBackgroundCalls, 1, 'WS message must schedule background sync once, not twice')
+
+  // Simulate reconnect -> retryCount > 0 -> wasReconnect triggers background sync once.
+  const callsBeforeReconnect = requestBackgroundCalls
+  sockets[0].onclose?.()
+  await new Promise((resolve) => setTimeout(resolve, 60))
+  assert.ok(sockets[1], 'reconnect socket should be opened after maxRetryDelayMs')
+  sockets[1].readyState = 1
+  sockets[1].onopen?.()
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(requestBackgroundCalls > callsBeforeReconnect, true, 'reconnect must trigger catch-up background sync')
+  controller.stop()
+
+  // DocumentProcessingRuntime.start() cleans pendingScope & offlineResetRuntimeHooks when encryption init fails.
+  const docRt = new DocumentProcessingRuntime()
+  let stopForResetCalls = 0
+  const origStopForReset = docRt.stopForReset.bind(docRt)
+  docRt.stopForReset = async (...args) => {
+    stopForResetCalls += 1
+    return origStopForReset(...args)
+  }
+  fakeWindow.__TAURI_INTERNALS__ = {
+    invoke: async (cmd) => {
+      if (cmd === 'crypto_has_master_key' || cmd === 'crypto_generate_master_key') return false
+      return undefined
+    },
+  }
+  t.after(() => { delete fakeWindow.__TAURI_INTERNALS__ })
+
+  await assert.rejects(() => docRt.start(), /DOCUMENT_ENCRYPTION_INITIALIZATION_FAILED/)
+  delete fakeWindow.__TAURI_INTERNALS__
+  await syncStore.resetOfflineData()
+  assert.equal(stopForResetCalls, 0, 'failed DocumentProcessingRuntime.start must clear offlineResetRuntimeHooks')
 })
