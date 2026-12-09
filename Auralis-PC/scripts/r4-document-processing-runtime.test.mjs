@@ -1195,3 +1195,153 @@ test('LocalParsedDocumentCoordinator.cancelAndWait aborts an in-flight blocked p
   assert.equal(finalRecord.phase, 'FAILED_LOCAL')
   assert.equal(finalRecord.safeErrorCode, 'DOCUMENT_CANCELLED')
 })
+
+test('DocumentProcessingRuntime.stop cancels all active document workers and resets processing store on logout (Stage 0)', async () => {
+  const { useDocumentProcessingStore } = await import('../src/store/useDocumentProcessingStore.ts')
+  setActivePinia(createPinia())
+  const processingStore = useDocumentProcessingStore()
+
+  let schedulerCancelCalls = 0
+  let runnerCancelCalls = 0
+  let localCoordinatorCancelCalls = 0
+  let overviewCancelCalls = 0
+  processingStore.attachRunner({
+    cancelAndWait: async () => {},
+    cancelAllActive: async () => {},
+  })
+  processingStore.jobs = [{
+    jobId: 'job-logout-1',
+    userId: 'user-logout',
+    serverDeviceId: 'dev-logout',
+    sourceId: 'src-logout',
+    ingestionRevision: 'rev-1',
+    phase: 'PARSING',
+    attempt: 1,
+    checkpoint: { pageNumber: 1, blockOrdinal: 0 },
+    payloadCacheId: null,
+    payloadReceipt: null,
+    errorCode: null,
+    errorDetail: null,
+    createdAt: '2026-12-09T00:00:00.000Z',
+    updatedAt: '2026-12-09T00:00:00.000Z',
+  }]
+
+  const runtime = new DocumentProcessingRuntime({ sourceReconciliationMaxAttempts: 1, sourceReconciliationWaitMs: 0 })
+  runtime.snapshot = {
+    userId: 'user-logout',
+    serverDeviceId: 'dev-logout',
+    repository: { list: async () => [] },
+    scheduler: {
+      cancelAllActive: async () => { schedulerCancelCalls += 1 },
+    },
+    runner: {
+      cancelAllActive: async () => { runnerCancelCalls += 1 },
+    },
+    localParsedCoordinator: {
+      cancelAllActive: async () => { localCoordinatorCancelCalls += 1 },
+    },
+    overviewGeneration: {
+      cancelAll: () => { overviewCancelCalls += 1 },
+    },
+  }
+
+  runtime.stop()
+  await new Promise((resolve) => setImmediate(resolve))
+
+  assert.equal(runtime.getSnapshot(), null)
+  assert.equal(schedulerCancelCalls, 1)
+  assert.equal(runnerCancelCalls, 1)
+  assert.equal(localCoordinatorCancelCalls, 1)
+  assert.equal(overviewCancelCalls, 1)
+  assert.equal(processingStore.jobs.length, 0)
+  assert.equal(processingStore.isRuntimeAvailable, false)
+})
+
+test('DocumentProcessingRuntime.start requires key recovery when local_parsed_documents has encrypted cache without master key', async () => {
+  const { e2ee } = await import('../src/api/e2ee.ts')
+  const { getLocalParsedDocumentRepository } = await import('../src/services/localDb.ts')
+
+  const prevWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  const prevStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  const prevNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  const originalIsEnabled = e2ee.isEnabled
+  const originalInitialize = e2ee.initialize
+  const storageMap = new Map()
+  let initializeCalled = 0
+
+  setActivePinia(createPinia())
+  const authStore = useAuthStore()
+
+  try {
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      value: {
+        getItem: (key) => storageMap.get(String(key)) ?? null,
+        setItem: (key, value) => storageMap.set(String(key), String(value)),
+        removeItem: (key) => storageMap.delete(String(key)),
+        clear: () => storageMap.clear(),
+        key: (index) => [...storageMap.keys()][index] ?? null,
+        get length() { return storageMap.size },
+      },
+    })
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      get: () => ({ onLine: false }),
+    })
+    Object.defineProperty(globalThis, 'window', {
+      configurable: true,
+      value: {
+        __TAURI_INTERNALS__: {
+          invoke: async () => undefined,
+        },
+        localStorage: globalThis.localStorage,
+        addEventListener() {},
+        removeEventListener() {},
+        dispatchEvent() { return true },
+      },
+    })
+
+    const userId = `parsed-e2ee-user-${Date.now()}`
+    const serverDeviceId = `parsed-e2ee-dev-${Date.now()}`
+    authStore.setSession({
+      user: { id: userId, email: 'parsed-e2ee@example.test' },
+      tokens: { accessToken: 'tok-e2ee', refreshToken: 'ref-e2ee' },
+      sessionId: 'sess-e2ee',
+      serverDeviceId,
+    })
+
+    const localParsedRepo = await getLocalParsedDocumentRepository(userId, serverDeviceId)
+    const sha = 'c'.repeat(64)
+    await localParsedRepo.create({
+      localSourceId: 'local-src-e2ee-1',
+      localContentRevision: 'rev-e2ee-1',
+      localAssetId: 'local-asset-e2ee-1',
+      sourceAssetSha256: sha,
+      parserId: 'pdf-parser',
+      parserVersion: '1.0.0',
+      normalizationVersion: '1',
+      localCacheId: 'local-cache-e2ee-1',
+      phase: 'LOCAL_PARSED_READY',
+    })
+
+    e2ee.isEnabled = async () => false
+    e2ee.initialize = async () => {
+      initializeCalled += 1
+      return true
+    }
+
+    const runtime = new DocumentProcessingRuntime({ sourceReconciliationMaxAttempts: 1, sourceReconciliationWaitMs: 0 })
+    await assert.rejects(() => runtime.start(), /DOCUMENT_ENCRYPTION_KEY_RECOVERY_REQUIRED/)
+    assert.equal(initializeCalled, 0)
+  } finally {
+    e2ee.isEnabled = originalIsEnabled
+    e2ee.initialize = originalInitialize
+    authStore.clearSession()
+    if (prevWindow) Object.defineProperty(globalThis, 'window', prevWindow)
+    else delete globalThis.window
+    if (prevStorage) Object.defineProperty(globalThis, 'localStorage', prevStorage)
+    else delete globalThis.localStorage
+    if (prevNavigator) Object.defineProperty(globalThis, 'navigator', prevNavigator)
+    else delete globalThis.navigator
+  }
+})

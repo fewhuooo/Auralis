@@ -928,3 +928,107 @@ test('LocalAssetService isolates SQLite relativePath and native reconcile device
     sqlite.close()
   }
 })
+
+test('reconcileLocalAssets serializes against lifecycle-locked importAsset and cleans DELETING rows without deadlock', async () => {
+  const { withLocalAssetLifecycleLock } = await import('../src/services/localAssetLifecycleLock.ts')
+  const sqlite = await createTestSqlDatabase()
+  try {
+    const userId = 'user-reconcile-lock'
+    const serverDeviceId = 'dev-reconcile-lock'
+    const repository = new LocalAssetRepository(userId, serverDeviceId, { sql: sqlite })
+
+    await repository.createAssetFile({
+      localAssetId: 'asset-deleting-1',
+      originalName: 'stale.pdf',
+      mimeType: 'application/pdf',
+      sizeBytes: 64,
+      sha256: sampleSha,
+      state: 'DELETING',
+    })
+
+    let importStartedResolve
+    let releaseImportResolve
+    const waitImportStarted = new Promise((resolve) => { importStartedResolve = resolve })
+    const importBlocked = new Promise((resolve) => { releaseImportResolve = resolve })
+    const deletedAssetIds = []
+    let reconcileKnownIds = null
+    let reconcileStartedCount = 0
+
+    const tauriMock = setupTauriInvokeMock(async (cmd, args) => {
+      if (cmd === 'import_local_asset') {
+        importStartedResolve()
+        await importBlocked
+        return {
+          localAssetId: args.command.localAssetId,
+          safeExtension: args.command.safeExtension,
+          sizeBytes: args.command.expectedSize,
+          sha256: args.command.expectedSha256,
+          absolutePath: `C:/AppData/assets/${args.command.userScope}/${args.command.deviceId}/${args.command.localAssetId}/content.pdf`,
+        }
+      }
+      if (cmd === 'reconcile_local_assets') {
+        reconcileStartedCount += 1
+        reconcileKnownIds = [...args.command.knownLocalAssetIds]
+        return {
+          removedStagingFiles: 0,
+          quarantinedFiles: [],
+          files: [{
+            localAssetId: 'asset-imported-concurrent',
+            safeExtension: 'pdf',
+            sizeBytes: 256,
+            sha256: sampleSha,
+            absolutePath: `C:/AppData/assets/${userId}/${serverDeviceId}/asset-imported-concurrent/content.pdf`,
+          }],
+        }
+      }
+      if (cmd === 'delete_local_asset') {
+        deletedAssetIds.push(args.command.localAssetId)
+        return undefined
+      }
+      throw new Error(`Unexpected command: ${cmd}`)
+    })
+
+    try {
+      const adapter = new TauriLocalAssetNativeAdapter()
+      const service = new LocalAssetService(repository, {
+        nativeAdapter: adapter,
+        idFactory: () => 'asset-imported-concurrent',
+      })
+
+      const importPromise = withLocalAssetLifecycleLock(userId, serverDeviceId, () =>
+        service.importAsset({
+          sourcePath: 'C:/docs/concurrent.pdf',
+          originalName: 'concurrent.pdf',
+          mimeType: 'application/pdf',
+          expectedSize: 256,
+          expectedSha256: sampleSha,
+        }))
+      await waitImportStarted
+
+      const reconcilePromise = service.reconcileLocalAssets()
+      await new Promise((resolve) => setTimeout(resolve, 25))
+      assert.equal(reconcileStartedCount, 0, 'reconcileLocalAssets must wait for in-flight importAsset lock')
+
+      releaseImportResolve()
+      const [, report] = await Promise.all([
+        importPromise,
+        Promise.race([
+          reconcilePromise,
+          new Promise((_, reject) => setTimeout(() => reject(new Error('RECONCILE_LIFECYCLE_LOCK_DEADLOCK')), 1500)),
+        ]),
+      ])
+
+      assert.equal(reconcileStartedCount, 1)
+      assert.ok(reconcileKnownIds.includes('asset-imported-concurrent'))
+      assert.ok(reconcileKnownIds.includes('asset-deleting-1'))
+      assert.deepEqual(report.verified, ['asset-imported-concurrent'])
+      assert.deepEqual(deletedAssetIds, ['asset-deleting-1'])
+      assert.equal(await repository.getAssetFile('asset-deleting-1'), null)
+      assert.equal((await repository.getAssetFile('asset-imported-concurrent'))?.state, 'READY_LOCAL')
+    } finally {
+      tauriMock.restore()
+    }
+  } finally {
+    sqlite.close()
+  }
+})

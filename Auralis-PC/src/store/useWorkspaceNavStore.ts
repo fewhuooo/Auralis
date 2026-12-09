@@ -1,5 +1,7 @@
-import { ref } from 'vue'
+import { onScopeDispose, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
+import { useAuthStore } from '@/store/useAuthStore'
+import { subscribeProjectionChange } from '@/services/localProjectionEvents'
 
 export type WorkspaceNavCenterView = 'preview' | 'note' | 'blocks' | 'review' | 'stats' | 'overview' | 'summary'
 export type WorkspaceDrawerMode = 'files' | 'notes'
@@ -11,6 +13,7 @@ export type WorkspaceNavCommand =
 
 /** Coordinates in-place workspace sidebar navigation and header context across layout and workspace views. */
 export const useWorkspaceNavStore = defineStore('workspaceNav', () => {
+  const authStore = useAuthStore()
   const subjectId = ref<string | null>(null)
   const subjectName = ref('')
   const activeView = ref<WorkspaceNavCenterView>('overview')
@@ -103,6 +106,23 @@ export const useWorkspaceNavStore = defineStore('workspaceNav', () => {
   const setDrawerOpen = (open: boolean): void => {
     drawerOpen.value = open
   }
+
+  watch(
+    () => [authStore.isAuthenticated, authStore.loginGeneration] as const,
+    () => {
+      leaveWorkspace()
+    },
+    { flush: 'sync' },
+  )
+
+  const unsubscribeProjection = subscribeProjectionChange((change) => {
+    if (change.origin === 'reset') leaveWorkspace()
+  })
+
+  onScopeDispose(() => {
+    clearDrawerHover()
+    unsubscribeProjection()
+  })
 
   return {
     subjectId,

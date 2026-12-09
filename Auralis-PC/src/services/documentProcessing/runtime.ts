@@ -279,10 +279,22 @@ export class DocumentProcessingRuntime {
     }
   }
 
-  stop(): void {
+  private stopInternal(): Promise<void> {
     this.lifecycleGeneration += 1
     this.starting = null
+    const snap = this.snapshot
     this.clearRuntimeState()
+    useDocumentProcessingStore().resetLocalState()
+    if (!snap) return Promise.resolve()
+    return Promise.allSettled([
+      snap.scheduler?.cancelAllActive?.(),
+      snap.runner?.cancelAllActive?.(),
+      snap.localParsedCoordinator?.cancelAllActive?.(),
+    ]).then(() => undefined)
+  }
+
+  stop(): void {
+    void this.stopInternal()
   }
 
   async stopForReset(scope: { userId: string; serverDeviceId: string }): Promise<(() => Promise<void>) | null> {
@@ -300,14 +312,11 @@ export class DocumentProcessingRuntime {
       return null
     }
     const inFlightStart = isStartingForScope ? this.starting : null
-    this.stop()
+    const cancelActive = this.stopInternal()
     await Promise.allSettled([
       inFlightStart,
-      snap?.scheduler.cancelAllActive?.(),
-      snap?.runner.cancelAllActive?.(),
-      snap?.localParsedCoordinator?.cancelAllActive?.(),
+      cancelActive,
     ])
-    useDocumentProcessingStore().resetLocalState()
     return async () => {
       const currentAuth = useAuthStore()
       if (currentAuth.isAuthenticated && currentAuth.user?.id === scope.userId
@@ -623,8 +632,16 @@ export class DocumentProcessingRuntime {
   private async ensureEncryptionReady(repository: DocumentProcessingJobRepository): Promise<void> {
     const hasMasterKey = await e2ee.isEnabled()
     if (!hasMasterKey) {
-      const jobs = await repository.list()
+      const localParsedRepo = await getLocalParsedDocumentRepository(repository.userId, repository.serverDeviceId)
+      const [jobs, parsedDocs] = await Promise.all([
+        repository.list(),
+        localParsedRepo.listAll(),
+      ])
       const hasRecoverableCache = jobs.some((job) => job.payloadCacheId !== null || job.payloadReceipt !== null)
+        || parsedDocs.some((doc) => doc.localCacheId !== null
+          || doc.localReceipt !== null
+          || doc.serverCacheId !== null
+          || doc.serverReceipt !== null)
       if (hasRecoverableCache) {
         throw new Error('DOCUMENT_ENCRYPTION_KEY_RECOVERY_REQUIRED')
       }

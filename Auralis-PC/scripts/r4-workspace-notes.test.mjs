@@ -1167,3 +1167,82 @@ test('useNoteStore surfaces terminal error NOTE tombstone conflicts and clears t
   assert.equal(noteStore.noteConflicts[tombstonedNote.id], undefined)
   assert.equal(noteStore.getNoteById(tombstonedNote.id), null)
 })
+
+test('useWorkspaceNavStore clears subject context, commands, and hover timers on logout, loginGeneration change, and offline reset', async () => {
+  const { createPinia, disposePinia, setActivePinia } = await import('pinia')
+  const { publishProjectionChange } = await import('../src/services/localProjectionEvents.ts')
+  const prevStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  const storageMap = new Map()
+  const pinia = createPinia()
+
+  try {
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      value: {
+        getItem: (key) => storageMap.get(String(key)) ?? null,
+        setItem: (key, value) => storageMap.set(String(key), String(value)),
+        removeItem: (key) => storageMap.delete(String(key)),
+        clear: () => storageMap.clear(),
+        key: (index) => [...storageMap.keys()][index] ?? null,
+        get length() { return storageMap.size },
+      },
+    })
+
+    setActivePinia(pinia)
+    const authStore = useAuthStore()
+    const nav = useWorkspaceNavStore()
+
+    authStore.setSession({
+      user: { id: 'nav-user-1', email: 'nav1@example.test' },
+      tokens: { accessToken: 'tok-1', refreshToken: 'ref-1' },
+      sessionId: 'sess-1',
+      serverDeviceId: 'dev-1',
+    })
+
+    // 1. Logout clears workspace navigation state and cancels pending hover close timer
+    nav.enterWorkspace('subj-a', '高等数学')
+    nav.togglePin()
+    nav.requestDrawer('notes')
+    nav.beginDrawerHover('files')
+    nav.scheduleDrawerHoverClose(40)
+    authStore.clearSession()
+    assert.equal(nav.subjectId, null)
+    assert.equal(nav.subjectName, '')
+    assert.equal(nav.drawerPinned, false)
+    assert.equal(nav.command, null)
+    assert.equal(nav.drawerHoverActive, false)
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    assert.equal(nav.drawerHoverActive, false)
+
+    // 2. Switching account / loginGeneration clears workspace navigation state synchronously
+    authStore.setSession({
+      user: { id: 'nav-user-1', email: 'nav1@example.test' },
+      tokens: { accessToken: 'tok-2', refreshToken: 'ref-2' },
+      sessionId: 'sess-2',
+      serverDeviceId: 'dev-1',
+    })
+    nav.enterWorkspace('subj-b', '数据结构')
+    nav.requestSection('review')
+    authStore.setSession({
+      user: { id: 'nav-user-2', email: 'nav2@example.test' },
+      tokens: { accessToken: 'tok-3', refreshToken: 'ref-3' },
+      sessionId: 'sess-3',
+      serverDeviceId: 'dev-2',
+    })
+    assert.equal(nav.subjectId, null)
+    assert.equal(nav.subjectName, '')
+    assert.equal(nav.command, null)
+
+    // 3. Offline reset projection event clears workspace navigation state
+    nav.enterWorkspace('subj-c', '线性代数')
+    nav.requestDrawer('files')
+    publishProjectionChange({ origin: 'reset', resourceTypes: new Set(['SUBJECT']) })
+    assert.equal(nav.subjectId, null)
+    assert.equal(nav.subjectName, '')
+    assert.equal(nav.command, null)
+  } finally {
+    disposePinia(pinia)
+    if (prevStorage) Object.defineProperty(globalThis, 'localStorage', prevStorage)
+    else delete globalThis.localStorage
+  }
+})

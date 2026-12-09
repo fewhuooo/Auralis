@@ -549,74 +549,76 @@ export class LocalAssetService {
   }
 
   async reconcileLocalAssets(): Promise<ReconciliationReport> {
-    const allFiles = await this.repository.listAssetFiles()
-    const activeFiles = allFiles.filter(f => f.state !== 'DELETING')
+    return withLocalAssetLifecycleLock(this.repository.userId, this.repository.serverDeviceId, async () => {
+      const allFiles = await this.repository.listAssetFiles()
+      const activeFiles = allFiles.filter(f => f.state !== 'DELETING')
 
-    const result = await this.adapter.reconcileAssets({
-      userId: this.repository.userId,
-      serverDeviceId: this.repository.serverDeviceId,
-      knownLocalAssetIds: allFiles.map((file) => file.localAssetId),
+      const result = await this.adapter.reconcileAssets({
+        userId: this.repository.userId,
+        serverDeviceId: this.repository.serverDeviceId,
+        knownLocalAssetIds: allFiles.map((file) => file.localAssetId),
+      })
+
+      const nativeMap = new Map<string, LocalAssetDescriptor>()
+      for (const file of result.files) {
+        nativeMap.set(file.localAssetId, file)
+      }
+
+      const verified: string[] = []
+      const markedCorrupt: string[] = []
+      const allDbFileIds = new Set(allFiles.map(f => f.localAssetId))
+
+      // Compare DB records with returned native files
+      for (const dbFile of activeFiles) {
+        const nativeFile = nativeMap.get(dbFile.localAssetId)
+        if (!nativeFile) {
+          markedCorrupt.push(dbFile.localAssetId)
+          if (dbFile.state !== 'CORRUPT') {
+            await this.repository.transitionAssetState(dbFile.localAssetId, 'CORRUPT')
+          }
+        } else if (nativeFile.sizeBytes !== dbFile.sizeBytes || nativeFile.sha256 !== dbFile.sha256) {
+          markedCorrupt.push(dbFile.localAssetId)
+          if (dbFile.state !== 'CORRUPT') {
+            await this.repository.transitionAssetState(dbFile.localAssetId, 'CORRUPT')
+          }
+        } else {
+          verified.push(dbFile.localAssetId)
+        }
+      }
+
+      // Identify files returned by native that are not in SQLite
+      const orphansIdentified: string[] = []
+      for (const nativeFile of result.files) {
+        if (!allDbFileIds.has(nativeFile.localAssetId)) {
+          // Native reconciliation must never return absolute paths for files
+          // that are not backed by a DB row.  Keep only the logical identifier
+          // in the report; the native side quarantines the actual bytes.
+          orphansIdentified.push(nativeFile.localAssetId)
+        }
+      }
+
+      // A crash may leave metadata in the terminal DELETING state after the
+      // durable fence but before native bytes/metadata cleanup.  Retry those
+      // rows idempotently during startup; active references still win and keep
+      // the row for a later reconciliation pass.
+      for (const deleting of allFiles.filter((file) => file.state === 'DELETING')) {
+        try {
+          await this.deleteUnreferencedAssetLocked(deleting.localAssetId)
+        } catch (error) {
+          if (!(error instanceof Error) || !error.message.includes('ASSET_HAS_ACTIVE_REFERENCES')) {
+            console.warn('[LocalAsset] deferred DELETING cleanup', error)
+          }
+        }
+      }
+
+      return {
+        verified,
+        markedCorrupt,
+        orphansIdentified,
+        removedStagingFiles: result.removedStagingFiles,
+        quarantinedFiles: result.quarantinedFiles ?? [],
+      }
     })
-
-    const nativeMap = new Map<string, LocalAssetDescriptor>()
-    for (const file of result.files) {
-      nativeMap.set(file.localAssetId, file)
-    }
-
-    const verified: string[] = []
-    const markedCorrupt: string[] = []
-    const allDbFileIds = new Set(allFiles.map(f => f.localAssetId))
-
-    // Compare DB records with returned native files
-    for (const dbFile of activeFiles) {
-      const nativeFile = nativeMap.get(dbFile.localAssetId)
-      if (!nativeFile) {
-        markedCorrupt.push(dbFile.localAssetId)
-        if (dbFile.state !== 'CORRUPT') {
-          await this.repository.transitionAssetState(dbFile.localAssetId, 'CORRUPT')
-        }
-      } else if (nativeFile.sizeBytes !== dbFile.sizeBytes || nativeFile.sha256 !== dbFile.sha256) {
-        markedCorrupt.push(dbFile.localAssetId)
-        if (dbFile.state !== 'CORRUPT') {
-          await this.repository.transitionAssetState(dbFile.localAssetId, 'CORRUPT')
-        }
-      } else {
-        verified.push(dbFile.localAssetId)
-      }
-    }
-
-    // Identify files returned by native that are not in SQLite
-    const orphansIdentified: string[] = []
-    for (const nativeFile of result.files) {
-      if (!allDbFileIds.has(nativeFile.localAssetId)) {
-        // Native reconciliation must never return absolute paths for files
-        // that are not backed by a DB row.  Keep only the logical identifier
-        // in the report; the native side quarantines the actual bytes.
-        orphansIdentified.push(nativeFile.localAssetId)
-      }
-    }
-
-    // A crash may leave metadata in the terminal DELETING state after the
-    // durable fence but before native bytes/metadata cleanup.  Retry those
-    // rows idempotently during startup; active references still win and keep
-    // the row for a later reconciliation pass.
-    for (const deleting of allFiles.filter((file) => file.state === 'DELETING')) {
-      try {
-        await this.deleteUnreferencedAsset(deleting.localAssetId)
-      } catch (error) {
-        if (!(error instanceof Error) || !error.message.includes('ASSET_HAS_ACTIVE_REFERENCES')) {
-          console.warn('[LocalAsset] deferred DELETING cleanup', error)
-        }
-      }
-    }
-
-    return {
-      verified,
-      markedCorrupt,
-      orphansIdentified,
-      removedStagingFiles: result.removedStagingFiles,
-      quarantinedFiles: result.quarantinedFiles ?? [],
-    }
   }
 
   async uploadAssetToRemote(

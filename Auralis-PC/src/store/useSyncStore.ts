@@ -24,7 +24,6 @@ import { getOrCreateLocalAssetService } from '@/services/localAssetService'
 import { getOrCreateLocalSourceDraftService } from '@/services/localSourceDraftService'
 import {
   getOrCreateLocalAssetSyncQueue,
-  releaseLocalAssetSyncQueue,
   releaseLocalAssetSyncQueueAndWait,
   QueueReleasedError,
   type LocalAssetSyncQueue,
@@ -197,7 +196,7 @@ export const useSyncStore = defineStore('sync', () => {
         isPushing.value = false
         isPulling.value = false
         if (oldVal.userId && oldVal.deviceId) {
-          releaseLocalAssetSyncQueue(oldVal.userId, oldVal.deviceId)
+          void releaseLocalAssetSyncQueueAndWait(oldVal.userId, oldVal.deviceId).catch(() => undefined)
         }
         if (assetQueueUserId === oldVal.userId && assetQueueDeviceId === oldVal.deviceId) {
           assetQueueUserId = null
@@ -223,7 +222,7 @@ export const useSyncStore = defineStore('sync', () => {
 
     if (assetQueueUserId !== userId || assetQueueDeviceId !== serverDeviceId || !assetQueuePromise) {
       if (assetQueueUserId && assetQueueDeviceId) {
-        releaseLocalAssetSyncQueue(assetQueueUserId, assetQueueDeviceId)
+        void releaseLocalAssetSyncQueueAndWait(assetQueueUserId, assetQueueDeviceId).catch(() => undefined)
       }
       assetQueueUserId = userId
       assetQueueDeviceId = serverDeviceId
@@ -279,7 +278,7 @@ export const useSyncStore = defineStore('sync', () => {
             assetQueuePromiseToken !== currentToken ||
             !isQueueCurrent()
           ) {
-            releaseLocalAssetSyncQueue(userId, serverDeviceId)
+            void releaseLocalAssetSyncQueueAndWait(userId, serverDeviceId).catch(() => undefined)
             throw new QueueReleasedError()
           }
 
@@ -736,7 +735,7 @@ export const useSyncStore = defineStore('sync', () => {
     cycleMode = null
     scheduler.dispose()
     if (assetQueueUserId && assetQueueDeviceId) {
-      releaseLocalAssetSyncQueue(assetQueueUserId, assetQueueDeviceId)
+      void releaseLocalAssetSyncQueueAndWait(assetQueueUserId, assetQueueDeviceId).catch(() => undefined)
       assetQueueUserId = null
       assetQueueDeviceId = null
       assetQueuePromise = null

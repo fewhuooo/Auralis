@@ -12,6 +12,7 @@ const scanRoots = [
   'src/router',
   'src/App.vue',
   'src-tauri/src',
+  '../packages/local-core/src',
 ];
 const forbidden = [
   { label: 'legacy response wrapper', pattern: /(?:response|res)\.data\.(?:code|data)\b/ },

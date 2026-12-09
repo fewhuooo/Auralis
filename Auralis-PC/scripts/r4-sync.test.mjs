@@ -4411,3 +4411,158 @@ test('useSyncStore.resetOfflineData stops before resetOfflineStorage and skips s
   const userBSubject = await (await getLocalRepository(userB, devB)).read('SUBJECT', 'sub-b');
   assert.equal(userBSubject?.value?.name, 'B学科');
 });
+
+test('useSyncStore cancels active native local_asset_upload_put on session logout', async (t) => {
+  const { createPinia, disposePinia, setActivePinia } = await import('pinia');
+  const { useAuthStore } = await import('../src/store/useAuthStore.ts');
+  const { useSyncStore } = await import('../src/store/useSyncStore.ts');
+  const { getLocalAssetRepository, getLocalRepository } = await import('../src/services/localDb.ts');
+  const { releaseLocalAssetSyncQueueAndWait } = await import('../src/services/localAssetSyncQueue.ts');
+
+  const pinia = createPinia();
+  const storageMap = new Map();
+  const originalAdapter = activeRequestAdapter;
+  const originalWindowDesc = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  const originalStorageDesc = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const originalNavigatorDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+
+  const suffix = Date.now();
+  const userId = `logout-cancel-asset-user-${suffix}`;
+  const serverDeviceId = `logout-cancel-asset-dev-${suffix}`;
+  const localAssetId = `la-logout-cancel-${suffix}`;
+  const sha = 'd'.repeat(64);
+
+  t.after(async () => {
+    await releaseLocalAssetSyncQueueAndWait(userId, serverDeviceId);
+    activeRequestAdapter = originalAdapter;
+    disposePinia(pinia);
+    if (originalWindowDesc) Object.defineProperty(globalThis, 'window', originalWindowDesc);
+    else delete globalThis.window;
+    if (originalStorageDesc) Object.defineProperty(globalThis, 'localStorage', originalStorageDesc);
+    else delete globalThis.localStorage;
+    if (originalNavigatorDesc) Object.defineProperty(globalThis, 'navigator', originalNavigatorDesc);
+    else delete globalThis.navigator;
+  });
+
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (key) => storageMap.get(String(key)) ?? null,
+      setItem: (key, value) => storageMap.set(String(key), String(value)),
+      removeItem: (key) => storageMap.delete(String(key)),
+      clear: () => storageMap.clear(),
+      key: (index) => [...storageMap.keys()][index] ?? null,
+      get length() { return storageMap.size; },
+    },
+  });
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    get: () => ({ onLine: true }),
+  });
+
+  const putStarted = createDeferred();
+  let rejectPut;
+  const cancelledAssetIds = [];
+  const descriptor = {
+    localAssetId,
+    safeExtension: 'pdf',
+    sizeBytes: 128,
+    sha256: sha,
+    absolutePath: `C:/AppData/assets/${userId}/${serverDeviceId}/${localAssetId}/content.pdf`,
+  };
+
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    value: {
+      __TAURI_INTERNALS__: {
+        invoke: async (cmd, args) => {
+          if (cmd === 'reconcile_local_assets') {
+            return { files: [descriptor], removedStagingFiles: 0, quarantinedFiles: [] };
+          }
+          if (cmd === 'local_asset_upload_put') {
+            putStarted.resolve();
+            return new Promise((_, reject) => {
+              rejectPut = () => reject(new Error('LOCAL_ASSET_UPLOAD_CANCELLED'));
+            });
+          }
+          if (cmd === 'local_asset_upload_cancel') {
+            cancelledAssetIds.push(args?.localAssetId);
+            rejectPut?.();
+            return undefined;
+          }
+          return undefined;
+        },
+      },
+      localStorage: globalThis.localStorage,
+      addEventListener() {},
+      removeEventListener() {},
+      dispatchEvent() { return true; },
+    },
+  });
+
+  activeRequestAdapter = async (config) => {
+    if (config.url?.includes('/api/assets/upload-intents')) {
+      return axiosResponse(config, {
+        assetId: `srv-${localAssetId}`,
+        uploadStatus: 'UPLOADING',
+        uploadUrl: 'https://storage.example/upload-cancel',
+        headers: { 'Content-Type': 'application/pdf' },
+      });
+    }
+    if (config.url?.includes('/api/sync/snapshot/pages')) {
+      return axiosResponse(config, {
+        latestCursor: 'cur-logout-asset',
+        resourceType: config.params?.resourceType ?? 'SUBJECT',
+        items: [],
+        nextCursor: null,
+        hasMore: false,
+      });
+    }
+    if (config.url?.includes('/api/sync/pull')) {
+      return axiosResponse(config, { changes: [], nextCursor: 'cur-logout-asset', hasMore: false, resetRequired: false });
+    }
+    if (config.url?.includes('/api/sync/push')) {
+      return axiosResponse(config, { results: [], serverCursor: 'cur-logout-asset' });
+    }
+    if (config.url?.includes('/api/focus-sessions')) {
+      return axiosResponse(config, { items: [], nextSeq: 0, hasMore: false });
+    }
+    if (config.url?.includes('/api/reviews/lifecycle/changes')) {
+      return axiosResponse(config, { items: [], nextSeq: 0, hasMore: false });
+    }
+    return axiosResponse(config, {});
+  };
+
+  setActivePinia(pinia);
+  const authStore = useAuthStore();
+  const syncStore = useSyncStore();
+
+  const [assetRepo] = await Promise.all([
+    getLocalAssetRepository(userId, serverDeviceId),
+    getLocalRepository(userId, serverDeviceId),
+  ]);
+  await assetRepo.createAssetFile({
+    localAssetId,
+    originalName: 'logout-cancel.pdf',
+    mimeType: 'application/pdf',
+    sizeBytes: 128,
+    sha256: sha,
+    state: 'READY_LOCAL',
+  });
+  await assetRepo.enqueueSyncJob(localAssetId);
+
+  authStore.setSession({
+    user: { id: userId, email: 'logout-asset@example.test' },
+    tokens: { accessToken: 'tok-la', refreshToken: 'ref-la' },
+    sessionId: 'sess-la',
+    serverDeviceId,
+  });
+
+  const flushPromise = syncStore.flushNow();
+  await waitForSignal(putStarted.promise, 'local_asset_upload_put in-flight during flushNow', 1000);
+  authStore.clearSession();
+
+  await assert.rejects(flushPromise, /SYNC_SCOPE_CHANGED|QueueReleasedError/);
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.ok(cancelledAssetIds.includes(localAssetId), 'logout must cancel active native asset PUT');
+});

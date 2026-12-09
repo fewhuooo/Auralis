@@ -18,13 +18,14 @@ import {
   LOCAL_CORE_SCHEMA_SQL,
   LOCAL_CORE_SCHEMA_VERSION,
   createStructuredLocalSchema,
+  type LocalReviewIntentRow,
   type LocalSqlDatabase,
 } from '@/services/localCore'
 
 export const LOCAL_SCHEMA_VERSION = LOCAL_CORE_SCHEMA_VERSION
 export const VERSIONED_LOCAL_SCHEMA_SQL = LOCAL_CORE_SCHEMA_SQL
 export const createVersionedLocalSchema = createStructuredLocalSchema
-export type { LocalSqlDatabase }
+export type { LocalReviewIntentRow, LocalSqlDatabase }
 
 export interface LocalMutationRow {
   client_mutation_id: string
@@ -134,20 +135,6 @@ export interface LocalParsedDocumentRow {
   checkpoint_json: string | null
   created_at: string
   updated_at: string
-}
-
-export interface LocalReviewIntentRow {
-  client_command_id: string
-  user_id: string
-  device_id: string
-  knowledge_block_id: string
-  action: string
-  occurred_at: string
-  payload_json: string
-  status: string
-  created_at: string
-  prepared: number
-  preparation_json: string
 }
 
 function parsePayload<T>(payload: string): T {

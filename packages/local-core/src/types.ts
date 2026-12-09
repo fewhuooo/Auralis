@@ -5,7 +5,7 @@ export interface LocalSqlDatabase {
 }
 
 export type LocalSyncStatus = 'synced' | 'pending' | 'error' | 'conflict'
-export type LocalMutationType = 'CREATE' | 'UPDATE' | 'DELETE'
+export type LocalMutationType = 'CREATE' | 'UPDATE' | 'DELETE' | 'RESTORE'
 export type LocalMutationStatus = 'pending' | 'inflight' | 'applied' | 'rejected' | 'conflict' | 'error'
 
 export const STRUCTURED_RESOURCE_TYPES = [
@@ -46,57 +46,77 @@ export interface LocalMutation {
 }
 
 export type ReviewRating = 'AGAIN' | 'HARD' | 'GOOD' | 'EASY'
-export type ReviewCommandAction = 'LEARNING_COMPLETED' | 'REVIEW_SELECTED' | 'REVIEW_CONFIRMED'
-export type ReviewResolution = 'USER_CONFIRMED' | 'AUTO_CONFIRMED_TIMEOUT' | 'SUPERSEDED'
-export type ReviewIntentStatus = 'pending' | 'inflight' | 'error'
+export type NextReviewStage = 'EARLY_RECALL' | 'CROSS_DAY' | 'FINAL_VERIFICATION' | null
+export type ReviewCommandAction =
+  | 'LEARNING_COMPLETED'
+  | 'REVIEW_SELECTED'
+  | 'REVIEW_CONFIRMED'
+  | 'REVIEW_CORRECTED'
+  | 'LEARNING_REOPENED'
+export type ReviewResolution = 'CONFIRMED' | 'CORRECTED_AGAIN' | 'AGAIN_SELECTED' | 'SUPERSEDED'
+export type ReviewIntentStatus = 'pending' | 'inflight' | 'applied' | 'conflict' | 'archived' | 'error'
 
 export interface SchedulingBaseline {
-  mastered: boolean
-  dueAt: string | null
-  intervalSeconds: number
-  nextReviewStage: number | null
-  stableSuccessCount: number
-  needsLearning: boolean
+  dueAt?: string | null
+  mastered?: boolean
+  stableSuccessCount?: number
+  nextReviewStage?: NextReviewStage
+  lastPracticeAt?: string | null
+  stability?: number
 }
 
 export interface EffectiveReview {
   reviewId: string
-  knowledgeBlockVersion: number
-  contentHash: string | null
+  knowledgeBlockVersion?: number
+  contentHash?: string | null
   selectedRating: ReviewRating
   selectedAt: string
   effectiveRating: ReviewRating | null
   resolution: ReviewResolution | null
-  schedulingBaseline: SchedulingBaseline | null
+  schedulingBaseline?: SchedulingBaseline | null
   resolvedAt: string | null
   pending?: boolean
 }
 
 export interface CommandHistory {
+  commandId: string
   clientCommandId: string
   action: ReviewCommandAction
   occurredAt: string
+  baseVersion: number
   knowledgeBlockVersion: number
-  reviewId?: string
-  rating?: ReviewRating
-  baseUpdatedAt?: string
-  contentHash?: string
+  reviewId?: string | null
+  rating?: ReviewRating | null
+  durationSeconds?: number | null
+  baseUpdatedAt?: string | null
+  contentHash?: string | null
 }
 
 export interface LifecycleStateView {
+  id?: string
+  userId?: string
+  parameterSetId?: string
+  difficulty?: number
+  stability?: number
   knowledgeBlockId: string
   contentHash: string | null
   knowledgeBlockVersion: number
   lastReviewId: string | null
   pendingReviewId: string | null
-  dueAt: string | null
-  intervalSeconds: number
-  nextReviewStage: number | null
+  dueAt: string
+  lastReviewedAt?: string
+  reps?: number
+  lapses?: number
+  intervalSeconds?: number
+  nextReviewStage: NextReviewStage
   stableSuccessCount: number
+  lastPracticeAt: string | null
   mastered: boolean
   needsLearning: boolean
-  updatedAt: string
+  createdAt?: string
+  updatedAt?: string
   version: number
+  canonicalVersion?: number | null
   pendingReviewRating?: ReviewRating | null
   pendingReviewSelectedAt?: string | null
   pendingReviewBaseline?: SchedulingBaseline | null
@@ -106,21 +126,49 @@ export interface LifecycleStateView {
 }
 
 export interface CanonicalAnchor {
+  knowledgeBlockVersion: number
+  subjectId: string
+  contentHash: string
   state: LifecycleStateView | null
-  history: CommandHistory[]
+  commands: CommandHistory[]
   effectiveReviews: EffectiveReview[]
 }
 
+export interface LocalReviewPreparation {
+  anchorFingerprint: string | null
+  anchorSubjectId: string | null
+  anchorContentHash: string | null
+  anchorCommandIds: string[]
+  predecessorClientCommandIds: string[]
+  knownLocalCreate: boolean
+  allowContentInvalidation: boolean
+  sequence: number
+}
+
+export interface LocalReviewIntentRow {
+  client_command_id: string
+  user_id: string
+  device_id: string
+  knowledge_block_id: string
+  action: string
+  occurred_at: string
+  payload_json: string
+  status: string
+  created_at: string
+  prepared: number
+  preparation_json: string
+}
+
 export interface LocalReviewRecord {
-  userId: string
-  deviceId: string
+  userId?: string
+  deviceId?: string
   knowledgeBlockId: string
   subjectId: string
   localRevision: number
   serverKnowledgeBlockVersion: number
   contentHash: string
   state: LifecycleStateView | null
-  history: CommandHistory[]
+  history: CommandHistory[] | null
   effectiveReviews: EffectiveReview[]
   historyImported: boolean
   canonicalAnchor: CanonicalAnchor | null
