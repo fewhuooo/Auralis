@@ -130,13 +130,8 @@ export {
 } from './contentHash.ts'
 export type { SubjectFingerprintFileInput } from './contentHash.ts'
 export {
-  DOCUMENT_JOB_PHASES,
-  LOCAL_ASSET_STATES,
-  LOCAL_ASSET_SYNC_PHASES,
   LOCAL_CORE_SCHEMA_SQL,
   LOCAL_CORE_SCHEMA_VERSION,
-  LOCAL_PARSED_DOCUMENT_PHASES,
-  LOCAL_SOURCE_DRAFT_STATES,
   createStructuredLocalSchema,
 } from './schema.ts'
 export {

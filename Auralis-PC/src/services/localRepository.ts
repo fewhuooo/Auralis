@@ -68,6 +68,7 @@ export class LocalRepository extends CoreLocalRepository {
   constructor(userId: string, serverDeviceId: string, options: LocalRepositoryOptions) {
     super(userId, serverDeviceId, {
       ...options,
+      schemaReady: options?.schemaReady ?? (options?.sql ? createVersionedLocalSchema(options.sql) : undefined),
       withSourceLifecycleLock: options.withSourceLifecycleLock
         ?? ((operation) => withLocalAssetLifecycleLock(userId, serverDeviceId, operation)),
       listProtectedSourceIds: options.listProtectedSourceIds

@@ -13,6 +13,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@auralis/local-core": "file:../packages/local-core",
     "@file-viewer/vite-plugin": "2.3.2",
     "@file-viewer/vue3": "2.3.0",
     "@file-viewer/vue3-full": "2.3.2",

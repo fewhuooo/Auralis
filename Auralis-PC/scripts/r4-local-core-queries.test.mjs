@@ -26,23 +26,24 @@ const {
   computeKnowledgeBlockContentHashSync,
   computeSubjectInputFingerprintSync,
   createStructuredLocalSchema,
-} = await import('../../packages/local-core/src/index.ts')
+} = await import('@auralis/local-core')
+const { createVersionedLocalSchema } = await import('../src/services/localSchema.ts')
 const { LocalRepository } = await import('../src/services/localRepository.ts')
 const { ReviewRepository } = await import('../src/services/reviewRepository.ts')
 const { FocusSessionRepository } = await import('../src/services/focusSessionRepository.ts')
 const { LocalSubjectStats } = await import('../src/services/localSubjectStats.ts')
 
-test('createStructuredLocalSchema initializes v17 structured schema tables, columns, indexes, and is idempotent', async () => {
+test('createStructuredLocalSchema initializes v17 core tables without PC-only extension tables, and createVersionedLocalSchema adds PC tables', async () => {
   const sqlite = createRawTestSqlite()
   try {
     await createStructuredLocalSchema(sqlite)
 
-    const tables = new Set(
+    const coreTables = new Set(
       sqlite.raw.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((row) => row.name),
     )
-    assert.equal(tables.has('local_resource_records'), false)
-    assert.equal(tables.has('local_review_records'), false)
-    assert.equal(tables.has('pomodoro_focus_sessions'), false)
+    assert.equal(coreTables.has('local_resource_records'), false)
+    assert.equal(coreTables.has('local_review_records'), false)
+    assert.equal(coreTables.has('pomodoro_focus_sessions'), false)
     for (const expectedTable of [
       'local_schema_migrations',
       'sync_metadata',
@@ -53,7 +54,6 @@ test('createStructuredLocalSchema initializes v17 structured schema tables, colu
       'notes',
       'assets',
       'local_mutations',
-      'document_processing_jobs',
       'ai_overview_cache',
       'pomodoro_timer_state',
       'focus_sessions',
@@ -63,13 +63,28 @@ test('createStructuredLocalSchema initializes v17 structured schema tables, colu
       'review_lifecycle_reviews',
       'review_lifecycle_commands',
       'local_review_intents',
+    ]) {
+      assert.ok(coreTables.has(expectedTable), `Expected v17 core table ${expectedTable}`)
+    }
+    const pcOnlyTables = [
+      'document_processing_jobs',
       'local_asset_files',
       'local_asset_sync_jobs',
       'local_source_drafts',
       'local_parsed_documents',
-    ]) {
-      assert.ok(tables.has(expectedTable), `Expected v17 structured table ${expectedTable}`)
+    ]
+    for (const pcTable of pcOnlyTables) {
+      assert.equal(coreTables.has(pcTable), false, `Core schema must NOT create PC-only table ${pcTable}`)
     }
+
+    await createVersionedLocalSchema(sqlite)
+    const fullTables = new Set(
+      sqlite.raw.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((row) => row.name),
+    )
+    for (const pcTable of pcOnlyTables) {
+      assert.ok(fullTables.has(pcTable), `PC versioned schema must create PC-only table ${pcTable}`)
+    }
+    const tables = fullTables
     assert.equal(tables.has('relations'), false)
     const cols = (table) => new Set(sqlite.raw.prepare(`PRAGMA table_info(${table})`).all().map((row) => row.name))
     assert.equal(cols('subjects').has('icon_key'), true)

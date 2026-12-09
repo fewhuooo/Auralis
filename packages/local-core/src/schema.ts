@@ -2,65 +2,6 @@ import type { LocalSqlDatabase } from './types.ts'
 
 export const LOCAL_CORE_SCHEMA_VERSION = 17
 
-export const DOCUMENT_JOB_PHASES = [
-  'QUEUED',
-  'DOWNLOADING_SOURCE',
-  'EXTRACTING',
-  'OCR_RUNNING',
-  'PACKAGING',
-  'UPLOADING',
-  'SERVER_VALIDATING',
-  'SERVER_INDEXING',
-  'READY',
-  'FAILED_LOCAL',
-  'FAILED_SERVER',
-  'PAUSED_NETWORK',
-] as const
-
-export const LOCAL_ASSET_STATES = [
-  'STAGING',
-  'READY_LOCAL',
-  'SYNCING',
-  'SYNCED',
-  'SYNC_FAILED',
-  'CORRUPT',
-  'DELETING',
-] as const
-
-export const LOCAL_ASSET_SYNC_PHASES = [
-  'PENDING',
-  'CREATING_REMOTE_ASSET',
-  'UPLOADING',
-  'COMPLETING_REMOTE_ASSET',
-  'BINDING_SOURCE',
-  'SYNCED',
-  'FAILED',
-] as const
-
-export const LOCAL_SOURCE_DRAFT_STATES = [
-  'DRAFT',
-  'SYNCING',
-  'SYNCED',
-  'DELETED',
-] as const
-
-export const LOCAL_PARSED_DOCUMENT_PHASES = [
-  'QUEUED',
-  'EXTRACTING',
-  'OCR_RUNNING',
-  'LOCAL_PARSED_READY',
-  'WAITING_SERVER_REVISION',
-  'REPACKAGING',
-  'UPLOADING',
-  'SERVER_VALIDATING',
-  'SERVER_INDEXING',
-  'READY',
-  'FAILED_LOCAL',
-  'PAUSED_NETWORK',
-  'SUPERSEDED',
-  'CORRUPT',
-] as const
-
 export const LOCAL_CORE_SCHEMA_SQL: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS local_schema_migrations (
     version INTEGER PRIMARY KEY,
@@ -214,27 +155,6 @@ export const LOCAL_CORE_SCHEMA_SQL: readonly string[] = [
     ON local_mutations (user_id, status, created_at)`,
   `CREATE INDEX IF NOT EXISTS idx_local_mutations_resource_status
     ON local_mutations (user_id, resource_type, resource_id, status)`,
-  `CREATE TABLE IF NOT EXISTS document_processing_jobs (
-    job_id TEXT PRIMARY KEY,
-    user_id TEXT NOT NULL,
-    device_id TEXT NOT NULL,
-    source_id TEXT NOT NULL,
-    ingestion_revision TEXT NOT NULL CHECK (length(trim(ingestion_revision)) > 0),
-    phase TEXT NOT NULL CHECK (phase IN (${DOCUMENT_JOB_PHASES.map((phase) => `'${phase}'`).join(', ')})),
-    attempt INTEGER NOT NULL DEFAULT 0 CHECK (attempt >= 0),
-    checkpoint_page INTEGER NOT NULL DEFAULT 0 CHECK (checkpoint_page >= 0),
-    checkpoint_ordinal INTEGER NOT NULL DEFAULT 0 CHECK (checkpoint_ordinal >= 0),
-    checkpoint_json TEXT,
-    payload_cache_id TEXT,
-    payload_receipt_json TEXT,
-    error_code TEXT,
-    error_detail TEXT,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    UNIQUE (user_id, device_id, source_id, ingestion_revision)
-  )`,
-  `CREATE INDEX IF NOT EXISTS idx_document_jobs_user_device_phase
-    ON document_processing_jobs (user_id, device_id, phase, updated_at)`,
   `CREATE TABLE IF NOT EXISTS ai_overview_cache (
     user_id TEXT NOT NULL, device_id TEXT NOT NULL,
     scope_type TEXT NOT NULL CHECK (scope_type IN ('FILE', 'SUBJECT')),
@@ -384,102 +304,12 @@ export const LOCAL_CORE_SCHEMA_SQL: readonly string[] = [
   )`,
   `CREATE INDEX IF NOT EXISTS idx_local_review_intents_kb
     ON local_review_intents (user_id, device_id, knowledge_block_id, created_at, status)`,
-  `CREATE TABLE IF NOT EXISTS local_asset_files (
-    user_id TEXT NOT NULL,
-    device_id TEXT NOT NULL,
-    local_asset_id TEXT NOT NULL,
-    server_asset_id TEXT,
-    relative_path TEXT NOT NULL,
-    original_name TEXT NOT NULL,
-    mime_type TEXT NOT NULL,
-    size_bytes INTEGER NOT NULL CHECK (size_bytes >= 0),
-    sha256 TEXT NOT NULL CHECK (length(sha256) = 64),
-    state TEXT NOT NULL CHECK (state IN (${LOCAL_ASSET_STATES.map((s) => `'${s}'`).join(', ')})),
-    created_at TEXT NOT NULL,
-    verified_at TEXT NOT NULL,
-    last_accessed_at TEXT NOT NULL,
-    deleted_at TEXT,
-    PRIMARY KEY (user_id, device_id, local_asset_id)
-  )`,
-  `CREATE UNIQUE INDEX IF NOT EXISTS idx_local_asset_files_server_asset
-    ON local_asset_files (user_id, device_id, server_asset_id)
-    WHERE server_asset_id IS NOT NULL`,
-  `CREATE INDEX IF NOT EXISTS idx_local_asset_files_user_device_state
-    ON local_asset_files (user_id, device_id, state, last_accessed_at)`,
-  `CREATE TABLE IF NOT EXISTS local_asset_sync_jobs (
-    job_id TEXT PRIMARY KEY,
-    user_id TEXT NOT NULL,
-    device_id TEXT NOT NULL,
-    local_asset_id TEXT NOT NULL,
-    phase TEXT NOT NULL CHECK (phase IN (${LOCAL_ASSET_SYNC_PHASES.map((p) => `'${p}'`).join(', ')})),
-    attempt INTEGER NOT NULL DEFAULT 0 CHECK (attempt >= 0),
-    next_retry_at TEXT,
-    server_asset_id TEXT,
-    safe_error_code TEXT,
-    safe_error_detail TEXT,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-  )`,
-  `CREATE UNIQUE INDEX IF NOT EXISTS idx_local_asset_sync_jobs_active
-    ON local_asset_sync_jobs (user_id, device_id, local_asset_id)
-    WHERE phase <> 'SYNCED'`,
-  `CREATE INDEX IF NOT EXISTS idx_local_asset_sync_jobs_claim
-    ON local_asset_sync_jobs (user_id, device_id, phase, next_retry_at, created_at)`,
-  `CREATE TABLE IF NOT EXISTS local_source_drafts (
-    user_id TEXT NOT NULL,
-    device_id TEXT NOT NULL,
-    local_source_id TEXT NOT NULL,
-    server_source_id TEXT,
-    local_asset_id TEXT NOT NULL,
-    subject_id TEXT NOT NULL,
-    title TEXT NOT NULL,
-    local_content_revision TEXT NOT NULL,
-    server_ingestion_revision TEXT,
-    state TEXT NOT NULL CHECK (state IN (${LOCAL_SOURCE_DRAFT_STATES.map((s) => `'${s}'`).join(', ')})),
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    PRIMARY KEY (user_id, device_id, local_source_id)
-  )`,
-  `CREATE INDEX IF NOT EXISTS idx_local_source_drafts_asset
-    ON local_source_drafts (user_id, device_id, local_asset_id)`,
-  `CREATE TABLE IF NOT EXISTS local_parsed_documents (
-    user_id TEXT NOT NULL,
-    device_id TEXT NOT NULL,
-    local_source_id TEXT NOT NULL CHECK (length(trim(local_source_id)) > 0),
-    local_content_revision TEXT NOT NULL CHECK (length(trim(local_content_revision)) > 0),
-    local_asset_id TEXT NOT NULL CHECK (length(trim(local_asset_id)) > 0),
-    source_asset_sha256 TEXT NOT NULL CHECK (length(source_asset_sha256) = 64 AND source_asset_sha256 NOT GLOB '*[^a-f0-9]*'),
-    parser_id TEXT NOT NULL CHECK (length(trim(parser_id)) > 0),
-    parser_version TEXT NOT NULL CHECK (length(trim(parser_version)) > 0),
-    normalization_version TEXT NOT NULL CHECK (length(trim(normalization_version)) > 0),
-    ocr_model_version TEXT,
-    local_cache_id TEXT CHECK (local_cache_id IS NULL OR length(trim(local_cache_id)) > 0),
-    local_receipt_json TEXT,
-    phase TEXT NOT NULL CHECK (phase IN (${LOCAL_PARSED_DOCUMENT_PHASES.map((p) => `'${p}'`).join(', ')})),
-    server_source_id TEXT CHECK (server_source_id IS NULL OR length(trim(server_source_id)) > 0),
-    server_ingestion_revision TEXT CHECK (server_ingestion_revision IS NULL OR length(trim(server_ingestion_revision)) > 0),
-    server_cache_id TEXT CHECK (server_cache_id IS NULL OR length(trim(server_cache_id)) > 0),
-    server_receipt_json TEXT,
-    safe_error_code TEXT,
-    safe_error_detail TEXT,
-    attempt INTEGER NOT NULL DEFAULT 0 CHECK (attempt >= 0),
-    checkpoint_page INTEGER NOT NULL DEFAULT 0 CHECK (checkpoint_page >= 0),
-    checkpoint_ordinal INTEGER NOT NULL DEFAULT 0 CHECK (checkpoint_ordinal >= 0),
-    checkpoint_json TEXT,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    PRIMARY KEY (user_id, device_id, local_source_id, local_content_revision)
-  )`,
-  `CREATE INDEX IF NOT EXISTS idx_local_parsed_docs_scope_phase
-    ON local_parsed_documents (user_id, device_id, phase, updated_at)`,
-  `CREATE INDEX IF NOT EXISTS idx_local_parsed_docs_asset
-    ON local_parsed_documents (user_id, device_id, local_asset_id)`,
-  `CREATE INDEX IF NOT EXISTS idx_local_parsed_docs_server
-    ON local_parsed_documents (user_id, device_id, server_source_id, server_ingestion_revision)
-    WHERE server_source_id IS NOT NULL AND server_ingestion_revision IS NOT NULL`,
 ]
 
-export async function createStructuredLocalSchema(db: LocalSqlDatabase): Promise<void> {
+export async function createStructuredLocalSchema(
+  db: LocalSqlDatabase,
+  options?: { extraStatements?: readonly string[] },
+): Promise<void> {
   await db.execute(LOCAL_CORE_SCHEMA_SQL[0])
   const versionRows = await db.select<{ max_version: number | string | null }>(
     'SELECT MAX(version) AS max_version FROM local_schema_migrations',
@@ -495,6 +325,9 @@ export async function createStructuredLocalSchema(db: LocalSqlDatabase): Promise
   }
 
   for (const statement of LOCAL_CORE_SCHEMA_SQL.slice(1)) {
+    await db.execute(statement)
+  }
+  for (const statement of options?.extraStatements ?? []) {
     await db.execute(statement)
   }
 
