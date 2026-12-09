@@ -1334,3 +1334,157 @@ test('start and paused break resume roll back SQLite runtime when scope changes 
   assert.equal(savedAfterPause?.runStartedAtMs ?? null, null,
     'pause mid-logout must not roll back to running')
 })
+
+test('FocusSessionRepository.hasPendingTaskDependency and FocusSessionSyncService work cleanly from local-core without Pinia', async () => {
+  const {
+    createPomodoroRuntime,
+    FocusSessionRepository,
+    FocusSessionSyncService,
+    LocalRepository,
+  } = await import('../../packages/local-core/src/index.ts')
+
+  const sqlite = await createTestSqlDatabase()
+  try {
+    const userId = 'pure-focus-core-user'
+    const deviceId = 'pure-focus-core-dev'
+    const focusRepo = new FocusSessionRepository(userId, deviceId, { sql: sqlite })
+    const localRepo = new LocalRepository(userId, deviceId, { sql: sqlite })
+    const rt = createPomodoroRuntime()
+
+    // 1. No pending sessions -> false
+    assert.equal(await focusRepo.hasPendingTaskDependency(), false)
+
+    // 2. Pending free-study session (taskId === null) -> false
+    await focusRepo.finalize(rt, {
+      clientSessionId: '01950000-0000-7000-8000-000000000601',
+      taskId: null,
+      startedAt: '2026-12-09T01:00:00.000Z',
+      endedAt: '2026-12-09T01:10:00.000Z',
+      durationSeconds: 600,
+      completed: false,
+    })
+    assert.equal(await focusRepo.hasPendingTaskDependency(), false)
+
+    // 3. Pending session linked to synced active task -> false
+    await localRepo.upsert('TASK', 'task-synced-focus', {
+      id: 'task-synced-focus',
+      subjectId: 'subj-1',
+      title: 'Synced Task',
+      status: 'TODO',
+      version: 1,
+    }, { version: 1, deletedAt: null, syncStatus: 'synced' })
+    await focusRepo.finalize(rt, {
+      clientSessionId: '01950000-0000-7000-8000-000000000602',
+      taskId: 'task-synced-focus',
+      startedAt: '2026-12-09T02:00:00.000Z',
+      endedAt: '2026-12-09T02:10:00.000Z',
+      durationSeconds: 600,
+      completed: false,
+    })
+    assert.equal(await focusRepo.hasPendingTaskDependency(), false)
+
+    // 4. Pending session linked to unpushed TASK/CREATE -> true
+    await localRepo.commitMutation({
+      resourceType: 'TASK',
+      resourceId: 'task-pending-create',
+      value: { id: 'task-pending-create', subjectId: 'subj-1', title: 'Pending', status: 'TODO', version: 0 },
+      version: 0,
+      deletedAt: null,
+      mutation: {
+        clientMutationId: 'mut-pending-focus-task',
+        resourceType: 'TASK',
+        resourceId: 'task-pending-create',
+        mutationType: 'CREATE',
+        baseVersion: 0,
+        payload: { id: 'task-pending-create', subjectId: 'subj-1', title: 'Pending', status: 'TODO' },
+      },
+    })
+    await focusRepo.finalize(rt, {
+      clientSessionId: '01950000-0000-7000-8000-000000000603',
+      taskId: 'task-pending-create',
+      startedAt: '2026-12-09T03:00:00.000Z',
+      endedAt: '2026-12-09T03:10:00.000Z',
+      durationSeconds: 600,
+      completed: false,
+    })
+    assert.equal(await focusRepo.hasPendingTaskDependency(), true)
+
+    // 5. Pure FocusSessionSyncService push + 409 conflict reconciliation + pull via injected FocusSessionApiPort
+    const deltas = []
+    const syncService = new FocusSessionSyncService({
+      repository: focusRepo,
+      isOnline: () => true,
+      onChanged: (delta) => { deltas.push(delta) },
+      api: {
+        async create(event) {
+          if (event.clientSessionId === '01950000-0000-7000-8000-000000000602') {
+            throw { status: 409, problem: { status: 409, code: 'RESOURCE_VERSION_CONFLICT', detail: 'exists' } }
+          }
+          return {
+            id: `srv-${event.clientSessionId}`,
+            userSeq: 12,
+            clientSessionId: event.clientSessionId,
+            taskId: event.taskId,
+            startedAt: event.startedAt,
+            endedAt: event.endedAt,
+            durationSeconds: event.durationSeconds,
+            completed: event.completed,
+            createdAt: event.endedAt,
+          }
+        },
+        async list({ afterSeq }) {
+          if ((afterSeq ?? 0) === 0) {
+            return {
+              items: [
+                {
+                  id: 'srv-conflict-602',
+                  userSeq: 9,
+                  clientSessionId: '01950000-0000-7000-8000-000000000602',
+                  taskId: 'task-synced-focus',
+                  startedAt: '2026-12-09T02:00:00.000Z',
+                  endedAt: '2026-12-09T02:10:00.000Z',
+                  durationSeconds: 540,
+                  completed: true,
+                  createdAt: '2026-12-09T02:10:00.000Z',
+                },
+                {
+                  id: 'srv-remote-604',
+                  userSeq: 13,
+                  clientSessionId: '01950000-0000-7000-8000-000000000604',
+                  taskId: null,
+                  startedAt: '2026-12-09T04:00:00.000Z',
+                  endedAt: '2026-12-09T04:25:00.000Z',
+                  durationSeconds: 1500,
+                  completed: true,
+                  createdAt: '2026-12-09T04:25:00.000Z',
+                },
+              ],
+              nextSeq: 13,
+              hasMore: false,
+            }
+          }
+          return { items: [], nextSeq: 13, hasMore: false }
+        },
+      },
+    })
+
+    const scope = { key: Symbol('pure-focus'), isCurrent: () => true }
+    const flushRes = await syncService.flushPending(scope)
+    assert.equal(flushRes.sent, 3)
+    assert.equal((await focusRepo.listPending()).length, 0)
+
+    const pullRes = await syncService.pullRemoteSessions(scope)
+    assert.equal(pullRes.pulled, 2)
+    assert.equal(await focusRepo.getFocusSyncSeq(), 13)
+    assert.deepEqual(deltas, [
+      { sent: 3, pulled: 0, detached: false },
+      { sent: 0, pulled: 2, detached: false },
+    ])
+
+    const allSessions = await focusRepo.listAllAccountSessions()
+    assert.equal(allSessions.find((s) => s.clientSessionId === '01950000-0000-7000-8000-000000000602')?.durationSeconds, 540)
+    assert.equal(allSessions.find((s) => s.clientSessionId === '01950000-0000-7000-8000-000000000604')?.durationSeconds, 1500)
+  } finally {
+    sqlite.close()
+  }
+})

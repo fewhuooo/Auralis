@@ -341,7 +341,7 @@ test('Profile clears the saved Key and preserves a different Key entered during 
 
 test('LocalRepository and useSyncStore provide persistent offline reset pipeline', async () => {
   const [repoSource, storeSource] = await Promise.all([
-    readFile(new URL('../src/services/localRepository.ts', import.meta.url), 'utf8'),
+    readFile(new URL('../../packages/local-core/src/localRepository.ts', import.meta.url), 'utf8'),
     readFile(new URL('../src/store/useSyncStore.ts', import.meta.url), 'utf8'),
   ])
 

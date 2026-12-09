@@ -1,4 +1,3 @@
-import type { LocalMutation, LocalMutationStatus } from '@/types/api'
 import type { DocumentJobPhase, DocumentProcessingJob, OcrCheckpointDiagnostic } from '@/types/documentProcessing'
 import type { DocumentCacheReceipt, LocalCacheReceipt } from '@/api/tauri'
 import { DOCUMENT_PAYLOAD_FORMAT, isDocumentCacheReceiptV1, isLocalCacheReceiptV1, MAX_PACKAGE_METADATA_CHARS } from '@/api/tauri'
@@ -18,6 +17,8 @@ import {
   LOCAL_CORE_SCHEMA_SQL,
   LOCAL_CORE_SCHEMA_VERSION,
   createStructuredLocalSchema,
+  mutationFromRow,
+  type LocalMutationRow,
   type LocalReviewIntentRow,
   type LocalSqlDatabase,
 } from '@/services/localCore'
@@ -25,23 +26,8 @@ import {
 export const LOCAL_SCHEMA_VERSION = LOCAL_CORE_SCHEMA_VERSION
 export const VERSIONED_LOCAL_SCHEMA_SQL = LOCAL_CORE_SCHEMA_SQL
 export const createVersionedLocalSchema = createStructuredLocalSchema
-export type { LocalReviewIntentRow, LocalSqlDatabase }
-
-export interface LocalMutationRow {
-  client_mutation_id: string
-  user_id: string
-  resource_type: string
-  resource_id: string
-  mutation_type: LocalMutation['mutationType']
-  base_version: number
-  payload: string
-  status: LocalMutationStatus
-  created_at: string
-  error: string | null
-  in_flight_at?: string | null
-  remote_payload?: string | null
-  remote_version?: number | null
-}
+export { mutationFromRow }
+export type { LocalMutationRow, LocalReviewIntentRow, LocalSqlDatabase }
 
 export interface DocumentProcessingJobRow {
   job_id: string
@@ -274,23 +260,6 @@ export function normalizeDocumentJobCheckpoint(value: unknown, fallback: Documen
     blockOrdinal,
     ...(typeof candidate.parserState === 'string' ? { parserState: candidate.parserState.slice(0, 200) } : {}),
     ...(diagnostic ? { diagnostic } : {}),
-  }
-}
-
-export function mutationFromRow(row: LocalMutationRow): LocalMutation {
-  return {
-    clientMutationId: row.client_mutation_id,
-    userId: row.user_id,
-    resourceType: row.resource_type,
-    resourceId: row.resource_id,
-    mutationType: row.mutation_type,
-    baseVersion: Number(row.base_version ?? 0),
-    payload: parsePayload<Record<string, unknown>>(row.payload),
-    status: row.status,
-    createdAt: row.created_at,
-    ...(row.error ? { error: row.error } : {}),
-    ...(row.remote_payload ? { remoteValue: parsePayload<unknown>(row.remote_payload) } : {}),
-    ...(row.remote_version == null ? {} : { remoteVersion: Number(row.remote_version) }),
   }
 }
 

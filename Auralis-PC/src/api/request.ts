@@ -4,6 +4,7 @@ import type { AuthResult } from '@/api/useAuthApi'
 import { ApiProblemError, createApiProblemError } from '@/api/httpError'
 import { getClientRuntimeConfig } from '@/config/runtime'
 import { beginServiceRequest, observeServiceAvailable, observeServiceFailure } from '@/services/serviceAvailability'
+import { SyncScopeChangedError, type SyncRequestScopeTicket } from '@/services/localCore'
 import {
   AuthenticationRequiredError,
   isPasswordConfirmationFailure,
@@ -26,22 +27,11 @@ interface AuthRequestSession {
   isCurrent(): boolean
 }
 
-export interface SyncRequestScopeTicket {
-  readonly key: symbol;
-  isCurrent(): boolean;
-}
+export { SyncScopeChangedError }
+export type { SyncRequestScopeTicket }
 
 export interface SyncScopedAxiosRequestConfig extends AxiosRequestConfig {
   __auralisSyncScope?: SyncRequestScopeTicket;
-}
-
-export class SyncScopeChangedError extends Error {
-  readonly code = 'SYNC_SCOPE_CHANGED';
-
-  constructor() {
-    super('SYNC_SCOPE_CHANGED');
-    this.name = 'SyncScopeChangedError';
-  }
 }
 
 interface RefreshFlight {

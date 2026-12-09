@@ -4566,3 +4566,104 @@ test('useSyncStore cancels active native local_asset_upload_put on session logou
   await new Promise((resolve) => setTimeout(resolve, 60));
   assert.ok(cancelledAssetIds.includes(localAssetId), 'logout must cancel active native asset PUT');
 });
+
+test('runSyncCycle reports hadSnapshotReset and sourceReadyOrDeletedChanged accurately across snapshot and incremental pulls', async () => {
+  const { LocalRepository, runSyncCycle } = await import('../../packages/local-core/src/index.ts');
+  const sql = await createTestSqlDatabase();
+  try {
+    const repository = new LocalRepository('cycle-flags-user', 'cycle-flags-dev', { sql });
+    let mode = 'snapshot';
+
+    const api = {
+      async pushChanges() {
+        return { results: [], serverCursor: 'cur-1' };
+      },
+      async getSnapshot() {
+        return {
+          snapshotCursor: 'cur-1',
+          subjects: [{ id: 'subj-1', name: 'Subject 1', version: 1, deletedAt: null }],
+          sources: [{
+            id: 'src-1',
+            subjectId: 'subj-1',
+            type: 'FILE',
+            title: 'Doc 1',
+            ingestionStatus: 'INDEXING',
+            ingestionRevision: 'rev-1',
+            version: 1,
+            deletedAt: null,
+          }],
+          knowledgeBlocks: [],
+          tasks: [],
+          notes: [],
+        };
+      },
+      async pullChanges() {
+        if (mode === 'task-only') {
+          return {
+            changes: [{
+              cursor: 'cur-2',
+              resourceType: 'TASK',
+              resourceId: 'task-1',
+              mutationType: 'CREATE',
+              version: 1,
+              deletedAt: null,
+              createdAt: '2026-12-09T01:00:00Z',
+              payload: { id: 'task-1', subjectId: 'subj-1', title: 'Task 1', status: 'TODO', version: 1 },
+            }],
+            nextCursor: 'cur-2',
+            hasMore: false,
+            resetRequired: false,
+          };
+        }
+        if (mode === 'source-ready') {
+          return {
+            changes: [{
+              cursor: 'cur-3',
+              resourceType: 'SOURCE',
+              resourceId: 'src-1',
+              mutationType: 'UPDATE',
+              version: 2,
+              deletedAt: null,
+              createdAt: '2026-12-09T02:00:00Z',
+              payload: {
+                id: 'src-1',
+                subjectId: 'subj-1',
+                type: 'FILE',
+                title: 'Doc 1',
+                ingestionStatus: 'READY',
+                ingestionRevision: 'rev-2',
+                version: 2,
+                deletedAt: null,
+              },
+            }],
+            nextCursor: 'cur-3',
+            hasMore: false,
+            resetRequired: false,
+          };
+        }
+        return { changes: [], nextCursor: 'cur-3', hasMore: false, resetRequired: false };
+      },
+    };
+
+    // 1. Cold-start snapshot reset sets both flags true
+    const snapResult = await runSyncCycle({ repository, api, serverDeviceId: 'cycle-flags-dev' });
+    assert.equal(snapResult.hadSnapshotReset, true);
+    assert.equal(snapResult.sourceReadyOrDeletedChanged, true);
+
+    // 2. Task-only incremental pull keeps both flags false
+    mode = 'task-only';
+    const taskResult = await runSyncCycle({ repository, api, serverDeviceId: 'cycle-flags-dev' });
+    assert.equal(taskResult.hadSnapshotReset, false);
+    assert.equal(taskResult.sourceReadyOrDeletedChanged, false);
+    assert.equal(taskResult.changedResourceTypes.has('TASK'), true);
+
+    // 3. Incremental SOURCE transition to READY marks sourceReadyOrDeletedChanged = true without snapshot reset
+    mode = 'source-ready';
+    const sourceResult = await runSyncCycle({ repository, api, serverDeviceId: 'cycle-flags-dev' });
+    assert.equal(sourceResult.hadSnapshotReset, false);
+    assert.equal(sourceResult.sourceReadyOrDeletedChanged, true);
+    assert.equal(sourceResult.changedResourceTypes.has('SOURCE'), true);
+  } finally {
+    sql.close();
+  }
+});
