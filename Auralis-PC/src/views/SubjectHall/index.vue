@@ -11,7 +11,7 @@
       <p class="hall-global-empty-desc">
         {{ t({ 'zh-CN': '创建你的第一个学科空间，开始系统化沉淀资料、笔记与复习计划', en: 'Create your first subject to organize materials, notes, and review plans', ja: '最初の科目を作成して資料・ノート・復習計画を整理しましょう' }) }}
       </p>
-      <button type="button" class="hall-primary-solid-btn" data-subject-popover-trigger @click="openCreateSubject(null, $event, 'below-start')">
+      <button type="button" class="hall-primary-solid-btn" data-subject-popover-trigger @click="openCreateSubject(null, $event, 'center')">
         <IconPlus :size="15" :stroke-width="2.1" />
         <span>{{ t({ 'zh-CN': '创建第一个学科', en: 'Create first subject', ja: '最初の科目を作成' }) }}</span>
       </button>
@@ -1074,7 +1074,11 @@ const handleSaveSubject = async (formData: SubjectFormSubmission) => {
   }
   if (!disposed && closeAfterSave && authStore.loginGeneration === loginGeneration) {
     closeCreateSubject()
-    if (createdSubjectId) router.push(`/subject/${encodeURIComponent(createdSubjectId)}`)
+    if (createdSubjectId) {
+      activeFilter.value = 'all'
+      searchQuery.value = ''
+      selectedSubjectId.value = createdSubjectId
+    }
   }
 }
 

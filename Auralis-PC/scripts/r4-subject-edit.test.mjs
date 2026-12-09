@@ -114,6 +114,9 @@ function createSaveHarness({ subjectStore, subject, formSubjectData = subject, d
   const showSubjectModal = ref(true)
   const subjectPopoverAnchor = ref(null)
   const selectedSubjectForEdit = ref(subject)
+  const selectedSubjectId = ref(subject?.id ?? null)
+  const activeFilter = ref('all')
+  const searchQuery = ref('')
   const isSavingSubject = ref(false)
   const timers = []
   const notifications = []
@@ -145,6 +148,9 @@ function createSaveHarness({ subjectStore, subject, formSubjectData = subject, d
     authStore: useAuthStore(),
     subjectStore,
     selectedSubjectForEdit,
+    selectedSubjectId,
+    activeFilter,
+    searchQuery,
     isSavingSubject,
     closeCreateSubject,
     disposed,
@@ -181,6 +187,9 @@ function createSaveHarness({ subjectStore, subject, formSubjectData = subject, d
     closeCreateSubject,
     showSubjectModal,
     subjectPopoverAnchor,
+    selectedSubjectId,
+    activeFilter,
+    searchQuery,
     isSavingSubject,
     selectedSubjectForEdit,
     notifications,
@@ -384,7 +393,7 @@ test('editing a Subject missing from the current store gives visible feedback wi
   }
 })
 
-test('creating a Subject still commits locally, closes on success, and opens its workspace', async () => {
+test('creating a Subject commits locally, closes on success, stays in SubjectHall, and selects the created subject', async () => {
   const fixture = await createFixture({ includeSubject: false })
   const harness = createSaveHarness({ ...fixture, subject: null, formSubjectData: null })
   harness.form.value.name = '新学科'
@@ -397,7 +406,8 @@ test('creating a Subject still commits locally, closes on success, and opens its
   assert.equal(fixture.subjectStore.subjects.length, 1)
   const created = fixture.subjectStore.subjects[0]
   assert.equal(created.name, '新学科')
-  assert.deepEqual(harness.routes, [`/subject/${created.id}`])
+  assert.deepEqual(harness.routes, [])
+  assert.equal(harness.selectedSubjectId.value, created.id)
   assert.equal((await fixture.repo.read('SUBJECT', created.id)).value.name, '新学科')
 })
 
@@ -673,6 +683,10 @@ test('SubjectHall toggles the same trigger closed and SubjectCreateModal keeps a
   anchor.value = { top: 700, left: 200, right: 320, bottom: 734, placement: 'below-start' }
   assert.deepEqual(computePopoverStyle(), { left: '200px', top: '374px' })
 
+  // center placement aligns horizontally to anchor midpoint and vertically in viewport
+  anchor.value = { top: 460, left: 610, right: 758, bottom: 498, placement: 'center' }
+  assert.deepEqual(computePopoverStyle(), { left: '506px', top: '241px' })
+
   // below-end normal & flipping above near bottom edge
   anchor.value = { top: 48, left: 1120, right: 1154, bottom: 82, placement: 'below-end' }
   assert.deepEqual(computePopoverStyle(), { left: '798px', top: '90px' })
@@ -683,6 +697,8 @@ test('SubjectHall toggles the same trigger closed and SubjectCreateModal keeps a
   // narrow viewport clamping
   viewport.value = { width: 320, height: 300 }
   anchor.value = { top: 180, left: 260, right: 300, bottom: 210, placement: 'right' }
+  assert.deepEqual(computePopoverStyle(), { left: '16px', top: '16px' })
+  anchor.value = { top: 180, left: 260, right: 300, bottom: 210, placement: 'center' }
   assert.deepEqual(computePopoverStyle(), { left: '16px', top: '16px' })
 })
 
@@ -1268,10 +1284,12 @@ test('useSubjectStore.deleteSubject invalidates cached subject stats for the del
   assert.equal(statsStore.subjectStatsStatus, 'idle')
 })
 
-test('handleSaveSubject fences stale save across loginGeneration switches and URL-encodes created route', async () => {
+test('handleSaveSubject stays in SubjectHall, selects created subject, clears filters, and fences stale save across loginGeneration switches', async () => {
   const fixture = await createFixture({ includeSubject: false, authenticated: true })
   const authStore = useAuthStore()
   const harness = createSaveHarness({ subjectStore: fixture.subjectStore, subject: null })
+  harness.activeFilter.value = 'due'
+  harness.searchQuery.value = 'old-query'
 
   const gate = deferred()
   const originalAdd = fixture.subjectStore.addSubject
@@ -1283,11 +1301,18 @@ test('handleSaveSubject fences stale save across loginGeneration switches and UR
     const encodedSave = harness.saveFromParent({ name: 'Encoded Subject', description: '', icon: 'book' })
     gate.resolve()
     await encodedSave
-    assert.deepEqual(harness.routes, ['/subject/subj%2Fa%20b%3F%23'])
+    assert.deepEqual(harness.routes, [])
+    assert.equal(harness.selectedSubjectId.value, 'subj/a b?#')
+    assert.equal(harness.activeFilter.value, 'all')
+    assert.equal(harness.searchQuery.value, '')
+    assert.equal(harness.showSubjectModal.value, false)
     assert.equal(harness.notifications.length, 0)
 
-    // Now test account switch mid-save: no route push, no close, no stale notification
+    // Now test account switch mid-save: no route push, no close, no filter/selection mutation, no stale notification
     harness.routes.length = 0
+    harness.activeFilter.value = 'due'
+    harness.searchQuery.value = 'keep-me'
+    harness.selectedSubjectId.value = 'existing-subj'
     harness.showSubjectModal.value = true
     const switchGate = deferred()
     fixture.subjectStore.addSubject = async () => {
@@ -1305,6 +1330,9 @@ test('handleSaveSubject fences stale save across loginGeneration switches and UR
     switchGate.reject(new Error('SYNC_SCOPE_CHANGED'))
     await staleSave
     assert.deepEqual(harness.routes, [])
+    assert.equal(harness.selectedSubjectId.value, 'existing-subj')
+    assert.equal(harness.activeFilter.value, 'due')
+    assert.equal(harness.searchQuery.value, 'keep-me')
     assert.equal(harness.notifications.length, 0)
     assert.equal(harness.showSubjectModal.value, true)
   } finally {
@@ -1591,7 +1619,7 @@ test('SubjectHall clears selectedSubject on empty filter, fences disposed save/l
   filteredSubjects.value = []
   assert.equal(selectedSubject.value, null)
 
-  // disposed handleSaveSubject skips closeCreateSubject & router.push
+  // disposed handleSaveSubject skips closeCreateSubject, selection, and router.push
   const disposedHarness = createSaveHarness({
     ...fixture,
     subject: null,
@@ -1600,6 +1628,7 @@ test('SubjectHall clears selectedSubject on empty filter, fences disposed save/l
   })
   await disposedHarness.saveFromParent({ name: 'Disposed Create', description: '', icon: 'book' })
   assert.deepEqual(disposedHarness.routes, [])
+  assert.equal(disposedHarness.selectedSubjectId.value, null)
   assert.equal(disposedHarness.showSubjectModal.value, true)
 
   // confirmDeleteSubject sets deleteImpactLoadError when count query fails

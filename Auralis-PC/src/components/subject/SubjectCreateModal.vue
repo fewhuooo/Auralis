@@ -121,7 +121,7 @@ export interface SubjectPopoverAnchor {
   left: number
   right: number
   bottom: number
-  placement?: 'left' | 'right' | 'below-end' | 'below-start'
+  placement?: 'left' | 'right' | 'below-end' | 'below-start' | 'center'
 }
 
 export interface SubjectFormInput {
@@ -249,6 +249,17 @@ const popoverStyle = computed(() => {
 
   const anchor = props.anchor
   const placement = anchor.placement ?? 'right'
+
+  if (placement === 'center') {
+    const maxLeft = Math.max(VIEWPORT_PADDING, viewportWidth - width - VIEWPORT_PADDING)
+    const maxTop = Math.max(VIEWPORT_PADDING, viewportHeight - height - VIEWPORT_PADDING)
+    const centeredLeft = (anchor.left + anchor.right - width) / 2
+    const centeredTop = (viewportHeight - height) / 2
+    return {
+      left: `${Math.round(clampCoord(centeredLeft, VIEWPORT_PADDING, maxLeft))}px`,
+      top: `${Math.round(clampCoord(centeredTop, VIEWPORT_PADDING, maxTop))}px`,
+    }
+  }
 
   if (placement === 'below-end') {
     const pos = resolveBelowPosition(anchor, anchor.right - width, viewportWidth, viewportHeight, width, height)

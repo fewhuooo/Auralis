@@ -154,7 +154,7 @@
               <div class="stat-val-group">
                 <span class="stat-val">{{ completedToday }}</span>
               </div>
-              <span class="stat-label">{{ t({ 'zh-CN': '今日番茄', en: 'Pomodoros', ja: '完了ポモドーロ' }) }}</span>
+              <span class="stat-label">{{ t({ 'zh-CN': '专注次数', en: 'Focus sessions', ja: '集中回数' }) }}</span>
             </div>
 
             <div class="stat-divider" aria-hidden="true"></div>
