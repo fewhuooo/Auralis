@@ -42,7 +42,12 @@ export interface OverviewSyncOptions {
 
 const FILE_SYNC_BATCH_SIZE = 500
 const SUBJECT_STATUS_BATCH_SIZE = 100
-const inFlightByScope = new Map<string, Promise<void>>()
+interface InFlightOverviewReconcile {
+  promise: Promise<void>
+  scopeKey?: symbol
+  isCurrent: () => boolean
+}
+const inFlightByScope = new Map<string, InFlightOverviewReconcile>()
 const inFlightConflictResolutions = new Map<string, Promise<void>>()
 
 export function runOverviewConflictResolutionOnce(key: string, resolve: () => Promise<void>): Promise<void> {
@@ -204,11 +209,19 @@ export class CoreOverviewResultsSyncService {
 
   reconcile(options: OverviewSyncOptions): Promise<void> {
     const key = `${this.userId}:${this.serverDeviceId}`
-    const previous = inFlightByScope.get(key)
-    if (previous) return previous
-    const task = this.reconcileInternal(options)
-    inFlightByScope.set(key, task)
-    const clear = (): void => { if (inFlightByScope.get(key) === task) inFlightByScope.delete(key) }
+    const existing = inFlightByScope.get(key)
+    if (existing && existing.scopeKey === options.scope?.key && existing.isCurrent()) {
+      return existing.promise
+    }
+    const run = (): Promise<void> => (options.isCurrent() ? this.reconcileInternal(options) : Promise.resolve())
+    const task = existing ? existing.promise.catch(() => undefined).then(run) : run()
+    const entry: InFlightOverviewReconcile = {
+      promise: task,
+      scopeKey: options.scope?.key,
+      isCurrent: options.isCurrent,
+    }
+    inFlightByScope.set(key, entry)
+    const clear = (): void => { if (inFlightByScope.get(key) === entry) inFlightByScope.delete(key) }
     void task.then(clear, clear)
     return task
   }

@@ -41,7 +41,7 @@ export const LEGAL_LOCAL_PARSED_DOCUMENT_TRANSITIONS: Record<LocalParsedDocument
   CORRUPT: ['QUEUED', 'SUPERSEDED'],
 }
 
-const sqlWriteQueues = new WeakMap<object, Promise<void>>()
+const ownerWriteQueues = new Map<string, Promise<void>>()
 
 function localReceiptMatchesRecord(
   receipt: NonNullable<LocalParsedDocumentRecord['localReceipt']>,
@@ -89,10 +89,14 @@ export class LocalParsedDocumentRepository {
   }
 
   private serializeWrite<T>(operation: () => Promise<T>): Promise<T> {
-    const previous = sqlWriteQueues.get(this.sql) ?? Promise.resolve()
+    const key = `${this.userId}\u0000${this.serverDeviceId}`
+    const previous = ownerWriteQueues.get(key) ?? Promise.resolve()
     const result = previous.then(operation, operation)
     const settled = result.then(() => undefined, () => undefined)
-    sqlWriteQueues.set(this.sql, settled)
+    ownerWriteQueues.set(key, settled)
+    void settled.finally(() => {
+      if (ownerWriteQueues.get(key) === settled) ownerWriteQueues.delete(key)
+    })
     return result
   }
 

@@ -33,12 +33,20 @@ import {
   activatePcSessionRuntime,
   deactivatePcSessionRuntime,
   getActivePcSessionRuntime,
+  pcSessionRuntimeManager,
   type PcSessionRuntime,
 } from '@/services/sessionRuntime'
 import { publishProjectionChange } from '@/services/localProjectionEvents'
 import { runSyncCycle } from '@/services/syncCycle'
-import { clearLocalAssetServiceCache, getOrCreateLocalAssetService } from '@/services/localAssetService'
-import { clearLocalSourceDraftServiceCache, getOrCreateLocalSourceDraftService } from '@/services/localSourceDraftService'
+import {
+  LocalAssetService,
+  clearLocalAssetServiceCache,
+  getOrCreateLocalAssetService,
+} from '@/services/localAssetService'
+import {
+  LocalSourceDraftService,
+  clearLocalSourceDraftServiceCache,
+} from '@/services/localSourceDraftService'
 import {
   getOrCreateLocalAssetSyncQueue,
   releaseLocalAssetSyncQueueAndWait,
@@ -143,8 +151,13 @@ export const useSyncStore = defineStore('sync', () => {
 
   let assetQueuePromise: Promise<LocalAssetSyncQueue> | null = null
   let assetQueuePromiseToken: object | null = null
-  let assetQueueUserId: string | null = null
-  let assetQueueDeviceId: string | null = null
+  let assetQueueRuntimeKey: symbol | null = null
+  const runtimesWithAssetQueue = new WeakSet<PcSessionRuntime>()
+  const resettingScopes = new Set<string>()
+
+  function scopeIdentityKey(userId: string, serverDeviceId: string, sessionId: string): string {
+    return `${userId}\u0000${serverDeviceId}\u0000${sessionId}`
+  }
 
   const authStore = useAuthStore()
   let syncScopeGeneration = 0
@@ -178,14 +191,9 @@ export const useSyncStore = defineStore('sync', () => {
         : null
   }
 
-  function clearLocalAssetQueueRefs(userId?: string | null, serverDeviceId?: string | null): void {
-    if (
-      !userId
-      || !serverDeviceId
-      || (assetQueueUserId === userId && assetQueueDeviceId === serverDeviceId)
-    ) {
-      assetQueueUserId = null
-      assetQueueDeviceId = null
+  function clearLocalAssetQueueRefs(runtimeKey?: symbol): void {
+    if (runtimeKey === undefined || assetQueueRuntimeKey === runtimeKey) {
+      assetQueueRuntimeKey = null
       assetQueuePromise = null
       assetQueuePromiseToken = null
     }
@@ -196,20 +204,22 @@ export const useSyncStore = defineStore('sync', () => {
       return Promise.reject(new SyncScopeChangedError())
     }
     const { userId, serverDeviceId } = runtime.identity
-    if (assetQueueUserId !== userId || assetQueueDeviceId !== serverDeviceId || !assetQueuePromise) {
-      if (assetQueueUserId && assetQueueDeviceId) {
-        void releaseLocalAssetSyncQueueAndWait(assetQueueUserId, assetQueueDeviceId).catch(() => undefined)
-      }
-      assetQueueUserId = userId
-      assetQueueDeviceId = serverDeviceId
+    if (assetQueueRuntimeKey !== runtime.key || !assetQueuePromise) {
+      assetQueueRuntimeKey = runtime.key
+      runtimesWithAssetQueue.add(runtime)
 
       const currentToken = {}
       assetQueuePromiseToken = currentToken
       const pendingQueue = (async () => {
         try {
+          await pcSessionRuntimeManager.waitForPreviousDisposals()
+          if (assetQueuePromiseToken !== currentToken || !runtime.isCurrent()) {
+            throw new QueueReleasedError()
+          }
+
           const assetRepository = runtime.localAssetRepository
-          const assetService = getOrCreateLocalAssetService(assetRepository)
-          const draftService = getOrCreateLocalSourceDraftService(assetRepository, runtime.localRepository)
+          const assetService = new LocalAssetService(assetRepository)
+          const draftService = new LocalSourceDraftService(assetRepository, runtime.localRepository)
 
           // Reconcile only the captured owner/device before starting its upload queue.
           if (isTauriEnvironment()) {
@@ -246,14 +256,16 @@ export const useSyncStore = defineStore('sync', () => {
           })
 
           if (assetQueuePromiseToken !== currentToken || !runtime.isCurrent()) {
-            void releaseLocalAssetSyncQueueAndWait(userId, serverDeviceId).catch(() => undefined)
+            if (assetQueueRuntimeKey === runtime.key) {
+              void releaseLocalAssetSyncQueueAndWait(userId, serverDeviceId).catch(() => undefined)
+            }
             throw new QueueReleasedError()
           }
 
           return queue
         } catch (error) {
           if (assetQueuePromiseToken === currentToken) {
-            clearLocalAssetQueueRefs()
+            clearLocalAssetQueueRefs(runtime.key)
           }
           throw error
         }
@@ -484,6 +496,9 @@ export const useSyncStore = defineStore('sync', () => {
     if (!authStore.isAuthenticated || !userId || !serverDeviceId || !sessionId || isDisposed) {
       return null
     }
+    if (resettingScopes.has(scopeIdentityKey(userId, serverDeviceId, sessionId))) {
+      return null
+    }
     if (
       activeRuntime
       && !activeRuntime.isDisposed()
@@ -504,8 +519,11 @@ export const useSyncStore = defineStore('sync', () => {
     runtime.registerExtension({
       name: 'sync-store-asset-queue',
       stop: async () => {
-        clearLocalAssetQueueRefs(userId, serverDeviceId)
-        await releaseLocalAssetSyncQueueAndWait(userId, serverDeviceId).catch(() => undefined)
+        const ownsQueue = runtimesWithAssetQueue.has(runtime)
+        clearLocalAssetQueueRefs(runtime.key)
+        if (ownsQueue) {
+          await releaseLocalAssetSyncQueueAndWait(userId, serverDeviceId).catch(() => undefined)
+        }
       },
     })
     createCoordinatorForRuntime(runtime)
@@ -530,25 +548,30 @@ export const useSyncStore = defineStore('sync', () => {
   })
 
   watch(
-    () => ({ userId: authStore.user?.id, deviceId: authStore.serverDeviceId, sessionId: authStore.sessionId }),
+    () => (
+      authStore.isAuthenticated && authStore.user?.id && authStore.serverDeviceId && authStore.sessionId
+        ? { userId: authStore.user.id, deviceId: authStore.serverDeviceId, sessionId: authStore.sessionId }
+        : null
+    ),
     (newVal, oldVal) => {
-      if (oldVal && (oldVal.userId !== newVal.userId || oldVal.deviceId !== newVal.deviceId || oldVal.sessionId !== newVal.sessionId)) {
+      const same = newVal !== null && oldVal !== null
+        && newVal.userId === oldVal.userId
+        && newVal.deviceId === oldVal.deviceId
+        && newVal.sessionId === oldVal.sessionId
+      if (same) return
+      if (oldVal) {
         syncScopeGeneration += 1
         clearProjectedState()
-        clearLocalAssetQueueRefs(oldVal.userId, oldVal.deviceId)
+        if (activeRuntime) clearLocalAssetQueueRefs(activeRuntime.key)
         activeRuntime = null
-        if (authStore.isAuthenticated && newVal.userId && newVal.deviceId && newVal.sessionId) {
-          activateCurrentAuthRuntime()
-        } else {
-          void deactivatePcSessionRuntime('auth-change').catch(() => undefined)
-        }
-        return
       }
-      if (!activeRuntime && authStore.isAuthenticated && newVal.userId && newVal.deviceId && newVal.sessionId) {
+      if (newVal) {
         activateCurrentAuthRuntime()
+      } else if (oldVal) {
+        void deactivatePcSessionRuntime('auth-change').catch(() => undefined)
       }
     },
-    { flush: 'sync', deep: true },
+    { flush: 'sync' },
   )
 
   const overviewRealtimeHandler = (event: Event): void => {
@@ -639,10 +662,12 @@ export const useSyncStore = defineStore('sync', () => {
       && syncScopeGeneration === resetGeneration
       && isIdentityCurrent()
 
+    const resetKey = scopeIdentityKey(userId, serverDeviceId, sessionId)
+    resettingScopes.add(resetKey)
     activeRuntime = null
     clearProjectedState()
     bumpLocalAssetResetEpoch(userId, serverDeviceId)
-    clearLocalAssetQueueRefs(userId, serverDeviceId)
+    clearLocalAssetQueueRefs()
 
     let restartDocumentRuntime: (() => Promise<void>) | null = null
     let shouldRestartBeforeReturn = true
@@ -735,6 +760,7 @@ export const useSyncStore = defineStore('sync', () => {
       })
       shouldRestartBeforeReturn = false
     } finally {
+      resettingScopes.delete(resetKey)
       if (isResetCurrent() && !getActivePcSessionRuntime()) {
         const reactivated = activateCurrentAuthRuntime()
         if (reactivated && !shouldRestartBeforeReturn) {

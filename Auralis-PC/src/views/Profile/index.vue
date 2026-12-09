@@ -1514,6 +1514,11 @@ const handleSyncNow = async () => {
       ElNotification({ title: t(profileMessages.pendingFocusUpload), message: t(profileMessages.pendingFocusDescription), type: 'warning', duration: 3000 })
       return
     }
+    if (syncStore.lastSyncError) {
+      syncButtonMessage.value = profileMessages.syncFailedButton
+      ElNotification({ title: t(profileMessages.syncFailed), message: syncStore.lastSyncError, type: 'error', duration: 3000 })
+      return
+    }
     syncButtonMessage.value = profileMessages.syncSucceededButton
     ElNotification({ title: t(profileMessages.syncCompleted), message: t(profileMessages.syncCompletedDescription), type: 'success', duration: 3000 })
   } catch (e: unknown) {

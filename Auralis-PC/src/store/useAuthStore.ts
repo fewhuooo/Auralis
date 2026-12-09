@@ -131,6 +131,7 @@ export const useAuthStore = defineStore(
       if (currentAvatarUserId && currentAvatarUserId !== result.user.id) {
         clearAvatarDisplay()
       }
+      authStatus.value = 'anonymous'
       user.value = result.user ?? null
       applyRefresh(result.tokens, result.sessionId)
       sessionId.value = result.sessionId

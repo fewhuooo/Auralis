@@ -139,6 +139,7 @@ export class SyncCoordinator {
   private isPushing = false
   private pendingFocusMode: FocusSyncMode = 'pull_only'
   private cyclePromise: Promise<void> | null = null
+  private assetWorkPromise: Promise<void> | null = null
   private cycleMode: { manual: boolean } | null = null
   private syncRequested = false
   private disposed = false
@@ -336,7 +337,7 @@ export class SyncCoordinator {
     this.emitSnapshot()
   }
 
-  private recordChannelFailure(channel: SyncChannel, error: unknown): void {
+  private recordChannelFailure(channel: SyncChannel, error: unknown): boolean {
     this.activeChannels.delete(channel)
     if (this.disposed || !this.options.scope.isCurrent()) {
       throw this.isInterruptedError(error) ? error : new SyncScopeChangedError()
@@ -347,13 +348,14 @@ export class SyncCoordinator {
     if (!this.options.isOnline() && isOfflineTransportFailure(error)) {
       this.channels[channel].state = this.channels[channel].transportError ? 'error' : 'idle'
       this.emitSnapshot()
-      return
+      return false
     }
     const safe = this.options.classifyError(error, channel)
     this.channels[channel].transportError = safe
     this.channels[channel].state = 'error'
     this.options.logDeferredError?.(channel, error, safe)
     this.emitSnapshot()
+    return true
   }
 
   private async runPass(canContinue: () => boolean, isManual: () => boolean): Promise<void> {
@@ -401,9 +403,17 @@ export class SyncCoordinator {
     try {
       let assetWork: Promise<void> | null = null
       let assetInterruptedError: unknown = null
+      let assetTransportError: unknown = null
+      let firstTransportError: unknown = null
       if (planned.has('asset') && this.options.runAsset) {
         const assetRun = this.options.runAsset
+        const previousAssetWork = this.assetWorkPromise
         const startAsset = async (): Promise<void> => {
+          if (previousAssetWork) {
+            await previousAssetWork.catch(() => undefined)
+            this.requireCurrent()
+            if (!canContinue()) return
+          }
           this.setChannelSyncing('asset', true)
           try {
             await assetRun({
@@ -419,14 +429,28 @@ export class SyncCoordinator {
               assetInterruptedError = this.isInterruptedError(error) ? error : new SyncScopeChangedError()
               return
             }
-            this.recordChannelFailure('asset', error)
+            if (this.recordChannelFailure('asset', error)) {
+              assetTransportError = error
+            }
           }
         }
+        const trackedAsset = startAsset().finally(() => {
+          if (this.assetWorkPromise === trackedAsset) {
+            this.assetWorkPromise = null
+            this.activeChannels.delete('asset')
+            if (this.channels.asset.state === 'syncing') {
+              this.channels.asset.state = this.channels.asset.transportError ? 'error' : 'idle'
+            }
+            this.emitSnapshot()
+          }
+        })
+        this.assetWorkPromise = trackedAsset
         if (planned.has('core')) {
-          assetWork = startAsset()
+          assetWork = trackedAsset
         } else {
-          await startAsset()
+          await trackedAsset
           if (assetInterruptedError) throw assetInterruptedError
+          if (assetTransportError) firstTransportError ??= assetTransportError
         }
       }
 
@@ -462,6 +486,9 @@ export class SyncCoordinator {
             this.syncRequested = true
           }
         } catch (error) {
+          if (assetWork && isManual()) {
+            await assetWork.catch(() => undefined)
+          }
           this.recordChannelFailure('core', error)
           const state = await this.options.readCoreStateAfterError?.().catch(() => null)
           this.requireCurrent()
@@ -478,6 +505,7 @@ export class SyncCoordinator {
         await assetWork
         if (assetInterruptedError) throw assetInterruptedError
         this.requireCurrent()
+        if (assetTransportError) firstTransportError ??= assetTransportError
       } else if (assetInterruptedError) {
         throw assetInterruptedError
       }
@@ -493,7 +521,9 @@ export class SyncCoordinator {
           this.requireCurrent()
           this.recordChannelSuccess('overview')
         } catch (error) {
-          this.recordChannelFailure('overview', error)
+          if (this.recordChannelFailure('overview', error)) {
+            firstTransportError ??= error
+          }
         }
       }
 
@@ -523,7 +553,9 @@ export class SyncCoordinator {
             this.recordChannelSuccess('review')
           }
         } catch (error) {
-          this.recordChannelFailure('review', error)
+          if (this.recordChannelFailure('review', error)) {
+            firstTransportError ??= error
+          }
         }
       }
 
@@ -538,12 +570,19 @@ export class SyncCoordinator {
           this.requireCurrent()
           this.recordChannelSuccess('focus')
         } catch (error) {
-          this.recordChannelFailure('focus', error)
+          if (this.recordChannelFailure('focus', error)) {
+            firstTransportError ??= error
+          }
         }
       }
+
+      if (isManual() && firstTransportError !== null) {
+        throw firstTransportError
+      }
     } finally {
-      this.activeChannels.clear()
       for (const channel of ALL_SYNC_CHANNELS) {
+        if (channel === 'asset' && this.assetWorkPromise !== null) continue
+        this.activeChannels.delete(channel)
         if (this.channels[channel].state === 'syncing') {
           this.channels[channel].state = this.channels[channel].transportError ? 'error' : 'idle'
         }
@@ -568,8 +607,9 @@ export class SyncCoordinator {
     this.syncRequested = false
     this.dirtyChannels.clear()
     this.scheduler.dispose()
-    if (this.cyclePromise) {
-      await this.cyclePromise.catch(() => undefined)
-    }
+    await Promise.allSettled([
+      this.cyclePromise,
+      this.assetWorkPromise,
+    ])
   }
 }

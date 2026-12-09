@@ -1686,15 +1686,24 @@ test('SubjectHall clears selectedSubject on empty filter, fences disposed save/l
 })
 
 test('F9 useSyncStore -> useSubjectStore buffers rejected SUBJECT CREATE across SubjectHall unmount and warns on return', async () => {
+  const { default: request } = await import('../src/api/request.ts')
   const { useSyncApi } = await import('../src/api/useSyncApi.ts')
   const fixture = await createFixture({ includeSubject: false, authenticated: true })
   const authStore = useAuthStore()
   const syncStore = useSyncStore()
   const subjectStore = fixture.subjectStore
 
+  const originalAdapter = request.defaults.adapter
   const originalPushChanges = useSyncApi.pushChanges
   const originalPullChanges = useSyncApi.pullChanges
   const originalGetSnapshot = useSyncApi.getSnapshot
+  request.defaults.adapter = async (config) => ({
+    data: { items: [], nextSeq: 0, hasMore: false },
+    status: 200,
+    statusText: 'OK',
+    headers: {},
+    config,
+  })
   let cursor = 'c-init'
   useSyncApi.getSnapshot = async () => ({
     snapshotCursor: cursor,
@@ -1749,6 +1758,7 @@ test('F9 useSyncStore -> useSubjectStore buffers rejected SUBJECT CREATE across 
     notifyRejected()
     assert.equal(notifications.length, 1)
   } finally {
+    request.defaults.adapter = originalAdapter
     useSyncApi.pushChanges = originalPushChanges
     useSyncApi.pullChanges = originalPullChanges
     useSyncApi.getSnapshot = originalGetSnapshot

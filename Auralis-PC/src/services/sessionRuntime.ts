@@ -17,8 +17,6 @@ import { FocusSessionRepository } from './focusSessionRepository.ts'
 import { ReviewRepository } from './reviewRepository.ts'
 import { LocalAssetRepository } from './localAssetRepository.ts'
 import { LocalParsedDocumentRepository } from './localParsedDocumentRepository.ts'
-import { clearLocalAssetServiceCache } from './localAssetService.ts'
-import { clearLocalSourceDraftServiceCache } from './localSourceDraftService.ts'
 
 export class PcSessionRuntime extends UserSessionRuntime<
   LocalRepository,
@@ -117,13 +115,6 @@ export function activatePcSessionRuntime(
   isIdentityCurrent: () => boolean,
 ): PcSessionRuntime {
   const runtime = new PcSessionRuntime(identity, () => localDb.init(), isIdentityCurrent)
-  runtime.registerExtension({
-    name: 'pc-static-service-caches',
-    stop: () => {
-      clearLocalAssetServiceCache(identity.userId, identity.serverDeviceId)
-      clearLocalSourceDraftServiceCache(identity.userId, identity.serverDeviceId)
-    },
-  })
   for (const factory of extensionFactories) {
     attachFactoryToRuntime(runtime, factory)
   }

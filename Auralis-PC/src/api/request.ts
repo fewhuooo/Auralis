@@ -122,6 +122,14 @@ refreshClient.interceptors.request.use((config) => {
 function attachToken(config: InternalAxiosRequestConfig): InternalAxiosRequestConfig {
   const requestConfig: RetriableRequestConfig = config
   assertRequestCurrent(requestConfig)
+  const scopeSignal = requestConfig.__auralisSyncScope?.signal
+  if (scopeSignal) {
+    if (config.signal && typeof AbortSignal !== 'undefined' && typeof AbortSignal.any === 'function') {
+      config.signal = AbortSignal.any([config.signal as AbortSignal, scopeSignal])
+    } else if (!config.signal) {
+      config.signal = scopeSignal
+    }
+  }
   const authStore = requestConfig.__auralisAuthSession?.getStore() ?? useAuthStore()
   const url = config.url ?? ''
   if (shouldBlockProtectedRequest(url, authStore.requiresReauthentication)) {

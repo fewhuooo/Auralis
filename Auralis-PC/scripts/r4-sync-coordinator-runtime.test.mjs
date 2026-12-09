@@ -27,14 +27,20 @@ const { useSyncStore } = await import('../src/store/useSyncStore.ts')
 const { usePomodoroStore } = await import('../src/store/usePomodoroStore.ts')
 const { useSourceStore } = await import('../src/store/useSourceStore.ts')
 const { default: request } = await import('../src/api/request.ts')
-const { getLocalRepository, getFocusSessionRepository } = await import('../src/services/localDb.ts')
-const { pcSessionRuntimeManager } = await import('../src/services/sessionRuntime.ts')
+const { useSyncApi } = await import('../src/api/useSyncApi.ts')
+const { getLocalRepository, getFocusSessionRepository, getLocalAssetRepository } = await import('../src/services/localDb.ts')
+const { LocalRepository } = await import('../src/services/localRepository.ts')
+const { pcSessionRuntimeManager, registerPcSessionExtensionFactory } = await import('../src/services/sessionRuntime.ts')
 const { DocumentProcessingRuntime } = await import('../src/services/documentProcessing/runtime.ts')
 const {
+  CoreOverviewRepository,
+  CoreOverviewResultsSyncService,
   FreezableSqlDatabase,
   LocalReviewService,
   SessionDatabaseFrozenError,
+  SessionRuntimeManager,
   SyncCoordinator,
+  SyncScopeChangedError,
   UserSessionRuntime,
   computeKnowledgeBlockContentHashSync,
   createInitialChannelStatuses,
@@ -740,5 +746,524 @@ test('DocumentProcessingRuntime syncHandler skips non-SOURCE updates unless hadS
     assert.equal(refreshCalls, 2, 'snapshot reset must wake DocumentProcessingRuntime')
   } finally {
     runtime.stop()
+  }
+})
+
+test('resetOfflineData active-reset barrier blocks mid-wipe same-session reactivation without blocking other users', async (t) => {
+  const { fakeWindow } = setupBrowserEnv(t)
+  const syncCalls = []
+  request.defaults.adapter = async (config) => {
+    const url = String(config.url ?? '')
+    syncCalls.push(url)
+    if (url.includes('/api/sync/snapshot/pages')) {
+      return okResponse(config, {
+        latestCursor: 'cur-reset-barrier',
+        resourceType: config.params?.resourceType ?? 'SUBJECT',
+        items: [],
+        nextCursor: null,
+        hasMore: false,
+      })
+    }
+    if (url.includes('/api/sync/pull')) {
+      return okResponse(config, { changes: [], nextCursor: 'cur-reset-barrier', hasMore: false, resetRequired: false })
+    }
+    if (url.includes('/api/sync/push')) {
+      return okResponse(config, { results: [], serverCursor: 'cur-reset-barrier' })
+    }
+    return okResponse(config, { items: [], nextSeq: 0, hasMore: false })
+  }
+
+  const suffix = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+  const userId = `reset-barrier-${suffix}`
+  const deviceId = `reset-barrier-dev-${suffix}`
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  t.after(() => disposePinia(pinia))
+
+  useAuthStore().setSession({
+    user: { id: userId, email: `${userId}@example.test` },
+    tokens: { accessToken: 'tok-rb', refreshToken: 'ref-rb' },
+    sessionId: 'sess-rb',
+    serverDeviceId: deviceId,
+  })
+  const syncStore = useSyncStore()
+
+  const originalResetStorage = LocalRepository.prototype.resetOfflineStorage
+  let releaseResetGate
+  let enteredResetGate
+  const resetEntered = new Promise((resolve) => { enteredResetGate = resolve })
+  const resetGate = new Promise((resolve) => { releaseResetGate = resolve })
+  t.after(() => {
+    LocalRepository.prototype.resetOfflineStorage = originalResetStorage
+    releaseResetGate?.()
+  })
+
+  LocalRepository.prototype.resetOfflineStorage = async function (...args) {
+    enteredResetGate()
+    await resetGate
+    return originalResetStorage.apply(this, args)
+  }
+
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const resetPromise = syncStore.resetOfflineData()
+  await resetEntered
+
+  syncCalls.length = 0
+  assert.equal(pcSessionRuntimeManager.getCurrent(), null, 'runtime must stay deactivated during active reset')
+
+  fakeWindow.dispatchEvent(new Event('online'))
+  fakeWindow.dispatchEvent(new CustomEvent('auralis-realtime-event', {
+    detail: { type: 'FOCUS_UPDATED', resourceType: 'FOCUS_SESSION', resourceId: 'f-1', cursor: '1', occurredAt: '2026-12-09T05:00:00.000Z' },
+  }))
+  syncStore.requestBackgroundSync('write', ['core'])
+  await syncStore.flushNow()
+  t.mock.timers.tick(500)
+  await new Promise((resolve) => setImmediate(resolve))
+
+  assert.equal(pcSessionRuntimeManager.getCurrent(), null, 'mid-reset triggers must not reactivate same-session runtime')
+  assert.deepEqual(syncCalls, [], 'no sync HTTP requests may execute before resetOfflineStorage completes')
+
+  releaseResetGate()
+  await resetPromise
+  assert.ok(pcSessionRuntimeManager.getCurrentFor(userId, deviceId, 'sess-rb'), 'runtime must reactivate once reset completes')
+})
+
+test('LocalAssetRepository serializes writes by owner/device even across raw and FreezableSqlDatabase wrappers', async (t) => {
+  setupBrowserEnv(t)
+  const suffix = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+  const userId = `asset-serial-${suffix}`
+  const deviceId = `asset-serial-dev-${suffix}`
+
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  t.after(() => disposePinia(pinia))
+
+  useAuthStore().setSession({
+    user: { id: userId, email: `${userId}@example.test` },
+    tokens: { accessToken: 'tok-as', refreshToken: 'ref-as' },
+    sessionId: 'sess-as',
+    serverDeviceId: deviceId,
+  })
+  useSyncStore()
+
+  const runtime = pcSessionRuntimeManager.getCurrentFor(userId, deviceId, 'sess-as')
+  assert.ok(runtime)
+  const rawRepo = await getLocalAssetRepository(userId, deviceId)
+  const localAssetId = `la-serial-${suffix}`
+  await rawRepo.createAssetFile({
+    localAssetId,
+    originalName: 'race.pdf',
+    mimeType: 'application/pdf',
+    sizeBytes: 64,
+    sha256: 'e'.repeat(64),
+    state: 'READY_LOCAL',
+  })
+
+  // Pause inside rawRepo's serialized markUnreferencedAssetDeleting right after initial SELECT, before DELETE/DELETING commit
+  let releaseSelect
+  let selectEntered
+  const pauseOnce = new Promise((resolve) => { selectEntered = resolve })
+  const gate = new Promise((resolve) => { releaseSelect = resolve })
+  const originalRuntimeSelect = runtime.db.select.bind(runtime.db)
+  const originalRawSelect = rawRepo.sql.select.bind(rawRepo.sql)
+  let intercepted = false
+  rawRepo.sql.select = async function (...args) {
+    const result = await originalRawSelect(...args)
+    if (!intercepted && typeof args[0] === 'string' && args[0].includes('FROM local_asset_files')) {
+      intercepted = true
+      selectEntered()
+      await gate
+    }
+    return result
+  }
+  t.after(() => {
+    rawRepo.sql.select = originalRawSelect
+    runtime.db.select = originalRuntimeSelect
+    releaseSelect?.()
+  })
+
+  const deletePromise = rawRepo.markUnreferencedAssetDeleting(localAssetId)
+  await pauseOnce
+
+  // Concurrent transition from runtime.localAssetRepository (wrapped in FreezableSqlDatabase) must queue behind deletePromise
+  const syncTransitionPromise = runtime.localAssetRepository.transitionAssetState(localAssetId, 'SYNCING')
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  releaseSelect()
+
+  const deleted = await deletePromise
+  assert.equal(deleted?.state, 'DELETING')
+  await assert.rejects(syncTransitionPromise, /LOCAL_ASSET_ILLEGAL_TRANSITION/)
+  assert.equal((await rawRepo.getAssetFile(localAssetId))?.state, 'DELETING', 'serialized queue must never revert a deleting transition')
+})
+
+test('same-owner s1 -> s2 handoff preserves s2 LocalAssetSyncQueue and chains Overview reconciliation cleanly', async (t) => {
+  const { fakeWindow } = setupBrowserEnv(t)
+  const suffix = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+  const userId = `same-owner-${suffix}`
+  const deviceId = `same-owner-dev-${suffix}`
+  const cancelledAssetIds = []
+
+  fakeWindow.__TAURI_INTERNALS__ = {
+    invoke: async (cmd, args) => {
+      if (cmd === 'reconcile_local_assets') {
+        return {
+          files: [{
+            localAssetId: `la-${args?.command?.userScope === userId ? '1' : '0'}`,
+            safeExtension: 'pdf',
+            sizeBytes: 32,
+            sha256: 'f'.repeat(64),
+            absolutePath: 'C:/tmp/f.pdf',
+          }],
+          removedStagingFiles: 0,
+          quarantinedFiles: [],
+        }
+      }
+      if (cmd === 'local_asset_upload_cancel') {
+        cancelledAssetIds.push(args?.localAssetId)
+        return undefined
+      }
+      if (cmd === 'local_asset_upload_put') {
+        return new Promise(() => undefined)
+      }
+      return undefined
+    },
+  }
+
+  let s1PutEntered
+  let releaseS1BeforeFreeze
+  const s1PutSignal = new Promise((resolve) => { s1PutEntered = resolve })
+  const s1FreezeGate = new Promise((resolve) => { releaseS1BeforeFreeze = resolve })
+  let uploadCalls = 0
+  let s2UploadCompleted = false
+
+  request.defaults.adapter = async (config) => {
+    const url = String(config.url ?? '')
+    if (url.includes('/api/assets/upload-intents')) {
+      uploadCalls += 1
+      if (uploadCalls === 1) {
+        s1PutEntered()
+        return okResponse(config, { assetId: 'srv-1', uploadStatus: 'UPLOADING', uploadUrl: 'https://storage.test/1', headers: {} })
+      }
+      return okResponse(config, { assetId: 'srv-2', uploadStatus: 'READY' })
+    }
+    if (url.includes('/api/sync/snapshot/pages')) {
+      return okResponse(config, { latestCursor: 'cur-so', resourceType: config.params?.resourceType ?? 'SUBJECT', items: [], nextCursor: null, hasMore: false })
+    }
+    if (url.includes('/api/sync/pull')) {
+      return okResponse(config, { changes: [], nextCursor: 'cur-so', hasMore: false, resetRequired: false })
+    }
+    if (url.includes('/api/sync/push')) {
+      return okResponse(config, { results: [], serverCursor: 'cur-so' })
+    }
+    return okResponse(config, { items: [], nextSeq: 0, hasMore: false })
+  }
+
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  t.after(() => disposePinia(pinia))
+
+  const unregisterSlowHook = registerPcSessionExtensionFactory((rt) => rt.identity.sessionId === 's1'
+    ? ({
+      name: 'slow-before-freeze-s1',
+      beforeFreeze: async () => { await s1FreezeGate },
+    })
+    : null)
+  t.after(unregisterSlowHook)
+
+  const assetRepo = await getLocalAssetRepository(userId, deviceId)
+  await assetRepo.createAssetFile({
+    localAssetId: 'la-1',
+    originalName: 's1.pdf',
+    mimeType: 'application/pdf',
+    sizeBytes: 32,
+    sha256: 'f'.repeat(64),
+    state: 'READY_LOCAL',
+  })
+  await assetRepo.enqueueSyncJob('la-1')
+
+  useAuthStore().setSession({
+    user: { id: userId, email: `${userId}@example.test` },
+    tokens: { accessToken: 'tok-s1', refreshToken: 'ref-s1' },
+    sessionId: 's1',
+    serverDeviceId: deviceId,
+  })
+  const syncStore = useSyncStore()
+  const s1Flush = syncStore.flushNow(['asset']).catch((err) => err)
+  await s1PutSignal
+
+  // Switch same user+device from s1 -> s2 while s1 is mid-asset-upload and has a slow beforeFreeze
+  useAuthStore().setSession({
+    user: { id: userId, email: `${userId}@example.test` },
+    tokens: { accessToken: 'tok-s2', refreshToken: 'ref-s2' },
+    sessionId: 's2',
+    serverDeviceId: deviceId,
+  })
+  const runtime2 = pcSessionRuntimeManager.getCurrentFor(userId, deviceId, 's2')
+  assert.ok(runtime2)
+  assert.equal(pcSessionRuntimeManager.getCurrentFor(userId, deviceId, 's1'), null)
+
+  // Start s2 asset sync immediately while s1's beforeFreeze is still draining, then release s1's gate
+  const s2Flush = syncStore.flushNow(['asset']).then(() => { s2UploadCompleted = true })
+  await new Promise((resolve) => setTimeout(resolve, 25))
+  assert.equal(s2UploadCompleted, false, 's2 asset queue init must wait for s1 disposal before claiming queue')
+  releaseS1BeforeFreeze()
+
+  const s1Result = await s1Flush
+  assert.ok(s1Result instanceof Error, 's1 flush must fail cleanly when s1 -> s2 switches')
+  await s2Flush
+  assert.equal(s2UploadCompleted, true, 's2 asset upload must complete even when delayed s1 stop finishes')
+
+  // CoreOverviewResultsSyncService.reconcile for s2 must chain behind dying s1 instead of joining dying s1 promise
+  const rawSql = await createTestSqlDatabase()
+  try {
+    const overviewRepo = new CoreOverviewRepository(userId, deviceId, { sql: rawSql })
+    let s1StatusStarted
+    let releaseS1Status
+    const s1StatusGate = new Promise((resolve) => { s1StatusStarted = resolve })
+    const s1Release = new Promise((resolve) => { releaseS1Status = resolve })
+    const statusRequests = []
+    const api = {
+      getFile: async () => null,
+      putFile: async () => { throw new Error('unused') },
+      getSubject: async () => null,
+      putSubject: async () => { throw new Error('unused') },
+      getSubjectStatuses: async (ids, scope) => {
+        statusRequests.push({ ids, key: scope?.key })
+        if (statusRequests.length === 1) {
+          s1StatusStarted()
+          await s1Release
+        }
+        return { items: [] }
+      },
+    }
+    const overviewSync = new CoreOverviewResultsSyncService(overviewRepo, userId, deviceId, api)
+    let s1Current = true
+    const key1 = Symbol('overview-s1')
+    const key2 = Symbol('overview-s2')
+    const p1 = overviewSync.reconcile({
+      sources: [],
+      subjectIds: ['subj-1'],
+      isCurrent: () => s1Current,
+      scope: { key: key1, isCurrent: () => s1Current },
+    })
+    await s1StatusGate
+    s1Current = false
+    const p2 = overviewSync.reconcile({
+      sources: [],
+      subjectIds: ['subj-2'],
+      isCurrent: () => true,
+      scope: { key: key2, isCurrent: () => true },
+    })
+    releaseS1Status()
+    await Promise.all([p1.catch(() => undefined), p2])
+    assert.equal(statusRequests.length, 2, 's2 reconcile must run its own pass after s1 unwinds instead of joining dying s1')
+    assert.equal(statusRequests[1].key, key2)
+  } finally {
+    rawSql.close()
+  }
+})
+
+test('authStore.setSession activates runtime atomically on login and emits zero mixed-identity runtimes on user switch', async (t) => {
+  setupBrowserEnv(t)
+  const observedIdentities = []
+  const unregisterSpy = registerPcSessionExtensionFactory((rt) => {
+    observedIdentities.push({ ...rt.identity })
+    return null
+  })
+  t.after(unregisterSpy)
+
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  t.after(() => disposePinia(pinia))
+
+  const authStore = useAuthStore()
+  useSyncStore()
+  assert.deepEqual(observedIdentities, [])
+
+  // Login from anonymous -> must eagerly activate without waiting for flushNow
+  authStore.setSession({
+    user: { id: 'atomic-user-a', email: 'a@example.test' },
+    tokens: { accessToken: 'tok-a', refreshToken: 'ref-a' },
+    sessionId: 'atomic-sess-a',
+    serverDeviceId: 'atomic-dev-a',
+  })
+  assert.equal(observedIdentities.length, 1)
+  assert.deepEqual(observedIdentities[0], {
+    userId: 'atomic-user-a',
+    serverDeviceId: 'atomic-dev-a',
+    sessionId: 'atomic-sess-a',
+  })
+
+  // Switch userA -> userB: zero transient (userB, devA, sessA) runtimes!
+  authStore.setSession({
+    user: { id: 'atomic-user-b', email: 'b@example.test' },
+    tokens: { accessToken: 'tok-b', refreshToken: 'ref-b' },
+    sessionId: 'atomic-sess-b',
+    serverDeviceId: 'atomic-dev-b',
+  })
+  assert.equal(observedIdentities.length, 2)
+  assert.deepEqual(observedIdentities[1], {
+    userId: 'atomic-user-b',
+    serverDeviceId: 'atomic-dev-b',
+    sessionId: 'atomic-sess-b',
+  })
+})
+
+test('SyncCoordinator tracks background asset work across disposeAndWait, propagates manual non-core errors, promotes coalescing, caps review escalations, and cascades flags', async () => {
+  // 1. Background assetWork tracking through disposeAndWait + manual non-core error propagation
+  let releaseAsset
+  let assetStarted
+  let assetFinished = false
+  const assetEnter = new Promise((resolve) => { assetStarted = resolve })
+  const assetGate = new Promise((resolve) => { releaseAsset = resolve })
+  const snapshots = []
+
+  const coordinator = new SyncCoordinator({
+    scope: { key: Symbol('coord-contract'), isCurrent: () => true },
+    isOnline: () => true,
+    isAutoSyncEnabled: () => true,
+    classifyError: (err) => ({ message: String(err instanceof Error ? err.message : err), code: 'SYNC_FAILED' }),
+    onSnapshotChange: (s) => snapshots.push(s),
+    runAsset: async () => {
+      assetStarted()
+      await assetGate
+      assetFinished = true
+    },
+    runCore: async () => ({
+      cursor: 'c-1',
+      changedResourceTypes: new Set(),
+      ordinarySettled: 0,
+      hasMorePending: false,
+      hadSnapshotReset: false,
+      sourceReadyOrDeletedChanged: false,
+    }),
+  })
+
+  await coordinator.flushBackground(['asset', 'core'])
+  await assetEnter
+  assert.equal(snapshots.at(-1).channels.asset.state, 'syncing', 'background asset channel must stay syncing while assetWork runs')
+
+  let disposeResolved = false
+  const disposePromise = coordinator.disposeAndWait().then(() => { disposeResolved = true })
+  await new Promise((resolve) => setTimeout(resolve, 15))
+  assert.equal(disposeResolved, false, 'disposeAndWait must wait until in-flight background assetWork settles')
+  releaseAsset()
+  await disposePromise
+  assert.equal(assetFinished, true)
+  assert.equal(disposeResolved, true)
+
+  // 2. Coalescing promotion, review escalation termination, Core cascade, and manual focus error throw
+  let coreCalls = 0
+  let overviewCalls = 0
+  let reviewCalls = 0
+  let focusCalls = 0
+  let releaseFirstCore
+  let enteredFirstCore
+  const firstCoreEntered = new Promise((resolve) => { enteredFirstCore = resolve })
+  const firstCoreGate = new Promise((resolve) => { releaseFirstCore = resolve })
+  let focusShouldFail = true
+  let reviewAlwaysNeedsCore = true
+
+  const coalescingCoordinator = new SyncCoordinator({
+    scope: { key: Symbol('coalesce-scope'), isCurrent: () => true },
+    isOnline: () => true,
+    isAutoSyncEnabled: () => true,
+    classifyError: () => ({ message: 'Focus 503', code: 'SERVICE_UNAVAILABLE' }),
+    needsCoreBeforeOverview: async () => true,
+    runCore: async () => {
+      coreCalls += 1
+      if (coreCalls === 1) {
+        enteredFirstCore()
+        await firstCoreGate
+      }
+      return {
+        cursor: `c-${coreCalls}`,
+        changedResourceTypes: new Set(coreCalls === 1 ? ['KNOWLEDGE_BLOCK'] : []),
+        ordinarySettled: 0,
+        hasMorePending: false,
+        hadSnapshotReset: coreCalls === 1,
+        sourceReadyOrDeletedChanged: false,
+      }
+    },
+    runOverview: async () => { overviewCalls += 1 },
+    runReview: async () => {
+      reviewCalls += 1
+      return { protocolBlocked: false, conflictCount: 0, syncedCommandCount: 0, needsCoreSync: reviewAlwaysNeedsCore }
+    },
+    runFocus: async () => {
+      focusCalls += 1
+      if (focusShouldFail && focusCalls >= 2) throw Object.assign(new Error('Focus unavailable'), { status: 503 })
+    },
+  })
+
+  const bgFlight = coalescingCoordinator.flushBackground(['core'])
+  await firstCoreEntered
+  // Queue a manual overview+review+focus while background core is running -> promotes manual & coalesces into pass 2
+  const promotedFlight = coalescingCoordinator.flushNow(['overview', 'review', 'focus'])
+  releaseFirstCore()
+  await assert.rejects(Promise.all([bgFlight, promotedFlight]), /Focus unavailable/)
+  assert.equal(overviewCalls >= 2, true, 'hadSnapshotReset cascade on core pass 1 + coalesced overview pass 2 must run')
+  assert.equal(reviewCalls >= 2, true)
+  assert.equal(focusCalls >= 2, true, 'hadSnapshotReset pass 1 focus + coalesced pass 2 focus must run')
+
+  // Persistent needsCoreSync on standalone review escalates at most ONCE (zero infinite loop)
+  coreCalls = 0
+  overviewCalls = 0
+  reviewCalls = 0
+  focusCalls = 0
+  focusShouldFail = false
+  await coalescingCoordinator.flushNow(['review'])
+  assert.equal(reviewCalls, 2, 'standalone review returning needsCoreSync twice stops after 1 escalation pass')
+  assert.equal(coreCalls, 1)
+
+  // Preflight needsCoreBeforeOverview escalates standalone overview -> core -> overview cleanly
+  coreCalls = 0
+  overviewCalls = 0
+  await coalescingCoordinator.flushNow(['overview'])
+  assert.equal(coreCalls, 1, 'preflight needsCoreBeforeOverview must run core first')
+  assert.equal(overviewCalls, 1)
+  await coalescingCoordinator.disposeAndWait()
+})
+
+test('UserSessionRuntime dispose aborts scoped Axios requests immediately via AbortSignal', async (t) => {
+  setupBrowserEnv(t)
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  t.after(() => disposePinia(pinia))
+
+  let capturedSignal
+  request.defaults.adapter = (config) => new Promise((_resolve, reject) => {
+    capturedSignal = config.signal
+    assert.ok(capturedSignal, 'Axios request must receive runtime scope AbortSignal')
+    if (capturedSignal.aborted) {
+      reject(Object.assign(new Error('canceled'), { code: 'ERR_CANCELED', config }))
+      return
+    }
+    capturedSignal.addEventListener('abort', () => {
+      reject(Object.assign(new Error('canceled'), { code: 'ERR_CANCELED', config }))
+    }, { once: true })
+  })
+
+  const rawSql = await createTestSqlDatabase()
+  try {
+    const createRepo = (db) => ({ db })
+    const runtime = new UserSessionRuntime({
+      identity: { userId: 'abort-u', serverDeviceId: 'abort-d', sessionId: 'abort-s' },
+      database: rawSql,
+      createLocalRepository: createRepo,
+      createOverviewRepository: createRepo,
+      createFocusRepository: createRepo,
+      createReviewRepository: createRepo,
+    })
+
+    const hungCall = useSyncApi.pullChanges({ cursor: 'c-1', limit: 10 }, runtime.scopeTicket)
+    await new Promise((resolve) => setTimeout(resolve, 15))
+    assert.equal(capturedSignal?.aborted, false)
+
+    await runtime.dispose('reset')
+    assert.equal(capturedSignal?.aborted, true, 'dispose must abort in-flight scoped HTTP signal')
+    await assert.rejects(hungCall, SyncScopeChangedError)
+  } finally {
+    rawSql.close()
   }
 })
