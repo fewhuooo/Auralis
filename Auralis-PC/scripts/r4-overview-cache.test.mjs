@@ -18,7 +18,8 @@ export async function resolve(specifier, context, nextResolve) {
 register(`data:text/javascript;base64,${Buffer.from(loaderCode).toString('base64')}`, import.meta.url)
 
 const { OverviewRepository, computeSubjectInputFingerprint } = await import('../src/services/overviewRepository.ts')
-const { createVersionedLocalSchema, LOCAL_SCHEMA_VERSION } = await import('../src/services/localSchema.ts')
+const { createVersionedLocalSchema } = await import('../src/services/localSchema.ts')
+const { LOCAL_CORE_SCHEMA_VERSION } = await import('../src/services/localCore.ts')
 const { subscribeOverviewCacheUpdated } = await import('../src/services/overviewSyncWakeup.ts')
 
 const outlineMarkdown = '## Limits\n- Sequence limits'
@@ -74,7 +75,7 @@ test('reopening the current SQLite schema preserves Markdown overview content', 
     assert.equal(roundTrip.schemaVersion, 2)
     assert.equal(roundTrip.outlineMarkdown, outlineMarkdown)
     assert.equal(roundTrip.summaryMarkdown, summaryMarkdown)
-    assert.deepEqual(sql.raw.prepare('SELECT version FROM local_schema_migrations').all().map(row => row.version), [LOCAL_SCHEMA_VERSION])
+    assert.deepEqual(sql.raw.prepare('SELECT version FROM local_schema_migrations').all().map(row => row.version), [LOCAL_CORE_SCHEMA_VERSION])
   } finally { sql.close() }
 })
 

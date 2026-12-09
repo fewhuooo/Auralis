@@ -9,7 +9,7 @@ import {
   type LocalSourceDraftRow,
   type LocalSqlDatabase,
 } from '@/services/localSchema'
-import type { LocalSyncStatus } from '@/types/api'
+import type { LocalSyncStatus } from '@/services/localCore'
 import { withLocalAssetLifecycleLock } from '@/services/localAssetLifecycleLock'
 import {
   computeLocalAssetRelativePath,

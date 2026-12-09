@@ -68,19 +68,6 @@ function isScopeResetting(userId: string, serverDeviceId: string): boolean {
   return (resettingScopeCounts.get(scopeKey(userId, serverDeviceId)) ?? 0) > 0;
 }
 
-function getMatchingActiveRuntime(userId: string, serverDeviceId: string): ActiveSessionRuntimeRepos | null {
-  const active = runtimeAccess?.getActiveRuntime() ?? null;
-  if (
-    active
-    && active.isCurrent()
-    && active.identity.userId === userId
-    && active.identity.serverDeviceId === serverDeviceId
-  ) {
-    return active;
-  }
-  return null;
-}
-
 function resolveScopedSqlDatabaseOrGuard(userId: string, serverDeviceId: string): ActiveSessionRuntimeRepos | null {
   if (isScopeResetting(userId, serverDeviceId)) {
     throw new SessionDatabaseFrozenError();
@@ -97,11 +84,6 @@ function resolveScopedSqlDatabaseOrGuard(userId: string, serverDeviceId: string)
   }
   return null;
 }
-
-export const getLocalSqlDatabase = (): LocalSqlDatabase => {
-  if (!db) throw new Error('LOCAL_DATABASE_NOT_INITIALIZED');
-  return db;
-};
 
 export const getScopedSqlDatabase = (userId: string, serverDeviceId: string): LocalSqlDatabase => {
   if (!db) throw new Error('LOCAL_DATABASE_NOT_INITIALIZED');
@@ -144,15 +126,9 @@ function getOrCreateScopedRepo<K extends Exclude<keyof ActiveSessionRuntimeRepos
   factory: (database: LocalSqlDatabase) => ActiveSessionRuntimeRepos[K],
 ): Promise<ActiveSessionRuntimeRepos[K]> {
   return (async () => {
-    if (isScopeResetting(userId, serverDeviceId)) {
-      throw new SessionDatabaseFrozenError();
-    }
-    const initialActive = getMatchingActiveRuntime(userId, serverDeviceId);
+    const initialActive = resolveScopedSqlDatabaseOrGuard(userId, serverDeviceId);
     const database = await localDb.init();
-    if (isScopeResetting(userId, serverDeviceId)) {
-      throw new SessionDatabaseFrozenError();
-    }
-    const currentActive = getMatchingActiveRuntime(userId, serverDeviceId);
+    const currentActive = resolveScopedSqlDatabaseOrGuard(userId, serverDeviceId);
     if (currentActive) return currentActive[runtimeKey];
     // If this call started inside an active session runtime that was disposed
     // during await localDb.init(), return that runtime's frozen repository
@@ -257,20 +233,6 @@ export function getLocalParsedDocumentRepository(
       sql: database,
       schemaReady: Promise.resolve(),
     }),
-  );
-}
-
-/** Returns the cached owner/device-scoped ReviewRepository on the shared DB. */
-export function getReviewRepository(
-  userId: string,
-  serverDeviceId: string,
-): Promise<ReviewRepository> {
-  return getOrCreateScopedRepo(
-    userId,
-    serverDeviceId,
-    'reviews',
-    'reviewRepository',
-    (database) => new ReviewRepository(database),
   );
 }
 

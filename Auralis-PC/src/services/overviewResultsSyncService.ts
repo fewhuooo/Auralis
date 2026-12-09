@@ -9,7 +9,6 @@ import {
 } from './localCore.ts'
 import type { OverviewRepository } from './overviewRepository.ts'
 
-export type OverviewResultsApi = OverviewResultsApiPort
 export type { OverviewReconcileResult, OverviewSyncOptions, OverviewSyncSource }
 export { computeOverviewManifestFingerprint, runOverviewConflictResolutionOnce }
 

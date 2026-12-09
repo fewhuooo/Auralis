@@ -898,7 +898,7 @@ for (const switchAccount of [false, true]) {
 }
 
 test('SubjectHall batch summary computes due counts and resets stale content hashes without N+1 queries', async () => {
-  const { getLocalSqlDatabase } = await import('../src/services/localDb.ts')
+  const { getScopedSqlDatabase } = await import('../src/services/localDb.ts')
   const { LocalReviewService, computeKnowledgeBlockContentHash } = await import('../src/services/localReviewService.ts')
   const { ReviewRepository } = await import('../src/services/reviewRepository.ts')
 
@@ -918,7 +918,7 @@ test('SubjectHall batch summary computes due counts and resets stale content has
     id: 'hall-stale-hash', subjectId: fixture.subjectId, content: 'original-body',
   }, { version: 1, syncStatus: 'synced' })
 
-  const reviewService = new LocalReviewService(getLocalSqlDatabase(), fixture.repo)
+  const reviewService = new LocalReviewService(getScopedSqlDatabase(authStore.user.id, authStore.serverDeviceId), fixture.repo)
   const [dueHash, masteredHash, staleOriginalHash] = await Promise.all([
     computeKnowledgeBlockContentHash({ content: 'due-body' }),
     computeKnowledgeBlockContentHash({ content: 'mastered-body' }),
@@ -1225,12 +1225,15 @@ test('useSubjectStore clears state on session switch and fences in-flight loads 
     repoA = await getLocalRepository('scope-user-a', 'dev-a')
     originalListA = repoA.list.bind(repoA)
     const addGate = deferred()
+    const addListEntered = deferred()
     repoA.list = async (...args) => {
       const rows = await originalListA(...args)
+      addListEntered.resolve()
       await addGate.promise
       return rows
     }
     const pendingAddA = subjectStore.addSubject('Late Subject', 'desc', 'book')
+    await addListEntered.promise
     authStore.clearSession()
     assert.deepEqual(subjectStore.subjects, [])
     addGate.resolve()

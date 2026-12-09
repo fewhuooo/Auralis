@@ -279,24 +279,18 @@ test('dashboard quick creation saves once per attempt and keeps a failed draft o
   assert.equal(notifications.at(-1).type, 'success')
 })
 
-test('isCompletedTask and isCompletedScheduledTask recognize both presentation and canonical completed statuses', async () => {
+test('isCompletedTask and isCompletedScheduledTask recognize presentation completed statuses only', async () => {
   const { isCompletedTask, isCompletedScheduledTask, isSchedulableTask, isScheduledTaskPast } = await import('../src/services/taskViewRules.ts')
   assert.equal(isCompletedTask({ status: 'completed' }), true)
-  assert.equal(isCompletedTask({ status: 'DONE' }), true)
   assert.equal(isCompletedTask({ status: 'pending' }), false)
-  assert.equal(isCompletedTask({ status: 'TODO' }), false)
 
   assert.equal(isCompletedScheduledTask({ status: 'completed', scheduledAt: '2026-09-24T00:00:00Z' }), true)
-  assert.equal(isCompletedScheduledTask({ status: 'DONE', scheduledAt: '2026-09-24T00:00:00Z' }), true)
   assert.equal(isCompletedScheduledTask({ status: 'completed', scheduledAt: undefined }), false)
-  assert.equal(isCompletedScheduledTask({ status: 'DONE', scheduledAt: undefined }), false)
   assert.equal(isCompletedScheduledTask({ status: 'scheduled', scheduledAt: '2026-09-24T00:00:00Z' }), false)
 
-  // DONE status must not be treated as schedulable or actionable overdue task
-  assert.equal(isSchedulableTask({ status: 'DONE' }), false)
+  // completed presentation status must not be treated as schedulable or actionable overdue task
   assert.equal(isSchedulableTask({ status: 'completed' }), false)
   assert.equal(isSchedulableTask({ status: 'pending' }), true)
-  assert.equal(isScheduledTaskPast({ status: 'DONE', scheduledAt: '2026-09-20T00:00:00Z', durationMinutes: 30 }), false)
   assert.equal(isScheduledTaskPast({ status: 'completed', scheduledAt: '2026-09-20T00:00:00Z', durationMinutes: 30 }), false)
 })
 

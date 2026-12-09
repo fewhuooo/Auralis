@@ -21,7 +21,8 @@ const {
   LocalConflictError,
   LocalRepository,
 } = await import('../src/services/localRepository.ts');
-const { createVersionedLocalSchema, LOCAL_SCHEMA_VERSION } = await import('../src/services/localSchema.ts');
+const { createVersionedLocalSchema } = await import('../src/services/localSchema.ts');
+const { LOCAL_CORE_SCHEMA_VERSION } = await import('../src/services/localCore.ts');
 const { serializeLocalSqlDatabase } = await import('../src/services/localSqlQueue.ts');
 const { LocalDatabaseRuntime } = await import('../src/services/localDatabaseRuntime.ts');
 const { runSyncCycle } = await import('../src/services/syncCycle.ts');
@@ -259,7 +260,7 @@ test('saveCursor persists the current local schema version', async () => {
     const row = sqlite.raw
       .prepare('SELECT schema_version FROM sync_metadata WHERE user_id = ? AND device_id = ?')
       .get('user-a', 'device-1');
-    assert.equal(row.schema_version, LOCAL_SCHEMA_VERSION);
+    assert.equal(row.schema_version, LOCAL_CORE_SCHEMA_VERSION);
   } finally {
     sqlite.close();
   }
@@ -299,15 +300,15 @@ test('PC SQLite startup retries failed schema initialization and initializes v17
     },
   };
 
-  const { getLocalAssetRepository, getLocalRepository, getLocalSqlDatabase } = await import('../src/services/localDb.ts');
+  const { getLocalAssetRepository, getLocalRepository, getScopedSqlDatabase } = await import('../src/services/localDb.ts');
   await assert.rejects(getLocalAssetRepository('user-a', 'device-1'), sqliteBusy);
-  assert.throws(getLocalSqlDatabase, /LOCAL_DATABASE_NOT_INITIALIZED/);
+  assert.throws(() => getScopedSqlDatabase('user-a', 'device-1'), /LOCAL_DATABASE_NOT_INITIALIZED/);
   const repository = await getLocalRepository('user-a', 'device-1');
   assert.equal(loads, 2);
   await repository.upsert('SUBJECT', 'current-1', { name: 'Active' }, { version: 1 });
 
   assert.equal((await repository.read('SUBJECT', 'current-1'))?.value.name, 'Active');
-  assert.equal((await sqlite.select('SELECT version FROM local_schema_migrations'))[0]?.version, LOCAL_SCHEMA_VERSION);
+  assert.equal((await sqlite.select('SELECT version FROM local_schema_migrations'))[0]?.version, LOCAL_CORE_SCHEMA_VERSION);
   assert.deepEqual(
     (await sqlite.select('SELECT subject_id, name FROM subjects')).map((row) => ({ ...row })),
     [{ subject_id: 'current-1', name: 'Active' }],

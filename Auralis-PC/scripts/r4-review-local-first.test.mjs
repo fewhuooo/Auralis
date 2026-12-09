@@ -64,9 +64,9 @@ async function seedUnknownCloudReviewFixture(suffix) {
   const { useAuthStore } = await import('../src/store/useAuthStore.ts')
   const { useReviewStore } = await import('../src/store/useReviewStore.ts')
   const { useStatsStore } = await import('../src/store/useStatsStore.ts')
-  const { localDb, getLocalRepository, getLocalSqlDatabase } = await import('../src/services/localDb.ts')
-  await localDb.init()
-  const sql = getLocalSqlDatabase()
+  const { localDb } = await import('../src/services/localDb.ts')
+  const { createLocalRepository } = await import('../src/services/localRepository.ts')
+  const sql = await localDb.init()
   const userId = `unknown-cloud-review-${suffix}`
   const deviceId = `unknown-cloud-device-${suffix}`
   const subjectId = `unknown-cloud-subject-${suffix}`
@@ -77,7 +77,7 @@ async function seedUnknownCloudReviewFixture(suffix) {
     content: 'Locally available body without imported ReviewState.',
     createdAt: '2026-10-09T00:00:00.000Z',
   }
-  const repository = await getLocalRepository(userId, deviceId)
+  const repository = createLocalRepository(userId, deviceId, { sql, schemaReady: Promise.resolve() })
   await repository.upsert('SUBJECT', subjectId, { id: subjectId, name: 'Unknown cloud state' }, { version: 1, syncStatus: 'synced' })
   await repository.upsert('KNOWLEDGE_BLOCK', block.id, block, { version: 7, syncStatus: 'synced' })
   const contentHash = Array.from(new Uint8Array(await globalThis.crypto.subtle.digest(
@@ -321,12 +321,11 @@ test('cold offline subject review state reads from local storage without HTTP', 
   const { useReviewStore } = await import('../src/store/useReviewStore.ts')
   const { useReviewApi } = await import('../src/api/useReviewApi.ts')
   const { useStatsStore } = await import('../src/store/useStatsStore.ts')
-  const { localDb, getLocalRepository, getLocalSqlDatabase } = await import('../src/services/localDb.ts')
+  const { localDb, getLocalRepository } = await import('../src/services/localDb.ts')
   const { LocalReviewService } = await import('../src/services/localReviewService.ts')
   const { ReviewRepository } = await import('../src/services/reviewRepository.ts')
 
-  await localDb.init()
-  const sql = getLocalSqlDatabase()
+  const sql = await localDb.init()
   const pinia = createPinia()
   setActivePinia(pinia)
   const auth = useAuthStore()
@@ -628,15 +627,15 @@ test('a persisted version-zero ReviewState is sent as present while an absent st
   const { createPinia, setActivePinia } = await import('pinia')
   const { useAuthStore } = await import('../src/store/useAuthStore.ts')
   const { useReviewStore } = await import('../src/store/useReviewStore.ts')
-  const { localDb, getLocalRepository, getLocalSqlDatabase } = await import('../src/services/localDb.ts')
+  const { localDb } = await import('../src/services/localDb.ts')
+  const { createLocalRepository } = await import('../src/services/localRepository.ts')
   const { ReviewRepository } = await import('../src/services/reviewRepository.ts')
-  await localDb.init()
-  const sql = getLocalSqlDatabase()
+  const sql = await localDb.init()
   const userId = 'review-state-presence-user'
   const deviceId = 'review-state-presence-device'
   const subjectId = 'review-state-presence-subject'
   const block = { id: 'review-state-presence-kb', subjectId, content: 'state v0 body', title: 'State v0' }
-  const repository = await getLocalRepository(userId, deviceId)
+  const repository = createLocalRepository(userId, deviceId, { sql, schemaReady: Promise.resolve() })
   await repository.upsert('SUBJECT', subjectId, { id: subjectId, name: 'Presence subject' }, { version: 1, syncStatus: 'synced' })
   await repository.upsert('KNOWLEDGE_BLOCK', block.id, block, { version: 4, syncStatus: 'synced' })
   const contentHash = Array.from(new Uint8Array(await globalThis.crypto.subtle.digest(
@@ -924,16 +923,16 @@ test('a stale subject round cannot commit after its KB moves to another active s
   const { createPinia, setActivePinia } = await import('pinia')
   const { useAuthStore } = await import('../src/store/useAuthStore.ts')
   const { useReviewStore } = await import('../src/store/useReviewStore.ts')
-  const { localDb, getLocalRepository, getLocalSqlDatabase } = await import('../src/services/localDb.ts')
+  const { localDb } = await import('../src/services/localDb.ts')
+  const { createLocalRepository } = await import('../src/services/localRepository.ts')
   const { ReviewRepository } = await import('../src/services/reviewRepository.ts')
-  await localDb.init()
-  const sql = getLocalSqlDatabase()
+  const sql = await localDb.init()
   const userId = 'subject-round-move-user'
   const deviceId = 'subject-round-move-device'
   const subjectA = { id: 'subject-round-move-a', name: 'Subject A' }
   const subjectB = { id: 'subject-round-move-b', name: 'Subject B' }
   const block = { id: 'subject-round-move-kb', subjectId: subjectA.id, content: 'unchanged moving body', title: 'Moving block' }
-  const repository = await getLocalRepository(userId, deviceId)
+  const repository = createLocalRepository(userId, deviceId, { sql, schemaReady: Promise.resolve() })
   await repository.upsert('SUBJECT', subjectA.id, subjectA, { version: 1, syncStatus: 'synced' })
   await repository.upsert('SUBJECT', subjectB.id, subjectB, { version: 1, syncStatus: 'synced' })
   await repository.upsert('KNOWLEDGE_BLOCK', block.id, block, { version: 1, syncStatus: 'synced' })
@@ -993,16 +992,16 @@ test('local reconfirm ends a card when the current local review history is incom
   const { useAuthStore } = await import('../src/store/useAuthStore.ts')
   const { useReviewStore } = await import('../src/store/useReviewStore.ts')
   const { useReviewApi } = await import('../src/api/useReviewApi.ts')
-  const { localDb, getLocalRepository, getLocalSqlDatabase } = await import('../src/services/localDb.ts')
+  const { localDb } = await import('../src/services/localDb.ts')
+  const { createLocalRepository } = await import('../src/services/localRepository.ts')
   const { ReviewRepository } = await import('../src/services/reviewRepository.ts')
-  await localDb.init()
-  const sql = getLocalSqlDatabase()
+  const sql = await localDb.init()
   const suffix = Date.now()
   const userId = `incomplete-local-reconfirm-user-${suffix}`
   const deviceId = `incomplete-local-reconfirm-device-${suffix}`
   const subjectId = `incomplete-local-reconfirm-subject-${suffix}`
   const block = { id: `incomplete-local-reconfirm-kb-${suffix}`, subjectId, content: 'Incomplete local history', title: 'Incomplete history' }
-  const repository = await getLocalRepository(userId, deviceId)
+  const repository = createLocalRepository(userId, deviceId, { sql, schemaReady: Promise.resolve() })
   await repository.upsert('SUBJECT', subjectId, { id: subjectId, name: 'Incomplete history' }, { version: 1, syncStatus: 'synced' })
   await repository.upsert('KNOWLEDGE_BLOCK', block.id, block, { version: 1, syncStatus: 'synced' })
   const contentHash = Array.from(new Uint8Array(await globalThis.crypto.subtle.digest(
@@ -2540,15 +2539,15 @@ test('A to B to A late review finally cannot clear the current generation in-fli
   const { createPinia, setActivePinia } = await import('pinia')
   const { useAuthStore } = await import('../src/store/useAuthStore.ts')
   const { useReviewStore } = await import('../src/store/useReviewStore.ts')
-  const { localDb, getLocalRepository, getLocalSqlDatabase } = await import('../src/services/localDb.ts')
+  const { localDb } = await import('../src/services/localDb.ts')
+  const { createLocalRepository } = await import('../src/services/localRepository.ts')
   const { LocalReviewService } = await import('../src/services/localReviewService.ts')
-  await localDb.init()
-  const sql = getLocalSqlDatabase()
+  const sql = await localDb.init()
   const userId = 'aba-user'
   const deviceId = 'aba-device'
   const subject = { id: 'aba-subject', name: 'ABA subject' }
   const block = { id: 'aba-kb', subjectId: subject.id, content: 'ABA review content', title: 'ABA block' }
-  const repository = await getLocalRepository(userId, deviceId)
+  const repository = createLocalRepository(userId, deviceId, { sql, schemaReady: Promise.resolve() })
   await repository.upsert('SUBJECT', subject.id, subject, { version: 1, syncStatus: 'synced' })
   await repository.upsert('KNOWLEDGE_BLOCK', block.id, block, { version: 1, syncStatus: 'synced' })
   const contentHash = Array.from(new Uint8Array(await globalThis.crypto.subtle.digest(
@@ -2681,16 +2680,16 @@ test('a durable local review wakes the current SyncStore scheduler and online re
   const { useAuthStore } = await import('../src/store/useAuthStore.ts')
   const { useReviewStore } = await import('../src/store/useReviewStore.ts')
   const { useSyncStore } = await import('../src/store/useSyncStore.ts')
-  const { localDb, getLocalRepository, getLocalSqlDatabase } = await import('../src/services/localDb.ts')
+  const { localDb } = await import('../src/services/localDb.ts')
+  const { createLocalRepository } = await import('../src/services/localRepository.ts')
   const { LocalReviewService } = await import('../src/services/localReviewService.ts')
-  await localDb.init()
-  const sql = getLocalSqlDatabase()
+  const sql = await localDb.init()
   const userId = 'wakeup-user'
   const deviceId = 'wakeup-device'
   const sessionId = 'wakeup-session'
   const subject = { id: 'wakeup-subject', name: 'Wakeup subject' }
   const block = { id: 'wakeup-kb', subjectId: subject.id, content: 'wake after durable review', title: 'Wakeup block' }
-  const repository = await getLocalRepository(userId, deviceId)
+  const repository = createLocalRepository(userId, deviceId, { sql, schemaReady: Promise.resolve() })
   await repository.upsert('SUBJECT', subject.id, subject, { version: 1, syncStatus: 'synced' })
   await repository.upsert('KNOWLEDGE_BLOCK', block.id, block, { version: 1, syncStatus: 'synced' })
   const contentHash = Array.from(new Uint8Array(await globalThis.crypto.subtle.digest(
@@ -2852,16 +2851,16 @@ test('force-ending a round clears only temporary Pinia state and keeps the durab
   const { createPinia, setActivePinia } = await import('pinia')
   const { useAuthStore } = await import('../src/store/useAuthStore.ts')
   const { useReviewStore } = await import('../src/store/useReviewStore.ts')
-  const { localDb, getLocalRepository, getLocalSqlDatabase } = await import('../src/services/localDb.ts')
+  const { localDb } = await import('../src/services/localDb.ts')
+  const { createLocalRepository } = await import('../src/services/localRepository.ts')
   const { LocalReviewService } = await import('../src/services/localReviewService.ts')
   const { ReviewRepository } = await import('../src/services/reviewRepository.ts')
-  await localDb.init()
-  const sql = getLocalSqlDatabase()
+  const sql = await localDb.init()
   const userId = 'force-end-review-user'
   const deviceId = 'force-end-review-device'
   const subjectId = 'force-end-review-subject'
   const block = { id: 'force-end-review-kb', subjectId, content: 'durable local review', title: 'Force end' }
-  const repository = await getLocalRepository(userId, deviceId)
+  const repository = createLocalRepository(userId, deviceId, { sql, schemaReady: Promise.resolve() })
   await repository.upsert('SUBJECT', subjectId, { id: subjectId, name: 'Force end' }, { version: 1, syncStatus: 'synced' })
   await repository.upsert('KNOWLEDGE_BLOCK', block.id, block, { version: 1, syncStatus: 'synced' })
   const contentHash = Array.from(new Uint8Array(await globalThis.crypto.subtle.digest(
@@ -2920,16 +2919,16 @@ test('force-ending during the local review commit preserves the completed atomic
   const { useReviewStore } = await import('../src/store/useReviewStore.ts')
   const { useSyncStore } = await import('../src/store/useSyncStore.ts')
   const { useStatsStore } = await import('../src/store/useStatsStore.ts')
-  const { localDb, getLocalRepository, getLocalSqlDatabase } = await import('../src/services/localDb.ts')
+  const { localDb } = await import('../src/services/localDb.ts')
+  const { createLocalRepository } = await import('../src/services/localRepository.ts')
   const { LocalReviewService } = await import('../src/services/localReviewService.ts')
   const { ReviewRepository } = await import('../src/services/reviewRepository.ts')
-  await localDb.init()
-  const sql = getLocalSqlDatabase()
+  const sql = await localDb.init()
   const userId = 'force-inflight-review-user'
   const deviceId = 'force-inflight-review-device'
   const subjectId = 'force-inflight-review-subject'
   const block = { id: 'force-inflight-review-kb', subjectId, content: 'atomic in-flight review', title: 'Force in flight' }
-  const repository = await getLocalRepository(userId, deviceId)
+  const repository = createLocalRepository(userId, deviceId, { sql, schemaReady: Promise.resolve() })
   await repository.upsert('SUBJECT', subjectId, { id: subjectId, name: 'Force in flight' }, { version: 1, syncStatus: 'synced' })
   await repository.upsert('KNOWLEDGE_BLOCK', block.id, block, { version: 1, syncStatus: 'synced' })
   const contentHash = Array.from(new Uint8Array(await globalThis.crypto.subtle.digest(
@@ -3038,16 +3037,16 @@ test('a failed local review commit during force end leaves no record, intent, or
   const { useAuthStore } = await import('../src/store/useAuthStore.ts')
   const { useReviewStore } = await import('../src/store/useReviewStore.ts')
   const { useSyncStore } = await import('../src/store/useSyncStore.ts')
-  const { localDb, getLocalRepository, getLocalSqlDatabase } = await import('../src/services/localDb.ts')
+  const { localDb } = await import('../src/services/localDb.ts')
+  const { createLocalRepository } = await import('../src/services/localRepository.ts')
   const { LocalReviewService } = await import('../src/services/localReviewService.ts')
   const { ReviewRepository } = await import('../src/services/reviewRepository.ts')
-  await localDb.init()
-  const sql = getLocalSqlDatabase()
+  const sql = await localDb.init()
   const userId = 'force-failed-review-user'
   const deviceId = 'force-failed-review-device'
   const subjectId = 'force-failed-review-subject'
   const block = { id: 'force-failed-review-kb', subjectId, content: 'failed atomic review', title: 'Force failure' }
-  const repository = await getLocalRepository(userId, deviceId)
+  const repository = createLocalRepository(userId, deviceId, { sql, schemaReady: Promise.resolve() })
   await repository.upsert('SUBJECT', subjectId, { id: subjectId, name: 'Force failure' }, { version: 1, syncStatus: 'synced' })
   await repository.upsert('KNOWLEDGE_BLOCK', block.id, block, { version: 1, syncStatus: 'synced' })
   const contentHash = Array.from(new Uint8Array(await globalThis.crypto.subtle.digest(

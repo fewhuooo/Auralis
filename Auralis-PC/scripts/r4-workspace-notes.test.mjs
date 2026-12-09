@@ -30,7 +30,7 @@ const { useWorkspaceNavStore } = await import('../src/store/useWorkspaceNavStore
 const { getLocalRepository } = await import('../src/services/localDb.ts')
 const { LocalRepository } = await import('../src/services/localRepository.ts')
 const { runSyncCycle } = await import('../src/services/syncCycle.ts')
-const { orderMutationsForPush } = await import('../src/services/syncOrdering.ts')
+const { orderMutationsForPush } = await import('../src/services/localCore.ts')
 
 let fixtureSeq = 0
 

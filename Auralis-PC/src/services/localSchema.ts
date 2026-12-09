@@ -1,7 +1,7 @@
 import type { DocumentJobPhase, DocumentProcessingJob, OcrCheckpointDiagnostic } from '@/types/documentProcessing'
 import { DOCUMENT_JOB_PHASES } from '@/types/documentProcessing'
 import type { DocumentCacheReceipt, LocalCacheReceipt } from '@/api/tauri'
-import { DOCUMENT_PAYLOAD_FORMAT, isDocumentCacheReceiptV1, isLocalCacheReceiptV1, MAX_PACKAGE_METADATA_CHARS } from '@/api/tauri'
+import { isDocumentCacheReceiptV1, isLocalCacheReceiptV1 } from '@/api/tauri'
 import {
   LOCAL_ASSET_STATES,
   LOCAL_ASSET_SYNC_PHASES,
@@ -19,10 +19,7 @@ import {
   type LocalParsedDocumentRecord,
 } from '@/types/localParsedDocument'
 import {
-  LOCAL_CORE_SCHEMA_SQL,
-  LOCAL_CORE_SCHEMA_VERSION,
   createStructuredLocalSchema,
-  mutationFromRow,
   type LocalMutationRow,
   type LocalReviewIntentRow,
   type LocalSqlDatabase,
@@ -145,14 +142,8 @@ export const PC_EXTENSION_SCHEMA_SQL: readonly string[] = [
     WHERE server_source_id IS NOT NULL AND server_ingestion_revision IS NOT NULL`,
 ]
 
-export const LOCAL_SCHEMA_VERSION = LOCAL_CORE_SCHEMA_VERSION
-export const VERSIONED_LOCAL_SCHEMA_SQL: readonly string[] = [
-  ...LOCAL_CORE_SCHEMA_SQL,
-  ...PC_EXTENSION_SCHEMA_SQL,
-]
 export const createVersionedLocalSchema = (db: LocalSqlDatabase): Promise<void> =>
   createStructuredLocalSchema(db, { extraStatements: PC_EXTENSION_SCHEMA_SQL })
-export { mutationFromRow }
 export type { LocalMutationRow, LocalReviewIntentRow, LocalSqlDatabase }
 
 export interface DocumentProcessingJobRow {
@@ -257,48 +248,14 @@ function parsePayload<T>(payload: string): T {
   }
 }
 
-/** Keep legacy receipts readable, but never promote partial metadata to v1. */
 export function sanitizeDocumentCacheReceipt(value: unknown): DocumentCacheReceipt | null {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
-  const candidate = value as Record<string, unknown>
-  const base: DocumentCacheReceipt = {
-    cacheId: typeof candidate.cacheId === 'string' ? candidate.cacheId : '',
-    envelopeVersion: 1,
-    chunkCount: Number(candidate.chunkCount ?? 0),
-    encryptedBytes: Number(candidate.encryptedBytes ?? 0),
-    plainTextSha256: typeof candidate.plainTextSha256 === 'string' ? candidate.plainTextSha256 : '',
-    payloadSha256: typeof candidate.payloadSha256 === 'string' ? candidate.payloadSha256 : '',
-    payloadBytes: Number(candidate.payloadBytes ?? 0),
-  }
-  const metadata = {
-    payloadFormat: candidate.payloadFormat,
-    sourceAssetSha256: candidate.sourceAssetSha256,
-    parserId: candidate.parserId,
-    parserVersion: candidate.parserVersion,
-    normalizationVersion: candidate.normalizationVersion,
-    ocrModelVersion: candidate.ocrModelVersion,
-  }
-  const bounded = (item: unknown): item is string => typeof item === 'string' && item.trim().length > 0 && item.length <= MAX_PACKAGE_METADATA_CHARS
-  const validGroup = metadata.payloadFormat === DOCUMENT_PAYLOAD_FORMAT
-    && typeof metadata.sourceAssetSha256 === 'string' && /^[a-f0-9]{64}$/i.test(metadata.sourceAssetSha256)
-    && bounded(metadata.parserId) && bounded(metadata.parserVersion) && bounded(metadata.normalizationVersion)
-    && (metadata.ocrModelVersion === null || bounded(metadata.ocrModelVersion))
-  if (!validGroup) return base
-  const normalized: DocumentCacheReceipt = {
-    ...base,
-    payloadFormat: DOCUMENT_PAYLOAD_FORMAT,
-    sourceAssetSha256: (metadata.sourceAssetSha256 as string).toLowerCase(),
-    parserId: metadata.parserId as string,
-    parserVersion: metadata.parserVersion as string,
-    normalizationVersion: metadata.normalizationVersion as string,
-    ocrModelVersion: metadata.ocrModelVersion as string | null,
-  }
-  return isDocumentCacheReceiptV1(normalized) ? normalized : base
+  return sanitizeParsedDocumentServerReceipt(value)
 }
 
 export function sanitizeParsedDocumentServerReceipt(value: unknown): DocumentCacheReceipt | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
   const candidate = value as Record<string, unknown>
+  if (candidate.envelopeVersion !== undefined && candidate.envelopeVersion !== 1) return null
   const normalized: DocumentCacheReceipt = {
     cacheId: typeof candidate.cacheId === 'string' ? candidate.cacheId.trim() : '',
     envelopeVersion: 1,
@@ -307,7 +264,9 @@ export function sanitizeParsedDocumentServerReceipt(value: unknown): DocumentCac
     plainTextSha256: typeof candidate.plainTextSha256 === 'string' ? candidate.plainTextSha256.trim().toLowerCase() : '',
     payloadSha256: typeof candidate.payloadSha256 === 'string' ? candidate.payloadSha256.trim().toLowerCase() : '',
     payloadBytes: typeof candidate.payloadBytes === 'number' && Number.isInteger(candidate.payloadBytes) ? candidate.payloadBytes : Number(candidate.payloadBytes ?? 0),
-    payloadFormat: typeof candidate.payloadFormat === 'string' ? (candidate.payloadFormat.trim() as 'parsed-document-v1') : DOCUMENT_PAYLOAD_FORMAT,
+    payloadFormat: typeof candidate.payloadFormat === 'string'
+      ? (candidate.payloadFormat.trim() as 'parsed-document-v1')
+      : ('' as 'parsed-document-v1'),
     sourceAssetSha256: typeof candidate.sourceAssetSha256 === 'string' ? candidate.sourceAssetSha256.trim().toLowerCase() : '',
     parserId: typeof candidate.parserId === 'string' ? candidate.parserId.trim() : '',
     parserVersion: typeof candidate.parserVersion === 'string' ? candidate.parserVersion.trim() : '',

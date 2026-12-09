@@ -30,7 +30,9 @@ const { createPinia, setActivePinia } = await import('pinia')
 const { useAuthStore } = await import('../src/store/useAuthStore.ts')
 const { usePomodoroStore } = await import('../src/store/usePomodoroStore.ts')
 const { useFocusSessionApi } = await import('../src/api/useFocusSessionApi.ts')
-const { getFocusSessionRepository, getLocalRepository } = await import('../src/services/localDb.ts')
+const { getFocusSessionRepository, getLocalRepository, localDb } = await import('../src/services/localDb.ts')
+const { FocusSessionRepository } = await import('../src/services/focusSessionRepository.ts')
+const { createLocalRepository } = await import('../src/services/localRepository.ts')
 const { getActivePcSessionRuntime } = await import('../src/services/sessionRuntime.ts')
 const { subscribeProjectionChange } = await import('../src/services/localProjectionEvents.ts')
 const runtimeModule = await import('../src/services/pomodoroSessionRuntime.ts').catch(() => null)
@@ -353,7 +355,10 @@ test('a delayed focus-session 401 after account switch cannot retry the outbox r
       'A focus-session data must not be retried under B')
     assert.equal(authStore.user?.id, userB)
     assert.equal(authStore.token, 'focus-token-b')
-    const repositoryA = await getFocusSessionRepository(userA, deviceA)
+    const repositoryA = new FocusSessionRepository(userA, deviceA, {
+      sql: await localDb.init(),
+      schemaReady: Promise.resolve(),
+    })
     assert.equal((await repositoryA.listPending()).length, 1,
       'the A outbox row must remain pending until A can retry it')
   } finally {
@@ -507,7 +512,10 @@ test('initialize during concurrent account switch finishes with the active accou
   const userB = 'focus-fence-b'
   const deviceB = 'focus-fence-dev-b'
 
-  const repoA = await getFocusSessionRepository(userA, deviceA)
+  const repoA = new FocusSessionRepository(userA, deviceA, {
+    sql: await localDb.init(),
+    schemaReady: Promise.resolve(),
+  })
   const repoB = await getFocusSessionRepository(userB, deviceB)
   await repoA.saveRuntime(runtimeModule.createPomodoroRuntime({ focusDurationSeconds: 45 * 60 }))
   await repoB.saveRuntime(runtimeModule.createPomodoroRuntime({ focusDurationSeconds: 15 * 60 }))
@@ -617,7 +625,10 @@ test('switching away from a running focus session clears live UI immediately and
   assert.equal(store.phaseDurationSeconds, 1500)
 
   await store.initialize()
-  const repoA = await getFocusSessionRepository(userA, deviceA)
+  const repoA = new FocusSessionRepository(userA, deviceA, {
+    sql: await localDb.init(),
+    schemaReady: Promise.resolve(),
+  })
   const sessionsA = await repoA.listSessions()
   assert.equal(sessionsA.length, 1)
   assert.equal(sessionsA[0].taskId, 'task-aa')
@@ -946,8 +957,9 @@ test('pullRemoteSessions syncs cross-device focus sessions (Option A), advances 
 test('tombstoneSubjectChildren detaches unpushed child task focus sessions while preserving synced deleted tasks', async () => {
   const userId = 'focus-cascade-owner'
   const deviceId = 'focus-cascade-device'
-  const focusRepo = await getFocusSessionRepository(userId, deviceId)
-  const localRepo = await getLocalRepository(userId, deviceId)
+  const focusSql = await localDb.init()
+  const focusRepo = new FocusSessionRepository(userId, deviceId, { sql: focusSql, schemaReady: Promise.resolve() })
+  const localRepo = createLocalRepository(userId, deviceId, { sql: focusSql, schemaReady: Promise.resolve() })
   const rt = runtimeModule.createPomodoroRuntime()
 
   const subjectId = 'subj-cascade-1'
@@ -1030,8 +1042,9 @@ test('flushPending detaches missing tasks on 404 when dead and reconciles 409 co
   setActivePinia(createPinia())
   const userId = 'focus-404-409-owner'
   const deviceId = 'focus-404-409-device'
-  const focusRepo = await getFocusSessionRepository(userId, deviceId)
-  const localRepo = await getLocalRepository(userId, deviceId)
+  const focusSql = await localDb.init()
+  const focusRepo = new FocusSessionRepository(userId, deviceId, { sql: focusSql, schemaReady: Promise.resolve() })
+  const localRepo = createLocalRepository(userId, deviceId, { sql: focusSql, schemaReady: Promise.resolve() })
   const rt = runtimeModule.createPomodoroRuntime()
 
   // Seed rejected TASK CREATE + synced tombstone + cursor so server 404 is treated as permanently dead.
@@ -1300,7 +1313,11 @@ test('start and paused break resume roll back SQLite runtime when scope changes 
   releaseSave.resolve()
 
   await assert.rejects(startPromise, /FOCUS_SESSION_SCOPE_CHANGED/)
-  const savedAfterStartAbort = await (await getFocusSessionRepository(userId, deviceId)).loadRuntime()
+  const focusRepoAfterStart = new FocusSessionRepository(userId, deviceId, {
+    sql: await localDb.init(),
+    schemaReady: Promise.resolve(),
+  })
+  const savedAfterStartAbort = await focusRepoAfterStart.loadRuntime()
   assert.equal(savedAfterStartAbort?.runStartedAtMs ?? null, null,
     'aborted start must roll back running timer so next login cannot fabricate a session')
   assert.equal(savedAfterStartAbort?.activeSession ?? null, null)
@@ -1315,7 +1332,10 @@ test('start and paused break resume roll back SQLite runtime when scope changes 
     activeSession: null,
     durations: { focusDurationSeconds: 1500, breakDurationSeconds: 300, longBreakDurationSeconds: 900 },
   }
-  await (await getFocusSessionRepository(userId, deviceId)).saveRuntime(pausedBreak)
+  await new FocusSessionRepository(userId, deviceId, {
+    sql: await localDb.init(),
+    schemaReady: Promise.resolve(),
+  }).saveRuntime(pausedBreak)
   authStore.setSession({
     user: { id: userId, email: `${userId}@example.test` },
     tokens: { accessToken: 'tok-rb-2', refreshToken: 'ref-rb-2' },
@@ -1333,7 +1353,10 @@ test('start and paused break resume roll back SQLite runtime when scope changes 
   authStore.clearSession()
   releaseSave.resolve()
   await resumePromise
-  const savedAfterBreakAbort = await (await getFocusSessionRepository(userId, deviceId)).loadRuntime()
+  const savedAfterBreakAbort = await new FocusSessionRepository(userId, deviceId, {
+    sql: await localDb.init(),
+    schemaReady: Promise.resolve(),
+  }).loadRuntime()
   assert.equal(savedAfterBreakAbort?.runStartedAtMs ?? null, null,
     'aborted break resume must restore paused break instead of leaving a running timer in SQLite')
 
@@ -1351,7 +1374,10 @@ test('start and paused break resume roll back SQLite runtime when scope changes 
     },
     durations: { focusDurationSeconds: 1500, breakDurationSeconds: 300, longBreakDurationSeconds: 900 },
   }
-  await (await getFocusSessionRepository(userId, deviceId)).saveRuntime(runningFocus)
+  await new FocusSessionRepository(userId, deviceId, {
+    sql: await localDb.init(),
+    schemaReady: Promise.resolve(),
+  }).saveRuntime(runningFocus)
   authStore.setSession({
     user: { id: userId, email: `${userId}@example.test` },
     tokens: { accessToken: 'tok-rb-3', refreshToken: 'ref-rb-3' },
@@ -1369,7 +1395,10 @@ test('start and paused break resume roll back SQLite runtime when scope changes 
   authStore.clearSession()
   releaseSave.resolve()
   await pausePromise
-  const savedAfterPause = await (await getFocusSessionRepository(userId, deviceId)).loadRuntime()
+  const savedAfterPause = await new FocusSessionRepository(userId, deviceId, {
+    sql: await localDb.init(),
+    schemaReady: Promise.resolve(),
+  }).loadRuntime()
   assert.equal(savedAfterPause?.runStartedAtMs ?? null, null,
     'pause mid-logout must not roll back to running')
 })

@@ -116,7 +116,6 @@ export interface Task {
   deletedAt: string | null
   subject: string
   startTime?: string
-  position?: string
   sync_status?: 'synced' | 'pending_create' | 'pending_update' | 'pending_delete' | 'conflict'
 }
 
@@ -136,7 +135,6 @@ export interface TaskInput {
   updatedAt?: string
   completedAt?: string
   subject?: string
-  position?: string
 }
 
 interface AuthScopeSnapshot {
@@ -260,7 +258,7 @@ function toTaskModel(input: TaskInput): TaskModel {
     dueAt: rawDueAt || undefined,
     durationMinutes: input.durationMinutes ?? 30,
     location: (input.location !== undefined ? trimTaskText(input.location) : '') || undefined,
-    sortKey: input.sortKey ?? input.position,
+    sortKey: input.sortKey,
     version: input.version ?? 0,
     ...(input.createdAt !== undefined ? { createdAt: input.createdAt } : {}),
     ...(input.updatedAt !== undefined ? { updatedAt: input.updatedAt } : {}),
@@ -274,7 +272,6 @@ function toPresentationTask(model: TaskModel, syncStatus: Task['sync_status'] = 
     ...model,
     status: taskStatusToPresentation(model.status, model.scheduledAt),
     startTime: timeForScheduledAt(model.scheduledAt),
-    position: model.sortKey,
     sync_status: syncStatus,
   }
   Object.defineProperty(task, 'subject', {
@@ -798,7 +795,7 @@ export const useTaskStore = defineStore('task', () => {
       title: input.title,
       description: input.description,
       location: input.location,
-      sortKey: input.sortKey ?? input.position,
+      sortKey: input.sortKey,
     }, false)
     const scope = captureAuthScope()
     return withScheduleMutation(async () => {

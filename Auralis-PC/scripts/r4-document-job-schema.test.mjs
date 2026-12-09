@@ -18,7 +18,8 @@ register(`data:text/javascript;base64,${Buffer.from(loaderCode).toString('base64
 
 const { createRawTestSqlite, createTestSqlDatabase } = await import('./helpers/sqliteTestAdapter.mjs')
 const { DocumentProcessingJobRepository } = await import('../src/services/localRepository.ts')
-const { createVersionedLocalSchema, LOCAL_SCHEMA_VERSION } = await import('../src/services/localSchema.ts')
+const { createVersionedLocalSchema } = await import('../src/services/localSchema.ts')
+const { LOCAL_CORE_SCHEMA_VERSION } = await import('../src/services/localCore.ts')
 
 test('createVersionedLocalSchema initializes local asset, document and overview sync schema', async () => {
   const sqlite = createRawTestSqlite()
@@ -28,7 +29,7 @@ test('createVersionedLocalSchema initializes local asset, document and overview 
     const table = sqlite.raw.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'document_processing_jobs'").get()
     assert.ok(table)
     const versions = sqlite.raw.prepare('SELECT version FROM local_schema_migrations ORDER BY version').all().map((row) => row.version)
-    assert.deepEqual(versions, [LOCAL_SCHEMA_VERSION])
+    assert.deepEqual(versions, [LOCAL_CORE_SCHEMA_VERSION])
     const columns = sqlite.raw.prepare('PRAGMA table_info(document_processing_jobs)').all().map((row) => row.name)
     assert.ok(columns.includes('payload_receipt_json'))
     assert.ok(sqlite.raw.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'ai_overview_cache'").get())
@@ -90,7 +91,7 @@ test('cache receipt metadata survives a SQL repository round trip', async () => 
   }
 })
 
-test('incomplete receipts remain legacy on SQL repository round trip', async () => {
+test('incomplete receipts are rejected cleanly on SQL repository round trip', async () => {
   const sqlite = await createTestSqlDatabase()
   try {
     const repository = new DocumentProcessingJobRepository('user-a', 'device-1', { sql: sqlite })
@@ -105,8 +106,7 @@ test('incomplete receipts remain legacy on SQL repository round trip', async () 
       },
     })
     const persisted = await repository.get('job-legacy-receipt')
-    assert.equal(persisted.payloadReceipt.payloadFormat, undefined)
-    assert.equal(persisted.payloadReceipt.sourceAssetSha256, undefined)
+    assert.equal(persisted.payloadReceipt, null)
   } finally {
     sqlite.close()
   }
@@ -149,6 +149,8 @@ test('removing a deleted Source job clears only its owner-scoped job rows and re
     const receipt = {
       cacheId: 'cache-1', envelopeVersion: 1, chunkCount: 1, encryptedBytes: 64,
       plainTextSha256: 'a'.repeat(64), payloadSha256: 'b'.repeat(64), payloadBytes: 48,
+      payloadFormat: 'parsed-document-v1', sourceAssetSha256: 'c'.repeat(64),
+      parserId: 'auralis-document-parser', parserVersion: '1.0.0', normalizationVersion: 'nfkc-lf-trim', ocrModelVersion: null,
     }
     await first.create({ jobId: 'delete-me', sourceId: 'source-1', ingestionRevision: 'revision-1' })
     await first.transition('delete-me', 'EXTRACTING')
@@ -213,7 +215,12 @@ test('server validation and indexing phases can retry local cache corruption', a
       if (phase === 'SERVER_INDEXING') await repository.transition(jobId, 'SERVER_INDEXING')
       const failed = await repository.transition(jobId, 'FAILED_LOCAL', {
         payloadCacheId: 'column-cache',
-        payloadReceipt: { cacheId: 'receipt-cache' },
+        payloadReceipt: {
+          cacheId: 'receipt-cache', envelopeVersion: 1, chunkCount: 1, encryptedBytes: 64,
+          plainTextSha256: 'a'.repeat(64), payloadSha256: 'b'.repeat(64), payloadBytes: 32,
+          payloadFormat: 'parsed-document-v1', sourceAssetSha256: 'c'.repeat(64),
+          parserId: 'auralis-document-parser', parserVersion: '1.0.0', normalizationVersion: 'nfkc-lf-trim', ocrModelVersion: null,
+        },
         errorCode: 'DOCUMENT_CACHE_OWNERSHIP_MISMATCH',
         errorDetail: 'Derived document cache ownership mismatch; receipt preserved',
       })

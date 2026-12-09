@@ -17,7 +17,8 @@ export async function resolve(specifier, context, nextResolve) {
 `
 register(`data:text/javascript;base64,${Buffer.from(loaderCode).toString('base64')}`, import.meta.url)
 
-const { createVersionedLocalSchema, LOCAL_SCHEMA_VERSION } = await import('../src/services/localSchema.ts')
+const { createVersionedLocalSchema } = await import('../src/services/localSchema.ts')
+const { LOCAL_CORE_SCHEMA_VERSION } = await import('../src/services/localCore.ts')
 
 class TemporarySqlite {
   constructor() {
@@ -40,7 +41,7 @@ class TemporarySqlite {
 test('clean database initializes to schema v17 with the local asset tables', async () => {
   const sqlite = new TemporarySqlite()
   try {
-    assert.equal(LOCAL_SCHEMA_VERSION, 17, 'LOCAL_SCHEMA_VERSION must be 17')
+    assert.equal(LOCAL_CORE_SCHEMA_VERSION, 17, 'LOCAL_CORE_SCHEMA_VERSION must be 17')
     await createVersionedLocalSchema(sqlite)
 
     const tableNames = sqlite.database.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((r) => r.name)
@@ -49,7 +50,7 @@ test('clean database initializes to schema v17 with the local asset tables', asy
     assert.ok(tableNames.includes('local_source_drafts'), 'local_source_drafts table must exist')
 
     const versions = sqlite.database.prepare('SELECT version FROM local_schema_migrations ORDER BY version').all().map((r) => r.version)
-    assert.deepEqual(versions, [LOCAL_SCHEMA_VERSION])
+    assert.deepEqual(versions, [LOCAL_CORE_SCHEMA_VERSION])
   } finally {
     sqlite.close()
   }
@@ -77,7 +78,7 @@ test('schema initialization is repeatable and idempotent', async () => {
     await createVersionedLocalSchema(sqlite)
 
     const versions = sqlite.database.prepare('SELECT version FROM local_schema_migrations ORDER BY version').all().map((r) => r.version)
-    assert.deepEqual(versions, [LOCAL_SCHEMA_VERSION])
+    assert.deepEqual(versions, [LOCAL_CORE_SCHEMA_VERSION])
   } finally {
     sqlite.close()
   }

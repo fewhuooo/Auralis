@@ -242,15 +242,15 @@ async function seedKnowledgeBlock(userId, deviceId, subjectId, blockId, title) {
 }
 
 async function seedLocalReviewSubject(authStore, reviewStore, subjectId, blocks) {
-  const { localDb, getLocalRepository, getLocalSqlDatabase } = await import('../src/services/localDb.ts')
+  const { localDb, getLocalRepository } = await import('../src/services/localDb.ts')
   const { LocalReviewService } = await import('../src/services/localReviewService.ts')
-  await localDb.init()
+  const sql = await localDb.init()
   const repository = await getLocalRepository(authStore.user.id, authStore.serverDeviceId)
   const contentHashes = {}
   await repository.upsert('SUBJECT', subjectId, {
     id: subjectId, name: 'Subject ' + subjectId, description: '', iconKey: 'book',
   }, { version: 1, syncStatus: 'synced' })
-  const localReviewService = new LocalReviewService(getLocalSqlDatabase(), repository)
+  const localReviewService = new LocalReviewService(sql, repository)
   for (const block of blocks) {
     const version = block.version ?? 1
     const value = {
@@ -289,8 +289,8 @@ async function seedLocalReviewSubject(authStore, reviewStore, subjectId, blocks)
 }
 
 async function inspectLocalReview(authStore, _repository, knowledgeBlockId) {
-  const { getLocalSqlDatabase } = await import('../src/services/localDb.ts')
-  const reviews = new ReviewRepository(getLocalSqlDatabase())
+  const { localDb } = await import('../src/services/localDb.ts')
+  const reviews = new ReviewRepository(await localDb.init())
   return {
     record: await reviews.getReviewRecord(authStore.user.id, authStore.serverDeviceId, knowledgeBlockId),
     pending: await reviews.getPendingIntents(authStore.user.id, authStore.serverDeviceId, knowledgeBlockId),
@@ -435,15 +435,14 @@ test('review state loading reads all local subject blocks without paging the rem
 })
 
 test('a corrupt local review store fails closed instead of exposing an empty complete state set', async () => {
-  const { localDb, getLocalRepository, getLocalSqlDatabase } = await import('../src/services/localDb.ts')
-  await localDb.init()
+  const { localDb, getLocalRepository } = await import('../src/services/localDb.ts')
+  const sql = await localDb.init()
   const { authStore, reviewStore } = fixture('review-corrupt-state-user')
   const subjectId = 'review-corrupt-state-subject'
   const blockId = 'review-corrupt-state-kb'
   const repository = await getLocalRepository(authStore.user.id, authStore.serverDeviceId)
   await repository.upsert('SUBJECT', subjectId, { id: subjectId, name: 'Local subject' }, { version: 1, syncStatus: 'synced' })
   await repository.upsert('KNOWLEDGE_BLOCK', blockId, { id: blockId, subjectId, content: 'Body' }, { version: 1, syncStatus: 'synced' })
-  const sql = getLocalSqlDatabase()
   const corruptedAnchor = JSON.stringify({ invalid: true })
   await sql.execute(
     `INSERT INTO review_states (
@@ -468,9 +467,9 @@ test('a corrupt local review store fails closed instead of exposing an empty com
 })
 
 test('local state refresh reads a durable lifecycle result and leaves the active round intact', async () => {
-  const { localDb, getLocalRepository, getLocalSqlDatabase } = await import('../src/services/localDb.ts')
+  const { localDb, getLocalRepository } = await import('../src/services/localDb.ts')
   const { LocalReviewService } = await import('../src/services/localReviewService.ts')
-  await localDb.init()
+  const sql = await localDb.init()
   const { authStore, reviewStore } = fixture('review-refresh-user')
   const subjectId = 'review-refresh-subject'
   const block = { id: 'review-refresh-kb', subjectId, title: 'Refresh block', content: 'refresh body' }
@@ -483,7 +482,7 @@ test('local state refresh reads a durable lifecycle result and leaves the active
     subjectId, knowledgeBlocks: [{ id: block.id, version: 1 }], groupSize: 5,
   })
   const hash = createHash('sha256').update(block.content).digest('hex')
-  await new LocalReviewService(getLocalSqlDatabase(), repository).executeCommand(
+  await new LocalReviewService(sql, repository).executeCommand(
     authStore.user.id, authStore.serverDeviceId, block.id, 'review-refresh-learning', 'LEARNING_COMPLETED', null,
     '2026-10-09T03:00:00.000000Z', 0, hash, {
       clientCommandId: 'review-refresh-learning', knowledgeBlockId: block.id, knowledgeBlockVersion: 1,
@@ -495,7 +494,7 @@ test('local state refresh reads a durable lifecycle result and leaves the active
 
   assert.equal(states[0].needsLearning, false)
   assert.equal(states[0].version, 0, 'local commands preserve the canonical server version until sync acknowledges them')
-  const persisted = await new ReviewRepository(getLocalSqlDatabase()).getReviewRecord(
+  const persisted = await new ReviewRepository(sql).getReviewRecord(
     authStore.user.id, authStore.serverDeviceId, block.id,
   )
   assert.equal(persisted?.localRevision, 1)
@@ -829,9 +828,13 @@ test('a delayed A subject deletion cannot clear the same subject round after B s
   subjectStore.subjects = [subjectModel(subjectId)]
   await reviewStore.loadSubjectStates(subjectId)
   reviewStore.startLifecycleRound({ subjectId, knowledgeBlocks: [{ id: blockA, version: 1 }], groupSize: 5 })
-  const { localDb, getLocalRepository } = await import('../src/services/localDb.ts')
-  await localDb.init()
-  const repositoryB = await getLocalRepository('review-delete-user-b', 'user-b-device')
+  const { localDb } = await import('../src/services/localDb.ts')
+  const { createLocalRepository } = await import('../src/services/localRepository.ts')
+  const sqlB = await localDb.init()
+  const repositoryB = createLocalRepository('review-delete-user-b', 'user-b-device', {
+    sql: sqlB,
+    schemaReady: Promise.resolve(),
+  })
   await repositoryB.upsert('SUBJECT', subjectId, {
     id: subjectId, name: 'Subject B', description: '', iconKey: 'book',
   }, { version: 1, syncStatus: 'synced' })
@@ -1721,8 +1724,8 @@ test('lifecycle retry preserves the exact local command and late A responses can
   await assert.rejects(lateRequest)
   assert.deepEqual(reviewStore.lifecycleRoundsBySubjectId, {})
   assert.deepEqual(reviewStore.subjectStatesBySubjectId, {})
-  const { getLocalSqlDatabase } = await import('../src/services/localDb.ts')
-  const persisted = new ReviewRepository(getLocalSqlDatabase())
+  const { localDb } = await import('../src/services/localDb.ts')
+  const persisted = new ReviewRepository(await localDb.init())
   const localAfterSwitch = await persisted.getReviewRecord('lifecycle-user-a', 'lifecycle-user-a-device', otherBlock)
   assert.equal(localAfterSwitch.history[0].clientCommandId, dispatched.args[3])
   assert.equal(localAfterSwitch.state.pendingReviewId, localAfterSwitch.history[0].reviewId)
@@ -1752,13 +1755,14 @@ test('a stale local command response cannot roll back newer lifecycle state or c
   }
   const oldRequest = reviewStore.selectLifecycleRating(subjectId, 'GOOD', baseline.contentHashes[blockId])
   const localCommit = await responseReady
-  const { getLocalSqlDatabase, getLocalRepository } = await import('../src/services/localDb.ts')
+  const { localDb, getLocalRepository } = await import('../src/services/localDb.ts')
+  const sql = await localDb.init()
   const localRepository = await getLocalRepository(authStore.user.id, authStore.serverDeviceId)
-  const reviewRepository = new ReviewRepository(getLocalSqlDatabase())
+  const reviewRepository = new ReviewRepository(sql)
   await reviewRepository.updateIntentStatus(
-    getLocalSqlDatabase(), authStore.user.id, authStore.serverDeviceId, localCommit.args[3], 'applied',
+    sql, authStore.user.id, authStore.serverDeviceId, localCommit.args[3], 'applied',
   )
-  const localReviewService = new LocalReviewService(getLocalSqlDatabase(), localRepository)
+  const localReviewService = new LocalReviewService(sql, localRepository)
   const newerState = stateView(blockId, new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(), 3, {
     knowledgeBlockVersion: 1,
     contentHash: baseline.contentHashes[blockId],
@@ -1799,17 +1803,18 @@ test('reconfirmation clears a local confirmation when persisted state carries an
   await reviewStore.loadSubjectStates(subjectId)
   const round = reviewStore.startLifecycleRound({ subjectId, knowledgeBlocks: [{ id: blockId, version: 1 }], groupSize: 5 })
   await reviewStore.selectLifecycleRating(subjectId, 'GOOD', contentHashes[blockId])
-  const { getLocalSqlDatabase, getLocalRepository } = await import('../src/services/localDb.ts')
+  const { localDb, getLocalRepository } = await import('../src/services/localDb.ts')
+  const sql = await localDb.init()
   const localRepository = await getLocalRepository(authStore.user.id, authStore.serverDeviceId)
-  const reviewRepository = new ReviewRepository(getLocalSqlDatabase())
+  const reviewRepository = new ReviewRepository(sql)
   const selected = (await reviewRepository.getPendingIntents(authStore.user.id, authStore.serverDeviceId, blockId))[0]
-  await reviewRepository.updateIntentStatus(getLocalSqlDatabase(), authStore.user.id, authStore.serverDeviceId, selected.clientCommandId, 'applied')
+  await reviewRepository.updateIntentStatus(sql, authStore.user.id, authStore.serverDeviceId, selected.clientCommandId, 'applied')
   LocalReviewService.prototype.executeCommand = async () => {
     throw new ApiProblemError({ title: 'Version conflict', detail: 'state changed on another device', status: 409, code: 'RESOURCE_VERSION_CONFLICT' })
   }
   await assert.rejects(reviewStore.confirmLifecycleReview(subjectId, contentHashes[blockId]),
     (error) => error instanceof ApiProblemError && error.problem.code === 'RESOURCE_VERSION_CONFLICT')
-  const localService = new LocalReviewService(getLocalSqlDatabase(), localRepository)
+  const localService = new LocalReviewService(sql, localRepository)
   const otherReviewId = 'review-from-another-device'
   const state = stateView(blockId, new Date(Date.now() + 86400000).toISOString(), 3, {
     knowledgeBlockVersion: 1, contentHash: contentHashes[blockId], lastReviewId: otherReviewId, pendingReviewId: otherReviewId,
@@ -1838,9 +1843,10 @@ test('reconfirmation accepts locally persisted same-review progress after a lost
   const round = reviewStore.startLifecycleRound({ subjectId, knowledgeBlocks: [{ id: blockId, version: 1 }], groupSize: 5 })
   await reviewStore.selectLifecycleRating(subjectId, 'GOOD', contentHashes[blockId])
   const selected = (await inspectLocalReview(authStore, repository, blockId)).pending[0]
-  const { getLocalSqlDatabase } = await import('../src/services/localDb.ts')
-  const reviewRepository = new ReviewRepository(getLocalSqlDatabase())
-  await reviewRepository.updateIntentStatus(getLocalSqlDatabase(), authStore.user.id, authStore.serverDeviceId, selected.clientCommandId, 'applied')
+  const { localDb } = await import('../src/services/localDb.ts')
+  const sql = await localDb.init()
+  const reviewRepository = new ReviewRepository(sql)
+  await reviewRepository.updateIntentStatus(sql, authStore.user.id, authStore.serverDeviceId, selected.clientCommandId, 'applied')
   const originalExecute = LocalReviewService.prototype.executeCommand
   LocalReviewService.prototype.executeCommand = async function (...args) {
     const response = await originalExecute.apply(this, args)
@@ -1885,8 +1891,8 @@ test('reconfirmation discards a pending local command when imported text qualifi
   await localRepository.upsert('KNOWLEDGE_BLOCK', blockId, {
     id: blockId, subjectId, title: 'Updated block', content: updatedContent, version: 2,
   }, { version: 2, syncStatus: 'synced' })
-  const { getLocalSqlDatabase } = await import('../src/services/localDb.ts')
-  const localService = new LocalReviewService(getLocalSqlDatabase(), localRepository)
+  const { localDb } = await import('../src/services/localDb.ts')
+  const localService = new LocalReviewService(await localDb.init(), localRepository)
   assert.equal(await localService.importLifecycleHistory(authStore.user.id, authStore.serverDeviceId, blockId, {
     knowledgeBlockId: blockId, knowledgeBlockVersion: 2, protocolVersion: 2,
     state: stateView(blockId, new Date(Date.now() + 86400000).toISOString(), 3, {
@@ -1922,13 +1928,14 @@ test('reconfirmation consults persisted lifecycle history when a concurrent upda
   }
   await assert.rejects(reviewStore.selectLifecycleRating(subjectId, 'GOOD', baseline.contentHashes[blockId]),
     (error) => error instanceof ApiProblemError && error.problem.code === 'RESOURCE_VERSION_CONFLICT')
-  const { getLocalSqlDatabase, getLocalRepository } = await import('../src/services/localDb.ts')
+  const { localDb, getLocalRepository } = await import('../src/services/localDb.ts')
+  const sql = await localDb.init()
   const localRepository = await getLocalRepository(authStore.user.id, authStore.serverDeviceId)
-  const reviewRepository = new ReviewRepository(getLocalSqlDatabase())
+  const reviewRepository = new ReviewRepository(sql)
   const selectedRecord = await reviewRepository.getReviewRecord(authStore.user.id, authStore.serverDeviceId, blockId)
   const selectedIntent = (await reviewRepository.getPendingIntents(authStore.user.id, authStore.serverDeviceId, blockId))[0]
-  await reviewRepository.updateIntentStatus(getLocalSqlDatabase(), authStore.user.id, authStore.serverDeviceId, selectedIntent.clientCommandId, 'applied')
-  const localService = new LocalReviewService(getLocalSqlDatabase(), localRepository)
+  await reviewRepository.updateIntentStatus(sql, authStore.user.id, authStore.serverDeviceId, selectedIntent.clientCommandId, 'applied')
+  const localService = new LocalReviewService(sql, localRepository)
   const advancedState = stateView(blockId, new Date(Date.now() + 86400000).toISOString(), 3, {
     knowledgeBlockVersion: 1, contentHash: baseline.contentHashes[blockId], lastReviewId: null, pendingReviewId: null,
   })

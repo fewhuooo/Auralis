@@ -1073,7 +1073,9 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
 
 test('useAssetStore.upload rolls back native asset and skips enqueueSyncJob & repo.upsert when reset epoch or auth changes mid-import (A14)', async () => {
   const loader = registerTsHooks()
-  const { getLocalAssetRepository, getLocalRepository } = await import('../src/services/localDb.ts')
+  const { getLocalAssetRepository, getLocalRepository, localDb } = await import('../src/services/localDb.ts')
+  const { LocalAssetRepository } = await import('../src/services/localAssetRepository.ts')
+  const { createLocalRepository } = await import('../src/services/localRepository.ts')
   const { LocalAssetService } = await import('../src/services/localAssetService.ts')
   const { useAuthStore } = await import('../src/store/useAuthStore.ts')
   const { useAssetStore } = await import('../src/store/useAssetStore.ts')
@@ -1148,8 +1150,15 @@ test('useAssetStore.upload rolls back native asset and skips enqueueSyncJob & re
     const fileB = new File(['auth fence bytes'], 'auth-fence.pdf', { type: 'application/pdf' })
     await assert.rejects(() => assetStore.upload(fileB), /ASSET_IDENTITY_CHANGED/)
     assert.equal(rolledBackIds.length, 2)
-    const postLogoutAssetRepo = await getLocalAssetRepository('asset-fence-user', 'asset-fence-device')
-    const postLogoutRepo = await getLocalRepository('asset-fence-user', 'asset-fence-device')
+    const sql = await localDb.init()
+    const postLogoutAssetRepo = new LocalAssetRepository('asset-fence-user', 'asset-fence-device', {
+      sql,
+      schemaReady: Promise.resolve(),
+    })
+    const postLogoutRepo = createLocalRepository('asset-fence-user', 'asset-fence-device', {
+      sql,
+      schemaReady: Promise.resolve(),
+    })
     assert.equal(await postLogoutAssetRepo.getAssetFile(rolledBackIds[1]), null)
     assert.equal(await postLogoutRepo.read('ASSET', rolledBackIds[1]), null)
   } finally {

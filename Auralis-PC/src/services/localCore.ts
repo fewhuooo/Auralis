@@ -64,7 +64,6 @@ export {
   isStructuredResourceType,
   latestChangesByResource,
   listStructuredResources,
-  mutationFromRow,
   normalizeCursor,
   normalizeIsoTimestamp,
   normalizeSyncChange,

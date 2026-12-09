@@ -1041,7 +1041,7 @@ test('useSubjectStore removes chat localStorage subject mapping even when useCha
 })
 
 test('tombstoneSubjectChildren queues TASK DELETE when a synced standalone task was moved locally into the deleted subject before sync (T-F3)', async () => {
-  const { orderMutationsForPush } = await import('../src/services/syncOrdering.ts')
+  const { orderMutationsForPush } = await import('../src/services/localCore.ts')
   const sql = await createTestSqlDatabase()
   try {
     const repo = new LocalRepository('user-t-f3', 'dev-t-f3', { sql, now: () => now })

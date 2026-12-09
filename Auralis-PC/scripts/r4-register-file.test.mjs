@@ -97,7 +97,7 @@ test('PC list loaders return local data before refreshing from the network', asy
   assert.doesNotMatch(sourceLoad, /await useSourceApi\.list/)
 
   assert.doesNotMatch(knowledgeStore, /async function refreshBlocks/)
-  assert.match(knowledgeLoad, /const local = await loadLocalBlocks\(_subject, subjectId\)[\s\S]*requestBackgroundSync\('read'\)[\s\S]*return local/)
+  assert.match(knowledgeLoad, /const local = await loadLocalBlocks\(subjectId\)[\s\S]*requestBackgroundSync\('read'\)[\s\S]*return local/)
   assert.match(knowledgeHydration, /const local = await readLocalBlocks\(\)[\s\S]*recentBlocks\.value = local[\s\S]*return subjectId \? local\.filter/)
   assert.match(knowledgeRead, /const repo = await repository\(\)[\s\S]*repo\.list<KnowledgeBlockView>\('KNOWLEDGE_BLOCK'/)
   assert.doesNotMatch(knowledgeLoad, /await useKnowledgeApi\.list/)

@@ -202,10 +202,7 @@ export const useAssetStore = defineStore('asset', () => {
       })
 
       if (!isUploadStillValid()) throw new Error('ASSET_IDENTITY_CHANGED')
-      const model = Object.assign(mapAssetView(syntheticView), {
-        originalName: file.name,
-        uploadStatus: syntheticView.uploadStatus,
-      })
+      const model = mapAssetView(syntheticView)
       assets.value = [model, ...assets.value.filter((item) => item.id !== model.id)]
       pendingUploads.value = pendingUploads.value.filter((item) => item.clientUploadId !== clientUploadId)
       reportProgress(100, '本地导入完成')
@@ -324,11 +321,18 @@ export const useAssetStore = defineStore('asset', () => {
     assetId: string,
     scope?: { userId: string; serverDeviceId: string },
   ): Promise<boolean> {
+    const generation = authStore.loginGeneration
     const userId = scope?.userId ?? authStore.user?.id
     const serverDeviceId = scope?.serverDeviceId ?? authStore.serverDeviceId
-    if (!userId || !serverDeviceId || !assetId.trim()) return false
+    const isScopeValid = () =>
+      authStore.isAuthenticated
+      && authStore.loginGeneration === generation
+      && authStore.user?.id === userId
+      && authStore.serverDeviceId === serverDeviceId
+    if (!userId || !serverDeviceId || !assetId.trim() || !isScopeValid()) return false
 
     const localAssetRepo = await getLocalAssetRepository(userId, serverDeviceId)
+    if (!isScopeValid()) return false
     const assetService = getOrCreateLocalAssetService(localAssetRepo)
     let result: { deleted: boolean; reason?: string }
     try {
@@ -339,10 +343,12 @@ export const useAssetStore = defineStore('asset', () => {
       }
       throw error
     }
-    if (!result.deleted) return false
+    if (!result.deleted || !isScopeValid()) return false
 
     const repo = await getLocalRepository(userId, serverDeviceId)
+    if (!isScopeValid()) return false
     const existing = await repo.read('ASSET', assetId)
+    if (!isScopeValid()) return false
     if (existing && !existing.deletedAt) {
       await repo.tombstone('ASSET', assetId, {
         version: existing.version,
@@ -350,7 +356,7 @@ export const useAssetStore = defineStore('asset', () => {
         syncStatus: 'synced',
       })
     }
-    if (authStore.user?.id === userId && authStore.serverDeviceId === serverDeviceId) {
+    if (isScopeValid()) {
       assets.value = assets.value.filter((asset) => asset.id !== assetId)
     }
     return true

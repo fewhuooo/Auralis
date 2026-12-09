@@ -64,11 +64,10 @@ test('completed tasks without a deadline or schedule belong in the completed Ass
   const groups = getTasksForAssetGroups([
     task({ id: 'pending-unassigned', status: 'pending' }),
     task({ id: 'completed-unassigned', status: 'completed' }),
-    task({ id: 'canonical-done-unassigned', status: 'DONE' }),
   ])
 
   assert.deepEqual(groups.unassigned.map((item) => item.id), ['pending-unassigned'])
-  assert.deepEqual(groups.completed.map((item) => item.id), ['completed-unassigned', 'canonical-done-unassigned'])
+  assert.deepEqual(groups.completed.map((item) => item.id), ['completed-unassigned'])
 })
 
 test('local and pulled DONE projections become checked presentation tasks and completed Asset entries', async () => {
@@ -122,7 +121,6 @@ test('ended scheduled completions cannot be toggled back to active but unfinishe
   const endedCompleted = task({ status: 'completed', scheduledAt: '2026-09-25T09:00:00.000Z', durationMinutes: 30 })
   assert.equal(isScheduledTaskPast(endedCompleted, now), false, 'auto-completion eligibility is false after the task is complete')
   assert.equal(isScheduledCompletionLocked(endedCompleted, now), true, 'the end-time lock must still cover an already completed task')
-  assert.equal(isScheduledCompletionLocked(task({ status: 'DONE', scheduledAt: '2026-09-25T09:00:00.000Z', durationMinutes: 30 }), now), true)
   assert.equal(isScheduledCompletionLocked(task({ status: 'scheduled', scheduledAt: '2026-09-25T09:00:00.000Z', durationMinutes: 30 }), now), false)
   assert.equal(isScheduledCompletionLocked(task({ status: 'completed', scheduledAt: '2026-09-25T09:45:00.000Z', durationMinutes: 30 }), now), false)
   assert.equal(isScheduledCompletionLocked(task({ status: 'completed' }), now), false)

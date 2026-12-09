@@ -1,21 +1,19 @@
 import request from './request'
 import type { SyncRequestScopeTicket, SyncScopedAxiosRequestConfig } from './request'
-import type { LocalMutation } from '@/types/api'
 import {
   fetchPaginatedSnapshot,
   normalizeSyncPullResponse,
   normalizeSyncPushResponse,
   normalizeSyncSnapshotPageResponse,
   toSyncMutationRequest,
+  type LocalMutation,
+  type SyncPullQuery,
+  type SyncPullResponse,
+  type SyncPushResponse,
+  type SyncSnapshotPageQuery,
+  type SyncSnapshotPageResponse,
+  type SyncSnapshotResponse,
 } from '@/services/localCore'
-import type {
-  SyncPullQuery,
-  SyncPullResponse,
-  SyncPushResponse,
-  SyncSnapshotPageQuery,
-  SyncSnapshotPageResponse,
-  SyncSnapshotResponse,
-} from '@/types/sync'
 
 export const useSyncApi = {
   async pullChanges(input: SyncPullQuery = {}, scope?: SyncRequestScopeTicket): Promise<SyncPullResponse> {

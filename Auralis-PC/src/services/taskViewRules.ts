@@ -11,7 +11,6 @@ export interface AssetTaskGroups {
 type TaskStatusFields = Pick<Task, 'status' | 'dueAt' | 'scheduledAt' | 'durationMinutes'>
 
 export function isCompletedTask(task: Pick<Task, 'status'>): boolean {
-  if ((task.status as any) === 'DONE') return true
   return task.status === 'completed'
 }
 
@@ -23,7 +22,6 @@ export function taskStatusToPresentation(status: 'TODO' | 'IN_PROGRESS' | 'DONE'
 }
 
 export function isCompletedScheduledTask(task: TaskStatusFields): boolean {
-  if ((task.status as any) === 'DONE') return Boolean(task.scheduledAt)
   return task.status === 'completed' && Boolean(task.scheduledAt)
 }
 

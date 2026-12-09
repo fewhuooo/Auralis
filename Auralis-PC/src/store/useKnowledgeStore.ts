@@ -68,12 +68,12 @@ export const useKnowledgeStore = defineStore('knowledge', () => {
       })
   }
 
-  async function fetchBlocks(_subject?: string, subjectId?: string): Promise<KnowledgeBlockModel[]> {
+  async function fetchBlocks(subjectId?: string): Promise<KnowledgeBlockModel[]> {
     const generation = authStore.loginGeneration
     isLoading.value = true
     lastError.value = null
     try {
-      const local = await loadLocalBlocks(_subject, subjectId)
+      const local = await loadLocalBlocks(subjectId)
       if (authStore.loginGeneration !== generation) return []
       useSyncStore().requestBackgroundSync('read')
       return local
@@ -82,7 +82,7 @@ export const useKnowledgeStore = defineStore('knowledge', () => {
     }
   }
 
-  async function loadLocalBlocks(_subject?: string, subjectId?: string): Promise<KnowledgeBlockModel[]> {
+  async function loadLocalBlocks(subjectId?: string): Promise<KnowledgeBlockModel[]> {
     const generation = authStore.loginGeneration
     const sequence = ++blockLoadSequence
     const run = (async (): Promise<KnowledgeBlockModel[]> => {
@@ -210,6 +210,7 @@ export const useKnowledgeStore = defineStore('knowledge', () => {
       deletedAt: undefined,
     }
     const repo = await repository()
+    if (!authStore.isAuthenticated || generation !== authStore.loginGeneration) return id
     await repo.commitMutation({
       resourceType: 'KNOWLEDGE_BLOCK', resourceId: id, value: localView, version: 0, deletedAt: null,
       mutation: createStableMutation({
@@ -238,6 +239,7 @@ export const useKnowledgeStore = defineStore('knowledge', () => {
       content,
     }
     const repo = await repository()
+    if (!authStore.isAuthenticated || generation !== authStore.loginGeneration) return
     const localView: KnowledgeBlockView = {
       ...payload,
       id: block.id,
@@ -267,6 +269,7 @@ export const useKnowledgeStore = defineStore('knowledge', () => {
     const generation = authStore.loginGeneration
     const repo = await repository()
     const existing = await repo.read<KnowledgeBlockView>('KNOWLEDGE_BLOCK', id)
+    if (!authStore.isAuthenticated || generation !== authStore.loginGeneration) return
     if (!existing || existing.deletedAt || existing.version !== expectedVersion) {
       throw new LocalConflictError(existing, '知识块已删除或版本已变化。')
     }

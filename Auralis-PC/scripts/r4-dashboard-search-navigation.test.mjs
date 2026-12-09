@@ -378,7 +378,7 @@ test('the Dashboard detail copies raw text or reports an unsuccessful write', as
   }
 })
 
-test('useKnowledgeStore loadLocalBlocks(undefined, subjectId) scopes return values without clobbering global recentBlocks', async (t) => {
+test('useKnowledgeStore loadLocalBlocks(subjectId) scopes return values without clobbering global recentBlocks', async (t) => {
   const root = new URL('../src/', import.meta.url)
   const loader = registerHooks({
     resolve(specifier, context, nextResolve) {
@@ -411,7 +411,7 @@ test('useKnowledgeStore loadLocalBlocks(undefined, subjectId) scopes return valu
   await repo.upsert('KNOWLEDGE_BLOCK', 'kb-sub-b', { id: 'kb-sub-b', subjectId: 'sub-b', title: 'Beta', content: 'B' }, { version: 1 })
 
   const store = useKnowledgeStore()
-  const scoped = await store.loadLocalBlocks(undefined, 'sub-a')
+  const scoped = await store.loadLocalBlocks('sub-a')
   assert.deepEqual(scoped.map((item) => item.id), ['kb-sub-a'])
   assert.deepEqual(store.recentBlocks.map((item) => item.id).sort(), ['kb-sub-a', 'kb-sub-b'])
   assert.deepEqual(store.blocksForSubject('sub-b').map((item) => item.id), ['kb-sub-b'])
@@ -476,7 +476,7 @@ test('useKnowledgeStore loadLocalBlocks awaits superseding same-generation load 
   })
   await firstReadStarted.promise
 
-  const secondScopedLoad = store.loadLocalBlocks(undefined, 'sub-c')
+  const secondScopedLoad = store.loadLocalBlocks('sub-c')
   await secondReadStarted.promise
 
   // Release the older read while the newer read is still in flight so call #1 hits `await latestBlockLoadPromise`

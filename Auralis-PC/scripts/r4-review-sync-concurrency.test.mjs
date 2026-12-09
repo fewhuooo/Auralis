@@ -453,7 +453,7 @@ test('cross-KB pool preserves pending command order within each KB', async () =>
   const { createPinia, setActivePinia } = await import('pinia')
   const { useAuthStore } = await import('../src/store/useAuthStore.ts')
   const { useReviewStore } = await import('../src/store/useReviewStore.ts')
-  const { localDb, getLocalSqlDatabase, getLocalRepository } = await import('../src/services/localDb.ts')
+  const { localDb, getLocalRepository } = await import('../src/services/localDb.ts')
   const { ReviewRepository } = await import('../src/services/reviewRepository.ts')
   const { useReviewApi } = await import('../src/api/useReviewApi.ts')
   const userId = 'review-sync-order-user'
@@ -462,8 +462,7 @@ test('cross-KB pool preserves pending command order within each KB', async () =>
   const targetBlock = { id: 'review-sync-order-kb', subjectId }
   const otherBlock = { id: 'review-sync-order-other-kb', subjectId }
   const targetContent = 'Locally available body without imported ReviewState.'
-  await localDb.init()
-  const sql = getLocalSqlDatabase()
+  const sql = await localDb.init()
   const repository = await getLocalRepository(userId, deviceId)
   await repository.upsert('SUBJECT', subjectId, { id: subjectId, name: 'Review sync order' }, { version: 1, syncStatus: 'synced' })
   await repository.upsert('KNOWLEDGE_BLOCK', targetBlock.id, {

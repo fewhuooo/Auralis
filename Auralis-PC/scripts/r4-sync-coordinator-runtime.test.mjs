@@ -35,10 +35,10 @@ const {
   getOverviewRepository,
   getFocusSessionRepository,
   getLocalAssetRepository,
-  getReviewRepository,
   getScopedSqlDatabase,
   localDb,
 } = await import('../src/services/localDb.ts')
+const { ReviewRepository } = await import('../src/services/reviewRepository.ts')
 const { getOrCreateLocalAssetService } = await import('../src/services/localAssetService.ts')
 const { getOrCreateLocalSourceDraftService } = await import('../src/services/localSourceDraftService.ts')
 const { bumpLocalAssetResetEpoch, withLocalAssetLifecycleLock } = await import('../src/services/localAssetLifecycleLock.ts')
@@ -402,7 +402,7 @@ test('speculative standalone Review with behind-version KB escalates core -> rev
   await repo.saveCursor('cur-rev-1', false)
   await repo.upsert('SUBJECT', subjectId, { id: subjectId, name: 'Subj', version: 1 }, { version: 1, syncStatus: 'synced' })
   await repo.upsert('KNOWLEDGE_BLOCK', kbId, { id: kbId, subjectId, title: 'Title v1', content, version: 1 }, { version: 1, syncStatus: 'synced' })
-  const localReview = new LocalReviewService((await import('../src/services/localDb.ts')).getLocalSqlDatabase(), repo)
+  const localReview = new LocalReviewService((await import('../src/services/localDb.ts')).getScopedSqlDatabase(userId, deviceId), repo)
   const occurredAt = '2026-12-09T04:01:00.000Z'
   const clientCommandId = `cmd-learn-${suffix}`
   await localReview.executeCommand(
@@ -1389,9 +1389,8 @@ test('single-track PcSessionRuntime unifies localDb repos, freezes old session h
   const runtime1 = pcSessionRuntimeManager.getCurrent()
   assert.ok(runtime1, 'authStore.setSession must activate PcSessionRuntime immediately before useSyncStore')
 
-  const [localRepo1, reviewRepo1, focusRepo1, overviewRepo1, assetRepo1] = await Promise.all([
+  const [localRepo1, focusRepo1, overviewRepo1, assetRepo1] = await Promise.all([
     getLocalRepository(userId, deviceId),
-    getReviewRepository(userId, deviceId),
     getFocusSessionRepository(userId, deviceId),
     getOverviewRepository(userId, deviceId),
     getLocalAssetRepository(userId, deviceId),
@@ -1399,7 +1398,7 @@ test('single-track PcSessionRuntime unifies localDb repos, freezes old session h
   const scopedSql1 = getScopedSqlDatabase(userId, deviceId)
 
   assert.equal(localRepo1, runtime1.localRepository)
-  assert.equal(reviewRepo1, runtime1.reviewRepository)
+  assert.ok(runtime1.reviewRepository instanceof ReviewRepository)
   assert.equal(focusRepo1, runtime1.focusRepository)
   assert.equal(overviewRepo1, runtime1.overviewRepository)
   assert.equal(assetRepo1, runtime1.localAssetRepository)
@@ -1887,8 +1886,7 @@ test('localDb reset barrier and scoped SQL guards block reset, mid-init logout, 
     await enteredPromise
     authStore.clearSession()
     releaseInit()
-    const midInitRepo = await midInitRepoPromise
-    await assert.rejects(() => midInitRepo.list('SUBJECT'), SessionDatabaseFrozenError)
+    await assert.rejects(() => midInitRepoPromise, SessionDatabaseFrozenError)
     assert.throws(() => getScopedSqlDatabase(userA, devA), SessionDatabaseFrozenError)
   } finally {
     localDb.init = originalInit

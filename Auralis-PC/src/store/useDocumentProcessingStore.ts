@@ -241,43 +241,6 @@ export const useDocumentProcessingStore = defineStore('document-processing', () 
     }
   }
 
-  async function start(jobId: string): Promise<void> {
-    const runner = runnerRef.value
-    const scheduler = schedulerRef.value
-    if (!runner) throw new Error('DOCUMENT_JOB_RUNNER_UNAVAILABLE')
-    if (!scheduler) throw new Error('DOCUMENT_JOB_SCHEDULER_UNAVAILABLE')
-    loading.value = true
-    lastError.value = null
-    try {
-      const job = (await runner.list()).find((item) => item.jobId === jobId)
-      if (!job) throw new Error('DOCUMENT_JOB_NOT_FOUND')
-      await scheduler.schedule(job.sourceId)
-    } catch (error) {
-      lastError.value = error instanceof Error ? error.message : String(error)
-      throw error
-    } finally {
-      loading.value = false
-    }
-  }
-
-  async function resumePending(): Promise<void> {
-    const runner = runnerRef.value
-    const scheduler = schedulerRef.value
-    if (!runner) throw new Error('DOCUMENT_JOB_RUNNER_UNAVAILABLE')
-    if (!scheduler) throw new Error('DOCUMENT_JOB_SCHEDULER_UNAVAILABLE')
-    const resumablePhases = new Set(['QUEUED', 'EXTRACTING', 'OCR_RUNNING'])
-    const listedJobs = await runner.list()
-    const sourceIds = [...new Set(listedJobs
-      .filter((job) => resumablePhases.has(job.phase))
-      .map((job) => job.sourceId))]
-    await scheduler.resume(sourceIds)
-  }
-
-  async function pauseForNetwork(jobId: string): Promise<void> {
-    if (!runnerRef.value) throw new Error('DOCUMENT_JOB_RUNNER_UNAVAILABLE')
-    await runnerRef.value.pauseForNetwork(jobId)
-  }
-
   async function retry(jobId: string): Promise<unknown> {
     const scheduler = schedulerRef.value
     if (!scheduler) throw new Error('DOCUMENT_JOB_SCHEDULER_UNAVAILABLE')
@@ -336,9 +299,6 @@ export const useDocumentProcessingStore = defineStore('document-processing', () 
     attachLocalOcrProgressReader,
     setJobs,
     refresh,
-    start,
-    resumePending,
-    pauseForNetwork,
     retry,
     resumePausedDraft,
     cancel,

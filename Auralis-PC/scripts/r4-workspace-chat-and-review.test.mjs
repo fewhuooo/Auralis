@@ -230,7 +230,7 @@ const { useChatStore } = await import('../src/store/useChatStore.ts')
 const { useReviewStore } = await import('../src/store/useReviewStore.ts')
 const { SyncScopeChangedError } = await import('../src/api/request.ts')
 const request = (await import('../src/api/request.ts')).default
-const { getLocalRepository, getLocalSqlDatabase, localDb } = await import('../src/services/localDb.ts')
+const { getLocalRepository, getScopedSqlDatabase, localDb } = await import('../src/services/localDb.ts')
 const { LocalReviewService } = await import('../src/services/localReviewService.ts')
 
 const SubjectReviewPane = (await import('../src/components/subject/SubjectReviewPane.vue')).default
@@ -372,7 +372,7 @@ async function seedDueReviewBlock(authStore, reviewStore, subjectId, blockId) {
     version: 1,
   }, { version: 1, syncStatus: 'synced' })
 
-  const localReviewService = new LocalReviewService(getLocalSqlDatabase(), repository)
+  const localReviewService = new LocalReviewService(getScopedSqlDatabase(authStore.user.id, authStore.serverDeviceId), repository)
   const contentHash = createHash('sha256').update(content).digest('hex')
   const imported = await localReviewService.importLifecycleHistory(
     authStore.user.id,

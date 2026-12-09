@@ -17,7 +17,8 @@ export async function resolve(specifier, context, nextResolve) {
 register(`data:text/javascript;base64,${Buffer.from(loaderCode).toString('base64')}`, import.meta.url)
 
 const { bindPositionalSql, createNodeSqliteDatabase } = await import('../src/services/nodeSqliteAdapter.ts')
-const { createVersionedLocalSchema, LOCAL_SCHEMA_VERSION } = await import('../src/services/localSchema.ts')
+const { createVersionedLocalSchema } = await import('../src/services/localSchema.ts')
+const { LOCAL_CORE_SCHEMA_VERSION } = await import('../src/services/localCore.ts')
 const { LocalRepository, DocumentProcessingJobRepository } = await import('../src/services/localRepository.ts')
 const { OverviewRepository } = await import('../src/services/overviewRepository.ts')
 const { FocusSessionRepository } = await import('../src/services/focusSessionRepository.ts')
@@ -45,13 +46,13 @@ test('createNodeSqliteDatabase creates schema and supports atomic transaction co
   await createVersionedLocalSchema(sql)
 
   const migrations = await sql.select('SELECT version FROM local_schema_migrations')
-  assert.equal(migrations[0]?.version, LOCAL_SCHEMA_VERSION)
+  assert.equal(migrations[0]?.version, LOCAL_CORE_SCHEMA_VERSION)
 
   await sql.transaction(async (tx) => {
     await tx.execute(
       `INSERT INTO sync_metadata (user_id, device_id, cursor, reset_required, schema_version)
        VALUES ($1, $2, $3, $4, $5)`,
-      ['u-tx', 'd-tx', 'cur-1', false, LOCAL_SCHEMA_VERSION],
+      ['u-tx', 'd-tx', 'cur-1', false, LOCAL_CORE_SCHEMA_VERSION],
     )
   })
   const committed = await sql.select(

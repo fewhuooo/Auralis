@@ -191,44 +191,6 @@ test('manual resume exception labels allow known errors and never echo unknown d
   assert.doesNotMatch(unknown, /parser-token|private\/path|source\.pdf/)
 })
 
-test('DocumentProcessingStore.start schedules by Source instead of starting the Runner directly', async () => {
-  setActivePinia(createPinia())
-  const store = useDocumentProcessingStore()
-  const calls = []
-  store.attachRunner({
-    list: async () => [{ jobId: 'job-1', sourceId: 'source-1', phase: 'QUEUED' }],
-    start: async () => { calls.push('runner.start') },
-  })
-  store.attachScheduler({
-    schedule: async (sourceId) => { calls.push(`scheduler.schedule:${sourceId}`) },
-  })
-
-  await store.start('job-1')
-
-  assert.deepEqual(calls, ['scheduler.schedule:source-1'])
-})
-
-test('DocumentProcessingStore.resumePending routes recoverable jobs through the Source scheduler', async () => {
-  setActivePinia(createPinia())
-  const store = useDocumentProcessingStore()
-  const calls = []
-  store.attachRunner({
-    list: async () => [
-      { jobId: 'job-1', sourceId: 'source-1', phase: 'QUEUED' },
-      { jobId: 'job-2', sourceId: 'source-2', phase: 'FAILED_LOCAL' },
-      { jobId: 'job-3', sourceId: 'source-3', phase: 'PAUSED_NETWORK' },
-    ],
-    resumePending: async () => { calls.push('runner.resumePending') },
-  })
-  store.attachScheduler({
-    resume: async (sourceIds) => { calls.push(`scheduler.resume:${sourceIds.join(',')}`) },
-  })
-
-  await store.resumePending()
-
-  assert.deepEqual(calls, ['scheduler.resume:source-1'])
-})
-
 test('Source row prefers local OCR page progress and falls back to its existing detail label', async () => {
   const center = await source('src/components/documentProcessing/DocumentProcessingCenter.vue')
   assert.match(center, /import type \{ SourceFileModel \} from ['"]@\/services\/domainMappers['"]/

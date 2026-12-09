@@ -103,11 +103,11 @@ export interface DocumentCacheReceipt {
   plainTextSha256: string
   payloadSha256: string
   payloadBytes: number
-  payloadFormat?: 'parsed-document-v1'
-  sourceAssetSha256?: string
-  parserId?: string
-  parserVersion?: string
-  normalizationVersion?: string
+  payloadFormat: 'parsed-document-v1'
+  sourceAssetSha256: string
+  parserId: string
+  parserVersion: string
+  normalizationVersion: string
   ocrModelVersion?: string | null
 }
 

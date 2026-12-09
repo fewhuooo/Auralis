@@ -549,7 +549,7 @@ test('Pinia sync store delegates transport and projection reconciliation to the 
 });
 
 test('background scheduler coalesces several requests into one delayed cycle', async () => {
-  const { createSyncScheduler } = await import('../src/services/syncScheduler.ts');
+  const { createSyncScheduler } = await import('../src/services/localCore.ts');
   let calls = 0;
   const scheduler = createSyncScheduler({ delayMs: 1, run: async () => { calls += 1; } });
   scheduler.request();
@@ -2756,7 +2756,7 @@ test('useSyncStore.resetOfflineData cancels/awaits in-flight sync cycle, wipes d
   const { useStatsStore } = await import('../src/store/useStatsStore.ts');
   const { useNoteStore } = await import('../src/store/useNoteStore.ts');
   const { usePomodoroStore } = await import('../src/store/usePomodoroStore.ts');
-  const { getLocalRepository, getLocalSqlDatabase, getLocalAssetRepository, getDocumentProcessingJobRepository } = await import('../src/services/localDb.ts');
+  const { getLocalRepository, localDb, getLocalAssetRepository, getDocumentProcessingJobRepository } = await import('../src/services/localDb.ts');
   const { LocalParsedDocumentRepository } = await import('../src/services/localParsedDocumentRepository.ts');
 
   const storageMap = new Map();
@@ -2806,7 +2806,7 @@ test('useSyncStore.resetOfflineData cancels/awaits in-flight sync cycle, wipes d
     const repo = await getLocalRepository(userId, deviceId);
     const assetRepo = await getLocalAssetRepository(userId, deviceId);
     const jobRepo = await getDocumentProcessingJobRepository(userId, deviceId);
-    const sql = getLocalSqlDatabase();
+    const sql = await localDb.init();
     const parsedRepo = new LocalParsedDocumentRepository(userId, deviceId, { sql, schemaReady: Promise.resolve() });
 
     await repo.upsert('SUBJECT', 'sub-r1', { id: 'sub-r1', name: 'Old Subj', version: 1 }, { version: 1 });
@@ -3562,7 +3562,7 @@ test('useSyncStore.resetOfflineData stops document runtime before wiping assets,
   const { useSyncStore, attachOfflineResetRuntime } = await import('../src/store/useSyncStore.ts');
   const { LocalRepository } = await import('../src/services/localRepository.ts');
   const { LocalAssetService } = await import('../src/services/localAssetService.ts');
-  const { getLocalRepository, getLocalAssetRepository, getLocalSqlDatabase } = await import('../src/services/localDb.ts');
+  const { getLocalRepository, getLocalAssetRepository, getScopedSqlDatabase } = await import('../src/services/localDb.ts');
   const { ReviewSyncService } = await import('../src/services/reviewSyncService.ts');
   const { setLocale } = await import('../src/i18n.ts');
 
@@ -3659,7 +3659,7 @@ test('useSyncStore.resetOfflineData stops document runtime before wiping assets,
   await syncStore.resetOfflineData();
   assert.deepEqual(events, ['stopForReset', 'resetOfflineStorage', 'purgeNative:la-purge-1', 'restartRuntime']);
   assert.deepEqual(
-    await getLocalSqlDatabase().select('SELECT * FROM local_asset_files WHERE user_id = $1 AND device_id = $2', [userId, deviceId]),
+    await getScopedSqlDatabase(userId, deviceId).select('SELECT * FROM local_asset_files WHERE user_id = $1 AND device_id = $2', [userId, deviceId]),
     [],
   );
 
@@ -4294,7 +4294,7 @@ test('useSyncStore.getAssetQueue reconciles native assets when isTauriEnvironmen
 });
 
 test('createSyncScheduler timer catches background run errors while preserving explicit flushNow rejections and recovery', async () => {
-  const { createSyncScheduler } = await import('../src/services/syncScheduler.ts');
+  const { createSyncScheduler } = await import('../src/services/localCore.ts');
   const unhandled = [];
   const onUnhandled = (reason) => { unhandled.push(reason); };
   process.on('unhandledRejection', onUnhandled);

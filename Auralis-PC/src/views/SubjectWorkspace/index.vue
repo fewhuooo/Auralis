@@ -2838,7 +2838,7 @@ const handleSaveBlockFromDialog = async (data: {
         : error.resource && error.resource.deletedAt === null
           ? '知识块已更新。草稿仍可复制，查看最新版本后可重新编辑。'
           : '该知识块已从当前列表移除。草稿仍可复制。'
-      await blockStore.loadLocalBlocks(undefined, baseline.subjectId).catch(() => undefined)
+      await blockStore.loadLocalBlocks(baseline.subjectId).catch(() => undefined)
       return
     }
     ElNotification({ title: '保存失败，草稿已保留', type: 'error', position: 'top-right' })
@@ -4568,7 +4568,7 @@ onMounted(async () => {
       void subjectStore.loadSubjects().catch(() => undefined)
     }
     subjectStore.setActiveSubject(id, { skipSourceLoad: true })
-    const blocksPromise = blockStore.fetchBlocks(undefined, id).catch((error) => {
+    const blocksPromise = blockStore.fetchBlocks(id).catch((error) => {
       console.warn('[SubjectWorkspace] blocks load deferred', error)
     })
     await subjectStore.loadSourceFiles(id)
@@ -4656,7 +4656,7 @@ watch(subjectId, async (newId) => {
     const chatInitialization = startFreshChatSession()
     if (!isComponentMounted || currentSubjectSwitchGen !== switchGen || subjectId.value !== newId) return
 
-    const blocksPromise = blockStore.fetchBlocks(undefined, newId).catch((error) => {
+    const blocksPromise = blockStore.fetchBlocks(newId).catch((error) => {
       console.warn('[SubjectWorkspace] blocks load deferred', error)
     })
     await subjectStore.loadSourceFiles(newId)

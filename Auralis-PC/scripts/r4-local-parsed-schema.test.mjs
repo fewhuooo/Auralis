@@ -19,11 +19,11 @@ register(`data:text/javascript;base64,${Buffer.from(loaderCode).toString('base64
 
 const {
   createVersionedLocalSchema,
-  LOCAL_SCHEMA_VERSION,
   sanitizeParsedDocumentServerReceipt,
   sanitizeLocalCacheReceipt,
   localParsedDocumentFromRow,
 } = await import('../src/services/localSchema.ts')
+const { LOCAL_CORE_SCHEMA_VERSION } = await import('../src/services/localCore.ts')
 
 class TemporarySqlite {
   constructor() {
@@ -43,10 +43,10 @@ class TemporarySqlite {
   }
 }
 
-test('clean database initializes to schema v9 with local_parsed_documents table and clean migrations', async () => {
+test('clean database initializes to schema v17 with local_parsed_documents table and clean migrations', async () => {
   const sqlite = new TemporarySqlite()
   try {
-    assert.equal(LOCAL_SCHEMA_VERSION, 9, 'LOCAL_SCHEMA_VERSION must be 9')
+    assert.equal(LOCAL_CORE_SCHEMA_VERSION, 17, 'LOCAL_CORE_SCHEMA_VERSION must be 17')
     await createVersionedLocalSchema(sqlite)
 
     const tableNames = sqlite.database.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((r) => r.name)
@@ -58,13 +58,13 @@ test('clean database initializes to schema v9 with local_parsed_documents table 
     assert.ok(tableNames.includes('ai_overview_cache'), 'ai_overview_cache table must exist')
 
     const versions = sqlite.database.prepare('SELECT version FROM local_schema_migrations ORDER BY version').all().map((r) => r.version)
-    assert.deepEqual(versions, [9])
+    assert.deepEqual(versions, [LOCAL_CORE_SCHEMA_VERSION])
   } finally {
     sqlite.close()
   }
 })
 
-test('schema initialization is repeatable and idempotent on clean v9', async () => {
+test('schema initialization is repeatable and idempotent on clean v17', async () => {
   const sqlite = new TemporarySqlite()
   try {
     await createVersionedLocalSchema(sqlite)
@@ -72,7 +72,7 @@ test('schema initialization is repeatable and idempotent on clean v9', async () 
     await createVersionedLocalSchema(sqlite)
 
     const versions = sqlite.database.prepare('SELECT version FROM local_schema_migrations ORDER BY version').all().map((r) => r.version)
-    assert.deepEqual(versions, [9])
+    assert.deepEqual(versions, [LOCAL_CORE_SCHEMA_VERSION])
   } finally {
     sqlite.close()
   }

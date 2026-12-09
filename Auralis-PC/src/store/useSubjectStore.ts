@@ -382,6 +382,7 @@ export const useSubjectStore = defineStore('subject', () => {
         deletedSubjectIds: new Set([id]),
       })
       try {
+        if (!isCurrentAuthScope(scope)) return
         const coordinator = await deletionCoordinator(scope, repo)
         const impacted = await coordinator.markDeletedSubject(id)
         if (!isCurrentAuthScope(scope)) return
