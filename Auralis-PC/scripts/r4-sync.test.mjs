@@ -4783,3 +4783,73 @@ test('runSyncCycle reports hadSnapshotReset and sourceReadyOrDeletedChanged accu
     sql.close();
   }
 });
+
+test('refreshInSession aborts wait promptly on scope.signal abort and ERR_CANCELED rethrows without HTTP 500 wrapping', async (t) => {
+  const { createPinia, disposePinia, setActivePinia } = await import('pinia');
+  const { useAuthStore } = await import('../src/store/useAuthStore.ts');
+  const { useSyncApi } = await import('../src/api/useSyncApi.ts');
+  const { SyncScopeChangedError } = await import('../src/services/localCore.ts');
+  const request = (await import('../src/api/request.ts')).default;
+
+  const pinia = createPinia();
+  setActivePinia(pinia);
+  const auth = useAuthStore();
+  const originalAdapter = activeRequestAdapter;
+  t.after(() => {
+    activeRequestAdapter = originalAdapter;
+    auth.clearSession();
+    disposePinia(pinia);
+  });
+
+  auth.setSession({
+    user: { id: 'abort-user-1', email: 'abort@example.test' },
+    tokens: { accessToken: 'tok-abort-1', refreshToken: 'ref-abort-1' },
+    sessionId: 'sess-abort-1',
+    serverDeviceId: 'dev-abort-1',
+  });
+
+  const refreshStarted = createDeferred();
+  const releaseRefresh = createDeferred();
+  activeRequestAdapter = async (config) => {
+    if (config.url === '/api/auth/refresh') {
+      refreshStarted.resolve();
+      return releaseRefresh.promise;
+    }
+    if (config.url === '/api/sync/pull') {
+      return Promise.reject(axiosUnauthorized(config));
+    }
+    if (config.url === '/api/canceled-probe') {
+      return Promise.reject(new axios.AxiosError('canceled', 'ERR_CANCELED', config));
+    }
+    return axiosResponse(config);
+  };
+
+  // 1. Aborting scope.signal settles pullChanges immediately with SyncScopeChangedError while refresh stays unsettled
+  const abortController = new AbortController();
+  const scope = {
+    key: Symbol('abort-scope'),
+    isCurrent: () => !abortController.signal.aborted,
+    signal: abortController.signal,
+  };
+  const pendingPull = useSyncApi.pullChanges({ cursor: 'c0' }, scope);
+  await waitForSignal(refreshStarted.promise, 'refresh to enter flight');
+  abortController.abort();
+  await assert.rejects(
+    () => Promise.race([
+      pendingPull,
+      new Promise((_, reject) => setTimeout(() => reject(new Error('ABORT_TIMED_OUT')), 300)),
+    ]),
+    (err) => err instanceof SyncScopeChangedError,
+  );
+  releaseRefresh.resolve(axiosResponse({ url: '/api/auth/refresh' }, {
+    tokens: { accessToken: 'tok-abort-2', refreshToken: 'ref-abort-2' },
+    sessionId: 'sess-abort-2',
+  }));
+  await Promise.resolve();
+
+  // 2. Canceled Axios error rethrows with ERR_CANCELED instead of converting to HTTP 500 ApiProblemError
+  await assert.rejects(
+    () => request.get('/api/canceled-probe'),
+    (err) => err?.code === 'ERR_CANCELED' && err?.name !== 'ApiProblemError',
+  );
+});

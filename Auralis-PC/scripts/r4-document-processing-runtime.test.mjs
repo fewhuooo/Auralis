@@ -1345,3 +1345,127 @@ test('DocumentProcessingRuntime.start requires key recovery when local_parsed_do
     else delete globalThis.navigator
   }
 })
+
+test('DocumentProcessingRuntime stopForReset handles null sessionId, registers listeners before async start, isolates RESUME_BOOTSTRAP failure, and forwards active scopeTicket', async (t) => {
+  const { e2ee } = await import('../src/api/e2ee.ts')
+  const { useSourceApi } = await import('../src/api/useSourceApi.ts')
+  const { useDocumentProcessingStore } = await import('../src/store/useDocumentProcessingStore.ts')
+  const { pcSessionRuntimeManager } = await import('../src/services/sessionRuntime.ts')
+
+  const prevWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  const prevStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  const prevNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  const originalIsEnabled = e2ee.isEnabled
+  const originalInitialize = e2ee.initialize
+  const originalSourceGet = useSourceApi.get
+  const storageMap = new Map()
+  const listeners = new Map()
+  let navigatorOnline = false
+
+  setActivePinia(createPinia())
+  const authStore = useAuthStore()
+  t.after(() => {
+    e2ee.isEnabled = originalIsEnabled
+    e2ee.initialize = originalInitialize
+    useSourceApi.get = originalSourceGet
+    authStore.clearSession()
+    if (prevWindow) Object.defineProperty(globalThis, 'window', prevWindow)
+    else delete globalThis.window
+    if (prevStorage) Object.defineProperty(globalThis, 'localStorage', prevStorage)
+    else delete globalThis.localStorage
+    if (prevNavigator) Object.defineProperty(globalThis, 'navigator', prevNavigator)
+    else delete globalThis.navigator
+  })
+
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (key) => storageMap.get(String(key)) ?? null,
+      setItem: (key, value) => storageMap.set(String(key), String(value)),
+      removeItem: (key) => storageMap.delete(String(key)),
+      clear: () => storageMap.clear(),
+      key: (index) => [...storageMap.keys()][index] ?? null,
+      get length() { return storageMap.size },
+    },
+  })
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    get: () => ({ onLine: navigatorOnline }),
+  })
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    value: {
+      __TAURI_INTERNALS__: { invoke: async () => undefined },
+      localStorage: globalThis.localStorage,
+      addEventListener(type, fn) {
+        const set = listeners.get(type) ?? new Set()
+        set.add(fn)
+        listeners.set(type, set)
+      },
+      removeEventListener(type, fn) {
+        listeners.get(type)?.delete(fn)
+      },
+      dispatchEvent() { return true },
+    },
+  })
+
+  const userId = `doc-rt-hardening-${Date.now()}`
+  const serverDeviceId = `dev-rt-hardening-${Date.now()}`
+  authStore.setSession({
+    user: { id: userId, email: 'doc-rt@example.test' },
+    tokens: { accessToken: 'tok-rt', refreshToken: 'ref-rt' },
+    sessionId: 'sess-rt-1',
+    serverDeviceId,
+  })
+  useDocumentProcessingStore()
+
+  // 1. stopForReset cancels snapshot whose sessionId is null
+  let cancelCount = 0
+  const rtNullSession = new DocumentProcessingRuntime({ sourceReconciliationMaxAttempts: 1, sourceReconciliationWaitMs: 0 })
+  rtNullSession.snapshot = {
+    userId,
+    serverDeviceId,
+    sessionId: null,
+    repository: { list: async () => [] },
+    scheduler: { cancelAllActive: async () => { cancelCount += 1 } },
+    runner: { cancelAllActive: async () => undefined },
+    localParsedCoordinator: { cancelAllActive: async () => undefined },
+    overviewGeneration: { cancelAll: () => undefined },
+  }
+  const restart = await rtNullSession.stopForReset({ userId, serverDeviceId, sessionId: 'sess-rt-1' })
+  assert.equal(typeof restart, 'function')
+  assert.equal(cancelCount, 1)
+  assert.equal(rtNullSession.getSnapshot(), null)
+
+  // 2. Startup isolates resumePending('RESUME_BOOTSTRAP') failure, attaches online listener before bootstrap resolves, and forwards active scopeTicket
+  e2ee.isEnabled = async () => true
+  e2ee.initialize = async () => true
+  const observedSourceScopes = []
+  useSourceApi.get = async (_sourceId, scope) => {
+    observedSourceScopes.push(scope)
+    throw new Error('STOP_AFTER_CAPTURE')
+  }
+
+  const rtBoot = new DocumentProcessingRuntime({ sourceReconciliationMaxAttempts: 1, sourceReconciliationWaitMs: 0 })
+  const originalResumePending = rtBoot.resumePending.bind(rtBoot)
+  let sawOnlineListenerInsideBootstrap = false
+  rtBoot.resumePending = async (trigger) => {
+    sawOnlineListenerInsideBootstrap = (listeners.get('online')?.size ?? 0) > 0
+    if (trigger === 'RESUME_BOOTSTRAP') {
+      throw new Error('BOOTSTRAP_RESUME_TRANSIENT')
+    }
+    return originalResumePending(trigger)
+  }
+
+  try {
+    await rtBoot.start()
+    assert.equal(sawOnlineListenerInsideBootstrap, true, 'online listener must register before RESUME_BOOTSTRAP')
+    assert.ok(rtBoot.getSnapshot(), 'bootstrap resumePending error must not clear or fail runtime startup')
+    await rtBoot.getSnapshot().scheduler.schedule('src-scope-forward').catch(() => undefined)
+    assert.equal(observedSourceScopes.length, 1)
+    assert.equal(observedSourceScopes[0], pcSessionRuntimeManager.getCurrentFor(userId, serverDeviceId, 'sess-rt-1')?.scopeTicket)
+  } finally {
+    rtBoot.stop()
+    await new Promise((resolve) => setImmediate(resolve))
+  }
+})

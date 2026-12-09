@@ -1321,3 +1321,57 @@ test('tombstoneSubjectChildren handles pre-move edits, move+manual delete, infli
     sql.close()
   }
 })
+
+test('resolveRejectedSubjectDelete resets review_sync_seq while preserving review_lifecycle audit tables', async () => {
+  const sql = await createTestSqlDatabase()
+  try {
+    const repo = new LocalRepository('user-rej-del', 'dev-rej-del', { sql, now: () => now })
+    await repo.upsert('SUBJECT', 'subj-rej', { id: 'subj-rej', name: 'Restored Subject', version: 1 }, { version: 1, syncStatus: 'conflict', deletedAt: now })
+    await repo.upsert('KNOWLEDGE_BLOCK', 'kb-rej', { id: 'kb-rej', subjectId: 'subj-rej', content: 'Body' }, { version: 1, syncStatus: 'synced' })
+    await sql.execute(
+      `INSERT INTO sync_metadata (user_id, device_id, cursor, focus_sync_seq, review_sync_seq, reset_required, schema_version)
+       VALUES ($1, $2, 'cur-1', 3, 42, 0, 17)`,
+      ['user-rej-del', 'dev-rej-del'],
+    )
+    await sql.execute(
+      `INSERT INTO review_lifecycle_reviews (user_id, device_id, knowledge_block_id, review_id, selected_at, resolved_at, effective_rating, resolution)
+       VALUES ($1, $2, 'kb-rej', 'rev-keep', $3, $3, 'GOOD', 'RESOLVED')`,
+      ['user-rej-del', 'dev-rej-del', now],
+    )
+    await sql.execute(
+      `INSERT INTO review_lifecycle_commands (user_id, device_id, knowledge_block_id, client_command_id, action, occurred_at)
+       VALUES ($1, $2, 'kb-rej', 'cmd-keep', 'REVIEW_SELECTED', $3)`,
+      ['user-rej-del', 'dev-rej-del', now],
+    )
+    await sql.execute(
+      `INSERT INTO local_mutations (client_mutation_id, user_id, resource_type, resource_id, mutation_type, base_version, payload, status, created_at)
+       VALUES ('mut-rej-del', $1, 'SUBJECT', 'subj-rej', 'DELETE', 1, '{}', 'conflict', $2)`,
+      ['user-rej-del', now],
+    )
+
+    const resolved = await repo.resolveRejectedSubjectDelete({
+      clientMutationId: 'mut-rej-del',
+      remoteVersion: 2,
+      remoteValue: { id: 'subj-rej', name: 'Restored Subject', version: 2 },
+    })
+
+    assert.equal(resolved, true)
+    const syncState = await sql.select(
+      `SELECT reset_required, review_sync_seq FROM sync_metadata WHERE user_id = $1 AND device_id = $2`,
+      ['user-rej-del', 'dev-rej-del'],
+    )
+    assert.equal(syncState[0]?.reset_required, 1)
+    assert.equal(syncState[0]?.review_sync_seq, null)
+
+    const subject = await repo.read('SUBJECT', 'subj-rej')
+    assert.equal(subject?.version, 2)
+    assert.equal(subject?.deletedAt, null)
+
+    const reviews = await sql.select(`SELECT review_id FROM review_lifecycle_reviews WHERE user_id = $1 AND device_id = $2`, ['user-rej-del', 'dev-rej-del'])
+    const cmds = await sql.select(`SELECT client_command_id FROM review_lifecycle_commands WHERE user_id = $1 AND device_id = $2`, ['user-rej-del', 'dev-rej-del'])
+    assert.deepEqual(reviews.map((row) => row.review_id), ['rev-keep'])
+    assert.deepEqual(cmds.map((row) => row.client_command_id), ['cmd-keep'])
+  } finally {
+    sql.close()
+  }
+})

@@ -1292,3 +1292,52 @@ test('LocalAssetSyncQueue: online handler catches unexpected wakeUp rejections w
     globalThis.window = previousWindow
   }
 })
+
+test('LocalAssetSyncQueue treats SyncScopeChangedError and SessionDatabaseFrozenError as scope abort without SYNC_FAILED', async () => {
+  const { SyncScopeChangedError, SessionDatabaseFrozenError } = await import('../src/services/localCore.ts')
+  for (const [tag, makeError] of [
+    ['scope-changed', () => new SyncScopeChangedError()],
+    ['db-frozen', () => new SessionDatabaseFrozenError()],
+  ]) {
+    const sqlite = await createTestSqlDatabase()
+    let queue
+    try {
+      const localRepo = new LocalRepository(`user-${tag}`, `dev-${tag}`, { sql: sqlite })
+      const assetRepo = new LocalAssetRepository(`user-${tag}`, `dev-${tag}`, { sql: sqlite })
+      const assetService = new LocalAssetService(assetRepo, { nativeAdapter: new InMemoryLocalAssetAdapter() })
+      const draftService = new LocalSourceDraftService(assetRepo, localRepo)
+
+      const localAssetId = `d3b07384-d113-4f4b-a2c3-${tag === 'scope-changed' ? '000000000001' : '000000000002'}`
+      const file = new File(['scope-abort'], `${tag}.pdf`, { type: 'application/pdf' })
+      await assetService.importAsset({
+        localAssetId,
+        file,
+        originalName: file.name,
+        mimeType: file.type,
+        sizeBytes: file.size,
+      })
+      const job = await assetRepo.enqueueSyncJob(localAssetId)
+      queue = new LocalAssetSyncQueue({
+        assetRepository: assetRepo,
+        assetService,
+        draftService,
+        api: {
+          createUploadIntent: async () => { throw makeError() },
+          completeUpload: async () => { throw new Error('UNEXPECTED_COMPLETE') },
+        },
+      })
+
+      await queue.processQueue()
+
+      const currentJob = await assetRepo.getSyncJob(job.jobId)
+      assert.equal(currentJob.safeErrorCode, null, `${tag} must not record error code`)
+      assert.equal(currentJob.nextRetryAt, null, `${tag} must not arm retry timer`)
+      const assetFile = await assetRepo.getAssetFile(localAssetId)
+      assert.equal(assetFile.state, 'READY_LOCAL', `${tag} must keep asset READY_LOCAL`)
+    } finally {
+      queue?.dispose()
+      await releaseLocalAssetSyncQueueAndWait(`user-${tag}`, `dev-${tag}`)
+      sqlite.close()
+    }
+  }
+})

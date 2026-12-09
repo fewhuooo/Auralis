@@ -2600,3 +2600,470 @@ test('SyncCoordinator coalesces manual flushNow into a failing background core p
   await assert.rejects(() => coord3.flushNow(['review']), SyncScopeChangedError)
   await coord3.disposeAndWait()
 })
+
+test('SyncCoordinator restores planned channels on post-preflight pause, isolates previousAssetWork errors, stops mid-pass offline, and preserves background dirty channels on runCore failure', async () => {
+  // 1. Post-preflight !canContinue() restores planned channels so follow-up flush still runs them
+  let autoSync = true
+  let preflightChecks = 0
+  let coreRuns = 0
+  const coord1 = new SyncCoordinator({
+    scope: { key: Symbol('preflight-restore'), isCurrent: () => true },
+    isOnline: () => true,
+    isAutoSyncEnabled: () => autoSync,
+    classifyError: (err) => ({ message: String(err instanceof Error ? err.message : err), code: 'SYNC_FAILED' }),
+    hasPendingCoreMutations: async () => {
+      preflightChecks += 1
+      autoSync = false
+      return true
+    },
+    runCore: async () => {
+      coreRuns += 1
+      return {
+        cursor: 'c-post-preflight',
+        changedResourceTypes: new Set(),
+        ordinarySettled: 0,
+        hasMorePending: false,
+        hadSnapshotReset: false,
+        sourceReadyOrDeletedChanged: false,
+      }
+    },
+  })
+  await coord1.flushBackground(['review'])
+  assert.equal(preflightChecks, 1)
+  assert.equal(coreRuns, 0)
+  autoSync = true
+  await coord1.flushNow()
+  assert.equal(coreRuns, 1, 'planned core + review channels must be restored across post-preflight !canContinue()')
+  await coord1.disposeAndWait()
+
+  // 2. Concurrent asset + core where asset fails after scope change produces zero unhandledRejection
+  const unhandled = []
+  const onUnhandled = (err) => unhandled.push(err)
+  process.on('unhandledRejection', onUnhandled)
+  let scopeCurrent2 = true
+  const assetEntered2 = new Promise((resolve) => {
+    const coord2 = new SyncCoordinator({
+      scope: { key: Symbol('asset-try'), isCurrent: () => scopeCurrent2 },
+      isOnline: () => true,
+      isAutoSyncEnabled: () => true,
+      classifyError: (err) => ({ message: String(err instanceof Error ? err.message : err), code: 'ASSET_FAIL' }),
+      runAsset: async () => {
+        resolve()
+        scopeCurrent2 = false
+        throw new SyncScopeChangedError()
+      },
+      runCore: async () => {
+        await new Promise((r) => setTimeout(r, 10))
+        throw new Error('CORE_FAILED')
+      },
+    })
+    coord2.flushNow(['core', 'asset']).catch(() => undefined).finally(() => coord2.disposeAndWait())
+  })
+  await assetEntered2
+  await new Promise((r) => setTimeout(r, 35))
+  process.off('unhandledRejection', onUnhandled)
+  assert.equal(unhandled.length, 0)
+
+  // 3. Mid-pass offline stops overview/review/focus channels without dispatching them
+  let online3 = true
+  const ran3 = []
+  const coord3 = new SyncCoordinator({
+    scope: { key: Symbol('mid-pass-offline'), isCurrent: () => true },
+    isOnline: () => online3,
+    isAutoSyncEnabled: () => true,
+    classifyError: (err) => ({ message: String(err instanceof Error ? err.message : err), code: 'SYNC_FAILED' }),
+    runAsset: async () => { ran3.push('asset') },
+    runCore: async () => {
+      ran3.push('core')
+      online3 = false
+      return {
+        cursor: 'c-offline',
+        changedResourceTypes: new Set(['SUBJECT', 'KNOWLEDGE_BLOCK']),
+        ordinarySettled: 0,
+        hasMorePending: false,
+        hadSnapshotReset: false,
+        sourceReadyOrDeletedChanged: false,
+      }
+    },
+    runOverview: async () => { ran3.push('overview') },
+    runReview: async () => {
+      ran3.push('review')
+      return { protocolBlocked: false, conflictCount: 0, syncedCommandCount: 0, needsCoreSync: false }
+    },
+    runFocus: async () => { ran3.push('focus') },
+  })
+  await assert.rejects(() => coord3.flushNow(['core', 'overview', 'review', 'focus']), SyncOfflineError)
+  assert.deepEqual(ran3, ['core'])
+  await coord3.disposeAndWait()
+
+  // 4. Pure-background runCore failure resolves flushBackground and preserves channels dirtied mid-runCore
+  const ran4 = []
+  let overviewRuns4 = 0
+  let coord4
+  coord4 = new SyncCoordinator({
+    scope: { key: Symbol('bg-core-dirty-preserve'), isCurrent: () => true },
+    isOnline: () => true,
+    isAutoSyncEnabled: () => true,
+    classifyError: (err) => ({ message: String(err instanceof Error ? err.message : err), code: 'CORE_503' }),
+    runCore: async () => {
+      ran4.push('core')
+      coord4.markDirty(['overview'])
+      throw Object.assign(new Error('BG 503'), { status: 503 })
+    },
+    runOverview: async () => {
+      overviewRuns4 += 1
+      ran4.push('overview')
+    },
+  })
+  await coord4.flushBackground(['core'])
+  assert.equal(overviewRuns4, 1, 'follow-up dirty channel queued during background core error must flush')
+  assert.equal(coord4.getSnapshot().channels.core.state, 'error')
+  assert.equal(coord4.getSnapshot().channels.overview.state, 'idle')
+  await coord4.disposeAndWait()
+})
+
+test('resetOfflineData sequences stopForReset before barrier and emits origin=reset after reactivation; Source/Knowledge clear on reset and Task/Stats suppress frozen errors', async (t) => {
+  const { fakeWindow, setOnline } = setupBrowserEnv(t)
+  setOnline(false)
+  const { useTaskStore } = await import('../src/store/useTaskStore.ts')
+  const { useStatsStore } = await import('../src/store/useStatsStore.ts')
+  const { useKnowledgeStore } = await import('../src/store/useKnowledgeStore.ts')
+  const { attachOfflineResetRuntime } = await import('../src/store/useSyncStore.ts')
+  const { subscribeProjectionChange } = await import('../src/services/localProjectionEvents.ts')
+
+  const originalResetTx = LocalRepository.prototype.resetOfflineStorage
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  const auth = useAuthStore()
+  t.after(() => {
+    attachOfflineResetRuntime(null)
+    LocalRepository.prototype.resetOfflineStorage = originalResetTx
+    auth.clearSession()
+    disposePinia(pinia)
+  })
+
+  const suffix = Date.now()
+  const userId = `reset-order-user-${suffix}`
+  const deviceId = `reset-order-dev-${suffix}`
+  auth.setSession({
+    user: { id: userId, email: 'reset-order@example.test' },
+    tokens: { accessToken: 'tok-ro', refreshToken: 'ref-ro' },
+    sessionId: 'sess-ro',
+    serverDeviceId: deviceId,
+  })
+  await getLocalRepository(userId, deviceId)
+
+  const timeline = []
+  let resetScopedDbAvailable = false
+  let resetRuntimeReactivated = false
+  const unsubProjection = subscribeProjectionChange((change) => {
+    if (change.origin === 'reset') {
+      timeline.push('projection:reset')
+      resetScopedDbAvailable = Boolean(getScopedSqlDatabase(userId, deviceId))
+      resetRuntimeReactivated = getActivePcSessionRuntime()?.identity.userId === userId
+    }
+  })
+  const onSyncUpdated = (event) => {
+    if (event?.detail?.hadSnapshotReset) timeline.push('window:reset')
+  }
+  fakeWindow.addEventListener('auralis-sync-updated', onSyncUpdated)
+  t.after(() => {
+    unsubProjection()
+    fakeWindow.removeEventListener('auralis-sync-updated', onSyncUpdated)
+  })
+
+  attachOfflineResetRuntime({
+    stopForReset: async () => {
+      timeline.push('stopForReset')
+      return async () => {
+        timeline.push('restartRuntime')
+      }
+    },
+  })
+  LocalRepository.prototype.resetOfflineStorage = async function (...args) {
+    timeline.push('resetOfflineStorage')
+    // Barrier must already be active during resetOfflineStorage while reset events haven't fired yet
+    await assert.rejects(() => getLocalRepository(userId, deviceId), SessionDatabaseFrozenError)
+    return originalResetTx.apply(this, args)
+  }
+
+  const syncStore = useSyncStore()
+  await syncStore.resetOfflineData()
+  await new Promise((resolve) => setImmediate(resolve))
+
+  assert.deepEqual(timeline.slice(0, 5), [
+    'stopForReset',
+    'resetOfflineStorage',
+    'projection:reset',
+    'window:reset',
+    'restartRuntime',
+  ])
+  assert.equal(resetScopedDbAvailable, true, 'reset barrier must be released before origin=reset projection event emits')
+  assert.equal(resetRuntimeReactivated, true, 'session runtime must be reactivated before origin=reset projection event emits')
+  unsubProjection()
+
+  // Source + Knowledge clear cached lists and error states on origin=reset
+  const sourceStore = useSourceStore()
+  const knowledgeStore = useKnowledgeStore()
+  sourceStore.sources = [{ id: 'stale-src' }]
+  sourceStore.activeSourceFiles = [{ id: 'stale-active-src' }]
+  sourceStore.lastError = 'stale source error'
+  knowledgeStore.recentBlocks = [{ id: 'stale-kb' }]
+  knowledgeStore.lastError = 'stale kb error'
+  knowledgeStore.knowledgeBlockConflicts = { 'stale-kb': { blockId: 'stale-kb' } }
+
+  // Clear session before publishing reset so stores verify immediate clearing without async hydration overwrite
+  auth.clearSession()
+  publishProjectionChange({ resourceTypes: new Set(['SUBJECT', 'SOURCE', 'KNOWLEDGE_BLOCK']), origin: 'reset' })
+  assert.deepEqual(sourceStore.sources, [])
+  assert.deepEqual(sourceStore.activeSourceFiles, [])
+  assert.equal(sourceStore.lastError, null)
+  assert.deepEqual(knowledgeStore.recentBlocks, [])
+  assert.equal(knowledgeStore.lastError, null)
+  assert.deepEqual(knowledgeStore.knowledgeBlockConflicts, {})
+
+  // TaskStore + StatsStore ignore SessionDatabaseFrozenError in lastError
+  auth.setSession({
+    user: { id: `${userId}-err`, email: 'err@example.test' },
+    tokens: { accessToken: 'tok-e', refreshToken: 'ref-e' },
+    sessionId: 'sess-e',
+    serverDeviceId: `${deviceId}-err`,
+  })
+  const taskStore = useTaskStore()
+  const statsStore = useStatsStore()
+  taskStore.lastError = null
+  statsStore.lastError = null
+  const releaseBarrier = beginLocalDatabaseResetBarrier(`${userId}-err`, `${deviceId}-err`)
+  try {
+    await taskStore.loadLocalTasks()
+    await statsStore.loadDashboard()
+    assert.equal(taskStore.lastError, null, 'taskStore must not store SessionDatabaseFrozenError into lastError')
+    assert.equal(statsStore.lastError, null, 'statsStore must not store SessionDatabaseFrozenError into lastError')
+  } finally {
+    releaseBarrier()
+  }
+})
+
+test('localDb seals all five scoped repository getters on clearSession, mid-init logout, and cross-account sessions', async (t) => {
+  setupBrowserEnv(t)
+  const { getDocumentProcessingJobRepository } = await import('../src/services/localDb.ts')
+
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  const auth = useAuthStore()
+  t.after(() => {
+    auth.clearSession()
+    disposePinia(pinia)
+  })
+
+  const userA = `seal-a-${Date.now()}`
+  const devA = `dev-seal-a-${Date.now()}`
+  const userB = `seal-b-${Date.now()}`
+  const devB = `dev-seal-b-${Date.now()}`
+
+  const getters = [
+    ['getLocalRepository', () => getLocalRepository(userA, devA)],
+    ['getOverviewRepository', () => getOverviewRepository(userA, devA)],
+    ['getFocusSessionRepository', () => getFocusSessionRepository(userA, devA)],
+    ['getLocalAssetRepository', () => getLocalAssetRepository(userA, devA)],
+    ['getDocumentProcessingJobRepository', () => getDocumentProcessingJobRepository(userA, devA)],
+  ]
+
+  // 1. After clearSession (logout), every getter rejects with SessionDatabaseFrozenError
+  auth.setSession({
+    user: { id: userA, email: 'a@example.test' },
+    tokens: { accessToken: 'tok-a', refreshToken: 'ref-a' },
+    sessionId: 'sess-a1',
+    serverDeviceId: devA,
+  })
+  auth.clearSession()
+  for (const [name, call] of getters) {
+    await assert.rejects(call, SessionDatabaseFrozenError, `${name} must reject after logout`)
+  }
+
+  // 2. Mid-localDb.init() logout causes every getter to reject instead of returning a bare repo
+  auth.setSession({
+    user: { id: userA, email: 'a@example.test' },
+    tokens: { accessToken: 'tok-a2', refreshToken: 'ref-a2' },
+    sessionId: 'sess-a2',
+    serverDeviceId: devA,
+  })
+  const origInit = localDb.init
+  let releaseInit
+  const initGate = new Promise((r) => { releaseInit = r })
+  let entered = 0
+  let allEnteredResolve
+  const allEntered = new Promise((r) => { allEnteredResolve = r })
+  localDb.init = async (...args) => {
+    entered += 1
+    if (entered === getters.length) allEnteredResolve()
+    await initGate
+    return origInit.apply(localDb, args)
+  }
+  try {
+    const inFlight = getters.map(([, call]) => call())
+    await allEntered
+    auth.clearSession()
+    releaseInit()
+    for (let i = 0; i < getters.length; i += 1) {
+      await assert.rejects(() => inFlight[i], SessionDatabaseFrozenError, `${getters[i][0]} must reject mid-init logout`)
+    }
+  } finally {
+    localDb.init = origInit
+  }
+
+  // 3. With account B active, requesting account A's repos rejects with SessionDatabaseFrozenError
+  auth.setSession({
+    user: { id: userB, email: 'b@example.test' },
+    tokens: { accessToken: 'tok-b', refreshToken: 'ref-b' },
+    sessionId: 'sess-b1',
+    serverDeviceId: devB,
+  })
+  for (const [name, call] of getters) {
+    await assert.rejects(call, SessionDatabaseFrozenError, `${name} for A must reject while B is signed in`)
+  }
+})
+
+test('useAssetStore, useSubjectStore, and useKnowledgeStore fence writes when auth or loginGeneration changes mid-operation', async (t) => {
+  const { fakeWindow } = setupBrowserEnv(t)
+  fakeWindow.__TAURI_INTERNALS__ = { invoke: async () => undefined }
+  const { useAssetStore } = await import('../src/store/useAssetStore.ts')
+  const { useSubjectStore } = await import('../src/store/useSubjectStore.ts')
+  const { useKnowledgeStore } = await import('../src/store/useKnowledgeStore.ts')
+  const { SubjectDeletionCoordinator } = await import('../src/services/subjectDeletionCoordinator.ts')
+
+  const originalMarkDeletedSubject = SubjectDeletionCoordinator.prototype.markDeletedSubject
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  const auth = useAuthStore()
+  t.after(() => {
+    SubjectDeletionCoordinator.prototype.markDeletedSubject = originalMarkDeletedSubject
+    auth.clearSession()
+    disposePinia(pinia)
+  })
+
+  const suffix = Date.now()
+  const userId = `fence-writes-${suffix}`
+  const deviceId = `dev-fence-${suffix}`
+  auth.setSession({
+    user: { id: userId, email: 'fence@example.test' },
+    tokens: { accessToken: 'tok-fw', refreshToken: 'ref-fw' },
+    sessionId: 'sess-fw',
+    serverDeviceId: deviceId,
+  })
+
+  const repo = await getLocalRepository(userId, deviceId)
+  const assetRepo = await getLocalAssetRepository(userId, deviceId)
+  await repo.upsert('SUBJECT', 'subj-fw', { id: 'subj-fw', name: 'Fence Subject', version: 1 }, { version: 1, syncStatus: 'synced' })
+  await repo.upsert('KNOWLEDGE_BLOCK', 'kb-fw', {
+    id: 'kb-fw', subjectId: 'subj-fw', title: 'Old KB', content: 'Body', version: 1, createdAt: '2026-12-09T00:00:00.000Z',
+  }, { version: 1, syncStatus: 'synced' })
+  await assetRepo.createAssetFile({
+    localAssetId: 'la-fw', originalName: 'f.pdf', mimeType: 'application/pdf', sizeBytes: 12, sha256: 'a'.repeat(64),
+  })
+  await repo.upsert('ASSET', 'la-fw', { id: 'la-fw', originalName: 'f.pdf' }, { version: 1, syncStatus: 'synced' })
+
+  // 1. cleanupUnreferencedAsset returns false without tombstoning ASSET if session changes mid-delete
+  const assetStore = useAssetStore()
+  const origMarkDeleting = assetRepo.markUnreferencedAssetDeleting.bind(assetRepo)
+  assetRepo.markUnreferencedAssetDeleting = async (...args) => {
+    const res = await origMarkDeleting(...args)
+    auth.setSession({
+      user: { id: userId, email: 'fence@example.test' },
+      tokens: { accessToken: 'tok-fw2', refreshToken: 'ref-fw2' },
+      sessionId: 'sess-fw2',
+      serverDeviceId: deviceId,
+    })
+    return res
+  }
+  const cleaned = await assetStore.cleanupUnreferencedAsset('la-fw', { userId, serverDeviceId: deviceId })
+  assert.equal(cleaned, false)
+  assert.equal((await (await getLocalRepository(userId, deviceId)).read('ASSET', 'la-fw'))?.deletedAt ?? null, null)
+
+  // 2. useSubjectStore.deleteSubject does NOT call deletionCoordinator if auth scope changes before coordinator resolves
+  const currentRepo = await getLocalRepository(userId, deviceId)
+  const subjectStore = useSubjectStore()
+  let markDeletedCalls = 0
+  SubjectDeletionCoordinator.prototype.markDeletedSubject = async function (...args) {
+    markDeletedCalls += 1
+    return originalMarkDeletedSubject.apply(this, args)
+  }
+  const origCommitSubj = currentRepo.commitMutation.bind(currentRepo)
+  currentRepo.commitMutation = async (input) => {
+    const res = await origCommitSubj(input)
+    if (input.resourceType === 'SUBJECT' && input.mutation?.mutationType === 'DELETE') {
+      auth.clearSession()
+    }
+    return res
+  }
+  await subjectStore.deleteSubject('subj-fw')
+  assert.equal(markDeletedCalls, 0)
+
+  // 3. useKnowledgeStore addBlock/updateBlock/removeBlock do not commitMutation if session changes before commit
+  auth.setSession({
+    user: { id: userId, email: 'fence@example.test' },
+    tokens: { accessToken: 'tok-fw3', refreshToken: 'ref-fw3' },
+    sessionId: 'sess-fw3',
+    serverDeviceId: deviceId,
+  })
+  const knowledgeStore = useKnowledgeStore()
+  const kbRepo = await getLocalRepository(userId, deviceId)
+  let kbCommitAttempts = 0
+  const origReadKb = kbRepo.read.bind(kbRepo)
+  kbRepo.commitMutation = async () => { kbCommitAttempts += 1; throw new Error('UNEXPECTED_KB_COMMIT') }
+
+  const origInitKb = localDb.init
+  let switchDuringInit = true
+  localDb.init = async (...args) => {
+    const sql = await origInitKb.apply(localDb, args)
+    if (switchDuringInit) {
+      auth.setSession({
+        user: { id: `${userId}-switched`, email: 'switched@example.test' },
+        tokens: { accessToken: 'tok-sw', refreshToken: 'ref-sw' },
+        sessionId: 'sess-sw',
+        serverDeviceId: `${deviceId}-sw`,
+      })
+    }
+    return sql
+  }
+  try {
+    await knowledgeStore.addBlock({ subjectId: 'subj-fw', title: 'New Block', content: 'Body' }).catch((e) => {
+      if (!(e instanceof SessionDatabaseFrozenError)) throw e
+    })
+    switchDuringInit = false
+    auth.setSession({
+      user: { id: userId, email: 'fence@example.test' },
+      tokens: { accessToken: 'tok-fw4', refreshToken: 'ref-fw4' },
+      sessionId: 'sess-fw4',
+      serverDeviceId: deviceId,
+    })
+    const activeKbRepo = await getLocalRepository(userId, deviceId)
+    activeKbRepo.commitMutation = async () => { kbCommitAttempts += 1 }
+    switchDuringInit = true
+    await knowledgeStore.updateBlock({
+      id: 'kb-fw', subjectId: 'subj-fw', title: 'Updated', content: 'Body', version: 1,
+      createdAt: '2026-12-09T00:00:00.000Z', subject: 'Fence Subject', source: '', time: '',
+    }).catch((e) => {
+      if (!(e instanceof SessionDatabaseFrozenError)) throw e
+    })
+  } finally {
+    localDb.init = origInitKb
+  }
+
+  auth.setSession({
+    user: { id: userId, email: 'fence@example.test' },
+    tokens: { accessToken: 'tok-fw5', refreshToken: 'ref-fw5' },
+    sessionId: 'sess-fw5',
+    serverDeviceId: deviceId,
+  })
+  const repoForRemove = await getLocalRepository(userId, deviceId)
+  const origReadForRemove = repoForRemove.read.bind(repoForRemove)
+  repoForRemove.commitMutation = async () => { kbCommitAttempts += 1 }
+  repoForRemove.read = async (...args) => {
+    const row = await origReadForRemove(...args)
+    auth.clearSession()
+    return row
+  }
+  await knowledgeStore.removeBlock('kb-fw', 1)
+  assert.equal(kbCommitAttempts, 0, 'addBlock/updateBlock/removeBlock must not call commitMutation after auth change')
+})

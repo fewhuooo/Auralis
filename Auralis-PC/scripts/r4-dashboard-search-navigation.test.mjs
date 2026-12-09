@@ -515,6 +515,92 @@ test('useKnowledgeStore loadLocalBlocks awaits superseding same-generation load 
   assert.deepEqual(afterSwitchResult, [])
 })
 
+test('SearchPalette clears results and search state on origin=reset, and searchGlobalLocal throws SessionDatabaseFrozenError when frozen', async (t) => {
+  const root = new URL('../src/', import.meta.url)
+  const loader = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      const withExtension = /\.[cm]?[jt]s$/.test(specifier) ? specifier : specifier + '.ts'
+      if (specifier.startsWith('@/')) return nextResolve(new URL(withExtension.slice(2), root).href, context)
+      if (specifier.startsWith('.') && context.parentURL?.startsWith(root.href)) {
+        return nextResolve(new URL(withExtension, context.parentURL).href, context)
+      }
+      return nextResolve(specifier, context)
+    },
+  })
+  const { publishProjectionChange, subscribeProjectionChange } = await import('../src/services/localProjectionEvents.ts')
+  const { SessionDatabaseFrozenError } = await import('../src/services/localCore.ts')
+  const { useAuthStore } = await import('../src/store/useAuthStore.ts')
+  const globalSearch = await import('../src/services/globalSearch.ts')
+  const { localDb } = await import('../src/services/localDb.ts')
+
+  const pinia = createPinia()
+  const scope = effectScope()
+  const mountCallbacks = []
+  const unmountCallbacks = []
+  t.after(() => {
+    for (const fn of unmountCallbacks) fn()
+    scope.stop()
+    disposePinia(pinia)
+    loader.deregister()
+  })
+
+  const search = scope.run(() => setupComponent(searchPalette, {}, {
+    vue: {
+      computed,
+      defineComponent,
+      nextTick,
+      ref,
+      watch,
+      onMounted(cb) { mountCallbacks.push(cb) },
+      onUnmounted(cb) { unmountCallbacks.push(cb) },
+    },
+    '@/store/useAuthStore': {
+      useAuthStore: () => ({ isAuthenticated: true, loginGeneration: Symbol(), user: { id: 'search-reset-u' }, serverDeviceId: 'search-reset-d' }),
+    },
+    '@/services/localCore': {},
+    '@/services/localProjectionEvents': { publishProjectionChange, subscribeProjectionChange },
+    '@/services/globalSearch': {
+      GLOBAL_SEARCH_TYPE_ORDER,
+      resolveGlobalSearchRoute,
+      searchGlobalLocal: async () => [],
+    },
+    '@tabler/icons-vue': stubIcons,
+    'vue-router': { useRouter: () => ({ push: () => undefined }) },
+  }, {
+    setTimeout: () => 0,
+    clearTimeout: () => undefined,
+    window: { addEventListener() {}, removeEventListener() {} },
+  }))
+  for (const cb of mountCallbacks) cb()
+
+  search.open()
+  search.query.value = 'resettable'
+  search.isSearching.value = true
+  search.selectedIndex.value = 0
+  search.searchResults.value = [{
+    resourceType: 'SUBJECT', id: 'sub-x', subjectId: 'sub-x', subjectName: null, title: 'X', snippet: 'd', updatedAt: null,
+  }]
+
+  publishProjectionChange({ resourceTypes: new Set(['SUBJECT']), origin: 'reset' })
+  assert.equal(search.searchResults.value.length, 0)
+  assert.equal(search.selectedIndex.value, -1)
+  assert.equal(search.isSearching.value, false)
+
+  await localDb.init()
+  setActivePinia(pinia)
+  const auth = useAuthStore()
+  const frozenUser = `search-frozen-${Date.now()}`
+  const frozenDev = `search-frozen-dev-${Date.now()}`
+  auth.setSession({
+    user: { id: frozenUser, email: 'search@example.test' },
+    tokens: { accessToken: 'tok-s', refreshToken: 'ref-s' },
+    sessionId: 'sess-s',
+    serverDeviceId: frozenDev,
+  })
+  auth.clearSession()
+  await assert.rejects(() => globalSearch.searchGlobalLocal(frozenUser, 'alpha', { serverDeviceId: frozenDev }), SessionDatabaseFrozenError)
+})
+
 function setupComponent(source, props, imports, globals) {
   const { descriptor } = parse(source)
   const { content } = compileScript(descriptor, { id: 'dashboard-search-navigation' })

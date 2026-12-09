@@ -325,3 +325,111 @@ test('applyPersistedThemeEarly toggles html.dark safely and tolerates malformed 
     else Object.defineProperty(globalThis, 'document', { configurable: true, value: originalDocument })
   }
 })
+
+test('App startup syncCloudData flushes ALL_SYNC_CHANNELS including review, overview, focus, and asset', async (t) => {
+  const { readFile } = await import('node:fs/promises')
+  const { runInNewContext } = await import('node:vm')
+  const { computed, effectScope, reactive, ref, watch } = await import('vue')
+  const { compileScript, parse } = await import('@vue/compiler-sfc')
+  const ts = (await import('typescript')).default
+  const { ALL_SYNC_CHANNELS } = await import('../src/services/localCore.ts')
+
+  const appSource = await readFile(new URL('../src/App.vue', import.meta.url), 'utf8')
+  const { descriptor } = parse(appSource)
+  const { content } = compileScript(descriptor, { id: 'app-startup-channels' })
+  const { outputText } = ts.transpileModule(content, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  })
+
+  const flushCalls = []
+  const capturedBootstraps = []
+  const mountCallbacks = []
+  const unmountCallbacks = []
+  const authStore = reactive({ isAuthenticated: true, loginGeneration: Symbol('boot-1') })
+  const modules = {
+    vue: {
+      computed,
+      defineComponent: (comp) => comp,
+      onMounted(cb) { mountCallbacks.push(cb) },
+      onUnmounted(cb) { unmountCallbacks.push(cb) },
+      ref,
+      watch,
+    },
+    'vue-router': {
+      useRoute: () => ({ path: '/', matched: [{ path: '/' }], meta: { requiresAuth: true } }),
+      useRouter: () => ({ replace: async () => undefined }),
+    },
+    'element-plus': { ElConfigProvider: {} },
+    'element-plus/es/locale/lang/en': { default: {} },
+    'element-plus/es/locale/lang/ja': { default: {} },
+    'element-plus/es/locale/lang/zh-cn': { default: {} },
+    '@/i18n': { locale: ref('zh-CN') },
+    '@/components/layout/AppSidebar.vue': { default: {} },
+    '@/components/layout/AppHeader.vue': { default: {} },
+    '@/components/layout/navigationMessages': { getConnectionStatusMessages: () => ({}) },
+    '@/components/SearchPalette.vue': { default: {} },
+    '@/components/preview/BackgroundParserHost.vue': { default: {} },
+    '@/components/StartupSplashScreen.vue': { default: {} },
+    '@/store/useAuthStore': { useAuthStore: () => authStore },
+    '@/store/useSyncStore': {
+      useSyncStore: () => ({
+        isSyncing: false,
+        lastSyncError: null,
+        lastSyncErrorCode: null,
+        flushBackground: async (channels) => {
+          flushCalls.push(channels)
+          return { outcomes: {} }
+        },
+        flushNow: async () => undefined,
+      }),
+    },
+    '@/store/useTaskStore': { useTaskStore: () => ({ fetchTasks: async () => [] }) },
+    '@/store/useSubjectStore': { useSubjectStore: () => ({ loadSubjects: async () => [] }) },
+    '@/store/useSourceStore': { useSourceStore: () => ({ loadSources: async () => [] }) },
+    '@/store/useKnowledgeStore': { useKnowledgeStore: () => ({ fetchBlocks: async () => [] }) },
+    '@/store/useNoteStore': { useNoteStore: () => ({ fetchNotes: async () => [] }) },
+    '@/store/usePomodoroStore': { usePomodoroStore: () => ({ initialize: async () => undefined }) },
+    '@/router/routePreload': { preloadAuthenticatedRoutes: async () => undefined },
+    '@/services/localCore': { ALL_SYNC_CHANNELS },
+    '@/services/startupBootstrap': {
+      runStartupBootstrap: async (deps) => {
+        capturedBootstraps.push(deps)
+        await deps.syncCloudData()
+        return { completed: true, syncTimedOut: false, syncSkipped: false }
+      },
+    },
+    '@/services/realtimeController': { realtimeController: { getStatus: () => 'disconnected', reconnect() {}, stop() {} } },
+    '@/services/connectionStatusProjection': { projectConnectionStatus: () => ({}) },
+    '@/services/desktopPreferences': { autoSyncEnabled: ref(true) },
+    '@/services/serviceAvailability': { serviceUnavailable: ref(false) },
+    '@/services/documentProcessing/runtime': { documentProcessingRuntime: { start: async () => undefined, stop() {} } },
+    '@/services/documentParser/backgroundParserHost': { setBackgroundParserHost() {} },
+  }
+
+  const exports = {}
+  runInNewContext(outputText, {
+    exports,
+    require(name) {
+      assert.ok(Object.hasOwn(modules, name), `Unexpected App.vue import: ${name}`)
+      return modules[name]
+    },
+    window: { addEventListener() {}, removeEventListener() {}, matchMedia: () => ({ matches: false }) },
+    navigator: { onLine: true },
+    console,
+    setTimeout,
+    clearTimeout,
+  })
+
+  const scope = effectScope()
+  t.after(() => {
+    for (const cb of unmountCallbacks) cb()
+    scope.stop()
+  })
+  scope.run(() => exports.default.setup({}, { expose() {}, emit: () => undefined }))
+  for (const cb of mountCallbacks) cb()
+  await new Promise((resolve) => setImmediate(resolve))
+
+  assert.equal(capturedBootstraps.length, 1)
+  assert.deepEqual(flushCalls, [ALL_SYNC_CHANNELS])
+  assert.deepEqual([...ALL_SYNC_CHANNELS], ['asset', 'core', 'review', 'overview', 'focus'])
+})

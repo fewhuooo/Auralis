@@ -4378,3 +4378,140 @@ test('computeKnowledgeBlockContentHash falls back to pure-JS SHA-256 when crypto
     else delete globalThis.crypto
   }
 })
+
+test('LocalReviewService.executeCommand preserves isPresenceMarker=true on updated review records', async () => {
+  const { createHash } = await import('node:crypto')
+  const { createTestSqlDatabase } = await import('./helpers/sqliteTestAdapter.mjs')
+  const { createLocalRepository } = await import('../src/services/localRepository.ts')
+  const { LocalReviewService } = await import('../src/services/localReviewService.ts')
+  const { ReviewRepository } = await import('../src/services/reviewRepository.ts')
+  const sql = await createTestSqlDatabase()
+  try {
+    const userId = 'user-presence-keep'
+    const deviceId = 'dev-presence-keep'
+    const subjectId = 'subj-presence-keep'
+    const kbId = 'kb-presence-keep'
+    const content = 'Presence marker body'
+    const contentHash = createHash('sha256').update(content).digest('hex')
+    const repo = createLocalRepository(userId, deviceId, { sql, schemaReady: Promise.resolve() })
+    await repo.upsert('SUBJECT', subjectId, { id: subjectId, name: 'Presence Subject' }, { version: 1, syncStatus: 'synced' })
+    await repo.upsert('KNOWLEDGE_BLOCK', kbId, { id: kbId, subjectId, title: 'Presence KB', content, version: 1 }, { version: 1, syncStatus: 'synced' })
+
+    const reviewRepo = new ReviewRepository(sql)
+    await reviewRepo.saveReviewRecord(sql, userId, deviceId, {
+      knowledgeBlockId: kbId,
+      subjectId,
+      localRevision: 1,
+      serverKnowledgeBlockVersion: 1,
+      contentHash,
+      state: null,
+      history: [],
+      effectiveReviews: [],
+      historyImported: true,
+      canonicalAnchor: null,
+      isPresenceMarker: true,
+      updatedAt: '2026-12-09T00:00:00.000Z',
+    })
+
+    const occurredAt = '2026-12-09T01:00:00.000Z'
+    const service = new LocalReviewService(sql, repo)
+    await service.executeCommand(
+      userId,
+      deviceId,
+      kbId,
+      'cmd-presence-keep-1',
+      'LEARNING_COMPLETED',
+      null,
+      occurredAt,
+      0,
+      contentHash,
+      {
+        clientCommandId: 'cmd-presence-keep-1',
+        knowledgeBlockId: kbId,
+        knowledgeBlockVersion: 1,
+        baseVersion: 0,
+        contentHash,
+        occurredAt,
+        expectedStateAbsent: true,
+      },
+      subjectId,
+    )
+
+    const updated = await reviewRepo.getReviewRecord(userId, deviceId, kbId)
+    assert.equal(updated?.isPresenceMarker, true)
+    assert.equal(updated?.state?.needsLearning, false)
+  } finally {
+    sql.close()
+  }
+})
+
+test('useReviewStore.adoptCloudReviewProgress triggers background review channel sync after adopting cloud history', async (t) => {
+  const { createHash } = await import('node:crypto')
+  const { createPinia, disposePinia, setActivePinia } = await import('pinia')
+  const { useAuthStore } = await import('../src/store/useAuthStore.ts')
+  const { useReviewStore } = await import('../src/store/useReviewStore.ts')
+  const { useSyncStore } = await import('../src/store/useSyncStore.ts')
+  const { useReviewApi } = await import('../src/api/useReviewApi.ts')
+  const { getLocalRepository } = await import('../src/services/localDb.ts')
+
+  const pinia = createPinia()
+  setActivePinia(pinia)
+  const auth = useAuthStore()
+  const originalGetHistory = useReviewApi.getLifecycleHistory
+  t.after(() => {
+    useReviewApi.getLifecycleHistory = originalGetHistory
+    auth.clearSession()
+    disposePinia(pinia)
+  })
+
+  const suffix = Date.now()
+  const userId = `adopt-sync-user-${suffix}`
+  const deviceId = `adopt-sync-dev-${suffix}`
+  auth.setSession({
+    user: { id: userId, email: 'adopt@example.test' },
+    tokens: { accessToken: 'tok-adopt', refreshToken: 'ref-adopt' },
+    sessionId: `sess-adopt-${suffix}`,
+    serverDeviceId: deviceId,
+  })
+
+  const syncStore = useSyncStore()
+  const syncCalls = []
+  syncStore.requestBackgroundSync = (reason, channels) => {
+    syncCalls.push({ reason, channels })
+  }
+
+  const subjectId = `subj-adopt-${suffix}`
+  const blockId = `kb-adopt-${suffix}`
+  const content = 'Adopted body content'
+  const contentHash = createHash('sha256').update(content).digest('hex')
+  const repo = await getLocalRepository(userId, deviceId)
+  await repo.upsert('SUBJECT', subjectId, { id: subjectId, name: 'Adopt Subject' }, { version: 1, syncStatus: 'synced' })
+  await repo.upsert('KNOWLEDGE_BLOCK', blockId, { id: blockId, subjectId, title: 'Adopt KB', content, version: 1 }, { version: 1, syncStatus: 'synced' })
+
+  useReviewApi.getLifecycleHistory = async () => ({
+    knowledgeBlockId: blockId,
+    knowledgeBlockVersion: 1,
+    protocolVersion: 2,
+    state: {
+      knowledgeBlockId: blockId,
+      dueAt: '2026-12-10T00:00:00.000Z',
+      version: 2,
+      knowledgeBlockVersion: 1,
+      needsLearning: false,
+      mastered: false,
+      stableSuccessCount: 1,
+      nextReviewStage: 'CROSS_DAY',
+      lastPracticeAt: '2026-12-09T00:00:00.000Z',
+      lastReviewId: 'rev-adopt-1',
+      pendingReviewId: null,
+      contentHash,
+    },
+    commands: [],
+    effectiveReviews: [],
+  })
+
+  const reviewStore = useReviewStore()
+  await reviewStore.adoptCloudReviewProgress(subjectId, blockId)
+
+  assert.deepEqual(syncCalls, [{ reason: 'write', channels: ['review'] }])
+})

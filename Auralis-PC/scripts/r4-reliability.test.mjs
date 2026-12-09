@@ -85,3 +85,32 @@ test('persists stable clientRequestId and submissionId without automatic offline
   assert.doesNotMatch(source, /window\.addEventListener\('online'/)
   assert.doesNotMatch(source, /recoverOfflineSessions/)
 })
+
+test('streamWithAccessTokenRefresh rejects immediately with AbortError when signal aborts during refresh wait', async () => {
+  const controller = new AbortController()
+  let refreshStartedResolve
+  const refreshStarted = new Promise((resolve) => { refreshStartedResolve = resolve })
+
+  const open = async function* () {
+    throw { status: 401 }
+  }
+  const hangingRefresh = () => {
+    refreshStartedResolve()
+    return new Promise(() => {
+      // Never settles to prove signal abort breaks the wait immediately.
+    })
+  }
+
+  const iterator = streamWithAccessTokenRefresh('expired-token', open, hangingRefresh, controller.signal)[Symbol.asyncIterator]()
+  const nextPromise = iterator.next()
+  await refreshStarted
+  controller.abort()
+
+  await assert.rejects(
+    () => Promise.race([
+      nextPromise,
+      new Promise((_, reject) => setTimeout(() => reject(new Error('SSE_ABORT_TIMED_OUT')), 300)),
+    ]),
+    (err) => err?.name === 'AbortError',
+  )
+})

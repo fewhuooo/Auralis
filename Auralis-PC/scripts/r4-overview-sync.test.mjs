@@ -1442,3 +1442,154 @@ test('OverviewResultsSyncService forwards scope tickets and preserves recoverabl
     sql.close()
   }
 })
+
+test('OverviewResultsSyncService keeps 429/401/AuthenticationRequiredError retryable as PENDING, advances past skipped intents, and forces follow-up reconcile after resolveConflict', async () => {
+  const { AuthenticationRequiredError } = await import('../src/auth/authSessionState.ts')
+
+  // 1. 429, 401, and AuthenticationRequiredError stay PENDING; 400 marks ERROR
+  for (const [label, errorToThrow, expectedState] of [
+    ['http-429', new ApiProblemError({ title: 'Rate limit', status: 429, code: 'RATE_LIMITED' }), 'PENDING'],
+    ['http-401', new ApiProblemError({ title: 'Unauthorized', status: 401, code: 'UNAUTHORIZED' }), 'PENDING'],
+    ['auth-req', new AuthenticationRequiredError(), 'PENDING'],
+    ['http-400', new ApiProblemError({ title: 'Bad request', status: 400, code: 'BAD_REQUEST' }), 'ERROR'],
+  ]) {
+    const sql = await createTestSqlDatabase()
+    try {
+      const repository = new OverviewRepository(`u-${label}`, `d-${label}`, { sql })
+      await repository.saveFileOverviewPart({
+        sourceId: 'file-retry',
+        ingestionRevision: 'rev-1',
+        mode: 'ALL',
+        response: { schemaVersion: 2, title: 'File', outlineMarkdown, summaryMarkdown },
+      })
+      const api = fakeApi({
+        getFile: async () => null,
+        putFile: async () => { throw errorToThrow },
+      })
+      const result = await service(repository, api).reconcile(options([source('file-retry', 'rev-1')]))
+      const intents = await repository.listOverviewOutbox()
+      assert.equal(intents[0]?.state, expectedState, `${label} must transition intent to ${expectedState}`)
+      if (expectedState === 'PENDING') {
+        assert.ok(result.firstTransportError, `${label} must report transport error`)
+      }
+    } finally {
+      sql.close()
+    }
+  }
+
+  // 2. Skipping an unmaterializable PREPARED intent advances while(true) loop to flush the next pending intent
+  {
+    const sql = await createTestSqlDatabase()
+    try {
+      const repository = new OverviewRepository('u-skip', 'd-skip', { sql })
+      const first = await repository.saveFileOverviewPart({
+        sourceId: 'file-skip',
+        ingestionRevision: 'rev-skip',
+        mode: 'OUTLINE',
+        response: { schemaVersion: 2, title: 'First', outlineMarkdown, summaryMarkdown },
+      })
+      const second = await repository.saveFileOverviewPart({
+        sourceId: 'file-skip',
+        ingestionRevision: 'rev-skip',
+        mode: 'ALL',
+        response: { schemaVersion: 2, title: 'Second', outlineMarkdown, summaryMarkdown },
+      })
+      const secondOutbox = await repository.listOverviewOutbox()
+      const firstIntentId = secondOutbox.find((item) => item.clientWriteId)?.clientWriteId
+      assert.ok(first && second && firstIntentId)
+      const secondIntentId = secondOutbox.length === 1 ? firstIntentId : secondOutbox[1].clientWriteId
+      // Insert an extra earlier PREPARED intent for the same scope and make only that first intent fail materialization
+      const skippedId = '00000000-0000-4000-8000-000000000000'
+      await sql.execute(
+        `INSERT INTO overview_sync_outbox (user_id, device_id, client_write_id, scope_type, scope_id, revision_key, state, intent_json, request_json, error_code, created_at, updated_at)
+         VALUES ($1, $2, $3, 'FILE', 'file-skip', 'rev-skip', 'PREPARED', $4, NULL, NULL, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`,
+        [
+          'u-skip',
+          'd-skip',
+          skippedId,
+          JSON.stringify({
+            clientWriteId: skippedId,
+            scopeType: 'FILE',
+            scopeId: 'file-skip',
+            revisionKey: 'rev-skip',
+            mode: 'ALL',
+            origin: 'LOCAL_CACHE_SEED',
+            state: 'PREPARED',
+            inputFingerprint: null,
+            outlineGeneratedAt: '2026-09-30T10:00:00.000Z',
+            summaryGeneratedAt: '2026-09-30T10:01:00.000Z',
+            result: { title: 'Skipped', outlineMarkdown, summaryMarkdown },
+            requestBody: null,
+            errorCode: null,
+            createdAt: '2026-01-01T00:00:00.000Z',
+            updatedAt: '2026-01-01T00:00:00.000Z',
+          }),
+        ],
+      )
+      const originalMaterialize = repository.materializeOverviewIntent.bind(repository)
+      repository.materializeOverviewIntent = async (clientWriteId, command) => {
+        if (clientWriteId === skippedId) return null
+        return originalMaterialize(clientWriteId, command)
+      }
+      const api = fakeApi({ getFile: async () => null })
+      await service(repository, api).reconcile(options([source('file-skip', 'rev-skip')]))
+      assert.deepEqual(
+        api.calls.putFiles.map((args) => args[1].clientWriteId),
+        [secondIntentId],
+      )
+    } finally {
+      sql.close()
+    }
+  }
+
+  // 3. resolveConflict passes forceFollowUp so follow-up reconcile runs even when same-scope File sync is mid-flight
+  {
+    const sql = await createTestSqlDatabase()
+    try {
+      const repository = new OverviewRepository('u-followup', 'd-followup', { sql })
+      await repository.saveFileOverviewPart({
+        sourceId: 'file-conflict',
+        ingestionRevision: 'rev-c',
+        mode: 'ALL',
+        response: { schemaVersion: 2, title: 'Conflict Local', outlineMarkdown, summaryMarkdown },
+      })
+      const conflictIntents = await repository.listOverviewOutbox()
+      await repository.setOverviewIntentState(conflictIntents[0].clientWriteId, 'CONFLICT', 'OVERVIEW_VERSION_CONFLICT')
+
+      const fileAGate = deferred()
+      const fileAEntered = deferred()
+      let conflictResolveCalls = 0
+      const api = fakeApi({
+        getFile: async (sourceId) => {
+          if (sourceId === 'file-inflight') {
+            fileAEntered.resolve()
+            await fileAGate.promise
+          }
+          return null
+        },
+        putFile: async (sourceId, command) => {
+          if (sourceId === 'file-conflict') conflictResolveCalls += 1
+          return fileView(sourceId, command.ingestionRevision)
+        },
+      })
+
+      const syncService = service(repository, api)
+      const sharedScope = { key: Symbol('shared-ov-scope'), isCurrent: () => true }
+      const sources = [source('file-inflight', 'rev-a'), source('file-conflict', 'rev-c')]
+      const midFlightReconcile = syncService.reconcile({ ...options(sources), scope: sharedScope })
+      await fileAEntered.promise
+
+      const resolvePromise = syncService.resolveConflict('FILE', 'file-conflict', 'rev-c', 'LOCAL', {
+        ...options(sources),
+        scope: sharedScope,
+      })
+      fileAGate.resolve()
+      await Promise.all([midFlightReconcile, resolvePromise])
+
+      assert.equal(conflictResolveCalls, 1, 'resolveConflict follow-up reconcile must flush instead of coalescing into mid-flight reconcile')
+      assert.equal((await repository.listOverviewOutbox()).filter((i) => i.scopeId === 'file-conflict' && i.state !== 'STALE').length, 0)
+    } finally {
+      sql.close()
+    }
+  }
+})
