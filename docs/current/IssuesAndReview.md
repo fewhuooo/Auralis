@@ -1,6 +1,6 @@
 # Auralis 当前问题与审查登记
 
-更新时间：2026-12-08
+更新时间：2026-12-09
 
 文档状态：现行风险登记
 
@@ -19,7 +19,7 @@
 ### P1-Mobile-Unified-Sync-Lag：`Auralis-Mobile` 滞后于 2026-12-01 后端统一同步流重构（按用户授权延后单独修复）
 
 - **证据与影响**：`Auralis-Server` 提交 `2d526e0` 已下线移除 `/api/stats/*`、`Subject`/`Task`/`Note`/`Relation` REST 控制器、`GET /api/reviews/states`、`GET /api/reviews/queue` 与整库 `GET /api/sync/snapshot`；`Auralis-Mobile` 在 `refactor/unified-sync-and-sqlite` 分支上仅同步了 `api/generated/schema.ts` 而有意未改业务代码，移动端统计、复习列表/队列及资源同步页面调用当前与新后端不兼容。
-- **处理与关闭条件**：在独立 Mobile 适配任务中接入 `packages/local-core`（`@auralis/local-core` schema v17 + `LocalQueryService`）及分页同步流（`GET /api/sync/snapshot/pages`、`GET /api/focus-sessions`、`GET /api/reviews/lifecycle/changes`），并通过 Mobile/Tablet `vue-tsc`、`test:r4-mobile`、`test:tablet` 与真机联调后关闭（`RELATION` 与知识块选色字段已于 2026-12-04 随 `V54`/`2ad2514d` 提前在 Mobile 同步清理）。
+- **处理与关闭条件**：在独立 Mobile 适配任务中接入 `packages/local-core`（`@auralis/local-core` schema v17 + `LocalQueryService` + 已抽离的 `LocalRepository`/`runSyncCycle`/`FocusSessionSyncService`/`CoreReviewSyncService`/`CoreOverviewResultsSyncService`/`CoreRealtimeController`/`FreezableSqlDatabase`/`UserSessionRuntime`/`SyncCoordinator`）及分页同步流（`GET /api/sync/snapshot/pages`、`GET /api/focus-sessions`、`GET /api/reviews/lifecycle/changes`），并通过 Mobile/Tablet `vue-tsc`、`test:r4-mobile`、`test:tablet` 与真机联调后关闭（`RELATION` 与知识块选色字段已于 2026-12-04 随 `V54`/`2ad2514d` 提前在 Mobile 同步清理）。
 
 ### P1-Unified-Sync-PG17-And-GUI-Gate：统一同步与纯 Tauri SQLite 的桌面实测门禁（PG17/MinIO、删库重建与单机桌面常规试测已通过；仅余极端并发/双设备、Android 真机及正式远程镜像构建）
 
@@ -58,6 +58,7 @@
 - **C 组（P2）**：Timeline/Dashboard 允许已结束或逾期任务点击「进入专注」跳入 `/pomodoro` 后再被拒；`SearchPalette` `Ctrl+K` 未忽略大小写（Caps Lock 时失效）；`AppHeader` 缺 `resize` 同步系统快捷键最大化图标；`download_local_asset` 修复未覆盖与缺超时（注：`SubjectReviewPane` 空格 `event.repeat`/模态 `Esc` 隔离及 Rust `asset` 下载锁/超时的主体已于 `44c4b106`/`e934a73c` 加固，`BackgroundParserHost.prepare()` 与 `ocr_sidecar.rs` 临时 PNG 清理已于 `fix/pc-next-layer-hardening` 收敛修复）；后端 `PushRequest.mutations`/`ReadingContext.sourceIds` 空元素 NPE、部分 `\u0000`/时间下界/IPv6 `UrlSecurityPolicy`/`X-Overview-Request-Id`/`ChatReadTools` 参数异常边界；`AppSidebar` 与 `SubjectWorkspace` 内部残留中文硬编码。
 - **A 组只读 Reviewer 4 项 `OPTIONAL`（2026-12-04）**：`DocumentJobRunner` `packager.finish()` 至 `transition('PACKAGING')` 窄窗口取消缓存清理；`ParsedDocumentUploadCoordinator` `completeParsedDocument` 返回后复核取消；`useAssetStore.upload` `catch` 分支补充 `loginGeneration`/`resetEpoch` 围栏；`V51` `buildUniqueName` 在 120 UTF-16 码元处防切裂代理对。
 - **P0/P1 加固只读 Reviewer 4 项 `OPTIONAL`（2026-12-07，`fix/p0-p1-audit-hardening`）**：`Profile/index.vue:1569-1571, 1667-1669`（`isLoggingOut`/`isDeletingAccount` 在 `finally` 中按身份世代条件复位）；`SubjectWorkspace/index.vue:3896-3907, 4119-4125`（`handleRegenerateAssistantMessage` 与 `submitChatActivity` 补充 `SyncScopeChangedError` 及陈旧结果抑制）；`Auralis-PC/src-tauri/src/document_upload.rs:630-633`（`execute_document_upload_put_with_signal` 补充 `.connect_timeout(Duration::from_secs(30))`）；`Dashboard/index.vue:1818-1839`（`watch(() => route.query.openBlock)` 补齐 `out-in` 路由一致检查）。
+- **local-core 与同步调度重构只读 Reviewer 4 项 `OPTIONAL`（2026-12-09，`refactor/local-core-sync-runtime`）**：`packages/local-core/src/syncCoordinator.ts` 同一次 coalesced `cyclePromise` 内完成升级后的 `core` 轮次后复位 `reviewEscalatedInFlight`；`Auralis-PC/src/store/useSyncStore.ts` `needsCoreBeforeOverview` 纳入 `row.state === 'PENDING'`；`Auralis-PC/src/services/sessionRuntime.ts` 清理未消费的 `getSessionSqlDatabase` 及暂未接线仓储字段；`realtimeController` 与 `useSyncStore` 移除同源 WS 事件双路径重复触发。
 - **处理与关闭条件**：按业务排期在对应模块维护时顺带收敛并补充行为回归验证后关闭。
 
 ### P2-Relation-Simplification-Evaluation：`Relation` 跨资源关联模型下线移除（2026-12-04 已关闭）

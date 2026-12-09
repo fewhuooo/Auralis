@@ -1,6 +1,6 @@
 # Auralis 当前状态
 
-更新时间：2026-12-08
+更新时间：2026-12-09
 
 文档状态：现行状态快照
 
@@ -18,12 +18,26 @@
 
 | 模块 | 当前实现摘要 | 验证与验收边界 |
 | --- | --- | --- |
-| PC | Vue/Tauri **纯桌面原生 SQLite 客户端**（在 `refactor/unified-sync-and-sqlite` 移除浏览器/`localStorage` 降级分支，非 Tauri/Node 运行时报 `DESKTOP_TAURI_REQUIRED`）；共享包 `@auralis/local-core` 已升级至 schema **v17**（1:1 DTO 列结构与扩展索引，Clean-Break 移除 `knowledge_blocks.color_override` 与 `relations` 表及 `< v17` 运行时迁移逻辑、`LocalQueryService` `getSubjectResourceCounts` / `content_markdown` 搜索 / 保留历史已删除已完成复习 / `conflict` 意图统计 / 完整总览清单校验）；切换至分页快照、`GET /api/focus-sessions`（Option A）、两阶段复习同步、离线重置异步排空与 `finally` 作用域恢复及 8 组 Pinia 订阅 `onScopeDispose` 清理、3-query `listCachedOverviews` 批量水合；12-02～04 完成第 1–8 站逐页加固、A 组通用基线清理（`f4569cb7`～`122e5c83`）及 `V54`/`v17` 移除 `Relation` 同步与 `KnowledgeBlock` 选色（`2ad2514d`）；12-07 在分支 `fix/p0-p1-audit-hardening` 完成全站复查 P0/P1 加固及 `TransientBrowserAssetAdapter`/废弃脚本清理（`d445282a`～`29fd4e35`），并已 `--ff-only` 合入 `refactor/unified-sync-and-sqlite` | 12-08 合入主工作树 `main` 后在 `Auralis-PC` 完成 `npm ci` 并通过 `npm run type-check`、`check:r4-pc`（132 个生产文件）、`test:r4-pc`（**971/971**，0 失败/0 跳过）、已修复的 4 项独立资产/草稿/Schema/知识块脚本（**34/34**，0 失败/0 跳过）与 `npm run build`（`built in 9.54s`）；12-07 另有独立 3 套件（**58/58**）与 Rust `cargo test --locked`（**90/90**，基于 `deedc2d3`，Rust 源码此后未改）；桌面旧库已备份至 `com.auralis.app.backup-20261207-110511` 并初始化全新 `v17` `auralis.db`；12-07 单机桌面常规试测已获用户确认无异常（未覆盖极端并发/异常边界），双设备并发与安装包仍待验收 |
+| PC | Vue/Tauri **纯桌面原生 SQLite 客户端**；`@auralis/local-core` schema **v17**；2026-12-09 在分支 `refactor/local-core-sync-runtime`（`0ae54aa8`～`c1448460`）完成 PC 端与共享包收口重构：① 抽取基础工具、端口、`LocalRepository`、`syncSnapshot`/`syncCycle`、`Focus`/`Review`/`Overview` 同步引擎与 `CoreRealtimeController` 至 `packages/local-core/src`（PC 原路径保留薄默认注入包装，保持全量测试兼容）；② 引入 `FreezableSqlDatabase`、`UserSessionRuntime` / `SessionRuntimeManager` 与 5 通道 `SyncCoordinator`（按变化通道精准调度、依赖升级、`Core` 级联、双层错误隔离、`AbortSignal` 联动、`resetOfflineData` 同会话屏障与 `LocalAssetRepository` 写队列按归属互斥）；③ 未改动 `Auralis-Server/src`（按用户授权延后）及 `Auralis-Mobile`（待 Stage 3 接入） | 12-09 基于最终落盘代码（`c1448460`）通过 PC `npm run type-check`、`check:r4-pc`（**165** 个生产文件）、`npm run build`（`built in 6.49s`）、`npm run test:r4-pc`（**1017/1017**，0 失败/0 跳过，含新增 `r4-sync-coordinator-runtime.test.mjs` **13 项**）及 6 项独立脚本（**69/69**，0 失败/0 跳过）；唯一只读 Reviewer 审查 `9a000cb6..HEAD` 发现 **4 BLOCKER + 4 IMPORTANT** 已全部修复纳入上述复测通过，**4 OPTIONAL** 依规延后；Rust `cargo test --locked`（12-07 `90/90`）与 `Auralis-Server` 源码均未变动；真实 Tauri 桌面 GUI 联调、双设备并发同步及 `Auralis-Mobile` Stage 3 适配仍待后续独立验收/推进 |
 | Overview | Markdown v2：CLEAN → OUTLINE → SUMMARY；超容量自动分批；文件和学科直接入口支持三种模式，正式保存保留 CAS/来源修订校验 | 11-13 有定向回归、真实文件生成及学科桌面保存回读记录；持久后台作业按用户要求退役；复杂材料质量和完整桌面走查仍开放 |
 | Chat | 原生工具与公开 parts；会话读取范围绑定、Catalog/定向检索、来源总览读取、UNKNOWN 显式恢复、12 轮/20 次工具上限；2026-11-19 新增 `ChatToolPresentation` 在 `tool.*`/SSE 与 `toolTrace` 输出中文工具名与安全摘要 `label` 并收敛思考提示词，全端统一交叉时间轴与排版规范 | 11-19 Server 定向 8 个测试类（`ChatAgentProtocolPublicationTests` 等）Maven 测试通过；11-20 `auralis-backend` 容器已重建并 `healthy`；真实登录态下 Provider 流式重放、取消/断流真实链路仍待验收 |
 | Server 核心 | 2026-12-01～04 完成统一同步账本重构、PG17 并发加固、跨模块 SQL/JPQL 解耦、逐页/A 组后端硬化（`c333fd1`..`c518b412`）与 `V54` Clean-Break 移除 `relation` 模块及 `KnowledgeBlock.colorOverride`（`678b3f0a`）；12-07 在 `d445282a` 修正 `OverviewIdentityPostgresIntegrationTests` 以适配 `V54` 并合入 `refactor/unified-sync-and-sqlite`（`29fd4e35`）：消除 GET 写锁与 N+1；新增 Flyway `V49`～`V54`；下线 `StatsController`、`Subject`/`Task`/`Note`/`Relation` REST 与 `relation` 领域模块、`GET /api/reviews/states`、`GET /api/reviews/queue` 与整库 `/api/sync/snapshot` | 12-07 合入 `refactor/unified-sync-and-sqlite`（`29fd4e35`，`Auralis-Server/src` 自 `d445282a` 后未再改动）后完整通过 `pwsh -NoProfile -ExecutionPolicy Bypass -File scripts\test-server.ps1`（PG 17.11 + MinIO + PgVector + SlowDrip + 全量并发：**Tests run: 932, Failures: 0, Errors: 0, Skipped: 0**，耗时 `04:08 min`）；另 `deedc2d3` 通过 `scripts/check-openapi.ps1`（**18/18**，Found 28 JPA repository interfaces，OpenAPI 与双端 `schema.ts` 零残留漂移）；Docker Compose Clean-Break 新库（`V1–V54` PG17）与离线重打包 `auralis-backend:local-dev` 已拉起（`readiness: UP`） |
 | Mobile / Tablet | Vue 3.5 + Vite 8 + Pinia 3 + vue-router 4 + Tauri 2 双目标 Android 原生客户端（竖屏手机 **Auralis** `com.auralis.mobile` 7 路由 + 横屏平板 **Auralis HD** `com.auralis.hd` 8 路由）；2026-12-04 随 `V54` 清理 `RELATION` 同步映射与知识块选色/`color` 字段（`2ad2514d`）；12-07 在 `d445282a` 补齐 `toServerMutation` 严格状态校验 | 12-07 基于 `deedc2d3`（Mobile 源码在 `d445282a` 后未改）通过 `check:r4-mobile`（138 个生产文件）、`test:r4-mobile`（**153/153**）与 `test:tablet`；`npm run type-check` 仅剩既有 `P1-Mobile-Unified-Sync-Lag` 接口滞后错误，**0 项由本次加固或移除 `RELATION`/`color` 引入的类型错误**；Mobile/Tablet 统一同步流适配与真机验收仍开放 |
 | 基础设施 | Compose 使用 PostgreSQL/pgvector、MinIO、backend；PC 已停止作为生产浏览器目标，仅保留 Tauri 桌面运行时 | 12-07 Docker Desktop 运行中：`auralis` Compose 栈已按 `V54`/`v17` Clean-Break 清空旧卷重建（`auralis-db` PG17、`auralis-minio`、`auralis-backend:local-dev` 均 `healthy`）；桌面端 `< v17` 旧库已备份后初始化全新 `v17` `auralis.db`；因本机直连 `docker.io` 解析 `dockerfile:1.7` 超时，后端容器以本机 JDK 21 编译 JAR 结合缓存运行时层离线重打包启动 |
+
+## PC 与 `@auralis/local-core` 同步调度与会话运行时重构（2026-12-09，`refactor/local-core-sync-runtime`）
+
+1. **分步本地提交（基于 `9a000cb6`）**：
+   - `0ae54aa8`（Stage 0）：对齐 `@auralis/local-core` 类型定义，修复 PC 端登出/对账并发竞态并更新单实例服务约束文档。
+   - `c7283f84`（Stage 1A）：将共享基础工具、同步端口、`LocalRepository`、`syncSnapshot` / `syncCycle` 与 `pomodoroSessionRuntime` / `focusSessionRepository` / `FocusSessionSyncService` 抽离至 `packages/local-core/src/`，PC 原路径保留薄包装。
+   - `0d59ee93`（Stage 1B）：将 `Review`（生命周期引擎、仓储、本地服务、同步服务）、`Overview`（类型、仓储、结果同步服务）与 `CoreRealtimeController` 纯引擎抽离至 `packages/local-core/src/`，`ApiProblemError` 迁入共享协议层。
+   - `3a1823d2`（Stage 2）：新增 `FreezableSqlDatabase`、`UserSessionRuntime` / `SessionRuntimeManager`（含 `beforeFreeze` 番茄钟登出归档钩子）与 5 通道 `SyncCoordinator`（精准通道触发、依赖升级、`Core` 级联、双层错误隔离及 `DocumentProcessingRuntime` 选择性唤醒）；改由 PC 各 Store / `realtimeController` / `Profile` 接入精准触发。
+   - `c1448460`（Reviewer 修复收口）：关闭唯一只读 Reviewer 发现的全部 4 BLOCKER 与 4 IMPORTANT（`resetOfflineData` 同会话激活屏障、`LocalAssetRepository`/`LocalParsedDocumentRepository` 跨 wrapper 按归属串行化、同账号 `s1 -> s2` 队列/总览衔接隔离、`authStore.setSession` 原子切换、`SyncCoordinator` 后台 `assetWork` 排空与手动非 Core 失败传播、Axios `AbortSignal` 链路贯通及 13 项行为回归补强）。
+2. **四级状态严格分离与未覆盖边界**：
+   - **代码与构建**：上述提交未修改 `Auralis-Server/src`（按用户授权延后）与 `Auralis-Mobile`（待 Stage 3 推进），工作树仅保留未触碰的 `Auralis-PC/src-tauri/Cargo.toml` 既有换行差异；基于 `c1448460` 最终落盘代码通过 `npm run type-check`、`npm run check:r4-pc`（**165** 个生产文件）与 `npm run build`（`vite v8.0.10 built in 6.49s`）。
+   - **自动化测试（Mock/Node SQLite）**：`npm run test:r4-pc` **1017/1017** 通过（0 失败/0 跳过，含 `r4-sync-coordinator-runtime.test.mjs` **13 项**）；6 项独立脚本套件 **69/69** 通过（0 失败/0 跳过）。
+   - **唯一只读 Reviewer（`9a000cb6..HEAD`）**：识别 **4 BLOCKER + 4 IMPORTANT**（已于 `c1448460` 全部修复并通过全量复测）与 **4 OPTIONAL**（已记录至[问题和审查](IssuesAndReview.md#p2-post-audit-followups)，依规不改）。
+   - **未覆盖与待验收边界**：真实 Tauri 桌面 GUI 联调（含真实后端联动与断网/切换账号交互）、多设备并发同步及 `Auralis-Mobile` Stage 3 接入均**未在真实设备或联调环境验收**，仍保持开放。
 
 ## 主工作树合入与原前后端归档（2026-12-08，`main` ← `refactor/unified-sync-and-sqlite`）
 
