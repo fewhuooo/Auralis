@@ -58,6 +58,7 @@ import { classifyClientError, logClientError } from '@/services/clientErrorPolic
 import { reconcileOverviewResults, type OverviewSyncSource } from '@/services/overviewResultsSyncService'
 import { subscribeOverviewIntentCreated } from '@/services/overviewSyncWakeup'
 import { clearRecentLearningHistory } from '@/services/recentLearningTracker'
+import { clearChatProtocolMappings } from '@/store/useChatStore'
 import { clearNoteAiBaselines } from '@/store/useNoteStore'
 import { resetOverviewScopeLifecycle } from '@/services/overviewRepository'
 import { t, type Message } from '@/i18n'
@@ -771,6 +772,7 @@ export const useSyncStore = defineStore('sync', () => {
       if (!isResetCurrent()) return
 
       clearRecentLearningHistory({ userId, serverDeviceId })
+      clearChatProtocolMappings(userId)
       clearNoteAiBaselines(userId, serverDeviceId)
       clearLocalAssetServiceCache(userId, serverDeviceId)
       clearLocalSourceDraftServiceCache(userId, serverDeviceId)

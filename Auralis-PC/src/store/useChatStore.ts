@@ -169,6 +169,19 @@ function mapSafeErrorMessage(errorCode?: string): string {
   }
 }
 
+export function clearChatProtocolMappings(ownerId?: string | null): void {
+  if (!ownerId || typeof localStorage === 'undefined') return
+  const prefix = `auralis.chat.protocol1.${ownerId}.`
+  const matchingKeys: string[] = []
+  for (let i = 0; i < localStorage.length; i += 1) {
+    const key = localStorage.key(i)
+    if (key && key.startsWith(prefix)) matchingKeys.push(key)
+  }
+  for (const key of matchingKeys) {
+    localStorage.removeItem(key)
+  }
+}
+
 export const useChatStore = defineStore('chat', () => {
   const sessions = ref<ChatSession[]>([])
   const activeSessionId = ref<string | null>(null)
@@ -1423,18 +1436,7 @@ export const useChatStore = defineStore('chat', () => {
 
   function clearForOfflineReset(): void {
     sessionsLoadGeneration += 1
-    const ownerId = useAuthStore().user?.id
-    if (ownerId && typeof localStorage !== 'undefined') {
-      const prefix = `auralis.chat.protocol1.${ownerId}.`
-      const matchingKeys: string[] = []
-      for (let i = 0; i < localStorage.length; i += 1) {
-        const key = localStorage.key(i)
-        if (key && key.startsWith(prefix)) matchingKeys.push(key)
-      }
-      for (const key of matchingKeys) {
-        localStorage.removeItem(key)
-      }
-    }
+    clearChatProtocolMappings(useAuthStore().user?.id)
     abortStream()
     sessions.value = []
     activeSessionId.value = null

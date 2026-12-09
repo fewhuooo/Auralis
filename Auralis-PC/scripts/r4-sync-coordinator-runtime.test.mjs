@@ -1765,7 +1765,7 @@ test('createFileSource respects reset epoch fence and DocumentProcessingRuntime 
 })
 
 test('useChatStore clears in-memory state and owner localStorage keys on origin === reset (#9)', async (t) => {
-  setupBrowserEnv(t)
+  const { setOnline } = setupBrowserEnv(t)
   const suffix = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
   const userId = `chat-reset-${suffix}`
   const deviceId = `chat-dev-${suffix}`
@@ -1817,5 +1817,24 @@ test('useChatStore clears in-memory state and owner localStorage keys on origin 
   assert.deepEqual(chatStore.activityDrafts, {})
   assert.equal(localStorage.getItem(`auralis.chat.protocol1.${userId}.subj-1`), null)
   assert.equal(localStorage.getItem(`auralis.chat.protocol1.${userId}.subj-2`), null)
+  assert.equal(localStorage.getItem('auralis.chat.protocol1.other-owner.subj-1'), 'keep-other')
+
+  // Unmounted useChatStore case: Profile resetOfflineData must still purge owner chat keys.
+  disposePinia(pinia)
+  const freshPinia = createPinia()
+  setActivePinia(freshPinia)
+  t.after(() => disposePinia(freshPinia))
+  setOnline(false)
+  const freshAuth = useAuthStore()
+  freshAuth.setSession({
+    user: { id: userId, email: `${userId}@example.test` },
+    tokens: { accessToken: 'tok-chat-2', refreshToken: 'ref-chat-2' },
+    sessionId: 'sess-chat-unmounted',
+    serverDeviceId: deviceId,
+  })
+  const syncStore = useSyncStore()
+  localStorage.setItem(`auralis.chat.protocol1.${userId}.subj-unmounted`, 'chat-unmounted')
+  await syncStore.resetOfflineData()
+  assert.equal(localStorage.getItem(`auralis.chat.protocol1.${userId}.subj-unmounted`), null)
   assert.equal(localStorage.getItem('auralis.chat.protocol1.other-owner.subj-1'), 'keep-other')
 })

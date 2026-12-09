@@ -101,7 +101,7 @@ export {
   updateStructuredResourceStatus,
   upsertStructuredResource,
   uuidv7,
-} from '../../../packages/local-core/src/index.ts'
+} from '@auralis/local-core'
 export type {
   ActiveFocusSession,
   ApiFieldError,
