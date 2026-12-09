@@ -71,7 +71,7 @@ export class FocusSessionSyncService {
   private readonly isOnline: () => boolean
   private readonly onChanged?: (delta: FocusSessionSyncChangedDelta) => Promise<void> | void
   private readonly onWarn?: (message: string, error: unknown) => void
-  private flushFlight: FocusSyncFlight<{ sent: number; detached: boolean }> | null = null
+  private flushFlight: FocusSyncFlight<{ sent: number; detached: boolean; lastError?: unknown }> | null = null
   private pullFlight: FocusSyncFlight<{ pulled: number }> | null = null
 
   constructor(options: FocusSessionSyncServiceOptions) {
@@ -128,14 +128,14 @@ export class FocusSessionSyncService {
   async flushPending(
     scope: SyncRequestScopeTicket,
     canContinue: () => boolean = () => true,
-  ): Promise<{ sent: number; detached: boolean }> {
+  ): Promise<{ sent: number; detached: boolean; lastError?: unknown }> {
     if (!scope.isCurrent() || !this.isOnline()) return { sent: 0, detached: false }
     if (this.flushFlight && this.flushFlight.scope.isCurrent()) {
       this.flushFlight.canContinueChecks.push(canContinue)
       this.flushFlight.requested = true
       return this.flushFlight.promise
     }
-    const flight: FocusSyncFlight<{ sent: number; detached: boolean }> = {
+    const flight: FocusSyncFlight<{ sent: number; detached: boolean; lastError?: unknown }> = {
       scope,
       requested: false,
       canContinueChecks: [canContinue],
@@ -143,8 +143,10 @@ export class FocusSessionSyncService {
         const canFlightContinue = () => flight.canContinueChecks.some((check) => check())
         let sent = 0
         let anyDetached = false
+        let lastError: unknown = undefined
         do {
           flight.requested = false
+          lastError = undefined
           const sentBeforeBatch = sent
           let detached = false
           for (const event of await this.repository.listPending()) {
@@ -172,6 +174,7 @@ export class FocusSessionSyncService {
                   if (TERMINAL_FOCUS_ERROR_CODES.has(retryCode)) {
                     continue
                   }
+                  lastError = retryError
                   break
                 }
               } else if (problemCode === 'RESOURCE_VERSION_CONFLICT' && scope.isCurrent()) {
@@ -182,6 +185,7 @@ export class FocusSessionSyncService {
               } else if (TERMINAL_FOCUS_ERROR_CODES.has(problemCode)) {
                 continue
               } else {
+                lastError = error
                 break
               }
             }
@@ -202,7 +206,11 @@ export class FocusSessionSyncService {
             })
           }
         } while (flight.requested && scope.isCurrent() && canFlightContinue())
-        return { sent, detached: anyDetached }
+        return {
+          sent,
+          detached: anyDetached,
+          ...(lastError !== undefined ? { lastError } : {}),
+        }
       }).finally(() => {
         if (this.flushFlight === flight) this.flushFlight = null
       }),

@@ -320,7 +320,7 @@ export const useSyncStore = defineStore('sync', () => {
       const rows = await runtime.localRepository.list<Record<string, unknown>>('SOURCE', { includeDeleted: false })
       return isCurrent() ? mapSources(rows) : []
     }
-    await reconcileOverviewResults(runtime.overviewRepository, {
+    const overviewResult = await reconcileOverviewResults(runtime.overviewRepository, {
       sources,
       subjectIds,
       isCurrent,
@@ -329,6 +329,9 @@ export const useSyncStore = defineStore('sync', () => {
       getCurrentSources,
       scope: runtime.scopeTicket,
     })
+    if (overviewResult.firstTransportError !== null) {
+      throw overviewResult.firstTransportError
+    }
   }
 
   function createCoordinatorForRuntime(runtime: PcSessionRuntime): SyncCoordinator {
@@ -460,6 +463,9 @@ export const useSyncStore = defineStore('sync', () => {
         if (!context.deferReviewOnStaleCoreVersion || !outcome.needsCoreSync) {
           publishProjectionChange({ resourceTypes: new Set(['REVIEW_STATE', 'STATS']) })
           publishUpdated({ resourceTypes: ['REVIEW_STATE', 'STATS'], hadSnapshotReset: false })
+        }
+        if (reviewResult.transportError !== undefined) {
+          throw reviewResult.transportError
         }
         return outcome
       },

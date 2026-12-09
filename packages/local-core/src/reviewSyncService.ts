@@ -39,6 +39,7 @@ export interface ReviewSyncResult {
   conflictCount: number
   syncedCommandCount: number
   needsCoreSync: boolean
+  transportError?: unknown
 }
 
 function parseAuditTimestampMicros(value: unknown): bigint | null {
@@ -638,6 +639,7 @@ export class CoreReviewSyncService {
         await ensureSubjectProjection(subjectId)
       } catch (error) {
         if (recordFatalIfNeeded(error)) break
+        result.transportError ??= error
         console.warn('[ReviewSyncService] subject projection deferred', error)
       }
     }
@@ -765,6 +767,7 @@ export class CoreReviewSyncService {
       }
     } catch (error) {
       if (!recordFatalIfNeeded(error)) {
+        result.transportError ??= error
         console.warn('[ReviewSyncService] review changes pull deferred', error)
       }
     }
@@ -811,6 +814,7 @@ export class CoreReviewSyncService {
         await this.localReview.importLifecycleHistory(userId, deviceId, block.id, latestHistory)
       } catch (error) {
         if (recordFatalIfNeeded(error)) break
+        result.transportError ??= error
         console.warn('[ReviewSyncService] presence history recovery deferred', error)
       }
     }
@@ -877,11 +881,15 @@ export class CoreReviewSyncService {
         result.conflictCount += synced.conflict ? 1 : 0
         result.protocolBlocked ||= synced.protocolBlocked
         result.needsCoreSync ||= synced.needsCoreSync
+        if (synced.transportError !== undefined) {
+          result.transportError ??= synced.transportError
+        }
       } catch (error) {
         if (!isScopeCurrent(scope)) throw new SyncScopeChangedError()
         // The normal auth interceptor remains responsible for real 401s.
         if (classifyStatus(error) === 401) throw error
         if (isScopeChangedError(error)) throw error
+        result.transportError ??= error
         console.warn('[ReviewSyncService] review reconciliation deferred', error)
       }
     }
@@ -915,7 +923,7 @@ export class CoreReviewSyncService {
     initialQueue: LocalReviewIntent[],
     scope?: SyncRequestScopeTicket,
     deferOnStaleCoreVersion = false,
-  ): Promise<{ synced: number; conflict: boolean; protocolBlocked: boolean; needsCoreSync: boolean }> {
+  ): Promise<{ synced: number; conflict: boolean; protocolBlocked: boolean; needsCoreSync: boolean; transportError?: unknown }> {
     let synced = 0
     for (const queuedIntent of initialQueue) {
       if (!isScopeCurrent(scope)) throw new SyncScopeChangedError()
@@ -1099,7 +1107,7 @@ export class CoreReviewSyncService {
         }
         // Network/5xx/unknown outcomes remain INFLIGHT with the same immutable
         // request, so a retry can recover an acknowledgement lost in transit.
-        return { synced, conflict: false, protocolBlocked: false, needsCoreSync: false }
+        return { synced, conflict: false, protocolBlocked: false, needsCoreSync: false, transportError: error }
       }
     }
     return { synced, conflict: false, protocolBlocked: false, needsCoreSync: false }

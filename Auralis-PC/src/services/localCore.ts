@@ -187,6 +187,7 @@ export type {
   OverviewMode,
   OverviewOutboxRecord,
   OverviewOutboxState,
+  OverviewReconcileResult,
   OverviewRepositoryOptions,
   OverviewResponse,
   OverviewResultCommand,

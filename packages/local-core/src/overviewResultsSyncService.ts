@@ -14,12 +14,17 @@ import type {
   OverviewSubjectStatusItem,
   OverviewSyncState,
 } from './overviewTypes.ts'
+import { isOfflineTransportFailure } from './offlineWritePolicy.ts'
 import {
   extractApiErrorInfo,
   SyncScopeChangedError,
   type OverviewResultsApiPort,
   type SyncRequestScopeTicket,
 } from './syncPorts.ts'
+
+export interface OverviewReconcileResult {
+  firstTransportError: unknown
+}
 
 export interface OverviewSyncSource {
   id: string
@@ -43,7 +48,7 @@ export interface OverviewSyncOptions {
 const FILE_SYNC_BATCH_SIZE = 500
 const SUBJECT_STATUS_BATCH_SIZE = 100
 interface InFlightOverviewReconcile {
-  promise: Promise<void>
+  promise: Promise<OverviewReconcileResult>
   scopeKey?: symbol
   isCurrent: () => boolean
 }
@@ -181,7 +186,7 @@ function errorStatus(error: unknown): 'CONFLICT' | 'ERROR' | 'PENDING' | 'STALE'
   const info = extractApiErrorInfo(error)
   if (info.code && ['INGESTION_REVISION_STALE', 'RESOURCE_DELETED'].includes(info.code)) return 'STALE'
   if (info.status === 409 || info.code === 'RESOURCE_VERSION_CONFLICT') return 'CONFLICT'
-  if (info.status !== null && (info.status === 0 || info.status >= 500)) return 'PENDING'
+  if (isOfflineTransportFailure(error) || (info.status !== null && (info.status === 0 || info.status >= 500))) return 'PENDING'
   return 'ERROR'
 }
 
@@ -207,13 +212,17 @@ export class CoreOverviewResultsSyncService {
     this.api = api
   }
 
-  reconcile(options: OverviewSyncOptions): Promise<void> {
+  reconcile(options: OverviewSyncOptions): Promise<OverviewReconcileResult> {
     const key = `${this.userId}:${this.serverDeviceId}`
     const existing = inFlightByScope.get(key)
     if (existing && existing.scopeKey === options.scope?.key && existing.isCurrent()) {
       return existing.promise
     }
-    const run = (): Promise<void> => (options.isCurrent() ? this.reconcileInternal(options) : Promise.resolve())
+    const run = (): Promise<OverviewReconcileResult> => (
+      options.isCurrent()
+        ? this.reconcileInternal(options)
+        : Promise.resolve({ firstTransportError: null })
+    )
     const task = existing ? existing.promise.catch(() => undefined).then(run) : run()
     const entry: InFlightOverviewReconcile = {
       promise: task,
@@ -312,8 +321,14 @@ export class CoreOverviewResultsSyncService {
     await this.reconcile(options)
   }
 
-  private async reconcileInternal(options: OverviewSyncOptions): Promise<void> {
-    if (!options.isCurrent()) return
+  private async reconcileInternal(options: OverviewSyncOptions): Promise<OverviewReconcileResult> {
+    if (!options.isCurrent()) return { firstTransportError: null }
+    let firstTransportError: unknown = null
+    const reportTransportError = (error: unknown): void => {
+      if (firstTransportError === null) {
+        firstTransportError = error ?? new Error('OVERVIEW_TRANSPORT_FAILED')
+      }
+    }
     const isReadyFile = (source: OverviewSyncSource) => source.type === 'FILE' && source.ingestionStatus === 'READY'
       && !source.deletedAt && source.ingestionRevision
     const sources = options.sources.filter(isReadyFile)
@@ -322,13 +337,13 @@ export class CoreOverviewResultsSyncService {
     const outbox = await this.repository.listOverviewOutbox()
     let currentReadyRevisions: typeof readyRevisions | undefined
     for (const intent of outbox) {
-      if (!options.isCurrent()) return
+      if (!options.isCurrent()) return { firstTransportError: null }
       if (intent.state === 'STALE') continue
       if (intent.scopeType === 'FILE') {
         if (readyRevisions.get(intent.scopeId) === intent.revisionKey) continue
         if (!currentReadyRevisions && options.getCurrentSources) {
           const currentSources = await options.getCurrentSources()
-          if (!options.isCurrent()) return
+          if (!options.isCurrent()) return { firstTransportError: null }
           currentReadyRevisions = new Map(currentSources.filter(isReadyFile).map(source => [source.id, source.ingestionRevision]))
         }
         if (currentReadyRevisions?.get(intent.scopeId) === intent.revisionKey) continue
@@ -340,16 +355,16 @@ export class CoreOverviewResultsSyncService {
 
     // Process every File batch before using its results in a Subject manifest.
     for (let i = 0; i < sources.length; i += FILE_SYNC_BATCH_SIZE) {
-      if (!options.isCurrent()) return
+      if (!options.isCurrent()) return { firstTransportError: null }
       await mapBounded(sources.slice(i, i + FILE_SYNC_BATCH_SIZE), 4, async source => {
-        if (options.isCurrent()) await this.syncFile(source, options)
+        if (options.isCurrent()) await this.syncFile(source, options, reportTransportError)
       })
     }
-    if (!options.isCurrent()) return
+    if (!options.isCurrent()) return { firstTransportError: null }
     const generationConflicts = (await this.repository.listOverviewOutbox()).filter(item => item.scopeType === 'SUBJECT'
       && item.state === 'CONFLICT' && isOverviewGenerationEditConflict(item))
     for (const intent of generationConflicts) {
-      if (!options.isCurrent()) return
+      if (!options.isCurrent()) return { firstTransportError: null }
       if (!activeSubjectIds.has(intent.scopeId)) continue
       const subjectSources = sources.filter(source => source.subjectId === intent.scopeId)
       const files: FileOverviewRecord[] = []
@@ -359,25 +374,25 @@ export class CoreOverviewResultsSyncService {
         if (record && (Boolean(record.outlineMarkdown?.trim()) || Boolean(record.summaryMarkdown?.trim()))) files.push(record)
       }
       const fingerprint = files.length ? await computeSubjectInputFingerprint(files) : null
-      if (!options.isCurrent()) return
+      if (!options.isCurrent()) return { firstTransportError: null }
       if (!fingerprint || !intent.inputFingerprint || fingerprint !== intent.inputFingerprint) {
         if (!await this.subjectInputsCurrent(intent.scopeId, subjectSources, options)) continue
-        if (!options.isCurrent()) return
+        if (!options.isCurrent()) return { firstTransportError: null }
         await this.repository.setOverviewIntentState(intent.clientWriteId, 'STALE', 'OVERVIEW_GENERATION_INPUT_STALE')
       }
     }
     const subjectIds = [...activeSubjectIds]
     const statusMap = new Map<string, OverviewSubjectStatusItem>()
     for (let i = 0; i < subjectIds.length; i += SUBJECT_STATUS_BATCH_SIZE) {
-      if (!options.isCurrent()) return
+      if (!options.isCurrent()) return { firstTransportError: null }
       try {
         const response = await this.api.getSubjectStatuses(subjectIds.slice(i, i + SUBJECT_STATUS_BATCH_SIZE), options.scope)
-        if (!options.isCurrent()) return
+        if (!options.isCurrent()) return { firstTransportError: null }
         for (const item of response.items) {
           statusMap.set(item.subjectId, item)
         }
       } catch (error) {
-        if (isScopeChangedError(error) || !options.isCurrent()) return
+        if (isScopeChangedError(error) || !options.isCurrent()) return { firstTransportError: null }
         throw error
       }
     }
@@ -389,12 +404,18 @@ export class CoreOverviewResultsSyncService {
           sources.filter(source => source.subjectId === subjectId),
           options,
           statusMap.get(subjectId),
+          reportTransportError,
         )
       }
     })
+    return { firstTransportError }
   }
 
-  private async syncFile(source: OverviewSyncSource, options: OverviewSyncOptions): Promise<void> {
+  private async syncFile(
+    source: OverviewSyncSource,
+    options: OverviewSyncOptions,
+    reportTransportError: (error: unknown) => void,
+  ): Promise<void> {
     const revision = source.ingestionRevision
     if (!revision) return
     const fenceToken = this.repository.captureScopeFenceToken('FILE', source.id)
@@ -412,7 +433,10 @@ export class CoreOverviewResultsSyncService {
       } catch (error) {
         if (isScopeChangedError(error) || !options.isCurrent()) return
         if (isMissing(error)) remote = null
-        else return
+        else {
+          reportTransportError(error)
+          return
+        }
       }
       if (!await this.isSourceCurrent(source, options)) return
       if (remote && matchesFileView(remote, source)) {
@@ -434,7 +458,10 @@ export class CoreOverviewResultsSyncService {
       } catch (error) {
         if (isScopeChangedError(error) || !options.isCurrent()) return
         if (isMissing(error)) remote = null
-        else return
+        else {
+          reportTransportError(error)
+          return
+        }
       }
       if (!await this.isSourceCurrent(source, options)) return
       if (remote && matchesFileView(remote, source)) {
@@ -449,7 +476,7 @@ export class CoreOverviewResultsSyncService {
       if (remote) return
       state = null
     }
-    await this.flushFileIntents(source, state, options, fenceToken)
+    await this.flushFileIntents(source, state, options, fenceToken, reportTransportError)
   }
 
   private async isSourceCurrent(source: OverviewSyncSource, options: OverviewSyncOptions): Promise<boolean> {
@@ -479,6 +506,7 @@ export class CoreOverviewResultsSyncService {
     initialState: OverviewSyncState | null,
     options: OverviewSyncOptions,
     fenceToken: OverviewScopeFenceToken,
+    reportTransportError: (error: unknown) => void,
   ): Promise<void> {
     const revision = source.ingestionRevision
     if (!revision) return
@@ -526,6 +554,9 @@ export class CoreOverviewResultsSyncService {
         const status = errorStatus(error)
         await this.repository.setOverviewIntentState(intent.clientWriteId, status, status === 'CONFLICT' ? 'OVERVIEW_VERSION_CONFLICT'
           : status === 'STALE' ? 'OVERVIEW_SOURCE_STALE' : status === 'PENDING' ? 'OVERVIEW_TRANSPORT_RETRY' : 'OVERVIEW_SYNC_FAILED')
+        if (status === 'PENDING') {
+          reportTransportError(error)
+        }
         if (status === 'CONFLICT' && this.repository.isScopeFenceTokenCurrent(fenceToken) && await this.isSourceCurrent(source, options)) {
           const remote = await this.api.getFile(source.id, revision, options.scope).catch(() => null)
           if (remote && await this.isSourceCurrent(source, options) && matchesFileView(remote, source)) {
@@ -545,6 +576,7 @@ export class CoreOverviewResultsSyncService {
       } catch (error) {
         console.warn('[OverviewSync] File result accepted by server; local ACK will be replayed', error)
         await this.repository.setOverviewIntentState(intent.clientWriteId, 'PENDING', 'OVERVIEW_LOCAL_ACK_RETRY')
+        reportTransportError(error)
         return
       }
       state = await this.repository.getOverviewSyncState('FILE', source.id, revision)
@@ -557,7 +589,8 @@ export class CoreOverviewResultsSyncService {
     subjectId: string,
     subjectSources: OverviewSyncSource[],
     options: OverviewSyncOptions,
-    status?: OverviewSubjectStatusItem,
+    status: OverviewSubjectStatusItem | undefined,
+    reportTransportError: (error: unknown) => void,
   ): Promise<void> {
     if (subjectSources.length > 100) return
     const fenceToken = this.repository.captureScopeFenceToken('SUBJECT', subjectId)
@@ -575,7 +608,7 @@ export class CoreOverviewResultsSyncService {
           && item.scopeId === subjectId && item.revisionKey === 'subject-v1' && item.state !== 'STALE' && !isOverviewGenerationEditConflict(item))
         if (!intents.length) return
         state = await this.repository.getOverviewSyncState('SUBJECT', subjectId, 'subject-v1')
-        await this.flushSubjectIntents(subjectId, subjectSources, state, options, fenceToken)
+        await this.flushSubjectIntents(subjectId, subjectSources, state, options, fenceToken, reportTransportError)
         return
       }
 
@@ -603,7 +636,10 @@ export class CoreOverviewResultsSyncService {
       } catch (error) {
         if (isScopeChangedError(error) || !options.isCurrent()) return
         if (isMissing(error)) remote = null
-        else return
+        else {
+          reportTransportError(error)
+          return
+        }
       }
       if (!await this.isSubjectCurrent(subjectId, options) || !await this.subjectInputsCurrent(subjectId, subjectSources, options)) return
       if (remote && matchesSubjectView(remote, subjectId)) {
@@ -626,7 +662,10 @@ export class CoreOverviewResultsSyncService {
       } catch (error) {
         if (isScopeChangedError(error) || !options.isCurrent()) return
         if (isMissing(error)) remote = null
-        else return
+        else {
+          reportTransportError(error)
+          return
+        }
       }
       if (!await this.isSubjectCurrent(subjectId, options) || !await this.subjectInputsCurrent(subjectId, subjectSources, options)) return
       if (remote && matchesSubjectView(remote, subjectId)) {
@@ -642,7 +681,7 @@ export class CoreOverviewResultsSyncService {
       if (remote) return
       state = null
     }
-    await this.flushSubjectIntents(subjectId, subjectSources, state, options, fenceToken)
+    await this.flushSubjectIntents(subjectId, subjectSources, state, options, fenceToken, reportTransportError)
   }
 
   private async subjectContentFingerprint(sources: OverviewSyncSource[]): Promise<string | null> {
@@ -662,6 +701,7 @@ export class CoreOverviewResultsSyncService {
     initialState: OverviewSyncState | null,
     options: OverviewSyncOptions,
     fenceToken: OverviewScopeFenceToken,
+    reportTransportError: (error: unknown) => void,
   ): Promise<void> {
     let state = initialState
     let intents = (await this.repository.listOverviewOutbox()).filter(item => item.scopeType === 'SUBJECT'
@@ -728,6 +768,9 @@ export class CoreOverviewResultsSyncService {
         const status = errorStatus(error)
         await this.repository.setOverviewIntentState(intent.clientWriteId, status, status === 'CONFLICT' ? 'OVERVIEW_VERSION_CONFLICT'
           : status === 'PENDING' ? 'OVERVIEW_TRANSPORT_RETRY' : 'OVERVIEW_SYNC_FAILED')
+        if (status === 'PENDING') {
+          reportTransportError(error)
+        }
         if (status === 'CONFLICT' && this.repository.isScopeFenceTokenCurrent(fenceToken) && await this.isSubjectCurrent(subjectId, options)
           && await this.subjectInputsCurrent(subjectId, sources, options)) {
           const remote = await this.api.getSubject(subjectId, options.scope).catch(() => null)
@@ -751,6 +794,7 @@ export class CoreOverviewResultsSyncService {
       } catch (error) {
         console.warn('[OverviewSync] Subject result accepted by server; local ACK will be replayed', error)
         await this.repository.setOverviewIntentState(intent.clientWriteId, 'PENDING', 'OVERVIEW_LOCAL_ACK_RETRY')
+        reportTransportError(error)
         return
       }
       state = await this.repository.getOverviewSyncState('SUBJECT', subjectId, 'subject-v1')

@@ -295,6 +295,7 @@ export {
   resetOverviewScopeLifecycle,
 } from './overviewRepository.ts'
 export type {
+  OverviewReconcileResult,
   OverviewSyncOptions,
   OverviewSyncSource,
 } from './overviewResultsSyncService.ts'

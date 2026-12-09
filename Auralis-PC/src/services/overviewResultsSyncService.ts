@@ -2,6 +2,7 @@ import {
   CoreOverviewResultsSyncService,
   computeOverviewManifestFingerprint,
   runOverviewConflictResolutionOnce,
+  type OverviewReconcileResult,
   type OverviewResultsApiPort,
   type OverviewSyncOptions,
   type OverviewSyncSource,
@@ -9,7 +10,7 @@ import {
 import type { OverviewRepository } from './overviewRepository.ts'
 
 export type OverviewResultsApi = OverviewResultsApiPort
-export type { OverviewSyncOptions, OverviewSyncSource }
+export type { OverviewReconcileResult, OverviewSyncOptions, OverviewSyncSource }
 export { computeOverviewManifestFingerprint, runOverviewConflictResolutionOnce }
 
 const lazyOverviewResultsApi: OverviewResultsApiPort = {
@@ -41,6 +42,9 @@ export class OverviewResultsSyncService extends CoreOverviewResultsSyncService {
   }
 }
 
-export async function reconcileOverviewResults(repository: OverviewRepository, options: OverviewSyncOptions): Promise<void> {
-  await new OverviewResultsSyncService(repository, repository.userId, repository.serverDeviceId).reconcile(options)
+export async function reconcileOverviewResults(
+  repository: OverviewRepository,
+  options: OverviewSyncOptions,
+): Promise<OverviewReconcileResult> {
+  return new OverviewResultsSyncService(repository, repository.userId, repository.serverDeviceId).reconcile(options)
 }
