@@ -85,6 +85,7 @@ export interface SyncCoordinatorOptions {
   classifyError: (error: unknown, channel: SyncChannel) => SyncChannelError
   logDeferredError?: (channel: SyncChannel, error: unknown, safe: SyncChannelError) => void
   onSnapshotChange?: (snapshot: SyncCoordinatorSnapshot) => void
+  beforePass?: () => Promise<void>
   isScopeInterruptedError?: (error: unknown) => boolean
   hasPendingCoreMutations?: (resourceTypes: readonly SyncResourceType[]) => Promise<boolean>
   hasPendingFocusTaskDependency?: () => Promise<boolean>
@@ -309,12 +310,28 @@ export class SyncCoordinator {
 
     const pending = Promise.resolve().then(async () => {
       try {
+        let lastPassResult = {
+          firstTransportError: null as unknown,
+          sawOfflineTransportFailure: false,
+          coreFailed: false,
+        }
         do {
           this.requireCurrent()
           this.syncRequested = false
           if (!canContinue()) break
-          await this.runPass(canContinue, () => mode.manual)
+          lastPassResult = await this.runPass(canContinue, () => mode.manual)
         } while ((this.syncRequested || this.dirtyChannels.size > 0) && this.options.isOnline() && canContinue())
+        if (mode.manual) {
+          if (lastPassResult.firstTransportError !== null) {
+            throw lastPassResult.firstTransportError
+          }
+          if (
+            lastPassResult.sawOfflineTransportFailure
+            || (!this.options.isOnline() && (this.syncRequested || this.dirtyChannels.size > 0))
+          ) {
+            throw new SyncOfflineError('SYNC_OFFLINE')
+          }
+        }
       } finally {
         if (this.cyclePromise === pending) {
           this.cyclePromise = null
@@ -348,7 +365,7 @@ export class SyncCoordinator {
     this.emitSnapshot()
   }
 
-  private recordChannelFailure(channel: SyncChannel, error: unknown): boolean {
+  private recordChannelFailure(channel: SyncChannel, error: unknown): 'recorded' | 'offline' {
     this.activeChannels.delete(channel)
     if (this.disposed || !this.options.scope.isCurrent()) {
       throw this.isInterruptedError(error) ? error : new SyncScopeChangedError()
@@ -359,24 +376,35 @@ export class SyncCoordinator {
     if (!this.options.isOnline() && isOfflineTransportFailure(error)) {
       this.channels[channel].state = this.channels[channel].transportError ? 'error' : 'idle'
       this.emitSnapshot()
-      return false
+      return 'offline'
     }
     const safe = this.options.classifyError(error, channel)
     this.channels[channel].transportError = safe
     this.channels[channel].state = 'error'
     this.options.logDeferredError?.(channel, error, safe)
     this.emitSnapshot()
-    return true
+    return 'recorded'
   }
 
-  private async runPass(canContinue: () => boolean, isManual: () => boolean): Promise<void> {
+  private async runPass(
+    canContinue: () => boolean,
+    isManual: () => boolean,
+  ): Promise<{ firstTransportError: unknown; sawOfflineTransportFailure: boolean; coreFailed: boolean }> {
     this.requireCurrent()
     this.scheduler.cancel()
+    await this.options.beforePass?.()
+    this.requireCurrent()
+    if (!canContinue()) {
+      return { firstTransportError: null, sawOfflineTransportFailure: false, coreFailed: false }
+    }
+    const passStartedManual = isManual()
     const planned = new Set(this.dirtyChannels)
     let focusMode: FocusSyncMode = this.pendingFocusMode
     this.dirtyChannels.clear()
     this.pendingFocusMode = 'pull_only'
-    if (planned.size === 0) return
+    if (planned.size === 0) {
+      return { firstTransportError: null, sawOfflineTransportFailure: false, coreFailed: false }
+    }
 
     if (!planned.has('core')) {
       if (planned.has('focus') && focusMode === 'push_pull') {
@@ -399,7 +427,9 @@ export class SyncCoordinator {
       }
     }
 
-    if (!canContinue()) return
+    if (!canContinue()) {
+      return { firstTransportError: null, sawOfflineTransportFailure: false, coreFailed: false }
+    }
 
     const isPullOnlyFocus = planned.size === 1 && planned.has('focus') && focusMode === 'pull_only'
     this.isPulling = true
@@ -416,7 +446,9 @@ export class SyncCoordinator {
       let assetWork: Promise<void> | null = null
       let assetInterruptedError: unknown = null
       let assetTransportError: unknown = null
+      let assetSawOffline = false
       let firstTransportError: unknown = null
+      let sawOfflineTransportFailure = false
       if (planned.has('asset') && this.options.runAsset) {
         const assetRun = this.options.runAsset
         const previousAssetWork = this.assetWorkPromise
@@ -441,8 +473,10 @@ export class SyncCoordinator {
               assetInterruptedError = this.isInterruptedError(error) ? error : new SyncScopeChangedError()
               return
             }
-            if (this.recordChannelFailure('asset', error)) {
+            if (this.recordChannelFailure('asset', error) === 'recorded') {
               assetTransportError = error
+            } else {
+              assetSawOffline = true
             }
           }
         }
@@ -463,6 +497,7 @@ export class SyncCoordinator {
           await trackedAsset
           if (assetInterruptedError) throw assetInterruptedError
           if (assetTransportError) firstTransportError ??= assetTransportError
+          if (assetSawOffline) sawOfflineTransportFailure = true
         }
       }
 
@@ -477,6 +512,7 @@ export class SyncCoordinator {
           this.requireCurrent()
           this.cursor = coreOutcome.cursor
           this.resetRequired = false
+          this.reviewEscalatedInFlight = false
           this.recordChannelSuccess('core')
 
           if (coreOutcome.hadSnapshotReset) {
@@ -501,13 +537,26 @@ export class SyncCoordinator {
           if (assetWork && isManual()) {
             await assetWork.catch(() => undefined)
           }
-          this.recordChannelFailure('core', error)
+          const failureKind = this.recordChannelFailure('core', error)
           const state = await this.options.readCoreStateAfterError?.().catch(() => null)
           this.requireCurrent()
           if (state) {
             this.cursor = state.cursor
             this.resetRequired = state.resetRequired
             this.emitSnapshot()
+          }
+          if (
+            !passStartedManual
+            && isManual()
+            && (this.syncRequested || this.dirtyChannels.size > 0)
+            && this.options.isOnline()
+            && canContinue()
+          ) {
+            return {
+              firstTransportError: failureKind === 'recorded' ? error : null,
+              sawOfflineTransportFailure: failureKind === 'offline',
+              coreFailed: true,
+            }
           }
           throw error
         }
@@ -518,6 +567,7 @@ export class SyncCoordinator {
         if (assetInterruptedError) throw assetInterruptedError
         this.requireCurrent()
         if (assetTransportError) firstTransportError ??= assetTransportError
+        if (assetSawOffline) sawOfflineTransportFailure = true
       } else if (assetInterruptedError) {
         throw assetInterruptedError
       }
@@ -533,8 +583,10 @@ export class SyncCoordinator {
           this.requireCurrent()
           this.recordChannelSuccess('overview')
         } catch (error) {
-          if (this.recordChannelFailure('overview', error)) {
+          if (this.recordChannelFailure('overview', error) === 'recorded') {
             firstTransportError ??= error
+          } else {
+            sawOfflineTransportFailure = true
           }
         }
       }
@@ -565,8 +617,10 @@ export class SyncCoordinator {
             this.recordChannelSuccess('review')
           }
         } catch (error) {
-          if (this.recordChannelFailure('review', error)) {
+          if (this.recordChannelFailure('review', error) === 'recorded') {
             firstTransportError ??= error
+          } else {
+            sawOfflineTransportFailure = true
           }
         }
       }
@@ -582,15 +636,15 @@ export class SyncCoordinator {
           this.requireCurrent()
           this.recordChannelSuccess('focus')
         } catch (error) {
-          if (this.recordChannelFailure('focus', error)) {
+          if (this.recordChannelFailure('focus', error) === 'recorded') {
             firstTransportError ??= error
+          } else {
+            sawOfflineTransportFailure = true
           }
         }
       }
 
-      if (isManual() && firstTransportError !== null) {
-        throw firstTransportError
-      }
+      return { firstTransportError, sawOfflineTransportFailure, coreFailed: false }
     } finally {
       for (const channel of ALL_SYNC_CHANNELS) {
         if (channel === 'asset' && this.assetWorkPromise !== null) continue

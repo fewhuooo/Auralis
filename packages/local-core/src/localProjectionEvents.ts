@@ -16,13 +16,32 @@ export type ProjectionChange = {
   origin?: ProjectionChangeOrigin
 }
 
-const listeners = new Set<(change: ProjectionChange) => void>()
+export type ProjectionChangeListener = (change: ProjectionChange) => void | Promise<void>
+
+const listeners = new Set<ProjectionChangeListener>()
 
 export function publishProjectionChange(change: ProjectionChange): void {
   for (const listener of listeners) listener(change)
 }
 
-export function subscribeProjectionChange(listener: (change: ProjectionChange) => void): () => void {
+export async function publishProjectionChangeAndWait(change: ProjectionChange): Promise<void> {
+  const pending: Promise<void>[] = []
+  for (const listener of listeners) {
+    try {
+      const result = listener(change)
+      if (result && typeof (result as PromiseLike<void>).then === 'function') {
+        pending.push(Promise.resolve(result))
+      }
+    } catch {
+      // Isolate listener failures while allowing remaining subscribers to complete.
+    }
+  }
+  if (pending.length > 0) {
+    await Promise.allSettled(pending)
+  }
+}
+
+export function subscribeProjectionChange(listener: ProjectionChangeListener): () => void {
   listeners.add(listener)
   return () => listeners.delete(listener)
 }

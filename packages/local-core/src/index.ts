@@ -106,11 +106,13 @@ export { LocalSqlQueue, serializeLocalSqlDatabase } from './localSqlQueue.ts'
 export { LocalDatabaseRuntime } from './localDatabaseRuntime.ts'
 export type {
   ProjectionChange,
+  ProjectionChangeListener,
   ProjectionChangeOrigin,
   RejectedSubjectCreate,
 } from './localProjectionEvents.ts'
 export {
   publishProjectionChange,
+  publishProjectionChangeAndWait,
   subscribeProjectionChange,
 } from './localProjectionEvents.ts'
 export { orderMutationsForPush } from './syncOrdering.ts'
