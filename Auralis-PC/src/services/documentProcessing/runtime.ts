@@ -264,7 +264,7 @@ export class DocumentProcessingRuntime {
       && this.snapshot === snapshot
       && useAuthStore().user?.id === scope.userId
       && useAuthStore().serverDeviceId === scope.serverDeviceId
-      && (scope.sessionId === undefined || useAuthStore().sessionId === scope.sessionId)
+      && (scope.sessionId == null || useAuthStore().sessionId === scope.sessionId)
     if (!isCurrentScope()) return
     const sourceStore = useSourceStore()
     void sourceStore.refreshLocalProjection({ userId: scope.userId, serverDeviceId: scope.serverDeviceId })
@@ -409,7 +409,7 @@ export class DocumentProcessingRuntime {
       && this.sourceReconciliationController === controller
       && useAuthStore().user?.id === scope.userId
       && useAuthStore().serverDeviceId === scope.serverDeviceId
-      && (scope.sessionId === undefined || useAuthStore().sessionId === scope.sessionId)
+      && (scope.sessionId == null || useAuthStore().sessionId === scope.sessionId)
     const task = reconcileProcessingSources({
       sourceIds,
       signal: controller.signal,
@@ -465,7 +465,7 @@ export class DocumentProcessingRuntime {
       && this.snapshot === snapshot
       && useAuthStore().user?.id === scope.userId
       && useAuthStore().serverDeviceId === scope.serverDeviceId
-      && (scope.sessionId === undefined || useAuthStore().sessionId === scope.sessionId)
+      && (scope.sessionId == null || useAuthStore().sessionId === scope.sessionId)
     const jobs = await snapshot.repository.list()
     if (!isCurrent()) return
     const sourceStore = useSourceStore()
@@ -512,182 +512,190 @@ export class DocumentProcessingRuntime {
       stopForReset: (scope) => this.stopForReset(scope),
     })
 
-    const repository = await getDocumentProcessingJobRepository(userId, serverDeviceId)
-    const overviewRepository = await getOverviewRepository(userId, serverDeviceId)
-    const localAssetRepo = await getLocalAssetRepository(userId, serverDeviceId)
-    const localParsedRepo = await getLocalParsedDocumentRepository(userId, serverDeviceId)
-    const localRepo = await getLocalRepository(userId, serverDeviceId)
-    const localDraftService = getOrCreateLocalSourceDraftService(localAssetRepo, localRepo)
-    const localAssetService = getOrCreateLocalAssetService(localAssetRepo)
+    try {
+      const repository = await getDocumentProcessingJobRepository(userId, serverDeviceId)
+      const overviewRepository = await getOverviewRepository(userId, serverDeviceId)
+      const localAssetRepo = await getLocalAssetRepository(userId, serverDeviceId)
+      const localParsedRepo = await getLocalParsedDocumentRepository(userId, serverDeviceId)
+      const localRepo = await getLocalRepository(userId, serverDeviceId)
+      if (!this.isCurrentStart(generation, userId, serverDeviceId, sessionId)) return
+      const localDraftService = getOrCreateLocalSourceDraftService(localAssetRepo, localRepo)
+      const localAssetService = getOrCreateLocalAssetService(localAssetRepo)
 
-    const localParsedCoordinator = new LocalParsedDocumentCoordinator({
-      repository: localParsedRepo,
-      localAssetService,
-      parserFactory: async (record, file, signal) => this.createLocalParser(record, file, signal),
-    })
+      const localParsedCoordinator = new LocalParsedDocumentCoordinator({
+        repository: localParsedRepo,
+        localAssetService,
+        parserFactory: async (record, file, signal) => this.createLocalParser(record, file, signal),
+      })
 
-    await this.ensureEncryptionReady(repository)
-    if (!this.isCurrentStart(generation, userId, serverDeviceId, sessionId)) return
-    const assetStore = useAssetStore()
-    const sourceStore = useSourceStore()
-    const processingStore = useDocumentProcessingStore()
-    const overviewGeneration = new OverviewGenerationService({
-      api: useOverviewApi,
-      repository: overviewRepository,
-      sourceApi: useSourceApi,
-      listReadyFiles: async () => (await repository.list())
-        .filter((job) => job.phase === 'READY')
-        .map((job) => ({ sourceId: job.sourceId, ingestionRevision: job.ingestionRevision })),
-      isFileGenerationEligible: async (sourceId, ingestionRevision) => {
-        const source = sourceStore.sources.find((item) => item.id === sourceId)
-        if (!source || source.type !== 'FILE' || source.ingestionRevision !== ingestionRevision) return false
-        const jobs = await repository.list()
-        return jobs.some((job) => job.sourceId === sourceId && job.ingestionRevision === ingestionRevision && job.phase === 'READY')
-      },
-      isFileScopeRestorable: async (sourceId) => {
-        if (!this.isCurrentStart(generation,userId,serverDeviceId,sessionId)) return false
-        const sourceRow = await localRepo.read<Record<string, unknown>>('SOURCE',sourceId)
-        const sourceValue = sourceRow?.value
-        if (!sourceRow || sourceRow.deletedAt || !sourceValue || sourceValue.id !== sourceId || sourceValue.type !== 'FILE'
-          || typeof sourceValue.subjectId !== 'string') return false
-        const [subjectRow,unresolved] = await Promise.all([
-          localRepo.read('SUBJECT',sourceValue.subjectId),
-          localRepo.listUnresolved(),
-        ])
-        return this.isCurrentStart(generation,userId,serverDeviceId,sessionId) && Boolean(subjectRow && !subjectRow.deletedAt)
-          && !unresolved.some((mutation) => mutation.mutationType === 'DELETE'
-            && (mutation.resourceType === 'SOURCE' && mutation.resourceId === sourceId
-              || mutation.resourceType === 'SUBJECT' && mutation.resourceId === sourceValue.subjectId))
-      },
-      getLocalFileGenerationRevision: async (sourceId) => {
-        const source = sourceStore.sources.find((item) => item.id === sourceId)
-        if (!source || source.type !== 'FILE' || !source.ingestionRevision) return null
-        const jobs = await repository.list()
-        return jobs.some((job) => job.sourceId === sourceId && job.ingestionRevision === source.ingestionRevision && job.phase === 'READY')
-          ? source.ingestionRevision
-          : null
-      },
-      listLocalFileOverviews: async (subjectId) => {
-        const records = await Promise.all(sourceStore.sources
-          .filter((source) => source.subjectId === subjectId && source.type === 'FILE' && source.ingestionRevision)
-          .map((source) => overviewRepository.getFileOverview(source.id, source.ingestionRevision!)))
-        return records.filter((record): record is FileOverviewRecord => record !== null)
-      },
-    })
-    const packager = {
-      begin: documentPackageBegin,
-      append: documentPackageAppend,
-      finish: documentPackageFinish,
-      abort: documentPackageAbort,
-    }
-    const parserInputs = this.parserInputs
-    const runner = new DocumentJobRunner({
-      repository,
-      packager,
-      parserFactory: async (job, signal) => this.createParser(job, parserInputs, signal),
-      deleteCache: async (cacheId) => { await documentCacheDelete(cacheId) },
-    })
-    const upload = new ParsedDocumentUploadCoordinator({
-      repository,
-      cancelPut: async (jobId) => {
-        if (isTauriEnvironment()) await documentUploadCancel(jobId)
-      },
-      onCompleteAccepted: () => {
-        useSyncStore().requestBackgroundSync('read')
-      },
-    })
-    const scheduler = new SourceJobScheduler({
-      repository,
-      sourceApi: useSourceApi,
-      upload,
-      localDraftService,
-      localParsedRepo,
-      localAssetRepo,
-      localParsedCoordinator,
-      resolveLocalInput: (assetId) => assetStore.resolveLocalFile(assetId),
-      downloadAsset: (assetId) => assetStore.resolveSourceInput(assetId),
-      hashFile: sha256File,
-      expectedAssetSha256: (assetId) => assetStore.getAssetSha256(assetId),
-      prepareInput: async (job, _source, file) => {
-        if (this.parserInputs !== parserInputs) throw new Error('DOCUMENT_INPUT_UNAVAILABLE')
-        parserInputs.set(job.jobId, asRuntimeFile(file))
-      },
-      runJob: async (jobId, metadata) => {
-        if (!parserInputs.has(jobId)) throw new Error('DOCUMENT_INPUT_UNAVAILABLE')
-        if (!metadata || !/^[a-f0-9]{64}$/.test(metadata.sourceAssetSha256)) {
-          throw new Error('SOURCE_ASSET_SHA_INVALID')
-        }
-        await runner.start(jobId, {
-          sourceAssetSha256: metadata.sourceAssetSha256,
-          ocrModelVersion: 'PP-OCRv6-small',
-        })
-      },
-      cancelJob: (jobId) => runner.cancelAndWait(jobId),
-      discardPreparedInput: (jobId) => { parserInputs.delete(jobId) },
-      deleteCache: async (cacheId) => { await documentCacheDelete(cacheId) },
-      deleteLocalCache: async (cacheId) => { await documentLocalCacheDelete(cacheId) },
-      onJobChanged: async () => {
-        await processingStore.refresh()
-        void overviewGeneration.resumePending('JOB_CHANGED')
-          .catch(() => console.warn('[DocumentRuntime] overview generation enqueue failed'))
-      },
-    })
-
-    if (!this.isCurrentStart(generation, userId, serverDeviceId, sessionId)) return
-    this.pendingScope = null
-    this.key = key
-    this.snapshot = { userId, serverDeviceId, sessionId, repository, runner, localParsedCoordinator, scheduler, overviewGeneration }
-    attachSubjectDeletionRuntime({
-      discardSource: (sourceId) => scheduler.discard(sourceId),
-      discardFileOverview: (sourceId) => overviewGeneration.discardFileOverview(sourceId),
-    })
-    sourceStore.attachDocumentScheduler(scheduler)
-    sourceStore.attachFileOverviewGenerator(overviewGeneration)
-    processingStore.attachRunner(runner)
-    processingStore.attachScheduler(scheduler)
-    processingStore.attachLocalOcrProgressReader({
-      list: async () => (await Promise.all([
-        localParsedRepo.listByPhase('OCR_RUNNING'),
-        localParsedRepo.listByPhase('PAUSED_NETWORK'),
-      ])).flat().map((record) => ({
-        localSourceId: record.localSourceId,
-        attempt: record.attempt,
-        localContentRevision: record.localContentRevision,
-        checkpointJson: record.checkpointJson,
-        pausedDraft: record.phase === 'PAUSED_NETWORK' && !record.localReceipt,
-      })),
-    })
-
-    const warmup = await ocrWarmup().catch((error) => {
-      console.warn('[DocumentRuntime] OCR warmup deferred', error)
-      return null
-    })
-    if (warmup && !warmup.ready) {
-      console.warn('[DocumentRuntime] OCR warmup deferred', warmup.errorCode)
-    }
-    if (!this.isCurrentStart(generation, userId, serverDeviceId, sessionId)) return
-
-    await useSyncStore().flushBackground(['asset', 'core']).catch((error) => {
-      console.warn('[DocumentRuntime] pending sync bootstrap deferred', error)
-    })
-    if (!this.isCurrentStart(generation, userId, serverDeviceId, sessionId)) return
-
-    await sourceStore.loadSources().catch((error) => {
-      console.warn('[DocumentRuntime] source bootstrap deferred', error)
-    })
-    if (!this.isCurrentStart(generation, userId, serverDeviceId, sessionId)) return
-    await this.resumePending('RESUME_BOOTSTRAP')
-    if (!this.isCurrentStart(generation, userId, serverDeviceId, sessionId)) return
-
-    if (typeof window !== 'undefined') window.addEventListener('online', this.onlineHandler)
-    if (typeof window !== 'undefined') window.addEventListener('auralis-sync-updated', this.syncHandler)
-    this.unsubscribeProjection = subscribeProjectionChange((change) => {
-      if (change.origin !== 'reset') return
-      processingStore.resetLocalState()
-      if (this.isCurrentStart(generation, userId, serverDeviceId, sessionId)) {
-        void processingStore.refresh().catch(() => undefined)
+      await this.ensureEncryptionReady(repository)
+      if (!this.isCurrentStart(generation, userId, serverDeviceId, sessionId)) return
+      const assetStore = useAssetStore()
+      const sourceStore = useSourceStore()
+      const processingStore = useDocumentProcessingStore()
+      const overviewGeneration = new OverviewGenerationService({
+        api: useOverviewApi,
+        repository: overviewRepository,
+        sourceApi: useSourceApi,
+        listReadyFiles: async () => (await repository.list())
+          .filter((job) => job.phase === 'READY')
+          .map((job) => ({ sourceId: job.sourceId, ingestionRevision: job.ingestionRevision })),
+        isFileGenerationEligible: async (sourceId, ingestionRevision) => {
+          const source = sourceStore.sources.find((item) => item.id === sourceId)
+          if (!source || source.type !== 'FILE' || source.ingestionRevision !== ingestionRevision) return false
+          const jobs = await repository.list()
+          return jobs.some((job) => job.sourceId === sourceId && job.ingestionRevision === ingestionRevision && job.phase === 'READY')
+        },
+        isFileScopeRestorable: async (sourceId) => {
+          if (!this.isCurrentStart(generation,userId,serverDeviceId,sessionId)) return false
+          const sourceRow = await localRepo.read<Record<string, unknown>>('SOURCE',sourceId)
+          const sourceValue = sourceRow?.value
+          if (!sourceRow || sourceRow.deletedAt || !sourceValue || sourceValue.id !== sourceId || sourceValue.type !== 'FILE'
+            || typeof sourceValue.subjectId !== 'string') return false
+          const [subjectRow,unresolved] = await Promise.all([
+            localRepo.read('SUBJECT',sourceValue.subjectId),
+            localRepo.listUnresolved(),
+          ])
+          return this.isCurrentStart(generation,userId,serverDeviceId,sessionId) && Boolean(subjectRow && !subjectRow.deletedAt)
+            && !unresolved.some((mutation) => mutation.mutationType === 'DELETE'
+              && (mutation.resourceType === 'SOURCE' && mutation.resourceId === sourceId
+                || mutation.resourceType === 'SUBJECT' && mutation.resourceId === sourceValue.subjectId))
+        },
+        getLocalFileGenerationRevision: async (sourceId) => {
+          const source = sourceStore.sources.find((item) => item.id === sourceId)
+          if (!source || source.type !== 'FILE' || !source.ingestionRevision) return null
+          const jobs = await repository.list()
+          return jobs.some((job) => job.sourceId === sourceId && job.ingestionRevision === source.ingestionRevision && job.phase === 'READY')
+            ? source.ingestionRevision
+            : null
+        },
+        listLocalFileOverviews: async (subjectId) => {
+          const records = await Promise.all(sourceStore.sources
+            .filter((source) => source.subjectId === subjectId && source.type === 'FILE' && source.ingestionRevision)
+            .map((source) => overviewRepository.getFileOverview(source.id, source.ingestionRevision!)))
+          return records.filter((record): record is FileOverviewRecord => record !== null)
+        },
+      })
+      const packager = {
+        begin: documentPackageBegin,
+        append: documentPackageAppend,
+        finish: documentPackageFinish,
+        abort: documentPackageAbort,
       }
-    })
+      const parserInputs = this.parserInputs
+      const runner = new DocumentJobRunner({
+        repository,
+        packager,
+        parserFactory: async (job, signal) => this.createParser(job, parserInputs, signal),
+        deleteCache: async (cacheId) => { await documentCacheDelete(cacheId) },
+      })
+      const upload = new ParsedDocumentUploadCoordinator({
+        repository,
+        cancelPut: async (jobId) => {
+          if (isTauriEnvironment()) await documentUploadCancel(jobId)
+        },
+        onCompleteAccepted: () => {
+          useSyncStore().requestBackgroundSync('read')
+        },
+      })
+      const scheduler = new SourceJobScheduler({
+        repository,
+        sourceApi: useSourceApi,
+        upload,
+        localDraftService,
+        localParsedRepo,
+        localAssetRepo,
+        localParsedCoordinator,
+        resolveLocalInput: (assetId) => assetStore.resolveLocalFile(assetId),
+        downloadAsset: (assetId) => assetStore.resolveSourceInput(assetId),
+        hashFile: sha256File,
+        expectedAssetSha256: (assetId) => assetStore.getAssetSha256(assetId),
+        prepareInput: async (job, _source, file) => {
+          if (this.parserInputs !== parserInputs) throw new Error('DOCUMENT_INPUT_UNAVAILABLE')
+          parserInputs.set(job.jobId, asRuntimeFile(file))
+        },
+        runJob: async (jobId, metadata) => {
+          if (!parserInputs.has(jobId)) throw new Error('DOCUMENT_INPUT_UNAVAILABLE')
+          if (!metadata || !/^[a-f0-9]{64}$/.test(metadata.sourceAssetSha256)) {
+            throw new Error('SOURCE_ASSET_SHA_INVALID')
+          }
+          await runner.start(jobId, {
+            sourceAssetSha256: metadata.sourceAssetSha256,
+            ocrModelVersion: 'PP-OCRv6-small',
+          })
+        },
+        cancelJob: (jobId) => runner.cancelAndWait(jobId),
+        discardPreparedInput: (jobId) => { parserInputs.delete(jobId) },
+        deleteCache: async (cacheId) => { await documentCacheDelete(cacheId) },
+        deleteLocalCache: async (cacheId) => { await documentLocalCacheDelete(cacheId) },
+        onJobChanged: async () => {
+          await processingStore.refresh()
+          void overviewGeneration.resumePending('JOB_CHANGED')
+            .catch(() => console.warn('[DocumentRuntime] overview generation enqueue failed'))
+        },
+      })
+
+      if (!this.isCurrentStart(generation, userId, serverDeviceId, sessionId)) return
+      this.pendingScope = null
+      this.key = key
+      this.snapshot = { userId, serverDeviceId, sessionId, repository, runner, localParsedCoordinator, scheduler, overviewGeneration }
+      attachSubjectDeletionRuntime({
+        discardSource: (sourceId) => scheduler.discard(sourceId),
+        discardFileOverview: (sourceId) => overviewGeneration.discardFileOverview(sourceId),
+      })
+      sourceStore.attachDocumentScheduler(scheduler)
+      sourceStore.attachFileOverviewGenerator(overviewGeneration)
+      processingStore.attachRunner(runner)
+      processingStore.attachScheduler(scheduler)
+      processingStore.attachLocalOcrProgressReader({
+        list: async () => (await Promise.all([
+          localParsedRepo.listByPhase('OCR_RUNNING'),
+          localParsedRepo.listByPhase('PAUSED_NETWORK'),
+        ])).flat().map((record) => ({
+          localSourceId: record.localSourceId,
+          attempt: record.attempt,
+          localContentRevision: record.localContentRevision,
+          checkpointJson: record.checkpointJson,
+          pausedDraft: record.phase === 'PAUSED_NETWORK' && !record.localReceipt,
+        })),
+      })
+
+      const warmup = await ocrWarmup().catch((error) => {
+        console.warn('[DocumentRuntime] OCR warmup deferred', error)
+        return null
+      })
+      if (warmup && !warmup.ready) {
+        console.warn('[DocumentRuntime] OCR warmup deferred', warmup.errorCode)
+      }
+      if (!this.isCurrentStart(generation, userId, serverDeviceId, sessionId)) return
+
+      await useSyncStore().flushBackground(['asset', 'core']).catch((error) => {
+        console.warn('[DocumentRuntime] pending sync bootstrap deferred', error)
+      })
+      if (!this.isCurrentStart(generation, userId, serverDeviceId, sessionId)) return
+
+      await sourceStore.loadSources().catch((error) => {
+        console.warn('[DocumentRuntime] source bootstrap deferred', error)
+      })
+      if (!this.isCurrentStart(generation, userId, serverDeviceId, sessionId)) return
+      await this.resumePending('RESUME_BOOTSTRAP')
+      if (!this.isCurrentStart(generation, userId, serverDeviceId, sessionId)) return
+
+      if (typeof window !== 'undefined') window.addEventListener('online', this.onlineHandler)
+      if (typeof window !== 'undefined') window.addEventListener('auralis-sync-updated', this.syncHandler)
+      this.unsubscribeProjection = subscribeProjectionChange((change) => {
+        if (change.origin !== 'reset') return
+        processingStore.resetLocalState()
+        if (this.isCurrentStart(generation, userId, serverDeviceId, sessionId)) {
+          void processingStore.refresh().catch(() => undefined)
+        }
+      })
+    } finally {
+      if (this.lifecycleGeneration === generation && !this.snapshot) {
+        this.pendingScope = null
+        attachOfflineResetRuntime(null)
+      }
+    }
   }
 
   private async ensureEncryptionReady(repository: DocumentProcessingJobRepository): Promise<void> {

@@ -31,6 +31,7 @@ const { useAuthStore } = await import('../src/store/useAuthStore.ts')
 const { usePomodoroStore } = await import('../src/store/usePomodoroStore.ts')
 const { useFocusSessionApi } = await import('../src/api/useFocusSessionApi.ts')
 const { getFocusSessionRepository, getLocalRepository } = await import('../src/services/localDb.ts')
+const { getActivePcSessionRuntime } = await import('../src/services/sessionRuntime.ts')
 const { subscribeProjectionChange } = await import('../src/services/localProjectionEvents.ts')
 const runtimeModule = await import('../src/services/pomodoroSessionRuntime.ts').catch(() => null)
 const repositoryModule = await import('../src/services/focusSessionRepository.ts').catch(() => null)
@@ -236,13 +237,19 @@ test('a task-specific focus rejection preserves the event and lets the next even
     serverDeviceId,
   })
   const pomodoroStore = usePomodoroStore()
+  await pomodoroStore.initialize()
+  const activeRuntime = getActivePcSessionRuntime()
+  assert.ok(activeRuntime)
 
-  assert.equal(await pomodoroStore.flushPending(), 0)
+  const firstFlush = await activeRuntime.focusSyncService.flushPending(activeRuntime.scopeTicket)
+  assert.equal(firstFlush.sent, 0)
+  assert.ok(firstFlush.lastError)
   assert.deepEqual(attempted, [linkedEvent])
   assert.deepEqual(await repository.listPending(), [linkedEvent, freeEvent])
 
   status = 404
-  assert.equal(await pomodoroStore.flushPending(), 1)
+  const secondFlush = await activeRuntime.focusSyncService.flushPending(activeRuntime.scopeTicket)
+  assert.equal(secondFlush.sent, 1)
   assert.deepEqual(attempted, [linkedEvent, linkedEvent, freeEvent])
   assert.deepEqual(await repository.listPending(), [linkedEvent])
   assert.deepEqual(pomodoroStore.pendingSessions, [linkedEvent])
@@ -693,19 +700,22 @@ test('manual flushPending coalescing into paused background flushPending upgrade
   })
   const store = usePomodoroStore()
   t.after(() => store.$dispose())
+  await store.initialize()
+  const activeRuntime = getActivePcSessionRuntime()
+  assert.ok(activeRuntime)
 
   let backgroundAllowed = true
-  const bgFlush = store.flushPending(() => backgroundAllowed)
+  const bgFlush = activeRuntime.focusSyncService.flushPending(activeRuntime.scopeTicket, () => backgroundAllowed)
   await waitForSignal(firstStarted.promise, 'first coalesced upload')
   backgroundAllowed = false
 
   // Manual flush joins the in-flight batch and overrides cancellation.
-  const manualFlush = store.flushPending(() => true)
+  const manualFlush = activeRuntime.focusSyncService.flushPending(activeRuntime.scopeTicket, () => true)
 
   releaseFirst.resolve()
   const [bgUploaded, manualUploaded] = await Promise.all([bgFlush, manualFlush])
-  assert.equal(bgUploaded, 2)
-  assert.equal(manualUploaded, 2)
+  assert.equal(bgUploaded.sent, 2)
+  assert.equal(manualUploaded.sent, 2)
   assert.equal(uploadedIds.length, 2)
   assert.deepEqual(await repo.listPending(), [])
 })
@@ -1144,9 +1154,12 @@ test('flushPending detaches missing tasks on 404 when dead and reconciles 409 co
   })
   const store = usePomodoroStore()
   t.after(() => store.$dispose())
+  await store.initialize()
+  const activeRuntime = getActivePcSessionRuntime()
+  assert.ok(activeRuntime)
 
-  const flushed = await store.flushPending()
-  assert.equal(flushed, 2)
+  const flushed = await activeRuntime.focusSyncService.flushPending(activeRuntime.scopeTicket)
+  assert.equal(flushed.sent, 2)
   assert.deepEqual(await focusRepo.listPending(), [])
   assert.equal(store.pendingSessions.length, 0)
   assert.equal(await focusRepo.getFocusSyncSeq(), 10, '409 reconciliation must preserve pull focus_sync_seq cursor')
@@ -1211,6 +1224,8 @@ test('pullRemoteSessions refreshes localSessions and publishes STATS when page 2
   const store = usePomodoroStore()
   t.after(() => store.$dispose())
   await store.initialize()
+  const activeRuntime = getActivePcSessionRuntime()
+  assert.ok(activeRuntime)
 
   const statsEvents = []
   const unsubscribe = subscribeProjectionChange((event) => {
@@ -1219,7 +1234,7 @@ test('pullRemoteSessions refreshes localSessions and publishes STATS when page 2
   t.after(unsubscribe)
 
   const revisionBefore = store.syncRevision
-  await assert.rejects(store.pullRemoteSessions())
+  await assert.rejects(activeRuntime.focusSyncService.pullRemoteSessions(activeRuntime.scopeTicket))
 
   assert.equal(store.localSessions.length, 1)
   assert.equal(store.focusSecondsToday, 1500)

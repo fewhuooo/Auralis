@@ -1558,11 +1558,8 @@ test('Focus, Review, and Overview 503 surface in SyncCoordinator and Focus carri
   })
   const pomodoroStore = usePomodoroStore()
   await pomodoroStore.initialize()
-  let pomodoroFlushCalls = 0
-  pomodoroStore.flushPending = async () => {
-    pomodoroFlushCalls += 1
-    return 0
-  }
+  assert.equal('flushPending' in pomodoroStore, false)
+  assert.equal('pullRemoteSessions' in pomodoroStore, false)
   const localRepo = await getLocalRepository(userId, deviceId)
   await localRepo.saveCursor('cur-h0', false)
   const focusRepo = await getFocusSessionRepository(userId, deviceId)
@@ -1671,7 +1668,6 @@ test('Focus, Review, and Overview 503 surface in SyncCoordinator and Focus carri
 
   await assert.rejects(() => syncStore.flushNow(['focus']), /Service Unavailable/)
   assert.equal(syncStore.channelStatuses.focus.state, 'error')
-  assert.equal(pomodoroFlushCalls, 0)
   assert.ok(focusSignals[0] instanceof AbortSignal)
 
   await assert.rejects(() => syncStore.flushNow(['review']), /Service Unavailable/)
@@ -1684,7 +1680,6 @@ test('Focus, Review, and Overview 503 surface in SyncCoordinator and Focus carri
   const revBefore = pomodoroStore.syncRevision
   await syncStore.flushNow(['focus'])
   await new Promise((resolve) => setTimeout(resolve, 15))
-  assert.equal(pomodoroFlushCalls, 0)
   assert.equal(pomodoroStore.localSessions.some((item) => item.clientSessionId === 'cli-pulled-uni'), true)
   assert.equal(pomodoroStore.syncRevision > revBefore, true)
 

@@ -1,14 +1,9 @@
 import { computed, onScopeDispose, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
-import type { SyncRequestScopeTicket } from '@/api/request'
 import { useAuthStore } from '@/store/useAuthStore'
-import { useFocusSessionApi } from '@/api/useFocusSessionApi'
 import { getFocusSessionRepository } from '@/services/localDb'
 import { registerPcSessionExtensionFactory } from '@/services/sessionRuntime'
-import {
-  FocusSessionSyncService,
-  type FocusSessionRecord as SharedFocusSessionRecord,
-} from '@/services/localCore'
+import { type FocusSessionRecord as SharedFocusSessionRecord } from '@/services/localCore'
 import { publishProjectionChange, subscribeProjectionChange } from '@/services/localProjectionEvents'
 import type { FocusSessionEvent, PomodoroRuntimeState, PomodoroTransition } from '@/services/pomodoroSessionRuntime'
 import {
@@ -69,7 +64,6 @@ export const usePomodoroStore = defineStore('pomodoro', () => {
   const syncRevision = ref(0)
 
   let repository: FocusSessionRepository | null = null
-  let syncService: FocusSessionSyncService | null = null
   let activeScope: PomodoroScope | null = null
   let ticker: ReturnType<typeof setInterval> | null = null
   let minuteTimer: number | null = null
@@ -163,7 +157,6 @@ export const usePomodoroStore = defineStore('pomodoro', () => {
   function clearLiveState(nowMs = Date.now()): void {
     stopTicker()
     repository = null
-    syncService = null
     activeScope = null
     isReady.value = false
     runtime.value = createPomodoroRuntime()
@@ -208,14 +201,13 @@ export const usePomodoroStore = defineStore('pomodoro', () => {
 
   async function resetLocalState(): Promise<void> {
     const nowMs = Date.now()
-    const activeSyncService = syncService
     const activeInit = initializing?.promise
     const activeScopeLoad = scopeQueue
     clearLiveState(nowMs)
     detachedSnapshots.length = 0
     initializing = null
     syncRevision.value += 1
-    await Promise.allSettled([activeSyncService?.waitForIdle(), activeInit, activeScopeLoad])
+    await Promise.allSettled([activeInit, activeScopeLoad])
     await serializeTransition(async () => {
       if (isDisposed) return
       clearLiveState(Date.now())
@@ -371,24 +363,6 @@ export const usePomodoroStore = defineStore('pomodoro', () => {
 
       repository = nextRepository
       activeScope = scope
-      const createdSyncService = new FocusSessionSyncService({
-        repository: nextRepository,
-        api: {
-          create: (event, requestScope) => useFocusSessionApi.create(event, requestScope),
-          list: (query, requestScope) => useFocusSessionApi.list(query, requestScope),
-        },
-        onChanged: async ({ sent, pulled }) => {
-          if (!isDisposed && isScopeCurrent(scope)) {
-            await refreshLocalSessions(scope, nextRepository)
-            if ((sent > 0 || pulled > 0) && !isDisposed && isScopeCurrent(scope)) {
-              syncRevision.value += sent + pulled
-              publishProjectionChange({ resourceTypes: new Set(['STATS']) })
-            }
-          }
-        },
-        onWarn: (message, error) => console.warn(message, error),
-      })
-      syncService = createdSyncService
       const initialRuntime = loadedRuntime ?? createPomodoroRuntime()
       const restoredTransition = tickPomodoro(initialRuntime, Date.now())
       if (restoredTransition.runtime !== initialRuntime) {
@@ -406,7 +380,6 @@ export const usePomodoroStore = defineStore('pomodoro', () => {
         if (isDisposed || !scopesMatch(scope, currentScope(authStore))) {
           if (repository === nextRepository) {
             repository = null
-            syncService = null
             activeScope = null
             isReady.value = false
           }
@@ -421,7 +394,6 @@ export const usePomodoroStore = defineStore('pomodoro', () => {
           if (isDisposed || !scopesMatch(scope, currentScope(authStore))) {
             if (repository === nextRepository) {
               repository = null
-              syncService = null
               activeScope = null
               isReady.value = false
             }
@@ -486,48 +458,6 @@ export const usePomodoroStore = defineStore('pomodoro', () => {
       }
       if (scopesMatch(currentScope(authStore), currentFlight.scope)) return
     }
-  }
-
-  async function flushPending(
-    canContinue: () => boolean = () => true,
-    externalScope?: SyncRequestScopeTicket,
-  ): Promise<number> {
-    const expectedScope = currentScope(authStore)
-    if (!expectedScope || (typeof navigator !== 'undefined' && navigator.onLine === false)) return 0
-    if (externalScope && !externalScope.isCurrent()) return 0
-    await initialize()
-    const scopedSyncService = syncService
-    const requestScope: SyncRequestScopeTicket = {
-      key: Symbol('focus-session-sync-scope'),
-      signal: externalScope?.signal,
-      isCurrent: () => !isDisposed
-        && isScopeCurrent(expectedScope)
-        && (!externalScope || externalScope.isCurrent()),
-    }
-    if (!scopedSyncService || !requestScope.isCurrent()) return 0
-    const { sent } = await scopedSyncService.flushPending(requestScope, canContinue)
-    return sent
-  }
-
-  async function pullRemoteSessions(
-    canContinue: () => boolean = () => true,
-    externalScope?: SyncRequestScopeTicket,
-  ): Promise<number> {
-    const expectedScope = currentScope(authStore)
-    if (!expectedScope || (typeof navigator !== 'undefined' && navigator.onLine === false)) return 0
-    if (externalScope && !externalScope.isCurrent()) return 0
-    await initialize()
-    const scopedSyncService = syncService
-    const requestScope: SyncRequestScopeTicket = {
-      key: Symbol('focus-session-pull-scope'),
-      signal: externalScope?.signal,
-      isCurrent: () => !isDisposed
-        && isScopeCurrent(expectedScope)
-        && (!externalScope || externalScope.isCurrent()),
-    }
-    if (!scopedSyncService || !requestScope.isCurrent() || !canContinue()) return 0
-    const { pulled } = await scopedSyncService.pullRemoteSessions(requestScope, canContinue)
-    return pulled
   }
 
   async function start(taskId: string | null = null, options?: { focusDurationSeconds?: number }): Promise<void> {
@@ -699,10 +629,12 @@ export const usePomodoroStore = defineStore('pomodoro', () => {
 
   const unsubscribeProjection = subscribeProjectionChange((change) => {
     if (isDisposed || change.origin !== 'sync' || !change.resourceTypes?.has('FOCUS')) return
-    if (!activeScope || !isScopeCurrent(activeScope)) return
-    void refreshSessionsFromStorage()
+    const targetScope = currentScope(authStore)
+    if (!targetScope) return
+    if (activeScope && !isScopeCurrent(activeScope)) return
+    return refreshSessionsFromStorage()
       .then(() => {
-        if (!isDisposed && activeScope && isScopeCurrent(activeScope)) {
+        if (!isDisposed && isScopeCurrent(targetScope)) {
           syncRevision.value += 1
         }
       })
@@ -745,8 +677,6 @@ export const usePomodoroStore = defineStore('pomodoro', () => {
     skip,
     reset,
     setFocusDurationSeconds,
-    flushPending,
-    pullRemoteSessions,
     refreshSessionsFromStorage,
     resetLocalState,
     focusStatsForLocalDate,

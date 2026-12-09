@@ -6,10 +6,11 @@ import { useSyncApi } from '@/api/useSyncApi'
 import { autoSyncEnabled } from '@/services/desktopPreferences'
 import { completeUpload, createUploadIntent, uploadToObjectStorage } from '@/api/useAssetApi'
 import {
-  getDocumentProcessingJobRepository,
-  getLocalAssetRepository,
-  getLocalParsedDocumentRepository,
-  getLocalRepository,
+  beginLocalDatabaseResetBarrier,
+  getDocumentProcessingJobRepositoryForReset,
+  getLocalAssetRepositoryForReset,
+  getLocalParsedDocumentRepositoryForReset,
+  getLocalRepositoryForReset,
 } from '@/services/localDb'
 import { documentCacheDelete, documentLocalCacheDelete, isTauriEnvironment } from '@/api/tauri'
 import { validatedDocumentCacheId } from '@/services/documentProcessing/cacheSafety'
@@ -88,6 +89,11 @@ export interface SyncUpdatedEventDetail {
 }
 
 let offlineResetRuntimeHooks: OfflineResetRuntimeHooks = {}
+let activeRealtimeEventSyncListeners = 0
+
+export function hasActiveRealtimeEventSyncListener(): boolean {
+  return activeRealtimeEventSyncListeners > 0
+}
 
 export function attachOfflineResetRuntime(hooks: OfflineResetRuntimeHooks | null): void {
   offlineResetRuntimeHooks = hooks ?? {}
@@ -106,24 +112,6 @@ export function isOnline(): boolean {
 }
 
 export { SyncOfflineError }
-
-export function runCoreSyncWithAssetQueueWakeup<T>(
-  assetQueue: Pick<LocalAssetSyncQueue, 'wakeUp'>,
-  isScopeCurrent: () => boolean,
-  runCoreCycle: () => Promise<T>,
-  canProcessAsset?: () => boolean,
-  shouldAwaitAssets?: () => boolean,
-): Promise<T> {
-  const assetWork = assetQueue.wakeUp(canProcessAsset).catch(error => {
-    if (!isScopeCurrent()) return
-    const safe = classifyClientError(error, 'SYNC')
-    logClientError('[useSyncStore] Asset queue wakeup deferred', error, safe)
-  })
-  return runCoreCycle().then(async result => {
-    if (shouldAwaitAssets?.()) await assetWork
-    return result
-  })
-}
 
 export const getClientId = (): string => {
   const authStore = useAuthStore()
@@ -356,6 +344,7 @@ export const useSyncStore = defineStore('sync', () => {
         if (!runtime.isCurrent()) return
         applyCoordinatorSnapshot(snapshot)
       },
+      beforePass: () => pcSessionRuntimeManager.waitForPreviousDisposals(),
       hasPendingCoreMutations: async (resourceTypes: readonly SyncResourceType[]) => {
         const unresolved = await runtime.localRepository.listUnresolved()
         return unresolved.some(
@@ -372,7 +361,8 @@ export const useSyncStore = defineStore('sync', () => {
         const state = await runtime.localRepository.getSyncState()
         if (state.resetRequired || state.cursor === null) return true
         const outbox = await runtime.overviewRepository.listOverviewOutbox()
-        const activeIntents = outbox.filter((row) => row.state === 'PREPARED' || row.state === 'INFLIGHT')
+        const activeIntents = outbox.filter((row) =>
+          row.state === 'PREPARED' || row.state === 'PENDING' || row.state === 'INFLIGHT')
         if (activeIntents.length === 0) return false
         for (const intent of activeIntents) {
           if (intent.scopeType === 'FILE') {
@@ -539,6 +529,7 @@ export const useSyncStore = defineStore('sync', () => {
           && authStore.user?.id === userId
           && authStore.serverDeviceId === serverDeviceId
           && authStore.sessionId === sessionId,
+        owningPinia ?? null,
       )
     if (!runtimesWithSyncExtensions.has(runtime)) {
       runtimesWithSyncExtensions.add(runtime)
@@ -588,6 +579,7 @@ export const useSyncStore = defineStore('sync', () => {
         && newVal.deviceId === oldVal.deviceId
         && newVal.sessionId === oldVal.sessionId
       if (same) return
+      const previousRuntime = activeRuntime
       if (oldVal) {
         syncScopeGeneration += 1
         clearProjectedState()
@@ -597,7 +589,7 @@ export const useSyncStore = defineStore('sync', () => {
       if (newVal) {
         activateCurrentAuthRuntime()
       } else if (oldVal) {
-        void deactivatePcSessionRuntime('auth-change').catch(() => undefined)
+        void deactivatePcSessionRuntimeIfCurrent(previousRuntime, 'auth-change').catch(() => undefined)
       }
     },
     { flush: 'sync' },
@@ -626,8 +618,11 @@ export const useSyncStore = defineStore('sync', () => {
 
   const overviewOnlineHandler = (): void => { requestBackgroundSync('online') }
   let unsubscribeOverviewIntent: (() => void) | null = null
+  let hasRealtimeWindowListener = false
   if (typeof window !== 'undefined') {
     window.addEventListener('auralis-realtime-event', overviewRealtimeHandler)
+    activeRealtimeEventSyncListeners += 1
+    hasRealtimeWindowListener = true
     window.addEventListener('online', overviewOnlineHandler)
     unsubscribeOverviewIntent = subscribeOverviewIntentCreated(
       window,
@@ -693,6 +688,7 @@ export const useSyncStore = defineStore('sync', () => {
 
     const resetKey = scopeIdentityKey(userId, serverDeviceId, sessionId)
     resettingScopes.add(resetKey)
+    const releaseDbResetBarrier = beginLocalDatabaseResetBarrier(userId, serverDeviceId)
     activeRuntime = null
     clearProjectedState()
     bumpLocalAssetResetEpoch(userId, serverDeviceId)
@@ -715,20 +711,20 @@ export const useSyncStore = defineStore('sync', () => {
       if (!isResetCurrent()) return
 
       let localAssetIdsToPurge: string[] = []
-      let assetRepoForPurge: Awaited<ReturnType<typeof getLocalAssetRepository>> | null = null
+      let assetRepoForPurge: Awaited<ReturnType<typeof getLocalAssetRepositoryForReset>> | null = null
       const serverCacheIds = new Set<string>()
       const localCacheIds = new Set<string>()
       await withLocalAssetLifecycleLock(userId, serverDeviceId, async () => {
         bumpLocalAssetResetEpoch(userId, serverDeviceId)
         try {
-          assetRepoForPurge = await getLocalAssetRepository(userId, serverDeviceId)
+          assetRepoForPurge = await getLocalAssetRepositoryForReset(userId, serverDeviceId)
           localAssetIdsToPurge = (await assetRepoForPurge.listAssetFiles()).map((file) => file.localAssetId)
         } catch {
           assetRepoForPurge = null
           localAssetIdsToPurge = []
         }
         try {
-          const jobRepo = await getDocumentProcessingJobRepository(userId, serverDeviceId)
+          const jobRepo = await getDocumentProcessingJobRepositoryForReset(userId, serverDeviceId)
           for (const job of await jobRepo.list()) {
             const cacheId = validatedDocumentCacheId(job.payloadCacheId, job.payloadReceipt?.cacheId)
             if (cacheId) serverCacheIds.add(cacheId)
@@ -737,7 +733,7 @@ export const useSyncStore = defineStore('sync', () => {
           // Best-effort collection before storage reset
         }
         try {
-          const parsedRepo = await getLocalParsedDocumentRepository(userId, serverDeviceId)
+          const parsedRepo = await getLocalParsedDocumentRepositoryForReset(userId, serverDeviceId)
           for (const record of await parsedRepo.listAll()) {
             const serverCacheId = record.serverCacheId?.trim()
             if (serverCacheId) serverCacheIds.add(serverCacheId)
@@ -749,7 +745,7 @@ export const useSyncStore = defineStore('sync', () => {
         }
         if (!isResetCurrent()) return
 
-        const repositoryForSync = await getLocalRepository(userId, serverDeviceId)
+        const repositoryForSync = await getLocalRepositoryForReset(userId, serverDeviceId)
         if (!isResetCurrent()) return
         await repositoryForSync.resetOfflineStorage()
         if (!isResetCurrent()) return
@@ -790,6 +786,7 @@ export const useSyncStore = defineStore('sync', () => {
       })
       shouldRestartBeforeReturn = false
     } finally {
+      releaseDbResetBarrier()
       resettingScopes.delete(resetKey)
       if (isResetCurrent() && !getActivePcSessionRuntime()) {
         const reactivated = activateCurrentAuthRuntime()
@@ -821,6 +818,10 @@ export const useSyncStore = defineStore('sync', () => {
     void deactivatePcSessionRuntimeIfCurrent(disposedRuntime, 'unmount').catch(() => undefined)
     if (typeof window !== 'undefined') {
       window.removeEventListener('auralis-realtime-event', overviewRealtimeHandler)
+      if (hasRealtimeWindowListener) {
+        hasRealtimeWindowListener = false
+        activeRealtimeEventSyncListeners = Math.max(0, activeRealtimeEventSyncListeners - 1)
+      }
       window.removeEventListener('online', overviewOnlineHandler)
     }
     unsubscribeOverviewIntent?.()

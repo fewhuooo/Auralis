@@ -7,6 +7,7 @@ import {
 import { createVersionedLocalSchema, type LocalSqlDatabase } from '@/services/localSchema';
 import { LocalDatabaseRuntime } from '@/services/localDatabaseRuntime';
 import { LocalSqlQueue, serializeLocalSqlDatabase } from '@/services/localSqlQueue';
+import { SessionDatabaseFrozenError } from '@/services/localCore';
 import { initializeLocalDatabasePool, isTauriEnvironment } from '@/api/tauri';
 import { createNodeSqliteDatabase, isNodeRuntime } from '@/services/nodeSqliteAdapter';
 import { OverviewRepository } from '@/services/overviewRepository';
@@ -31,19 +32,44 @@ export interface ActiveSessionRuntimeRepos {
   isCurrent(): boolean;
 }
 
+export interface ActiveSessionRuntimeAccess {
+  getActiveRuntime(): ActiveSessionRuntimeRepos | null;
+  isScopeFrozenForCurrentContext(userId: string, serverDeviceId: string): boolean;
+}
+
 let db: LocalSqlDatabase | undefined;
-let activeRuntimeProvider: (() => ActiveSessionRuntimeRepos | null) | null = null;
+let runtimeAccess: ActiveSessionRuntimeAccess | null = null;
 const localDatabaseRuntime = new LocalDatabaseRuntime<LocalSqlDatabase>();
 const localSqlQueue = new LocalSqlQueue();
+const resettingScopeCounts = new Map<string, number>();
 
-export function registerActiveSessionRuntimeProvider(
-  provider: (() => ActiveSessionRuntimeRepos | null) | null,
-): void {
-  activeRuntimeProvider = provider;
+function scopeKey(userId: string, serverDeviceId: string): string {
+  return `${userId}\u0000${serverDeviceId}`;
+}
+
+export function registerActiveSessionRuntimeAccess(access: ActiveSessionRuntimeAccess | null): void {
+  runtimeAccess = access;
+}
+
+export function beginLocalDatabaseResetBarrier(userId: string, serverDeviceId: string): () => void {
+  const key = scopeKey(userId, serverDeviceId);
+  resettingScopeCounts.set(key, (resettingScopeCounts.get(key) ?? 0) + 1);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const next = (resettingScopeCounts.get(key) ?? 0) - 1;
+    if (next <= 0) resettingScopeCounts.delete(key);
+    else resettingScopeCounts.set(key, next);
+  };
+}
+
+function isScopeResetting(userId: string, serverDeviceId: string): boolean {
+  return (resettingScopeCounts.get(scopeKey(userId, serverDeviceId)) ?? 0) > 0;
 }
 
 function getMatchingActiveRuntime(userId: string, serverDeviceId: string): ActiveSessionRuntimeRepos | null {
-  const active = activeRuntimeProvider?.() ?? null;
+  const active = runtimeAccess?.getActiveRuntime() ?? null;
   if (
     active
     && active.isCurrent()
@@ -55,6 +81,23 @@ function getMatchingActiveRuntime(userId: string, serverDeviceId: string): Activ
   return null;
 }
 
+function resolveScopedSqlDatabaseOrGuard(userId: string, serverDeviceId: string): ActiveSessionRuntimeRepos | null {
+  if (isScopeResetting(userId, serverDeviceId)) {
+    throw new SessionDatabaseFrozenError();
+  }
+  const active = runtimeAccess?.getActiveRuntime() ?? null;
+  if (active && active.isCurrent()) {
+    if (active.identity.userId === userId && active.identity.serverDeviceId === serverDeviceId) {
+      return active;
+    }
+    throw new SessionDatabaseFrozenError();
+  }
+  if (runtimeAccess?.isScopeFrozenForCurrentContext(userId, serverDeviceId)) {
+    throw new SessionDatabaseFrozenError();
+  }
+  return null;
+}
+
 export const getLocalSqlDatabase = (): LocalSqlDatabase => {
   if (!db) throw new Error('LOCAL_DATABASE_NOT_INITIALIZED');
   return db;
@@ -62,7 +105,7 @@ export const getLocalSqlDatabase = (): LocalSqlDatabase => {
 
 export const getScopedSqlDatabase = (userId: string, serverDeviceId: string): LocalSqlDatabase => {
   if (!db) throw new Error('LOCAL_DATABASE_NOT_INITIALIZED');
-  const active = getMatchingActiveRuntime(userId, serverDeviceId);
+  const active = resolveScopedSqlDatabaseOrGuard(userId, serverDeviceId);
   if (active) return active.db;
   return db;
 };
@@ -93,17 +136,56 @@ export const localDb = {
   },
 };
 
+function getOrCreateScopedRepo<K extends Exclude<keyof ActiveSessionRuntimeRepos, 'identity' | 'db' | 'isCurrent'>>(
+  userId: string,
+  serverDeviceId: string,
+  cachePrefix: string,
+  runtimeKey: K,
+  factory: (database: LocalSqlDatabase) => ActiveSessionRuntimeRepos[K],
+): Promise<ActiveSessionRuntimeRepos[K]> {
+  return (async () => {
+    if (isScopeResetting(userId, serverDeviceId)) {
+      throw new SessionDatabaseFrozenError();
+    }
+    const initialActive = getMatchingActiveRuntime(userId, serverDeviceId);
+    const database = await localDb.init();
+    if (isScopeResetting(userId, serverDeviceId)) {
+      throw new SessionDatabaseFrozenError();
+    }
+    const currentActive = getMatchingActiveRuntime(userId, serverDeviceId);
+    if (currentActive) return currentActive[runtimeKey];
+    // If this call started inside an active session runtime that was disposed
+    // during await localDb.init(), return that runtime's frozen repository
+    // instead of falling back to an unfrozen bare DB repository.
+    if (initialActive) return initialActive[runtimeKey];
+    return localDatabaseRuntime.getOrCreate(
+      `${cachePrefix}:${userId}:${serverDeviceId}`,
+      () => factory(database),
+    );
+  })();
+}
+
+function getOrCreateResetRepo<T>(
+  userId: string,
+  serverDeviceId: string,
+  cachePrefix: string,
+  factory: (database: LocalSqlDatabase) => T,
+): Promise<T> {
+  return localDb.init().then((database) =>
+    localDatabaseRuntime.getOrCreate(
+      `${cachePrefix}:${userId}:${serverDeviceId}`,
+      () => factory(database),
+    ));
+}
+
 /** Returns the current owner/device-scoped resource repository. */
-export async function getLocalRepository(userId: string, serverDeviceId: string): Promise<LocalRepository> {
-  const database = await localDb.init();
-  const active = getMatchingActiveRuntime(userId, serverDeviceId);
-  if (active) return active.localRepository;
-  return localDatabaseRuntime.getOrCreate(
-    `repository:${userId}:${serverDeviceId}`,
-    () => createLocalRepository(userId, serverDeviceId, {
-      sql: database,
-      schemaReady: Promise.resolve(),
-    }),
+export function getLocalRepository(userId: string, serverDeviceId: string): Promise<LocalRepository> {
+  return getOrCreateScopedRepo(
+    userId,
+    serverDeviceId,
+    'repository',
+    'localRepository',
+    (database) => createLocalRepository(userId, serverDeviceId, { sql: database, schemaReady: Promise.resolve() }),
   );
 }
 
@@ -112,16 +194,16 @@ export async function getLocalRepository(userId: string, serverDeviceId: string)
  * the Tauri processing runtime. It intentionally shares the same initialized
  * SQLite connection as the rest of the local repository layer.
  */
-export async function getDocumentProcessingJobRepository(
+export function getDocumentProcessingJobRepository(
   userId: string,
   serverDeviceId: string,
 ): Promise<DocumentProcessingJobRepository> {
-  const database = await localDb.init();
-  const active = getMatchingActiveRuntime(userId, serverDeviceId);
-  if (active) return active.documentProcessingJobRepository;
-  return localDatabaseRuntime.getOrCreate(
-    `document-jobs:${userId}:${serverDeviceId}`,
-    () => new DocumentProcessingJobRepository(userId, serverDeviceId, {
+  return getOrCreateScopedRepo(
+    userId,
+    serverDeviceId,
+    'document-jobs',
+    'documentProcessingJobRepository',
+    (database) => new DocumentProcessingJobRepository(userId, serverDeviceId, {
       sql: database,
       schemaReady: Promise.resolve(),
     }),
@@ -129,58 +211,49 @@ export async function getDocumentProcessingJobRepository(
 }
 
 /** Returns the owner/device-scoped derived overview cache on the shared DB. */
-export async function getOverviewRepository(userId: string, serverDeviceId: string): Promise<OverviewRepository> {
-  const database = await localDb.init();
-  const active = getMatchingActiveRuntime(userId, serverDeviceId);
-  if (active) return active.overviewRepository;
-  return localDatabaseRuntime.getOrCreate(
-    `overviews:${userId}:${serverDeviceId}`,
-    () => new OverviewRepository(userId, serverDeviceId, {
-      sql: database,
-      schemaReady: Promise.resolve(),
-    }),
+export function getOverviewRepository(userId: string, serverDeviceId: string): Promise<OverviewRepository> {
+  return getOrCreateScopedRepo(
+    userId,
+    serverDeviceId,
+    'overviews',
+    'overviewRepository',
+    (database) => new OverviewRepository(userId, serverDeviceId, { sql: database, schemaReady: Promise.resolve() }),
   );
 }
 
 /** Returns the durable, owner/device-scoped Pomodoro runtime and focus outbox. */
-export async function getFocusSessionRepository(userId: string, serverDeviceId: string): Promise<FocusSessionRepository> {
-  const database = await localDb.init();
-  const active = getMatchingActiveRuntime(userId, serverDeviceId);
-  if (active) return active.focusRepository;
-  return localDatabaseRuntime.getOrCreate(
-    `focus-sessions:${userId}:${serverDeviceId}`,
-    () => new FocusSessionRepository(userId, serverDeviceId, {
-      sql: database,
-      schemaReady: Promise.resolve(),
-    }),
+export function getFocusSessionRepository(userId: string, serverDeviceId: string): Promise<FocusSessionRepository> {
+  return getOrCreateScopedRepo(
+    userId,
+    serverDeviceId,
+    'focus-sessions',
+    'focusRepository',
+    (database) => new FocusSessionRepository(userId, serverDeviceId, { sql: database, schemaReady: Promise.resolve() }),
   );
 }
 
 /** Returns the owner/device-scoped LocalAssetRepository on the shared DB. */
-export async function getLocalAssetRepository(userId: string, serverDeviceId: string): Promise<LocalAssetRepository> {
-  const database = await localDb.init();
-  const active = getMatchingActiveRuntime(userId, serverDeviceId);
-  if (active) return active.localAssetRepository;
-  return localDatabaseRuntime.getOrCreate(
-    `local-assets:${userId}:${serverDeviceId}`,
-    () => new LocalAssetRepository(userId, serverDeviceId, {
-      sql: database,
-      schemaReady: Promise.resolve(),
-    }),
+export function getLocalAssetRepository(userId: string, serverDeviceId: string): Promise<LocalAssetRepository> {
+  return getOrCreateScopedRepo(
+    userId,
+    serverDeviceId,
+    'local-assets',
+    'localAssetRepository',
+    (database) => new LocalAssetRepository(userId, serverDeviceId, { sql: database, schemaReady: Promise.resolve() }),
   );
 }
 
 /** Returns the owner/device-scoped LocalParsedDocumentRepository on the shared DB. */
-export async function getLocalParsedDocumentRepository(
+export function getLocalParsedDocumentRepository(
   userId: string,
   serverDeviceId: string,
 ): Promise<LocalParsedDocumentRepository> {
-  const database = await localDb.init();
-  const active = getMatchingActiveRuntime(userId, serverDeviceId);
-  if (active) return active.localParsedDocumentRepository;
-  return localDatabaseRuntime.getOrCreate(
-    `local-parsed-docs:${userId}:${serverDeviceId}`,
-    () => new LocalParsedDocumentRepository(userId, serverDeviceId, {
+  return getOrCreateScopedRepo(
+    userId,
+    serverDeviceId,
+    'local-parsed-docs',
+    'localParsedDocumentRepository',
+    (database) => new LocalParsedDocumentRepository(userId, serverDeviceId, {
       sql: database,
       schemaReady: Promise.resolve(),
     }),
@@ -188,15 +261,66 @@ export async function getLocalParsedDocumentRepository(
 }
 
 /** Returns the cached owner/device-scoped ReviewRepository on the shared DB. */
-export async function getReviewRepository(
+export function getReviewRepository(
   userId: string,
   serverDeviceId: string,
 ): Promise<ReviewRepository> {
-  const database = await localDb.init();
-  const active = getMatchingActiveRuntime(userId, serverDeviceId);
-  if (active) return active.reviewRepository;
-  return localDatabaseRuntime.getOrCreate(
-    `reviews:${userId}:${serverDeviceId}`,
-    () => new ReviewRepository(database),
+  return getOrCreateScopedRepo(
+    userId,
+    serverDeviceId,
+    'reviews',
+    'reviewRepository',
+    (database) => new ReviewRepository(database),
+  );
+}
+
+export function getLocalRepositoryForReset(userId: string, serverDeviceId: string): Promise<LocalRepository> {
+  return getOrCreateResetRepo(
+    userId,
+    serverDeviceId,
+    'repository',
+    (database) => createLocalRepository(userId, serverDeviceId, { sql: database, schemaReady: Promise.resolve() }),
+  );
+}
+
+export function getLocalAssetRepositoryForReset(
+  userId: string,
+  serverDeviceId: string,
+): Promise<LocalAssetRepository> {
+  return getOrCreateResetRepo(
+    userId,
+    serverDeviceId,
+    'local-assets',
+    (database) => new LocalAssetRepository(userId, serverDeviceId, { sql: database, schemaReady: Promise.resolve() }),
+  );
+}
+
+export function getDocumentProcessingJobRepositoryForReset(
+  userId: string,
+  serverDeviceId: string,
+): Promise<DocumentProcessingJobRepository> {
+  return getOrCreateResetRepo(
+    userId,
+    serverDeviceId,
+    'document-jobs',
+    (database) => new DocumentProcessingJobRepository(userId, serverDeviceId, {
+      sql: database,
+      schemaReady: Promise.resolve(),
+    }),
+  );
+}
+
+export function getLocalParsedDocumentRepositoryForReset(
+  userId: string,
+  serverDeviceId: string,
+): Promise<LocalParsedDocumentRepository> {
+  return getOrCreateResetRepo(
+    userId,
+    serverDeviceId,
+    'local-parsed-docs',
+    (database) => new LocalParsedDocumentRepository(userId, serverDeviceId, {
+      sql: database,
+      schemaReady: Promise.resolve(),
+    }),
   );
 }

@@ -18,8 +18,8 @@ import {
 import { deleteAvatarCache, getAvatarCache, saveAvatarCache } from '@/services/avatarCache'
 import {
   activatePcSessionRuntime,
-  deactivatePcSessionRuntimeIfCurrent,
-  type PcSessionRuntime,
+  deactivatePcSessionRuntimeForIdentity,
+  deactivatePcSessionRuntimeForPinia,
 } from '@/services/sessionRuntime'
 
 export { isValidSession }
@@ -122,7 +122,6 @@ export const useAuthStore = defineStore(
 
     const owningPinia = getActivePinia()
     let isDisposed = false
-    let activeAuthRuntime: PcSessionRuntime | null = null
 
     watch(
       [() => user.value?.id, serverDeviceId, sessionId, authStatus, () => Boolean(tokens.value?.accessToken)],
@@ -147,7 +146,7 @@ export const useAuthStore = defineStore(
           return
         }
         if (next) {
-          activeAuthRuntime = activatePcSessionRuntime(
+          activatePcSessionRuntime(
             next,
             () => !isDisposed
               && (!owningPinia || getActivePinia() === owningPinia)
@@ -155,13 +154,12 @@ export const useAuthStore = defineStore(
               && user.value?.id === next.userId
               && serverDeviceId.value === next.serverDeviceId
               && sessionId.value === next.sessionId,
+            owningPinia ?? null,
           )
           return
         }
         if (prev) {
-          const disposed = activeAuthRuntime
-          activeAuthRuntime = null
-          void deactivatePcSessionRuntimeIfCurrent(disposed, 'auth-change').catch(() => undefined)
+          void deactivatePcSessionRuntimeForIdentity(prev, 'auth-change', owningPinia ?? null).catch(() => undefined)
         }
       },
       { flush: 'sync', immediate: true },
@@ -169,9 +167,7 @@ export const useAuthStore = defineStore(
 
     onScopeDispose(() => {
       isDisposed = true
-      const disposed = activeAuthRuntime
-      activeAuthRuntime = null
-      void deactivatePcSessionRuntimeIfCurrent(disposed, 'unmount').catch(() => undefined)
+      void deactivatePcSessionRuntimeForPinia(owningPinia ?? null, 'unmount').catch(() => undefined)
     })
 
     function setSession(result: AuthResult | null | undefined): void {

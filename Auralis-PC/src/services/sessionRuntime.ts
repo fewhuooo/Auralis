@@ -1,3 +1,4 @@
+import { getActivePinia } from 'pinia'
 import {
   FocusSessionSyncService,
   SessionRuntimeManager,
@@ -7,9 +8,9 @@ import {
   type SessionRuntimeExtension,
   type SessionScopeIdentity,
 } from './localCore.ts'
-import { getLocalSqlDatabase, localDb, registerActiveSessionRuntimeProvider } from './localDb.ts'
+import { localDb, registerActiveSessionRuntimeAccess } from './localDb.ts'
 import { withLocalAssetLifecycleLock } from './localAssetLifecycleLock.ts'
-import { publishProjectionChange } from './localProjectionEvents.ts'
+import { publishProjectionChangeAndWait } from './localProjectionEvents.ts'
 import { useFocusSessionApi } from '../api/useFocusSessionApi.ts'
 import {
   DocumentProcessingJobRepository,
@@ -21,6 +22,24 @@ import { FocusSessionRepository } from './focusSessionRepository.ts'
 import { ReviewRepository } from './reviewRepository.ts'
 import { LocalAssetRepository } from './localAssetRepository.ts'
 import { LocalParsedDocumentRepository } from './localParsedDocumentRepository.ts'
+
+const frozenScopesByPinia = new WeakMap<object, Set<string>>()
+const globalFrozenScopes = new Set<string>()
+const runtimeOwnerPinia = new WeakMap<PcSessionRuntime, object | null>()
+
+function scopeKey(userId: string, serverDeviceId: string): string {
+  return `${userId}\u0000${serverDeviceId}`
+}
+
+function getFrozenSetForPinia(piniaKey: object | null, create: boolean): Set<string> | undefined {
+  if (!piniaKey) return globalFrozenScopes
+  let existing = frozenScopesByPinia.get(piniaKey)
+  if (!existing && create) {
+    existing = new Set<string>()
+    frozenScopesByPinia.set(piniaKey, existing)
+  }
+  return existing
+}
 
 export class PcSessionRuntime extends UserSessionRuntime<
   LocalRepository,
@@ -78,10 +97,10 @@ export class PcSessionRuntime extends UserSessionRuntime<
         create: (event, requestScope) => useFocusSessionApi.create(event, requestScope),
         list: (query, requestScope) => useFocusSessionApi.list(query, requestScope),
       },
-      onChanged: async ({ sent, pulled }) => {
+      onChanged: async ({ sent, pulled, detached }) => {
         if (!this.isCurrent()) return
-        if (sent > 0 || pulled > 0) {
-          publishProjectionChange({ origin: 'sync', resourceTypes: new Set(['STATS', 'FOCUS']) })
+        if (sent > 0 || pulled > 0 || detached) {
+          await publishProjectionChangeAndWait({ origin: 'sync', resourceTypes: new Set(['STATS', 'FOCUS']) })
         }
       },
       onWarn: (message, error) => console.warn(message, error),
@@ -100,12 +119,41 @@ export class PcSessionRuntime extends UserSessionRuntime<
       },
     })
   }
+
+  dispose(reason: SessionDisposeReason): Promise<void> {
+    if (!this.isDisposed()) {
+      const ownerPinia = runtimeOwnerPinia.get(this) ?? null
+      const key = scopeKey(this.identity.userId, this.identity.serverDeviceId)
+      if (reason === 'unmount') {
+        getFrozenSetForPinia(ownerPinia, false)?.delete(key)
+      } else {
+        const current = pcSessionRuntimeManager.getCurrent()
+        const replacedBySameScope = Boolean(
+          current
+          && current !== this
+          && !current.isDisposed()
+          && current.identity.userId === this.identity.userId
+          && current.identity.serverDeviceId === this.identity.serverDeviceId,
+        )
+        if (!replacedBySameScope) {
+          getFrozenSetForPinia(ownerPinia, true)!.add(key)
+        }
+      }
+    }
+    return super.dispose(reason)
+  }
 }
 
 export type PcSessionExtensionFactory = (runtime: PcSessionRuntime) => SessionRuntimeExtension | null
 
 export const pcSessionRuntimeManager = new SessionRuntimeManager<PcSessionRuntime>()
-registerActiveSessionRuntimeProvider(() => pcSessionRuntimeManager.getCurrent())
+registerActiveSessionRuntimeAccess({
+  getActiveRuntime: () => pcSessionRuntimeManager.getCurrent(),
+  isScopeFrozenForCurrentContext: (userId, serverDeviceId) => {
+    const currentPinia = getActivePinia() ?? null
+    return Boolean(getFrozenSetForPinia(currentPinia, false)?.has(scopeKey(userId, serverDeviceId)))
+  },
+})
 
 const extensionFactories = new Set<PcSessionExtensionFactory>()
 const attachedExtensionUnsubscribers = new WeakMap<PcSessionRuntime, Map<PcSessionExtensionFactory, () => void>>()
@@ -146,8 +194,12 @@ export function registerPcSessionExtensionFactory(factory: PcSessionExtensionFac
 export function activatePcSessionRuntime(
   identity: SessionScopeIdentity,
   isIdentityCurrent: () => boolean,
+  ownerPinia?: object | null,
 ): PcSessionRuntime {
+  const resolvedPinia = ownerPinia !== undefined ? ownerPinia : (getActivePinia() ?? null)
   const runtime = new PcSessionRuntime(identity, () => localDb.init(), isIdentityCurrent)
+  runtimeOwnerPinia.set(runtime, resolvedPinia)
+  getFrozenSetForPinia(resolvedPinia, false)?.delete(scopeKey(identity.userId, identity.serverDeviceId))
   for (const factory of extensionFactories) {
     attachFactoryToRuntime(runtime, factory)
   }
@@ -166,16 +218,37 @@ export async function deactivatePcSessionRuntimeIfCurrent(
   await pcSessionRuntimeManager.deactivate(reason)
 }
 
-export function getActivePcSessionRuntime(): PcSessionRuntime | null {
-  return pcSessionRuntimeManager.getCurrent()
+export async function deactivatePcSessionRuntimeForIdentity(
+  identity: SessionScopeIdentity,
+  reason: SessionDisposeReason = 'auth-change',
+  ownerPinia?: object | null,
+): Promise<void> {
+  const current = pcSessionRuntimeManager.getCurrent()
+  if (!current) return
+  if (
+    current.identity.userId !== identity.userId
+    || current.identity.serverDeviceId !== identity.serverDeviceId
+    || current.identity.sessionId !== identity.sessionId
+  ) {
+    return
+  }
+  if (ownerPinia !== undefined && (runtimeOwnerPinia.get(current) ?? null) !== ownerPinia) {
+    return
+  }
+  await pcSessionRuntimeManager.deactivate(reason)
 }
 
-export function getSessionSqlDatabase(
-  userId: string,
-  serverDeviceId: string,
-  sessionId: string,
-): LocalSqlDatabase {
-  const active = pcSessionRuntimeManager.getCurrentFor(userId, serverDeviceId, sessionId)
-  if (active) return active.db
-  return getLocalSqlDatabase()
+export async function deactivatePcSessionRuntimeForPinia(
+  ownerPinia: object | null,
+  reason: SessionDisposeReason = 'unmount',
+): Promise<void> {
+  getFrozenSetForPinia(ownerPinia, false)?.clear()
+  const current = pcSessionRuntimeManager.getCurrent()
+  if (!current) return
+  if ((runtimeOwnerPinia.get(current) ?? null) !== ownerPinia) return
+  await pcSessionRuntimeManager.deactivate(reason)
+}
+
+export function getActivePcSessionRuntime(): PcSessionRuntime | null {
+  return pcSessionRuntimeManager.getCurrent()
 }

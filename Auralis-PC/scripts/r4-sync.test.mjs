@@ -1693,11 +1693,12 @@ test('a scoped refresh HTTP failure preserves the failed session route after rea
 });
 
 test('core push and pull finish while the asset upload queue is still pending', async () => {
-  const { runCoreSyncWithAssetQueueWakeup } = await import('../src/store/useSyncStore.ts');
+  const { SyncCoordinator } = await import('../src/services/localCore.ts');
   const { runSyncCycle } = await import('../src/services/syncCycle.ts');
   const { LocalRepository } = await import('../src/services/localRepository.ts');
   const sql = await createTestSqlDatabase();
   const queueWake = createDeferred();
+  let coordinator;
   let coreRun;
   try {
     const repository = new LocalRepository('user-queue-barrier', 'device-queue-barrier', { sql });
@@ -1708,25 +1709,40 @@ test('core push and pull finish while the asset upload queue is still pending', 
       mutationType: 'UPDATE', baseVersion: 1, payload: { id: 'subject-queue-barrier', name: 'Subject' },
     });
     const coreRequests = [];
-    coreRun = runCoreSyncWithAssetQueueWakeup(
-      { wakeUp: () => queueWake.promise },
-      () => true,
-      () => runSyncCycle({
-        repository,
-        serverDeviceId: 'device-queue-barrier',
-        api: {
-          async pushChanges({ mutations }) {
-            coreRequests.push({ type: 'push', mutations });
-            return { results: [{ clientMutationId: 'subject-queue-barrier-create', decision: 'APPLIED', resourceType: 'SUBJECT', resourceId: 'subject-queue-barrier', mutationType: 'UPDATE' }], serverCursor: 'queue-barrier-pushed' };
+    const scope = { key: Symbol('queue-barrier'), isCurrent: () => true };
+    coordinator = new SyncCoordinator({
+      scope,
+      isOnline: () => true,
+      isAutoSyncEnabled: () => true,
+      classifyError: (err) => ({ message: String(err), code: 'SYNC_FAILED' }),
+      runAsset: () => queueWake.promise,
+      runCore: async () => {
+        const result = await runSyncCycle({
+          repository,
+          serverDeviceId: 'device-queue-barrier',
+          api: {
+            async pushChanges({ mutations }) {
+              coreRequests.push({ type: 'push', mutations });
+              return { results: [{ clientMutationId: 'subject-queue-barrier-create', decision: 'APPLIED', resourceType: 'SUBJECT', resourceId: 'subject-queue-barrier', mutationType: 'UPDATE' }], serverCursor: 'queue-barrier-pushed' };
+            },
+            async pullChanges() {
+              coreRequests.push({ type: 'pull' });
+              return { changes: [], nextCursor: 'queue-barrier-after', hasMore: false, resetRequired: false };
+            },
+            async getSnapshot() { assert.fail('the repository already has a cursor'); },
           },
-          async pullChanges() {
-            coreRequests.push({ type: 'pull' });
-            return { changes: [], nextCursor: 'queue-barrier-after', hasMore: false, resetRequired: false };
-          },
-          async getSnapshot() { assert.fail('the repository already has a cursor'); },
-        },
-      }),
-    );
+        });
+        return {
+          cursor: result.cursor,
+          changedResourceTypes: result.changedResourceTypes,
+          ordinarySettled: result.ordinarySettled,
+          hasMorePending: false,
+          hadSnapshotReset: result.hadSnapshotReset,
+          sourceReadyOrDeletedChanged: result.sourceReadyOrDeletedChanged,
+        };
+      },
+    });
+    coreRun = coordinator.flushBackground(['asset', 'core']);
 
     const outcome = await Promise.race([
       coreRun.then(() => 'completed'),
@@ -1736,17 +1752,19 @@ test('core push and pull finish while the asset upload queue is still pending', 
     assert.deepEqual(coreRequests.map((request) => request.type), ['push', 'pull']);
   } finally {
     queueWake.resolve();
+    await coordinator?.disposeAndWait();
     await coreRun;
     sql.close();
   }
 });
 
 test('a Source released after upload is sent by the next core cycle', async () => {
-  const { runCoreSyncWithAssetQueueWakeup } = await import('../src/store/useSyncStore.ts');
+  const { SyncCoordinator } = await import('../src/services/localCore.ts');
   const { runSyncCycle } = await import('../src/services/syncCycle.ts');
   const { LocalRepository } = await import('../src/services/localRepository.ts');
   const sql = await createTestSqlDatabase();
   const queueWake = createDeferred();
+  let coordinator;
   try {
     const repository = new LocalRepository('user-queue-source', 'device-queue-source', { sql });
     await repository.saveCursor('queue-source-before');
@@ -1768,35 +1786,50 @@ test('a Source released after upload is sent by the next core cycle', async () =
       });
       sourceReleased.resolve();
     };
-    const queue = {
-      async wakeUp() {
+    const scope = { key: Symbol('queue-source'), isCurrent: () => true };
+    coordinator = new SyncCoordinator({
+      scope,
+      isOnline: () => true,
+      isAutoSyncEnabled: () => true,
+      classifyError: (err) => ({ message: String(err), code: 'SYNC_FAILED' }),
+      runAsset: async () => {
         if (released) return;
         await queueWake.promise;
         released = true;
         await sourceCreate();
-        followupCycle = sync();
+        followupCycle = coordinator.flushBackground(['core']);
       },
-    };
-    const sync = () => runCoreSyncWithAssetQueueWakeup(queue, () => true, () => runSyncCycle({
-      repository,
-      serverDeviceId: 'device-queue-source',
-      api: {
-        async pushChanges({ mutations }) {
-          calls.push(...mutations);
-          return {
-            results: mutations.map((mutation) => ({
-              clientMutationId: mutation.clientMutationId, decision: 'APPLIED',
-              resourceType: mutation.resourceType, resourceId: mutation.resourceId, mutationType: mutation.mutationType,
-            })),
-            serverCursor: 'queue-source-pushed',
-          };
-        },
-        async pullChanges() { return { changes: [], nextCursor: 'queue-source-after', hasMore: false, resetRequired: false }; },
-        async getSnapshot() { assert.fail('the repository already has a cursor'); },
+      runCore: async () => {
+        const result = await runSyncCycle({
+          repository,
+          serverDeviceId: 'device-queue-source',
+          api: {
+            async pushChanges({ mutations }) {
+              calls.push(...mutations);
+              return {
+                results: mutations.map((mutation) => ({
+                  clientMutationId: mutation.clientMutationId, decision: 'APPLIED',
+                  resourceType: mutation.resourceType, resourceId: mutation.resourceId, mutationType: mutation.mutationType,
+                })),
+                serverCursor: 'queue-source-pushed',
+              };
+            },
+            async pullChanges() { return { changes: [], nextCursor: 'queue-source-after', hasMore: false, resetRequired: false }; },
+            async getSnapshot() { assert.fail('the repository already has a cursor'); },
+          },
+        });
+        return {
+          cursor: result.cursor,
+          changedResourceTypes: result.changedResourceTypes,
+          ordinarySettled: result.ordinarySettled,
+          hasMorePending: false,
+          hadSnapshotReset: result.hadSnapshotReset,
+          sourceReadyOrDeletedChanged: result.sourceReadyOrDeletedChanged,
+        };
       },
-    }));
+    });
 
-    await sync();
+    await coordinator.flushBackground(['asset', 'core']);
     assert.deepEqual(calls, [], 'a local draft must not create a Source mutation before Asset completion');
     queueWake.resolve();
     await waitForSignal(sourceReleased.promise, 'the Asset completion Source release');
@@ -1804,81 +1837,122 @@ test('a Source released after upload is sent by the next core cycle', async () =
     assert.deepEqual(calls.map((mutation) => mutation.clientMutationId), ['source-after-upload-create']);
   } finally {
     queueWake.resolve();
+    await coordinator?.disposeAndWait();
     sql.close();
   }
 });
 
 test('a current-scope asset queue rejection is consumed without failing core sync', async () => {
-  const { runCoreSyncWithAssetQueueWakeup } = await import('../src/store/useSyncStore.ts');
+  const { SyncCoordinator } = await import('../src/services/localCore.ts');
   const { runSyncCycle } = await import('../src/services/syncCycle.ts');
   const { LocalRepository } = await import('../src/services/localRepository.ts');
   const sql = await createTestSqlDatabase();
   const queueWake = createDeferred();
   const warnings = [];
-  const originalWarn = console.warn;
-  console.warn = (...args) => warnings.push(args);
+  let coordinator;
   try {
     const repository = new LocalRepository('user-queue-error', 'device-queue-error', { sql });
     await repository.saveCursor('queue-error-before');
-    await runCoreSyncWithAssetQueueWakeup(
-      { wakeUp: () => queueWake.promise },
-      () => true,
-      () => runSyncCycle({
-        repository,
-        serverDeviceId: 'device-queue-error',
-        api: {
-          async pushChanges() { return { results: [], serverCursor: 'queue-error-pushed' }; },
-          async pullChanges() { return { changes: [], nextCursor: 'queue-error-after', hasMore: false, resetRequired: false }; },
-          async getSnapshot() { assert.fail('the repository already has a cursor'); },
-        },
+    const scope = { key: Symbol('queue-error'), isCurrent: () => true };
+    coordinator = new SyncCoordinator({
+      scope,
+      isOnline: () => true,
+      isAutoSyncEnabled: () => true,
+      classifyError: (error) => ({
+        code: 'SYNC_FAILED',
+        message: error instanceof Error ? error.message : String(error),
       }),
-    );
+      logDeferredError: (channel, _error, safe) => {
+        warnings.push([channel, safe]);
+      },
+      runAsset: () => queueWake.promise,
+      runCore: async () => {
+        const result = await runSyncCycle({
+          repository,
+          serverDeviceId: 'device-queue-error',
+          api: {
+            async pushChanges() { return { results: [], serverCursor: 'queue-error-pushed' }; },
+            async pullChanges() { return { changes: [], nextCursor: 'queue-error-after', hasMore: false, resetRequired: false }; },
+            async getSnapshot() { assert.fail('the repository already has a cursor'); },
+          },
+        });
+        return {
+          cursor: result.cursor,
+          changedResourceTypes: result.changedResourceTypes,
+          ordinarySettled: result.ordinarySettled,
+          hasMorePending: false,
+          hadSnapshotReset: result.hadSnapshotReset,
+          sourceReadyOrDeletedChanged: result.sourceReadyOrDeletedChanged,
+        };
+      },
+    });
+    await coordinator.flushBackground(['asset', 'core']);
     queueWake.reject(new Error('retryable upload failure'));
-    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => setTimeout(resolve, 15));
     assert.equal(warnings.length, 1);
-    assert.deepEqual(warnings[0], ['[useSyncStore] Asset queue wakeup deferred', { code: 'SYNC_FAILED', detail: 'retryable upload failure' }]);
+    assert.deepEqual(warnings[0], ['asset', { code: 'SYNC_FAILED', message: 'retryable upload failure' }]);
     assert.equal((await repository.getSyncState()).cursor, 'queue-error-after', 'the core cycle remains successful');
   } finally {
     queueWake.resolve();
-    console.warn = originalWarn;
+    await coordinator?.disposeAndWait();
     sql.close();
   }
 });
 
 test('late asset queue rejection from an old scope is consumed without a sync error', async () => {
-  const { runCoreSyncWithAssetQueueWakeup } = await import('../src/store/useSyncStore.ts');
+  const { SyncCoordinator } = await import('../src/services/localCore.ts');
   const { runSyncCycle } = await import('../src/services/syncCycle.ts');
   const { LocalRepository } = await import('../src/services/localRepository.ts');
   const sql = await createTestSqlDatabase();
   const queueWake = createDeferred();
   let scopeIsCurrent = true;
   const warnings = [];
-  const originalWarn = console.warn;
-  console.warn = (...args) => warnings.push(args);
+  let coordinator;
   try {
     const repository = new LocalRepository('user-queue-stale', 'device-queue-stale', { sql });
     await repository.saveCursor('queue-stale-before');
-    await runCoreSyncWithAssetQueueWakeup(
-      { wakeUp: () => queueWake.promise },
-      () => scopeIsCurrent,
-      () => runSyncCycle({
-        repository,
-        serverDeviceId: 'device-queue-stale',
-        api: {
-          async pushChanges() { return { results: [], serverCursor: 'queue-stale-pushed' }; },
-          async pullChanges() { return { changes: [], nextCursor: 'queue-stale-after', hasMore: false, resetRequired: false }; },
-          async getSnapshot() { assert.fail('the repository already has a cursor'); },
-        },
+    const scope = { key: Symbol('queue-stale'), isCurrent: () => scopeIsCurrent };
+    coordinator = new SyncCoordinator({
+      scope,
+      isOnline: () => true,
+      isAutoSyncEnabled: () => true,
+      classifyError: (error) => ({
+        code: 'SYNC_FAILED',
+        message: error instanceof Error ? error.message : String(error),
       }),
-    );
+      logDeferredError: (channel, _error, safe) => {
+        warnings.push([channel, safe]);
+      },
+      runAsset: () => queueWake.promise,
+      runCore: async () => {
+        const result = await runSyncCycle({
+          repository,
+          serverDeviceId: 'device-queue-stale',
+          api: {
+            async pushChanges() { return { results: [], serverCursor: 'queue-stale-pushed' }; },
+            async pullChanges() { return { changes: [], nextCursor: 'queue-stale-after', hasMore: false, resetRequired: false }; },
+            async getSnapshot() { assert.fail('the repository already has a cursor'); },
+          },
+        });
+        return {
+          cursor: result.cursor,
+          changedResourceTypes: result.changedResourceTypes,
+          ordinarySettled: result.ordinarySettled,
+          hasMorePending: false,
+          hadSnapshotReset: result.hadSnapshotReset,
+          sourceReadyOrDeletedChanged: result.sourceReadyOrDeletedChanged,
+        };
+      },
+    });
+    await coordinator.flushBackground(['asset', 'core']);
     scopeIsCurrent = false;
     queueWake.reject(new Error('old account upload failed'));
-    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => setTimeout(resolve, 15));
     assert.deepEqual(warnings, [], 'a stale queue rejection must not be reported into the current session');
     assert.equal((await repository.getSyncState()).cursor, 'queue-stale-after', 'the successful core cycle remains committed');
   } finally {
     queueWake.resolve();
-    console.warn = originalWarn;
+    await coordinator?.disposeAndWait();
     sql.close();
   }
 });
@@ -3008,9 +3082,13 @@ test('useSyncStore.resetOfflineData drains in-flight Pomodoro remote pull before
     return axiosResponse(config, { items: [], nextSeq: 0, hasMore: false });
   };
 
+  const { getActivePcSessionRuntime } = await import('../src/services/sessionRuntime.ts');
   const pomodoroStore = usePomodoroStore();
   const syncStore = useSyncStore();
-  const inFlightPull = pomodoroStore.pullRemoteSessions().catch(() => 0);
+  await pomodoroStore.initialize();
+  const activeRuntime = getActivePcSessionRuntime();
+  assert.ok(activeRuntime);
+  const inFlightPull = activeRuntime.focusSyncService.pullRemoteSessions(activeRuntime.scopeTicket).catch(() => ({ pulled: 0 }));
   await waitForSignal(focusPullStarted.promise, 'in-flight Pomodoro pull start');
 
   online = false;
