@@ -4,9 +4,8 @@
       <div
         v-if="modelValue"
         class="modal-shell-overlay"
-        :style="{ zIndex }"
+        :style="{ zIndex: effectiveZIndex }"
         @click.self="handleOverlayClick"
-        @keydown="handleKeyDown"
       >
         <div
           ref="cardRef"
@@ -68,7 +67,7 @@ import {
   registerModal,
   updateModalContainer,
   unregisterModal,
-  trapTabKey,
+  hasOpenModals,
   getFocusableElements
 } from './modalManager'
 
@@ -127,7 +126,10 @@ const cardRef = ref<HTMLElement | null>(null)
 const modalInstanceId = `modal-${Math.random().toString(36).substring(2, 9)}`
 const titleId = `modal-title-${modalInstanceId}`
 
+const allocatedZIndex = ref(props.zIndex)
+const effectiveZIndex = computed(() => (props.zIndex !== 1000 ? props.zIndex : allocatedZIndex.value))
 let isScrollLocked = false
+let isClosing = false
 let previousActiveElement: HTMLElement | null = null
 
 const sizeClass = computed(() => `modal-size-${props.size}`)
@@ -150,28 +152,28 @@ const effectiveAriaLabelledBy = computed(() => {
 })
 
 const requestClose = async () => {
-  if (props.preventClose) return
-  if (props.beforeClose) {
-    try {
-      const allowed = await props.beforeClose()
-      if (!allowed) return
-    } catch {
-      return
+  if (props.preventClose || isClosing || !props.modelValue) return
+  isClosing = true
+  try {
+    if (props.beforeClose) {
+      try {
+        const allowed = await props.beforeClose()
+        if (!allowed) return
+      } catch {
+        return
+      }
     }
+    if (props.preventClose || !props.modelValue) return
+    emit('update:modelValue', false)
+    emit('close')
+  } finally {
+    isClosing = false
   }
-  emit('update:modelValue', false)
-  emit('close')
 }
 
 const handleOverlayClick = () => {
   if (props.preventClose || !props.closeOnClickOverlay) return
-  requestClose()
-}
-
-const handleKeyDown = (e: KeyboardEvent) => {
-  if (e.key === 'Tab' && cardRef.value) {
-    trapTabKey(cardRef.value, e)
-  }
+  void requestClose()
 }
 
 const onAfterEnter = () => {
@@ -219,17 +221,25 @@ const onAfterEnter = () => {
   })
 }
 
+const restorePreviousFocus = () => {
+  const target = previousActiveElement
+  previousActiveElement = null
+  if (!target || typeof target.focus !== 'function' || hasOpenModals()) return
+  if (typeof document !== 'undefined') {
+    const active = document.activeElement
+    const insideClosingCard = Boolean(cardRef.value && active && cardRef.value.contains(active))
+    if (active && active !== document.body && !insideClosingCard) return
+  }
+  try {
+    target.focus()
+  } catch {
+    // ignore
+  }
+}
+
 const onAfterLeave = () => {
   emit('closed')
-  // Return focus to trigger element
-  if (previousActiveElement && typeof previousActiveElement.focus === 'function') {
-    try {
-      previousActiveElement.focus()
-    } catch {
-      // ignore
-    }
-    previousActiveElement = null
-  }
+  restorePreviousFocus()
 }
 
 watch(
@@ -244,14 +254,15 @@ watch(
         lockBodyScroll()
         isScrollLocked = true
       }
-      registerModal(
+      allocatedZIndex.value = registerModal(
         modalInstanceId,
         () => {
           if (props.closeOnPressEscape && !props.preventClose) {
-            requestClose()
+            void requestClose()
           }
         },
-        cardRef.value
+        cardRef.value,
+        { preventClose: () => props.preventClose },
       )
       nextTick(() => {
         updateModalContainer(modalInstanceId, cardRef.value)
@@ -273,13 +284,6 @@ onUnmounted(() => {
     isScrollLocked = false
   }
   unregisterModal(modalInstanceId)
-  if (previousActiveElement && typeof previousActiveElement.focus === 'function') {
-    try {
-      previousActiveElement.focus()
-    } catch {
-      // ignore
-    }
-    previousActiveElement = null
-  }
+  restorePreviousFocus()
 })
 </script>

@@ -1,61 +1,82 @@
 <template>
-  <Transition name="not-ready-fade">
-    <div v-if="modelValue" class="not-ready-backdrop" role="dialog" aria-modal="true" aria-labelledby="not-ready-title" @click.self="$emit('cancel')">
-      <div class="not-ready-dialog">
-        <div class="not-ready-icon">⏳</div>
-        <h3 id="not-ready-title">文件正在处理</h3>
-        <p>“{{ fileName }}”处理完成后即可使用智能问答与检索。你可以在资料库中查看进度。</p>
-        <div class="not-ready-actions">
-          <button type="button" class="secondary" @click="$emit('cancel')">稍后再说</button>
-          <button type="button" class="primary" @click="$emit('go-profile')">查看处理进度</button>
-        </div>
+  <ModalShell
+    :model-value="modelValue"
+    :aria-label="t(messages.title)"
+    size="sm"
+    :show-close-button="false"
+    custom-class="not-ready-shell"
+    @update:model-value="(visible) => !visible && emit('cancel')"
+  >
+    <div class="not-ready-dialog">
+      <div class="not-ready-icon" aria-hidden="true">⏳</div>
+      <h3 id="not-ready-title">{{ t(messages.title) }}</h3>
+      <p>{{ t(messages.description, { name: fileName }) }}</p>
+      <div class="not-ready-actions">
+        <button type="button" class="modal-btn modal-btn-secondary" @click="emit('cancel')">
+          {{ t(messages.later) }}
+        </button>
+        <button type="button" class="modal-btn modal-btn-primary" @click="emit('go-profile')">
+          {{ t(messages.viewProgress) }}
+        </button>
       </div>
     </div>
-  </Transition>
+  </ModalShell>
 </template>
 
 <script setup lang="ts">
+import ModalShell from '@/components/modal/ModalShell.vue'
+import { t, type Message } from '@/i18n'
+
 defineProps<{ modelValue: boolean; fileName: string }>()
-defineEmits<{ (event: 'cancel'): void; (event: 'go-profile'): void }>()
+const emit = defineEmits<{ (event: 'cancel'): void; (event: 'go-profile'): void }>()
+
+const messages = {
+  title: {
+    'zh-CN': '文件正在处理',
+    en: 'Processing file',
+    ja: 'ファイルを処理中',
+  },
+  description: {
+    'zh-CN': '“{name}”处理完成后即可使用智能问答与检索。你可以在资料库中查看进度。',
+    en: 'AI chat and search will be ready once "{name}" finishes processing. You can check progress in Assets.',
+    ja: '「{name}」の処理が完了すると、AIチャットと検索が利用できるようになります。資料ライブラリで進捗を確認できます。',
+  },
+  later: {
+    'zh-CN': '稍后再说',
+    en: 'Later',
+    ja: 'あとで',
+  },
+  viewProgress: {
+    'zh-CN': '查看处理进度',
+    en: 'View progress',
+    ja: '進捗を確認',
+  },
+} satisfies Record<string, Message>
 </script>
 
 <style scoped>
-.not-ready-backdrop { position: fixed; inset: 0; z-index: 1300; display: grid; place-items: center; background: rgba(28, 31, 27, .28); backdrop-filter: blur(4px); }
-.not-ready-dialog { width: min(380px, calc(100vw - 36px)); padding: 26px; border-radius: 18px; background: var(--color-bg-primary, #F7F2EB); box-shadow: 0 18px 46px rgba(37, 42, 34, .2); text-align: center; }
-.not-ready-icon { margin-bottom: 8px; font-size: 26px; }
-.not-ready-dialog h3 { margin: 0; color: var(--text-primary); font-size: 18px; }
-.not-ready-dialog p { margin: 10px 0 22px; color: var(--text-secondary); font-size: 13px; line-height: 1.7; }
-.not-ready-actions { display: flex; justify-content: center; gap: 10px; }
-.not-ready-actions button { border: 0; border-radius: 9999px; padding: 9px 18px; cursor: pointer; font-size: 13px; font-weight: 600; box-shadow: 0 1.5px 4px rgba(0, 0, 0, 0.05); transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1); }
-.not-ready-actions .secondary { background: var(--modal-inset-bg, #FAF7F2); border: 1px solid var(--border-default, rgba(0,0,0,0.1)); color: var(--text-secondary); }
-.not-ready-actions .secondary:hover { background: #FFFFFF; transform: translateY(-1px); }
-.not-ready-actions .primary { background: var(--color-primary-accent, #7d9372); color: #fff; box-shadow: 0 3px 10px rgba(125, 147, 114, 0.3); }
-.not-ready-actions .primary:hover { transform: translateY(-1px); box-shadow: 0 5px 14px rgba(125, 147, 114, 0.4); }
-
-/* Transitions */
-.not-ready-fade-enter-active,
-.not-ready-fade-leave-active {
-  transition: opacity 0.24s cubic-bezier(0.16, 1, 0.3, 1);
+.not-ready-dialog {
+  text-align: center;
+  padding: 6px 4px;
 }
-
-.not-ready-fade-enter-active .not-ready-dialog,
-.not-ready-fade-leave-active .not-ready-dialog {
-  transition: transform 0.24s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.24s cubic-bezier(0.16, 1, 0.3, 1);
-  will-change: transform, opacity;
+.not-ready-icon {
+  margin-bottom: 8px;
+  font-size: 26px;
 }
-
-.not-ready-fade-enter-from,
-.not-ready-fade-leave-to {
-  opacity: 0;
+.not-ready-dialog h3 {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: 18px;
 }
-
-.not-ready-fade-enter-from .not-ready-dialog {
-  opacity: 0;
-  transform: scale(0.95) translateY(12px);
+.not-ready-dialog p {
+  margin: 10px 0 22px;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.7;
 }
-
-.not-ready-fade-leave-to .not-ready-dialog {
-  opacity: 0;
-  transform: scale(0.97) translateY(8px);
+.not-ready-actions {
+  display: flex;
+  justify-content: center;
+  gap: 10px;
 }
 </style>

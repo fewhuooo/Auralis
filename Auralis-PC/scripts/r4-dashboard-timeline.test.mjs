@@ -581,6 +581,7 @@ async function setupPopover(testContext, initialProps = {}, envOptions = {}) {
   const emitted = []
   const taskViewRules = await import('../src/services/taskViewRules.ts')
   const taskSchedulePlanner = await import('../src/services/taskSchedulePlanner.ts')
+  const popoverModalHandlers = new Map()
   const modules = {
     vue: { computed, defineComponent, nextTick, onBeforeUnmount() {}, reactive, ref, watch },
     'element-plus/theme-chalk/el-date-picker.css': {},
@@ -589,6 +590,24 @@ async function setupPopover(testContext, initialProps = {}, envOptions = {}) {
     '@/i18n': { locale, t },
     '@/services/taskViewRules': taskViewRules,
     '@/services/taskSchedulePlanner': taskSchedulePlanner,
+    '@/components/modal/modalManager': {
+      isTopModal: () => true,
+      registerModal: (id, onEscape) => {
+        popoverModalHandlers.set(id, onEscape)
+        if (envOptions.dom?.window) {
+          const prevKeydown = envOptions.dom.window.addEventListener
+          void prevKeydown
+          envOptions.dom.window.addEventListener('keydown', (event) => {
+            if (event.key === 'Escape') popoverModalHandlers.get(id)?.()
+          })
+        }
+        return 1100
+      },
+      unregisterModal: (id) => {
+        popoverModalHandlers.delete(id)
+      },
+      updateModalContainer() {},
+    },
   }
   const { content } = compileScript(parse(timelineEventPopover).descriptor, { id: 'timeline-popover-test' })
   const { outputText } = ts.transpileModule(content, {

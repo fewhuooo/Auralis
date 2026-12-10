@@ -7,8 +7,12 @@ interface ModalEntry {
   id: string
   container?: HTMLElement | null
   onEscape?: () => void
+  preventClose?: () => boolean
+  zIndex: number
 }
 
+const BASE_MODAL_Z_INDEX = 1100
+const MODAL_Z_STEP = 10
 const modalStack: ModalEntry[] = []
 let activeModalCount = 0
 let originalBodyOverflow: string | null = null
@@ -40,14 +44,48 @@ export function unlockBodyScroll(): void {
 /**
  * Register a modal onto the LIFO stack
  */
-export function registerModal(id: string, onEscape?: () => void, container?: HTMLElement | null): void {
-  // Ensure not duplicate
+export function registerModal(
+  id: string,
+  onEscape?: () => void,
+  container?: HTMLElement | null,
+  options?: { preventClose?: () => boolean },
+): number {
   const idx = modalStack.findIndex(m => m.id === id)
   if (idx >= 0) {
     modalStack.splice(idx, 1)
   }
-  modalStack.push({ id, onEscape, container })
+  const zIndex = modalStack.length === 0
+    ? BASE_MODAL_Z_INDEX
+    : modalStack[modalStack.length - 1].zIndex + MODAL_Z_STEP
+  modalStack.push({ id, onEscape, container, preventClose: options?.preventClose, zIndex })
   ensureGlobalEscapeListener()
+  return zIndex
+}
+
+export function hasOpenModals(): boolean {
+  return modalStack.length > 0
+}
+
+export function hasPreventCloseModal(): boolean {
+  return modalStack.some(m => m.preventClose?.() === true)
+}
+
+function isElementVisible(el: HTMLElement): boolean {
+  if (el.getAttribute('aria-hidden') === 'true') return false
+  if (el.style.display === 'none' || el.style.visibility === 'hidden') return false
+  if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+    const style = window.getComputedStyle(el)
+    if (style.display === 'none' || style.visibility === 'hidden') return false
+  }
+  return true
+}
+
+export function hasVisibleExternalOverlay(): boolean {
+  if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return false
+  const overlays = document.querySelectorAll<HTMLElement>(
+    '.el-overlay.is-message-box, .el-overlay-message-box, .el-message-box__wrapper, .el-popper:not([role="tooltip"])',
+  )
+  return Array.from(overlays).some(isElementVisible)
 }
 
 /**
@@ -84,7 +122,7 @@ export function isTopModal(id: string): boolean {
 let isEscapeListenerAttached = false
 
 function handleGlobalKeyDown(e: KeyboardEvent): void {
-  if (modalStack.length === 0) return
+  if (modalStack.length === 0 || e.isComposing || e.keyCode === 229 || hasVisibleExternalOverlay()) return
   const top = modalStack[modalStack.length - 1]
   if (e.key === 'Escape') {
     if (top.onEscape) {

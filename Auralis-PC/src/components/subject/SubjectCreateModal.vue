@@ -111,6 +111,7 @@ import { t } from '@/i18n'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ElIcon } from 'element-plus'
 import { IconX } from '@tabler/icons-vue'
+import { isTopModal, registerModal, unregisterModal, updateModalContainer } from '@/components/modal/modalManager'
 import {
   getSubjectIconComponent,
   subjectIconOptions
@@ -187,6 +188,8 @@ const iconLabels = {
 
 const popoverRef = ref<HTMLElement | null>(null)
 const nameInputRef = ref<HTMLInputElement | null>(null)
+const SUBJECT_MODAL_ID = 'subject-create-modal'
+const allocatedZIndex = ref(1100)
 const viewport = ref({
   width: typeof window !== 'undefined' ? window.innerWidth : 1280,
   height: typeof window !== 'undefined' ? window.innerHeight : 800,
@@ -237,6 +240,7 @@ const popoverStyle = computed(() => {
   const { width: viewportWidth, height: viewportHeight } = viewport.value
   const width = Math.min(POPOVER_WIDTH, Math.max(260, viewportWidth - VIEWPORT_PADDING * 2))
   const height = Math.min(ESTIMATED_POPOVER_HEIGHT, Math.max(240, viewportHeight - VIEWPORT_PADDING * 2))
+  const zIndex = String(allocatedZIndex.value)
 
   if (!props.anchor) {
     const left = Math.max(VIEWPORT_PADDING, Math.round((viewportWidth - width) / 2))
@@ -244,6 +248,7 @@ const popoverStyle = computed(() => {
     return {
       left: `${left}px`,
       top: `${top}px`,
+      zIndex,
     }
   }
 
@@ -258,17 +263,18 @@ const popoverStyle = computed(() => {
     return {
       left: `${Math.round(clampCoord(centeredLeft, VIEWPORT_PADDING, maxLeft))}px`,
       top: `${Math.round(clampCoord(centeredTop, VIEWPORT_PADDING, maxTop))}px`,
+      zIndex,
     }
   }
 
   if (placement === 'below-end') {
     const pos = resolveBelowPosition(anchor, anchor.right - width, viewportWidth, viewportHeight, width, height)
-    return { left: `${Math.round(pos.left)}px`, top: `${Math.round(pos.top)}px` }
+    return { left: `${Math.round(pos.left)}px`, top: `${Math.round(pos.top)}px`, zIndex }
   }
 
   if (placement === 'below-start') {
     const pos = resolveBelowPosition(anchor, anchor.left, viewportWidth, viewportHeight, width, height)
-    return { left: `${Math.round(pos.left)}px`, top: `${Math.round(pos.top)}px` }
+    return { left: `${Math.round(pos.left)}px`, top: `${Math.round(pos.top)}px`, zIndex }
   }
 
   const maxLeft = Math.max(VIEWPORT_PADDING, viewportWidth - width - VIEWPORT_PADDING)
@@ -282,6 +288,7 @@ const popoverStyle = computed(() => {
   return {
     left: `${Math.round(clampCoord(rawLeft, VIEWPORT_PADDING, maxLeft))}px`,
     top: `${Math.round(clampCoord(anchor.top - 8, VIEWPORT_PADDING, maxTop))}px`,
+    zIndex,
   }
 })
 
@@ -337,34 +344,38 @@ watch(
   { immediate: true }
 )
 
-watch(
-  () => props.modelValue,
-  (val) => {
-    if (!val) return
-    initForm()
-    focusNameInput()
-  },
-  { immediate: true }
-)
-
 const handleClose = () => {
   if (props.saving) return
   emit('update:modelValue', false)
   emit('close')
 }
 
+watch(
+  () => props.modelValue,
+  (val) => {
+    if (!val) {
+      unregisterModal(SUBJECT_MODAL_ID)
+      return
+    }
+    allocatedZIndex.value = registerModal(SUBJECT_MODAL_ID, handleClose, popoverRef.value, {
+      preventClose: () => props.saving,
+    }) ?? 1100
+    void nextTick(() => {
+      updateModalContainer(SUBJECT_MODAL_ID, popoverRef.value)
+    })
+    initForm()
+    focusNameInput()
+  },
+  { immediate: true }
+)
+
 const handleSave = () => {
   if (props.saving || !form.value.name.trim()) return
   emit('save', { ...form.value })
 }
 
-const handleKeyDown = (event: KeyboardEvent) => {
-  if (!props.modelValue || event.key !== 'Escape') return
-  handleClose()
-}
-
 const handleDocumentMouseDown = (event: MouseEvent) => {
-  if (!props.modelValue || props.saving) return
+  if (!props.modelValue || props.saving || !isTopModal(SUBJECT_MODAL_ID)) return
   const target = event.target
   if (popoverRef.value && typeof Node !== 'undefined' && target instanceof Node && popoverRef.value.contains(target)) {
     return
@@ -380,14 +391,13 @@ onMounted(() => {
   if (typeof window === 'undefined' || typeof document === 'undefined') return
   updateViewport()
   window.addEventListener('resize', updateViewport)
-  window.addEventListener('keydown', handleKeyDown)
   document.addEventListener('mousedown', handleDocumentMouseDown)
 })
 
 onBeforeUnmount(() => {
+  unregisterModal(SUBJECT_MODAL_ID)
   if (typeof window === 'undefined' || typeof document === 'undefined') return
   window.removeEventListener('resize', updateViewport)
-  window.removeEventListener('keydown', handleKeyDown)
   document.removeEventListener('mousedown', handleDocumentMouseDown)
 })
 </script>
@@ -413,7 +423,7 @@ onBeforeUnmount(() => {
   --sp-disabled-ink: #9E9C94;
 
   position: fixed;
-  z-index: 2600;
+  z-index: 1100;
   width: min(356px, calc(100vw - 32px));
   max-height: calc(100vh - 32px);
   overflow-y: auto;

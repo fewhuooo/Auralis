@@ -74,6 +74,12 @@ test('the search palette accepts only current results after debounce, supports t
     '@/store/useAuthStore': {
       useAuthStore: () => ({ isAuthenticated: true, loginGeneration: Symbol(), user: { id: 'user-1' }, serverDeviceId: 'dev-1' }),
     },
+    '@/components/modal/modalManager': {
+      hasPreventCloseModal: () => false,
+      registerModal: () => 1100,
+      unregisterModal() {},
+      updateModalContainer() {},
+    },
     '@/services/localCore': {},
     '@/services/localProjectionEvents': { subscribeProjectionChange: () => () => {} },
     '@/services/globalSearch': {
@@ -229,6 +235,12 @@ test('the palette searches all 5 local SQLite tables and discards reads from a r
   let timer
   const createPalette = () => scope.run(() => setupComponent(searchPalette, {}, {
     '@/store/useAuthStore': { useAuthStore },
+    '@/components/modal/modalManager': {
+      hasPreventCloseModal: () => false,
+      registerModal: () => 1100,
+      unregisterModal() {},
+      updateModalContainer() {},
+    },
     '@/services/localCore': {},
     '@/services/localProjectionEvents': { subscribeProjectionChange: () => () => {} },
     '@/services/globalSearch': globalSearch,
@@ -557,6 +569,12 @@ test('SearchPalette clears results and search state on origin=reset, and searchG
     '@/store/useAuthStore': {
       useAuthStore: () => ({ isAuthenticated: true, loginGeneration: Symbol(), user: { id: 'search-reset-u' }, serverDeviceId: 'search-reset-d' }),
     },
+    '@/components/modal/modalManager': {
+      hasPreventCloseModal: () => false,
+      registerModal: () => 1100,
+      unregisterModal() {},
+      updateModalContainer() {},
+    },
     '@/services/localCore': {},
     '@/services/localProjectionEvents': { publishProjectionChange, subscribeProjectionChange },
     '@/services/globalSearch': {
@@ -599,6 +617,146 @@ test('SearchPalette clears results and search state on origin=reset, and searchG
   })
   auth.clearSession()
   await assert.rejects(() => globalSearch.searchGlobalLocal(frozenUser, 'alpha', { serverDeviceId: frozenDev }), SessionDatabaseFrozenError)
+})
+
+test('modalManager allocates increasing zIndex, yields Esc/Tab to external Element Plus overlays, and SearchPalette cancels pending search on reset', async (t) => {
+  const winListeners = new Map()
+  const prevWindow = globalThis.window
+  const prevDocument = globalThis.document
+  let externalOverlayVisible = false
+  const fakeWindow = {
+    addEventListener(type, fn, capture) { winListeners.set(`${type}:${Boolean(capture)}`, fn) },
+    removeEventListener(type, _fn, capture) { winListeners.delete(`${type}:${Boolean(capture)}`) },
+    getComputedStyle: () => ({ display: 'block', visibility: 'visible' }),
+  }
+  const fakeOverlayEl = {
+    getAttribute: () => null,
+    style: { display: 'block', visibility: 'visible' },
+  }
+  globalThis.window = fakeWindow
+  globalThis.document = {
+    activeElement: null,
+    body: { style: { overflow: '' } },
+    querySelectorAll: () => (externalOverlayVisible ? [fakeOverlayEl] : []),
+  }
+  t.after(() => {
+    globalThis.window = prevWindow
+    globalThis.document = prevDocument
+  })
+
+  const modalManager = await import('../src/components/modal/modalManager.ts')
+  let locked = false
+  let firstEsc = 0
+  let secondEsc = 0
+  const z1 = modalManager.registerModal('layer1-m1', () => { firstEsc += 1 }, null, { preventClose: () => locked })
+  const z2 = modalManager.registerModal('layer1-m2', () => { secondEsc += 1 }, null)
+  t.after(() => {
+    modalManager.unregisterModal('layer1-m2')
+    modalManager.unregisterModal('layer1-m1')
+  })
+  assert.ok(z2 > z1 && z1 >= 1100 && z2 < 2000)
+  assert.equal(modalManager.hasPreventCloseModal(), false)
+  locked = true
+  assert.equal(modalManager.hasPreventCloseModal(), true)
+
+  const captureKeydown = winListeners.get('keydown:true')
+  assert.ok(captureKeydown)
+
+  // External overlay (e.g. ElMessageBox or ElDatePicker popper) suppresses capture-phase Esc swallowing.
+  externalOverlayVisible = true
+  let stopped = false
+  captureKeydown({ key: 'Escape', isComposing: false, stopImmediatePropagation() { stopped = true }, preventDefault() {} })
+  assert.equal(stopped, false)
+  assert.equal(firstEsc, 0)
+  assert.equal(secondEsc, 0)
+
+  // IME composing also bypasses Esc swallowing.
+  externalOverlayVisible = false
+  captureKeydown({ key: 'Escape', isComposing: true, stopImmediatePropagation() { stopped = true }, preventDefault() {} })
+  assert.equal(secondEsc, 0)
+
+  // Normal Esc fires only top modal.
+  captureKeydown({ key: 'Escape', isComposing: false, stopImmediatePropagation() { stopped = true }, preventDefault() {} })
+  assert.equal(stopped, true)
+  assert.equal(secondEsc, 1)
+  assert.equal(firstEsc, 0)
+
+  // SearchPalette handles uppercase Ctrl+K, blocks opening when preventClose modal is active, and cancels pending timer on reset.
+  const { publishProjectionChange, subscribeProjectionChange } = await import('../src/services/localProjectionEvents.ts')
+  const timers = new Map()
+  let clearedCount = 0
+  let searchCallCount = 0
+  let preventCloseFlag = true
+  const scope = effectScope()
+  const paletteWinListeners = new Map()
+  const mountCallbacks = []
+  const unmountCallbacks = []
+  t.after(() => {
+    for (const fn of unmountCallbacks) fn()
+    scope.stop()
+  })
+  const search = scope.run(() => setupComponent(searchPalette, {}, {
+    vue: {
+      computed,
+      defineComponent,
+      nextTick,
+      ref,
+      watch,
+      onMounted(cb) { mountCallbacks.push(cb) },
+      onUnmounted(cb) { unmountCallbacks.push(cb) },
+    },
+    '@/store/useAuthStore': {
+      useAuthStore: () => ({ isAuthenticated: true, loginGeneration: Symbol(), user: { id: 'u-reset-timer' }, serverDeviceId: 'd-reset-timer' }),
+    },
+    '@/components/modal/modalManager': {
+      hasPreventCloseModal: () => preventCloseFlag,
+      registerModal: () => 1120,
+      unregisterModal() {},
+      updateModalContainer() {},
+    },
+    '@/services/localCore': {},
+    '@/services/localProjectionEvents': { publishProjectionChange, subscribeProjectionChange },
+    '@/services/globalSearch': {
+      GLOBAL_SEARCH_TYPE_ORDER,
+      resolveGlobalSearchRoute,
+      searchGlobalLocal: async () => {
+        searchCallCount += 1
+        return [{ resourceType: 'SUBJECT', id: 's-stale', subjectId: 's-stale', subjectName: null, title: 'Stale', snippet: '', updatedAt: null }]
+      },
+    },
+    '@tabler/icons-vue': stubIcons,
+    'vue-router': { useRouter: () => ({ push: () => undefined }) },
+  }, {
+    setTimeout: (cb) => { const id = Symbol(); timers.set(id, cb); return id },
+    clearTimeout: (id) => { if (timers.delete(id)) clearedCount += 1 },
+    window: {
+      addEventListener: (type, fn) => paletteWinListeners.set(type, fn),
+      removeEventListener: (type) => paletteWinListeners.delete(type),
+    },
+  }))
+  for (const cb of mountCallbacks) cb()
+  const keydown = paletteWinListeners.get('keydown')
+  assert.ok(keydown)
+
+  // Ctrl+K is ignored while a preventClose modal is active.
+  keydown({ ctrlKey: true, key: 'K', isComposing: false, preventDefault() {} })
+  assert.equal(search.isVisible.value, false)
+
+  // Case-insensitive Ctrl+K ('K' under CapsLock) opens SearchPalette when allowed.
+  preventCloseFlag = false
+  keydown({ ctrlKey: true, key: 'K', isComposing: false, preventDefault() {} })
+  assert.equal(search.isVisible.value, true)
+
+  search.query.value = 'stale'
+  assert.equal(timers.size, 1)
+  const [queuedTimerId, queuedCallback] = timers.entries().next().value
+  publishProjectionChange({ resourceTypes: new Set(['SUBJECT']), origin: 'reset' })
+  assert.ok(clearedCount >= 1)
+  assert.equal(timers.has(queuedTimerId), false)
+  // Even if an already-started callback resolves later, seq invalidation discards stale results.
+  await queuedCallback()
+  assert.equal(search.searchResults.value.length, 0)
+  assert.equal(searchCallCount, 1)
 })
 
 function setupComponent(source, props, imports, globals) {

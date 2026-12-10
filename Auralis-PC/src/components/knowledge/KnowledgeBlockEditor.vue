@@ -7,7 +7,6 @@
     custom-class="knowledge-editor-modal"
     :prevent-close="isSaving"
     @update:model-value="handleModelValueUpdate"
-    @close="$emit('cancel')"
   >
     <form id="knowledge-editor-form" class="knowledge-editor-body" @submit.prevent="submit">
       <div class="modal-form-group">
@@ -17,6 +16,8 @@
           v-model="title"
           class="modal-form-input"
           maxlength="120"
+          :readonly="isSaving"
+          :disabled="isSaving"
           placeholder="例如：牛顿第二定律"
           autofocus
         />
@@ -30,6 +31,7 @@
               type="button"
               class="preview-toggle-btn"
               :class="{ 'is-active': !isPreviewMode }"
+              :disabled="isSaving"
               @click="isPreviewMode = false"
             >
               编写
@@ -38,6 +40,7 @@
               type="button"
               class="preview-toggle-btn"
               :class="{ 'is-active': isPreviewMode }"
+              :disabled="isSaving"
               @click="isPreviewMode = true"
             >
               实时预览
@@ -60,6 +63,8 @@
           class="modal-form-textarea"
           rows="8"
           maxlength="10000"
+          :readonly="isSaving"
+          :disabled="isSaving"
           placeholder="输入知识块的核心概念、解析或笔记（支持 Markdown 语法与 LaTeX 数学公式）..."
         ></textarea>
       </div>
@@ -111,7 +116,7 @@ const renderedPreview = computed(() => {
 })
 
 const handleModelValueUpdate = (visible: boolean) => {
-  if (!visible) {
+  if (!visible && !props.isSaving) {
     emit('cancel')
   }
 }

@@ -500,7 +500,7 @@ test('ChangePasswordDialog clears server error on input, toggles password visibi
   `, { compilerOptions: { target: ts.ScriptTarget.ES2022 } })
 
   const ctrl = runInNewContext(outputText, {
-    reactive, ref, computed, watch, t, validateNewPassword, mockProps, emitted,
+    reactive, ref, computed, watch, onUnmounted: () => {}, t, validateNewPassword, mockProps, emitted,
   })
 
   assert.equal(ctrl.displayError.value, '原密码不正确')
@@ -1060,7 +1060,7 @@ test('ChangePasswordDialog prevents ModalShell close while submitting', async ()
     ;({ handleModelValueUpdate })
   `, { compilerOptions: { target: ts.ScriptTarget.ES2022 } })
   const ctrl = runInNewContext(outputText, {
-    reactive, ref, computed, watch, t, validateNewPassword, mockProps, emitted,
+    reactive, ref, computed, watch, onUnmounted: () => {}, t, validateNewPassword, mockProps, emitted,
   })
   ctrl.handleModelValueUpdate(false)
   assert.equal(emitted.filter((e) => e.event === 'update:modelValue').length, 0, 'model-value update(false) must be blocked while submitting')

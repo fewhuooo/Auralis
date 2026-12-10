@@ -522,22 +522,19 @@ test('the Subject popover avoids fullscreen modal blocking and disables actions 
     handleClose: guardedClose,
     props: savingProps,
   })
-  const guardedKeyDown = setupCallback(modalScript, 'handleKeyDown', {
-    props: savingProps,
-    handleClose: guardedClose,
-  })
   const guardedOutsideMouseDown = setupCallback(modalScript, 'handleDocumentMouseDown', {
     props: savingProps,
     popoverRef: mockPopoverRef,
     Node: MockNode,
     Element: MockElement,
+    isTopModal: () => true,
+    SUBJECT_MODAL_ID: 'subject-create-modal',
     handleClose: guardedClose,
   })
   guardedSave()
   guardedClose()
-  guardedKeyDown({ key: 'Escape' })
   guardedOutsideMouseDown({ target: outsideNode })
-  assert.deepEqual(events, [], 'Escape, outside click, cancel, and save callbacks must not emit while saving')
+  assert.deepEqual(events, [], 'Outside click, cancel, and save callbacks must not emit while saving')
 
   const idleEvents = []
   const idleProps = { saving: false, modelValue: true }
@@ -545,26 +542,21 @@ test('the Subject popover avoids fullscreen modal blocking and disables actions 
     emit: (...args) => idleEvents.push(args),
     props: idleProps,
   })
-  const idleKeyDown = setupCallback(modalScript, 'handleKeyDown', {
-    props: idleProps,
-    handleClose: idleClose,
-  })
   const idleOutsideMouseDown = setupCallback(modalScript, 'handleDocumentMouseDown', {
     props: idleProps,
     popoverRef: mockPopoverRef,
     Node: MockNode,
     Element: MockElement,
+    isTopModal: () => true,
+    SUBJECT_MODAL_ID: 'subject-create-modal',
     handleClose: idleClose,
   })
   idleOutsideMouseDown({ target: insideNode })
   idleOutsideMouseDown({ target: triggerNode })
   assert.deepEqual(idleEvents, [], 'Clicks inside the popover or on trigger buttons must not emit close')
 
-  idleKeyDown({ key: 'Escape' })
   idleOutsideMouseDown({ target: outsideNode })
   assert.deepEqual(idleEvents, [
-    ['update:modelValue', false],
-    ['close'],
     ['update:modelValue', false],
     ['close'],
   ])
@@ -648,6 +640,7 @@ test('SubjectHall toggles the same trigger closed and SubjectCreateModal keeps a
     ESTIMATED_POPOVER_HEIGHT: 318,
     VIEWPORT_PADDING: 16,
     ANCHOR_GAP: 10,
+    allocatedZIndex: ref(1100),
     viewport,
     props: {
       get anchor() {
@@ -660,46 +653,46 @@ test('SubjectHall toggles the same trigger closed and SubjectCreateModal keeps a
   })
 
   // anchor: null fallback centers cleanly
-  assert.deepEqual(computePopoverStyle(), { left: '462px', top: '241px' })
+  assert.deepEqual(computePopoverStyle(), { left: '462px', top: '241px', zIndex: '1100' })
 
   // right placement normal & flipping left near right edge
   anchor.value = { top: 32, left: 260, right: 318, bottom: 60, placement: 'right' }
-  assert.deepEqual(computePopoverStyle(), { left: '328px', top: '24px' })
+  assert.deepEqual(computePopoverStyle(), { left: '328px', top: '24px', zIndex: '1100' })
 
   anchor.value = { top: 32, left: 1180, right: 1230, bottom: 60, placement: 'right' }
-  assert.deepEqual(computePopoverStyle(), { left: '814px', top: '24px' })
+  assert.deepEqual(computePopoverStyle(), { left: '814px', top: '24px', zIndex: '1100' })
 
   // left placement normal & flipping right near left edge
   anchor.value = { top: 40, left: 500, right: 540, bottom: 70, placement: 'left' }
-  assert.deepEqual(computePopoverStyle(), { left: '134px', top: '32px' })
+  assert.deepEqual(computePopoverStyle(), { left: '134px', top: '32px', zIndex: '1100' })
 
   anchor.value = { top: 40, left: 120, right: 160, bottom: 70, placement: 'left' }
-  assert.deepEqual(computePopoverStyle(), { left: '170px', top: '32px' })
+  assert.deepEqual(computePopoverStyle(), { left: '170px', top: '32px', zIndex: '1100' })
 
   // below-start normal & flipping above near bottom edge
   anchor.value = { top: 100, left: 200, right: 320, bottom: 134, placement: 'below-start' }
-  assert.deepEqual(computePopoverStyle(), { left: '200px', top: '142px' })
+  assert.deepEqual(computePopoverStyle(), { left: '200px', top: '142px', zIndex: '1100' })
 
   anchor.value = { top: 700, left: 200, right: 320, bottom: 734, placement: 'below-start' }
-  assert.deepEqual(computePopoverStyle(), { left: '200px', top: '374px' })
+  assert.deepEqual(computePopoverStyle(), { left: '200px', top: '374px', zIndex: '1100' })
 
   // center placement aligns horizontally to anchor midpoint and vertically in viewport
   anchor.value = { top: 460, left: 610, right: 758, bottom: 498, placement: 'center' }
-  assert.deepEqual(computePopoverStyle(), { left: '506px', top: '241px' })
+  assert.deepEqual(computePopoverStyle(), { left: '506px', top: '241px', zIndex: '1100' })
 
   // below-end normal & flipping above near bottom edge
   anchor.value = { top: 48, left: 1120, right: 1154, bottom: 82, placement: 'below-end' }
-  assert.deepEqual(computePopoverStyle(), { left: '798px', top: '90px' })
+  assert.deepEqual(computePopoverStyle(), { left: '798px', top: '90px', zIndex: '1100' })
 
   anchor.value = { top: 700, left: 1180, right: 1240, bottom: 728, placement: 'below-end' }
-  assert.deepEqual(computePopoverStyle(), { left: '884px', top: '374px' })
+  assert.deepEqual(computePopoverStyle(), { left: '884px', top: '374px', zIndex: '1100' })
 
   // narrow viewport clamping
   viewport.value = { width: 320, height: 300 }
   anchor.value = { top: 180, left: 260, right: 300, bottom: 210, placement: 'right' }
-  assert.deepEqual(computePopoverStyle(), { left: '16px', top: '16px' })
+  assert.deepEqual(computePopoverStyle(), { left: '16px', top: '16px', zIndex: '1100' })
   anchor.value = { top: 180, left: 260, right: 300, bottom: 210, placement: 'center' }
-  assert.deepEqual(computePopoverStyle(), { left: '16px', top: '16px' })
+  assert.deepEqual(computePopoverStyle(), { left: '16px', top: '16px', zIndex: '1100' })
 })
 
 test('SubjectCreateModal watchers reset form, update input focus across Create/Edit switches, and preserve version', async () => {
@@ -732,6 +725,14 @@ test('SubjectCreateModal watchers reset form, update input focus across Create/E
           { key: 'book', label: '文学传播', component: iconLeaf },
           { key: 'math', label: '高等数学', component: iconLeaf },
         ],
+      }
+    }
+    if (specifier === '@/components/modal/modalManager') {
+      return {
+        isTopModal: () => true,
+        registerModal: () => 1100,
+        unregisterModal() {},
+        updateModalContainer() {},
       }
     }
     throw new Error(`Unexpected module request in SubjectCreateModal test: ${specifier}`)
@@ -1527,6 +1528,14 @@ test('SubjectCreateModal preserves unsaved edit draft while syncing same-id vers
     if (specifier === '@/i18n') return { t: (map) => map?.['zh-CN'] ?? map?.en ?? '' }
     if (specifier === 'element-plus') return { ElIcon: defineComponent({ render: () => null }) }
     if (specifier === '@tabler/icons-vue') return { IconX: defineComponent({ render: () => null }) }
+    if (specifier === '@/components/modal/modalManager') {
+      return {
+        isTopModal: () => true,
+        registerModal: () => 1100,
+        unregisterModal() {},
+        updateModalContainer() {},
+      }
+    }
     if (specifier === '@/utils/subjectIcon') {
       const iconLeaf = defineComponent({ render: () => null })
       return {

@@ -6,7 +6,6 @@
     :prevent-close="submitting"
     size="sm"
     @update:model-value="handleModelValueUpdate"
-    @close="handleClose"
   >
     <template #title>
       <span class="pwd-title">{{ t(messages.title) }}</span>
@@ -28,12 +27,14 @@
             class="modal-form-input"
             autocomplete="current-password"
             :placeholder="t(messages.currentPlaceholder)"
+            :disabled="submitting"
             autofocus
             @input="clearError"
           />
           <button
             type="button"
             class="pwd-eye-btn"
+            :disabled="submitting"
             :aria-label="t(showOldPassword ? messages.hidePassword : messages.showPassword)"
             @click="showOldPassword = !showOldPassword"
           >
@@ -53,11 +54,13 @@
             class="modal-form-input"
             autocomplete="new-password"
             :placeholder="t(messages.newPlaceholder)"
+            :disabled="submitting"
             @input="clearError"
           />
           <button
             type="button"
             class="pwd-eye-btn"
+            :disabled="submitting"
             :aria-label="t(showNewPassword ? messages.hidePassword : messages.showPassword)"
             @click="showNewPassword = !showNewPassword"
           >
@@ -77,12 +80,14 @@
             class="modal-form-input"
             autocomplete="new-password"
             :placeholder="t(messages.confirmPlaceholder)"
-            @keydown.enter="handleSubmit"
+            :disabled="submitting"
+            @keydown.enter="!$event.isComposing && handleSubmit()"
             @input="clearError"
           />
           <button
             type="button"
             class="pwd-eye-btn"
+            :disabled="submitting"
             :aria-label="t(showConfirmPassword ? messages.hidePassword : messages.showPassword)"
             @click="showConfirmPassword = !showConfirmPassword"
           >
@@ -113,7 +118,7 @@
 </template>
 
 <script setup lang="ts">
-import { reactive, ref, computed, watch } from 'vue'
+import { computed, onUnmounted, reactive, ref, watch } from 'vue'
 import { t, type Message } from '@/i18n'
 import { validateNewPassword } from '@/utils/passwordPolicy'
 import { IconKey, IconAlertCircle, IconEye, IconEyeOff } from '@tabler/icons-vue'
@@ -201,16 +206,21 @@ const resetForm = () => {
 
 watch(
   () => props.modelValue,
-  (visible) => {
-    if (visible) {
-      resetForm()
-    }
+  () => {
+    resetForm()
   }
 )
+
+onUnmounted(() => {
+  resetForm()
+})
 
 const handleModelValueUpdate = (visible: boolean) => {
   if (!visible && props.submitting) return
   emit('update:modelValue', visible)
+  if (!visible) {
+    emit('cancel')
+  }
 }
 
 const handleClose = () => {

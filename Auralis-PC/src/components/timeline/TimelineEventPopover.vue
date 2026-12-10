@@ -31,6 +31,10 @@ import {
   localDateEndOfDay,
 } from '@/services/taskViewRules'
 import type { Task } from '@/store/useTaskStore'
+import { isTopModal, registerModal, unregisterModal, updateModalContainer } from '@/components/modal/modalManager'
+
+const POPOVER_MODAL_ID = 'timeline-event-popover'
+const allocatedZIndex = ref(1100)
 
 export interface PopoverAnchor {
   top: number
@@ -448,7 +452,7 @@ function updateSubjectMenuPosition(): void {
       left: `${Math.round(left)}px`,
       width: `${Math.round(width)}px`,
       maxHeight: `${maxHeight}px`,
-      zIndex: '2700',
+      zIndex: String(allocatedZIndex.value + 2),
     }
     return
   }
@@ -460,7 +464,7 @@ function updateSubjectMenuPosition(): void {
     left: `${Math.round(left)}px`,
     width: `${Math.round(width)}px`,
     maxHeight: `${maxHeight}px`,
-    zIndex: '2700',
+    zIndex: String(allocatedZIndex.value + 2),
   }
 }
 
@@ -506,7 +510,7 @@ function updateTimePickerPosition(): void {
       width: `${panelWidth}px`,
       height: `${maxHeight}px`,
       maxHeight: `${maxHeight}px`,
-      zIndex: '2700',
+      zIndex: String(allocatedZIndex.value + 2),
     }
     return
   }
@@ -519,7 +523,7 @@ function updateTimePickerPosition(): void {
     width: `${panelWidth}px`,
     height: `${maxHeight}px`,
     maxHeight: `${maxHeight}px`,
-    zIndex: '2700',
+    zIndex: String(allocatedZIndex.value + 2),
   }
 }
 
@@ -692,14 +696,19 @@ watch(
   ],
   ([visible]) => {
     if (!visible) {
+      unregisterModal(POPOVER_MODAL_ID)
       stopDurationDrag()
       subjectMenuOpen.value = false
       activeTimePicker.value = null
       confirmingDelete.value = false
       return
     }
+    allocatedZIndex.value = registerModal(POPOVER_MODAL_ID, handleEscapeKey, popoverRef.value, {
+      preventClose: () => props.saving,
+    }) ?? 1100
     hydrateForm()
     void nextTick(() => {
+      updateModalContainer(POPOVER_MODAL_ID, popoverRef.value)
       titleInputRef.value?.focus()
     })
   },
@@ -744,7 +753,7 @@ const popoverStyle = computed(() => {
   if (!props.anchor) {
     const left = Math.max(VIEWPORT_PADDING, Math.round((viewportWidth - width) / 2))
     const top = Math.max(VIEWPORT_PADDING, Math.round((viewportHeight - ESTIMATED_POPOVER_HEIGHT) / 2))
-    return { top: `${top}px`, left: `${left}px`, width: `${width}px` }
+    return { top: `${top}px`, left: `${left}px`, width: `${width}px`, zIndex: String(allocatedZIndex.value) }
   }
 
   const anchorRight = props.anchor.right
@@ -774,6 +783,7 @@ const popoverStyle = computed(() => {
     top: `${Math.round(top)}px`,
     left: `${Math.round(left)}px`,
     width: `${width}px`,
+    zIndex: String(allocatedZIndex.value),
   }
 })
 
@@ -789,7 +799,7 @@ function handleViewportResize(): void {
 }
 
 function handleDocumentMouseDown(event: MouseEvent): void {
-  if (!props.modelValue || props.saving || typeof Element === 'undefined') return
+  if (!props.modelValue || props.saving || !isTopModal(POPOVER_MODAL_ID) || typeof Element === 'undefined') return
   const target = event.target
   if (!(target instanceof Element)) return
   if (target.closest(POPOVER_DATE_POPPER_SELECTOR)) return
@@ -813,8 +823,8 @@ function handleDocumentMouseDown(event: MouseEvent): void {
   closePopover()
 }
 
-function handleKeyDown(event: KeyboardEvent): void {
-  if (!props.modelValue || props.saving || event.key !== 'Escape') return
+function handleEscapeKey(): void {
+  if (!props.modelValue || props.saving) return
   if (subjectMenuOpen.value || activeTimePicker.value) {
     subjectMenuOpen.value = false
     activeTimePicker.value = null
@@ -825,15 +835,14 @@ function handleKeyDown(event: KeyboardEvent): void {
 
 if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   document.addEventListener('mousedown', handleDocumentMouseDown)
-  window.addEventListener('keydown', handleKeyDown)
   window.addEventListener('resize', handleViewportResize)
 }
 
 onBeforeUnmount(() => {
+  unregisterModal(POPOVER_MODAL_ID)
   stopDurationDrag()
   if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     document.removeEventListener('mousedown', handleDocumentMouseDown)
-    window.removeEventListener('keydown', handleKeyDown)
     window.removeEventListener('resize', handleViewportResize)
   }
 })
@@ -1458,7 +1467,7 @@ function handleDeleteClick(): void {
 <style scoped>
 .timeline-popover {
   position: fixed;
-  z-index: 2600;
+  z-index: 1100;
   max-height: calc(100vh - 32px);
   overflow-y: auto;
   background: var(--modal-bg, var(--color-bg-card, #FAF7F2));
@@ -1862,7 +1871,7 @@ function handleDeleteClick(): void {
 
 .time-picker-panel {
   position: fixed;
-  z-index: 2700;
+  z-index: 1102;
   display: flex;
   flex-direction: column;
   box-sizing: border-box;
@@ -2050,7 +2059,7 @@ function handleDeleteClick(): void {
 
 .subject-menu {
   position: fixed;
-  z-index: 2700;
+  z-index: 1102;
   overflow-y: auto;
   box-sizing: border-box;
   padding: 4px;

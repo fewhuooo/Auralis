@@ -1,8 +1,8 @@
 <template>
   <Teleport to="body">
     <Transition name="palette">
-      <div v-if="isVisible" class="palette-backdrop" @click="close">
-        <div class="palette-container" role="dialog" aria-modal="true" @click.stop>
+      <div v-if="isVisible" class="palette-backdrop" :style="{ zIndex: overlayZIndex }" @click="close">
+        <div ref="paletteContainer" class="palette-container" role="dialog" aria-modal="true" @click.stop>
           <div class="palette-header">
             <IconSearch class="search-icon" :size="20" :stroke-width="2" />
             <input
@@ -11,7 +11,6 @@
               class="palette-input"
               :placeholder="t(messages.search)"
               :aria-label="t(messages.search)"
-              @keydown.esc="close"
               @keydown="handleKeyNav"
             />
             <button class="close-btn" :aria-label="t(messages.close)" @click="close">ESC</button>
@@ -66,6 +65,7 @@ import { t, type Message } from '@/i18n'
 import { useAuthStore } from '@/store/useAuthStore'
 import type { LocalSearchResourceType } from '@/services/localCore'
 import { subscribeProjectionChange } from '@/services/localProjectionEvents'
+import { hasPreventCloseModal, registerModal, unregisterModal, updateModalContainer } from '@/components/modal/modalManager'
 import {
   GLOBAL_SEARCH_TYPE_ORDER,
   resolveGlobalSearchRoute,
@@ -129,9 +129,14 @@ const authStore = useAuthStore()
 const loginGeneration = authStore.loginGeneration
 const canSearch = computed(() => authStore.isAuthenticated && authStore.loginGeneration === loginGeneration)
 
+const SEARCH_MODAL_ID = 'search-palette'
 const isVisible = ref(false)
 const query = ref('')
 const searchInput = ref<HTMLInputElement | null>(null)
+const paletteContainer = ref<HTMLElement | null>(null)
+const overlayZIndex = ref(1100)
+let searchSequence = 0
+let cancelPendingSearch: (() => void) | null = null
 
 const searchResults = ref<GlobalSearchItem[]>([])
 const isSearching = ref(false)
@@ -202,6 +207,8 @@ function formatSubtitle(item: GlobalSearchItem): string {
 }
 
 watch([query, isVisible], ([value, visible], _, onCleanup) => {
+  const seq = ++searchSequence
+  cancelPendingSearch = null
   selectedIndex.value = -1
   if (!visible || !value.trim() || !canSearch.value) {
     searchResults.value = []
@@ -220,20 +227,25 @@ watch([query, isVisible], ([value, visible], _, onCleanup) => {
   const searchTimeout = setTimeout(async () => {
     try {
       const items = await searchGlobalLocal(userId, value, { serverDeviceId })
-      if (!active || !canSearch.value) return
+      if (!active || seq !== searchSequence || !canSearch.value) return
       searchResults.value = items
     } catch (error) {
-      if (!active) return
+      if (!active || seq !== searchSequence) return
       console.error(error)
       searchResults.value = []
     } finally {
-      if (active) isSearching.value = false
+      if (active && seq === searchSequence) isSearching.value = false
     }
   }, 300)
-  onCleanup(() => {
+  const cleanup = () => {
     active = false
     clearTimeout(searchTimeout)
-  })
+    if (cancelPendingSearch === cleanup) {
+      cancelPendingSearch = null
+    }
+  }
+  cancelPendingSearch = cleanup
+  onCleanup(cleanup)
 }, { flush: 'sync' })
 
 const open = () => {
@@ -248,6 +260,17 @@ const open = () => {
 const close = () => {
   isVisible.value = false
 }
+
+watch(isVisible, (visible) => {
+  if (visible) {
+    overlayZIndex.value = registerModal(SEARCH_MODAL_ID, close, paletteContainer.value) ?? 1100
+    nextTick(() => {
+      updateModalContainer(SEARCH_MODAL_ID, paletteContainer.value)
+    })
+  } else {
+    unregisterModal(SEARCH_MODAL_ID)
+  }
+}, { flush: 'sync' })
 
 watch(canSearch, (allowed) => {
   if (allowed) return
@@ -283,8 +306,9 @@ const handleKeyNav = (e: KeyboardEvent) => {
 }
 
 const handleKeydown = (e: KeyboardEvent) => {
-  if (!canSearch.value) return
-  if ((e.ctrlKey || e.metaKey) && e.key === 'k') {
+  if (!canSearch.value || e.isComposing || e.keyCode === 229) return
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k') {
+    if (!isVisible.value && hasPreventCloseModal()) return
     e.preventDefault()
     if (isVisible.value) {
       close()
@@ -305,6 +329,9 @@ onMounted(() => {
   window.addEventListener('open-search-palette', openEvent)
   unsubscribeProjection = subscribeProjectionChange((change) => {
     if (change.origin !== 'reset') return
+    searchSequence += 1
+    cancelPendingSearch?.()
+    cancelPendingSearch = null
     searchResults.value = []
     selectedIndex.value = -1
     isSearching.value = false
@@ -312,6 +339,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  unregisterModal(SEARCH_MODAL_ID)
   unsubscribeProjection?.()
   unsubscribeProjection = null
   window.removeEventListener('keydown', handleKeydown)

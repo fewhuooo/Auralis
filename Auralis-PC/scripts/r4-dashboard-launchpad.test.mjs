@@ -2548,6 +2548,12 @@ test('Pomodoro cold ?taskId waits for pomodoroStore.initialize, SearchPalette bl
     '@tabler/icons-vue': { IconBooks: stubIcon, IconChecklist: stubIcon, IconFileText: stubIcon, IconHexagon: stubIcon, IconNotes: stubIcon, IconSearch: stubIcon },
     '@/i18n': { t },
     '@/store/useAuthStore': { useAuthStore: () => authStore },
+    '@/components/modal/modalManager': {
+      hasPreventCloseModal: () => false,
+      registerModal: () => 1100,
+      unregisterModal() {},
+      updateModalContainer() {},
+    },
     '@/services/localProjectionEvents': { subscribeProjectionChange: () => () => {} },
     '@/services/globalSearch': {
       GLOBAL_SEARCH_TYPE_ORDER: ['SUBJECT', 'KNOWLEDGE_BLOCK', 'NOTE', 'SOURCE', 'TASK'],

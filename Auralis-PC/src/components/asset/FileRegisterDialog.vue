@@ -10,7 +10,6 @@
     :close-on-press-escape="!isUploading"
     :show-close-button="!isUploading"
     @update:model-value="handleModelValueUpdate"
-    @close="handleClose"
   >
     <div
       class="file-body"
@@ -342,7 +341,7 @@ const handleClose = () => {
 }
 
 const handleSubmit = () => {
-  if (!isSubmitEnabled.value || !selectedFile.value) return
+  if (props.isUploading || !isSubmitEnabled.value || !selectedFile.value) return
   emit('submit', {
     file: selectedFile.value,
     name: fileName.value.trim(),

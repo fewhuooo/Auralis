@@ -23,8 +23,9 @@
           maxlength="240"
           class="modal-form-input"
           :placeholder="t({ 'zh-CN': '请输入学习或专注任务名称...', en: 'Enter a study or focus task…', ja: '学習・集中タスクの名前を入力…' })"
+          :disabled="saving"
           autofocus
-          @keyup.enter="handleSubmit"
+          @keyup.enter="!$event.isComposing && handleSubmit()"
         />
       </div>
 
@@ -42,7 +43,7 @@
             :key="subj.id"
             class="subject-chip"
             :class="{ active: form.subjectId === subj.id }"
-            @click="form.subjectId = subj.id"
+            @click="!saving && (form.subjectId = subj.id)"
           >
             <span class="chip-icon">
               <component
@@ -116,6 +117,7 @@
             v-if="form.due"
             type="button"
             class="due-clear-btn"
+            :disabled="saving"
             :title="t({ 'zh-CN': '清除截止时间', en: 'Clear due date', ja: '期限をクリア' })"
             @click="form.due = ''; dueDateTouched = true"
           >
@@ -126,6 +128,7 @@
           <el-date-picker
             v-model="form.due"
             type="date"
+            :disabled="saving"
             :placeholder="t({ 'zh-CN': '请选择截止日期（可选）', en: 'Choose a due date (optional)', ja: '期限を選択（任意）' })"
             format="YYYY-MM-DD"
             value-format="YYYY-MM-DD"
@@ -332,6 +335,15 @@ const resetForm = () => {
   }
 }
 
+function stopSliderDrag() {
+  isDraggingDuration.value = false
+  dragPositionX.value = null
+  if (typeof window === 'undefined') return
+  window.removeEventListener('mousemove', handleWindowMouseMove)
+  window.removeEventListener('mouseup', handleWindowMouseUp)
+  window.removeEventListener('blur', handleWindowMouseUp)
+}
+
 watch(
   () => props.modelValue,
   (visible) => {
@@ -340,12 +352,14 @@ watch(
       nextTick(() => {
         nameInputRef.value?.focus()
       })
+    } else {
+      stopSliderDrag()
     }
   },
   { immediate: true }
 )
 
-const getIndexFromEvent = (e: MouseEvent) => {
+function getIndexFromEvent(e: MouseEvent) {
   if (!sliderTrackRef.value) return 1
   const rect = sliderTrackRef.value.getBoundingClientRect()
   const offsetX = Math.max(0, Math.min(rect.width, e.clientX - rect.left))
@@ -354,7 +368,8 @@ const getIndexFromEvent = (e: MouseEvent) => {
   return idx
 }
 
-const handleTrackMouseDown = (e: MouseEvent) => {
+function handleTrackMouseDown(e: MouseEvent) {
+  if (props.saving || e.button !== 0) return
   isDraggingDuration.value = true
   if (sliderTrackRef.value) {
     const rect = sliderTrackRef.value.getBoundingClientRect()
@@ -364,9 +379,10 @@ const handleTrackMouseDown = (e: MouseEvent) => {
   form.duration = durationOptions[idx].minutes
   window.addEventListener('mousemove', handleWindowMouseMove)
   window.addEventListener('mouseup', handleWindowMouseUp)
+  window.addEventListener('blur', handleWindowMouseUp)
 }
 
-const handleWindowMouseMove = (e: MouseEvent) => {
+function handleWindowMouseMove(e: MouseEvent) {
   if (!isDraggingDuration.value || !sliderTrackRef.value) return
   const rect = sliderTrackRef.value.getBoundingClientRect()
   dragPositionX.value = e.clientX - rect.left
@@ -374,22 +390,19 @@ const handleWindowMouseMove = (e: MouseEvent) => {
   form.duration = durationOptions[idx].minutes
 }
 
-const handleWindowMouseUp = () => {
+function handleWindowMouseUp() {
   if (isDraggingDuration.value) {
-    isDraggingDuration.value = false
-    dragPositionX.value = null
-    window.removeEventListener('mousemove', handleWindowMouseMove)
-    window.removeEventListener('mouseup', handleWindowMouseUp)
+    stopSliderDrag()
   }
 }
 
 const selectDurationIndex = (idx: number) => {
+  if (props.saving) return
   form.duration = durationOptions[idx].minutes
 }
 
 onUnmounted(() => {
-  window.removeEventListener('mousemove', handleWindowMouseMove)
-  window.removeEventListener('mouseup', handleWindowMouseUp)
+  stopSliderDrag()
 })
 
 const handleClose = () => {
