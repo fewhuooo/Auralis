@@ -105,8 +105,6 @@ const connectionProjection = computed<ConnectionProjection>(() => projectConnect
   realtime: realtimeStatus.value,
   syncing: syncStore.isSyncing,
   autoSyncPaused: !autoSyncEnabled.value,
-  chatError: null,
-  chatErrorCode: null,
 }, getConnectionStatusMessages()))
 
 const hydrateStartupData = async (): Promise<void> => {
@@ -200,10 +198,6 @@ onMounted(() => {
   window.addEventListener('offline', updateBrowserOnline)
   window.addEventListener('auralis-realtime-status', handleRealtimeStatus)
   window.addEventListener('auralis:theme-change', handleThemeChangeEvent)
-
-  if (route.matched.length === 0) {
-    void router.replace(authStore.isAuthenticated ? '/' : '/login')
-  }
 
   if (authStore.isAuthenticated) {
     startAuthenticatedRuntime()

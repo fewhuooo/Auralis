@@ -14,7 +14,6 @@ const readyInput = {
   serviceUnavailable: false,
   realtime: 'connected',
   syncing: false,
-  chatError: null,
 }
 
 test('projects connection states in priority order', () => {
@@ -35,12 +34,22 @@ test('keeps sync errors visible after browser connectivity returns', () => {
   })
 })
 
-test('surfaces a chat error instead of reporting sync success', () => {
-  const projection = projectConnectionStatus({ ...readyInput, chatError: '问答请求失败' })
-  assert.equal(projection.level, 'error')
-  assert.equal(projection.code, 'SERVICE_UNAVAILABLE')
-  assert.equal(projection.message, '问答请求失败')
-  assert.equal(projection.retryable, true)
+test('prioritizes offline state ahead of stale sync or service errors while keeping online errors visible', () => {
+  const offlineProjection = projectConnectionStatus({
+    ...readyInput,
+    online: false,
+    syncError: '503',
+    syncErrorCode: 'HTTP_503',
+    serviceUnavailable: true,
+  })
+  assert.equal(offlineProjection.level, 'offline')
+  assert.equal(offlineProjection.code, 'OFFLINE')
+  assert.equal(offlineProjection.retryable, true)
+
+  const unavailableProjection = projectConnectionStatus({ ...readyInput, online: true, serviceUnavailable: true })
+  assert.equal(unavailableProjection.level, 'error')
+  assert.equal(unavailableProjection.code, 'SERVICE_UNAVAILABLE')
+  assert.equal(unavailableProjection.retryable, true)
 })
 
 test('sidebar consumes the unified connection projection', async () => {

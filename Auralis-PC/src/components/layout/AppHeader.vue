@@ -114,7 +114,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { IconSearch } from '@tabler/icons-vue'
 import { t } from '@/i18n'
@@ -163,11 +163,23 @@ const workspaceNavStore = useWorkspaceNavStore()
 const isDesktopApp = ref(isTauriEnvironment())
 const isMaximized = ref(false)
 const windowSizeLabel = computed(() => t(isMaximized.value ? messages.restore : messages.maximize))
+let resizeTimer: ReturnType<typeof setTimeout> | undefined
+let maximizeSyncGeneration = 0
+let disposed = false
 
 const syncMaximizedState = async () => {
-  if (isDesktopApp.value) {
-    isMaximized.value = await isWindowMaximized()
-  }
+  if (!isDesktopApp.value || disposed) return
+  const generation = ++maximizeSyncGeneration
+  const maximized = await isWindowMaximized()
+  if (disposed || generation !== maximizeSyncGeneration) return
+  isMaximized.value = maximized
+}
+
+const handleWindowResize = () => {
+  clearTimeout(resizeTimer)
+  resizeTimer = setTimeout(() => {
+    void syncMaximizedState()
+  }, 120)
 }
 
 const handleWindowMinimize = () => {
@@ -264,7 +276,20 @@ onMounted(() => {
   if (authStore.isAuthenticated) {
     void authStore.loadAvatar()
   }
-  void syncMaximizedState()
+  if (isDesktopApp.value) {
+    void syncMaximizedState()
+    if (typeof window !== 'undefined') {
+      window.addEventListener('resize', handleWindowResize)
+    }
+  }
+})
+
+onUnmounted(() => {
+  disposed = true
+  clearTimeout(resizeTimer)
+  if (isDesktopApp.value && typeof window !== 'undefined') {
+    window.removeEventListener('resize', handleWindowResize)
+  }
 })
 </script>
 

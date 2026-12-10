@@ -55,6 +55,11 @@ const router = createRouter({
       component: routeLoaders.Pomodoro,
       meta: { requiresAuth: true },
     },
+    {
+      path: '/:pathMatch(.*)*',
+      name: 'NotFound',
+      redirect: '/',
+    },
   ],
 })
 

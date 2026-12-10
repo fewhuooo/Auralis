@@ -69,7 +69,7 @@ test('AppHeader pill and PomodoroRing distinguish paused breaks, scale 3-digit m
       compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
     })
     const modules = {
-      vue: { computed, defineComponent, onMounted() {}, ref },
+      vue: { computed, defineComponent, onMounted() {}, onUnmounted() {}, ref },
       'vue-router': {
         useRoute: () => ({ path: '/dashboard', name: 'Dashboard', params: {} }),
         useRouter: () => ({ push: async () => {} }),
@@ -140,4 +140,132 @@ test('AppHeader pill and PomodoroRing distinguish paused breaks, scale 3-digit m
   assert.equal(ring.isLongTime.value, true)
   ringProps.remainingSeconds = 1500
   assert.equal(ring.isLongTime.value, false)
+})
+
+test('AppHeader syncs maximize state on debounced window resize, guards out-of-order resolves, and cleans up on unmount', async (testContext) => {
+  const scope = effectScope()
+  const mountCallbacks = []
+  const unmountCallbacks = []
+  const pendingTimers = new Map()
+  let nextTimerId = 1
+  const fakeWindow = new EventTarget()
+  let removedResize = false
+  const origRemoveEventListener = fakeWindow.removeEventListener.bind(fakeWindow)
+  fakeWindow.removeEventListener = (type, listener, options) => {
+    if (type === 'resize') removedResize = true
+    return origRemoveEventListener(type, listener, options)
+  }
+
+  const resolvers = []
+  let maximizedCallCount = 0
+  const authStore = reactive({ isAuthenticated: false, loadAvatar: async () => {} })
+  const pomodoroStore = reactive({
+    isRunning: ref(false),
+    isBreakPhase: ref(false),
+    phaseDurationSeconds: ref(1500),
+    remainingSeconds: ref(1500),
+    runtime: ref({ elapsedBeforeRunMs: 0, activeSession: null }),
+  })
+
+  testContext.after(() => scope.stop())
+
+  const header = scope.run(() => {
+    const { content } = compileScript(parse(headerCode).descriptor, { id: 'header-resize-behavior-test' })
+    const { outputText } = ts.transpileModule(content, {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+    })
+    const modules = {
+      vue: {
+        computed,
+        defineComponent,
+        onMounted(cb) { mountCallbacks.push(cb) },
+        onUnmounted(cb) { unmountCallbacks.push(cb) },
+        ref,
+      },
+      'vue-router': {
+        useRoute: () => ({ path: '/', name: 'Dashboard', params: {} }),
+        useRouter: () => ({ push: async () => {} }),
+      },
+      '@tabler/icons-vue': { IconSearch: {} },
+      '@/i18n': { t },
+      './navigationMessages': { navigationMessages: { home: { 'zh-CN': '首页', en: 'Home', ja: 'ホーム' } } },
+      '@/store/useAuthStore': { useAuthStore: () => authStore },
+      '@/store/usePomodoroStore': { usePomodoroStore: () => pomodoroStore },
+      '@/store/useSubjectStore': { useSubjectStore: () => ({ subjects: [] }) },
+      '@/store/useWorkspaceNavStore': { useWorkspaceNavStore: () => ({ subjectName: '' }) },
+      '@/api/tauri': {
+        isTauriEnvironment: () => true,
+        minimizeWindow: async () => {},
+        toggleMaximizeWindow: async () => {},
+        closeWindow: async () => {},
+        isWindowMaximized: () => {
+          maximizedCallCount += 1
+          return new Promise((resolve) => resolvers.push(resolve))
+        },
+      },
+    }
+    const exports = {}
+    runInNewContext(outputText, {
+      exports,
+      require: (name) => modules[name] ?? {},
+      window: fakeWindow,
+      Event: globalThis.Event,
+      setTimeout: (fn, ms) => {
+        const id = nextTimerId++
+        pendingTimers.set(id, { fn, ms })
+        return id
+      },
+      clearTimeout: (id) => {
+        pendingTimers.delete(id)
+      },
+    })
+    return exports.default.setup({}, { expose() {}, emit: assert.fail })
+  })
+
+  const flushMicrotasks = () => new Promise((resolve) => setImmediate(resolve))
+
+  for (const cb of mountCallbacks) cb()
+  assert.equal(maximizedCallCount, 1)
+  resolvers[0](false)
+  await flushMicrotasks()
+  assert.equal(header.isMaximized.value, false)
+
+  // Rapid resize events debounce to a single isWindowMaximized call after 120ms.
+  fakeWindow.dispatchEvent(new Event('resize'))
+  fakeWindow.dispatchEvent(new Event('resize'))
+  assert.equal(pendingTimers.size, 1)
+  assert.equal(maximizedCallCount, 1)
+  const [debounceEntry] = [...pendingTimers.entries()]
+  pendingTimers.delete(debounceEntry[0])
+  debounceEntry[1].fn()
+  assert.equal(maximizedCallCount, 2)
+  resolvers[1](true)
+  await flushMicrotasks()
+  assert.equal(header.isMaximized.value, true)
+  assert.equal(header.windowSizeLabel.value, t({ 'zh-CN': '向下还原', en: 'Restore window', ja: '元のサイズに戻す' }))
+
+  // Out-of-order earlier resolution must not clobber a newer maximize query.
+  fakeWindow.dispatchEvent(new Event('resize'))
+  const [staleEntry] = [...pendingTimers.entries()]
+  pendingTimers.delete(staleEntry[0])
+  staleEntry[1].fn() // gen 3 -> resolvers[2]
+  const togglePromise = header.handleWindowToggleMaximize() // gen 4 -> resolvers[3]
+  await flushMicrotasks()
+  assert.equal(maximizedCallCount, 4)
+  resolvers[3](false)
+  await togglePromise
+  assert.equal(header.isMaximized.value, false)
+  resolvers[2](true)
+  await flushMicrotasks()
+  assert.equal(header.isMaximized.value, false)
+
+  // Pending debounce timers and resize listeners are cleared on unmount; post-unmount resolves are ignored.
+  fakeWindow.dispatchEvent(new Event('resize'))
+  assert.equal(pendingTimers.size, 1)
+  for (const cb of unmountCallbacks) cb()
+  assert.equal(removedResize, true)
+  assert.equal(pendingTimers.size, 0)
+  fakeWindow.dispatchEvent(new Event('resize'))
+  assert.equal(pendingTimers.size, 0)
+  assert.equal(maximizedCallCount, 4)
 })

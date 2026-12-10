@@ -8,8 +8,6 @@ export interface ConnectionStatusInput {
   realtime: 'disconnected' | 'connecting' | 'connected' | 'reconnecting'
   syncing: boolean
   autoSyncPaused?: boolean
-  chatError: string | null
-  chatErrorCode?: string | null
 }
 
 export interface ConnectionProjection {
@@ -32,20 +30,20 @@ export function projectConnectionStatus(
   input: ConnectionStatusInput,
   messages = defaultConnectionStatusMessages,
 ): ConnectionProjection {
-  if (input.syncError || input.serviceUnavailable || input.chatError) {
-    return {
-      level: 'error',
-      code: input.syncErrorCode || input.chatErrorCode || input.syncError || 'SERVICE_UNAVAILABLE',
-      message: input.syncError || input.chatError || messages.error,
-      retryable: true,
-    }
-  }
-
   if (!input.online) {
     return {
       level: 'offline',
       code: 'OFFLINE',
       message: messages.offline,
+      retryable: true,
+    }
+  }
+
+  if (input.syncError || input.serviceUnavailable) {
+    return {
+      level: 'error',
+      code: input.syncErrorCode || input.syncError || 'SERVICE_UNAVAILABLE',
+      message: input.syncError || messages.error,
       retryable: true,
     }
   }

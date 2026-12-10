@@ -433,3 +433,68 @@ test('App startup syncCloudData flushes ALL_SYNC_CHANNELS including review, over
   assert.deepEqual(flushCalls, [ALL_SYNC_CHANNELS])
   assert.deepEqual([...ALL_SYNC_CHANNELS], ['asset', 'core', 'review', 'overview', 'focus'])
 })
+
+test('router catch-all fallback redirects unknown paths safely for authenticated and unauthenticated sessions', async () => {
+  const [{ readFile }, { runInNewContext }, ts, vueRouter, { reactive }, authGuard] = await Promise.all([
+    import('node:fs/promises'),
+    import('node:vm'),
+    import('typescript'),
+    import('vue-router'),
+    import('vue'),
+    import('../src/auth/authGuard.ts'),
+  ])
+  const routerSource = await readFile(new URL('../src/router/index.ts', import.meta.url), 'utf8')
+  const { outputText } = ts.transpileModule(routerSource, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  })
+
+  const authStore = reactive({ isAuthenticated: false })
+  const dummyComponent = { template: '<div />' }
+  const modules = {
+    'vue-router': {
+      createRouter: vueRouter.createRouter,
+      createWebHistory: vueRouter.createMemoryHistory,
+    },
+    '@/store/useAuthStore': { useAuthStore: () => authStore },
+    '@/auth/authGuard': authGuard,
+    '@/router/routePreload': {
+      recoverFromDynamicImportError: () => false,
+      routeLoaders: {
+        Login: dummyComponent,
+        Dashboard: dummyComponent,
+        SubjectHall: dummyComponent,
+        SubjectWorkspace: dummyComponent,
+        Asset: dummyComponent,
+        Timeline: dummyComponent,
+        Profile: dummyComponent,
+        Pomodoro: dummyComponent,
+      },
+    },
+  }
+
+  const exports = {}
+  runInNewContext(outputText, {
+    exports,
+    require(name) {
+      assert.ok(Object.hasOwn(modules, name), `Unexpected router import: ${name}`)
+      return modules[name]
+    },
+  })
+  const router = exports.default
+
+  // Unauthenticated push to an unknown path redirects cleanly to /login without preserving bogus redirect query.
+  await router.push('/unknown/deep/path')
+  await router.isReady()
+  assert.equal(router.currentRoute.value.path, '/login')
+  assert.equal(router.currentRoute.value.query.redirect, undefined)
+
+  // Login return-path check keeps treating unknown paths as non-protected.
+  const isProtectedRoute = (target) => router.resolve(target).matched.some((record) => record.meta.requiresAuth === true)
+  assert.equal(authGuard.resolveLoginReturnPath('/unknown/deep/path', isProtectedRoute), '/')
+  assert.equal(authGuard.resolveLoginReturnPath('/subject/sub-1', isProtectedRoute), '/subject/sub-1')
+
+  // Authenticated push to an unknown path settles on Dashboard '/'.
+  authStore.isAuthenticated = true
+  await router.push('/unknown/deep/path')
+  assert.equal(router.currentRoute.value.path, '/')
+})
