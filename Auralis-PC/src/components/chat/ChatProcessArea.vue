@@ -47,10 +47,6 @@ const isReasoningDraining = ref(false)
 let reasoningBuffer: SmoothStreamController | null = null
 let hasEmittedComplete = false
 
-// 最低展示时长的温和流光保持期：当模型极快出字或思考过短时，若有思考过程则至少优雅展示 1.2 秒以上
-const minimumThinkingActive = ref(false)
-let minThinkingTimer: ReturnType<typeof setTimeout> | null = null
-
 function updateReasoningDraining(active: boolean): void {
   if (isReasoningDraining.value !== active) {
     isReasoningDraining.value = active
@@ -80,20 +76,6 @@ const cumulativeReasoningSource = computed(() => {
     .map((item) => item.text)
   return segments.length > 0 ? segments.join('') : (props.reasoning || '')
 })
-
-function triggerMinThinkingWindow() {
-  if (minThinkingTimer || !props.streaming || props.hasContent) return
-  const hasAnyReasoning = Boolean(cumulativeReasoningSource.value.trim())
-  const hasAnyTools = Boolean(props.tools && props.tools.length > 0)
-  if (hasAnyReasoning || hasAnyTools) {
-    minimumThinkingActive.value = true
-    minThinkingTimer = setTimeout(() => {
-      minimumThinkingActive.value = false
-      minThinkingTimer = null
-      checkAndEmitComplete()
-    }, 1200)
-  }
-}
 
 function checkAndEmitComplete(reasoningFinished = !isReasoningDraining.value) {
   if (hasEmittedComplete) return
@@ -128,19 +110,27 @@ reasoningBuffer = createSmoothStreamBuffer(
 )
 
 onBeforeUnmount(() => {
-  if (minThinkingTimer) {
-    clearTimeout(minThinkingTimer)
-    minThinkingTimer = null
-  }
   updateReasoningDraining(false)
   reasoningBuffer?.destroy()
   reasoningBuffer = null
 })
 
+const initialReasoning = cumulativeReasoningSource.value
+if (props.streaming && !props.hasContent && initialReasoning) {
+  reasoningBuffer?.push(initialReasoning)
+  updateReasoningDraining(Boolean(reasoningBuffer && !reasoningBuffer.isDrained()))
+} else {
+  reasoningBuffer?.flush(initialReasoning)
+  smoothedReasoning.value = initialReasoning
+  if (!props.streaming && !userManuallyToggled.value) {
+    isOpen.value = false
+  }
+}
+checkAndEmitComplete()
+
 watch(cumulativeReasoningSource, (newVal) => {
   const nextVal = newVal || ''
   if (props.streaming && !props.hasContent) {
-    triggerMinThinkingWindow()
     reasoningBuffer?.push(nextVal)
     updateReasoningDraining(Boolean(reasoningBuffer && !reasoningBuffer.isDrained()))
   } else if (isReasoningDraining.value) {
@@ -150,12 +140,9 @@ watch(cumulativeReasoningSource, (newVal) => {
     smoothedReasoning.value = nextVal
   }
   checkAndEmitComplete()
-}, { immediate: true })
+})
 
-watch(() => props.tools, (tools) => {
-  if (tools && tools.length > 0 && props.streaming && !props.hasContent) {
-    triggerMinThinkingWindow()
-  }
+watch(() => props.tools, () => {
   checkAndEmitComplete()
 }, { deep: true })
 
@@ -168,16 +155,10 @@ watch(() => props.streaming, (isStreaming) => {
     reasoningBuffer?.reset()
     smoothedReasoning.value = ''
     if (!props.hasContent && cumulativeReasoningSource.value) {
-      triggerMinThinkingWindow()
       reasoningBuffer?.push(cumulativeReasoningSource.value)
       updateReasoningDraining(Boolean(reasoningBuffer && !reasoningBuffer.isDrained()))
     }
   } else {
-    if (minThinkingTimer) {
-      clearTimeout(minThinkingTimer)
-      minThinkingTimer = null
-    }
-    minimumThinkingActive.value = false
     const finalText = cumulativeReasoningSource.value
     if (isReasoningDraining.value || (reasoningBuffer && !reasoningBuffer.isDrained())) {
       updateReasoningDraining(true)
@@ -191,15 +172,10 @@ watch(() => props.streaming, (isStreaming) => {
     }
   }
   checkAndEmitComplete()
-}, { immediate: true })
+})
 
 watch(() => props.hasContent, (hasContent) => {
   if (hasContent) {
-    if (minThinkingTimer) {
-      clearTimeout(minThinkingTimer)
-      minThinkingTimer = null
-    }
-    minimumThinkingActive.value = false
     const finalText = cumulativeReasoningSource.value
     if (isReasoningDraining.value || (reasoningBuffer && !reasoningBuffer.isDrained())) {
       updateReasoningDraining(true)
@@ -210,7 +186,7 @@ watch(() => props.hasContent, (hasContent) => {
     }
   }
   checkAndEmitComplete()
-}, { immediate: true })
+})
 
 const isReasoningStreaming = computed(() => Boolean((props.streaming && !props.hasContent) || isReasoningDraining.value))
 

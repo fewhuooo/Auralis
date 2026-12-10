@@ -162,6 +162,7 @@
             <button
               type="button"
               class="modal-btn modal-btn-ghost-danger"
+              :disabled="isSaving"
               @click="handleDelete"
             >
               <IconTrash :size="14" :stroke-width="1.8" />
@@ -181,6 +182,7 @@
               v-else
               type="button"
               class="modal-btn modal-btn-secondary"
+              :disabled="isSaving"
               @click="handleStartEdit"
             >
               <IconEdit :size="14" :stroke-width="1.8" />
@@ -323,6 +325,9 @@ watch(
       }
     } else {
       currentMode.value = 'view'
+      isRenderView.value = false
+      copied.value = false
+      clearCopyTimer()
     }
   },
   { immediate: true }
@@ -342,6 +347,16 @@ watch(() => props.editBaseline, (current, previous) => {
 })
 
 const isRenderView = ref(false)
+let isUnmounted = false
+let copyTimer: ReturnType<typeof setTimeout> | null = null
+let isConfirmingDelete = false
+
+const clearCopyTimer = () => {
+  if (copyTimer !== null) {
+    clearTimeout(copyTimer)
+    copyTimer = null
+  }
+}
 
 const dialogTitle = computed(() => {
   if (currentMode.value === 'create') return '录入新知识块'
@@ -387,6 +402,9 @@ const confirmDiscardIfDirty = async (): Promise<boolean> => {
 
 const handleClose = () => {
   currentMode.value = 'view'
+  isRenderView.value = false
+  copied.value = false
+  clearCopyTimer()
   emit('update:mode', 'view')
   emit('update:modelValue', false)
   emit('close')
@@ -458,30 +476,49 @@ const formatFullTime = (timeStr?: string): string => {
   }
 }
 
-const handleDelete = () => {
+const handleDelete = async () => {
   const blockId = props.block?.id
   const version = props.block?.version
-  if (!blockId || version === undefined) return
-  ElMessageBox.confirm('确定删除该知识块吗？', '删除提示', {
-    confirmButtonText: '确定',
-    cancelButtonText: '取消',
-    type: 'warning'
-  }).then(() => {
+  if (props.isSaving || isConfirmingDelete || !blockId || version === undefined) return
+  isConfirmingDelete = true
+  try {
+    await ElMessageBox.confirm('确定删除该知识块吗？', '删除提示', {
+      confirmButtonText: '确定',
+      cancelButtonText: '取消',
+      type: 'warning',
+    })
+    if (
+      isUnmounted
+      || !props.modelValue
+      || props.isSaving
+      || props.block?.id !== blockId
+      || props.block?.version !== version
+    ) {
+      return
+    }
     emit('delete', blockId, version)
-  }).catch(() => {})
+  } catch {
+    // cancelled
+  } finally {
+    isConfirmingDelete = false
+  }
 }
 
 const handleCopy = async () => {
   const text = rawContent.value
   if (!text) return
   if (await copyTextSafely(text)) {
+    if (isUnmounted) return
+    clearCopyTimer()
     copied.value = true
     ElMessage.success('已复制到剪贴板')
-    setTimeout(() => {
+    copyTimer = setTimeout(() => {
+      copyTimer = null
       copied.value = false
     }, 2000)
     return
   }
+  if (isUnmounted) return
   emit('copy', text)
 }
 
@@ -502,6 +539,8 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  isUnmounted = true
+  clearCopyTimer()
   if (typeof window !== 'undefined') {
     window.removeEventListener('keydown', handleDialogKeydown, { capture: true })
   }

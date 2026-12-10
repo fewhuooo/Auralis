@@ -1587,3 +1587,49 @@ test('SubjectStatsPane never leaks previous subject lastValidStats while next su
   }
 })
 
+test('SubjectStatsPane ignores out-of-order hydrateLocalCollections rejection for the same account', async () => {
+  const { authStore, pinia, statsStore } = fixture('stats-hydrate-seq-race')
+  const subjectId = 'subj-hydrate-race'
+  await seedSubject(authStore.user.id, authStore.serverDeviceId, subjectId)
+  const sourceStore = useSourceStore()
+  const originalRefresh = sourceStore.refreshLocalProjection
+  let callCount = 0
+  let rejectFirstHydration
+  let firstHydrationStarted
+  const firstStartedPromise = new Promise((resolve) => { firstHydrationStarted = resolve })
+
+  sourceStore.refreshLocalProjection = async (...args) => {
+    callCount += 1
+    if (callCount === 1) {
+      firstHydrationStarted()
+      return new Promise((_resolve, reject) => {
+        rejectFirstHydration = reject
+      })
+    }
+    return originalRefresh(...args)
+  }
+
+  try {
+    const { root } = await mountStatsPane(pinia, subjectId)
+    await firstStartedPromise
+    await settleVue()
+
+    // Trigger a newer hydration for the same subject while seq=1 is still in flight
+    publishProjectionChange({ resourceTypes: new Set(['SOURCE']), origin: 'sync', subjectId })
+    await waitFor(
+      () => callCount >= 2 && statsStore.subjectStats?.subjectId === subjectId,
+      'newer hydration must complete cleanly',
+    )
+
+    // Now fail stale seq=1; newer clean collectionState must NOT be overwritten by stale error
+    rejectFirstHydration(new Error('STALE_HYDRATE_SHOULD_BE_IGNORED'))
+    await settleVue()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    await settleVue()
+    assert.equal(collectText(root).includes('STALE_HYDRATE_SHOULD_BE_IGNORED'), false)
+  } finally {
+    rejectFirstHydration?.(new Error('cleanup'))
+    sourceStore.refreshLocalProjection = originalRefresh
+  }
+})
+

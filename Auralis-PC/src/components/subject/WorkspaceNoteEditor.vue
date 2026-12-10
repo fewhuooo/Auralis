@@ -413,21 +413,6 @@ watch([draftTitle, draftContent], () => {
 })
 
 watch(
-  () => props.isSaving,
-  (saving, wasSaving) => {
-    if (
-      wasSaving
-      && !saving
-      && pendingEmittedSaves.value.length > 0
-      && draftTitle.value.trim() === baselineTitle.value.trim()
-      && draftContent.value === baselineContent.value
-    ) {
-      pendingEmittedSaves.value = []
-    }
-  },
-)
-
-watch(
   () => props.note,
   (nextNote) => {
     const nextId = nextNote?.id ?? null
@@ -476,6 +461,15 @@ watch(
     }
   },
   { deep: true },
+)
+
+watch(
+  () => props.isSaving,
+  (saving, wasSaving) => {
+    if (wasSaving && !saving && pendingEmittedSaves.value.length > 0) {
+      pendingEmittedSaves.value = []
+    }
+  },
 )
 
 watch(

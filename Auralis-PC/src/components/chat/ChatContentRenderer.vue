@@ -66,6 +66,7 @@ smoothBuffer = createSmoothStreamBuffer(
 
 const containerRef = ref<HTMLElement | null>(null)
 const copyResetTimers = new Set<ReturnType<typeof setTimeout>>()
+let isUnmounted = false
 
 function enhanceCodeBlocks(): void {
   const root = containerRef.value
@@ -99,6 +100,7 @@ async function handleContentClick(event: MouseEvent): Promise<void> {
       .join('')
     const text = codeText || fallbackText
     if (await copyTextSafely(text)) {
+      if (isUnmounted || !copyBtn.isConnected) return
       copyBtn.textContent = '已复制'
       copyBtn.classList.add('is-copied')
       const timer = setTimeout(() => {
@@ -124,6 +126,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  isUnmounted = true
   for (const timer of copyResetTimers) {
     clearTimeout(timer)
   }
@@ -196,7 +199,7 @@ watch(
 )
 
 watch(
-  [() => projection.parts, () => props.streaming, () => props.settling],
+  [() => projection.parts, () => props.streaming, () => props.settling, () => isTextStreamingActive.value],
   () => {
     void nextTick(enhanceCodeBlocks)
   },

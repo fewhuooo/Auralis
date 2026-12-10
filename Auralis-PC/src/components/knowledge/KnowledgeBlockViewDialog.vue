@@ -5,7 +5,6 @@
     :title="dialogAriaLabel"
     :aria-label="dialogAriaLabel"
     @update:model-value="emit('update:modelValue', $event)"
-    @close="close"
   >
     <template #title>
       <div class="kb-dialog-header-title">
@@ -90,8 +89,9 @@
 
 <script setup lang="ts">
 import { locale, t } from '@/i18n'
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
+import { copyTextSafely } from '@/utils/clipboard'
 import { renderMarkdown } from '@/utils/markdown'
 import {
   IconNotes,
@@ -121,11 +121,34 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'update:modelValue', value: boolean): void
-  (e: 'copy', content: string): void
 }>()
 
 const router = useRouter()
 const copied = ref(false)
+let copyTimer: ReturnType<typeof setTimeout> | null = null
+let isUnmounted = false
+
+const clearCopyTimer = () => {
+  if (copyTimer !== null) {
+    clearTimeout(copyTimer)
+    copyTimer = null
+  }
+}
+
+watch(
+  () => props.modelValue,
+  (visible) => {
+    if (!visible) {
+      clearCopyTimer()
+      copied.value = false
+    }
+  },
+)
+
+onBeforeUnmount(() => {
+  isUnmounted = true
+  clearCopyTimer()
+})
 
 const dialogAriaLabel = computed(() => {
   return props.block?.title ? t({ 'zh-CN': '知识块详情：{name}', en: 'Knowledge block: {name}', ja: '知識ブロック：{name}' }, { name: props.block.title }) : t({ 'zh-CN': '知识块详情', en: 'Knowledge block details', ja: '知識ブロックの詳細' })
@@ -176,50 +199,20 @@ const goToSubject = () => {
 const handleCopy = async () => {
   const text = rawContent.value
   if (!text) return
-  if (!(await copyContent(text))) {
+  if (!(await copyTextSafely(text))) {
+    if (isUnmounted) return
     copied.value = false
     ElMessage.error(t({ 'zh-CN': '复制知识块内容失败，请手动复制', en: 'Could not copy. Copy the content manually.', ja: 'コピーできませんでした。手動でコピーしてください。' }))
     return
   }
+  if (isUnmounted) return
+  clearCopyTimer()
   copied.value = true
   ElMessage.success(t({ 'zh-CN': '已复制知识块内容', en: 'Knowledge block copied', ja: '知識ブロックをコピーしました' }))
-  setTimeout(() => { copied.value = false }, 2000)
-}
-
-const copyContent = async (text: string) => {
-  try {
-    if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(text)
-      return true
-    }
-  } catch {
-    // Try document copy when the Clipboard API rejects the write.
-  }
-
-  const previousFocus = document.activeElement
-  const selection = document.getSelection()
-  const ranges = selection
-    ? Array.from({ length: selection.rangeCount }, (_, index) => selection.getRangeAt(index).cloneRange())
-    : []
-  const field = document.createElement('textarea')
-  field.value = text
-  field.readOnly = true
-  field.style.position = 'fixed'
-  field.style.opacity = '0'
-  document.body.append(field)
-  try {
-    field.select()
-    return document.execCommand('copy')
-  } catch {
-    return false
-  } finally {
-    field.remove()
-    if (previousFocus instanceof HTMLElement) previousFocus.focus({ preventScroll: true })
-    if (selection && ranges.length) {
-      selection.removeAllRanges()
-      ranges.forEach(range => selection.addRange(range))
-    }
-  }
+  copyTimer = setTimeout(() => {
+    copyTimer = null
+    copied.value = false
+  }, 2000)
 }
 </script>
 

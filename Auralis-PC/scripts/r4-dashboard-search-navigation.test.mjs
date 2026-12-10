@@ -319,6 +319,10 @@ test('the palette searches all 5 local SQLite tables and discards reads from a r
 
 test('the Dashboard detail copies raw text or reports an unsuccessful write', async () => {
   const source = await readFile(new URL('../src/components/knowledge/KnowledgeBlockViewDialog.vue', import.meta.url), 'utf8')
+  const clipboardSource = await readFile(new URL('../src/utils/clipboard.ts', import.meta.url), 'utf8')
+  const clipboardJs = ts.transpileModule(clipboardSource, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText
   const content = '# 知识块\n原始正文'
   for (const mode of ['native', 'missing', 'rejected', 'declined', 'throws']) {
     const feedback = []
@@ -337,47 +341,63 @@ test('the Dashboard detail copies raw text or reports an unsuccessful write', as
         writes.push(text)
       } },
     }
+    const selectionObj = {
+      rangeCount: ranges.length,
+      getRangeAt: index => ({ cloneRange: () => ranges[index] }),
+      removeAllRanges: () => { ranges.length = 0 },
+      addRange: range => ranges.push(range),
+    }
+    const mockDocument = {
+      activeElement: new HTMLElement(),
+      getSelection: () => selectionObj,
+      body: {
+        appendChild: field => activeFields.add(field),
+        removeChild: field => activeFields.delete(field),
+      },
+      createElement(tag) {
+        assert.equal(tag, 'textarea')
+        return {
+          value: '',
+          style: {},
+          setAttribute() {},
+          setSelectionRange() {},
+          select() {
+            selectedField = this
+          },
+        }
+      },
+      execCommand(command) {
+        assert.equal(command, 'copy')
+        assert.ok(activeFields.has(selectedField))
+        if (mode === 'throws') throw new Error('copy blocked')
+        if (mode === 'declined') return false
+        writes.push(selectedField.value)
+        return true
+      },
+    }
+    const mockWindow = {
+      isSecureContext: true,
+      getSelection: () => selectionObj,
+    }
+    const clipboardExports = {}
+    runInNewContext(clipboardJs, {
+      exports: clipboardExports,
+      navigator,
+      document: mockDocument,
+      window: mockWindow,
+    })
     const dialog = setupComponent(source, { modelValue: true, block: { content } }, {
       'vue-router': { useRouter: () => ({}) },
       '@/utils/markdown': { renderMarkdown: value => value },
+      '@/utils/clipboard': { copyTextSafely: clipboardExports.copyTextSafely },
       '@/components/modal/ModalShell.vue': {},
       'element-plus': { ElMessage: {
         success: () => feedback.push('success'),
         error: () => feedback.push('error'),
       } },
     }, {
-      navigator,
-      HTMLElement,
-      setTimeout: () => {},
-      document: {
-        activeElement: new HTMLElement(),
-        getSelection: () => ({
-          rangeCount: ranges.length,
-          getRangeAt: index => ({ cloneRange: () => ranges[index] }),
-          removeAllRanges: () => { ranges.length = 0 },
-          addRange: range => ranges.push(range),
-        }),
-        body: { append: field => activeFields.add(field) },
-        createElement(tag) {
-          assert.equal(tag, 'textarea')
-          return {
-            style: {},
-            select() {
-              selectedField = this
-              ranges.length = 0
-            },
-            remove() { activeFields.delete(this) },
-          }
-        },
-        execCommand(command) {
-          assert.equal(command, 'copy')
-          assert.ok(activeFields.has(selectedField))
-          if (mode === 'throws') throw new Error('copy blocked')
-          if (mode === 'declined') return false
-          writes.push(selectedField.value)
-          return true
-        },
-      },
+      setTimeout: () => 0,
+      clearTimeout: () => {},
     })
     await dialog.handleCopy()
     const succeeded = mode !== 'declined' && mode !== 'throws'
@@ -766,7 +786,7 @@ function setupComponent(source, props, imports, globals) {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   })
   const modules = {
-    vue: { computed, defineComponent, nextTick, ref, watch, onMounted() {}, onUnmounted() {} },
+    vue: { computed, defineComponent, nextTick, ref, watch, onBeforeUnmount() {}, onMounted() {}, onUnmounted() {} },
     '@tabler/icons-vue': {},
     '@/i18n': { t },
     ...imports,

@@ -248,7 +248,7 @@
           <WorkspaceNoteEditor
             v-else-if="centerView === 'note'"
             ref="noteEditorRef"
-            :key="'note-' + (activeEditorNote?.id ?? noteScopeKey)"
+            :key="'note'"
             :note="activeEditorNote"
             :pending-ai-update="activePendingAiUpdate"
             :overview-conflicts="activeOverviewConflicts"
@@ -257,7 +257,7 @@
             :ai-error="activeNoteAiError"
             :can-trigger-ai-generate="canTriggerActiveNoteAi"
             :context-title="activeNoteContextTitle"
-            :is-saving="noteStore.isSaving"
+            :is-saving="Boolean(activeEditorNote && ((savingCountByNoteId[activeEditorNote.id] ?? 0) > 0 || busyNoteActionIds.has(activeEditorNote.id)))"
             :external-sync-version="noteExternalSyncVersion"
             @save="handleSaveNote"
             @create-blank="createBlankNoteFromEditor"
@@ -602,7 +602,8 @@
                 type="text"
                 class="ai-history-rename-input"
                 maxlength="240"
-                @keydown.enter.prevent="commitRenameSession(session)"
+                :disabled="isRenamingSession"
+                @keydown.enter.prevent="!$event.isComposing && commitRenameSession(session)"
                 @keydown.esc.prevent="cancelRenameSession"
                 @click.stop
               />
@@ -610,6 +611,7 @@
                 type="button"
                 class="ai-history-action-btn"
                 title="保存"
+                :disabled="isRenamingSession || !renamingSessionTitle.trim()"
                 @click.stop="commitRenameSession(session)"
               >
                 <IconCheck :size="13" :stroke-width="2" />
@@ -618,6 +620,7 @@
                 type="button"
                 class="ai-history-action-btn"
                 title="取消"
+                :disabled="isRenamingSession"
                 @click.stop="cancelRenameSession"
               >
                 <IconX :size="13" :stroke-width="2" />
@@ -647,7 +650,7 @@
                 <button
                   type="button"
                   class="ai-history-action-btn danger"
-                  :disabled="isAiDisplayStreaming"
+                  :disabled="isAiDisplayStreaming || deletingSessionIds.has(session.id)"
                   :title="t(messages.deleteConversation)"
                   :aria-label="t(messages.deleteConversation)"
                   @click.stop="deleteHistorySession(session)"
@@ -1767,12 +1770,13 @@ const resolveOverviewSyncConflict = (scopeType: 'FILE' | 'SUBJECT', scopeId: str
   if (silent && !autoSyncEnabled.value) return Promise.resolve()
   const userId = authStore.user?.id
   const serverDeviceId = authStore.serverDeviceId
+  const loginGeneration = authStore.loginGeneration
   const capturedSubjectId = subjectId.value
   if (!authStore.isAuthenticated || !userId || !serverDeviceId) return Promise.resolve()
   const capturedRepository = overviewRepository
   const capturedFenceToken = capturedRepository?.captureScopeFenceToken(scopeType, scopeId)
-  const isScopeCurrent = () => isComponentMounted && authStore.isAuthenticated && authStore.user?.id === userId
-    && authStore.serverDeviceId === serverDeviceId && subjectId.value === capturedSubjectId
+  const isScopeCurrent = () => isComponentMounted && authStore.isAuthenticated && authStore.loginGeneration === loginGeneration
+    && authStore.user?.id === userId && authStore.serverDeviceId === serverDeviceId && subjectId.value === capturedSubjectId
     && (!capturedRepository || Boolean(capturedFenceToken && overviewRepository === capturedRepository
       && capturedRepository.isScopeFenceTokenCurrent(capturedFenceToken)))
     && (scopeType === 'SUBJECT'
@@ -1966,6 +1970,21 @@ const noteEditorRef = ref<InstanceType<typeof WorkspaceNoteEditor> | null>(null)
 const noteExternalSyncVersion = ref(0)
 const activeNoteId = ref<string | null>(null)
 const noteScopeContext = ref<{ kind: 'subject' | 'file'; id: string } | null>(null)
+const isCreatingNote = ref(false)
+const busyNoteActionIds = ref<Set<string>>(new Set())
+const savingCountByNoteId = ref<Record<string, number>>({})
+const isAppendingReplyToNote = ref(false)
+const isRenamingSession = ref(false)
+const deletingSessionIds = ref<Set<string>>(new Set())
+
+const resetTransientActionState = () => {
+  isCreatingNote.value = false
+  busyNoteActionIds.value = new Set()
+  savingCountByNoteId.value = {}
+  isAppendingReplyToNote.value = false
+  isRenamingSession.value = false
+  deletingSessionIds.value = new Set()
+}
 
 const subjectNotes = computed(() => noteStore.notesForSubject(subjectId.value))
 const subjectAiNote = computed(() => noteStore.getSubjectAiNote(subjectId.value))
@@ -1976,11 +1995,6 @@ const activeEditorNote = computed(() => {
   if (!noteScopeContext.value) return null
   if (noteScopeContext.value.kind === 'subject') return subjectAiNote.value
   return noteStore.getFileAiNote(subjectId.value, noteScopeContext.value.id)
-})
-
-const noteScopeKey = computed(() => {
-  const scope = noteScopeContext.value
-  return scope ? `${scope.kind}:${scope.id}` : `subject:${subjectId.value}`
 })
 
 const activeNoteScopeResolved = computed<'FILE' | 'SUBJECT' | null>(() => {
@@ -2138,17 +2152,23 @@ const openFileAiNote = (fileId: string) => {
   closeUnpinnedDrawer()
 }
 
+const executeCreateStandaloneNote = async (targetSubjectId: string) => {
+  const created = await noteStore.createNote({
+    subjectId: targetSubjectId,
+    noteKind: 'STANDALONE',
+    title: '未命名笔记',
+    contentMarkdown: '',
+  })
+  return created
+}
+
 const createStandaloneNote = async () => {
-  if (!subjectId.value) return
+  if (!subjectId.value || isCreatingNote.value) return
   const targetSubjectId = subjectId.value
   const loginGeneration = authStore.loginGeneration
+  isCreatingNote.value = true
   try {
-    const created = await noteStore.createNote({
-      subjectId: targetSubjectId,
-      noteKind: 'STANDALONE',
-      title: '未命名笔记',
-      contentMarkdown: '',
-    })
+    const created = await executeCreateStandaloneNote(targetSubjectId)
     if (!isComponentMounted || subjectId.value !== targetSubjectId || authStore.loginGeneration !== loginGeneration) return
     openNoteInEditor(created.id)
   } catch (error) {
@@ -2157,14 +2177,19 @@ const createStandaloneNote = async () => {
       return
     }
     ElMessage.error(error instanceof Error ? error.message : '新建笔记失败')
+  } finally {
+    if (isComponentMounted && subjectId.value === targetSubjectId && authStore.loginGeneration === loginGeneration) {
+      isCreatingNote.value = false
+    }
   }
 }
 
 const createBlankNoteFromEditor = async () => {
-  if (!subjectId.value) return
+  if (!subjectId.value || isCreatingNote.value) return
   const targetSubjectId = subjectId.value
   const loginGeneration = authStore.loginGeneration
   const scope = noteScopeContext.value
+  isCreatingNote.value = true
   try {
     if (scope?.kind === 'file') {
       const file = activeSourceFiles.value.find((item) => item.id === scope.id)
@@ -2191,19 +2216,29 @@ const createBlankNoteFromEditor = async () => {
       activeNoteId.value = created.id
       return
     }
-    await createStandaloneNote()
+    const created = await executeCreateStandaloneNote(targetSubjectId)
+    if (!isComponentMounted || subjectId.value !== targetSubjectId || authStore.loginGeneration !== loginGeneration) return
+    openNoteInEditor(created.id)
   } catch (error) {
     if (error instanceof SyncScopeChangedError
       || !isComponentMounted || subjectId.value !== targetSubjectId || authStore.loginGeneration !== loginGeneration) {
       return
     }
     ElMessage.error(error instanceof Error ? error.message : '创建笔记失败')
+  } finally {
+    if (isComponentMounted && subjectId.value === targetSubjectId && authStore.loginGeneration === loginGeneration) {
+      isCreatingNote.value = false
+    }
   }
 }
 
 const handleSaveNote = async (payload: { noteId: string; title: string; contentMarkdown: string }) => {
   const targetSubjectId = subjectId.value
   const loginGeneration = authStore.loginGeneration
+  savingCountByNoteId.value = {
+    ...savingCountByNoteId.value,
+    [payload.noteId]: (savingCountByNoteId.value[payload.noteId] ?? 0) + 1,
+  }
   try {
     await noteStore.updateNote(payload.noteId, {
       title: payload.title,
@@ -2218,12 +2253,24 @@ const handleSaveNote = async (payload: { noteId: string; title: string; contentM
       return
     }
     ElMessage.error(error instanceof Error ? error.message : '保存笔记失败')
+  } finally {
+    if (isComponentMounted && subjectId.value === targetSubjectId && authStore.loginGeneration === loginGeneration) {
+      const nextCount = (savingCountByNoteId.value[payload.noteId] ?? 1) - 1
+      if (nextCount > 0) {
+        savingCountByNoteId.value = { ...savingCountByNoteId.value, [payload.noteId]: nextCount }
+      } else {
+        const { [payload.noteId]: _cleared, ...remaining } = savingCountByNoteId.value
+        savingCountByNoteId.value = remaining
+      }
+    }
   }
 }
 
 const handleResolveNoteConflict = async (payload: { noteId: string; mode: 'ACCEPT_REMOTE' | 'KEEP_LOCAL' }) => {
+  if (busyNoteActionIds.value.has(payload.noteId)) return
   const targetSubjectId = subjectId.value
   const loginGeneration = authStore.loginGeneration
+  busyNoteActionIds.value = new Set(busyNoteActionIds.value).add(payload.noteId)
   try {
     if (payload.mode === 'ACCEPT_REMOTE') {
       noteEditorRef.value?.discardPendingSave()
@@ -2236,6 +2283,9 @@ const handleResolveNoteConflict = async (payload: { noteId: string; mode: 'ACCEP
       activeNoteId.value = resolved.id
       if (payload.mode === 'ACCEPT_REMOTE') {
         await nextTick()
+        if (!isComponentMounted || subjectId.value !== targetSubjectId || authStore.loginGeneration !== loginGeneration) {
+          return
+        }
         noteExternalSyncVersion.value += 1
       }
     } else if (activeNoteId.value === payload.noteId) {
@@ -2248,14 +2298,22 @@ const handleResolveNoteConflict = async (payload: { noteId: string; mode: 'ACCEP
       return
     }
     ElMessage.error(error instanceof Error ? error.message : '处理笔记同步冲突失败')
+  } finally {
+    if (isComponentMounted && subjectId.value === targetSubjectId && authStore.loginGeneration === loginGeneration) {
+      const next = new Set(busyNoteActionIds.value)
+      next.delete(payload.noteId)
+      busyNoteActionIds.value = next
+    }
   }
 }
 
 const handleDeleteNote = async (noteId: string) => {
+  if (busyNoteActionIds.value.has(noteId)) return
   const target = noteStore.getNoteById(noteId)
   if (!target) return
   const targetSubjectId = subjectId.value
   const loginGeneration = authStore.loginGeneration
+  busyNoteActionIds.value = new Set(busyNoteActionIds.value).add(noteId)
   try {
     await ElMessageBox.confirm(`确认删除笔记“${target.title}”吗？`, '删除笔记', {
       confirmButtonText: '删除',
@@ -2264,6 +2322,9 @@ const handleDeleteNote = async (noteId: string) => {
     })
     if (!isComponentMounted || subjectId.value !== targetSubjectId || authStore.loginGeneration !== loginGeneration) {
       return
+    }
+    if (activeNoteId.value === noteId) {
+      noteEditorRef.value?.discardPendingSave()
     }
     await noteStore.deleteNote(noteId)
     if (!isComponentMounted || subjectId.value !== targetSubjectId || authStore.loginGeneration !== loginGeneration) {
@@ -2281,6 +2342,12 @@ const handleDeleteNote = async (noteId: string) => {
       return
     }
     ElMessage.error(error instanceof Error ? error.message : '删除笔记失败')
+  } finally {
+    if (isComponentMounted && subjectId.value === targetSubjectId && authStore.loginGeneration === loginGeneration) {
+      const next = new Set(busyNoteActionIds.value)
+      next.delete(noteId)
+      busyNoteActionIds.value = next
+    }
   }
 }
 
@@ -2307,8 +2374,10 @@ const stopActiveNoteAi = () => {
 }
 
 const handleApplyPendingAiUpdate = async (payload: { noteId: string; mode: 'APPEND' | 'REPLACE' }) => {
+  if (busyNoteActionIds.value.has(payload.noteId)) return
   const targetSubjectId = subjectId.value
   const loginGeneration = authStore.loginGeneration
+  busyNoteActionIds.value = new Set(busyNoteActionIds.value).add(payload.noteId)
   try {
     if (payload.mode === 'APPEND') {
       const dirty = noteEditorRef.value?.consumePendingDraft()
@@ -2340,6 +2409,12 @@ const handleApplyPendingAiUpdate = async (payload: { noteId: string; mode: 'APPE
       return
     }
     ElMessage.error(error instanceof Error ? error.message : '应用更新失败')
+  } finally {
+    if (isComponentMounted && subjectId.value === targetSubjectId && authStore.loginGeneration === loginGeneration) {
+      const next = new Set(busyNoteActionIds.value)
+      next.delete(payload.noteId)
+      busyNoteActionIds.value = next
+    }
   }
 }
 
@@ -2929,10 +3004,11 @@ const handleCopyCardContent = (block: KnowledgeBlockModel) => {
   const text = block.content || ''
   if (!text) return
   void copyTextSafely(text).then((copied) => {
-    if (!copied) return
+    if (!copied || !isComponentMounted) return
     copiedBlockId.value = block.id
     if (copyTimeout) clearTimeout(copyTimeout)
     copyTimeout = setTimeout(() => {
+      copyTimeout = null
       copiedBlockId.value = null
     }, 1500)
     ElMessage.success('已复制知识内容')
@@ -2988,6 +3064,8 @@ interface ChatMsg {
   attemptId?: string
 }
 const isStreamSettling = ref(false)
+const settlingAssistantMessageId = ref<string | null>(null)
+let lastAssistantIdBeforeStream: string | null = null
 const isActiveProcessDraining = ref(false)
 const isActiveRendererDraining = ref(false)
 let settleTimerDone = true
@@ -2995,6 +3073,12 @@ let streamSettleTimer: ReturnType<typeof setTimeout> | null = null
 let thinkingFallbackTimer: ReturnType<typeof setTimeout> | null = null
 const isAiStreaming = computed(() => storedChatStreaming.value)
 const isAiDisplayStreaming = computed(() => storedChatStreaming.value || isStreamSettling.value)
+
+function findSettlingAssistantMessage() {
+  const id = settlingAssistantMessageId.value
+  if (!id) return null
+  return storedChatMessages.value.find((m) => m.id === id && m.role === 'ASSISTANT') ?? null
+}
 
 function clearThinkingFallbackTimer() {
   if (thinkingFallbackTimer) {
@@ -3023,6 +3107,7 @@ function maybeFinishStreamSettling() {
     rendererDraining: isActiveRendererDraining.value,
   })) {
     isStreamSettling.value = false
+    settlingAssistantMessageId.value = null
   }
 }
 
@@ -3049,12 +3134,9 @@ const chatMessages = computed<ChatMsg[]>(() => {
   let list = storedChatMessages.value.filter(
     (message) => (message.role === 'USER' || message.role === 'ASSISTANT') && !(message.role === 'ASSISTANT' && message.status === 'PENDING')
   )
-  if (isStreamSettling.value) {
-    // 思考链收起动效缓冲期内，最后一条刚完成的助手消息仍在活跃流气泡内执行收回动效，暂不在历史列表并存展示
-    const lastAssistantIdx = list.map((m) => m.role).lastIndexOf('ASSISTANT')
-    if (lastAssistantIdx >= 0) {
-      list = list.filter((_, idx) => idx !== lastAssistantIdx)
-    }
+  if (isStreamSettling.value && settlingAssistantMessageId.value) {
+    // 思考链收起动效缓冲期内，刚完成的助手消息仍在活跃流气泡内执行收回动效，暂不在历史列表并存展示
+    list = list.filter((m) => m.id !== settlingAssistantMessageId.value)
   }
   return list.map((message) => ({
     id: message.id,
@@ -3077,10 +3159,9 @@ const streamingContent = computed(() => storedStreamingContent.value)
 const streamingReasoning = computed(() => {
   if (!isAiDisplayStreaming.value) return ''
   if (storedStreamingReasoning.value) return storedStreamingReasoning.value
-  // 仅在真实流已结束但处于 450ms 收起动效缓冲期时，才回退显示刚完成的助手消息以保持平滑过渡
+  // 仅在真实流已结束但处于 450ms 收起动效缓冲期时，才回退显示本轮完成的助手消息以保持平滑过渡
   if (isStreamSettling.value && !isAiStreaming.value) {
-    const target = [...storedChatMessages.value].reverse().find((m) => m.role === 'ASSISTANT')
-    return target?.reasoningText || ''
+    return findSettlingAssistantMessage()?.reasoningText || ''
   }
   return ''
 })
@@ -3089,10 +3170,9 @@ const streamingParts = computed(() => {
   if (storedStreamingParts.value && storedStreamingParts.value.length > 0) {
     return storedStreamingParts.value
   }
-  // 仅在真实流已结束但处于 450ms 收起动效缓冲期时，才回退显示刚完成的助手消息以保持平滑过渡
+  // 仅在真实流已结束但处于 450ms 收起动效缓冲期时，才回退显示本轮完成的助手消息以保持平滑过渡
   if (isStreamSettling.value && !isAiStreaming.value) {
-    const target = [...storedChatMessages.value].reverse().find((m) => m.role === 'ASSISTANT')
-    return target?.parts || []
+    return findSettlingAssistantMessage()?.parts || []
   }
   return []
 })
@@ -3101,10 +3181,9 @@ const streamingTools = computed(() => {
   if (storedStreamingTools.value && storedStreamingTools.value.length > 0) {
     return storedStreamingTools.value
   }
-  // 仅在真实流已结束但处于 450ms 收起动效缓冲期时，才回退显示刚完成的助手消息以保持平滑过渡
+  // 仅在真实流已结束但处于 450ms 收起动效缓冲期时，才回退显示本轮完成的助手消息以保持平滑过渡
   if (isStreamSettling.value && !isAiStreaming.value) {
-    const target = [...storedChatMessages.value].reverse().find((m) => m.role === 'ASSISTANT')
-    return target?.tools || []
+    return findSettlingAssistantMessage()?.tools || []
   }
   return []
 })
@@ -3114,8 +3193,7 @@ const streamingProcessTimeline = computed(() => {
     return storedStreamingProcessTimeline.value
   }
   if (isStreamSettling.value && !isAiStreaming.value) {
-    const target = [...storedChatMessages.value].reverse().find((m) => m.role === 'ASSISTANT')
-    return target?.processTimeline || []
+    return findSettlingAssistantMessage()?.processTimeline || []
   }
   return []
 })
@@ -3730,7 +3808,31 @@ function scheduleThinkingFallback() {
 
 watch(isAiStreaming, (streaming, oldVal) => {
   if (oldVal && !streaming) {
+    const visible = storedChatMessages.value.filter(
+      (message) => (message.role === 'USER' || message.role === 'ASSISTANT') && !(message.role === 'ASSISTANT' && message.status === 'PENDING'),
+    )
+    const tail = visible[visible.length - 1]
+    const hasSettlingOutput = Boolean(
+      tail
+      && tail.role === 'ASSISTANT'
+      && tail.id !== lastAssistantIdBeforeStream
+      && (tail.content || tail.parts.length > 0 || tail.reasoningText || (tail.tools && tail.tools.length > 0)),
+    )
+    if (!hasSettlingOutput || !tail) {
+      if (streamSettleTimer) {
+        clearTimeout(streamSettleTimer)
+        streamSettleTimer = null
+      }
+      settleTimerDone = true
+      settlingAssistantMessageId.value = null
+      isStreamSettling.value = false
+      isActiveProcessDraining.value = false
+      isActiveRendererDraining.value = false
+      handleThinkingComplete()
+      return
+    }
     // 正文输出完，流式结束：等待收起动效、思考尾段排空与文本蓄洪池完全排空，保留用户主动上滑锁定态
+    settlingAssistantMessageId.value = tail.id
     isStreamSettling.value = true
     restartSettleTimer(450)
     if (!isActiveProcessDraining.value) {
@@ -3745,6 +3847,9 @@ watch(isAiStreaming, (streaming, oldVal) => {
     }
     clearThinkingFallbackTimer()
     settleTimerDone = true
+    const prevAssistant = [...storedChatMessages.value].reverse().find((m) => m.role === 'ASSISTANT' && m.status !== 'PENDING')
+    lastAssistantIdBeforeStream = prevAssistant?.id ?? null
+    settlingAssistantMessageId.value = null
     isActiveProcessDraining.value = false
     isActiveRendererDraining.value = false
     isStreamSettling.value = false
@@ -3774,6 +3879,8 @@ watch(() => chatStore.activeSession?.id, () => {
   clearThinkingFallbackTimer()
   cancelProgrammaticScrollFrame()
   settleTimerDone = true
+  lastAssistantIdBeforeStream = null
+  settlingAssistantMessageId.value = null
   isActiveProcessDraining.value = false
   isActiveRendererDraining.value = false
   isStreamSettling.value = false
@@ -3810,9 +3917,10 @@ const copyAssistantReply = async (content: string) => {
 
 const appendAssistantReplyToNote = async (content: string) => {
   const trimmed = content.trim()
-  if (!trimmed || !subjectId.value) return
+  if (!trimmed || !subjectId.value || isAppendingReplyToNote.value) return
   const targetSubjectId = subjectId.value
   const loginGeneration = authStore.loginGeneration
+  isAppendingReplyToNote.value = true
   try {
     let savedNote = null
     if (centerView.value === 'note' && activeNoteId.value) {
@@ -3824,11 +3932,17 @@ const appendAssistantReplyToNote = async (content: string) => {
             title: dirty.title,
             contentMarkdown: dirty.contentMarkdown,
           })
+          if (!isComponentMounted || subjectId.value !== targetSubjectId || authStore.loginGeneration !== loginGeneration) {
+            return
+          }
         }
         savedNote = await noteStore.appendToNote(currentNote.id, trimmed)
       }
     }
     if (!savedNote) {
+      if (!isComponentMounted || subjectId.value !== targetSubjectId || authStore.loginGeneration !== loginGeneration) {
+        return
+      }
       savedNote = await noteStore.appendToAiNote({
         subjectId: targetSubjectId,
         noteKind: 'SUBJECT_AI',
@@ -3843,15 +3957,23 @@ const appendAssistantReplyToNote = async (content: string) => {
       activeNoteId.value = savedNote.id
       if (activeEditorNote.value?.id === savedNote.id || activeNoteId.value === savedNote.id) {
         await nextTick()
+        if (!isComponentMounted || subjectId.value !== targetSubjectId || authStore.loginGeneration !== loginGeneration) {
+          return
+        }
         noteExternalSyncVersion.value += 1
       }
     }
     ElMessage.success('已追加到笔记')
   } catch (error) {
-    if (!isComponentMounted || subjectId.value !== targetSubjectId || authStore.loginGeneration !== loginGeneration) {
+    if (error instanceof SyncScopeChangedError
+      || !isComponentMounted || subjectId.value !== targetSubjectId || authStore.loginGeneration !== loginGeneration) {
       return
     }
     ElMessage.error(error instanceof Error ? error.message : '追加到笔记失败')
+  } finally {
+    if (isComponentMounted && subjectId.value === targetSubjectId && authStore.loginGeneration === loginGeneration) {
+      isAppendingReplyToNote.value = false
+    }
   }
 }
 
@@ -3968,6 +4090,8 @@ const handleRegenerateAssistantMessage = async (msgId: string) => {
     }
   }
   if (!promptMsg || !promptMsg.content.trim()) return
+  const targetSubjectId = subjectId.value
+  const loginGeneration = authStore.loginGeneration
   isAutoScrollLocked.value = false
   scrollChatToBottom()
   try {
@@ -3976,18 +4100,23 @@ const handleRegenerateAssistantMessage = async (msgId: string) => {
       selectionText: promptMsg.quoteText,
     })
   } catch (error) {
-    if (!(error instanceof DOMException && error.name === 'AbortError')) {
-      const safe = classifyClientError(error, 'CHAT')
-      logClientError('[SubjectWorkspace] regenerate failed', error, safe)
-      ElNotification({ title: 'AI 请求失败', message: safe.message, type: 'error', position: 'top-right' })
+    if (error instanceof SyncScopeChangedError || (error instanceof DOMException && error.name === 'AbortError')
+      || !isComponentMounted || subjectId.value !== targetSubjectId || authStore.loginGeneration !== loginGeneration) {
+      return
     }
+    const safe = classifyClientError(error, 'CHAT')
+    logClientError('[SubjectWorkspace] regenerate failed', error, safe)
+    ElNotification({ title: 'AI 请求失败', message: safe.message, type: 'error', position: 'top-right' })
   }
 }
 
 const handleRecoverUnknown = async () => {
   if (!canUseWorkspaceChat.value) return
+  const targetSubjectId = subjectId.value
+  const loginGeneration = authStore.loginGeneration
   try {
     const ok = await chatStore.recoverUnknownAttempt()
+    if (!isComponentMounted || subjectId.value !== targetSubjectId || authStore.loginGeneration !== loginGeneration) return
     if (ok) {
       ElNotification({
         title: '会话已恢复',
@@ -3997,6 +4126,10 @@ const handleRecoverUnknown = async () => {
       })
     }
   } catch (error) {
+    if (error instanceof SyncScopeChangedError
+      || !isComponentMounted || subjectId.value !== targetSubjectId || authStore.loginGeneration !== loginGeneration) {
+      return
+    }
     const safe = classifyClientError(error, 'CHAT')
     logClientError('[SubjectWorkspace] recover attempt failed', error, safe)
     ElNotification({ title: '恢复失败', message: safe.message, type: 'error', position: 'top-right' })
@@ -4115,6 +4248,7 @@ const cancelRenameSession = () => {
 }
 
 const commitRenameSession = async (session: ChatSession) => {
+  if (isRenamingSession.value) return
   const nextTitle = renamingSessionTitle.value.trim()
   if (!nextTitle) {
     cancelRenameSession()
@@ -4122,6 +4256,7 @@ const commitRenameSession = async (session: ChatSession) => {
   }
   const targetSubjectId = subjectId.value
   const loginGeneration = authStore.loginGeneration
+  isRenamingSession.value = true
   try {
     await chatStore.renameSession(session.id, nextTitle)
     if (!isComponentMounted || subjectId.value !== targetSubjectId || authStore.loginGeneration !== loginGeneration) {
@@ -4130,48 +4265,62 @@ const commitRenameSession = async (session: ChatSession) => {
     cancelRenameSession()
     ElMessage.success('对话已重命名')
   } catch (error) {
+    if (error instanceof SyncScopeChangedError) return
     if (isComponentMounted && subjectId.value === targetSubjectId && authStore.loginGeneration === loginGeneration) {
       ElMessage.error(error instanceof Error ? error.message : '重命名对话失败')
+    }
+  } finally {
+    if (isComponentMounted && subjectId.value === targetSubjectId && authStore.loginGeneration === loginGeneration) {
+      isRenamingSession.value = false
     }
   }
 }
 
 const deleteHistorySession = async (session: ChatSession) => {
-  if (isAiDisplayStreaming.value) return
+  if (isAiDisplayStreaming.value || deletingSessionIds.value.has(session.id)) return
   const targetSubjectId = subjectId.value
   const loginGeneration = authStore.loginGeneration
+  deletingSessionIds.value = new Set(deletingSessionIds.value).add(session.id)
   try {
-    await ElMessageBox.confirm(
-      `确定删除对话“${session.title || '未命名对话'}”吗？删除后无法恢复。`,
-      '删除对话',
-      {
-        type: 'warning',
-        confirmButtonText: '删除',
-        cancelButtonText: '取消',
-      },
-    )
-  } catch {
-    return
-  }
-  if (!isComponentMounted || subjectId.value !== targetSubjectId || authStore.loginGeneration !== loginGeneration || isAiDisplayStreaming.value) {
-    return
-  }
-  const wasActive = session.id === chatStore.activeSessionId
-  try {
-    await chatStore.deleteSession(session.id)
-    if (!isComponentMounted || subjectId.value !== targetSubjectId || authStore.loginGeneration !== loginGeneration) {
+    try {
+      await ElMessageBox.confirm(
+        `确定删除对话“${session.title || '未命名对话'}”吗？删除后无法恢复。`,
+        '删除对话',
+        {
+          type: 'warning',
+          confirmButtonText: '删除',
+          cancelButtonText: '取消',
+        },
+      )
+    } catch {
       return
     }
-    if (renamingSessionId.value === session.id) cancelRenameSession()
-    if (wasActive) {
-      workspaceChatSession.value = null
-      void startFreshChatSession('学科对话', false)
+    if (!isComponentMounted || subjectId.value !== targetSubjectId || authStore.loginGeneration !== loginGeneration || isAiDisplayStreaming.value) {
+      return
     }
-    ElMessage.success('对话已删除')
-  } catch (error) {
-    if (error instanceof SyncScopeChangedError) return
+    const wasActive = session.id === chatStore.activeSessionId
+    try {
+      await chatStore.deleteSession(session.id)
+      if (!isComponentMounted || subjectId.value !== targetSubjectId || authStore.loginGeneration !== loginGeneration) {
+        return
+      }
+      if (renamingSessionId.value === session.id) cancelRenameSession()
+      if (wasActive) {
+        workspaceChatSession.value = null
+        void startFreshChatSession('学科对话', false)
+      }
+      ElMessage.success('对话已删除')
+    } catch (error) {
+      if (error instanceof SyncScopeChangedError) return
+      if (isComponentMounted && subjectId.value === targetSubjectId && authStore.loginGeneration === loginGeneration) {
+        ElMessage.error(error instanceof Error ? error.message : '删除对话失败')
+      }
+    }
+  } finally {
     if (isComponentMounted && subjectId.value === targetSubjectId && authStore.loginGeneration === loginGeneration) {
-      ElMessage.error(error instanceof Error ? error.message : '删除对话失败')
+      const next = new Set(deletingSessionIds.value)
+      next.delete(session.id)
+      deletingSessionIds.value = next
     }
   }
 }
@@ -4182,6 +4331,7 @@ const clearChat = () => {
 }
 
 const handleNewChatClick = () => {
+  if (chatSessionInitialization) return
   showChatHistoryDrawer.value = false
   dismissedLockedBannerKey.value = null
   isAutoScrollLocked.value = false
@@ -4193,10 +4343,15 @@ const submitChatActivity = async (questionId: string, answer: import('@/types/ch
   const block = storedChatMessages.value.flatMap((message) => message.parts)
     .find((part): part is Extract<import('@/types/chatContent').ChatContentPart, { kind: 'block' }> => part.kind === 'block' && part.questionId === questionId)
   if (!block) return
+  const targetSubjectId = subjectId.value
+  const loginGeneration = authStore.loginGeneration
   try {
     await chatStore.submitActivity(questionId, answer, block)
   } catch (error) {
-    if (error instanceof DOMException && error.name === 'AbortError') return
+    if (error instanceof SyncScopeChangedError || (error instanceof DOMException && error.name === 'AbortError')
+      || !isComponentMounted || subjectId.value !== targetSubjectId || authStore.loginGeneration !== loginGeneration) {
+      return
+    }
     const safe = classifyClientError(error, 'CHAT')
     ElNotification({ title: '提交失败', message: safe.message, type: 'error', position: 'top-right' })
   }
@@ -4526,6 +4681,7 @@ onMounted(async () => {
     if (!isComponentMounted) return
     if (change.origin === 'reset') {
       hadActiveSubjectForId.value = null
+      resetTransientActionState()
       stopAllManualOverviews()
       overviewRepository = null
       overviewGeneration = null
@@ -4786,10 +4942,11 @@ watch(centerView, (newView, oldView) => {
   }
   if (route.params && route.params.id !== subjectId.value) return
   const queryView = newView === 'review' || newView === 'stats' || newView === 'blocks' ? newView : undefined
-  if (route.query.view === queryView) return
+  if (route.query.view === queryView && (newView === 'review' || !route.query.reviewState)) return
   const query = { ...route.query }
   if (queryView) query.view = queryView
   else delete query.view
+  if (newView !== 'review') delete query.reviewState
   void router.replace({ query })
 })
 
@@ -4840,6 +4997,7 @@ watch(
 watch(() => subjectId.value, () => {
   activeNoteId.value = null
   noteScopeContext.value = null
+  resetTransientActionState()
   if (centerView.value === 'note') {
     centerView.value = 'overview'
   }
@@ -4850,8 +5008,11 @@ watch(() => subjectId.value, () => {
   renamingSessionTitle.value = ''
   dismissedLockedBannerKey.value = null
   blockSearchQuery.value = ''
-  void noteStore.loadLocalNotes()
 })
+
+watch(() => authStore.loginGeneration, () => {
+  resetTransientActionState()
+}, { flush: 'sync' })
 
 watch(
   [() => centerView.value, () => subjectId.value],
@@ -4905,6 +5066,10 @@ const handleWorkspaceKeydown = (event: KeyboardEvent) => {
 }
 
 onUnmounted(() => {
+  if (copyTimeout) {
+    clearTimeout(copyTimeout)
+    copyTimeout = null
+  }
   if (streamSettleTimer) {
     clearTimeout(streamSettleTimer)
     streamSettleTimer = null

@@ -3,6 +3,7 @@
     class="subject-stats"
     :class="{ 'is-embedded': props.embedded }"
     :data-again-count="stats?.ratingCounts.againCount"
+    @scroll.passive="hideZenTooltip"
   >
     <div class="subject-stats__container">
       <!-- 独立顶栏（在工作区独立视图展示，在学科大厅嵌入态隐藏） -->
@@ -986,9 +987,6 @@ async function toggleSubjectTask(task: Task): Promise<void> {
     await taskStore.updateTaskStatus(task.id, nextStatus)
     if (!isComponentMounted || loginGeneration !== authStore.loginGeneration) return
     statsStore.invalidateSubjectStats(targetSubjectId)
-    if (props.subjectId === targetSubjectId) {
-      void reload().catch(() => undefined)
-    }
   } catch (error) {
     if (isComponentMounted && loginGeneration === authStore.loginGeneration && props.subjectId === targetSubjectId) {
       taskActionError.value = error instanceof Error && error.message
@@ -1085,7 +1083,7 @@ async function hydrateLocalCollections(): Promise<void> {
         }
       })(),
     ])
-    if (!isComponentMounted || accountKey() !== targetKey || authStore.loginGeneration !== targetGeneration) {
+    if (!isComponentMounted || seq !== hydrateSequence || accountKey() !== targetKey || authStore.loginGeneration !== targetGeneration) {
       return
     }
     const sourcesError = sourcesResult.status === 'rejected'
@@ -1192,8 +1190,9 @@ const refreshStatsOnDueTick = () => {
 
 onMounted(() => {
   isComponentMounted = true
-  if (typeof window.addEventListener === 'function') {
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
     window.addEventListener('focus', refreshStatsOnDueTick)
+    window.addEventListener('scroll', hideZenTooltip, true)
   }
   if (typeof window.setInterval === 'function') {
     dueRefreshTimer = window.setInterval(refreshStatsOnDueTick, 60_000)
@@ -1227,6 +1226,7 @@ onUnmounted(() => {
   stopProjectionSubscription = null
   if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
     window.removeEventListener('focus', refreshStatsOnDueTick)
+    window.removeEventListener('scroll', hideZenTooltip, true)
   }
 })
 </script>

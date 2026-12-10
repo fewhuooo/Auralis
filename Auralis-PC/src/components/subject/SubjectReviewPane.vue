@@ -29,10 +29,10 @@
       <div v-if="reviewSyncError" class="subject-review__notice" role="status">{{ reviewSyncError }}</div>
       <div v-for="block in conflictedBlocks" :key="`review-conflict-${block.id}`" class="subject-review__notice subject-review__notice--error" role="alert">
         <span>“{{ block.title || '未命名知识块' }}”的本机复习链与云端进度冲突。选择使用云端进度会归档未被云端接受的本机操作。</span>
-        <button type="button" :disabled="adoptingCloudFor === block.id" @click="adoptCloudProgress(block.id)">
-          {{ adoptingCloudFor === block.id ? '正在读取云端进度…' : '使用云端进度' }}
+        <button type="button" :disabled="adoptingCloudIds.has(block.id)" @click="adoptCloudProgress(block.id)">
+          {{ adoptingCloudIds.has(block.id) ? '正在读取云端进度…' : '使用云端进度' }}
         </button>
-        <span v-if="conflictAdoptionError" role="alert">{{ conflictAdoptionError }}</span>
+        <span v-if="conflictAdoptionErrors[block.id]" role="alert">{{ conflictAdoptionErrors[block.id] }}</span>
       </div>
 
       <div v-if="localActionError" class="subject-review__notice subject-review__notice--error" role="alert">
@@ -190,7 +190,7 @@
                 role="button"
                 tabindex="0"
                 @click="onPanelLearnClick"
-                @keydown.enter="startLearning"
+                @keydown.enter.self="canStartLearning && startLearning()"
               >
                 <div class="subject-review__panel-header">
                   <div class="subject-review__panel-title-group">
@@ -228,7 +228,7 @@
                 role="button"
                 tabindex="0"
                 @click="onPanelReviewClick"
-                @keydown.enter="startReviewing"
+                @keydown.enter.self="canStartReview && startReviewing()"
               >
                 <div class="subject-review__panel-header">
                   <div class="subject-review__panel-title-group">
@@ -605,8 +605,8 @@ const now = ref(Date.now())
 const localActionError = ref<string | null>(null)
 const hashingBlockId = ref<string | null>(null)
 const recoveringRoundId = ref<string | null>(null)
-const adoptingCloudFor = ref<string | null>(null)
-const conflictAdoptionError = ref<string | null>(null)
+const adoptingCloudIds = ref<Set<string>>(new Set())
+const conflictAdoptionErrors = ref<Record<string, string>>({})
 let isComponentUnmounted = false
 
 async function loadLocalBlocks(userId: string, deviceId: string, subjectId: string): Promise<KnowledgeBlockModel[]> {
@@ -830,7 +830,12 @@ function accountKey(): string {
   return JSON.stringify([authStore.user?.id ?? null, authStore.serverDeviceId ?? null, authStore.sessionId ?? null])
 }
 
-async function checkUnsyncedBlocks(identity = accountKey(), subjectId = props.subjectId, version = localLoadVersion): Promise<void> {
+async function checkUnsyncedBlocks(
+  identity = accountKey(),
+  subjectId = props.subjectId,
+  version = localLoadVersion,
+  generation = authStore.loginGeneration,
+): Promise<void> {
   const userId = authStore.user?.id
   const deviceId = authStore.serverDeviceId
   if (!userId || !deviceId || !authStore.isAuthenticated) {
@@ -840,16 +845,27 @@ async function checkUnsyncedBlocks(identity = accountKey(), subjectId = props.su
   const repo = await getLocalRepository(userId, deviceId)
   const active = new Set(localBlocks.value.filter((block) => block.subjectId === subjectId).map((block) => block.id))
   const unresolved = await repo.listUnresolved('KNOWLEDGE_BLOCK')
-  if (accountKey() !== identity || props.subjectId !== subjectId || localLoadVersion !== version) return
+  if (
+    isComponentUnmounted
+    || accountKey() !== identity
+    || authStore.loginGeneration !== generation
+    || props.subjectId !== subjectId
+    || localLoadVersion !== version
+  ) return
   unsyncedIds.value = [...new Set(unresolved.filter((mutation) => active.has(mutation.resourceId)).map((mutation) => mutation.resourceId))]
 }
 
 async function refresh(): Promise<void> {
   const subjectId = props.subjectId
   const identity = accountKey()
+  const generation = authStore.loginGeneration
   const version = ++localLoadVersion
   localBlocksLoadFailure.value = null
-  const isCurrentLoad = () => !isComponentUnmounted && localLoadVersion === version && props.subjectId === subjectId && accountKey() === identity
+  const isCurrentLoad = () => !isComponentUnmounted
+    && localLoadVersion === version
+    && props.subjectId === subjectId
+    && accountKey() === identity
+    && authStore.loginGeneration === generation
   const userId = authStore.user?.id
   const deviceId = authStore.serverDeviceId
   if (!userId || !deviceId || !authStore.isAuthenticated) {
@@ -882,7 +898,7 @@ async function refresh(): Promise<void> {
   localBlocks.value = blocks
   reviewStore.reconcileSubjectBlocks(subjectId, blocks.map((block) => block.id))
 
-  await checkUnsyncedBlocks(identity, subjectId, version).catch(() => {
+  await checkUnsyncedBlocks(identity, subjectId, version, generation).catch(() => {
     if (isCurrentLoad()) unsyncedIds.value = []
   })
   if (!isCurrentLoad()) return
@@ -892,39 +908,59 @@ async function refresh(): Promise<void> {
 }
 
 async function adoptCloudProgress(knowledgeBlockId: string): Promise<void> {
+  if (adoptingCloudIds.value.has(knowledgeBlockId)) return
   const subjectId = props.subjectId
   const identity = accountKey()
-  adoptingCloudFor.value = knowledgeBlockId
-  conflictAdoptionError.value = null
+  const generation = authStore.loginGeneration
+  const isCurrentAdoptScope = () => !isComponentUnmounted
+    && props.subjectId === subjectId
+    && accountKey() === identity
+    && authStore.loginGeneration === generation
+  const nextAdopting = new Set(adoptingCloudIds.value)
+  nextAdopting.add(knowledgeBlockId)
+  adoptingCloudIds.value = nextAdopting
+  const { [knowledgeBlockId]: _prevError, ...remainingErrors } = conflictAdoptionErrors.value
+  conflictAdoptionErrors.value = remainingErrors
   try {
     await reviewStore.adoptCloudReviewProgress(subjectId, knowledgeBlockId)
-    if (isComponentUnmounted || props.subjectId !== subjectId || accountKey() !== identity) return
+    if (!isCurrentAdoptScope()) return
     statsStore.invalidateSubjectStats(subjectId)
     await refresh()
   } catch (error) {
-    if (!isComponentUnmounted && props.subjectId === subjectId && accountKey() === identity) {
-      conflictAdoptionError.value = error instanceof Error ? error.message : '无法读取云端复习进度；本机记录仍已保留。'
+    if (isCurrentAdoptScope()) {
+      conflictAdoptionErrors.value = {
+        ...conflictAdoptionErrors.value,
+        [knowledgeBlockId]: error instanceof Error ? error.message : '无法读取云端复习进度；本机记录仍已保留。',
+      }
     }
   } finally {
-    if (adoptingCloudFor.value === knowledgeBlockId) adoptingCloudFor.value = null
+    const next = new Set(adoptingCloudIds.value)
+    next.delete(knowledgeBlockId)
+    adoptingCloudIds.value = next
   }
 }
 
 async function syncPendingBlocks(): Promise<void> {
   const identity = accountKey()
+  const generation = authStore.loginGeneration
   const subjectId = props.subjectId
   const version = ++syncPendingGeneration
+  const isCurrentSync = () => !isComponentUnmounted
+    && accountKey() === identity
+    && authStore.loginGeneration === generation
+    && props.subjectId === subjectId
+    && version === syncPendingGeneration
   syncingPending.value = true
   syncError.value = null
   try {
     await syncStore.flushNow(['core', 'review'])
-    if (isComponentUnmounted || accountKey() !== identity || props.subjectId !== subjectId || version !== syncPendingGeneration) return
+    if (!isCurrentSync()) return
     statsStore.invalidateSubjectStats(subjectId)
     await refresh()
-    if (isComponentUnmounted || accountKey() !== identity || props.subjectId !== subjectId || version !== syncPendingGeneration) return
+    if (!isCurrentSync()) return
     if (unsyncedIds.value.length) syncError.value = '仍有知识块未同步，请检查同步状态后重试。'
   } catch (error) {
-    if (!isComponentUnmounted && accountKey() === identity && props.subjectId === subjectId && version === syncPendingGeneration) {
+    if (isCurrentSync()) {
       syncError.value = error instanceof Error ? error.message : '同步失败，请重试。'
     }
   } finally {
@@ -1042,6 +1078,7 @@ async function startReviewing(): Promise<void> {
 function onPanelLearnClick(e?: MouseEvent): void {
   if (e && (e.target as HTMLElement)?.closest('.subject-review__action-btn')) return
   if (e && (e.target as HTMLElement)?.closest('.subject-review__group-size')) return
+  if (!canStartLearning.value) return
   void startLearning()
 }
 
@@ -1061,6 +1098,7 @@ function elapsedSeconds(): number {
 async function withCurrentContentHash<T>(action: (contentHash: string) => Promise<T> | T | void): Promise<void> {
   const subjectId = props.subjectId
   const identity = accountKey()
+  const generation = authStore.loginGeneration
   const activeRound = round.value
   const block = currentBlock.value
   const content = block?.content
@@ -1077,15 +1115,18 @@ async function withCurrentContentHash<T>(action: (contentHash: string) => Promis
     const contentHash = await sha256Hex(content)
     const latestRound = round.value
     const latestBlock = currentBlock.value
-    if (accountKey() !== identity || props.subjectId !== subjectId || latestRound?.roundId !== roundId
+    if (isComponentUnmounted || accountKey() !== identity || authStore.loginGeneration !== generation
+      || props.subjectId !== subjectId || latestRound?.roundId !== roundId
       || latestRound.currentKnowledgeBlockId !== blockId || latestRound.phase !== phase
       || latestBlock?.version !== blockVersion || latestBlock.content !== content) return
     const result = await action(contentHash)
-    if (result !== undefined && props.subjectId === subjectId && accountKey() === identity) {
+    if (result !== undefined && !isComponentUnmounted && props.subjectId === subjectId
+      && accountKey() === identity && authStore.loginGeneration === generation) {
       statsStore.invalidateSubjectStats(subjectId)
     }
   } catch (error) {
-    if (props.subjectId === subjectId && accountKey() === identity && round.value?.roundId === roundId) {
+    if (!isComponentUnmounted && props.subjectId === subjectId && accountKey() === identity
+      && authStore.loginGeneration === generation && round.value?.roundId === roundId) {
       localActionError.value = error instanceof Error ? error.message : '操作未能确认，请原样重试。'
     }
   } finally {
@@ -1215,8 +1256,8 @@ watch(() => props.subjectId, () => {
   syncPendingGeneration += 1
   syncingPending.value = false
   syncError.value = null
-  conflictAdoptionError.value = null
-  adoptingCloudFor.value = null
+  conflictAdoptionErrors.value = {}
+  adoptingCloudIds.value = new Set()
   localLoadVersion += 1
   localBlocks.value = []
   localBlocksLoadedScope.value = null
@@ -1236,12 +1277,12 @@ watch(
   { immediate: true, flush: 'sync' }
 )
 
-watch(accountKey, () => {
+watch([accountKey, () => authStore.loginGeneration], () => {
   syncPendingGeneration += 1
   syncingPending.value = false
   syncError.value = null
-  conflictAdoptionError.value = null
-  adoptingCloudFor.value = null
+  conflictAdoptionErrors.value = {}
+  adoptingCloudIds.value = new Set()
   localLoadVersion += 1
   localBlocks.value = []
   localBlocksLoadedScope.value = null
@@ -1353,6 +1394,12 @@ onMounted(() => {
     if (change.subjectId && change.subjectId !== props.subjectId) return
     if (change.resourceTypes.has('REVIEW_STATE')) {
       statsStore.invalidateSubjectStats(props.subjectId)
+    }
+    if (change.origin === 'review') {
+      if (change.resourceTypes.has('REVIEW_STATE')) {
+        void reviewStore.loadSubjectStates(props.subjectId).catch(() => undefined)
+      }
+      return
     }
     if (change.resourceTypes.has('KNOWLEDGE_BLOCK') || change.resourceTypes.has('SOURCE')
       || change.resourceTypes.has('SUBJECT') || change.resourceTypes.has('REVIEW_STATE')) {

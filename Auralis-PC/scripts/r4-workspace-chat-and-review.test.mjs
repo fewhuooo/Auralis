@@ -59,6 +59,8 @@ function hostNode(type, text = '') {
     style: {},
     children: [],
     parent: null,
+    offsetHeight: 0,
+    get ownerDocument() { return globalThis.document },
     get parentNode() { return this.parent },
     get childNodes() { return this.children },
     get firstChild() { return this.children[0] ?? null },
@@ -232,6 +234,7 @@ const { SyncScopeChangedError } = await import('../src/api/request.ts')
 const request = (await import('../src/api/request.ts')).default
 const { getLocalRepository, getScopedSqlDatabase, localDb } = await import('../src/services/localDb.ts')
 const { LocalReviewService } = await import('../src/services/localReviewService.ts')
+const { publishProjectionChange } = await import('../src/services/localProjectionEvents.ts')
 
 const SubjectReviewPane = (await import('../src/components/subject/SubjectReviewPane.vue')).default
 const WorkspaceNoteEditor = (await import('../src/components/subject/WorkspaceNoteEditor.vue')).default
@@ -1172,4 +1175,194 @@ test('WorkspaceNoteEditor protects A -> AB -> A edits against save echo, ignores
   assert.equal(draft?.contentMarkdown, 'A')
   await settleVue()
   assert.match(collectText(findElementByClass(root, 'note-save-status')), /未保存/)
+})
+
+test('WorkspaceNoteEditor clears pending save marker after failed save so reverting to baseline restores 已保存', async () => {
+  const { reactive } = await import('vue')
+  const state = reactive({
+    note: {
+      id: 'note-fail-revert',
+      subjectId: 'sub-1',
+      noteKind: 'STANDALONE',
+      title: '初始标题',
+      contentMarkdown: '基线内容',
+      version: 1,
+      sync_status: 'synced',
+    },
+    isSaving: false,
+  })
+  const Wrapper = defineComponent({
+    setup() {
+      return () => h(WorkspaceNoteEditor, {
+        note: state.note,
+        isSaving: state.isSaving,
+        onSave: () => {},
+      })
+    },
+  })
+  const { root } = mountComponent(Wrapper, {})
+  await settleVue()
+
+  const textarea = findElementByClass(root, 'note-markdown-textarea')
+  textarea.value = '临时修改'
+  textarea.dispatchEvent({ type: 'input', target: textarea })
+  await settleVue()
+
+  state.isSaving = true
+  await findButton(root, '保存').props.onClick()
+  await settleVue()
+  assert.match(collectText(findElementByClass(root, 'note-save-status')), /保存中…/)
+
+  // Save fails (isSaving returns false without updating props.note) -> stays dirty while draft differs
+  state.isSaving = false
+  await settleVue()
+  assert.match(collectText(findElementByClass(root, 'note-save-status')), /未保存/)
+
+  // Reverting draft to baseline must now cleanly restore 已保存
+  textarea.value = '基线内容'
+  textarea.dispatchEvent({ type: 'input', target: textarea })
+  await settleVue()
+  assert.match(collectText(findElementByClass(root, 'note-save-status')), /已保存/)
+})
+
+test('SubjectReviewPane skips local rescan on origin=review and isolates per-card cloud conflict adoption', async () => {
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { onLine: false, locks: nativeLocks } })
+  const { pinia, authStore } = setupAuth('review-isolation-user')
+  const reviewStore = useReviewStore()
+  const subjectId = `sub-iso-${Date.now()}`
+  const blockA = `kb-iso-a-${Date.now()}`
+  const blockB = `kb-iso-b-${Date.now()}`
+
+  await seedDueReviewBlock(authStore, reviewStore, subjectId, blockA)
+  await seedDueReviewBlock(authStore, reviewStore, subjectId, blockB)
+  await reviewStore.loadSubjectStates(subjectId)
+
+  const repo = await getLocalRepository(authStore.user.id, authStore.serverDeviceId)
+  const originalList = repo.list.bind(repo)
+  const originalAdopt = reviewStore.adoptCloudReviewProgress
+  const originalLoadConflicts = reviewStore.loadSubjectReviewConflicts
+  let knowledgeListReads = 0
+  repo.list = async (resourceType, ...args) => {
+    if (resourceType === 'KNOWLEDGE_BLOCK') knowledgeListReads += 1
+    return originalList(resourceType, ...args)
+  }
+  reviewStore.loadSubjectReviewConflicts = async () => []
+
+  const adoptResolvers = new Map()
+  reviewStore.adoptCloudReviewProgress = async (_subjId, blockId) => new Promise((resolve, reject) => {
+    adoptResolvers.set(blockId, { resolve, reject })
+  })
+
+  try {
+    const { root } = mountComponent(SubjectReviewPane, { subjectId }, pinia)
+    await waitFor(
+      () => reviewStore.isSubjectStatesLoaded(subjectId)
+        && knowledgeListReads >= 1
+        && collectText(root).includes('共 2 个知识块'),
+      'initial review pane load must scan local blocks once and render them',
+    )
+
+    const readsAfterMount = knowledgeListReads
+    publishProjectionChange({ resourceTypes: new Set(['REVIEW_STATE']), origin: 'review', subjectId })
+    await settleVue()
+    assert.equal(knowledgeListReads, readsAfterMount, 'origin=review must not trigger redundant local block rescan')
+
+    publishProjectionChange({ resourceTypes: new Set(['REVIEW_STATE']), origin: 'sync', subjectId })
+    await waitFor(
+      () => knowledgeListReads > readsAfterMount && collectText(root).includes('共 2 个知识块'),
+      'origin=sync must still refresh local blocks',
+    )
+
+    const collectAdoptButtons = (node, acc = []) => {
+      if (node.type === 'button' && collectText(node).includes('云端进度')) acc.push(node)
+      for (const child of node.children) collectAdoptButtons(child, acc)
+      return acc
+    }
+    // Populate two conflict cards simultaneously and adopt both in parallel
+    reviewStore.reviewConflictsBySubjectId[subjectId] = [blockA, blockB]
+    await waitFor(() => collectAdoptButtons(root).length === 2, 'conflict cards must render two adopt buttons')
+    const buttonsBefore = collectAdoptButtons(root)
+
+    // Trigger blockA only -> blockB stays enabled
+    const pendingA = buttonsBefore[0].props.onClick()
+    await settleVue()
+    const buttonsDuringA = collectAdoptButtons(root)
+    assert.equal(Boolean(buttonsDuringA[0].props.disabled), true)
+    assert.equal(Boolean(buttonsDuringA[1].props.disabled), false)
+
+    // Trigger blockB concurrently, then fail both with distinct error messages
+    const pendingB = buttonsDuringA[1].props.onClick()
+    await settleVue()
+    adoptResolvers.get(blockA)?.reject(new Error('CLOUD_A_ERR'))
+    adoptResolvers.get(blockB)?.reject(new Error('CLOUD_B_ERR'))
+    await Promise.all([pendingA, pendingB])
+    await settleVue()
+
+    const text = collectText(root)
+    assert.match(text, /CLOUD_A_ERR/)
+    assert.match(text, /CLOUD_B_ERR/)
+  } finally {
+    repo.list = originalList
+    reviewStore.adoptCloudReviewProgress = originalAdopt
+    reviewStore.loadSubjectReviewConflicts = originalLoadConflicts
+  }
+})
+
+test('WorkspaceKnowledgeBlockDialog resets preview toggle on close and blocks delete while isSaving is true', async () => {
+  const { reactive } = await import('vue')
+  let confirmCalls = 0
+  ElMessageBox.confirm = async () => {
+    confirmCalls += 1
+    return 'confirm'
+  }
+  const deletedEvents = []
+  const state = reactive({
+    modelValue: true,
+    mode: 'edit',
+    isSaving: false,
+    block: {
+      id: 'kb-guard',
+      version: 2,
+      title: '测试知识块',
+      content: '**加粗正文**',
+    },
+  })
+  const Wrapper = defineComponent({
+    setup() {
+      return () => h(WorkspaceKnowledgeBlockDialog, {
+        modelValue: state.modelValue,
+        mode: state.mode,
+        isSaving: state.isSaving,
+        block: state.block,
+        editBaseline: state.block,
+        'onUpdate:modelValue': (val) => { state.modelValue = val },
+        'onUpdate:mode': (m) => { state.mode = m },
+        onDelete: (id, version) => deletedEvents.push({ id, version }),
+      })
+    },
+  })
+  mountComponent(Wrapper, {})
+  await settleVue()
+
+  // Switch to render preview inside edit mode
+  await findButton(teleportHost, '实时预览').props.onClick()
+  await settleVue()
+  assert.ok(findElementByClass(teleportHost, 'edit-rendered-card'))
+
+  // Closing and reopening must reset isRenderView back to textarea mode
+  state.modelValue = false
+  await settleVue()
+  state.modelValue = true
+  await settleVue()
+  assert.ok(findElementByClass(teleportHost, 'modal-form-textarea'))
+
+  // In view mode while isSaving=true, delete button is disabled and handler ignores clicks
+  state.mode = 'view'
+  state.isSaving = true
+  await settleVue()
+  const deleteBtn = findButton(teleportHost, '删除')
+  assert.equal(Boolean(deleteBtn.props.disabled), true)
+  await deleteBtn.props.onClick()
+  assert.equal(confirmCalls, 0)
+  assert.deepEqual(deletedEvents, [])
 })
