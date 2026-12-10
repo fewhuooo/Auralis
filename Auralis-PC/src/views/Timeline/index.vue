@@ -46,6 +46,7 @@ import {
 import {
   comparePendingTasks,
   isCompletedTask,
+  isOverdueTask,
   isScheduledCompletionLocked,
   isScheduledIntervalEnded,
   isScheduledTaskPast,
@@ -548,8 +549,13 @@ function openCreatePopover(prefill?: {
   durationMin?: number
   anchorEl?: HTMLElement | null
   placement?: 'right' | 'left'
+  toggleIfOpen?: boolean
 }): void {
   if (isPopoverBusy.value) return
+  if (prefill?.toggleIfOpen && popoverVisible.value && popoverMode.value === 'create') {
+    popoverVisible.value = false
+    return
+  }
   getLiveNow()
   popoverMode.value = 'create'
   popoverTask.value = null
@@ -680,6 +686,11 @@ async function handleQuickAdd(): Promise<void> {
       isQuickAdding.value = false
     }
   }
+}
+
+function handleQuickAddKeydown(event: KeyboardEvent): void {
+  if (event.isComposing || event.keyCode === 229) return
+  void handleQuickAdd()
 }
 
 const handleCreateTask = async (taskData: {
@@ -833,7 +844,8 @@ async function handleDeleteTask(task: Task): Promise<void> {
 }
 
 function handleStartPomodoro(task: Task): void {
-  if (isPopoverBusy.value || isCompletedTask(task) || task.status === 'cancelled') return
+  const liveNow = getLiveNow()
+  if (isPopoverBusy.value || isCompletedTask(task) || task.status === 'cancelled' || isOverdueTask(task, liveNow)) return
   popoverVisible.value = false
   void router.push({ path: '/pomodoro', query: { taskId: task.id } })
 }
@@ -1247,7 +1259,7 @@ function handleGlobalMouseMove(event: MouseEvent): void {
       startMin: action.originStartMin,
       endMin: snappedEnd,
       title: action.task?.title ?? '',
-      isBlocked: Number.isFinite(candidateEndMs) && candidateEndMs < liveNow.getTime(),
+      isBlocked: Number.isFinite(candidateEndMs) && candidateEndMs <= liveNow.getTime(),
     }
     return
   }
@@ -1327,7 +1339,14 @@ function handleGlobalMouseUp(): void {
       && action.previewEndMin === action.originEndMin)
   if (unchanged) return
 
-  if (currentGhost?.isBlocked) {
+  const isTargetInPastNow = action.mode === 'resize-bottom'
+    ? (() => {
+        const candidateEndMs = Date.parse(localIsoFromDateAndMinutes(action.originDateKey, action.previewEndMin))
+        return Number.isFinite(candidateEndMs) && candidateEndMs <= liveNow.getTime()
+      })()
+    : isCandidateStartInPast(action.activeDateKey, action.previewStartMin, liveNow)
+
+  if (currentGhost?.isBlocked || isTargetInPastNow) {
     notifyPastTimeBlocked()
     return
   }
@@ -1401,6 +1420,9 @@ onMounted(() => {
     }
   })
   void ensureTimelineTasksLoaded()
+  if (subjectStore.subjects.length === 0) {
+    void subjectStore.loadSubjects?.().catch(() => undefined)
+  }
   void nextTick(() => scrollGridNearCurrentTime())
 })
 
@@ -1445,7 +1467,7 @@ onBeforeUnmount(() => {
             class="quick-add-input"
             :placeholder="t({ 'zh-CN': '添加待办，Enter 创建…', en: 'Quick task, press Enter…', ja: 'タスクを追加 (Enter)…' })"
             :disabled="isQuickAdding"
-            @keyup.enter="handleQuickAdd"
+            @keydown.enter="handleQuickAddKeydown"
           />
         </div>
 
@@ -1493,7 +1515,12 @@ onBeforeUnmount(() => {
               <button
                 type="button"
                 class="pending-icon-btn is-focus"
-                :title="t({ 'zh-CN': '开始番茄专注', en: 'Start Pomodoro', ja: '集中を開始' })"
+                :disabled="isCompletedTask(task) || task.status === 'cancelled' || isOverdueTask(task, currentNow)"
+                :title="isCompletedTask(task)
+                  ? t({ 'zh-CN': '已完成任务不可专注', en: 'Completed task cannot be focused', ja: '完了済みタスクは集中開始できません' })
+                  : isOverdueTask(task, currentNow)
+                    ? t({ 'zh-CN': '已逾期任务不可专注', en: 'Overdue task cannot be focused', ja: '期限切れタスクは集中開始できません' })
+                    : t({ 'zh-CN': '开始番茄专注', en: 'Start Pomodoro', ja: '集中を開始' })"
                 @click="handleStartPomodoro(task)"
               >
                 <IconPlayerPlay :size="13" />
@@ -1549,7 +1576,8 @@ onBeforeUnmount(() => {
           <button
             type="button"
             class="new-event-btn"
-            @click="openCreatePopover({ anchorEl: $event.currentTarget as HTMLElement, placement: 'left' })"
+            data-timeline-popover-trigger
+            @click="openCreatePopover({ anchorEl: $event.currentTarget as HTMLElement, placement: 'left', toggleIfOpen: true })"
           >
             <IconPlus :size="15" />
             <span>{{ t({ 'zh-CN': '新建', en: 'New Event', ja: '新規予定' }) }}</span>

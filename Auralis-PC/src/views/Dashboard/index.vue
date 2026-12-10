@@ -79,7 +79,7 @@
               <IconPlus :size="14" :stroke-width="2" />
               <span>{{ t({ 'zh-CN': '导入资料', en: 'Import file', ja: '資料を取り込む' }) }}</span>
             </button>
-            <button type="button" class="zen-quick-btn" @click="openCreateTaskDialog">
+            <button type="button" class="zen-quick-btn" data-timeline-popover-trigger @click="openCreateTaskDialog">
               <IconPlus :size="14" :stroke-width="1.9" />
               <span>{{ t({ 'zh-CN': '速记待办', en: 'Quick to-do', ja: 'タスクを追加' }) }}</span>
             </button>
@@ -453,6 +453,7 @@
                 <button
                   type="button"
                   class="zen-panel-icon-btn"
+                  data-timeline-popover-trigger
                   :title="t({ 'zh-CN': '速记待办', en: 'Quick to-do', ja: 'タスクを追加' })"
                   :aria-label="t({ 'zh-CN': '速记待办', en: 'Quick to-do', ja: 'タスクを追加' })"
                   @click="openCreateTaskDialog"
@@ -506,13 +507,17 @@
                   <button
                     type="button"
                     class="task-icon-btn is-focus"
-                    :disabled="isCompletedTask(task)"
+                    :disabled="isFocusBlockedTask(task)"
                     :title="isCompletedTask(task)
                       ? t({ 'zh-CN': '已完成任务不可专注', en: 'Completed task cannot be focused', ja: '完了済みタスクは集中開始できません' })
-                      : t({ 'zh-CN': '立即专注该任务', en: 'Focus on this task', ja: 'このタスクで集中' })"
+                      : isTaskOverdue(task)
+                        ? t({ 'zh-CN': '已逾期任务不可专注', en: 'Overdue task cannot be focused', ja: '期限切れタスクは集中開始できません' })
+                        : t({ 'zh-CN': '立即专注该任务', en: 'Focus on this task', ja: 'このタスクで集中' })"
                     :aria-label="isCompletedTask(task)
                       ? t({ 'zh-CN': '已完成任务不可专注', en: 'Completed task cannot be focused', ja: '完了済みタスクは集中開始できません' })
-                      : t({ 'zh-CN': '立即专注该任务', en: 'Focus on this task', ja: 'このタスクで集中' })"
+                      : isTaskOverdue(task)
+                        ? t({ 'zh-CN': '已逾期任务不可专注', en: 'Overdue task cannot be focused', ja: '期限切れタスクは集中開始できません' })
+                        : t({ 'zh-CN': '立即专注该任务', en: 'Focus on this task', ja: 'このタスクで集中' })"
                     @click.stop="startFocusForTask(task)"
                   >
                     <IconPlayerPlay :size="12" :stroke-width="2.1" />
@@ -633,6 +638,7 @@ import type { SubjectDueSummaryCounts } from '@/services/localReviewService'
 import {
   isCompletedScheduledTask,
   isCompletedTask,
+  isOverdueTask,
   isScheduledCompletionLocked,
   isScheduledIntervalEnded,
   isScheduledTaskPast,
@@ -640,6 +646,7 @@ import {
   parseDueTimestamp,
 } from '@/services/taskViewRules'
 import {
+  MIN_TASK_DURATION_MINUTES,
   dateKeyFromLocalDate,
   findOverlappingActiveTasks,
   formatMinutesAsClock,
@@ -689,6 +696,8 @@ const pomodoroStore = usePomodoroStore()
 const assetStore = useAssetStore()
 
 const isInitialLoading = ref(false)
+let isDashboardMounted = false
+let isDashboardUnmounted = false
 
 const dashboardViewMode = ref<'month' | 'day'>('month')
 const scheduleMonthAnchor = ref<Date>(new Date(taskStore.currentNow.getTime()))
@@ -818,7 +827,7 @@ const formatTaskTimeRange = (task: Task): string => {
   if (task.scheduledAt) {
     const start = new Date(task.scheduledAt)
     if (!Number.isNaN(start.getTime())) {
-      const duration = Math.max(15, task.durationMinutes || 30)
+      const duration = Math.max(MIN_TASK_DURATION_MINUTES, task.durationMinutes || 30)
       const startMins = start.getHours() * 60 + start.getMinutes()
       const endMins = Math.min(24 * 60, startMins + duration)
       return `${formatMinutesAsClock(startMins)}–${formatMinutesAsClock(endMins)}`
@@ -1095,14 +1104,14 @@ const loadDueReviewsSummary = async (): Promise<void> => {
   isLoadingDueReviews.value = true
   try {
     const summary = await reviewStore.loadAllSubjectsDueSummary()
-    if (loginGeneration !== authStore.loginGeneration || requestGen !== reviewSummaryGeneration) return
+    if (isDashboardUnmounted || loginGeneration !== authStore.loginGeneration || requestGen !== reviewSummaryGeneration) return
     dueSummaryBySubjectId.value = summary
   } catch (error) {
-    if (loginGeneration === authStore.loginGeneration && requestGen === reviewSummaryGeneration) {
+    if (!isDashboardUnmounted && loginGeneration === authStore.loginGeneration && requestGen === reviewSummaryGeneration) {
       console.warn('[Dashboard] Failed to load due reviews summary', error)
     }
   } finally {
-    if (loginGeneration === authStore.loginGeneration && requestGen === reviewSummaryGeneration) {
+    if (!isDashboardUnmounted && loginGeneration === authStore.loginGeneration && requestGen === reviewSummaryGeneration) {
       isLoadingDueReviews.value = false
     }
   }
@@ -1201,19 +1210,27 @@ const fileImportModalTitle = computed(() => {
   return t({ 'zh-CN': '导入学习资料', en: 'Import study file', ja: '資料を取り込む' })
 })
 
+const resetPageDragDepth = () => {
+  pageDragDepth.value = 0
+}
+
+watch(showFileImportModal, (open) => {
+  if (open) resetPageDragDepth()
+})
+
 const hasDraggedFiles = (event: DragEvent): boolean => {
   const types = event.dataTransfer?.types
   return Boolean(types && Array.from(types).includes('Files'))
 }
 
 const handlePageDragEnter = (event: DragEvent) => {
-  if (!hasDraggedFiles(event)) return
+  if (showFileImportModal.value || isImportingFile.value || !hasDraggedFiles(event)) return
   event.preventDefault()
   pageDragDepth.value += 1
 }
 
 const handlePageDragOver = (event: DragEvent) => {
-  if (!hasDraggedFiles(event)) return
+  if (showFileImportModal.value || isImportingFile.value || !hasDraggedFiles(event)) return
   event.preventDefault()
   if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy'
 }
@@ -1449,11 +1466,20 @@ const handleImportFileSubmit = async (payload: { file: File; name: string; subje
 }
 
 // ===== Task Helpers, Create, Edit, Delete & Pomodoro Launch =====
-const isTaskOverdue = (task: Task): boolean => {
-  if (!task.dueAt) return false
-  const due = parseDueTimestamp(task.dueAt)
-  return Number.isFinite(due) && due < taskStore.currentNow.getTime()
+const getLiveNow = (): Date => {
+  const synced = taskStore.syncCurrentNow?.()
+  return synced && typeof synced.getTime === 'function' ? synced : (taskStore.currentNow ?? new Date())
 }
+
+const isTaskOverdue = (task: Task): boolean => {
+  if (!task.dueAt || isCompletedTask(task) || task.status === 'cancelled') return false
+  const due = parseDueTimestamp(task.dueAt)
+  return Number.isFinite(due) && due <= taskStore.currentNow.getTime()
+}
+
+const isFocusBlockedTask = (task: Task): boolean => (
+  isCompletedTask(task) || task.status === 'cancelled' || isOverdueTask(task, taskStore.currentNow)
+)
 
 const formatTaskDue = (dueAt?: string): string => {
   if (!dueAt) return ''
@@ -1498,8 +1524,21 @@ const resolveTaskSubjectName = (task?: Task | null): string => {
 
 const activePopoverTask = computed(() => {
   const id = editingTask.value?.id
-  if (!id) return editingTask.value
-  return allTasks.value.find((candidate) => candidate.id === id) ?? editingTask.value
+  if (!id) return null
+  return allTasks.value.find((candidate) => candidate.id === id && !candidate.deletedAt) ?? null
+})
+
+watch(taskPopoverVisible, (visible) => {
+  if (!visible) {
+    editingTask.value = null
+  }
+})
+
+watch([activePopoverTask, taskPopoverVisible], ([task, visible]) => {
+  if (visible && taskPopoverMode.value === 'edit' && !task) {
+    taskPopoverVisible.value = false
+    editingTask.value = null
+  }
 })
 
 const resolvePopoverAnchor = (event?: Event): PopoverAnchor | null => {
@@ -1517,6 +1556,10 @@ const resolvePopoverAnchor = (event?: Event): PopoverAnchor | null => {
 
 const openCreateTaskDialog = (event?: Event) => {
   if (taskPopoverVisible.value && isTaskPopoverBusy.value) return
+  if (taskPopoverVisible.value && taskPopoverMode.value === 'create') {
+    taskPopoverVisible.value = false
+    return
+  }
   editingTask.value = null
   taskPopoverMode.value = 'create'
   taskPopoverDefaultScheduled.value = false
@@ -1582,7 +1625,7 @@ const handleSavePopover = async (payload: PopoverSavePayload) => {
         durationMinutes: payload.durationMinutes,
         dueAt: payload.dueAt ?? undefined,
       })
-      if (loginGeneration !== authStore.loginGeneration) return
+      if (isDashboardUnmounted || loginGeneration !== authStore.loginGeneration || seq !== savePopoverSeq) return
       taskPopoverVisible.value = false
       ElNotification({
         title: t({ 'zh-CN': '🎯 任务已创建', en: '🎯 Task created', ja: '🎯 タスクを作成しました' }),
@@ -1609,7 +1652,7 @@ const handleSavePopover = async (payload: PopoverSavePayload) => {
           }
         : {}),
     })
-    if (loginGeneration !== authStore.loginGeneration) return
+    if (isDashboardUnmounted || loginGeneration !== authStore.loginGeneration || seq !== savePopoverSeq) return
     taskPopoverVisible.value = false
     editingTask.value = null
     ElNotification({
@@ -1620,7 +1663,7 @@ const handleSavePopover = async (payload: PopoverSavePayload) => {
       duration: 2200,
     })
   } catch (error: unknown) {
-    if (loginGeneration !== authStore.loginGeneration) return
+    if (isDashboardUnmounted || loginGeneration !== authStore.loginGeneration || seq !== savePopoverSeq) return
     console.error('保存任务失败', error)
     ElNotification({
       title: t({ 'zh-CN': '保存失败', en: 'Save failed', ja: '保存に失敗しました' }),
@@ -1629,7 +1672,7 @@ const handleSavePopover = async (payload: PopoverSavePayload) => {
       position: 'top-right',
     })
   } finally {
-    if (loginGeneration === authStore.loginGeneration && seq === savePopoverSeq) {
+    if (!isDashboardUnmounted && loginGeneration === authStore.loginGeneration && seq === savePopoverSeq) {
       isSavingTaskPopover.value = false
     }
   }
@@ -1667,7 +1710,7 @@ const overlappingDayTaskIds = computed(() => {
     const overlaps = findOverlappingActiveTasks(
       active,
       task.scheduledAt!,
-      Math.max(15, task.durationMinutes || 30),
+      Math.max(MIN_TASK_DURATION_MINUTES, task.durationMinutes || 30),
       task.id,
     )
     if (overlaps.length > 0) ids.add(task.id)
@@ -1692,7 +1735,7 @@ const handlePopoverUnscheduleTask = async (task: Task) => {
   unschedulingTaskIds.value.add(task.id)
   try {
     await taskStore.unscheduleTask(task.id)
-    if (loginGeneration !== authStore.loginGeneration) return
+    if (isDashboardUnmounted || loginGeneration !== authStore.loginGeneration) return
     if (editingTask.value?.id === task.id) {
       taskPopoverVisible.value = false
       editingTask.value = null
@@ -1704,7 +1747,7 @@ const handlePopoverUnscheduleTask = async (task: Task) => {
       duration: 2000,
     })
   } catch (error: unknown) {
-    if (loginGeneration !== authStore.loginGeneration) return
+    if (isDashboardUnmounted || loginGeneration !== authStore.loginGeneration) return
     ElNotification({
       title: t({ 'zh-CN': '移回待办失败', en: 'Unschedule failed', ja: '未配置への移動失敗' }),
       message: error instanceof Error ? error.message : t({ 'zh-CN': '无法移回待办，请重试', en: 'Could not unschedule task. Try again.', ja: '未配置へ戻せませんでした。もう一度お試しください。' }),
@@ -1712,7 +1755,7 @@ const handlePopoverUnscheduleTask = async (task: Task) => {
       position: 'top-right',
     })
   } finally {
-    if (loginGeneration === authStore.loginGeneration) {
+    if (!isDashboardUnmounted && loginGeneration === authStore.loginGeneration) {
       unschedulingTaskIds.value.delete(task.id)
     }
   }
@@ -1724,7 +1767,7 @@ const handlePopoverDeleteTask = async (task: Task) => {
   deletingTaskIds.value.add(task.id)
   try {
     await taskStore.deleteTask(task.id)
-    if (loginGeneration !== authStore.loginGeneration) return
+    if (isDashboardUnmounted || loginGeneration !== authStore.loginGeneration) return
     sessionCompletedTaskIds.value.delete(task.id)
     if (editingTask.value?.id === task.id) {
       taskPopoverVisible.value = false
@@ -1737,7 +1780,7 @@ const handlePopoverDeleteTask = async (task: Task) => {
       duration: 2000,
     })
   } catch (error: unknown) {
-    if (loginGeneration !== authStore.loginGeneration) return
+    if (isDashboardUnmounted || loginGeneration !== authStore.loginGeneration) return
     ElNotification({
       title: t({ 'zh-CN': '删除任务失败', en: 'Could not delete task', ja: 'タスクを削除できませんでした' }),
       message: error instanceof Error ? error.message : t({ 'zh-CN': '任务删除失败，请重试', en: 'Could not delete task. Try again.', ja: 'タスクを削除できませんでした。もう一度お試しください。' }),
@@ -1745,7 +1788,7 @@ const handlePopoverDeleteTask = async (task: Task) => {
       position: 'top-right',
     })
   } finally {
-    if (loginGeneration === authStore.loginGeneration) {
+    if (!isDashboardUnmounted && loginGeneration === authStore.loginGeneration) {
       deletingTaskIds.value.delete(task.id)
     }
   }
@@ -1765,10 +1808,14 @@ const handleDeleteTask = async (task: Task) => {
         type: 'warning',
       },
     )
-    if (loginGeneration !== authStore.loginGeneration) return
+    if (isDashboardUnmounted || loginGeneration !== authStore.loginGeneration) return
     await taskStore.deleteTask(task.id)
-    if (loginGeneration !== authStore.loginGeneration) return
+    if (isDashboardUnmounted || loginGeneration !== authStore.loginGeneration) return
     sessionCompletedTaskIds.value.delete(task.id)
+    if (editingTask.value?.id === task.id) {
+      taskPopoverVisible.value = false
+      editingTask.value = null
+    }
     ElNotification({
       title: t({ 'zh-CN': '任务已删除', en: 'Task deleted', ja: 'タスクを削除しました' }),
       type: 'success',
@@ -1776,7 +1823,7 @@ const handleDeleteTask = async (task: Task) => {
       duration: 2000,
     })
   } catch (error: unknown) {
-    if (loginGeneration !== authStore.loginGeneration || error === 'cancel' || error === 'close') return
+    if (isDashboardUnmounted || loginGeneration !== authStore.loginGeneration || error === 'cancel' || error === 'close') return
     console.error('删除任务失败', error)
     ElNotification({
       title: t({ 'zh-CN': '删除任务失败', en: 'Could not delete task', ja: 'タスクを削除できませんでした' }),
@@ -1785,14 +1832,15 @@ const handleDeleteTask = async (task: Task) => {
       position: 'top-right',
     })
   } finally {
-    if (loginGeneration === authStore.loginGeneration) {
+    if (!isDashboardUnmounted && loginGeneration === authStore.loginGeneration) {
       deletingTaskIds.value.delete(task.id)
     }
   }
 }
 
 const startFocusForTask = (task: Task) => {
-  if (!task.id || isCompletedTask(task) || task.status === 'cancelled') return
+  const liveNow = getLiveNow()
+  if (!task.id || isCompletedTask(task) || task.status === 'cancelled' || isOverdueTask(task, liveNow)) return
   taskPopoverVisible.value = false
   void router.push({ path: '/pomodoro', query: { taskId: task.id } })
 }
@@ -1818,6 +1866,7 @@ let routeBlockIntentGeneration = 0
 watch(
   () => route.query.openBlock,
   async (value) => {
+    if (isDashboardUnmounted || route.path !== '/') return
     const blockId = typeof value === 'string' ? value.trim() : ''
     if (!blockId) return
     const generation = ++routeBlockIntentGeneration
@@ -1828,7 +1877,15 @@ watch(
       console.warn('[Dashboard] Could not load the requested knowledge block', error)
       return
     }
-    if (loginGeneration !== authStore.loginGeneration || generation !== routeBlockIntentGeneration || route.query.openBlock !== blockId) return
+    if (
+      isDashboardUnmounted
+      || route.path !== '/'
+      || loginGeneration !== authStore.loginGeneration
+      || generation !== routeBlockIntentGeneration
+      || route.query.openBlock !== blockId
+    ) {
+      return
+    }
     const block = recentBlocks.value.find((candidate) => candidate.id === blockId)
     if (block) openBlockDetail(block)
     const query = { ...route.query }
@@ -1852,6 +1909,8 @@ onUnmounted(() => {
   unsubscribeProjectionChange = null
   if (typeof window.removeEventListener === 'function') {
     window.removeEventListener('focus', handleWindowFocusDueRefresh)
+    window.removeEventListener('dragend', resetPageDragDepth)
+    window.removeEventListener('blur', resetPageDragDepth)
   }
   window.removeEventListener('open-block-detail', handleOpenBlockDetailEvent)
   window.removeEventListener(RECENT_LEARNING_EVENT, handleRecentLearningUpdated)
@@ -1890,7 +1949,7 @@ const toggleTaskCompletion = async (task: Task, event?: Event) => {
   try {
     await taskStore.updateTaskStatus(task.id, newStatus)
   } catch (error: unknown) {
-    if (loginGeneration !== authStore.loginGeneration) return
+    if (isDashboardUnmounted || loginGeneration !== authStore.loginGeneration) return
     console.error('更新任务状态失败', error)
     ElNotification({
       title: t({ 'zh-CN': '更新任务状态失败', en: 'Could not update task status', ja: 'タスクの状態を更新できませんでした' }),
@@ -1899,7 +1958,7 @@ const toggleTaskCompletion = async (task: Task, event?: Event) => {
       position: 'top-right'
     })
   } finally {
-    if (loginGeneration === authStore.loginGeneration) {
+    if (!isDashboardUnmounted && loginGeneration === authStore.loginGeneration) {
       const latestTask = allTasks.value.find((candidate) => candidate.id === task.id) ?? currentTask
       if (checkbox) {
         checkbox.checked = isTaskChecked(latestTask)
@@ -1944,32 +2003,36 @@ const hydrateDashboardData = async () => {
   }
 }
 
+const resetDashboardTransientState = () => {
+  dashboardHydrationGeneration += 1
+  routeBlockIntentGeneration += 1
+  savePopoverSeq += 1
+  isHydratingDashboard = false
+  reviewSummaryGeneration += 1
+  importAttemptGeneration += 1
+  dueSummaryBySubjectId.value = {}
+  showZeroDueSubjects.value = false
+  isLoadingDueReviews.value = false
+  pageDragDepth.value = 0
+  isSavingTaskPopover.value = false
+  taskPopoverVisible.value = false
+  editingTask.value = null
+  blockDialogVisible.value = false
+  selectedBlock.value = null
+  showFileImportModal.value = false
+  isImportingFile.value = false
+  resetImportQueueState()
+  savingTaskCompletions.value.clear()
+  deletingTaskIds.value.clear()
+  unschedulingTaskIds.value.clear()
+  sessionCompletedTaskIds.value.clear()
+  hideZenTooltip()
+}
+
 watch(
   () => authStore.loginGeneration,
   () => {
-    dashboardHydrationGeneration += 1
-    routeBlockIntentGeneration += 1
-    savePopoverSeq += 1
-    isHydratingDashboard = false
-    reviewSummaryGeneration += 1
-    importAttemptGeneration += 1
-    dueSummaryBySubjectId.value = {}
-    showZeroDueSubjects.value = false
-    isLoadingDueReviews.value = false
-    pageDragDepth.value = 0
-    isSavingTaskPopover.value = false
-    taskPopoverVisible.value = false
-    editingTask.value = null
-    blockDialogVisible.value = false
-    selectedBlock.value = null
-    showFileImportModal.value = false
-    isImportingFile.value = false
-    resetImportQueueState()
-    savingTaskCompletions.value.clear()
-    deletingTaskIds.value.clear()
-    unschedulingTaskIds.value.clear()
-    sessionCompletedTaskIds.value.clear()
-    hideZenTooltip()
+    resetDashboardTransientState()
     refreshRecentEntries()
   },
   { flush: 'sync' },
@@ -1994,8 +2057,6 @@ watch(
 
 let unsubscribeProjectionChange: (() => void) | null = null
 let dueReviewRefreshTimer: number | null = null
-let isDashboardMounted = false
-let isDashboardUnmounted = false
 
 const handleWindowFocusDueRefresh = () => {
   if (!isDashboardMounted || !authStore.isAuthenticated) return
@@ -2009,11 +2070,18 @@ onMounted(async () => {
   window.addEventListener(RECENT_LEARNING_EVENT, handleRecentLearningUpdated)
   if (typeof window.addEventListener === 'function') {
     window.addEventListener('focus', handleWindowFocusDueRefresh)
+    window.addEventListener('dragend', resetPageDragDepth)
+    window.addEventListener('blur', resetPageDragDepth)
   }
   if (typeof window.setInterval === 'function') {
     dueReviewRefreshTimer = window.setInterval(handleWindowFocusDueRefresh, 60_000)
   }
   unsubscribeProjectionChange = subscribeProjectionChange((change) => {
+    if (change.origin === 'reset') {
+      resetDashboardTransientState()
+      refreshRecentEntries()
+      return
+    }
     if (change.resourceTypes.has('REVIEW_STATE')) {
       void loadDueReviewsSummary()
     }

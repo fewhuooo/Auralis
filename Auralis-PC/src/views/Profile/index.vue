@@ -417,11 +417,11 @@
                 <div class="row-control byok-control-wrap">
                   <input
                     id="profile-ai-provider"
-                    v-model="customProvider"
+                    v-model.lazy="customProvider"
                     type="text"
                     class="settings-input byok-input"
                     :placeholder="t(profileMessages.providerPlaceholder)"
-                    :disabled="aiSettingsInitializing"
+                    :disabled="aiSettingsBusy"
                   />
                 </div>
               </div>
@@ -443,6 +443,7 @@
                     type="text"
                     class="settings-input byok-input"
                     :placeholder="baseUrlPlaceholder"
+                    :disabled="aiSettingsLoading"
                     aria-describedby="profile-ai-base-url-hint"
                   />
                 </div>
@@ -466,6 +467,7 @@
                       :type="showApiKey ? 'text' : 'password'"
                       class="settings-input byok-input byok-key-input"
                       :placeholder="t(currentProviderHasKey ? profileMessages.apiKeyConfiguredPlaceholder : profileMessages.apiKeyPlaceholder)"
+                      :disabled="aiSettingsLoading"
                       :aria-describedby="aiSettingsInitializing ? undefined : 'profile-ai-key-status'"
                       autocomplete="new-password"
                     />
@@ -498,6 +500,7 @@
                       type="text"
                       class="settings-input byok-input byok-model-input"
                       :placeholder="t(profileMessages.modelPlaceholder)"
+                      :disabled="aiSettingsLoading"
                     />
                     <button
                       type="button"
@@ -940,19 +943,19 @@ const handleAvatarFileSelected = async (event: Event) => {
 const resetAvatar = async () => {
   if (isAvatarBusy.value) return
   const generation = authStore.loginGeneration
-  try {
-    await ElMessageBox.confirm(t(profileMessages.confirmResetAvatar), t(profileMessages.resetAvatar), {
-      confirmButtonText: t(profileMessages.reset),
-      cancelButtonText: t(profileMessages.cancel),
-      type: 'warning',
-    })
-  } catch {
-    return
-  }
-  if (authStore.loginGeneration !== generation || isAvatarBusy.value) return
-
   isAvatarBusy.value = true
   try {
+    try {
+      await ElMessageBox.confirm(t(profileMessages.confirmResetAvatar), t(profileMessages.resetAvatar), {
+        confirmButtonText: t(profileMessages.reset),
+        cancelButtonText: t(profileMessages.cancel),
+        type: 'warning',
+      })
+    } catch {
+      return
+    }
+    if (authStore.loginGeneration !== generation) return
+
     await authStore.resetAvatar()
     if (authStore.loginGeneration !== generation) return
     ElNotification({
@@ -962,7 +965,7 @@ const resetAvatar = async () => {
       duration: 2500,
     })
   } catch (err: unknown) {
-    if (authStore.loginGeneration !== generation) return
+    if (authStore.loginGeneration !== generation || err instanceof SyncScopeChangedError) return
     ElNotification({
       title: t(profileMessages.avatarResetFailed),
       message: extractErrorDetail(err, t(profileMessages.networkRetry)),
@@ -1001,13 +1004,14 @@ const submitPasswordChange = async ({ oldPassword, newPassword }: { oldPassword:
     if (authStore.loginGeneration !== generation) return
     sessions.value = sessions.value.filter(isCurrentSession)
     showPasswordModal.value = false
+    pwdSubmitting.value = false
     ElNotification({
       title: t(profileMessages.passwordChanged),
       message: t(profileMessages.passwordSessionsRevoked),
       type: 'success',
       duration: 4000,
     })
-    await Promise.all([loadSessions(), authStore.fetchMe().catch(() => undefined)])
+    void Promise.all([loadSessions(), authStore.fetchMe().catch(() => undefined)])
   } catch (err: unknown) {
     if (authStore.loginGeneration !== generation || err instanceof SyncScopeChangedError) return
     pwdError.value = extractErrorDetail(err, t(profileMessages.passwordUpdateFailed))
@@ -1057,25 +1061,25 @@ const handleRevokeSession = async (session: SessionResponse) => {
   if (!sessionId || isCurrentSession(session) || revokingSessionIds.value.has(sessionId)) return
   const generation = authStore.loginGeneration
   const deviceLabel = session.deviceName || session.platform || t(profileMessages.unknownDevice)
-  try {
-    await ElMessageBox.confirm(
-      t(profileMessages.confirmRevokeSession, { device: deviceLabel }),
-      t(profileMessages.revoke),
-      {
-        confirmButtonText: t(profileMessages.revoke),
-        cancelButtonText: t(profileMessages.cancel),
-        type: 'warning',
-      },
-    )
-  } catch {
-    return
-  }
-  if (authStore.loginGeneration !== generation || revokingSessionIds.value.has(sessionId)) return
-
   const nextRevoking = new Set(revokingSessionIds.value)
   nextRevoking.add(sessionId)
   revokingSessionIds.value = nextRevoking
   try {
+    try {
+      await ElMessageBox.confirm(
+        t(profileMessages.confirmRevokeSession, { device: deviceLabel }),
+        t(profileMessages.revoke),
+        {
+          confirmButtonText: t(profileMessages.revoke),
+          cancelButtonText: t(profileMessages.cancel),
+          type: 'warning',
+        },
+      )
+    } catch {
+      return
+    }
+    if (authStore.loginGeneration !== generation) return
+
     await useAuthApi.revokeSession(sessionId)
     if (authStore.loginGeneration !== generation) return
     sessions.value = sessions.value.filter((item) => item.id !== sessionId)
@@ -1260,12 +1264,16 @@ const selectDetectedModel = (model: string) => {
   customChatModel.value = model
 }
 
+let aiSettingsLoadGeneration = 0
+
 const loadAiSettings = async () => {
   const loginGen = authStore.loginGeneration
+  const requestGen = ++aiSettingsLoadGeneration
+  aiSettingsInitializing.value = true
   aiSettingsLoadError.value = null
   try {
     const list = await getAiSettings()
-    if (authStore.loginGeneration !== loginGen) return
+    if (authStore.loginGeneration !== loginGen || requestGen !== aiSettingsLoadGeneration) return
     aiSettingsList.value = list || []
     if (customChatModel.value !== defaultDeepSeekModel || customBaseUrl.value || customApiKey.value) return
 
@@ -1273,10 +1281,12 @@ const loadAiSettings = async () => {
     if (saved?.provider) customProvider.value = saved.provider
     loadAiProviderForm(canonicalAiProvider.value)
   } catch (error) {
-    if (authStore.loginGeneration !== loginGen || error instanceof SyncScopeChangedError) return
+    if (authStore.loginGeneration !== loginGen || requestGen !== aiSettingsLoadGeneration || error instanceof SyncScopeChangedError) return
     aiSettingsLoadError.value = t(profileMessages.aiSettingsLoadFailed)
   } finally {
-    if (authStore.loginGeneration === loginGen) aiSettingsInitializing.value = false
+    if (authStore.loginGeneration === loginGen && requestGen === aiSettingsLoadGeneration) {
+      aiSettingsInitializing.value = false
+    }
   }
 }
 
@@ -1290,6 +1300,8 @@ const handleSaveAiSettings = async () => {
     return
   }
   const key = customApiKey.value.trim()
+  const submittedBaseUrl = customBaseUrl.value
+  const submittedChatModel = customChatModel.value
   aiSettingsLoading.value = true
   try {
     const updated = await updateAiSettings({
@@ -1299,7 +1311,15 @@ const handleSaveAiSettings = async () => {
       apiKey: key || undefined,
     })
     if (authStore.loginGeneration !== loginGen) return
-    if (canonical === canonicalAiProvider.value && key === customApiKey.value.trim()) customApiKey.value = ''
+    if (canonical === canonicalAiProvider.value) {
+      if (customBaseUrl.value === submittedBaseUrl && updated.baseUrl !== undefined) {
+        customBaseUrl.value = updated.baseUrl
+      }
+      if (customChatModel.value === submittedChatModel && updated.chatModel !== undefined) {
+        customChatModel.value = updated.chatModel
+      }
+      if (key === customApiKey.value.trim()) customApiKey.value = ''
+    }
     aiSettingsList.value = [updated, ...aiSettingsList.value.filter((item) => item.provider !== canonical)]
     aiSettingsLoadError.value = null
     ElNotification({ title: t(profileMessages.aiSettingsSaved), message: t(profileMessages.providerSaved, { provider: canonical }), type: 'success', duration: 3000 })
@@ -1360,7 +1380,9 @@ const applyDashboardCoreStats = () => {
   coreStats.value[4].value = String(weekly.days.reduce((sum, day) => sum + day.createdKnowledgeCount, 0))
 }
 
-const loadLocalSubjectDistribution = async (generation: symbol) => {
+let statsLoadGeneration = 0
+
+const loadLocalSubjectDistribution = async (generation: symbol, requestGen: number) => {
   try {
     await knowledgeStore.loadLocalBlocks()
   } catch {
@@ -1373,7 +1395,7 @@ const loadLocalSubjectDistribution = async (generation: symbol) => {
       // Ignore offline subject list refresh errors.
     }
   }
-  if (generation !== authStore.loginGeneration) return
+  if (generation !== authStore.loginGeneration || requestGen !== statsLoadGeneration) return
 
   const blocks = knowledgeStore.recentBlocks || []
   const blockCountBySubject = new Map<string, number>()
@@ -1413,16 +1435,23 @@ const loadLocalSubjectDistribution = async (generation: symbol) => {
 
 const loadStats = async () => {
   const generation = authStore.loginGeneration
+  const requestGen = ++statsLoadGeneration
   statsError.value = null
 
-  const localDistributionPromise = loadLocalSubjectDistribution(generation)
+  const localDistributionPromise = loadLocalSubjectDistribution(generation, requestGen)
   try {
     await statsStore.loadDashboard()
-    if (generation !== authStore.loginGeneration) return
+    if (generation !== authStore.loginGeneration || requestGen !== statsLoadGeneration) return
     hasLoadedDashboardStats.value = true
     applyDashboardCoreStats()
   } catch (error: unknown) {
-    if (generation !== authStore.loginGeneration) return
+    if (
+      generation !== authStore.loginGeneration
+      || requestGen !== statsLoadGeneration
+      || error instanceof SyncScopeChangedError
+    ) {
+      return
+    }
     statsError.value = extractErrorDetail(error, t(profileMessages.statsLoadFailed))
     applyDashboardCoreStats()
   }
@@ -1552,8 +1581,10 @@ const handleLogout = async () => {
       })
       if (action !== 'confirm') return
     } catch (error) {
-      if (error === 'cancel' || error === 'close') return
-      console.warn('[Profile] ElMessageBox confirm exception, proceeding with logout:', error)
+      if (error !== 'cancel' && error !== 'close') {
+        console.warn('[Profile] ElMessageBox confirm exception, aborting logout:', error)
+      }
+      return
     }
     if (authStore.loginGeneration !== generation) return
 
@@ -1572,7 +1603,9 @@ const handleLogout = async () => {
       }
     })
   } finally {
-    isLoggingOut.value = false
+    if (authStore.loginGeneration === generation) {
+      isLoggingOut.value = false
+    }
   }
 }
 
@@ -1582,23 +1615,23 @@ const isDeletingAccount = ref(false)
 const handleResetOfflineData = async () => {
   if (isResettingOffline.value) return
   const generation = authStore.loginGeneration
-  try {
-    await ElMessageBox.confirm(
-      t(profileMessages.confirmLocalReset),
-      t(profileMessages.clearOfflineData),
-      {
-        confirmButtonText: t(profileMessages.resetOfflineAction),
-        cancelButtonText: t(profileMessages.cancel),
-        type: 'warning',
-      },
-    )
-  } catch {
-    return
-  }
-  if (authStore.loginGeneration !== generation || isResettingOffline.value) return
-
   isResettingOffline.value = true
   try {
+    try {
+      await ElMessageBox.confirm(
+        t(profileMessages.confirmLocalReset),
+        t(profileMessages.clearOfflineData),
+        {
+          confirmButtonText: t(profileMessages.resetOfflineAction),
+          cancelButtonText: t(profileMessages.cancel),
+          type: 'warning',
+        },
+      )
+    } catch {
+      return
+    }
+    if (authStore.loginGeneration !== generation) return
+
     await syncStore.resetOfflineData()
     if (authStore.loginGeneration !== generation) return
     ElNotification({
@@ -1609,7 +1642,7 @@ const handleResetOfflineData = async () => {
     })
     await loadStats()
   } catch (error: unknown) {
-    if (authStore.loginGeneration !== generation) return
+    if (authStore.loginGeneration !== generation || error instanceof SyncScopeChangedError) return
     await loadStats().catch(() => undefined)
     if (authStore.loginGeneration !== generation) return
     ElNotification({
@@ -1629,28 +1662,28 @@ const handleDeleteAccount = async () => {
   if (isDeletingAccount.value) return
   const generation = authStore.loginGeneration
   let inputPwd = ''
-  try {
-    const result = await ElMessageBox.prompt(
-      t(profileMessages.confirmAccountClose),
-      t(profileMessages.accountCloseTitle),
-      {
-        confirmButtonText: t(profileMessages.confirmClose),
-        cancelButtonText: t(profileMessages.cancel),
-        type: 'warning',
-        inputType: 'password',
-        inputPlaceholder: t(profileMessages.accountPasswordPlaceholder),
-        inputValidator: (value: string) => Boolean(value.trim()) || t(profileMessages.passwordRequired),
-      },
-    )
-    inputPwd = result.value
-  } catch {
-    return
-  }
-  if (authStore.loginGeneration !== generation || isDeletingAccount.value || !inputPwd.trim()) return
-
   let deleted = false
   isDeletingAccount.value = true
   try {
+    try {
+      const result = await ElMessageBox.prompt(
+        t(profileMessages.confirmAccountClose),
+        t(profileMessages.accountCloseTitle),
+        {
+          confirmButtonText: t(profileMessages.confirmClose),
+          cancelButtonText: t(profileMessages.cancel),
+          type: 'warning',
+          inputType: 'password',
+          inputPlaceholder: t(profileMessages.accountPasswordPlaceholder),
+          inputValidator: (value: string) => Boolean(value.trim()) || t(profileMessages.passwordRequired),
+        },
+      )
+      inputPwd = result.value
+    } catch {
+      return
+    }
+    if (authStore.loginGeneration !== generation || !inputPwd.trim()) return
+
     const res = await useAuthApi.deleteAccount({ password: inputPwd })
     if (authStore.loginGeneration !== generation) return
     deleted = true
@@ -1662,7 +1695,7 @@ const handleDeleteAccount = async () => {
       duration: 6000,
     })
   } catch (apiErr: unknown) {
-    if (authStore.loginGeneration !== generation) return
+    if (authStore.loginGeneration !== generation || apiErr instanceof SyncScopeChangedError) return
     ElNotification({
       title: t(profileMessages.accountCloseFailed),
       message: extractErrorDetail(apiErr, t(profileMessages.accountCloseFailedDescription)),
@@ -1670,7 +1703,9 @@ const handleDeleteAccount = async () => {
       duration: 4000,
     })
   } finally {
-    isDeletingAccount.value = false
+    if (authStore.loginGeneration === generation) {
+      isDeletingAccount.value = false
+    }
   }
 
   if (deleted && !authStore.isAuthenticated) {
@@ -1720,17 +1755,22 @@ const fetchAiUsage = async () => {
 watch(() => authStore.loginGeneration, () => {
   loginGenerationSeq += 1
   sessionsLoadGeneration += 1
+  statsLoadGeneration += 1
+  aiSettingsLoadGeneration += 1
   sessions.value = []
   sessionsError.value = null
   sessionsLoading.value = false
   revokingSessionIds.value = new Set()
   isLoggingOut.value = false
+  isAvatarBusy.value = false
+  isResettingOffline.value = false
+  isDeletingAccount.value = false
   pwdError.value = ''
   pwdSubmitting.value = false
   showPasswordModal.value = false
   aiSettingsList.value = []
   aiSettingsLoadError.value = null
-  aiSettingsInitializing.value = false
+  aiSettingsInitializing.value = Boolean(authStore.token)
   aiSettingsLoading.value = false
   customProvider.value = 'DEEPSEEK'
   customBaseUrl.value = ''
@@ -1746,10 +1786,17 @@ watch(() => authStore.loginGeneration, () => {
   aiUsage.value = null
   aiUsageError.value = ''
   loadingAiUsage.value = false
-  if (authStore.token) {
-    void fetchAiUsage()
-  }
+  clearTimeout(syncFeedbackTimer)
+  syncButtonMessage.value = profileMessages.syncNow
 }, { flush: 'sync' })
+
+watch(() => authStore.loginGeneration, () => {
+  if (!isComponentMounted || !authStore.token) return
+  void fetchAiUsage()
+  void loadAiSettings()
+  void loadSessions()
+  void loadStats()
+})
 
 watch(() => pomodoroStore.syncRevision, (revision, previous) => {
   if (revision > previous) void loadStats()
@@ -1819,15 +1866,6 @@ onUnmounted(() => {
   window.removeEventListener('mousedown', handleWindowPointerDown)
   window.removeEventListener('keydown', handleWindowKeydown)
 })
-
-watch(() => authStore.loginGeneration, () => {
-  clearTimeout(syncFeedbackTimer)
-  syncButtonMessage.value = profileMessages.syncNow
-  isAvatarBusy.value = false
-  isResettingOffline.value = false
-  isDeletingAccount.value = false
-  isLoggingOut.value = false
-}, { flush: 'sync' })
 </script>
 
 <style scoped>

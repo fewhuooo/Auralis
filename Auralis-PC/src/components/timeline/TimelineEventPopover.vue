@@ -25,6 +25,7 @@ import {
 } from '@/services/taskSchedulePlanner'
 import {
   isCompletedTask,
+  isOverdueTask,
   isScheduledAtInPast,
   isScheduledCompletionLocked,
   isScheduledIntervalEnded,
@@ -186,10 +187,13 @@ const isEditMode = computed(() => props.mode === 'edit' && Boolean(props.task))
 const isCompleted = computed(() => Boolean(props.task && isCompletedTask(props.task)))
 const isCancelled = computed(() => props.task?.status === 'cancelled')
 const isCompletionLocked = computed(() =>
-  Boolean(props.task && isScheduledCompletionLocked(props.task, props.currentNow ?? new Date())),
+  Boolean(props.task && isScheduledCompletionLocked(props.task, (props.modelValue, getEffectiveNow()))),
 )
 const isPastEnded = computed(() =>
-  Boolean(props.task && isScheduledIntervalEnded(props.task, props.currentNow ?? new Date())),
+  Boolean(props.task && isScheduledIntervalEnded(props.task, (props.modelValue, getEffectiveNow()))),
+)
+const isFocusBlocked = computed(() =>
+  Boolean(props.task && (isCompleted.value || isCancelled.value || isOverdueTask(props.task, (props.modelValue, getEffectiveNow())))),
 )
 const isScheduleLocked = computed(() => isEditMode.value && (isCompleted.value || isCancelled.value || isPastEnded.value))
 const hasExistingSchedule = computed(() => Boolean(props.task?.scheduledAt))
@@ -803,6 +807,7 @@ function handleDocumentMouseDown(event: MouseEvent): void {
   const target = event.target
   if (!(target instanceof Element)) return
   if (target.closest(POPOVER_DATE_POPPER_SELECTOR)) return
+  if (target.closest('[data-timeline-popover-trigger]')) return
   if (subjectMenuRef.value?.contains(target) || target.closest(POPOVER_SUBJECT_MENU_SELECTOR)) return
   if (timePanelRef.value?.contains(target) || target.closest(POPOVER_TIME_PANEL_SELECTOR)) return
 
@@ -887,7 +892,11 @@ function handleSubmit(): void {
     return
   }
 
-  const isLockedEdit = isEditMode.value && Boolean(props.task) && isScheduleLocked.value
+  const effectiveNow = getEffectiveNow()
+  const currentTask = props.task
+  const isLockedEdit = isEditMode.value && Boolean(
+    currentTask && (isCompleted.value || isCancelled.value || isScheduledIntervalEnded(currentTask, effectiveNow)),
+  )
   if (!isLockedEdit && form.isScheduled) {
     normalizeTimeField('start')
     normalizeTimeField('end')
@@ -904,7 +913,6 @@ function handleSubmit(): void {
           || form.endTime !== snap.endTime)
         : parseDurationMinutesInput(form.durationMinutes) !== snap.durationMinutes))
 
-  const effectiveNow = getEffectiveNow()
   let scheduledAt: string | null = null
   let durationMinutes = DEFAULT_UNSCHEDULED_DURATION_MINUTES
 
@@ -1005,6 +1013,13 @@ function handleSubmit(): void {
     dueAt,
     scheduleChanged,
   })
+}
+
+function handleStartPomodoroClick(): void {
+  if (props.saving || !props.task) return
+  const effectiveNow = getEffectiveNow()
+  if (isCompletedTask(props.task) || props.task.status === 'cancelled' || isOverdueTask(props.task, effectiveNow)) return
+  emit('start-pomodoro', props.task)
 }
 
 function handleDeleteClick(): void {
@@ -1318,8 +1333,9 @@ function handleDeleteClick(): void {
               v-if="!isCompleted && !isCancelled"
               type="button"
               class="quick-action-btn is-accent"
-              :disabled="saving"
-              @click="emit('start-pomodoro', task)"
+              :disabled="saving || isFocusBlocked"
+              :title="isFocusBlocked ? t({ 'zh-CN': '已结束或已逾期任务不可专注', en: 'Ended or overdue tasks cannot be focused', ja: '終了済みまたは期限切れタスクは集中開始できません' }) : undefined"
+              @click="handleStartPomodoroClick"
             >
               <IconPlayerPlay :size="14" />
               {{ t({ 'zh-CN': '进入专注', en: 'Focus', ja: '集中へ' }) }}

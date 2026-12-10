@@ -47,7 +47,62 @@ test('Profile confirms logout and only reports or navigates for the active login
 
     assert.equal(logoutCalls, scenario.switchOnConfirm ? 0 : 1, scenario.label)
     assert.deepEqual(effects, scenario.effects, scenario.label)
-    assert.equal(isLoggingOut.value, false, `${scenario.label}: must reset isLoggingOut`)
+    if (scenario.switchOnConfirm) {
+      // Outside the component's sync loginGeneration watcher, stale finally leaves the new generation's lock state untouched.
+      assert.equal(isLoggingOut.value, true, `${scenario.label}: stale finally must not overwrite a new generation lock`)
+    } else {
+      assert.equal(isLoggingOut.value, false, `${scenario.label}: must reset isLoggingOut`)
+    }
+  }
+
+  // Unexpected ElMessageBox.confirm failure must abort logout (never proceed automatically), and new-session isLoggingOut is preserved across old session finally
+  {
+    let unexpectedLogoutCalls = 0
+    const abortAuth = {
+      loginGeneration: Symbol('abort-confirm-err'),
+      isAuthenticated: true,
+      async logout() { unexpectedLogoutCalls += 1 },
+    }
+    const lock = { value: false }
+    const abortLogout = createHandler(
+      abortAuth,
+      lock,
+      { confirm: async () => { throw new Error('DOM overlay crashed') } },
+      () => {},
+      { async push() {} },
+      SyncScopeChangedError,
+      { warn() {} },
+      t,
+      profileMessages,
+    )
+    await abortLogout()
+    assert.equal(unexpectedLogoutCalls, 0, 'unexpected ElMessageBox.confirm failure must abort logout')
+    assert.equal(lock.value, false)
+
+    let releaseSwitchConfirm
+    const switchAuth = {
+      loginGeneration: Symbol('switch-1'),
+      isAuthenticated: true,
+      async logout() { throw new Error('should not run') },
+    }
+    const sharedLock = { value: false }
+    const switchedLogout = createHandler(
+      switchAuth,
+      sharedLock,
+      { confirm: () => new Promise((r) => { releaseSwitchConfirm = r }) },
+      () => {},
+      { async push() {} },
+      SyncScopeChangedError,
+      { warn() {} },
+      t,
+      profileMessages,
+    )
+    const pendingSwitched = switchedLogout()
+    switchAuth.loginGeneration = Symbol('switch-2')
+    sharedLock.value = true
+    releaseSwitchConfirm('confirm')
+    await pendingSwitched
+    assert.equal(sharedLock.value, true, 'old logout finally must not reset new-session isLoggingOut lock')
   }
 
   let resolveConfirm
@@ -108,6 +163,7 @@ test('Profile navigates to /login after deleteAccount clears session and advance
   const profileSource = await readFile(new URL('../src/views/Profile/index.vue', import.meta.url), 'utf8')
   const handlerSource = profileSource.match(/^const handleDeleteAccount = async \(\) => \{[\s\S]*?^\}/m)?.[0]
   assert.ok(handlerSource)
+  class SyncScopeChangedError extends Error {}
 
   const createHandler = new Function(
     'isDeletingAccount',
@@ -117,6 +173,7 @@ test('Profile navigates to /login after deleteAccount clears session and advance
     'ElNotification',
     'extractErrorDetail',
     'router',
+    'SyncScopeChangedError',
     't',
     'profileMessages',
     ts.transpile(`${handlerSource}\nreturn handleDeleteAccount`, { target: ts.ScriptTarget.ES2022 }),
@@ -133,14 +190,16 @@ test('Profile navigates to /login after deleteAccount clears session and advance
       authStore.loginGeneration = Symbol('gen-cleared')
     },
   }
+  const deletingLock = { value: false }
   const handleDeleteAccount = createHandler(
-    { value: false },
+    deletingLock,
     authStore,
     { prompt: async () => ({ value: 'secret-pass' }) },
     { deleteAccount: async () => ({ id: 'req-12345678' }) },
     (payload) => notifications.push(payload.title),
     (_err, fallback) => fallback,
     { push: async (path) => pushedRoutes.push(path) },
+    SyncScopeChangedError,
     t,
     profileMessages,
   )
@@ -149,4 +208,41 @@ test('Profile navigates to /login after deleteAccount clears session and advance
   assert.equal(authStore.isAuthenticated, false)
   assert.deepEqual(pushedRoutes, ['/login'])
   assert.equal(notifications.length, 1)
+  // clearSession() advances loginGeneration (the Profile sync watcher resets isDeletingAccount in the full component), so stale finally leaves it untouched.
+  assert.equal(deletingLock.value, true)
+
+  // Prompt stage holds lock before resolution, suppresses SyncScopeChangedError, and resets same-gen finally on error
+  let promptCalls = 0
+  let resolvePrompt
+  const concurrentLock = { value: false }
+  const scopeAuth = {
+    loginGeneration: Symbol('del-gen-1'),
+    isAuthenticated: true,
+    clearSession() {},
+  }
+  const concurrentHandler = createHandler(
+    concurrentLock,
+    scopeAuth,
+    {
+      prompt: () => {
+        promptCalls += 1
+        return new Promise((resolve) => { resolvePrompt = resolve })
+      },
+    },
+    { deleteAccount: async () => { throw new SyncScopeChangedError() } },
+    (payload) => notifications.push(payload.title),
+    (_err, fallback) => fallback,
+    { push: async () => {} },
+    SyncScopeChangedError,
+    t,
+    profileMessages,
+  )
+  const firstPrompt = concurrentHandler()
+  const secondPrompt = concurrentHandler()
+  assert.equal(promptCalls, 1, 'second click while account deletion prompt is open must be blocked')
+  assert.equal(concurrentLock.value, true)
+  resolvePrompt({ value: 'secret-pass' })
+  await Promise.all([firstPrompt, secondPrompt])
+  assert.equal(notifications.length, 1, 'SyncScopeChangedError during deleteAccount must not surface toast')
+  assert.equal(concurrentLock.value, false, 'same-generation error path must reset isDeletingAccount')
 })

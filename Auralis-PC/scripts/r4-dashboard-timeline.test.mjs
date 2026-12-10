@@ -2708,3 +2708,121 @@ test('Timeline handles immediate ?taskId= deep-link when task is already loaded 
   assert.equal(page.selectedAnchorDate.value.getDate(), 4)
   assert.equal(route.query.taskId, undefined)
 })
+
+test('TimelineEventPopover blocks focus on overdue tasks and exempts trigger buttons; Timeline blocks IME Enter, overdue focus, and stale-ghost past drop', async (t) => {
+  // 1. TimelineEventPopover blocks starting Pomodoro when task is overdue or ended
+  const overduePopover = await setupPopover(t, {
+    mode: 'edit',
+    task: {
+      id: 'overdue-edit-1',
+      title: 'Past Slot Task',
+      status: 'scheduled',
+      scheduledAt: new Date(2026, 10, 13, 8, 0).toISOString(),
+      durationMinutes: 60,
+    },
+    currentNow: new Date(2026, 10, 13, 10, 0),
+  })
+  assert.equal(overduePopover.vm.isFocusBlocked.value, true)
+  overduePopover.vm.handleStartPomodoroClick()
+  assert.equal(overduePopover.emitted.filter((item) => item.event === 'start-pomodoro').length, 0)
+
+  // 2. handleDocumentMouseDown ignores clicks inside [data-timeline-popover-trigger]
+  const docListeners = {}
+  class TriggerMockElement {
+    constructor(matchTrigger = false) {
+      this.matchTrigger = matchTrigger
+    }
+    closest(selector) {
+      return selector === '[data-timeline-popover-trigger]' && this.matchTrigger ? this : null
+    }
+    contains() {
+      return false
+    }
+  }
+  const triggerCase = await setupPopover(t, {
+    mode: 'create',
+    currentNow: new Date(2026, 10, 13, 10, 0),
+  }, {
+    dom: {
+      Element: TriggerMockElement,
+      document: {
+        addEventListener: (name, fn) => { docListeners[name] = fn },
+        removeEventListener: (name) => { delete docListeners[name] },
+      },
+      window: {
+        innerWidth: 1280,
+        innerHeight: 800,
+        addEventListener() {},
+        removeEventListener() {},
+      },
+    },
+  })
+  docListeners.mousedown({ target: new TriggerMockElement(true) })
+  assert.equal(triggerCase.emitted.length, 0, 'trigger click must not close popover prematurely on mousedown')
+  docListeners.mousedown({ target: new TriggerMockElement(false) })
+  assert.equal(triggerCase.emitted.at(-1)?.event, 'update:modelValue')
+  assert.equal(triggerCase.emitted.at(-1)?.payload, false)
+
+  // 3. Timeline blocks focus on overdue tasks, ignores IME composing Enter on quick-add, and revalidates live clock on drop even when ghost is stale
+  const addCalls = []
+  const navigations = []
+  const currentNowRef = ref(new Date(2026, 10, 13, 10, 0))
+  const overduePendingTask = {
+    id: 'pending-overdue',
+    title: 'Expired To-Do',
+    status: 'pending',
+    dueAt: new Date(2026, 10, 13, 9, 0).toISOString(),
+    durationMinutes: 30,
+  }
+  const futureScheduledTask = {
+    id: 'sched-shift-past',
+    title: 'Morning Study',
+    status: 'scheduled',
+    scheduledAt: new Date(2026, 10, 13, 12, 0).toISOString(),
+    durationMinutes: 60,
+  }
+  const { page, mockWindow, notifications } = await setupTimeline(t, {
+    currentNow: currentNowRef,
+    allTasks: ref([overduePendingTask, futureScheduledTask]),
+    addTask: async (payload) => { addCalls.push(payload); return 'added' },
+    router: {
+      push: async (loc) => { navigations.push(loc) },
+      replace: async () => {},
+    },
+  })
+  // Capture overdue focus block on Timeline.handleStartPomodoro via timeline instance check
+  page.handleStartPomodoro(overduePendingTask)
+  assert.equal(page.popoverVisible.value, false)
+
+  // IME composing Enter does not submit quickAdd
+  page.quickAddTitle.value = '高数复习'
+  page.handleQuickAddKeydown({ isComposing: true, keyCode: 229 })
+  assert.equal(addCalls.length, 0)
+  page.handleQuickAddKeydown({ isComposing: false, keyCode: 13 })
+  await Promise.resolve()
+  assert.equal(addCalls.length, 1)
+
+  // Stale gridGhost (computed at 10:00 for 10:30 slot) must still block on mouseup if live clock advances to 10:45 without another mousemove
+  page.columnsContainerRef.value = {
+    getBoundingClientRect: () => ({ top: 0, left: 0, right: 700, bottom: 24 * 60, width: 700, height: 24 * 60 }),
+  }
+  const fridayKey = page.weekDays.value.find((day) => day.dateKey === '2026-11-13')?.dateKey ?? page.weekDays.value[5].dateKey
+  const fridayColIdx = page.weekDays.value.findIndex((day) => day.dateKey === fridayKey)
+  const fridayX = ((fridayColIdx + 0.5) / page.weekDays.value.length) * 700
+  const evCard = (page.positionedEventsByDay.value[fridayKey] ?? []).find((ev) => ev.id === futureScheduledTask.id)
+  assert.ok(evCard)
+  page.beginCardPointerAction(
+    { button: 0, clientX: fridayX, clientY: 12 * 60 + 10, currentTarget: { closest: () => ({ getBoundingClientRect: () => ({ top: 720, height: 60 }) }) } },
+    'move',
+    evCard,
+    fridayKey,
+  )
+  mockWindow.dispatchMouse('mousemove', { clientX: fridayX, clientY: 10 * 60 + 30 + 10, buttons: 1 })
+  assert.equal(page.gridGhost.value?.isBlocked, false)
+  currentNowRef.value = new Date(2026, 10, 13, 10, 45)
+  const warnsBefore = notifications.length
+  mockWindow.dispatchMouse('mouseup', {})
+  assert.equal(page.dragConfirm.value.visible, false, 'stale non-blocked ghost must still be blocked against liveNow on drop')
+  assert.equal(notifications.length, warnsBefore + 1)
+  void navigations
+})

@@ -131,6 +131,9 @@ function createSaveHarness({ subjectStore, subject, formSubjectData = subject, d
     subjectPopoverAnchor,
     selectedSubjectForEdit,
     isSavingSubject,
+    closeSubjectModalTimer: null,
+    clearTimeout,
+    disposed,
     setTimeout: deferredTimers,
   })
   const openCreateSubject = setupCallback(hallScript, 'openCreateSubject', {
@@ -1078,8 +1081,7 @@ test('SubjectHall delete impact summary isolates active linked sources, blocks, 
   await fixture.repo.upsert('NOTE', 'note-target-deleted', { id: 'note-target-deleted', subjectId: fixture.subjectId }, { version: 1, deletedAt, syncStatus: 'synced' })
   await fixture.repo.upsert('NOTE', 'note-other', { id: 'note-other', subjectId: otherSubjectId }, { version: 1, syncStatus: 'synced' })
 
-  const collectDeleteImpactCounts = setupCallback(hallScript, 'collectDeleteImpactCounts', { dedupeActiveSubjectSources })
-  const impact = await collectDeleteImpactCounts(fixture.repo, fixture.subjectId)
+  const impact = await fixture.subjectStore.getSubjectDeleteImpact(fixture.subjectId)
   assert.deepEqual(impact, { fileCount: 2, blockCount: 3, taskCount: 1, noteCount: 2 })
 })
 
@@ -1667,12 +1669,32 @@ test('SubjectHall clears selectedSubject on empty filter, fences disposed save/l
     deleteImpactCounts,
     showDeleteModal,
     isLoadingDeleteImpact,
-    collectDeleteImpactCounts: async () => { throw new Error('IMPACT_READ_FAIL') },
+    subjectStore: { getSubjectDeleteImpact: async () => { throw new Error('IMPACT_READ_FAIL') } },
     disposed: false,
   })
   await confirmDelete(fixture.subject)
   assert.equal(deleteImpactLoadError.value, true)
   assert.equal(isLoadingDeleteImpact.value, false)
+
+  // subjectStore.getSubjectDeleteImpact counts non-deleted blocks, deduplicated sources, notes, and excludes CANCELLED tasks
+  const activeSourceId = 'src-impact-active'
+  await fixture.repo.upsert('KNOWLEDGE_BLOCK', 'kb-impact-1', {
+    id: 'kb-impact-1', subjectId: fixture.subjectId, title: 'KB 1', content: 'C1', version: 1, deletedAt: null,
+  }, { version: 1, syncStatus: 'synced' })
+  await fixture.repo.upsert('NOTE', 'note-impact-1', {
+    id: 'note-impact-1', subjectId: fixture.subjectId, noteKind: 'STANDALONE', title: 'N1', contentMarkdown: 'M1', version: 1, deletedAt: null,
+  }, { version: 1, syncStatus: 'synced' })
+  await fixture.repo.upsert('TASK', 'task-impact-todo', {
+    id: 'task-impact-todo', subjectId: fixture.subjectId, title: 'T1', description: '', status: 'TODO', durationMinutes: 30, version: 1, deletedAt: null,
+  }, { version: 1, syncStatus: 'synced' })
+  await fixture.repo.upsert('TASK', 'task-impact-cancelled', {
+    id: 'task-impact-cancelled', subjectId: fixture.subjectId, title: 'T2', description: '', status: 'CANCELLED', durationMinutes: 30, version: 1, deletedAt: null,
+  }, { version: 1, syncStatus: 'synced' })
+  await fixture.repo.upsert('SOURCE', activeSourceId, {
+    id: activeSourceId, subjectId: fixture.subjectId, type: 'FILE', title: 'File 1', version: 1, deletedAt: null,
+  }, { version: 1, syncStatus: 'synced' })
+  const impactCounts = await fixture.subjectStore.getSubjectDeleteImpact(fixture.subjectId)
+  assert.deepEqual(impactCounts, { fileCount: 1, blockCount: 1, taskCount: 1, noteCount: 1 })
 
   // executeDeleteSubject does not overwrite a new login session's isDeletingSubject flag
   const gate = deferred()
@@ -1682,6 +1704,7 @@ test('SubjectHall clears selectedSubject on empty filter, fences disposed save/l
   }
   subjectPendingDelete.value = fixture.subject
   const executeDelete = setupCallback(hallScript, 'executeDeleteSubject', {
+    disposed: false,
     subjectPendingDelete,
     isDeletingSubject,
     authStore,

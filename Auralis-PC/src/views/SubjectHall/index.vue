@@ -466,7 +466,6 @@ import { useSyncStore } from '@/store/useSyncStore'
 import { useSourceStore } from '@/store/useSourceStore'
 import { useAssetStore } from '@/store/useAssetStore'
 import { useReviewStore } from '@/store/useReviewStore'
-import type { LocalRepository } from '@/services/localRepository'
 import { subscribeProjectionChange } from '@/services/localProjectionEvents'
 import {
   RECENT_LEARNING_EVENT,
@@ -475,7 +474,7 @@ import {
   type RecentLearningEntry,
 } from '@/services/recentLearningTracker'
 import { validateUploadFile } from '@/utils/filePreview'
-import { computeMasteryDistribution, dedupeActiveSubjectSources } from '@/utils/statsMetrics'
+import { computeMasteryDistribution } from '@/utils/statsMetrics'
 import SubjectCreateModal, { type SubjectPopoverAnchor } from '@/components/subject/SubjectCreateModal.vue'
 import SubjectStatsPane from '@/components/subject/SubjectStatsPane.vue'
 import FileRegisterDialog from '@/components/asset/FileRegisterDialog.vue'
@@ -917,17 +916,30 @@ onMounted(async () => {
   window.addEventListener('resize', syncActiveIndicator)
   void nextTick(syncActiveIndicator)
   stopProjectionSubscription = subscribeProjectionChange((change) => {
-    if (disposed || !authStore.isAuthenticated) return
+    if (disposed) return
+    if (change.origin === 'reset') {
+      resetHallTransientState()
+      refreshRecentEntries()
+      return
+    }
+    if (!authStore.isAuthenticated) return
     if (change.resourceTypes.has('REVIEW_STATE') || change.resourceTypes.has('KNOWLEDGE_BLOCK')) {
       void loadSubjectMasteryData()
     }
   })
   notifyRejectedSubjectCreates()
   refreshRecentEntries()
+  const mountLoginGen = authStore.loginGeneration
   const subjectsBeforeLoad = subjectStore.subjects
-  await subjectStore.loadSubjects()
+  try {
+    await subjectStore.loadSubjects()
+  } catch (error) {
+    console.error('[SubjectHall] Failed to load subjects:', error)
+    return
+  }
+  if (disposed || authStore.loginGeneration !== mountLoginGen) return
   notifyRejectedSubjectCreates()
-  if (!disposed && subjectStore.subjects === subjectsBeforeLoad) {
+  if (subjectStore.subjects === subjectsBeforeLoad) {
     await loadSubjectMasteryData()
   }
 })
@@ -935,6 +947,10 @@ onMounted(async () => {
 onUnmounted(() => {
   disposed = true
   masteryGeneration += 1
+  if (closeSubjectModalTimer !== null) {
+    clearTimeout(closeSubjectModalTimer)
+    closeSubjectModalTimer = null
+  }
   if (dueRefreshTimer !== null && typeof window.clearInterval === 'function') {
     window.clearInterval(dueRefreshTimer)
     dueRefreshTimer = null
@@ -1014,11 +1030,18 @@ const openCreateSubject = (
   showSubjectModal.value = true
 }
 
+let closeSubjectModalTimer: ReturnType<typeof setTimeout> | null = null
+
 const closeCreateSubject = () => {
   if (isSavingSubject.value) return
   showSubjectModal.value = false
-  setTimeout(() => {
-    if (!showSubjectModal.value) {
+  if (closeSubjectModalTimer !== null) {
+    clearTimeout(closeSubjectModalTimer)
+    closeSubjectModalTimer = null
+  }
+  closeSubjectModalTimer = setTimeout(() => {
+    closeSubjectModalTimer = null
+    if (!disposed && !showSubjectModal.value) {
       selectedSubjectForEdit.value = null
       subjectPopoverAnchor.value = null
     }
@@ -1083,48 +1106,6 @@ const handleSaveSubject = async (formData: SubjectFormSubmission) => {
 }
 
 // ===== 删除确认弹窗（明示关联资料 / 知识块 / 任务 / 笔记数） =====
-const collectDeleteImpactCounts = async (
-  repo: LocalRepository,
-  subjectId: string,
-): Promise<SubjectDeleteImpactCounts> => {
-  const [sourceRows, blockRows, taskRows, noteRows] = await Promise.all([
-    repo.list<Record<string, unknown>>('SOURCE', { includeDeleted: false }),
-    repo.list<Record<string, unknown>>('KNOWLEDGE_BLOCK', { includeDeleted: false }),
-    repo.list<Record<string, unknown>>('TASK', { includeDeleted: false }),
-    repo.list<Record<string, unknown>>('NOTE', { includeDeleted: false }),
-  ])
-  const matchesSubject = (row: { deletedAt: string | null; value: Record<string, unknown> }): boolean => {
-    if (row.deletedAt || !row.value) return false
-    return row.value.subjectId === subjectId
-  }
-  const canonicalSources = dedupeActiveSubjectSources(
-    sourceRows
-      .filter((row) => !row.deletedAt && row.value)
-      .map((row) => {
-        const value = row.value
-        return {
-          ...value,
-          id: typeof value.id === 'string' && value.id.trim() ? value.id : '',
-          subjectId: typeof value.subjectId === 'string' ? value.subjectId : undefined,
-          deletedAt: row.deletedAt,
-          type: typeof value.type === 'string' ? value.type : undefined,
-        }
-      }),
-    subjectId,
-  )
-  const activeTaskRows = taskRows.filter((row) => {
-    if (!matchesSubject(row)) return false
-    const status = String(row.value.status ?? '').toUpperCase()
-    return status !== 'CANCELLED'
-  })
-  return {
-    fileCount: canonicalSources.length,
-    blockCount: blockRows.filter(matchesSubject).length,
-    taskCount: activeTaskRows.length,
-    noteCount: noteRows.filter(matchesSubject).length,
-  }
-}
-
 const showDeleteModal = ref(false)
 const subjectPendingDelete = ref<Subject | null>(null)
 const deleteImpactCounts = ref<SubjectDeleteImpactCounts>({ fileCount: 0, blockCount: 0, taskCount: 0, noteCount: 0 })
@@ -1154,8 +1135,8 @@ const confirmDeleteSubject = async (subject: Subject) => {
   deleteImpactCounts.value = {
     fileCount: subject.fileCount || 0,
     blockCount: subject.blockCount || 0,
-    taskCount: 0,
-    noteCount: 0,
+    taskCount: subject.taskCount || 0,
+    noteCount: subject.noteCount || 0,
   }
   showDeleteModal.value = true
 
@@ -1166,9 +1147,7 @@ const confirmDeleteSubject = async (subject: Subject) => {
 
   isLoadingDeleteImpact.value = true
   try {
-    const { getLocalRepository } = await import('@/services/localDb')
-    const repo = await getLocalRepository(userId, deviceId)
-    const counts = await collectDeleteImpactCounts(repo, subject.id)
+    const counts = await subjectStore.getSubjectDeleteImpact(subject.id)
     if (disposed || generation !== deleteImpactGeneration || loginGeneration !== authStore.loginGeneration
       || userId !== authStore.user?.id || deviceId !== authStore.serverDeviceId
       || subjectPendingDelete.value?.id !== subject.id) {
@@ -1196,7 +1175,7 @@ const executeDeleteSubject = async () => {
   isDeletingSubject.value = true
   try {
     await subjectStore.deleteSubject(target.id)
-    if (loginGeneration !== authStore.loginGeneration) return
+    if (disposed || loginGeneration !== authStore.loginGeneration) return
     statsStore.invalidateSubjectStats(target.id)
     showDeleteModal.value = false
     subjectPendingDelete.value = null
@@ -1211,7 +1190,7 @@ const executeDeleteSubject = async () => {
       position: 'top-right',
     })
   } catch (error: unknown) {
-    if (loginGeneration !== authStore.loginGeneration) return
+    if (disposed || loginGeneration !== authStore.loginGeneration) return
     console.error('Failed to delete subject:', error)
     ElNotification({
       title: t({ 'zh-CN': '删除学科失败', en: 'Could not delete subject', ja: '科目を削除できませんでした' }),
@@ -1220,7 +1199,7 @@ const executeDeleteSubject = async () => {
       position: 'top-right',
     })
   } finally {
-    if (authStore.loginGeneration === loginGeneration) {
+    if (!disposed && authStore.loginGeneration === loginGeneration) {
       isDeletingSubject.value = false
     }
   }
@@ -1417,30 +1396,45 @@ const zenTooltipStyle = computed(() => {
   }
 })
 
+const resetHallTransientState = () => {
+  if (closeSubjectModalTimer !== null) {
+    clearTimeout(closeSubjectModalTimer)
+    closeSubjectModalTimer = null
+  }
+  masteryGeneration += 1
+  isLoadingMastery = false
+  masteryPending = false
+  subjectMasteryMap.value = {}
+  deleteImpactGeneration += 1
+  showDeleteModal.value = false
+  subjectPendingDelete.value = null
+  isLoadingDeleteImpact.value = false
+  deleteImpactLoadError.value = false
+  isDeletingSubject.value = false
+  showSubjectModal.value = false
+  subjectPopoverAnchor.value = null
+  selectedSubjectForEdit.value = null
+  isSavingSubject.value = false
+  isSortMenuOpen.value = false
+  showFileImportModal.value = false
+  importAttemptGeneration += 1
+  isImportingFile.value = false
+  importProgress.value = 0
+  importStage.value = ''
+  hideZenTooltip()
+}
+
 watch(
   () => [authStore.loginGeneration, authStore.user?.id, authStore.serverDeviceId],
   () => {
-    subjectMasteryMap.value = {}
-    deleteImpactGeneration += 1
-    showDeleteModal.value = false
-    subjectPendingDelete.value = null
-    isLoadingDeleteImpact.value = false
-    deleteImpactLoadError.value = false
-    isDeletingSubject.value = false
-    showSubjectModal.value = false
-    subjectPopoverAnchor.value = null
-    selectedSubjectForEdit.value = null
-    isSavingSubject.value = false
+    resetHallTransientState()
     searchQuery.value = ''
     activeFilter.value = 'all'
-    isSortMenuOpen.value = false
     selectedSubjectId.value = null
-    showFileImportModal.value = false
-    importAttemptGeneration += 1
-    isImportingFile.value = false
     refreshRecentEntries()
     void loadSubjectMasteryData()
   },
+  { flush: 'sync' },
 )
 </script>
 

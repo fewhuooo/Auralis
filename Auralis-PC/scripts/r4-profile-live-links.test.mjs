@@ -259,6 +259,30 @@ test('Profile loads the selected Provider settings and requires an explicit save
   assert.deepEqual(connectionTests, ['OPENAI_COMPATIBLE'])
   assert.deepEqual(modelRequests, ['SILICONFLOW'])
   assert.equal(form.updates.length, 1)
+
+  // Normalized URL/model returned by backend on save is written back into the form so immediate connection probe passes
+  const normalizedForm = await mountAiSettingsForm({
+    getAiSettings: async () => [],
+    updateAiSettings: async (command) => ({
+      provider: command.provider,
+      baseUrl: `${command.baseUrl}/normalized`,
+      chatModel: `${command.chatModel}-canonical`,
+      hasApiKey: true,
+    }),
+    testAiConnection: async (provider) => {
+      connectionTests.push(`PROBE:${provider}`)
+      return { provider, reachable: true, chatModel: 'deepseek-chat-canonical' }
+    },
+  })
+  await normalizedForm.loading
+  normalizedForm.customBaseUrl.value = 'https://proxy.example'
+  normalizedForm.customChatModel.value = 'deepseek-chat'
+  normalizedForm.customApiKey.value = 'secret-key'
+  await normalizedForm.handleSaveAiSettings()
+  assert.equal(normalizedForm.customBaseUrl.value, 'https://proxy.example/normalized')
+  assert.equal(normalizedForm.customChatModel.value, 'deepseek-chat-canonical')
+  await normalizedForm.handleTestConnection()
+  assert.equal(connectionTests.at(-1), 'PROBE:DEEPSEEK')
 })
 
 test('Profile discards late model candidates after switching Providers or changing the endpoint', async () => {
@@ -718,6 +742,7 @@ test('Profile language dropdown dismisses on outside click/Escape and modal acti
     router: {
       push: async () => { throw new Error('Navigation cancelled') },
     },
+    SyncScopeChangedError: TestSyncScopeChangedError,
     loadStats: async () => {},
     ElMessageBox: {
       confirm: async () => {
@@ -873,6 +898,72 @@ test('Profile coreStats reads unified local SQLite overview and weekly metrics w
   const errorCtrl = createProfileCtrl({ shouldRejectStats: true })
   await errorCtrl.loadStats()
   assert.equal(errorCtrl.statsError.value, 'sqlite read failed')
+
+  // Earlier slow failing loadStats must not overwrite a newer successful loadStats error/subjects state
+  let seqLoadCount = 0
+  let rejectSlowFirst
+  const seqStatsError = ref(null)
+  const seqCoreStats = ref([
+    { id: 'blocks', value: '0' },
+    { id: 'tasks', value: '0' },
+    { id: 'focus', value: '0h' },
+    { id: 'pomodoros', value: '0' },
+    { id: 'weekly_new', value: '0' },
+  ])
+  const seqSubjects = ref([])
+  const { outputText: seqStatsOutput } = ts.transpileModule(`
+    ${extractErrorSlice}
+    ${sessionsSlice}
+    ${statsSyncSlice}
+    ;({ loadStats, statsError, subjects })
+  `, { compilerOptions: { target: ts.ScriptTarget.ES2022 } })
+  const seqStatsObj = {
+    async loadDashboard() {
+      seqLoadCount += 1
+      if (seqLoadCount === 1) {
+        return new Promise((_, rej) => { rejectSlowFirst = rej })
+      }
+      seqStatsObj.overview = { activeKnowledgeBlocks: 9, activeTasks: 2, focusSeconds: 3600, focusCompletedCount: 1 }
+    },
+    overview: {},
+    weekly: { days: [] },
+  }
+  const seqCtrl = runInNewContext(seqStatsOutput, {
+    ref,
+    computed,
+    t,
+    profileMessages,
+    Error,
+    Set,
+    SyncScopeChangedError: TestSyncScopeChangedError,
+    navigator: { onLine: true },
+    locale: ref('zh-CN'),
+    autoSyncEnabled: ref(true),
+    authStore: { loginGeneration: 1, serverDeviceId: 'dev-1' },
+    sessions: ref([]),
+    sessionsLoading: ref(false),
+    sessionsError: ref(null),
+    revokingSessionIds: ref(new Set()),
+    continuousStudyDays: ref(0),
+    statsError: seqStatsError,
+    coreStats: seqCoreStats,
+    subjects: seqSubjects,
+    useAuthApi: { listSessions: async () => ({ items: [] }), revokeSession: async () => {} },
+    useSyncStore: () => ({ isSyncing: false, lastSyncError: null, reviewSyncError: null, resetRequired: false }),
+    pomodoroStore: { pendingSessions: [] },
+    statsStore: seqStatsObj,
+    knowledgeStore: { loadLocalBlocks: async () => {}, recentBlocks: [] },
+    subjectStore: { subjects: [{ id: 's-1', name: 'Math' }], loadSubjects: async () => {} },
+    ElMessageBox: { confirm: async () => 'confirm' },
+    ElNotification: () => {},
+  })
+  const slowStatsPromise = seqCtrl.loadStats()
+  const fastStatsPromise = seqCtrl.loadStats()
+  await fastStatsPromise
+  assert.equal(seqCtrl.statsError.value, null)
+  rejectSlowFirst(new Error('stale first stats failure'))
+  await slowStatsPromise
+  assert.equal(seqCtrl.statsError.value, null, 'stale first loadStats failure must not clobber newer success')
 })
 
 test('Profile loadAiSettings selects the most recently saved provider at index 0 and handleSaveAiSettings promotes saved provider to index 0', async () => {
@@ -1036,6 +1127,47 @@ test('Profile AI handlers and concurrent session revocations guard loginGenerati
   const noteCountBefore = revokeNotifications.length
   await staleCtrl.handleRevokeSession({ id: 'sess-c', serverDeviceId: 'dev-4', current: false })
   assert.equal(revokeNotifications.length, noteCountBefore, 'late failure after loginGeneration change must not surface notification')
+
+  // Double-clicking revoke while confirmation dialog is open is ignored
+  let confirmRevokeCalls = 0
+  let resolveRevokeConfirm
+  const preLockIds = ref(new Set())
+  const preLockSessions = ref([
+    { id: 'sess-cur', serverDeviceId: 'dev-1', current: true },
+    { id: 'sess-lock', serverDeviceId: 'dev-2', current: false },
+  ])
+  const preLockCtrl = runInNewContext(outputText, {
+    ref,
+    t,
+    profileMessages,
+    Error,
+    Set,
+    SyncScopeChangedError: TestSyncScopeChangedError,
+    locale: ref('zh-CN'),
+    authStore: { loginGeneration: Symbol('lock-gen'), serverDeviceId: 'dev-1' },
+    sessions: preLockSessions,
+    sessionsLoading: ref(false),
+    sessionsError: ref(null),
+    revokingSessionIds: preLockIds,
+    useAuthApi: {
+      listSessions: async () => ({ items: preLockSessions.value }),
+      revokeSession: async () => {},
+    },
+    ElMessageBox: {
+      confirm: () => {
+        confirmRevokeCalls += 1
+        return new Promise((resolve) => { resolveRevokeConfirm = resolve })
+      },
+    },
+    ElNotification: () => {},
+  })
+  const r1 = preLockCtrl.handleRevokeSession(preLockSessions.value[1])
+  const r2 = preLockCtrl.handleRevokeSession(preLockSessions.value[1])
+  assert.equal(confirmRevokeCalls, 1, 'second revoke click during open confirm must be rejected upfront')
+  assert.equal(preLockIds.value.has('sess-lock'), true)
+  resolveRevokeConfirm('confirm')
+  await Promise.all([r1, r2])
+  assert.equal(preLockIds.value.has('sess-lock'), false)
 })
 
 test('ChangePasswordDialog prevents ModalShell close while submitting', async () => {
@@ -1093,6 +1225,9 @@ test('Profile aiUsage stays stable across token refresh and resets cleanly on lo
     loginGeneration: Symbol('login-1'),
   })
   let usageFetchCount = 0
+  let aiSettingsLoadCount = 0
+  let sessionLoadCount = 0
+  let statsLoadCount = 0
   const ctrl = runInNewContext(outputText, {
     ref,
     watch,
@@ -1112,6 +1247,17 @@ test('Profile aiUsage stays stable across token refresh and resets cleanly on lo
       }
     },
     pomodoroStore: {},
+    isComponentMounted: true,
+    clearTimeout,
+    syncFeedbackTimer: undefined,
+    syncButtonMessage: ref(profileMessages.syncNow),
+    isAvatarBusy: ref(false),
+    isResettingOffline: ref(false),
+    isDeletingAccount: ref(false),
+    statsLoadGeneration: 0,
+    aiSettingsLoadGeneration: 0,
+    loadAiSettings: async () => { aiSettingsLoadCount += 1 },
+    loadSessions: async () => { sessionLoadCount += 1 },
     sessions: ref([]),
     sessionsError: ref(null),
     sessionsLoading: ref(false),
@@ -1138,7 +1284,7 @@ test('Profile aiUsage stays stable across token refresh and resets cleanly on lo
     resetCoreStats: () => {},
     applyDashboardCoreStats: () => {},
     hasLoadedDashboardStats: ref(false),
-    loadStats: async () => {},
+    loadStats: async () => { statsLoadCount += 1 },
     statsStore: { overview: {}, weekly: { days: [] } },
   })
 
@@ -1151,15 +1297,19 @@ test('Profile aiUsage stays stable across token refresh and resets cleanly on lo
   assert.ok(ctrl.aiUsage.value, 'aiUsage must remain populated after token refresh')
   assert.equal(usageFetchCount, 1, 'token refresh must not trigger duplicate getAiUsage call')
 
-  // Real loginGeneration switch must wipe aiUsage and AI form state and refetch for new session
+  // Rapid multi-field synchronous loginGeneration bumps (as in setSession) wipe synchronously and coalesce into ONE reload of all 4 sections
   authStore.user = { id: 'user-2' }
-  authStore.loginGeneration = Symbol('login-2')
+  authStore.loginGeneration = Symbol('login-2a')
+  authStore.loginGeneration = Symbol('login-2b')
   assert.equal(ctrl.aiSettingsList.value.length, 0)
   assert.equal(ctrl.customApiKey.value, '')
   assert.equal(ctrl.detectedModels.value.length, 0)
   await Promise.resolve()
   await Promise.resolve()
   assert.equal(usageFetchCount, 2)
+  assert.equal(aiSettingsLoadCount, 1)
+  assert.equal(sessionLoadCount, 1)
+  assert.equal(statsLoadCount, 1)
 })
 
 test('useAuthStore.applyRefresh and request refresh sync refreshed user version and hasAvatar without bumping loginGeneration', async () => {

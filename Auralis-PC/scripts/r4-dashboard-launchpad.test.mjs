@@ -1420,8 +1420,11 @@ test('Dashboard refreshes due reviews on REVIEW_STATE projection change, cleans 
   assert.ok(callsAfterMount >= 1)
   assert.equal(harness.page.reviewSubjects.value[0]?.dueCount, callsAfterMount)
 
-  // Completed and cancelled todos cannot launch Pomodoro focus (UI disabled + handler guard)
-  assert.match(dashboardSource, /class="task-icon-btn is-focus"[\s\S]*?:disabled="isCompletedTask\(task\)"/)
+  // Completed, cancelled, and overdue todos cannot launch Pomodoro focus (UI disabled + handler guard)
+  assert.match(dashboardSource, /class="task-icon-btn is-focus"[\s\S]*?:disabled="isFocusBlockedTask\(task\)"/)
+  assert.equal(harness.page.isFocusBlockedTask(completedTodo), true)
+  assert.equal(harness.page.isFocusBlockedTask(cancelledTodo), true)
+  assert.equal(harness.page.isFocusBlockedTask(pendingTodo), false)
   harness.page.startFocusForTask(completedTodo)
   harness.page.startFocusForTask(cancelledTodo)
   assert.equal(harness.navigations.length, 0)
@@ -1675,8 +1678,16 @@ test('Pomodoro view includes live focus elapsed, syncs picker clock, recovers st
   await nextTick()
   assert.equal(page.displayedTask.value.id, 'free-study')
 
+  // In-place invalid ?taskId update on already-mounted Pomodoro notifies once and clears query
+  const noticesBeforeInPlace = notifications.length
+  route.query = { taskId: 'in-place-invalid' }
+  await nextTick()
+  assert.equal(notifications.length, noticesBeforeInPlace + 1)
+  assert.equal(notifications.at(-1)?.type, 'info')
+  assert.equal(route.query.taskId, undefined)
+
   // Invalid ?taskId on mounted page triggers info notice and clears query via router.replace.
-  route.query = { taskId: 'missing-task' }
+  const infoRoute = reactive({ path: '/pomodoro', query: { taskId: 'missing-task' }, hash: '' })
   const infoMount = []
   const infoScope = effectScope()
   infoScope.run(() => {
@@ -1696,11 +1707,11 @@ test('Pomodoro view includes live focus elapsed, syncs picker clock, recovers st
         onUnmounted() {},
       },
       'vue-router': {
-        useRoute: () => route,
+        useRoute: () => infoRoute,
         useRouter: () => ({
           replace: async (loc) => {
             replaced.push(loc)
-            route.query = loc.query
+            infoRoute.query = loc.query
           },
         }),
       },
@@ -1725,11 +1736,11 @@ test('Pomodoro view includes live focus elapsed, syncs picker clock, recovers st
   infoScope.stop()
   assert.equal(notifications.length, noticesBeforeInvalid + 1)
   assert.equal(notifications.at(-1)?.type, 'info')
-  assert.equal(route.query.taskId, undefined)
+  assert.equal(infoRoute.query.taskId, undefined)
 
   // Unmounting before fetchTasks resolves suppresses invalid ?taskId notification & router.replace.
   fetchDeferred = createDeferred()
-  route.query = { taskId: 'nonexistent-task' }
+  const unmountRoute = reactive({ path: '/pomodoro', query: { taskId: 'nonexistent-task' }, hash: '' })
   const notificationsBefore = notifications.length
   const replacedBefore = replaced.length
   const secondScope = effectScope()
@@ -1752,7 +1763,7 @@ test('Pomodoro view includes live focus elapsed, syncs picker clock, recovers st
         onUnmounted: (fn) => unmounted2.push(fn),
       },
       'vue-router': {
-        useRoute: () => route,
+        useRoute: () => unmountRoute,
         useRouter: () => ({ replace: async (loc) => replaced.push(loc) }),
       },
       '@/i18n': { locale, t },
@@ -2759,4 +2770,291 @@ test('Pomodoro cold ?taskId waits for pomodoroStore.initialize, SearchPalette bl
   assert.equal(route.query.taskId, undefined)
   assert.equal(notifications.at(-1)?.type, 'info')
   assert.match(notifications.at(-1)?.title ?? '', /已有专注进行中|already active|進行中/)
+})
+
+test('Dashboard preserves 5m tasks cleanly, auto-closes deleted popover task, fences reset/openBlock path, and Pomodoro/TimerCore guard runtime races', async (testContext) => {
+  // 1. Dashboard 5-min floor, overdue boundary, focus block, deleted-task popover auto-close, reset projection, and ?openBlock path guard
+  const now = new Date('2026-11-27T10:00:00Z')
+  const tenMinStart = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 10, 0).toISOString()
+  const nextTenMinStart = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 10, 10).toISOString()
+  const exactNowIso = now.toISOString()
+  const task10a = {
+    id: 't-10a',
+    title: 'Short Slot A',
+    status: 'scheduled',
+    scheduledAt: tenMinStart,
+    durationMinutes: 10,
+    version: 1,
+    deletedAt: null,
+  }
+  const task10b = {
+    id: 't-10b',
+    title: 'Short Slot B',
+    status: 'scheduled',
+    scheduledAt: nextTenMinStart,
+    durationMinutes: 10,
+    version: 1,
+    deletedAt: null,
+  }
+  const overdueTodo = {
+    id: 't-due-eq',
+    title: 'Due At Exact Now',
+    status: 'pending',
+    dueAt: exactNowIso,
+    durationMinutes: 30,
+    version: 1,
+    deletedAt: null,
+  }
+  const completedOverdueTodo = {
+    id: 't-due-done',
+    title: 'Done Past Due',
+    status: 'completed',
+    dueAt: exactNowIso,
+    durationMinutes: 30,
+    version: 1,
+    deletedAt: null,
+  }
+
+  const blockItem = { id: 'blk-path-guard', subjectId: 'subj-1', title: 'Path Guard Block', content: 'Text' }
+
+  const dash = setupDashboardHarness(testContext, {
+    tasks: [task10a, task10b, overdueTodo, completedOverdueTodo],
+    blocks: [blockItem],
+    runMounted: true,
+    routeQuery: { openBlock: blockItem.id },
+  })
+  // Verify exact 10m range (10:00–10:10) and non-overlap on selected date
+  dash.page.selectedDateKey.value = taskSchedulePlanner.dateKeyFromLocalDate(now)
+  assert.equal(dash.page.formatTaskTimeRange(task10a), '10:00–10:10')
+  assert.equal(dash.page.overlappingDayTaskIds.value.has('t-10a'), false)
+  assert.equal(dash.page.overlappingDayTaskIds.value.has('t-10b'), false)
+
+  // Verify dueAt <= now marks pending task overdue and blocks focus, while completed tasks remain non-overdue
+  assert.equal(dash.page.isTaskOverdue(overdueTodo), true)
+  assert.equal(dash.page.isTaskOverdue(completedOverdueTodo), false)
+  const navBefore = dash.navigations.length
+  dash.page.startFocusForTask(overdueTodo)
+  assert.equal(dash.navigations.length, navBefore, 'startFocusForTask must block overdue pending tasks')
+
+  // Verify deleting activePopoverTask closes edit popover and clears editingTask instead of leaving a ghost snapshot
+  dash.page.openEditTaskDialog(task10a)
+  await nextTick()
+  assert.equal(dash.page.taskPopoverVisible.value, true)
+  assert.equal(dash.page.activePopoverTask.value?.id, 't-10a')
+  dash.taskStore.allTasks = dash.taskStore.allTasks.filter((item) => item.id !== 't-10a')
+  await nextTick()
+  assert.equal(dash.page.taskPopoverVisible.value, false)
+  assert.equal(dash.page.activePopoverTask.value, null)
+  assert.equal(dash.page.editingTask.value, null)
+
+  // Verify non-root route ignores ?openBlock=
+  const nonRootDash = setupDashboardHarness(testContext, {
+    blocks: [blockItem],
+    routeQuery: { openBlock: blockItem.id },
+  })
+  nonRootDash.route.path = '/timeline'
+  nonRootDash.route.query = { openBlock: 'blk-path-guard' }
+  await nextTick()
+  await Promise.resolve()
+  assert.equal(nonRootDash.page.blockDialogVisible.value, false)
+
+  // Verify projection reset event resets transient popover/modal state on Dashboard
+  dash.page.openEditTaskDialog(task10b)
+  assert.equal(dash.page.taskPopoverVisible.value, true)
+  localProjectionEvents.publishProjectionChange({ origin: 'reset', resourceTypes: new Set() })
+  assert.equal(dash.page.taskPopoverVisible.value, false)
+  assert.equal(dash.page.editingTask.value, null)
+
+  // 2. TimerCore: beforeStart blocking, FOCUS_SESSION_SCOPE_CHANGED suppression, and account switch resetting actionPending
+  const scope = effectScope()
+  const mountedTimer = []
+  const unmountedTimer = []
+  const timerNotifications = []
+  const prevWindowDesc = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  const prevDocDesc = Object.getOwnPropertyDescriptor(globalThis, 'document')
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    value: { addEventListener() {}, removeEventListener() {} },
+  })
+  Object.defineProperty(globalThis, 'document', {
+    configurable: true,
+    value: { querySelector: () => null },
+  })
+  testContext.after(() => {
+    for (const fn of unmountedTimer.splice(0)) fn()
+    scope.stop()
+    if (prevWindowDesc) Object.defineProperty(globalThis, 'window', prevWindowDesc)
+    else delete globalThis.window
+    if (prevDocDesc) Object.defineProperty(globalThis, 'document', prevDocDesc)
+    else delete globalThis.document
+  })
+
+  const timerAuth = reactive({ loginGeneration: Symbol('tc-gen-1') })
+  let startAttemptCount = 0
+  let startBehavior = 'scope-error'
+  let resolveHangingStart
+  const timerPomo = reactive({
+    isReady: ref(true),
+    isRunning: ref(false),
+    isBreakPhase: ref(false),
+    currentPomodoro: ref(0),
+    phaseDurationSeconds: ref(1500),
+    remainingSeconds: ref(1500),
+    runtime: ref({ phase: 'focus', elapsedBeforeRunMs: 0, activeSession: null, durations: { focusDurationSeconds: 1500 } }),
+    initialize: async () => {},
+    start: async () => {
+      startAttemptCount += 1
+      if (startBehavior === 'scope-error') {
+        throw new Error('FOCUS_SESSION_SCOPE_CHANGED')
+      }
+      if (startBehavior === 'hang') {
+        return new Promise((resolve) => { resolveHangingStart = resolve })
+      }
+    },
+    pause: async () => {},
+    resume: async () => {},
+    reset: async () => {},
+    skip: async () => {},
+  })
+  let beforeStartResult = false
+  const timerCore = scope.run(() => {
+    const { content } = compileScript(parse(timerCoreSource).descriptor, { id: 'timer-core-guards-test' })
+    const { outputText } = ts.transpileModule(content, {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+    })
+    const modules = {
+      vue: {
+        computed,
+        defineComponent,
+        ref,
+        watch,
+        onMounted: (fn) => mountedTimer.push(fn),
+        onUnmounted: (fn) => unmountedTimer.push(fn),
+      },
+      '@tabler/icons-vue': { IconPlayerPause: {}, IconPlayerPlay: {} },
+      'element-plus': {
+        ElMessageBox: { confirm: async () => {} },
+        ElNotification: (opts) => timerNotifications.push(opts),
+      },
+      '@/i18n': { t },
+      './PomodoroRing.vue': {},
+      '@/store/useAuthStore': { useAuthStore: () => timerAuth },
+      '@/store/usePomodoroStore': { usePomodoroStore: () => timerPomo },
+    }
+    const exports = {}
+    runInNewContext(outputText, { exports, Error, require: (name) => modules[name] ?? {} })
+    return exports.default.setup(
+      { taskId: 'task-1', targetDurationSeconds: 1500, beforeStart: () => beforeStartResult },
+      { expose() {}, emit: assert.fail },
+    )
+  })
+  await Promise.all(mountedTimer.splice(0).map((fn) => fn()))
+  // beforeStart returning false blocks pomodoroStore.start
+  await timerCore.toggleTimer()
+  assert.equal(startAttemptCount, 0)
+
+  // FOCUS_SESSION_SCOPE_CHANGED does not surface error notification
+  beforeStartResult = { taskId: 'task-1', focusDurationSeconds: 1500 }
+  await timerCore.toggleTimer()
+  assert.equal(startAttemptCount, 1)
+  assert.equal(timerNotifications.length, 0)
+
+  // Account switch clears actionPending even if prior start promise is still pending
+  startBehavior = 'hang'
+  const hangingStart = timerCore.toggleTimer()
+  assert.equal(timerCore.isBusy.value, true)
+  timerAuth.loginGeneration = Symbol('tc-gen-2')
+  assert.equal(timerCore.isBusy.value, false, 'account switch must immediately release stale actionPending lock')
+  resolveHangingStart()
+  await hangingStart
+
+  // 3. Pomodoro: non-empty allTasks still waits on hydration for missing ?taskId=, fetchTasks rejection does not abort onMounted, and validateFocusStartTarget rejects overdue task using syncCurrentNow
+  const pomoRoute = reactive({ path: '/pomodoro', query: { taskId: 'late-new-task' }, hash: '' })
+  const pomoClockNow = new Date(2026, 10, 27, 10, 0)
+  const pomoTasks = ref([
+    { id: 'existing-task', title: 'Existing', status: 'pending', dueAt: new Date(2026, 10, 27, 9, 59).toISOString(), durationMinutes: 30 },
+  ])
+  const pomoStoreMock = reactive({
+    runtime: ref({ phase: 'focus', elapsedBeforeRunMs: 0, activeSession: null, durations: { focusDurationSeconds: 1500 } }),
+    isReady: ref(true),
+    isRunning: ref(false),
+    completedToday: ref(0),
+    focusSecondsToday: ref(0),
+    getCurrentElapsedFocusSeconds: () => 0,
+    setFocusDurationSeconds: async () => true,
+    initialize: async () => {},
+  })
+  const pomoSyncedDurations = []
+  pomoStoreMock.setFocusDurationSeconds = async (sec) => {
+    pomoSyncedDurations.push(sec)
+    return true
+  }
+  const pomoNotifications = []
+  const pomoMounted = []
+  const pomoCurrentNow = ref(pomoClockNow)
+  let nextSyncNow = pomoClockNow
+  const pomoTaskStore = reactive({
+    get currentNow() { return pomoCurrentNow.value },
+    get allTasks() { return pomoTasks.value },
+    syncCurrentNow: () => {
+      pomoCurrentNow.value = nextSyncNow
+      return pomoCurrentNow.value
+    },
+    fetchTasks: async () => { throw new Error('network failed cleanly') },
+    loadLocalTasks: async () => {},
+    updateTaskStatus: async () => {},
+  })
+  const pomoPage = scope.run(() => {
+    const { content } = compileScript(parse(pomodoroSource).descriptor, { id: 'pomodoro-resilience-test' })
+    const { outputText } = ts.transpileModule(content, {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+    })
+    const modules = {
+      vue: {
+        computed,
+        defineComponent,
+        nextTick,
+        reactive,
+        ref,
+        watch,
+        onMounted: (fn) => pomoMounted.push(fn),
+        onUnmounted() {},
+      },
+      'vue-router': {
+        useRoute: () => pomoRoute,
+        useRouter: () => ({
+          replace: async (loc) => { pomoRoute.query = loc.query },
+        }),
+      },
+      '@/i18n': { locale, t },
+      '@tabler/icons-vue': {},
+      'element-plus': { ElNotification: (opts) => pomoNotifications.push(opts) },
+      '@/components/pomodoro/TimerCore.vue': {},
+      '@/services/pomodoroSessionRuntime': { DEFAULT_FOCUS_DURATION_SECONDS: 25 * 60 },
+      '@/store/useAuthStore': { useAuthStore: () => ({ loginGeneration: Symbol('pomo-res-gen') }) },
+      '@/store/useTaskStore': { useTaskStore: () => pomoTaskStore },
+      '@/store/useSubjectStore': { useSubjectStore: () => ({ subjects: [], loadSubjects: async () => { throw new Error('subject load failed') } }) },
+      '@/store/usePomodoroStore': { usePomodoroStore: () => pomoStoreMock },
+      '@/services/taskViewRules': taskViewRules,
+      '@/utils/statsMetrics': statsMetrics,
+    }
+    const exports = {}
+    runInNewContext(outputText, { exports, require: (name) => modules[name] ?? {} })
+    return exports.default.setup({}, { expose() {}, emit: assert.fail })
+  })
+  assert.equal(pomoPage.waitingForRouteTaskHydration.value, true, 'non-empty allTasks must still hold hydration lock when requested ?taskId is not yet present')
+  await Promise.all(pomoMounted.splice(0).map((fn) => fn()))
+  assert.equal(pomoPage.hasCompletedRouteTaskHydration.value, true, 'fetchTasks/loadSubjects rejection must not abort onMounted completion')
+  assert.equal(pomoRoute.query.taskId, undefined, 'unavailable ?taskId is notified and cleared even when stores reject')
+
+  // validateFocusStartTarget catches a selected task that became overdue since the last 60s tick via syncCurrentNow
+  const futureDue = new Date(2026, 10, 27, 10, 1).toISOString()
+  pomoTasks.value = [{ id: 'soon-overdue', title: 'Soon Due', status: 'pending', dueAt: futureDue, durationMinutes: 40 }]
+  await nextTick()
+  pomoPage.selectTaskOption('soon-overdue')
+  assert.equal(pomoPage.displayedTask.value.id, 'soon-overdue')
+  nextSyncNow = new Date(2026, 10, 27, 10, 2)
+  assert.equal(pomoPage.validateFocusStartTarget(), false)
+  assert.equal(pomoPage.displayedTask.value.id, 'free-study')
+  void pomoSyncedDurations
 })

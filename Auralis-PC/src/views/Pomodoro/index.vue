@@ -5,6 +5,7 @@
         <TimerCore
           :task-id="displayedTask.isFreeStudy ? null : displayedTask.id"
           :target-duration-seconds="targetFocusDurationSeconds"
+          :before-start="validateFocusStartTarget"
         />
       </div>
 
@@ -230,6 +231,8 @@ const pickerSearchInputRef = ref<HTMLInputElement | null>(null)
 let userManuallySelected = false
 let hydrateGeneration = 0
 let isUnmounted = false
+const hasCompletedRouteTaskHydration = ref(false)
+let lastNotifiedUnavailableTaskId = ''
 
 function formatDisplayTaskTitle(title: string, subjectName?: string): string {
   const cleanTitle = title.trim()
@@ -389,7 +392,12 @@ const requestedRouteTaskId = computed(() =>
 )
 
 const waitingForRouteTaskHydration = computed(() =>
-  Boolean(requestedRouteTaskId.value && (taskStore.allTasks ?? []).length === 0 && !activeSession.value),
+  Boolean(
+    requestedRouteTaskId.value
+    && !activeSession.value
+    && !availableTasks.value.some((item) => !item.isFreeStudy && item.id === requestedRouteTaskId.value)
+    && !hasCompletedRouteTaskHydration.value,
+  ),
 )
 
 const targetFocusDurationSeconds = computed(() => {
@@ -508,6 +516,53 @@ function applyRequestedTaskFromRoute(): boolean {
   return true
 }
 
+function notifyUnavailableRouteTaskAndClear(): void {
+  const taskId = requestedRouteTaskId.value
+  if (
+    isUnmounted
+    || route.path !== '/pomodoro'
+    || !taskId
+    || pomodoroStore.isReady === false
+    || lastNotifiedUnavailableTaskId === taskId
+  ) {
+    return
+  }
+  lastNotifiedUnavailableTaskId = taskId
+  ElNotification({
+    title: activeSession.value
+      ? t({ 'zh-CN': '已有专注进行中', en: 'Focus session already active', ja: '進行中の集中セッションがあります' })
+      : t({ 'zh-CN': '指定任务已不可专注', en: 'Task unavailable for focus', ja: '指定タスクは集中対象にできません' }),
+    message: activeSession.value
+      ? t({ 'zh-CN': '当前轮次结束后可切换到新任务', en: 'Switch tasks after the current round finishes', ja: '現在のセッション終了後にタスクを切り替えられます' })
+      : t({ 'zh-CN': '该任务已完成、已逾期或不存在，已为你保留当前专注对象', en: 'The task is completed, overdue, or missing. Keeping current focus target.', ja: '完了・期限切れ・または存在しないため、現在の集中対象を維持します。' }),
+    type: 'info',
+    position: 'top-right',
+  })
+  clearTaskIdQuery()
+}
+
+function validateFocusStartTarget(): { taskId: string | null; focusDurationSeconds: number } | false {
+  const targetBeforeSync = displayedTask.value
+  const synced = taskStore.syncCurrentNow?.()
+  const liveNow = synced && typeof synced.getTime === 'function' ? synced : currentNow.value
+  if (targetBeforeSync.isFreeStudy) {
+    return { taskId: null, focusDurationSeconds: targetFocusDurationSeconds.value }
+  }
+  const task = (taskStore.allTasks ?? []).find((item) => item.id === targetBeforeSync.id)
+  if (!task || task.deletedAt || !isSelectableFocusTask(task, liveNow)) {
+    userManuallySelected = false
+    resolveDefaultTask()
+    ElNotification({
+      title: t({ 'zh-CN': '指定任务已不可专注', en: 'Task unavailable for focus', ja: '指定タスクは集中対象にできません' }),
+      message: t({ 'zh-CN': '该任务已完成、已逾期或不存在，已为你切换专注对象', en: 'The task is completed, overdue, or missing. Switched focus target.', ja: '完了・期限切れ・または存在しないため、集中対象を切り替えました。' }),
+      type: 'info',
+      position: 'top-right',
+    })
+    return false
+  }
+  return { taskId: task.id, focusDurationSeconds: targetFocusDurationSeconds.value }
+}
+
 function reconcileStaleManualSelection(): void {
   if (!userManuallySelected || currentTaskId.value === 'free-study' || activeSession.value) return
   const stillAvailable = availableTasks.value.some((item) => item.id === currentTaskId.value)
@@ -593,9 +648,15 @@ watch(
   [() => route.query.taskId, availableTasks, () => pomodoroStore.isReady],
   () => {
     if (isUnmounted || route.path !== '/pomodoro') return
+    if (!requestedRouteTaskId.value) {
+      lastNotifiedUnavailableTaskId = ''
+    }
     if (applyRequestedTaskFromRoute()) return
     reconcileStaleManualSelection()
     if (!userManuallySelected) resolveDefaultTask()
+    if (requestedRouteTaskId.value && pomodoroStore.isReady !== false && hasCompletedRouteTaskHydration.value) {
+      notifyUnavailableRouteTaskAndClear()
+    }
   },
   { immediate: true },
 )
@@ -604,7 +665,11 @@ watch(
   [canSyncFocusDuration, targetFocusDurationSeconds],
   ([canSync, targetSeconds]) => {
     if (!canSync || typeof pomodoroStore.setFocusDurationSeconds !== 'function') return
-    void pomodoroStore.setFocusDurationSeconds(targetSeconds)
+    void Promise.resolve(pomodoroStore.setFocusDurationSeconds(targetSeconds)).catch((error) => {
+      if (!isUnmounted) {
+        console.error('Failed to sync Pomodoro focus duration:', error)
+      }
+    })
   },
   { immediate: true },
 )
@@ -628,6 +693,8 @@ watch(
   () => authStore.loginGeneration,
   () => {
     hydrateGeneration += 1
+    hasCompletedRouteTaskHydration.value = false
+    lastNotifiedUnavailableTaskId = ''
     userManuallySelected = false
     currentTaskId.value = 'free-study'
     completingTaskId.value = null
@@ -639,30 +706,23 @@ watch(
 onMounted(async () => {
   const generation = authStore.loginGeneration
   const currentHydration = hydrateGeneration
-  await Promise.all([
+  await Promise.allSettled([
     (pomodoroStore.initialize?.() ?? Promise.resolve()).catch((error) => {
       console.error('Failed to initialize Pomodoro store:', error)
     }),
-    taskStore.fetchTasks?.() ?? taskStore.loadLocalTasks?.() ?? Promise.resolve(),
-    subjectStore.loadSubjects?.() ?? Promise.resolve(),
+    Promise.resolve(taskStore.fetchTasks?.() ?? taskStore.loadLocalTasks?.() ?? Promise.resolve()).catch((error) => {
+      console.error('Failed to load Pomodoro tasks:', error)
+    }),
+    Promise.resolve(subjectStore.loadSubjects?.() ?? Promise.resolve()).catch((error) => {
+      console.error('Failed to load Pomodoro subjects:', error)
+    }),
   ])
   if (isUnmounted || generation !== authStore.loginGeneration || currentHydration !== hydrateGeneration) return
+  hasCompletedRouteTaskHydration.value = true
   taskStore.syncCurrentNow?.()
   if (!applyRequestedTaskFromRoute()) {
     resolveDefaultTask()
-    if (requestedRouteTaskId.value) {
-      ElNotification({
-        title: activeSession.value
-          ? t({ 'zh-CN': '已有专注进行中', en: 'Focus session already active', ja: '進行中の集中セッションがあります' })
-          : t({ 'zh-CN': '指定任务已不可专注', en: 'Task unavailable for focus', ja: '指定タスクは集中対象にできません' }),
-        message: activeSession.value
-          ? t({ 'zh-CN': '当前轮次结束后可切换到新任务', en: 'Switch tasks after the current round finishes', ja: '現在のセッション終了後にタスクを切り替えられます' })
-          : t({ 'zh-CN': '该任务已完成、已逾期或不存在，已为你保留当前专注对象', en: 'The task is completed, overdue, or missing. Keeping current focus target.', ja: '完了・期限切れ・または存在しないため、現在の集中対象を維持します。' }),
-        type: 'info',
-        position: 'top-right',
-      })
-      clearTaskIdQuery()
-    }
+    notifyUnavailableRouteTaskAndClear()
   }
 })
 

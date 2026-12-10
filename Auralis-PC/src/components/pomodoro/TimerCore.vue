@@ -58,7 +58,11 @@ import PomodoroRing from './PomodoroRing.vue'
 import { useAuthStore } from '@/store/useAuthStore'
 import { usePomodoroStore } from '@/store/usePomodoroStore'
 
-const props = defineProps<{ taskId?: string | null; targetDurationSeconds?: number }>()
+const props = defineProps<{
+  taskId?: string | null
+  targetDurationSeconds?: number
+  beforeStart?: () => { taskId: string | null; focusDurationSeconds?: number } | false
+}>()
 const authStore = useAuthStore()
 const pomodoroStore = usePomodoroStore()
 
@@ -119,12 +123,19 @@ const skipLabel = computed(() =>
 
 async function runTimerAction(action: () => Promise<void>, suppressAlert = false): Promise<void> {
   if (isBusy.value || isUnmounted) return
+  const expectedGeneration = authStore.loginGeneration
   actionPending.value = true
   if (suppressAlert) suppressManualTransitionAlert = true
   try {
     await action()
   } catch (error) {
-    if (isUnmounted) return
+    if (
+      isUnmounted
+      || authStore.loginGeneration !== expectedGeneration
+      || (error instanceof Error && error.message === 'FOCUS_SESSION_SCOPE_CHANGED')
+    ) {
+      return
+    }
     console.error('Failed to persist Pomodoro action:', error)
     ElNotification({
       title: t({ 'zh-CN': '专注状态保存失败', en: 'Could not save focus session', ja: '集中セッションを保存できませんでした' }),
@@ -133,8 +144,10 @@ async function runTimerAction(action: () => Promise<void>, suppressAlert = false
       position: 'top-right',
     })
   } finally {
-    suppressManualTransitionAlert = false
-    actionPending.value = false
+    if (authStore.loginGeneration === expectedGeneration) {
+      suppressManualTransitionAlert = false
+      actionPending.value = false
+    }
   }
 }
 
@@ -171,13 +184,20 @@ async function confirmInterruptIfNeeded(actionKind: 'reset' | 'skip'): Promise<b
 
 async function toggleTimer(): Promise<void> {
   if (isBusy.value) return
+  if (!isRunning.value && elapsedBeforeRunMs.value === 0 && !hasActiveSession.value) {
+    const resolved = props.beforeStart?.()
+    if (resolved === false) return
+    const nextTaskId = resolved ? resolved.taskId : (props.taskId ?? null)
+    const nextDurationSeconds = resolved ? resolved.focusDurationSeconds : props.targetDurationSeconds
+    const startOptions = nextDurationSeconds !== undefined
+      ? { focusDurationSeconds: nextDurationSeconds }
+      : undefined
+    await runTimerAction(() => pomodoroStore.start(nextTaskId, startOptions))
+    return
+  }
   await runTimerAction(() => {
     if (isRunning.value) return pomodoroStore.pause()
-    if (elapsedBeforeRunMs.value > 0 || hasActiveSession.value) return pomodoroStore.resume()
-    const startOptions = props.targetDurationSeconds !== undefined
-      ? { focusDurationSeconds: props.targetDurationSeconds }
-      : undefined
-    return pomodoroStore.start(props.taskId ?? null, startOptions)
+    return pomodoroStore.resume()
   })
 }
 
@@ -218,6 +238,9 @@ watch(
   () => authStore.loginGeneration,
   async (targetGeneration) => {
     lastObservedGeneration = targetGeneration
+    actionPending.value = false
+    confirmingInterrupt.value = false
+    suppressManualTransitionAlert = false
     suppressPhaseNotifications = true
     try {
       await pomodoroStore.initialize()

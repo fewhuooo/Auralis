@@ -242,6 +242,24 @@ export const useSubjectStore = defineStore('subject', () => {
     unsubscribeProjection()
   })
 
+  async function getSubjectDeleteImpact(subjectId: string): Promise<{
+    fileCount: number
+    blockCount: number
+    taskCount: number
+    noteCount: number
+  }> {
+    const scope = captureAuthScope()
+    const countsBySubject = await new LocalQueryService(
+      getScopedSqlDatabase(scope.userId, scope.serverDeviceId),
+    ).getSubjectResourceCounts(scope.userId)
+    return countsBySubject[subjectId] ?? {
+      fileCount: 0,
+      blockCount: 0,
+      taskCount: 0,
+      noteCount: 0,
+    }
+  }
+
   function setActiveSubject(id: string | null, options?: { skipSourceLoad?: boolean }): void {
     activeSubjectId.value = id
     if (!id) {
@@ -425,6 +443,7 @@ export const useSubjectStore = defineStore('subject', () => {
     rejectedSubjectCreates,
     lastError,
     loadSubjects,
+    getSubjectDeleteImpact,
     setActiveSubject,
     addSubject,
     updateSubject,
