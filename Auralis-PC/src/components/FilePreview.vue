@@ -4,6 +4,7 @@ import { ElButton } from 'element-plus'
 import { t } from '@/i18n'
 import { useAssetStore } from '@/store/useAssetStore'
 import { useAuthStore } from '@/store/useAuthStore'
+import { subscribeProjectionChange } from '@/services/localProjectionEvents'
 import type { SourceFileModel } from '@/services/domainMappers'
 import { isSafeExternalHttpUrl } from '@/utils/externalLink'
 import { getPreviewSourceIdentity, resolveFileCapability } from '@/utils/filePreview'
@@ -44,8 +45,7 @@ const errorMessage = ref<string | null>(null)
 const previewRequests = new PreviewRequestGate()
 let activePreviewAbort: AbortController | null = null
 let activeLocalCleanup: (() => void) | null = null
-const activeObjectUrls = new Set<string>()
-const pendingRevokeTimers = new Set<number>()
+const activeDownloadObjectUrls = new Set<string>()
 
 const rendererRef = ref<InstanceType<typeof FileViewerRenderer> | null>(null)
 const currentPage = ref(1)
@@ -64,36 +64,21 @@ function readableError(error: unknown): string {
   return t({ 'zh-CN': '文件预览加载失败', en: 'Failed to load file preview', ja: 'ファイルプレビューの読み込みに失敗しました' })
 }
 
-function scheduleObjectUrlRevoke(url: string, delayMs: number): void {
-  activeObjectUrls.add(url)
-  const timer = window.setTimeout(() => {
-    pendingRevokeTimers.delete(timer)
-    if (activeObjectUrls.delete(url)) {
+function scheduleDownloadUrlRevoke(url: string, delayMs: number): void {
+  activeDownloadObjectUrls.add(url)
+  window.setTimeout(() => {
+    if (activeDownloadObjectUrls.delete(url)) {
       URL.revokeObjectURL(url)
     }
   }, delayMs)
-  pendingRevokeTimers.add(timer)
 }
 
 function cleanupActiveInput(): void {
   activeLocalCleanup?.()
   activeLocalCleanup = null
-  for (const timer of pendingRevokeTimers) {
-    window.clearTimeout(timer)
-  }
-  pendingRevokeTimers.clear()
-  for (const url of activeObjectUrls) {
-    URL.revokeObjectURL(url)
-  }
-  activeObjectUrls.clear()
 }
 
-async function loadPreview(): Promise<void> {
-  const requestId = previewRequests.begin()
-  activePreviewAbort?.abort()
-  activePreviewAbort = null
-  cleanupActiveInput()
-  const assetId = props.file.assetId
+function resetPreviewView(): void {
   previewFile.value = null
   downloadableFile.value = null
   originalName.value = ''
@@ -109,13 +94,24 @@ async function loadPreview(): Promise<void> {
   pendingRendererActions.splice(0)
   emit('control-ready', false)
   emit('page-change', 1, 1)
+}
 
+async function loadPreview(): Promise<void> {
+  const requestId = previewRequests.begin()
+  activePreviewAbort?.abort()
+  activePreviewAbort = null
+  cleanupActiveInput()
+  resetPreviewView()
+  if (authStore.isAuthenticated === false || !authStore.user?.id || !authStore.serverDeviceId) return
+
+  const assetId = props.file.assetId
   if (!assetId) {
     errorMessage.value = t({ 'zh-CN': '该资料没有可用的文件资产', en: 'No file asset is available for this material', ja: 'この資料に利用可能なファイルがありません' })
     emit('preview-error', errorMessage.value)
     return
   }
 
+  let abort: AbortController | null = null
   isLoading.value = true
   try {
     const localInput = await assetStore.resolveLocalFile(assetId, { allowCloudFallbackOnCorruption: true })
@@ -133,9 +129,9 @@ async function loadPreview(): Promise<void> {
 
     await new Promise<void>(resolve => window.setTimeout(resolve, 80))
     if (!previewRequests.isCurrent(requestId)) return
-    const abort = new AbortController()
+    abort = new AbortController()
     activePreviewAbort = abort
-    const download = await assetStore.downloadAssetInfo(assetId)
+    const download = await assetStore.downloadAssetInfo(assetId, undefined, { signal: abort.signal })
     if (!previewRequests.isCurrent(requestId)) return
     originalName.value = download.originalName
     const url = isSafeExternalHttpUrl(download.url)
@@ -154,8 +150,9 @@ async function loadPreview(): Promise<void> {
     downloadableFile.value = fetchedFile
     previewFile.value = fetchedFile
   } catch (error) {
-    if (!previewRequests.isCurrent(requestId)) return
+    if (!previewRequests.isCurrent(requestId) || abort?.signal.aborted) return
     if (error instanceof DOMException && error.name === 'AbortError') return
+    if ((error as { code?: string } | null)?.code === 'ERR_CANCELED') return
     errorMessage.value = readableError(error)
     emit('preview-error', errorMessage.value)
   } finally {
@@ -164,7 +161,14 @@ async function loadPreview(): Promise<void> {
   }
 }
 
+const unsubscribeProjection = subscribeProjectionChange((change) => {
+  if (change.origin === 'reset') {
+    void loadPreview()
+  }
+})
+
 onUnmounted(() => {
+  unsubscribeProjection()
   previewRequests.invalidate()
   activePreviewAbort?.abort()
   activePreviewAbort = null
@@ -177,13 +181,15 @@ function downloadOriginal(): void {
   const href = objectUrl || (signedUrl.value ? isSafeExternalHttpUrl(signedUrl.value) : null)
   if (!href) return
   if (objectUrl) {
-    scheduleObjectUrlRevoke(objectUrl, 1000)
+    scheduleDownloadUrlRevoke(objectUrl, 60_000)
   }
   const link = document.createElement('a')
   link.href = href
   link.download = originalName.value || props.file.name
   link.rel = 'noopener'
-  link.target = '_blank'
+  if (!objectUrl) {
+    link.target = '_blank'
+  }
   link.click()
   emit('download')
 }
@@ -231,7 +237,10 @@ function runRendererAction(action: (renderer: InstanceType<typeof FileViewerRend
 async function flushRendererActions(): Promise<void> {
   if (!rendererRef.value || pendingRendererActions.length === 0) return
   const actions = pendingRendererActions.splice(0)
-  for (const action of actions) await action(rendererRef.value)
+  for (const action of actions) {
+    if (!rendererRef.value) break
+    await action(rendererRef.value)
+  }
 }
 
 function handleRendererLoadStart(): void {
@@ -284,6 +293,8 @@ defineExpose({
 watch(
   [
     () => getPreviewSourceIdentity(props.file),
+    () => authStore.isAuthenticated,
+    () => authStore.loginGeneration,
     () => authStore.user?.id,
     () => authStore.serverDeviceId,
   ],
@@ -355,7 +366,7 @@ watch(
     </div>
 
     <footer v-if="previewFile && canPreview && !bare" class="file-preview-footer">
-      <button type="button" class="preview-mini-btn preview-text-btn" :disabled="currentPage <= 1" @click="rendererRef?.prevPage()">{{ t({ 'zh-CN': '上一页', en: 'Prev', ja: '前へ' }) }}</button>
+      <button type="button" class="preview-mini-btn preview-text-btn" :disabled="currentPage <= 1" @click="runRendererAction(renderer => renderer.prevPage())">{{ t({ 'zh-CN': '上一页', en: 'Prev', ja: '前へ' }) }}</button>
       <label class="file-preview-page-count">
         <input
           v-model="pageInput"
@@ -368,7 +379,7 @@ watch(
         />
         <span>/ {{ totalPages }}</span>
       </label>
-      <button type="button" class="preview-mini-btn preview-text-btn" :disabled="currentPage >= totalPages" @click="rendererRef?.nextPage()">{{ t({ 'zh-CN': '下一页', en: 'Next', ja: '次へ' }) }}</button>
+      <button type="button" class="preview-mini-btn preview-text-btn" :disabled="currentPage >= totalPages" @click="runRendererAction(renderer => renderer.nextPage())">{{ t({ 'zh-CN': '下一页', en: 'Next', ja: '次へ' }) }}</button>
     </footer>
   </section>
 </template>

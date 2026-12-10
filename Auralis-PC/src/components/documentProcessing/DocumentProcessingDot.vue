@@ -38,8 +38,8 @@ const failed = computed(() => Boolean(source.value)
   && (['FAILED_LOCAL', 'FAILED_SERVER'].includes(job.value?.phase || '') || sourcePhase.value === 'FAILED'))
 const label = computed(() => {
   const phase = job.value?.phase
-  if (phase === 'FAILED_LOCAL') return t({ 'zh-CN': '本地解析失败，请前往个人中心重试', en: 'Local parsing failed. Retry in Profile.', ja: 'ローカル解析に失敗しました。プロフィールから再試行してください' })
-  if (phase === 'FAILED_SERVER') return t({ 'zh-CN': '服务端索引失败，请前往个人中心重试', en: 'Server indexing failed. Retry in Profile.', ja: 'サーバー索引作成に失敗しました。プロフィールから再試行してください' })
+  if (phase === 'FAILED_LOCAL') return t({ 'zh-CN': '本地解析失败，请前往资料库处理队列重试', en: 'Local parsing failed. Retry in the Assets processing queue.', ja: 'ローカル解析に失敗しました。資料の処理キューから再試行してください' })
+  if (phase === 'FAILED_SERVER') return t({ 'zh-CN': '服务端索引失败，请前往资料库处理队列重试', en: 'Server indexing failed. Retry in the Assets processing queue.', ja: 'サーバー索引作成に失敗しました。資料の処理キューから再試行してください' })
   if (phase === 'OCR_RUNNING') return t({ 'zh-CN': '正在 OCR 识别', en: 'Running OCR', ja: 'OCR 認識中' })
   if (phase === 'EXTRACTING') return t({ 'zh-CN': '正在解析文本', en: 'Extracting text', ja: 'テキスト抽出中' })
   if (phase === 'UPLOADING' || phase === 'SERVER_INDEXING' || phase === 'SERVER_VALIDATING') return t({ 'zh-CN': '正在上传并建立索引', en: 'Uploading and indexing', ja: 'アップロードと索引作成中' })

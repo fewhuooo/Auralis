@@ -10,9 +10,11 @@ const viewerRef = ref<FileViewerExpose | null>(null)
 const hostRoot = ref<HTMLElement | null>(null)
 const loadError = ref<Error | null>(null)
 const loaded = ref(false)
+const viewerMountKey = ref(0)
 let loadResolve: (() => void) | null = null
 let loadReject: ((error: Error) => void) | null = null
 let prepareGeneration = 0
+let activeViewerGeneration = 0
 let activeWaitCleanup: (() => void) | null = null
 const OFFICE_LOAD_TIMEOUT_MS = 30_000
 const VIEWER_ERROR_SELECTOR = '.error-panel, .error-card, [part~="error-state"]'
@@ -54,6 +56,7 @@ function settlePendingLoadWithError(error: Error): void {
 
 function rejectLoad(error: Error): void {
   loadError.value = error
+  activeViewerGeneration = 0
   viewerRef.value?.destroy()
   activeFile.value = null
   loaded.value = false
@@ -61,11 +64,13 @@ function rejectLoad(error: Error): void {
 }
 
 function handleLoadStart(): void {
+  if (activeViewerGeneration !== prepareGeneration || !activeFile.value) return
   loaded.value = false
   loadError.value = null
 }
 
 function handleLoadComplete(): void {
+  if (activeViewerGeneration !== prepareGeneration || !activeFile.value) return
   cleanupPendingWait()
   loaded.value = true
   loadResolve?.()
@@ -74,6 +79,7 @@ function handleLoadComplete(): void {
 }
 
 function handleUnloadComplete(): void {
+  if (activeViewerGeneration !== prepareGeneration || !activeFile.value) return
   loaded.value = false
 }
 
@@ -82,6 +88,7 @@ async function prepare(file: File, signal?: AbortSignal): Promise<void> {
   const gen = ++prepareGeneration
   settlePendingLoadWithError(new Error('BackgroundParserHost superseded'))
   if (activeFile.value) {
+    activeViewerGeneration = 0
     viewerRef.value?.destroy()
     activeFile.value = null
     await nextTick()
@@ -90,10 +97,13 @@ async function prepare(file: File, signal?: AbortSignal): Promise<void> {
   }
   loadError.value = null
   loaded.value = false
+  viewerMountKey.value += 1
+  activeViewerGeneration = gen
   activeFile.value = file
   await nextTick()
   if (gen !== prepareGeneration) throw new Error('BackgroundParserHost disposed')
   if (signal?.aborted) {
+    activeViewerGeneration = 0
     viewerRef.value?.destroy()
     activeFile.value = null
     loaded.value = false
@@ -168,15 +178,46 @@ async function extractAnchors(): Promise<FileViewerDocumentAnchor[]> {
   return viewerRef.value.collectDocumentAnchors()
 }
 
-async function renderPageBitmap(pageNumber: number): Promise<Blob> {
-  if (!viewerRef.value || !loaded.value) throw new Error('OFFICE_TEXT_UNAVAILABLE')
+async function renderPageBitmap(pageNumber: number, signal?: AbortSignal): Promise<Blob> {
+  if (signal?.aborted) throw new Error('DOCUMENT_CANCELLED')
+  const gen = prepareGeneration
+  if (!viewerRef.value || !loaded.value || activeViewerGeneration !== gen) {
+    throw new Error('OFFICE_TEXT_UNAVAILABLE')
+  }
   await viewerRef.value.applyViewState({ page: pageNumber }, { source: 'api', action: 'page-change' })
   await nextTick()
-  const canvases = Array.from(hostRoot.value?.querySelectorAll('canvas') || [])
-  const canvas = canvases.find((candidate) => candidate.width > 0 && candidate.height > 0)
+  if (signal?.aborted) throw new Error('DOCUMENT_CANCELLED')
+  if (!viewerRef.value || !loaded.value || prepareGeneration !== gen || activeViewerGeneration !== gen) {
+    throw new Error('OFFICE_TEXT_UNAVAILABLE')
+  }
+  const pageText = String(pageNumber)
+  const pageContainer = hostRoot.value?.querySelector(
+    `[data-page-number="${pageText}"], [data-page="${pageText}"], [data-page-index="${pageNumber - 1}"]`,
+  )
+  const containerCanvases = pageContainer
+    ? Array.from(pageContainer.querySelectorAll('canvas')).filter((candidate) => candidate.width > 0 && candidate.height > 0)
+    : []
+  const renderedCanvases = Array.from(hostRoot.value?.querySelectorAll('canvas') || [])
+    .filter((candidate) => candidate.width > 0 && candidate.height > 0)
+  const canvas = containerCanvases[0]
+    ?? renderedCanvases.find((candidate) => (
+      candidate.dataset?.pageNumber === pageText
+      || candidate.dataset?.page === pageText
+      || candidate.dataset?.pageIndex === String(pageNumber - 1)
+    ))
+    ?? renderedCanvases[pageNumber - 1]
+    ?? (renderedCanvases.length === 1 ? renderedCanvases[0] : undefined)
   if (!canvas) throw new Error('OFFICE_TEXT_UNAVAILABLE')
   return new Promise<Blob>((resolve, reject) => {
     canvas.toBlob((blob) => {
+      if (signal?.aborted) {
+        reject(new Error('DOCUMENT_CANCELLED'))
+        return
+      }
+      if (prepareGeneration !== gen || activeViewerGeneration !== gen || !loaded.value) {
+        reject(new Error('OFFICE_TEXT_UNAVAILABLE'))
+        return
+      }
       if (blob) resolve(blob)
       else reject(new Error('OFFICE_TEXT_UNAVAILABLE'))
     }, 'image/png')
@@ -190,11 +231,13 @@ function getPageCount(): number {
 
 function dispose(): void {
   prepareGeneration += 1
+  activeViewerGeneration = 0
   settlePendingLoadWithError(new Error('BackgroundParserHost disposed'))
   viewerRef.value?.destroy()
   viewerRef.value = null
   activeFile.value = null
   loaded.value = false
+  loadError.value = null
 }
 
 onUnmounted(() => {
@@ -222,6 +265,7 @@ defineExpose<BackgroundParserHostHandle>(parserHost)
   >
     <BaseFileViewer
       v-if="activeFile"
+      :key="viewerMountKey"
       ref="viewerRef"
       :file="activeFile"
       :options="viewerOptions"

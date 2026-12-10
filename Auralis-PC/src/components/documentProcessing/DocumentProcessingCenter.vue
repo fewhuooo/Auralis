@@ -21,8 +21,8 @@
           <span v-if="viewFor(job).errorDetail" class="processing-error">{{ viewFor(job).errorDetail }}</span>
           <span v-else>{{ viewFor(job).progressLabel || t(job.phase === 'QUEUED' ? messages.preparing : messages.processing) }}</span>
           <div class="processing-actions">
-            <button v-if="isRetryable(job.phase)" type="button" @click="retry(job.jobId)">{{ t(job.phase === 'PAUSED_NETWORK' ? messages.continue : messages.retry) }}</button>
-            <button v-if="isActive(job.phase)" type="button" class="danger" @click="cancel(job.jobId)">{{ t(messages.cancel) }}</button>
+            <button v-if="isRetryable(job.phase)" type="button" :disabled="retryingJobIds.has(job.jobId) || cancellingJobIds.has(job.jobId)" @click="retry(job.jobId)">{{ t(job.phase === 'PAUSED_NETWORK' ? messages.continue : messages.retry) }}</button>
+            <button v-if="isActive(job.phase)" type="button" class="danger" :disabled="cancellingJobIds.has(job.jobId) || retryingJobIds.has(job.jobId)" @click="cancel(job.jobId)">{{ t(messages.cancel) }}</button>
           </div>
         </div>
         <div v-if="viewFor(job).warning" class="processing-warning">{{ viewFor(job).warning }}</div>
@@ -47,7 +47,7 @@
         <div class="processing-item-meta">
           <span>{{ t(messages.pausedNetwork) }}</span>
           <div class="processing-actions">
-            <button type="button" @click="resumeDraft(sourceId)">{{ t(messages.continue) }}</button>
+            <button type="button" :disabled="resumingDraftIds.has(sourceId)" @click="resumeDraft(sourceId)">{{ t(messages.continue) }}</button>
           </div>
         </div>
       </article>
@@ -86,11 +86,13 @@
 
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { ElMessage } from 'element-plus'
 import { t, type Message } from '@/i18n'
 import { useAuthStore } from '@/store/useAuthStore'
 import { useDocumentProcessingStore } from '@/store/useDocumentProcessingStore'
 import { useSourceStore } from '@/store/useSourceStore'
 import type { SourceFileModel } from '@/services/domainMappers'
+import { subscribeProjectionChange } from '@/services/localProjectionEvents'
 import { resumeActionErrorMessage } from '@/services/documentProcessing/manualSourceResume'
 import { sourceDetailLabel, sourcePhaseLabel } from '@/utils/documentProcessingStatus'
 import { copyOcrDiagnostics, formatOcrDiagnostics, updateCopyFeedback, type OcrDiagnosticsView } from '@/utils/ocrDiagnostics'
@@ -184,22 +186,45 @@ const sourceActionResults = ref<Record<string, Message>>({})
 const resumingSourceIds = ref<Set<string>>(new Set())
 const resumeStages = ref<Record<string, 'sync' | 'schedule'>>({})
 let resumeScopeGeneration = 0
+let isComponentUnmounted = false
 const retryingSourceIds = ref<Set<string>>(new Set())
+const retryingJobIds = ref<Set<string>>(new Set())
+const resumingDraftIds = ref<Set<string>>(new Set())
+const cancellingJobIds = ref<Set<string>>(new Set())
 const copyFeedback = ref<Partial<Record<string, 'copied' | 'failed'>>>({})
+const resetCenterTransientState = () => {
+  resumeScopeGeneration += 1
+  sourceActionErrors.value = {}
+  sourceActionResults.value = {}
+  resumingSourceIds.value = new Set()
+  retryingSourceIds.value = new Set()
+  retryingJobIds.value = new Set()
+  resumingDraftIds.value = new Set()
+  cancellingJobIds.value = new Set()
+  resumeStages.value = {}
+  copyFeedback.value = {}
+}
+const captureQueueScope = () => {
+  const scopeGeneration = resumeScopeGeneration
+  const userId = authStore.user?.id
+  const serverDeviceId = authStore.serverDeviceId
+  const sessionId = authStore.sessionId
+  const loginGeneration = authStore.loginGeneration
+  const authenticated = authStore.isAuthenticated
+  return () => !isComponentUnmounted
+    && scopeGeneration === resumeScopeGeneration
+    && authStore.isAuthenticated === authenticated
+    && authStore.user?.id === userId
+    && authStore.serverDeviceId === serverDeviceId
+    && authStore.sessionId === sessionId
+    && authStore.loginGeneration === loginGeneration
+}
 const jobViews = computed(() => new Map(store.jobs.map((job) => [job.jobId, formatOcrDiagnostics(job, t)])))
-let timer: ReturnType<typeof setInterval> | null = null
-let sourcePollTicks = 0
-let pollingInFlight = false
 
 watch(
-  () => [authStore.isAuthenticated, authStore.user?.id ?? '', authStore.serverDeviceId ?? '', authStore.sessionId ?? ''],
+  () => [authStore.isAuthenticated, authStore.user?.id ?? '', authStore.serverDeviceId ?? '', authStore.sessionId ?? '', authStore.loginGeneration ?? 0],
   () => {
-    resumeScopeGeneration += 1
-    sourceActionErrors.value = {}
-    sourceActionResults.value = {}
-    resumingSourceIds.value = new Set()
-    retryingSourceIds.value = new Set()
-    resumeStages.value = {}
+    resetCenterTransientState()
   },
   { flush: 'sync' },
 )
@@ -234,27 +259,29 @@ const groupedRows = (rows: OcrDiagnosticsView['rows']) => {
   return groups
 }
 const copyDiagnostics = async (job: typeof jobs.value[number]) => {
-  const status = await copyOcrDiagnostics(formatOcrDiagnostics(job).clipboardText)
+  const status = await copyOcrDiagnostics(formatOcrDiagnostics(job, t).clipboardText)
   copyFeedback.value = updateCopyFeedback(copyFeedback.value, job.jobId, status)
 }
 const refreshSources = async () => { await sourceStore.loadSources().catch(() => undefined) }
 
-const hasActiveQueueWork = () =>
+const centerPollKey = Symbol('document-processing-center')
+const hasActiveQueueWork = computed(() =>
   store.hasPendingJobs
   || jobs.value.some((job) => isActive(job.phase))
-  || serverProcessingSources.value.some((source) => source.ingestionStatus !== 'FAILED')
-
-const tickQueuePolling = () => {
-  if (pollingInFlight || document.visibilityState === 'hidden' || !hasActiveQueueWork()) return
-  pollingInFlight = true
-  const tasks: Array<Promise<unknown>> = [store.refresh().catch(() => undefined)]
-  if (serverProcessingSources.value.length && ++sourcePollTicks % 4 === 0) {
-    tasks.push(refreshSources())
-  }
-  void Promise.allSettled(tasks).finally(() => {
-    pollingInFlight = false
-  })
+  || serverProcessingSources.value.some((source) => source.ingestionStatus !== 'FAILED'),
+)
+const hasServerActiveQueueWork = computed(() =>
+  serverProcessingSources.value.some((source) => source.ingestionStatus !== 'FAILED')
+  || jobs.value.some((job) => job.phase === 'UPLOADING' || job.phase === 'SERVER_VALIDATING' || job.phase === 'SERVER_INDEXING'),
+)
+const syncCenterPolling = () => {
+  store.setProcessingDotActive(centerPollKey, hasActiveQueueWork.value, hasServerActiveQueueWork.value)
 }
+let unsubscribeProjection: (() => void) | null = null
+
+watch([hasActiveQueueWork, hasServerActiveQueueWork], () => {
+  syncCenterPolling()
+})
 const resumeProgressLabel = (sourceId: string) => resumeStages.value[sourceId] === 'schedule'
   ? t(messages.starting)
   : t(messages.syncing)
@@ -279,21 +306,52 @@ const resumeResultMessage = (result: { status?: string; reason?: string }): Mess
 const refresh = async () => {
   await Promise.all([store.refresh().catch(() => undefined), refreshSources()])
 }
-const retry = async (jobId: string) => { await store.retry(jobId).catch(() => undefined); await refresh() }
-const resumeDraft = async (sourceId: string) => { await store.resumePausedDraft(sourceId).catch(() => undefined); await refresh() }
-const cancel = async (jobId: string) => { await store.cancel(jobId).catch(() => undefined); await refresh() }
+const runGuardedJobAction = async (
+  busySet: { value: Set<string> },
+  id: string,
+  action: () => Promise<unknown>,
+  fallbackError: Message,
+) => {
+  if (busySet.value.has(id)) return
+  const isCurrentAction = captureQueueScope()
+  busySet.value = new Set(busySet.value).add(id)
+  try {
+    await action()
+  } catch (error) {
+    if (isCurrentAction()) {
+      const detail = error instanceof Error && error.message.trim() ? error.message.trim() : t(fallbackError)
+      ElMessage.error(detail)
+    }
+  } finally {
+    if (isCurrentAction()) {
+      const next = new Set(busySet.value)
+      next.delete(id)
+      busySet.value = next
+      await refresh()
+    }
+  }
+}
+const retry = (jobId: string) => runGuardedJobAction(
+  retryingJobIds,
+  jobId,
+  () => store.retry(jobId),
+  { 'zh-CN': '重试解析任务失败，请稍后重试', en: 'Failed to retry processing job.', ja: '解析タスクの再試行に失敗しました' },
+)
+const resumeDraft = (sourceId: string) => runGuardedJobAction(
+  resumingDraftIds,
+  sourceId,
+  () => store.resumePausedDraft(sourceId),
+  { 'zh-CN': '继续处理失败，请稍后重试', en: 'Failed to resume processing.', ja: '処理の再開に失敗しました' },
+)
+const cancel = (jobId: string) => runGuardedJobAction(
+  cancellingJobIds,
+  jobId,
+  () => store.cancel(jobId),
+  { 'zh-CN': '取消解析任务失败，请稍后重试', en: 'Failed to cancel processing job.', ja: '解析タスクのキャンセルに失敗しました' },
+)
 const resumeSource = async (sourceId: string) => {
   if (resumingSourceIds.value.has(sourceId)) return
-  const scopeGeneration = resumeScopeGeneration
-  const userId = authStore.user?.id
-  const serverDeviceId = authStore.serverDeviceId
-  const sessionId = authStore.sessionId
-  const authenticated = authStore.isAuthenticated
-  const isCurrentAction = () => scopeGeneration === resumeScopeGeneration
-    && authStore.isAuthenticated === authenticated
-    && authStore.user?.id === userId
-    && authStore.serverDeviceId === serverDeviceId
-    && authStore.sessionId === sessionId
+  const isCurrentAction = captureQueueScope()
   const { [sourceId]: _ignored, ...remaining } = sourceActionErrors.value
   sourceActionErrors.value = remaining
   const { [sourceId]: _oldResult, ...remainingResults } = sourceActionResults.value
@@ -329,16 +387,7 @@ const resumeSource = async (sourceId: string) => {
 }
 const retrySource = async (sourceId: string) => {
   if (retryingSourceIds.value.has(sourceId)) return
-  const scopeGeneration = resumeScopeGeneration
-  const userId = authStore.user?.id
-  const serverDeviceId = authStore.serverDeviceId
-  const sessionId = authStore.sessionId
-  const authenticated = authStore.isAuthenticated
-  const isCurrentAction = () => scopeGeneration === resumeScopeGeneration
-    && authStore.isAuthenticated === authenticated
-    && authStore.user?.id === userId
-    && authStore.serverDeviceId === serverDeviceId
-    && authStore.sessionId === sessionId
+  const isCurrentAction = captureQueueScope()
   const { [sourceId]: _ignored, ...remaining } = sourceActionErrors.value
   sourceActionErrors.value = remaining
   retryingSourceIds.value = new Set(retryingSourceIds.value).add(sourceId)
@@ -363,14 +412,18 @@ const retrySource = async (sourceId: string) => {
 
 onMounted(() => {
   void refresh()
-  timer = setInterval(tickQueuePolling, 1500)
+  syncCenterPolling()
+  unsubscribeProjection = subscribeProjectionChange((change) => {
+    if (change.origin === 'reset') {
+      resetCenterTransientState()
+    }
+  })
 })
 onUnmounted(() => {
-  if (timer) {
-    clearInterval(timer)
-    timer = null
-  }
-  pollingInFlight = false
+  isComponentUnmounted = true
+  unsubscribeProjection?.()
+  unsubscribeProjection = null
+  store.setProcessingDotActive(centerPollKey, false, false)
 })
 </script>
 

@@ -1040,6 +1040,95 @@ test('BackgroundParserHost detects FileViewer DOM error panel, settles immediate
   }
 })
 
+test('BackgroundParserHost isolates viewer generations across prepare/dispose and selects page-matched bitmap canvas', async () => {
+  const { ref } = await import('vue')
+  const ts = (await import('typescript')).default
+  const sfc = (await source('src/components/preview/BackgroundParserHost.vue')).replaceAll('\r\n', '\n')
+  const scriptStart = sfc.indexOf('const activeFile = ref')
+  const scriptEnd = sfc.indexOf('defineExpose<')
+  assert.ok(scriptStart >= 0 && scriptEnd > scriptStart)
+  const hostBody = sfc.slice(scriptStart, scriptEnd)
+
+  let destroyedCount = 0
+  const appliedPages = []
+  const mockViewer = {
+    destroy: () => { destroyedCount += 1 },
+    getDocumentTextChunks: () => [],
+    collectDocumentAnchors: async () => [],
+    applyViewState: async (state) => { appliedPages.push(state.page) },
+    getViewState: () => ({ pageCount: 2 }),
+  }
+
+  let nextTickHook = null
+  const factory = new Function(
+    'ref',
+    'nextTick',
+    'onUnmounted',
+    'withFullViewerOptions',
+    ts.transpile(`
+      ${hostBody}
+      return { parserHost, hostRoot, viewerRef, activeFile, viewerMountKey, handleLoadStart, handleLoadComplete, handleUnloadComplete }
+    `, { target: ts.ScriptTarget.ES2022 }),
+  )
+
+  const ctrl = factory(
+    ref,
+    async () => { await nextTickHook?.() },
+    () => {},
+    (options) => options,
+  )
+
+  // Stale events while no viewer is active are ignored
+  ctrl.handleLoadComplete()
+  ctrl.handleUnloadComplete()
+
+  nextTickHook = () => { ctrl.viewerRef.value = mockViewer }
+  const p1 = ctrl.parserHost.prepare(new File(['one'], 'one.docx'))
+  await new Promise(resolve => setImmediate(resolve))
+  const firstMountKey = ctrl.viewerMountKey.value
+  ctrl.handleLoadComplete()
+  await p1
+
+  const page1Canvas = { width: 100, height: 100, dataset: { pageNumber: '1' }, toBlob: (cb) => cb(new Blob(['page1'])) }
+  const page2Canvas = { width: 100, height: 100, dataset: { pageNumber: '2' }, toBlob: (cb) => cb(new Blob(['page2'])) }
+  ctrl.hostRoot.value = {
+    querySelector: (selector) => selector.includes('data-page-number="2"')
+      ? { querySelectorAll: () => [page2Canvas] }
+      : null,
+    querySelectorAll: () => [page1Canvas, page2Canvas],
+  }
+  const blob2 = await ctrl.parserHost.renderPageBitmap(2)
+  assert.equal(await blob2.text(), 'page2')
+  assert.deepEqual(appliedPages, [2])
+
+  // Fallback to indexed rendered canvas when DOM page containers lack data attributes
+  ctrl.hostRoot.value = {
+    querySelector: () => null,
+    querySelectorAll: () => [
+      { width: 80, height: 80, dataset: {}, toBlob: (cb) => cb(new Blob(['pos1'])) },
+      { width: 80, height: 80, dataset: {}, toBlob: (cb) => cb(new Blob(['pos2'])) },
+    ],
+  }
+  const blob2Fallback = await ctrl.parserHost.renderPageBitmap(2)
+  assert.equal(await blob2Fallback.text(), 'pos2')
+
+  // Prepare next file bumps viewerMountKey; post-dispose callbacks are ignored and render rejects
+  const p2 = ctrl.parserHost.prepare(new File(['two'], 'two.docx'))
+  await new Promise(resolve => setImmediate(resolve))
+  assert.ok(ctrl.viewerMountKey.value > firstMountKey)
+  ctrl.handleLoadComplete()
+  await p2
+  ctrl.parserHost.dispose()
+  ctrl.handleUnloadComplete()
+  ctrl.handleLoadComplete()
+  await assert.rejects(ctrl.parserHost.renderPageBitmap(1), /OFFICE_TEXT_UNAVAILABLE/)
+
+  const aborted = new AbortController()
+  aborted.abort()
+  await assert.rejects(ctrl.parserHost.renderPageBitmap(1, aborted.signal), /DOCUMENT_CANCELLED/)
+  assert.equal(destroyedCount >= 2, true)
+})
+
 test('DocumentJobRunner.cancelAndWait aborts an in-flight blocked parser via AbortSignal cleanly', async () => {
   const { DocumentJobRunner } = await import('../src/services/documentProcessing/DocumentJobRunner.ts')
   let jobState = {

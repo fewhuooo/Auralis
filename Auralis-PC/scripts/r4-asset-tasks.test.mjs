@@ -257,6 +257,8 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
     const exportTimers = []
     const exportClearedTimers = []
     const authMock = reactive({ loginGeneration: 1, user: { id: 'u1' }, serverDeviceId: 'd1' })
+    let openModalFlag = false
+    let externalOverlayFlag = false
     const cleanedUnreferencedAssets = []
     const assetMock = {
       upload: async (file, onProgress) => {
@@ -486,6 +488,8 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
       'useAssetStore',
       'useDocumentProcessingStore',
       'subscribeProjectionChange',
+      'hasOpenModals',
+      'hasVisibleExternalOverlay',
       'ElNotification',
       't',
       'locale',
@@ -528,6 +532,9 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
           isUploading,
           isRenaming,
           isDeleting,
+          isMoving,
+          isExporting,
+          dragOverSubjectId,
           uploadProgress,
           reparsingSourceIds,
           queueStats,
@@ -536,6 +543,7 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
           canReparseFile,
           buildDownloadFilename,
           handleItemClick,
+          handleSubjectDragOver,
           handleStageDrop,
           handleDropOnSubject,
           openItemPreview,
@@ -611,6 +619,8 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
         },
       }),
       subscribeProjectionChange,
+      () => openModalFlag,
+      () => externalOverlayFlag,
       note => notifications.push(note),
       t,
       locale,
@@ -1064,7 +1074,77 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
     assert.deepEqual(ctrl.activeNav.value, { kind: 'all' })
     assert.equal(ctrl.showRegisterModal.value, false)
 
+    // Verify modal guards block Escape & Ctrl+A, external drag highlights folder, partial delete prunes deleted items, and active export survives unmount until 60s timer
+    ctrl.toggleQueueDrawer()
+    openModalFlag = true
+    ctrl.handleWindowKeydown({ key: 'Escape' })
+    assert.equal(ctrl.isQueueDrawerOpen.value, true)
+    ctrl.handleWindowKeydown({ key: 'a', ctrlKey: true, preventDefault: () => {} })
+    assert.deepEqual(ctrl.selectedItemKeys.value, [])
+    openModalFlag = false
+    ctrl.toggleQueueDrawer()
+
+    const dragEvent = { dataTransfer: { types: ['Files'], dropEffect: '' } }
+    ctrl.handleSubjectDragOver(dragEvent, 'sub-2')
+    assert.equal(dragEvent.dataTransfer.dropEffect, 'copy')
+    assert.equal(ctrl.dragOverSubjectId.value, 'sub-2')
+
+    const partialItem1 = ctrl.wrapNoteItem({
+      id: 'partial-note-1',
+      subjectId: 'sub-2',
+      noteKind: 'STANDALONE',
+      title: 'Note 1',
+      contentMarkdown: 'body',
+      version: 1,
+      createdAt: '2026-11-20T00:00:00Z',
+      updatedAt: '2026-11-20T00:00:00Z',
+      deletedAt: null,
+    })
+    const partialItem2 = ctrl.wrapFileItem({
+      id: 'partial-file-2',
+      subjectId: 'sub-2',
+      type: 'FILE',
+      name: 'Fail File',
+      fileType: 'pdf',
+      assetId: 'a-fail',
+      fileSize: 100,
+      version: 1,
+      createdAt: '2026-11-20T00:00:00Z',
+      updatedAt: '2026-11-20T00:00:00Z',
+      deletedAt: null,
+      ingestionStatus: 'READY',
+    })
+    mockNotes.value.push(partialItem1.note)
+    mockSources.value.push(partialItem2.file)
+    const origDeleteSourceFile = sourceStoreMock.deleteSourceFile
+    sourceStoreMock.deleteSourceFile = async () => { throw new Error('DELETE_FAILED') }
+    ctrl.selectedItemKeys.value = [partialItem1.key, partialItem2.key]
+    ctrl.runCtxRequestDelete([partialItem1, partialItem2])
+    await ctrl.confirmDeleteItems()
+    sourceStoreMock.deleteSourceFile = origDeleteSourceFile
+    assert.deepEqual(ctrl.selectedItemKeys.value, [partialItem2.key])
+    assert.equal(ctrl.isDeleting.value, false)
+
+    // Re-trigger export before unmount and ensure unmount preserves active export URL until 60s timer
+    const exportTimersBeforeUnmount = exportTimers.length
+    await ctrl.runCtxExportItems([ctrl.wrapNoteItem({
+      id: 'keep-export-note',
+      subjectId: 'sub-2',
+      noteKind: 'STANDALONE',
+      title: 'Keep Export',
+      contentMarkdown: '# Hi',
+      version: 1,
+      createdAt: '2026-11-20T00:00:00Z',
+      updatedAt: '2026-11-20T00:00:00Z',
+      deletedAt: null,
+    })])
+    assert.equal(exportTimers.length, exportTimersBeforeUnmount + 1)
+    assert.equal(exportTimers.at(-1).delay, 60_000)
+    const revokesAtUnmount = exportRevokedUrls.length
     for (const hook of unmountedHooks) hook()
+    assert.equal(exportRevokedUrls.length, revokesAtUnmount)
+    exportTimers.at(-1).fn()
+    assert.equal(exportRevokedUrls.length, revokesAtUnmount + 1)
     assert.equal(dotCalls.at(-1)?.active, false)
   } finally {
     loader.deregister()

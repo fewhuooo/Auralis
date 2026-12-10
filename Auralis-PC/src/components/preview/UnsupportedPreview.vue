@@ -1,29 +1,35 @@
 <script setup lang="ts">
-withDefaults(defineProps<{
+import { computed } from 'vue'
+import { t } from '@/i18n'
+
+const props = withDefaults(defineProps<{
   message?: string
   canDownload?: boolean
 }>(), {
-  message: '此文件暂不支持在线预览',
   canDownload: false,
 })
 
 const emit = defineEmits<{
   (event: 'download'): void
 }>()
+
+const displayMessage = computed(() =>
+  props.message || t({ 'zh-CN': '此文件暂不支持在线预览', en: 'Online preview is not available for this file', ja: 'このファイルはオンラインプレビューに対応していません' }),
+)
 </script>
 
 <template>
   <div class="unsupported-preview" role="status">
     <div class="unsupported-preview-icon" aria-hidden="true">⊘</div>
-    <strong>{{ message }}</strong>
-    <p>你仍可以下载原文件，或稍后使用支持的格式重新登记。</p>
+    <strong>{{ displayMessage }}</strong>
+    <p>{{ t({ 'zh-CN': '你仍可以下载原文件，或稍后使用支持的格式重新登记。', en: 'You can still download the original file, or register it again later in a supported format.', ja: '元のファイルをダウンロードするか、対応形式で再登録してください。' }) }}</p>
     <button
       v-if="canDownload"
       type="button"
       class="unsupported-download-btn"
       @click="emit('download')"
     >
-      下载原文件
+      {{ t({ 'zh-CN': '下载原文件', en: 'Download original file', ja: '元ファイルをダウンロード' }) }}
     </button>
   </div>
 </template>

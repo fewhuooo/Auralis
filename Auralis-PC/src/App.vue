@@ -218,6 +218,7 @@ onMounted(() => {
         activeBootstrapGeneration = null
         showStartupSplash.value = false
         realtimeController.stop()
+        backgroundParserHost.value?.dispose()
         documentProcessingRuntime.stop()
         if (route.meta.requiresAuth) {
           void router.replace('/login')
@@ -239,6 +240,7 @@ onUnmounted(() => {
   activeBootstrapGeneration = null
   showStartupSplash.value = false
   realtimeController.stop()
+  backgroundParserHost.value?.dispose()
   setBackgroundParserHost(null)
   documentProcessingRuntime.stop()
 })

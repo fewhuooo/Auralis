@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import test from 'node:test'
 import ts from 'typescript'
-import { computed, onUnmounted, ref, watch } from 'vue'
+import { computed, onUnmounted, reactive, ref, watch } from 'vue'
 import { parse } from '@vue/compiler-sfc'
 import {
   SUPPORTED_UPLOAD_EXTENSIONS,
@@ -550,6 +550,7 @@ test('FilePreview executes downloadOriginal, commitPageInput, and cleanupActiveI
       't',
       'useAssetStore',
       'useAuthStore',
+      'subscribeProjectionChange',
       'isSafeExternalHttpUrl',
       'getPreviewSourceIdentity',
       'resolveFileCapability',
@@ -574,6 +575,10 @@ test('FilePreview executes downloadOriginal, commitPageInput, and cleanupActiveI
           currentPage,
           totalPages,
           pageInput,
+          rendererRef,
+          isRendererReady,
+          runRendererAction,
+          handleRendererLoadComplete,
           loadPreview,
           downloadOriginal,
           handlePageChange,
@@ -584,6 +589,9 @@ test('FilePreview executes downloadOriginal, commitPageInput, and cleanupActiveI
     )
 
     let downloadInfoMock = async () => ({})
+    const authMock = reactive({ isAuthenticated: true, loginGeneration: 1, user: { id: 'u1' }, serverDeviceId: 'd1' })
+    const projectionListeners = []
+    const downloadInfoCalls = []
     const ctrl = buildController(
       computed,
       () => {},
@@ -595,8 +603,18 @@ test('FilePreview executes downloadOriginal, commitPageInput, and cleanupActiveI
       () => {},
       {},
       t,
-      () => ({ downloadAssetInfo: (...args) => downloadInfoMock(...args), resolveLocalFile: async () => null }),
-      () => ({ user: { id: 'u1' }, serverDeviceId: 'd1' }),
+      () => ({
+        downloadAssetInfo: (...args) => {
+          downloadInfoCalls.push(args)
+          return downloadInfoMock(...args)
+        },
+        resolveLocalFile: async () => null,
+      }),
+      () => authMock,
+      (cb) => {
+        projectionListeners.push(cb)
+        return () => {}
+      },
       isSafeExternalHttpUrl,
       getPreviewSourceIdentity,
       resolveFileCapability,
@@ -616,24 +634,27 @@ test('FilePreview executes downloadOriginal, commitPageInput, and cleanupActiveI
     assert.equal(ctrl.canPreview.value, false)
     assert.equal(ctrl.canDownloadOriginal.value, true)
 
-    // 2. downloadOriginal defers URL revocation instead of revoking synchronously
+    // 2. downloadOriginal schedules 60s URL revocation without target="_blank" on blob URLs
     ctrl.downloadOriginal()
     assert.equal(clickedLinks.length, 1)
     assert.equal(clickedLinks[0].download, 'archive.zip')
+    assert.equal(clickedLinks[0].target, '')
     assert.equal(revokedUrls.length, 0)
     assert.equal(emittedEvents.some(e => e.event === 'download'), true)
     assert.equal(scheduledTimers.length, 1)
+    assert.equal(scheduledTimers[0].delay, 60_000)
     scheduledTimers[0].fn()
     assert.deepEqual(revokedUrls, [clickedLinks[0].href])
 
-    // 3. cleanupActiveInput cleans pending deferred URLs
+    // 3. cleanupActiveInput preserves active download blob URL until its timer fires
     ctrl.downloadOriginal()
     assert.equal(revokedUrls.length, 1)
     ctrl.cleanupActiveInput()
+    assert.equal(revokedUrls.length, 1)
+    scheduledTimers[1].fn()
     assert.equal(revokedUrls.length, 2)
-    assert.equal(clearedTimers.length >= 1, true)
 
-    // 4. Unsafe signedUrl schemes are blocked for downloadOriginal
+    // 4. Unsafe signedUrl schemes are blocked for downloadOriginal, safe external URL uses target="_blank"
     ctrl.downloadableFile.value = null
     ctrl.previewFile.value = null
     ctrl.signedUrl.value = 'javascript:alert(1)'
@@ -644,13 +665,21 @@ test('FilePreview executes downloadOriginal, commitPageInput, and cleanupActiveI
     ctrl.downloadOriginal()
     assert.equal(clickedLinks.length, 3)
     assert.equal(clickedLinks[2].href, 'https://cdn.example.com/manual.pdf?sig=ok')
+    assert.equal(clickedLinks[2].target, '_blank')
 
-    // 5. Page jump input clamps bounds and resets invalid text without triggering renderer
+    // 5. Actions before rendererRef mounts queue and flush on load-complete; commitPageInput clamps bounds
     ctrl.handlePageChange(3, 10)
     assert.equal(ctrl.pageInput.value, '3')
+    const savedRendererRef = ctrl.rendererRef.value
+    ctrl.rendererRef.value = null
     ctrl.pageInput.value = '0'
     ctrl.commitPageInput()
     assert.equal(ctrl.pageInput.value, '1')
+    assert.equal(rendererGoToCalls.length, 0)
+    ctrl.rendererRef.value = savedRendererRef
+    ctrl.previewFile.value = { name: 'manual.pdf' }
+    await ctrl.handleRendererLoadComplete(ctrl.previewFile.value)
+    assert.equal(ctrl.isRendererReady.value, true)
     assert.equal(rendererGoToCalls.at(-1), 1)
 
     ctrl.pageInput.value = '99'
@@ -664,7 +693,7 @@ test('FilePreview executes downloadOriginal, commitPageInput, and cleanupActiveI
     assert.equal(ctrl.pageInput.value, '3')
     assert.equal(rendererGoToCalls.length, countBeforeInvalid)
 
-    // 6. loadPreview validates download URLs with isSafeExternalHttpUrl before calling fetch (A-F8)
+    // 6. loadPreview passes { signal } as 3rd arg, skips unauthenticated state, and validates signed URLs (A-F8)
     const prevFetch = globalThis.fetch
     const fetchedUrls = []
     globalThis.fetch = async (url) => {
@@ -674,9 +703,18 @@ test('FilePreview executes downloadOriginal, commitPageInput, and cleanupActiveI
     const origSetTimeout = mockWindow.setTimeout
     mockWindow.setTimeout = (fn) => { fn(); return nextTimerId++ }
     try {
+      authMock.isAuthenticated = false
+      propsObj.file = { id: 'src-pdf', name: 'lecture.pdf', assetId: 'asset-unauth', fileType: 'pdf' }
+      await ctrl.loadPreview()
+      assert.equal(downloadInfoCalls.length, 0)
+      assert.equal(ctrl.errorMessage.value, null)
+
+      authMock.isAuthenticated = true
       propsObj.file = { id: 'src-pdf', name: 'lecture.pdf', assetId: 'asset-unsafe', fileType: 'pdf' }
       downloadInfoMock = async () => ({ url: 'javascript:alert(1)', originalName: 'lecture.pdf', mimeType: 'application/pdf' })
       await ctrl.loadPreview()
+      assert.equal(downloadInfoCalls.at(-1)[1], undefined)
+      assert.ok(downloadInfoCalls.at(-1)[2]?.signal)
       assert.deepEqual(fetchedUrls, [])
       assert.equal(ctrl.signedUrl.value, null)
       assert.equal(ctrl.errorMessage.value, '无效的文件下载地址')
@@ -806,4 +844,38 @@ test('components declaration has no PdfViewer entry', () => {
   const dtsPath = path.resolve('components.d.ts')
   const dtsSource = fs.readFileSync(dtsPath, 'utf8')
   assert.doesNotMatch(dtsSource, /PdfViewer/)
+})
+
+test('FileViewerRenderer runViewerAction queues actions before viewerRef mounts and flushes on load complete', async () => {
+  const rendererSource = fs.readFileSync(path.resolve('src/components/preview/FileViewerRenderer.vue'), 'utf8')
+  const rendererScript = parse(rendererSource).descriptor.scriptSetup?.content
+  assert.ok(rendererScript)
+
+  const rendererAst = ts.createSourceFile('FileViewerRendererReady.ts', rendererScript, ts.ScriptTarget.Latest, true)
+  const targetNames = new Set(['runViewerAction', 'flushPendingActions'])
+  const fns = rendererAst.statements
+    .filter(statement => ts.isFunctionDeclaration(statement) && targetNames.has(statement.name?.text))
+    .map(statement => statement.getText(rendererAst))
+    .join('\n')
+
+  const factory = new Function(
+    'ref',
+    ts.transpile(`
+      const viewerRef = ref(null)
+      const pendingActions = []
+      ${fns}
+      return { viewerRef, pendingActions, runViewerAction, flushPendingActions }
+    `, { target: ts.ScriptTarget.ES2022 }),
+  )
+
+  const ctrl = factory(ref)
+  const executed = []
+  await ctrl.runViewerAction(() => executed.push('zoom-before-ref'))
+  assert.deepEqual(executed, [])
+  assert.equal(ctrl.pendingActions.length, 1)
+
+  ctrl.viewerRef.value = {}
+  await ctrl.flushPendingActions()
+  assert.deepEqual(executed, ['zoom-before-ref'])
+  assert.equal(ctrl.pendingActions.length, 0)
 })

@@ -500,7 +500,7 @@
             <IconArrowUpRight :size="14" />
             <span>{{ t({ 'zh-CN': '在工作区打开', en: 'Open in workspace', ja: 'ワークスペースで開く' }) }}</span>
           </button>
-          <button type="button" class="ctx-item" @click="runCtxExportItems([wrapFileItem(contextMenu.file)])">
+          <button type="button" class="ctx-item" :disabled="isExporting" @click="runCtxExportItems([wrapFileItem(contextMenu.file)])">
             <IconDownload :size="14" />
             <span>{{ t({ 'zh-CN': '导出原文件', en: 'Export original file', ja: '元のファイルを書き出す' }) }}</span>
           </button>
@@ -530,6 +530,7 @@
                 :key="subject.id"
                 type="button"
                 class="ctx-item"
+                :disabled="isMoving"
                 @click="runCtxMoveItems([`file:${contextMenu.file.id}`], subject.id)"
               >
                 <span class="ctx-subject-name">{{ subject.name }}</span>
@@ -575,7 +576,7 @@
             <IconArrowUpRight :size="14" />
             <span>{{ t({ 'zh-CN': '在工作区打开', en: 'Open in workspace', ja: 'ワークスペースで開く' }) }}</span>
           </button>
-          <button type="button" class="ctx-item" @click="runCtxExportItems([wrapNoteItem(contextMenu.note)])">
+          <button type="button" class="ctx-item" :disabled="isExporting" @click="runCtxExportItems([wrapNoteItem(contextMenu.note)])">
             <IconDownload :size="14" />
             <span>{{ t({ 'zh-CN': '导出 .md 文件', en: 'Export .md file', ja: '.md ファイルを書き出す' }) }}</span>
           </button>
@@ -606,6 +607,7 @@
                 :key="subject.id"
                 type="button"
                 class="ctx-item"
+                :disabled="isMoving"
                 @click="runCtxMoveItems([`note:${contextMenu.note.id}`], subject.id)"
               >
                 <span class="ctx-subject-name">{{ subject.name }}</span>
@@ -634,7 +636,7 @@
         <!-- Batch multi-item menu -->
         <template v-else-if="contextMenu.kind === 'batch'">
           <div class="ctx-header">{{ t({ 'zh-CN': '已选中 {count} 项', en: '{count} selected', ja: '{count} 件選択中' }, { count: contextMenu.items.length }) }}</div>
-          <button type="button" class="ctx-item" @click="runCtxExportItems(contextMenu.items)">
+          <button type="button" class="ctx-item" :disabled="isExporting" @click="runCtxExportItems(contextMenu.items)">
             <IconDownload :size="14" />
             <span>{{ t({ 'zh-CN': '批量导出', en: 'Export selected', ja: '一括書き出し' }) }}</span>
           </button>
@@ -665,6 +667,7 @@
                 :key="subject.id"
                 type="button"
                 class="ctx-item"
+                :disabled="isMoving"
                 @click="runCtxMoveItems(contextMenu.items.map(item => item.key), subject.id)"
               >
                 <span class="ctx-subject-name">{{ subject.name }}</span>
@@ -835,6 +838,7 @@ import FilePreview from '@/components/FilePreview.vue'
 import FileRegisterDialog from '@/components/asset/FileRegisterDialog.vue'
 import DocumentProcessingCenter from '@/components/documentProcessing/DocumentProcessingCenter.vue'
 import ModalShell from '@/components/modal/ModalShell.vue'
+import { hasOpenModals, hasVisibleExternalOverlay } from '@/components/modal/modalManager'
 import { useAuthStore } from '@/store/useAuthStore'
 import { useAssetStore } from '@/store/useAssetStore'
 import { useDocumentProcessingStore } from '@/store/useDocumentProcessingStore'
@@ -973,13 +977,14 @@ const isRenaming = ref(false)
 const showDeleteModal = ref(false)
 const deleteTargets = ref<ExplorerItem[]>([])
 const isDeleting = ref(false)
+const isMoving = ref(false)
+const isExporting = ref(false)
 
 const isComponentMounted = ref(true)
 const subjectsHydrated = ref(false)
 const assetDotKey = Symbol('asset-processing-dot')
 let unsubscribeAssetProjection: (() => void) | null = null
 const activeExportObjectUrls = new Set<string>()
-const exportRevokeTimers = new Set<number>()
 
 const orderedSubjects = computed(() => {
   return [...subjectStore.subjects].sort((a, b) => a.name.localeCompare(b.name, locale.value))
@@ -1330,6 +1335,8 @@ function resetTransientUiState() {
   isUploading.value = false
   isRenaming.value = false
   isDeleting.value = false
+  isMoving.value = false
+  isExporting.value = false
   isRefreshingQueue.value = false
   reparsingSourceIds.value = new Set()
   uploadProgress.value = 0
@@ -1357,9 +1364,10 @@ onMounted(async () => {
   })
 
   const mountGeneration = authStore.loginGeneration
-  await Promise.all([
+  const mountResetEpoch = localResetEpoch
+  await Promise.allSettled([
     subjectStore.loadSubjects().then(() => {
-      if (authStore.loginGeneration === mountGeneration) {
+      if (isComponentMounted.value && authStore.loginGeneration === mountGeneration && localResetEpoch === mountResetEpoch) {
         subjectsHydrated.value = true
       }
     }),
@@ -1367,7 +1375,7 @@ onMounted(async () => {
     noteStore.loadLocalNotes(),
     docStore.refresh(),
   ])
-  if (!isComponentMounted.value || authStore.loginGeneration !== mountGeneration) return
+  if (!isComponentMounted.value || authStore.loginGeneration !== mountGeneration || localResetEpoch !== mountResetEpoch) return
 })
 
 onUnmounted(() => {
@@ -1379,14 +1387,6 @@ onUnmounted(() => {
   window.removeEventListener('mousedown', handleWindowPointerDown)
   window.removeEventListener('resize', closeContextMenu)
   window.removeEventListener('scroll', handleWindowScroll, true)
-  for (const timer of exportRevokeTimers) {
-    window.clearTimeout(timer)
-  }
-  exportRevokeTimers.clear()
-  for (const url of activeExportObjectUrls) {
-    URL.revokeObjectURL(url)
-  }
-  activeExportObjectUrls.clear()
 })
 
 function navigateToAll() {
@@ -1415,6 +1415,7 @@ function closeQueueDrawer() {
 async function refreshQueueDrawer() {
   if (isRefreshingQueue.value) return
   const refreshGeneration = authStore.loginGeneration
+  const refreshResetEpoch = localResetEpoch
   isRefreshingQueue.value = true
   try {
     await Promise.all([
@@ -1422,7 +1423,7 @@ async function refreshQueueDrawer() {
       sourceStore.loadSources().catch(() => undefined),
     ])
   } finally {
-    if (isComponentMounted.value && authStore.loginGeneration === refreshGeneration) {
+    if (isComponentMounted.value && authStore.loginGeneration === refreshGeneration && localResetEpoch === refreshResetEpoch) {
       isRefreshingQueue.value = false
     }
   }
@@ -1551,9 +1552,15 @@ function handleItemDragEnd() {
 }
 
 function handleSubjectDragOver(event: DragEvent, subjectId: string) {
-  if (!draggedItemKeys.value.length) return
-  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
-  dragOverSubjectId.value = subjectId
+  if (draggedItemKeys.value.length > 0) {
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
+    dragOverSubjectId.value = subjectId
+    return
+  }
+  if (isExternalFileTransfer(event)) {
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy'
+    dragOverSubjectId.value = subjectId
+  }
 }
 
 function handleSubjectDragLeave(subjectId: string) {
@@ -1575,7 +1582,7 @@ async function handleDropOnSubject(event: DragEvent, targetSubjectId: string) {
 
   const keysToMove = [...draggedItemKeys.value]
   draggedItemKeys.value = []
-  if (!keysToMove.length) return
+  if (!keysToMove.length || isMoving.value) return
   await moveItemsToSubject(keysToMove, targetSubjectId)
 }
 
@@ -1646,6 +1653,8 @@ function selectSortField(field: SortField) {
 
 async function enqueueImportFiles(rawFiles: File[], preferredSubjectId?: string) {
   if (isUploading.value) return
+  const enqueueGeneration = authStore.loginGeneration
+  const enqueueResetEpoch = localResetEpoch
   const validFiles: File[] = []
   const rejectedReasons: string[] = []
 
@@ -1680,7 +1689,7 @@ async function enqueueImportFiles(rawFiles: File[], preferredSubjectId?: string)
 
   showRegisterModal.value = false
   await nextTick()
-  if (!isComponentMounted.value || isUploading.value) return
+  if (!isComponentMounted.value || isUploading.value || authStore.loginGeneration !== enqueueGeneration || localResetEpoch !== enqueueResetEpoch) return
   showRegisterModal.value = true
 }
 
@@ -1900,83 +1909,94 @@ function triggerBlobDownload(blob: Blob, filename: string) {
   document.body.appendChild(anchor)
   anchor.click()
   anchor.remove()
-  const timer = window.setTimeout(() => {
-    exportRevokeTimers.delete(timer)
+  window.setTimeout(() => {
     if (activeExportObjectUrls.delete(downloadUrl)) {
       URL.revokeObjectURL(downloadUrl)
     }
-  }, 1000)
-  exportRevokeTimers.add(timer)
+  }, 60_000)
 }
 
 async function runCtxExportItems(items: ExplorerItem[]) {
   closeContextMenu()
+  if (isExporting.value || !items.length) return
   const exportGeneration = authStore.loginGeneration
-  const isExportScopeStale = () => !isComponentMounted.value || authStore.loginGeneration !== exportGeneration
+  const exportResetEpoch = localResetEpoch
+  const isExportScopeStale = () => !isComponentMounted.value
+    || authStore.loginGeneration !== exportGeneration
+    || localResetEpoch !== exportResetEpoch
+  isExporting.value = true
   let exported = 0
   const failedNames: string[] = []
 
-  for (const item of items) {
+  try {
+    for (const item of items) {
+      if (isExportScopeStale()) return
+
+      if (item.kind === 'note') {
+        const mdBlob = new Blob([item.note.contentMarkdown ?? ''], { type: 'text/markdown;charset=utf-8' })
+        triggerBlobDownload(mdBlob, buildNoteExportFilename(item.note))
+        exported += 1
+        continue
+      }
+
+      const source = item.file
+      if (!source.assetId) {
+        failedNames.push(source.name)
+        continue
+      }
+
+      try {
+        const resolved = await assetStore.resolveSourceInput(source.assetId, {
+          allowCloudFallbackOnCorruption: true,
+        })
+        if (isExportScopeStale()) {
+          resolved.cleanup()
+          return
+        }
+        try {
+          triggerBlobDownload(resolved.file, buildDownloadFilename(source, resolved.file.name))
+          exported += 1
+        } finally {
+          resolved.cleanup()
+        }
+      } catch {
+        if (isExportScopeStale()) return
+        failedNames.push(source.name)
+      }
+    }
+
     if (isExportScopeStale()) return
 
-    if (item.kind === 'note') {
-      const mdBlob = new Blob([item.note.contentMarkdown ?? ''], { type: 'text/markdown;charset=utf-8' })
-      triggerBlobDownload(mdBlob, buildNoteExportFilename(item.note))
-      exported += 1
-      continue
-    }
-
-    const source = item.file
-    if (!source.assetId) {
-      failedNames.push(source.name)
-      continue
-    }
-
-    try {
-      const resolved = await assetStore.resolveSourceInput(source.assetId, {
-        allowCloudFallbackOnCorruption: true,
+    if (failedNames.length > 0) {
+      ElNotification({
+        title: exported > 0
+          ? t({ 'zh-CN': '部分项目导出失败', en: 'Some items failed to export', ja: '一部の項目の書き出しに失敗しました' })
+          : t({ 'zh-CN': '导出失败', en: 'Export failed', ja: '書き出しに失敗しました' }),
+        message: t({ 'zh-CN': '未找到「{name}」的本地或云端原文件', en: 'Could not find local or cloud source file for "{name}"', ja: '「{name}」のローカルまたはクラウドの元ファイルが見つかりません' }, { name: failedNames[0] }),
+        type: 'warning',
       })
-      if (isExportScopeStale()) {
-        resolved.cleanup()
-        return
-      }
-      try {
-        triggerBlobDownload(resolved.file, buildDownloadFilename(source, resolved.file.name))
-        exported += 1
-      } finally {
-        resolved.cleanup()
-      }
-    } catch {
-      if (isExportScopeStale()) return
-      failedNames.push(source.name)
+    } else if (exported > 1) {
+      ElNotification({
+        title: t({ 'zh-CN': '批量导出已开始', en: 'Batch export started', ja: '一括書き出しを開始しました' }),
+        message: t({ 'zh-CN': '已触发 {count} 个项目保存', en: 'Started saving {count} items', ja: '{count} 件の保存を開始しました' }, { count: exported }),
+        type: 'success',
+      })
     }
-  }
-
-  if (isExportScopeStale()) return
-
-  if (failedNames.length > 0) {
-    ElNotification({
-      title: exported > 0
-        ? t({ 'zh-CN': '部分项目导出失败', en: 'Some items failed to export', ja: '一部の項目の書き出しに失敗しました' })
-        : t({ 'zh-CN': '导出失败', en: 'Export failed', ja: '書き出しに失敗しました' }),
-      message: t({ 'zh-CN': '未找到「{name}」的本地或云端原文件', en: 'Could not find local or cloud source file for "{name}"', ja: '「{name}」のローカルまたはクラウドの元ファイルが見つかりません' }, { name: failedNames[0] }),
-      type: 'warning',
-    })
-  } else if (exported > 1) {
-    ElNotification({
-      title: t({ 'zh-CN': '批量导出已开始', en: 'Batch export started', ja: '一括書き出しを開始しました' }),
-      message: t({ 'zh-CN': '已触发 {count} 个项目保存', en: 'Started saving {count} items', ja: '{count} 件の保存を開始しました' }, { count: exported }),
-      type: 'success',
-    })
+  } finally {
+    if (!isExportScopeStale()) {
+      isExporting.value = false
+    }
   }
 }
 
 async function runCtxMoveItems(keys: string[], targetSubjectId: string) {
   closeContextMenu()
+  if (isMoving.value) return
   await moveItemsToSubject(keys, targetSubjectId)
 }
 
 async function moveItemsToSubject(keys: string[], targetSubjectId: string) {
+  if (isMoving.value) return
   const targetSubject = subjectMap.value.get(targetSubjectId)
   if (!targetSubject) return
 
@@ -2014,6 +2034,7 @@ async function moveItemsToSubject(keys: string[], targetSubjectId: string) {
   const isCurrentMoveScope = () => isComponentMounted.value
     && authStore.loginGeneration === opGeneration
     && localResetEpoch === moveResetEpoch
+  isMoving.value = true
   try {
     for (const file of fileCandidates) {
       if (!isCurrentMoveScope()) return
@@ -2042,6 +2063,10 @@ async function moveItemsToSubject(keys: string[], targetSubjectId: string) {
       message: extractErrorMessage(error, t({ 'zh-CN': '更新所属学科失败，请稍后重试', en: 'Failed to update subject. Please try again later.', ja: '科目の更新に失敗しました。後でもう一度お試しください' })),
       type: 'error',
     })
+  } finally {
+    if (isCurrentMoveScope()) {
+      isMoving.value = false
+    }
   }
 }
 
@@ -2196,6 +2221,18 @@ async function confirmDeleteItems() {
   const targets = [...deleteTargets.value]
   isDeleting.value = true
   let hadFileDeletion = false
+  const deletedKeys = new Set<string>()
+  const pruneDeletedItems = () => {
+    if (deletedKeys.size === 0) return
+    deleteTargets.value = deleteTargets.value.filter(item => !deletedKeys.has(item.key))
+    selectedItemKeys.value = selectedItemKeys.value.filter(key => !deletedKeys.has(key))
+    if (selectionAnchorKey.value && deletedKeys.has(selectionAnchorKey.value)) {
+      selectionAnchorKey.value = selectedItemKeys.value[0] ?? null
+    }
+    if (previewTarget.value && deletedKeys.has(`${previewTarget.value.kind}:${previewTarget.value.id}`)) {
+      previewTarget.value = null
+    }
+  }
   try {
     for (const item of targets) {
       if (!isCurrentDeleteScope()) return
@@ -2205,10 +2242,12 @@ async function confirmDeleteItems() {
       } else {
         await noteStore.deleteNote(item.id)
       }
+      deletedKeys.add(item.key)
     }
     if (!isCurrentDeleteScope()) return
     showDeleteModal.value = false
     deleteTargets.value = []
+    pruneDeletedItems()
     if (hadFileDeletion) void docStore.refresh()
     ElNotification({
       title: targets.length > 1
@@ -2221,6 +2260,8 @@ async function confirmDeleteItems() {
     })
   } catch (error) {
     if (!isCurrentDeleteScope()) return
+    pruneDeletedItems()
+    if (hadFileDeletion) void docStore.refresh()
     ElNotification({
       title: t({ 'zh-CN': '删除失败', en: 'Delete failed', ja: '削除に失敗しました' }),
       message: extractErrorMessage(error, t({ 'zh-CN': '删除项目时出错，请稍后重试', en: 'Failed to delete items. Please try again later.', ja: '項目の削除中にエラーが発生しました。後でもう一度お試しください' })),
@@ -2253,20 +2294,13 @@ function handleWindowPointerDown(event: MouseEvent) {
 
 function handleWindowKeydown(event: KeyboardEvent) {
   if (event.key === 'Escape') {
+    if (hasOpenModals() || hasVisibleExternalOverlay()) return
     if (showSortMenu.value) {
       showSortMenu.value = false
       return
     }
     if (contextMenu.value) {
       closeContextMenu()
-      return
-    }
-    if (showRenameModal.value && !isRenaming.value) {
-      showRenameModal.value = false
-      return
-    }
-    if (showDeleteModal.value && !isDeleting.value) {
-      showDeleteModal.value = false
       return
     }
     if (isQueueDrawerOpen.value) {
@@ -2282,7 +2316,7 @@ function handleWindowKeydown(event: KeyboardEvent) {
   }
 
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a') {
-    if (showRegisterModal.value || showRenameModal.value || showDeleteModal.value) return
+    if (showRegisterModal.value || showRenameModal.value || showDeleteModal.value || hasOpenModals() || hasVisibleExternalOverlay()) return
     const activeEl = document.activeElement
     if (
       activeEl instanceof HTMLInputElement ||

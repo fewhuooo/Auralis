@@ -39,6 +39,8 @@ test('document processing exposes a compact status dot and profile progress cent
   assert.match(dot, /source\.value\?\.ingestionStatus/)
   assert.match(dot, /import \{ sourceDetailLabel \} from ['"]@\/utils\/documentProcessingStatus['"]/)
   assert.match(dot, /sourceDetailLabel\(sourcePhase\.value\)/)
+  assert.match(dot, /资料库处理队列/)
+  assert.doesNotMatch(dot, /个人中心|Retry in Profile|プロフィール/)
   assert.doesNotMatch(dot, /等待桌面端处理|服务端正在校验解析结果|服务端正在处理文件|服务端正在建立索引/)
   const center = await source('src/components/documentProcessing/DocumentProcessingCenter.vue')
   assert.match(center, /v-if="!store\.isRuntimeAvailable"/)
@@ -67,7 +69,7 @@ test('document processing exposes a compact status dot and profile progress cent
   assert.match(center, /v-else-if="source\.ingestionStatus === 'FAILED'"/)
   assert.match(center, /retrySource\(source\.id\)/)
   assert.doesNotMatch(center, /blockOrdinal > 0|已处理 .*内容块/)
-  assert.match(center, /serverProcessingSources\.value\.length && \+\+sourcePollTicks/)
+  assert.match(center, /setProcessingDotActive\(centerPollKey/)
   assert.match(center, /@click="resumeDraft\(sourceId\)">\{\{ t\(messages\.continue\) \}\}/)
   assert.match(center, /min-width: 0/)
   assert.match(center, /html\.dark/)
@@ -584,42 +586,31 @@ test('DocumentProcessingCenter retrySource deduplicates clicks and fences stale 
   assert.equal(refreshCalls, 0)
 })
 
-test('DocumentProcessingCenter polling gates idle/failed states, hidden tabs, in-flight overlap, and source sync cadence', async (t) => {
-  const { reactive, ref } = await import('vue')
+test('DocumentProcessingCenter delegates polling to shared store without duplicate local timers', async () => {
+  const { computed, reactive, ref, watch } = await import('vue')
   const ts = (await import('typescript')).default
   const center = (await source('src/components/documentProcessing/DocumentProcessingCenter.vue')).replaceAll('\r\n', '\n')
 
-  const timerStart = center.indexOf('let timer:')
-  const timerEnd = center.indexOf('\n', center.indexOf('let pollingInFlight =', timerStart)) + 1
+  assert.doesNotMatch(center, /\bsetInterval\b/)
   const isActiveStart = center.indexOf('const isActive =')
   const isActiveEnd = center.indexOf('\n', isActiveStart) + 1
-  const helperStart = center.indexOf('const hasActiveQueueWork =')
-  const tickStart = center.indexOf('const tickQueuePolling =', helperStart)
-  const helperEnd = center.indexOf('\n}\n', tickStart) + 3
+  const helperStart = center.indexOf('const centerPollKey =')
+  const watchBlockEnd = center.indexOf('const resumeProgressLabel =', helperStart)
   const mountedStart = center.indexOf('onMounted(() => {')
-  const unmountedStart = center.indexOf('onUnmounted(() => {', mountedStart)
-  const mountedEnd = center.indexOf('\n})\n', unmountedStart) + 4
+  const mountedEnd = center.indexOf('</script>', mountedStart)
 
-  assert.ok(timerStart >= 0 && timerEnd > timerStart)
   assert.ok(isActiveStart >= 0 && isActiveEnd > isActiveStart)
-  assert.ok(helperStart >= 0 && tickStart > helperStart && helperEnd > tickStart)
-  assert.ok(mountedStart >= 0 && unmountedStart > mountedStart && mountedEnd > unmountedStart)
+  assert.ok(helperStart >= 0 && watchBlockEnd > helperStart)
+  assert.ok(mountedStart >= 0 && mountedEnd > mountedStart)
 
-  t.mock.timers.enable({ apis: ['setInterval'] })
-  let storeRefreshCalls = 0
-  let sourceRefreshCalls = 0
+  const dotCalls = []
   let mountRefreshCalls = 0
-  let resolveStoreRefresh = null
-  const mockDocument = { visibilityState: 'visible' }
   const jobs = ref([])
   const serverProcessingSources = ref([])
   const store = reactive({
     hasPendingJobs: false,
-    refresh: () => {
-      storeRefreshCalls += 1
-      return new Promise((resolve) => {
-        resolveStoreRefresh = resolve
-      })
+    setProcessingDotActive: (key, active, serverActive) => {
+      dotCalls.push({ key, active, serverActive })
     },
   })
 
@@ -628,71 +619,65 @@ test('DocumentProcessingCenter polling gates idle/failed states, hidden tabs, in
   const onMounted = (fn) => { mountedCb = fn }
   const onUnmounted = (fn) => { unmountedCb = fn }
   const refresh = async () => { mountRefreshCalls += 1 }
-  const refreshSources = async () => { sourceRefreshCalls += 1 }
+  let isComponentUnmounted = false
+  const resetCenterTransientState = () => {}
+  const subscribeProjectionChange = () => () => {}
 
   const factory = new Function(
+    'computed',
+    'watch',
     'store',
     'jobs',
     'serverProcessingSources',
-    'document',
     'onMounted',
     'onUnmounted',
     'refresh',
-    'refreshSources',
+    'subscribeProjectionChange',
+    'resetCenterTransientState',
+    'isComponentUnmounted',
     ts.transpile(`
-      ${center.slice(timerStart, timerEnd)}
       ${center.slice(isActiveStart, isActiveEnd)}
-      ${center.slice(helperStart, helperEnd)}
+      ${center.slice(helperStart, watchBlockEnd)}
       ${center.slice(mountedStart, mountedEnd)}
     `, { target: ts.ScriptTarget.ES2022 }),
   )
-  factory(store, jobs, serverProcessingSources, mockDocument, onMounted, onUnmounted, refresh, refreshSources)
-  const flushMicrotasks = () => new Promise(resolve => setImmediate(resolve))
+  factory(
+    computed,
+    (deps, cb) => watch(deps, cb, { flush: 'sync' }),
+    store,
+    jobs,
+    serverProcessingSources,
+    onMounted,
+    onUnmounted,
+    refresh,
+    subscribeProjectionChange,
+    resetCenterTransientState,
+    isComponentUnmounted,
+  )
 
   mountedCb()
   assert.equal(mountRefreshCalls, 1)
+  assert.deepEqual(dotCalls.at(-1), { key: dotCalls[0].key, active: false, serverActive: false })
 
-  t.mock.timers.tick(6000)
-  assert.equal(storeRefreshCalls, 0)
-  assert.equal(sourceRefreshCalls, 0)
-
+  // Failed-only jobs/sources stay inactive
   jobs.value = [
     { sourceId: 's-fail-local', phase: 'FAILED_LOCAL' },
     { sourceId: 's-fail-srv', phase: 'FAILED_SERVER' },
   ]
   serverProcessingSources.value = [{ id: 's-failed', ingestionStatus: 'FAILED' }]
-  t.mock.timers.tick(6000)
-  assert.equal(storeRefreshCalls, 0)
-  assert.equal(sourceRefreshCalls, 0)
+  assert.equal(dotCalls.length, 1)
 
+  // Local active job sets active: true, serverActive: false
   jobs.value = [{ sourceId: 's-active', phase: 'PARSING' }]
-  mockDocument.visibilityState = 'hidden'
-  t.mock.timers.tick(1500)
-  assert.equal(storeRefreshCalls, 0)
+  assert.deepEqual(dotCalls.at(-1), { key: dotCalls[0].key, active: true, serverActive: false })
 
-  mockDocument.visibilityState = 'visible'
+  // Server active source enables serverActive: true
   serverProcessingSources.value = [{ id: 's-srv', ingestionStatus: 'PARSING' }]
-  t.mock.timers.tick(1500)
-  assert.equal(storeRefreshCalls, 1)
-  assert.equal(sourceRefreshCalls, 0)
+  assert.deepEqual(dotCalls.at(-1), { key: dotCalls[0].key, active: true, serverActive: true })
 
-  t.mock.timers.tick(3000)
-  assert.equal(storeRefreshCalls, 1)
-
-  resolveStoreRefresh()
-  await flushMicrotasks()
-
-  for (let i = 0; i < 3; i += 1) {
-    t.mock.timers.tick(1500)
-    resolveStoreRefresh()
-    await flushMicrotasks()
-  }
-  assert.equal(storeRefreshCalls, 4)
-  assert.equal(sourceRefreshCalls, 1)
-
+  // Unmount stops shared dot polling cleanly
   unmountedCb()
-  t.mock.timers.tick(6000)
-  assert.equal(storeRefreshCalls, 4)
+  assert.deepEqual(dotCalls.at(-1), { key: dotCalls[0].key, active: false, serverActive: false })
 })
 
 test('DocumentProcessingStore.cancel routes through scheduler.cancel when attached and falls back to runner.cancel', async () => {

@@ -172,7 +172,10 @@ function runViewerAction(action: () => Promise<unknown> | unknown): Promise<unkn
 async function flushPendingActions(): Promise<void> {
   if (!viewerRef.value || pendingActions.length === 0) return
   const actions = pendingActions.splice(0)
-  for (const action of actions) await action()
+  for (const action of actions) {
+    if (!viewerRef.value) break
+    await action()
+  }
 }
 
 function handleLoadStart(): void {
