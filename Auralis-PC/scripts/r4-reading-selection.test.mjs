@@ -10,15 +10,15 @@ import { messages } from '../src/views/SubjectWorkspace/workspaceMessages.ts'
 const root = path.resolve(import.meta.dirname, '..')
 const source = (file) => readFile(path.join(root, file), 'utf8')
 
-test('selection actions support explain, ask and saving a bounded knowledge block', async () => {
+test('selection actions support quoting to chat, creating a block, and creating a task', async () => {
   const preview = await source('src/components/FilePreview.vue')
   assert.match(preview, /text-selected/)
   assert.match(preview, /slice\(0, 4000\)/)
   const workspace = await source('src/views/SubjectWorkspace/index.vue')
-  assert.match(workspace, /explainSelection/)
-  assert.match(workspace, /askSelection/)
+  assert.match(workspace, /addSelectionToChat/)
   assert.match(workspace, /saveSelection/)
-  assert.match(workspace, /selectionText: selectedText\.value/)
+  assert.match(workspace, /createTaskFromSelection/)
+  assert.match(workspace, /quotedSelection\.value = \[quotedSelection\.value, selectedText\.value\]/)
   const editor = await source('src/components/knowledge/KnowledgeBlockEditor.vue')
   assert.match(editor, /emit\('save'/)
 })
@@ -310,7 +310,7 @@ test('activeSourceFiles cleanup watcher preserves SELECTED_SOURCES fallback to S
 
   const runner = new Function(
     'watch', 'activeSourceFiles', 'subjectId', 'selectedFileId',
-    'selectedSummaryScope', 'centerView', 'isScopeLocked', 'aiReferenceScope', 'selectedAiSourceIds',
+    'centerView', 'isScopeLocked', 'aiReferenceScope', 'selectedAiSourceIds',
     code,
   )
 
@@ -318,7 +318,6 @@ test('activeSourceFiles cleanup watcher preserves SELECTED_SOURCES fallback to S
     const activeSourceFiles = ref(initialFiles)
     const subjectId = ref('subject-a')
     const selectedFileId = ref(initialSelectedFileId)
-    const selectedSummaryScope = ref(initialSelectedFileId ? { kind: 'file', id: initialSelectedFileId } : null)
     const centerView = ref('preview')
     const isScopeLocked = ref(locked)
     const aiReferenceScope = ref('SELECTED_SOURCES')
@@ -330,7 +329,7 @@ test('activeSourceFiles cleanup watcher preserves SELECTED_SOURCES fallback to S
         stops.push(stop)
         return stop
       },
-      activeSourceFiles, subjectId, selectedFileId, selectedSummaryScope,
+      activeSourceFiles, subjectId, selectedFileId,
       centerView, isScopeLocked, aiReferenceScope, selectedAiSourceIds,
     )
     try {

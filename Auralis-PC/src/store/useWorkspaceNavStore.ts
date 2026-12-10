@@ -3,7 +3,7 @@ import { defineStore } from 'pinia'
 import { useAuthStore } from '@/store/useAuthStore'
 import { subscribeProjectionChange } from '@/services/localProjectionEvents'
 
-export type WorkspaceNavCenterView = 'preview' | 'note' | 'blocks' | 'review' | 'stats' | 'overview' | 'summary'
+export type WorkspaceNavCenterView = 'preview' | 'note' | 'blocks' | 'review' | 'stats' | 'overview'
 export type WorkspaceDrawerMode = 'files' | 'notes'
 export type WorkspaceSection = 'blocks' | 'review' | 'stats'
 

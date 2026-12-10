@@ -915,7 +915,6 @@ test('SubjectWorkspace allows entering a valid subject when activeSubjectId is n
     noteScopeContext: ref(null),
     selectedBlockId: ref(null),
     blockDialogVisible: ref(false),
-    selectedSummaryScope: ref(null),
     centerView: ref('overview'),
     tier2Open: ref(false),
     selectedText: ref(''),

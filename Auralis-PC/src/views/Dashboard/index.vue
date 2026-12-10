@@ -553,7 +553,7 @@
       </main>
     </div>
 
-    <!-- Block Detail Modal (Preserved for SearchPalette ?openBlock & open-block-detail event) -->
+    <!-- Block Detail Modal (Preserved for SearchPalette ?openBlock) -->
     <KnowledgeBlockViewDialog
       v-model="blockDialogVisible"
       :block="selectedBlock"
@@ -628,7 +628,7 @@ import {
 import { useKnowledgeStore } from '@/store/useKnowledgeStore'
 import { useAuthStore } from '@/store/useAuthStore'
 import { useSubjectStore } from '@/store/useSubjectStore'
-import { useTaskStore, type Task, type TaskPresentationStatus, DAY_CODES, getTodayDayCode } from '@/store/useTaskStore'
+import { useTaskStore, type Task, type TaskPresentationStatus } from '@/store/useTaskStore'
 import { useSourceStore } from '@/store/useSourceStore'
 import { useReviewStore } from '@/store/useReviewStore'
 import { usePomodoroStore } from '@/store/usePomodoroStore'
@@ -741,7 +741,6 @@ const resetToToday = () => {
   const now = taskStore.currentNow
   scheduleMonthAnchor.value = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 12, 0, 0, 0)
   selectedDateKey.value = dateKeyFromLocalDate(now)
-  taskStore.setSelectedDay(getTodayDayCode())
 }
 
 const setDashboardViewMode = (mode: 'month' | 'day', shouldResetToToday = false) => {
@@ -765,7 +764,6 @@ const shiftSelectedDay = (delta: number) => {
   timelineSlideDirection.value = delta >= 0 ? 'forward' : 'backward'
   selectedDateKey.value = dateKeyFromLocalDate(shifted)
   scheduleMonthAnchor.value = shifted
-  taskStore.setSelectedDay(DAY_CODES[shifted.getDay()])
 }
 
 const openDashboardDayView = (dateKey: string) => {
@@ -776,7 +774,6 @@ const openDashboardDayView = (dateKey: string) => {
   }
   selectedDateKey.value = dateKey
   scheduleMonthAnchor.value = parsed
-  taskStore.setSelectedDay(DAY_CODES[parsed.getDay()])
   setDashboardViewMode('day', false)
 }
 
@@ -792,16 +789,6 @@ const openTimelineForSelectedDate = () => {
       : { date: dateKeyFromLocalDate(scheduleMonthAnchor.value), view: 'month' },
   })
 }
-
-watch(
-  () => route.path,
-  (newPath) => {
-    if (newPath === '/') {
-      resetToToday()
-      dashboardViewMode.value = 'month'
-    }
-  },
-)
 
 const getScheduledTasksForDateKey = (dateKey: string) => {
   return allTasks.value
@@ -1854,14 +1841,6 @@ const openBlockDetail = (block: KnowledgeBlockModel) => {
   blockDialogVisible.value = true
 }
 
-const handleOpenBlockDetailEvent = (event: Event) => {
-  const detail: unknown = (event as CustomEvent<unknown>).detail
-  if (!detail || typeof detail !== 'object') return
-  const candidate = detail as KnowledgeBlockModel
-  if (typeof candidate.id !== 'string') return
-  openBlockDetail(candidate)
-}
-
 let routeBlockIntentGeneration = 0
 watch(
   () => route.query.openBlock,
@@ -1912,7 +1891,6 @@ onUnmounted(() => {
     window.removeEventListener('dragend', resetPageDragDepth)
     window.removeEventListener('blur', resetPageDragDepth)
   }
-  window.removeEventListener('open-block-detail', handleOpenBlockDetailEvent)
   window.removeEventListener(RECENT_LEARNING_EVENT, handleRecentLearningUpdated)
 })
 
@@ -2066,7 +2044,6 @@ const handleWindowFocusDueRefresh = () => {
 
 onMounted(async () => {
   isDashboardMounted = true
-  window.addEventListener('open-block-detail', handleOpenBlockDetailEvent)
   window.addEventListener(RECENT_LEARNING_EVENT, handleRecentLearningUpdated)
   if (typeof window.addEventListener === 'function') {
     window.addEventListener('focus', handleWindowFocusDueRefresh)

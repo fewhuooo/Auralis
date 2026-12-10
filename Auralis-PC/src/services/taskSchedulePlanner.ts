@@ -1,7 +1,3 @@
-export const TIMELINE_START_MINUTES = 8 * 60
-export const TIMELINE_END_MINUTES = 22 * 60 + 30
-export const TIMELINE_SLOT_MINUTES = 30
-
 export const WEEK_HOUR_HEIGHT = 60
 export const WEEK_SNAP_MINUTES = 15
 export const WEEK_DAY_END_MINUTES = 24 * 60

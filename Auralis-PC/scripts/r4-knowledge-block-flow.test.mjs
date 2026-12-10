@@ -274,7 +274,6 @@ test('selectFile mid-flight does not wedge block edit saving lock or abort block
         { id: 'f2', subjectId: 'math', name: 'File 2', ingestionStatus: 'READY' },
       ])
       const selectedFileId = ref('f1')
-      const selectedSummaryScope = ref(null)
       const centerView = ref('preview')
       const isScopeLocked = ref(false)
       const selectedAiSourceIds = ref(['f1'])

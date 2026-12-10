@@ -15,13 +15,9 @@ import { uuidv7 } from '@/utils/uuid'
 import { useSyncStore } from '@/store/useSyncStore'
 import { useSubjectStore } from '@/store/useSubjectStore'
 import { createStableMutation } from '@/services/offlineWritePolicy'
-import { getTasksForTimeline, isCompletedTask, isSchedulableTask, isScheduledAtInPast, isScheduledCompletionLocked, isScheduledIntervalEnded, isOverdueTask, taskStatusToPresentation, parseDueTimestamp, localDateEndOfDay } from '@/services/taskViewRules'
+import { isCompletedTask, isSchedulableTask, isScheduledAtInPast, isScheduledCompletionLocked, isScheduledIntervalEnded, isOverdueTask, taskStatusToPresentation, parseDueTimestamp, localDateEndOfDay } from '@/services/taskViewRules'
 import {
   MIN_TASK_DURATION_MINUTES,
-  timelineDateKey,
-  TIMELINE_START_MINUTES,
-  TIMELINE_END_MINUTES,
-  TIMELINE_SLOT_MINUTES,
   trimTaskText,
 } from '@/services/taskSchedulePlanner'
 import { publishProjectionChange, subscribeProjectionChange } from '@/services/localProjectionEvents'
@@ -87,11 +83,6 @@ function validateTaskFields(
     }))
   }
 }
-
-export const DAY_CODES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const
-export type DayCode = typeof DAY_CODES[number]
-
-export const getTodayDayCode = (): DayCode => DAY_CODES[new Date().getDay()] || 'Mon'
 
 export type TaskPresentationStatus = 'pending' | 'scheduled' | 'completed' | 'learning' | 'cancelled'
 
@@ -186,12 +177,6 @@ function isSameScheduledInstant(left?: string | null, right?: string | null): bo
   return leftMs !== null && rightMs !== null && leftMs === rightMs
 }
 
-export interface TimeSlot {
-  time: string
-  task: Task | null
-  isCurrent: boolean
-}
-
 function toTaskStatus(value: TaskInput['status']): TaskStatus {
   if (value === 'TODO' || value === 'IN_PROGRESS' || value === 'DONE' || value === 'CANCELLED') return value
   if (value === 'completed') return 'DONE'
@@ -200,26 +185,11 @@ function toTaskStatus(value: TaskInput['status']): TaskStatus {
   return 'TODO'
 }
 
-function dayCodeForScheduledAt(value?: string): DayCode | undefined {
-  if (!value) return undefined
-  const date = new Date(value)
-  return Number.isNaN(date.getTime()) ? undefined : DAY_CODES[date.getDay()]
-}
-
 function timeForScheduledAt(value?: string): string | undefined {
   if (!value) return undefined
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return undefined
   return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`
-}
-
-function timelineSlotTimeForScheduledAt(value?: string): string | undefined {
-  const scheduledTime = timeForScheduledAt(value)
-  if (!scheduledTime) return undefined
-  const [hours, minutes] = scheduledTime.split(':').map(Number)
-  if (!Number.isFinite(hours) || !Number.isFinite(minutes)) return undefined
-  const totalMinutes = hours * 60 + minutes
-  return timeStringFromMinutes(Math.floor(totalMinutes / TIMELINE_SLOT_MINUTES) * TIMELINE_SLOT_MINUTES)
 }
 
 
@@ -341,21 +311,6 @@ function dtoFromLocal(value: unknown): TaskModel | null {
   return mapTaskView(candidate)
 }
 
-function timeStringFromMinutes(totalMinutes: number): string {
-  const hours = Math.floor(totalMinutes / 60)
-  const minutes = totalMinutes % 60
-  return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`
-}
-
-function generateTimeSlots(): TimeSlot[] {
-  const slotCount = Math.floor((TIMELINE_END_MINUTES - TIMELINE_START_MINUTES) / TIMELINE_SLOT_MINUTES) + 1
-  return Array.from({ length: slotCount }, (_, index) => ({
-    time: timeStringFromMinutes(TIMELINE_START_MINUTES + index * TIMELINE_SLOT_MINUTES),
-    task: null,
-    isCurrent: false,
-  }))
-}
-
 function clientMutation(resourceId: string, mutationType: 'CREATE' | 'UPDATE' | 'DELETE', baseVersion: number, payload: Record<string, unknown>) {
   return createStableMutation({
     clientMutationId: uuidv7(),
@@ -376,8 +331,6 @@ export const useTaskStore = defineStore('task', () => {
   const allTasks = ref<Task[]>([])
   const isLoading = ref(false)
   const lastError = ref<string | null>(null)
-  const selectedDay = ref<string>(getTodayDayCode())
-  const timeSlots = ref<TimeSlot[]>(generateTimeSlots())
   const currentNow = ref<Date>(new Date())
   let scheduleMutationQueue: Promise<void> = Promise.resolve()
   let loadSeq = 0
@@ -483,19 +436,6 @@ export const useTaskStore = defineStore('task', () => {
     }
   }
 
-  function updateCurrentSlot(): void {
-    const now = new Date()
-    const currentMinutes = now.getHours() * 60 + now.getMinutes()
-    const currentSlotTime = timeStringFromMinutes(
-      Math.floor(currentMinutes / TIMELINE_SLOT_MINUTES) * TIMELINE_SLOT_MINUTES,
-    )
-    const isToday = selectedDay.value === getTodayDayCode() || selectedDay.value === timelineDateKey(now.toISOString())
-    timeSlots.value.forEach((slot) => {
-      slot.isCurrent = slot.time === currentSlotTime && isToday
-    })
-  }
-
-  let lastDayCode = getTodayDayCode()
   let minuteTickTimer: number | null = null
   let minuteIntervalId: number | null = null
   let isDisposed = false
@@ -503,18 +443,6 @@ export const useTaskStore = defineStore('task', () => {
   function syncCurrentNow(options: { recoverOverdue?: boolean } = {}): Date {
     const now = new Date()
     currentNow.value = now
-    const currentDayCode = getTodayDayCode()
-
-    // Auto-switch timeline to today if the day rolls over and we were looking at yesterday
-    if (currentDayCode !== lastDayCode) {
-      if (selectedDay.value === lastDayCode) {
-        selectedDay.value = currentDayCode
-        rebuildSchedule()
-      }
-      lastDayCode = currentDayCode
-    }
-
-    updateCurrentSlot()
     if (options.recoverOverdue) {
       void recoverOverdueTasks()
     }
@@ -549,45 +477,9 @@ export const useTaskStore = defineStore('task', () => {
     return getLocalRepository(resolved.userId, resolved.serverDeviceId)
   }
 
-  function rebuildSchedule(targetDateKey?: string): void {
-    updateCurrentSlot()
+  function rebuildSchedule(): void {
     const tasks = allTasks.value
     pendingTasks.value = tasks.filter((task) => isSchedulableTask(task))
-    const scheduled = getTasksForTimeline(tasks)
-
-    const activeKey = targetDateKey || (
-      /^\d{4}-\d{2}-\d{2}$/.test(selectedDay.value) ? selectedDay.value : undefined
-    )
-    const candidateTasks = activeKey ? tasks : scheduled
-
-    timeSlots.value = timeSlots.value.map((slot) => {
-      const matchedTask = candidateTasks.find((task) => {
-        if (!task.scheduledAt || task.status === 'cancelled') return false
-        const d = new Date(task.scheduledAt)
-        if (Number.isNaN(d.getTime())) return false
-
-        const slotTime = timelineSlotTimeForScheduledAt(task.scheduledAt)
-        if (slotTime !== slot.time) return false
-
-        if (activeKey) {
-          const month = String(d.getMonth() + 1).padStart(2, '0')
-          const dayNum = String(d.getDate()).padStart(2, '0')
-          const key = `${d.getFullYear()}-${month}-${dayNum}`
-          return key === activeKey
-        } else {
-          return dayCodeForScheduledAt(task.scheduledAt) === selectedDay.value
-        }
-      })
-      return {
-        ...slot,
-        task: matchedTask || null,
-      }
-    })
-  }
-
-  function setSelectedDay(day: string, dateKey?: string): void {
-    selectedDay.value = dateKey || day
-    rebuildSchedule(dateKey || day)
   }
 
   function resetProjectionState(options: { clearLoading?: boolean } = {}): void {
@@ -1045,8 +937,6 @@ export const useTaskStore = defineStore('task', () => {
     allTasks,
     isLoading,
     lastError,
-    timeSlots,
-    selectedDay,
     currentNow,
     completedCount,
     pendingCount,
@@ -1054,7 +944,6 @@ export const useTaskStore = defineStore('task', () => {
     loadLocalTasks,
     fetchTasks,
     recoverOverdueTasks,
-    setSelectedDay,
     addTask,
     scheduleTask,
     unscheduleTask,

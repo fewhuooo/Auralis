@@ -432,11 +432,6 @@ function isImmutableTask(task: Task, now = currentNow.value): boolean {
   )
 }
 
-function stripKnowledgeBlockTag(description?: string): string {
-  if (!description) return ''
-  return description.replace(/\[KB_ID:(.+?)\]/, '').trim()
-}
-
 function formatDueBadge(dueAt?: string): string {
   if (!dueAt) return ''
   const parsed = new Date(dueAt)
@@ -1763,8 +1758,8 @@ onBeforeUnmount(() => {
                     </span>
                   </div>
 
-                  <p v-if="ev.endMin - ev.startMin >= 105 && stripKnowledgeBlockTag(ev.task.description)" class="event-card-note">
-                    {{ stripKnowledgeBlockTag(ev.task.description) }}
+                  <p v-if="ev.endMin - ev.startMin >= 105 && ev.task.description?.trim()" class="event-card-note">
+                    {{ ev.task.description.trim() }}
                   </p>
                 </div>
 

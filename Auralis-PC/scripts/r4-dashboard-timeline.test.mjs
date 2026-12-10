@@ -194,7 +194,6 @@ test('timeline keeps the local task projection when changing days and refreshing
   assert.match(fetchTasksSource, /requestBackgroundSync\('read'\)/, 'Cloud refresh must continue in the background')
   assert.doesNotMatch(fetchTasksSource, /return await loadFromApi\(\)/, 'Cloud refresh must not block the local task projection')
   assert.doesNotMatch(loadLocalTasksSource, /allTasks\.value\s*=\s*\[\]/, 'A local-read failure must preserve an already visible task projection')
-  assert.match(dashboardSelectDaySource, /taskStore\.setSelectedDay\(/, 'Dashboard must use the same day-selection path')
   assert.doesNotMatch(dashboardSelectDaySource, /loadLocalTasks/, 'Dashboard day selection must not clear in-memory tasks after a local read failure')
 })
 
@@ -1309,8 +1308,6 @@ async function setupDashboard(testContext, storeOverrides) {
     allTasks: ref([]),
     currentNow: new Date('2026-11-13T10:00:00Z'),
     pendingTasks: ref([]),
-    selectedDay: ref('Fri'),
-    setSelectedDay(day) { store.selectedDay = day },
     ...storeOverrides,
   })
   const authStore = reactive({
@@ -1340,7 +1337,7 @@ async function setupDashboard(testContext, storeOverrides) {
     '@/store/useKnowledgeStore': { useKnowledgeStore: () => reactive({ recentBlocks: ref([]), fetchBlocks: async () => [], loadLocalBlocks: async () => [] }) },
     '@/store/useAuthStore': { useAuthStore: () => authStore },
     '@/store/useSubjectStore': { useSubjectStore: () => reactive({ subjects: ref([]), loadSubjects: async () => {} }) },
-    '@/store/useTaskStore': { useTaskStore: () => store, DAY_CODES: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'], getTodayDayCode: () => 'Fri' },
+    '@/store/useTaskStore': { useTaskStore: () => store },
     '@/store/useSourceStore': { useSourceStore: () => reactive({ sources: ref([]), loadSources: async () => [], createFileSource: async () => 'src-1' }) },
     '@/store/useReviewStore': { useReviewStore: () => reactive({ loadSubjectStates: async () => [], loadAllSubjectsDueSummary: async () => ({}) }) },
     '@/store/usePomodoroStore': { usePomodoroStore: () => reactive({ isRunning: ref(false), focusSecondsToday: ref(0), getCurrentElapsedFocusSeconds: () => 0, initialize: async () => {} }) },

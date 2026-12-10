@@ -60,11 +60,6 @@ test('search result navigation resolves routes across all 5 resource types and c
   assert.match(consumer, /\{ immediate: true \}/)
 })
 
-test('Dashboard retains the detail event listener used by direct in-page callers', () => {
-  assert.match(dashboard, /window\.addEventListener\('open-block-detail', handleOpenBlockDetailEvent\)/)
-  assert.match(dashboard, /window\.removeEventListener\('open-block-detail', handleOpenBlockDetailEvent\)/)
-})
-
 test('the search palette accepts only current results after debounce, supports type filtering, and navigates all resource types', async () => {
   const timers = new Map()
   const navigations = []

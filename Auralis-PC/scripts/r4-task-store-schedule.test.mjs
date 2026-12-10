@@ -97,7 +97,6 @@ async function createTaskStoreFixture(records) {
 
 test('store derives scheduling queue from unscheduled active tasks', () => {
   assert.match(source, /pendingTasks\.value = tasks\.filter\(\(task\) => isSchedulableTask\(task\)\)/)
-  assert.match(source, /const scheduled = getTasksForTimeline\(tasks\)/)
 })
 
 test('status changes preserve schedule and unschedule is explicit', () => {
@@ -117,7 +116,7 @@ test('completed tasks remain schedulable in the timeline model', () => {
 })
 
 test('deprecated presentation-status records are rejected before the timeline projection', () => {
-  const dtoFromLocalSource = source.slice(source.indexOf('function dtoFromLocal('), source.indexOf('function timeStringFromMinutes('))
+  const dtoFromLocalSource = source.slice(source.indexOf('function dtoFromLocal('), source.indexOf('function clientMutation('))
 
   assert.match(dtoFromLocalSource, /isCanonicalTaskStatus\(candidate\.status\)/, 'Only canonical DTO statuses may enter mapTaskView directly')
   assert.match(dtoFromLocalSource, /if \(!isCanonicalTaskStatus\(candidate\.status\)\) return null/, 'Deprecated presentation records must be ignored instead of converted')
@@ -510,7 +509,7 @@ test('unscheduleTask and scheduleTask persist ordinary UPDATE mutations and prot
   assert.equal(unscheduleMutation.payload.scheduledAt, null)
 
   assert.ok(fixture.taskStore.pendingTasks.some((t) => t.id === task.id))
-  assert.ok(!fixture.taskStore.timeSlots.some((slot) => slot.task?.id === task.id))
+  assert.equal(fixture.taskStore.allTasks.find((t) => t.id === task.id)?.scheduledAt, undefined)
 
   const nextSlotIso = new Date('2099-10-06T14:00:00').toISOString()
   await fixture.taskStore.scheduleTask(task.id, nextSlotIso, 60)

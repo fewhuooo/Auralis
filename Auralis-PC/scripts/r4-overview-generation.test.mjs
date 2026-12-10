@@ -1091,14 +1091,8 @@ test('runtime and SourceStore trigger file generation after READY and retry on r
 
 test('existing Subject and Note Overview Stop controls release only their view-owned handles', async () => {
   const workspace = await source('src/views/SubjectWorkspace/index.vue')
-  const subjectSection = await source('src/components/subject/SubjectOverviewSection.vue')
-  const fileList = await source('src/components/subject/FileOutlineList.vue')
-  const summaryMarkdown = await source('src/components/subject/OverviewSummaryView.vue')
   assert.match(workspace, /stopManualOverview\('subject', subjectId(?:\.value)?\)/)
   assert.match(workspace, /@stop-ai="stopActiveNoteAi"/)
-  assert.match(subjectSection, /aria-label="停止学科总览生成"/)
-  assert.match(summaryMarkdown, /aria-label="停止当前总览生成"/)
-  assert.match(fileList, /emit\('regenerate', \{ fileId: file\.id, mode: 'OUTLINE' \}\)/)
 })
 
 test('correlates file trigger lifecycle diagnostics to one request context and coalesces duplicates', async () => {

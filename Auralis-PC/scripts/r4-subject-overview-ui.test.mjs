@@ -9,48 +9,11 @@ import { computed, effectScope, nextTick, reactive, ref, watch } from 'vue'
 const root = path.resolve(import.meta.dirname, '..')
 const read = file => readFile(path.join(root, file), 'utf8')
 
-test('overview presentation components remain local and side-effect free', async () => {
-  for (const file of ['SubjectOverviewSection.vue', 'FileOutlineList.vue', 'OverviewSummaryView.vue']) {
-    const source = await read(`src/components/subject/${file}`)
-    assert.doesNotMatch(source, /fetch\(|axios|localStorage|sessionStorage|useSourceStore|useSubjectStore/)
-  }
-})
-
-test('subject overview is default-collapsed and generated only from an emitted action', async () => {
-  const source = await read('src/components/subject/SubjectOverviewSection.vue')
-  assert.match(source, /collapsed:\s*true/)
-  assert.match(source, />学科总览</)
-  assert.match(source, /emit\('generate'\)/)
-  assert.match(source, /当前内容仍可查看/)
-})
-
-test('subject overview exposes a separate outline regeneration action and compares stale state even with no usable files', async () => {
-  const component = await read('src/components/subject/SubjectOverviewSection.vue')
+test('subject overview regenerates outline with ALL mode and compares stale state even with no usable files', async () => {
   const workspace = await read('src/views/SubjectWorkspace/index.vue')
-  assert.match(component, /重新生成大纲/)
-  assert.match(component, /generate-outline/)
   assert.match(workspace, /overviewGeneration\.regenerateSubjectOverview\(launchSubjectId, 'ALL'\)/)
   assert.doesNotMatch(workspace, /subjectOverviewRecord\.value\.inputFingerprint\)\s*\)/)
   assert.doesNotMatch(workspace, /subjectOverviewRecord\.value\?\.inputFingerprint\s*&&\s*usable\.length/)
-})
-
-test('file outlines render inline with summary and regeneration entry points', async () => {
-  const source = await read('src/components/subject/FileOutlineList.vue')
-  assert.match(source, /file\.outline/)
-  assert.match(source, /select-summary/)
-  assert.match(source, /重新生成大纲/)
-  assert.match(source, /重新生成全部/)
-  assert.match(source, /renderMarkdown\(file\.outlineMarkdown\)/)
-  assert.doesNotMatch(source, /outline-subtabs|tab-bar/)
-})
-
-test('middle summary view preserves old content during regeneration or error', async () => {
-  const source = await read('src/components/subject/OverviewSummaryView.vue')
-  assert.doesNotMatch(source, /正在生成新版本，当前总结继续保留/)
-  assert.match(source, /error/)
-  assert.match(source, /当前内容仍可查看/)
-  assert.match(source, /renderMarkdown\(summaryMarkdown\)/)
-  assert.doesNotMatch(source, /调整要求/)
 })
 
 test('automatic subject-local conflict resolution claims its authenticated scope before runtime refresh can re-enter', async () => {
@@ -99,25 +62,8 @@ test('manual overview handlers branch on structured results and refresh only aft
   assert.match(source, /if\s*\(applyManualOverviewResult\(result/)
 })
 
-test('file outline preserves old content with an actionable retry message', async () => {
-  const source = await read('src/components/subject/FileOutlineList.vue')
-  assert.match(source, /当前内容仍可查看/)
-  assert.match(source, /file\.error\s*&&\s*\(file\.outlineMarkdown\s*\|\|\s*file\.summaryMarkdown\)/)
-  assert.match(source, /重新生成/)
-})
-
 test('generation edit conflicts route SUBJECT and FILE notes in SubjectWorkspace to WorkspaceNoteEditor Keep/Use actions', async () => {
-  const file = await read('src/components/subject/FileOutlineList.vue')
-  const subject = await read('src/components/subject/SubjectOverviewSection.vue')
   const workspace = await read('src/views/SubjectWorkspace/index.vue')
-  assert.match(file, /v-for="conflict in file\.generationConflicts \?\? \[\]"/)
-  assert.match(subject, /v-for="conflict in overview\?\.generationConflicts \?\? \[\]"/)
-  for (const source of [file, subject]) {
-    assert.match(source, /保留我的修改/)
-    assert.match(source, /使用AI结果/)
-    assert.match(source, /conflict\.result\.summaryMarkdown/)
-    assert.doesNotMatch(source, /v-html="(?!renderMarkdown\()/)
-  }
 
   assert.match(workspace, /const resolveGenerationEditConflict = async \(scopeType:/)
   assert.match(workspace, /capturedRepository\.isScopeFenceTokenCurrent\(capturedFenceToken\)/)
@@ -241,47 +187,10 @@ test('SubjectWorkspace keeps chat failures in the chat region and retries the pe
   assert.match(source, /class="chat-retry-reply-btn" @click="handleRetryAssistantMessage\(msg\.id\)"/)
 })
 
-test('file overview failures expose direct retry actions with classified copy', async () => {
-  const fileOutlineSource = await read('src/components/subject/FileOutlineList.vue')
-  const summaryViewSource = await read('src/components/subject/OverviewSummaryView.vue')
+test('file overview failures map error codes cleanly without timer retries', async () => {
   const workspaceSource = await read('src/views/SubjectWorkspace/index.vue')
-  assert.match(fileOutlineSource, />重新生成</)
-  assert.match(fileOutlineSource, /emit\('regenerate'/)
-  assert.match(fileOutlineSource, /summaryMarkdown\s*\?\s*['"]OUTLINE['"]\s*:\s*['"]ALL['"]/)
-  assert.match(summaryViewSource, />重新生成</)
-  assert.match(summaryViewSource, /emit\('regenerate'/)
-  assert.match(summaryViewSource, /summary-notice--error[\s\S]*重新生成/)
   assert.match(workspaceSource, /overviewFailureMessage\(record\??\.errorCode\)/)
   assert.doesNotMatch(workspaceSource, /setTimeout\([^)]*regenerateFileOverview/)
-})
-
-test('file overview failure notice and retry buttons enforce mutual exclusion and disabled state', async () => {
-  const source = await read('src/components/subject/FileOutlineList.vue')
-  assert.match(source, /v-if="file\.error\s*&&\s*\(file\.outlineMarkdown\s*\|\|\s*file\.summaryMarkdown\)"/)
-  assert.doesNotMatch(source, /<p\s+v-if="file\.error"\s+class="file-outline__notice"/)
-
-  const retryButtons = [...source.matchAll(/<button\b[\s\S]*?>/g)]
-    .map(([button]) => button)
-    .filter((button) => button.includes('class="file-outline__retry"') && button.includes("emit('regenerate'"))
-  assert.equal(retryButtons.length, 2)
-  for (const button of retryButtons) {
-    assert.match(button, /:disabled="file\.isGenerating"/)
-  }
-  const conflictButtons = [...source.matchAll(/<button\b[\s\S]*?>/g)]
-    .map(([button]) => button)
-    .filter((button) => button.includes('class="file-outline__retry"') && button.includes("emit('resolve-sync-conflict'"))
-  assert.equal(conflictButtons.length, 2)
-  assert.match(conflictButtons[0], /choice:\s*'LOCAL'/)
-  assert.match(conflictButtons[1], /choice:\s*'REMOTE'/)
-  assert.match(source, /\.file-outline__retry:disabled/)
-})
-
-test('overview summary view guarantees exactly one retry action on failure and disables during generation', async () => {
-  const source = await read('src/components/subject/OverviewSummaryView.vue')
-  assert.match(source, /<button\s+v-if="!error"[\s\S]*?:disabled="isGenerating"[\s\S]*?@click="emit\('regenerate'\)"[\s\S]*?>[\s\S]*?重新生成<\/button>/)
-  assert.match(source, /summary-notice--error[\s\S]*?<button[\s\S]*?class="summary-notice__retry"[\s\S]*?:disabled="isGenerating"[\s\S]*?@click="emit\('regenerate'\)"[\s\S]*?>重新生成<\/button>/)
-  assert.doesNotMatch(source, /summary-empty__retry/)
-  assert.doesNotMatch(source, /class="summary-empty"[\s\S]*?重新生成/)
 })
 
 test('subject switch synchronously clears selectedFileId and chat guards against cross-subject file IDs', async () => {
@@ -306,7 +215,7 @@ test('workspace mounts and switches local files and knowledge blocks while Chat 
   const names = new Set([
     'selectFile', 'chatSessionInitialization', 'startFreshChatSession',
     'isComponentMounted', 'currentSubjectSwitchGen', 'fileSelectionGen', 'workspaceChatSession', 'canUseWorkspaceChat', 'canSendWorkspaceChat',
-    'sendChat', 'sendPreset', 'sendSelectionQuestion', 'askSelection', 'clearChat',
+    'sendChat', 'sendPreset', 'clearChat',
   ])
   const lifecycle = script.statements.filter(statement => {
     if (ts.isVariableStatement(statement)) {
@@ -380,7 +289,7 @@ test('workspace mounts and switches local files and knowledge blocks while Chat 
     'selectionPosition', 'selectedAiSourceIds', 'aiReferenceScope',
     'subjectOutlineDraft', 'subjectOutlineBaseline', 'subjectOutlineSave', 'fileOutlineDrafts', 'fileDraftBaselines', 'fileDraftRevisions',
     'fileDraftOutlineGeneratedAt',
-    'chapterDraft', 'chapterDrafts', 'fileSectionDrafts', 'fileChapterDrafts', 'selectedSummaryScope',
+    'chapterDraft', 'chapterDrafts', 'fileSectionDrafts', 'fileChapterDrafts',
     'subjectOverviewRecord', 'fileOverviewRecords', 'isSubjectOverviewStale', 'subjectOverviewManualError',
     'fileOverviewManualErrors', 'subjectOverviewGenerating', 'generatingFileIds',
   ]) context[name] = ref(null)
@@ -390,9 +299,9 @@ test('workspace mounts and switches local files and knowledge blocks while Chat 
     const onMounted = callback => { mount = callback }
     const watch = (_source, callback) => { switchSubject = callback }
     ${lifecycle}
-    return { mount, switchSubject, selectFile, sendChat, sendPreset, sendSelectionQuestion, askSelection, clearChat }
+    return { mount, switchSubject, selectFile, sendChat, sendPreset, clearChat }
   `, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText)
-  const { mount, switchSubject, selectFile, sendChat, sendPreset, sendSelectionQuestion, askSelection, clearChat } = execute(...Object.values(context))
+  const { mount, switchSubject, selectFile, sendChat, sendPreset, clearChat } = execute(...Object.values(context))
   const mounted = mount()
   await new Promise(resolve => setImmediate(resolve))
   assert.deepEqual(knowledgeReads, ['a'])
@@ -400,8 +309,6 @@ test('workspace mounts and switches local files and knowledge blocks while Chat 
   assert.equal(centerView.value, 'preview')
   await sendChat()
   sendPreset('preset')
-  await sendSelectionQuestion('selection question')
-  askSelection()
   assert.equal(chatInput.value, 'draft')
   assert.equal(quotedSelection.value, 'quote')
   assert.deepEqual(sentMessages, [])
@@ -442,8 +349,6 @@ test('workspace mounts and switches local files and knowledge blocks while Chat 
   chatStore.isRecovering = true
   await sendChat()
   sendPreset('preset during recovery')
-  await sendSelectionQuestion('selection during recovery')
-  askSelection()
   assert.equal(chatInput.value, 'draft')
   assert.equal(quotedSelection.value, 'quote from subject b')
   assert.deepEqual(sentMessages, [])

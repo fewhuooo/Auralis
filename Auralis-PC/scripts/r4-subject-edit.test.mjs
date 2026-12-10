@@ -1904,7 +1904,6 @@ test('F7 SubjectWorkspace redirects missing subjects when hasLoaded is true or b
       noteScopeContext: ref(null),
       selectedBlockId: ref(null),
       blockDialogVisible: ref(false),
-      selectedSummaryScope: ref(null),
       reviewStore: { loadSubjectStates: async () => [] },
     }
     const transpiled = ts.transpileModule(`

@@ -1971,14 +1971,12 @@ test('SubjectWorkspace exposes review and statistics as subject-local views with
 test('Timeline no longer invokes or defines the stale review task generator', async () => {
   const source = await readFile(new URL('../src/views/Timeline/index.vue', import.meta.url), 'utf8')
   assert.doesNotMatch(source, /checkSpacedRepetition/)
-  assert.match(source, /KB_ID/)
 })
 
-test('SubjectWorkspace back handler restores workspace view and review pane hierarchy is clean', async () => {
+test('SubjectWorkspace keeps clean view state restoration and review pane hierarchy is clean', async () => {
   const source = await readFile(new URL('../src/views/SubjectWorkspace/index.vue', import.meta.url), 'utf8')
-  assert.match(source, /handleReviewOrStatsBack/)
   assert.match(source, /lastWorkspaceState/)
-  assert.doesNotMatch(source, /@back="centerView = 'blocks'"/)
+  assert.doesNotMatch(source, /@back=/)
   const reviewPaneSource = await readFile(new URL('../src/components/subject/SubjectReviewPane.vue', import.meta.url), 'utf8')
   // 最外面层级（header）不需要返回按钮
   const headerMatch = reviewPaneSource.match(/<header v-if="!round"[\s\S]*?<\/header>/)

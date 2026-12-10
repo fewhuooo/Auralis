@@ -67,9 +67,7 @@ function setupDashboardHarness(testContext, options = {}) {
     pendingTasks: computed(() =>
       taskStore.allTasks.filter((task) => !task.scheduledAt && !taskViewRules.isCompletedTask(task) && task.status !== 'cancelled'),
     ),
-    selectedDay: ref('Fri'),
     currentNow: new Date('2026-11-27T10:00:00Z'),
-    setSelectedDay(day) { taskStore.selectedDay = day },
     fetchTasks: async () => taskStore.allTasks,
     addTask: options.addTask ?? (async () => 'new-task'),
     updateTaskStatus: options.updateTaskStatus ?? (async (id, status) => {
@@ -171,8 +169,6 @@ function setupDashboardHarness(testContext, options = {}) {
     '@/store/useSubjectStore': { useSubjectStore: () => subjectStore },
     '@/store/useTaskStore': {
       useTaskStore: () => taskStore,
-      DAY_CODES: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'],
-      getTodayDayCode: () => 'Fri',
     },
     '@/store/useSourceStore': { useSourceStore: () => sourceStore },
     '@/store/useReviewStore': { useReviewStore: () => reviewStore },
@@ -1098,7 +1094,6 @@ test('SubjectWorkspace honors ?sourceId on mount even when activeSourceFiles sta
       fileDraftBaselines: ref({}),
       fileDraftRevisions: ref({}),
       fileDraftOutlineGeneratedAt: ref({}),
-      selectedSummaryScope: ref(null),
       subjectOverviewRecord: ref(null),
       fileOverviewRecords: ref({}),
       isSubjectOverviewStale: ref(false),
@@ -1289,7 +1284,6 @@ test('SubjectWorkspace honors ?noteId on mount and in-place switch', async () =>
     fileDraftBaselines: ref({}),
     fileDraftRevisions: ref({}),
     fileDraftOutlineGeneratedAt: ref({}),
-    selectedSummaryScope: ref(null),
     subjectOverviewRecord: ref(null),
     fileOverviewRecords: ref({}),
     isSubjectOverviewStale: ref(false),

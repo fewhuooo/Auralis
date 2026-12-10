@@ -77,6 +77,7 @@ const messages = {
     en: 'Something went wrong. Try again.',
     ja: '操作に失敗しました。もう一度お試しください。',
   },
+  separator: { 'zh-CN': '；', en: '; ', ja: '；' },
 } satisfies Record<string, Message>
 
 const knownServerMessages: Record<string, Message> = {
@@ -98,7 +99,7 @@ export function formatLoginProblem(
   summarizedFieldErrors: string,
 ): LoginProblemPresentation {
   const fieldErrors = localizeFieldErrors(normalizedFieldErrors)
-  const fieldSummary = Object.values(fieldErrors).flat().join('；')
+  const fieldSummary = Object.values(fieldErrors).flat().join(t(messages.separator))
   if (fieldSummary) {
     return { fieldErrors, actionError: fieldSummary }
   }
@@ -150,7 +151,7 @@ function localizeSummary(summary: string): string {
       return translateKnownText(segment) ?? segment
     })
     .filter(Boolean)
-    .join('；')
+    .join(t(messages.separator))
 }
 
 function resolveActionError(problem: ApiProblemDetails): string {

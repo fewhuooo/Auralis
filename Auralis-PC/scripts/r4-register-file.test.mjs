@@ -12,7 +12,6 @@ test('subject file registration validates prerequisites and exposes upload state
   const source = await readFile(new URL('../src/views/SubjectWorkspace/index.vue', import.meta.url), 'utf8')
   const sourceStore = await readFile(new URL('../src/store/useSourceStore.ts', import.meta.url), 'utf8')
 
-  assert.match(source, /!registerForm\.subjectId\s*\|\|\s*!droppedFile\s*\|\|\s*isUploading/)
   assert.match(source, /const isUploading = ref\(false\)/)
   assert.match(source, /isUploading\.value = true/)
   assert.match(source, /finally\s*\{[\s\S]*?isUploading\.value = false/)
@@ -133,7 +132,7 @@ test('SubjectWorkspace handleRegisterFile guards re-entrancy, fences auth transi
   const { descriptor } = parse(workspaceSource, { filename: 'SubjectWorkspace/index.vue' })
   const ast = ts.createSourceFile('workspace-register.ts', descriptor.scriptSetup.content, ts.ScriptTarget.Latest, true)
   const wanted = new Set([
-    'showRegisterModal', 'registerForm', 'droppedFile', 'uploadProgress', 'uploadStage',
+    'showRegisterModal', 'droppedFile', 'uploadProgress', 'uploadStage',
     'isUploading', 'uploadAttemptGeneration', 'handleRegisterFile',
   ])
   const snippet = ast.statements
@@ -157,7 +156,7 @@ test('SubjectWorkspace handleRegisterFile guards re-entrancy, fences auth transi
     'getIsComponentMounted',
     ts.transpileModule(`
       ${snippet.replaceAll('isComponentMounted', 'getIsComponentMounted()')}
-      return { showRegisterModal, registerForm, droppedFile, uploadProgress, uploadStage, isUploading, handleRegisterFile }
+      return { showRegisterModal, droppedFile, uploadProgress, uploadStage, isUploading, handleRegisterFile }
     `, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText,
   )
 
@@ -255,12 +254,12 @@ test('SubjectWorkspace handleRegisterFile guards re-entrancy, fences auth transi
     await Promise.resolve()
     assert.equal(h1.view.isUploading.value, true)
     await h1.view.handleRegisterFile({ file: pdf2, name: '入侵名称', subjectId: 'sub-2' })
-    assert.equal(h1.view.registerForm.value.name, '第一份资料')
-    assert.equal(h1.view.registerForm.value.subjectId, 'sub-1')
+    assert.equal(h1.view.droppedFile.value?.name, 'first.pdf')
     h1.resolveUpload()
     await firstRun
     assert.equal(h1.createdSources.length, 1)
     assert.equal(h1.createdSources[0].name, '第一份资料')
+    assert.equal(h1.createdSources[0].sid, 'sub-1')
     assert.equal(h1.centerView.value, 'note')
     assert.equal(h1.selectedFileId.value, 'src-new-1')
   } finally {

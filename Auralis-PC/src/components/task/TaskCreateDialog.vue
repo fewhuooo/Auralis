@@ -185,7 +185,6 @@ const props = withDefaults(
     defaultDue?: string
     originalDueAt?: string
     initialName?: string
-    relatedBlockId?: string
     initialDesc?: string
   }>(),
   {
@@ -198,7 +197,6 @@ const props = withDefaults(
     defaultDue: '',
     originalDueAt: '',
     initialName: '',
-    relatedBlockId: '',
     initialDesc: '',
   }
 )
@@ -218,7 +216,6 @@ const emit = defineEmits<{
       due?: string
       dueAt?: string
       desc?: string
-      relatedBlockId?: string
     }
   ): void
   (e: 'cancel'): void
@@ -435,7 +432,6 @@ const handleSubmit = () => {
     due,
     dueAt: resolvedDueAt,
     desc: form.desc.trim(),
-    relatedBlockId: props.relatedBlockId || undefined,
   })
 }
 </script>

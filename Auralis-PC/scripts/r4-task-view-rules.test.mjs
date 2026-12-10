@@ -20,9 +20,6 @@ const {
   getTasksForAssetGroups,
   parseDueTimestamp,
   localDateEndOfDay,
-  getTimelineDays,
-  getTimelineRange,
-  getTasksForTimeline,
   isSchedulableTask,
   isOverdueTask,
   isScheduledAtInPast,
@@ -218,61 +215,6 @@ test('identifies only valid scheduled instants strictly before the supplied cloc
   assert.equal(isScheduledAtInPast('2026-08-31T10:30:00.000Z', now), false)
   assert.equal(isScheduledAtInPast(undefined, now), false)
   assert.equal(isScheduledAtInPast('not-a-date', now), false)
-})
-
-test('creates a seven-day timeline window matching the full calendar week', () => {
-  const now = new Date('2026-08-22T10:00:00+08:00')
-  const range = getTimelineRange(now)
-  assert.equal(range.start.toISOString(), '2026-08-15T16:00:00.000Z')
-  assert.equal(range.end.toISOString(), '2026-08-22T16:00:00.000Z')
-
-  const days = getTimelineDays(now)
-  assert.deepEqual(days.map((day) => day.dateKey), [
-    '2026-08-16',
-    '2026-08-17',
-    '2026-08-18',
-    '2026-08-19',
-    '2026-08-20',
-    '2026-08-21',
-    '2026-08-22',
-  ])
-  assert.equal(days[6].isToday, true)
-  assert.equal(days.filter((day) => day.isToday).length, 1)
-})
-
-test('keeps completed scheduled tasks within the seven-day timeline window', () => {
-  const now = new Date('2026-08-22T10:00:00+08:00')
-  const tasks = [
-    task({ id: 'three-days-before', scheduledAt: '2026-08-19T12:00:00+08:00' }),
-    task({ id: 'outside-before', scheduledAt: '2026-08-15T23:59:00+08:00' }),
-    task({ id: 'today-done', status: 'completed', scheduledAt: '2026-08-22T12:00:00+08:00' }),
-    task({ id: 'tomorrow', scheduledAt: '2026-08-23T12:00:00+08:00' }),
-    task({ id: 'in-window-late', scheduledAt: '2026-08-21T23:59:00+08:00' }),
-    task({ id: 'outside-after', scheduledAt: '2026-08-24T00:01:00+08:00' }),
-    task({ id: 'cancelled', status: 'cancelled', scheduledAt: '2026-08-20T13:00:00+08:00' }),
-  ]
-
-  assert.deepEqual(getTasksForTimeline(tasks, now).map((item) => item.id), ['three-days-before', 'in-window-late', 'today-done'])
-})
-
-test('uses the full calendar week containing the selected day', () => {
-  const now = new Date('2026-08-22T10:00:00+08:00')
-  const range = getTimelineRange(now)
-  assert.equal(range.start.toISOString(), '2026-08-15T16:00:00.000Z')
-  assert.equal(range.end.toISOString(), '2026-08-22T16:00:00.000Z')
-
-  const days = getTimelineDays(now)
-  assert.deepEqual(days.map((day) => day.dateKey), [
-    '2026-08-16',
-    '2026-08-17',
-    '2026-08-18',
-    '2026-08-19',
-    '2026-08-20',
-    '2026-08-21',
-    '2026-08-22',
-  ])
-  assert.deepEqual(days.map((day) => day.weekdayShort), ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'])
-  assert.equal(days[6].isToday, true)
 })
 
 test('comparePendingTasks prioritizes tasks with deadline, earlier deadline, and shorter duration', () => {

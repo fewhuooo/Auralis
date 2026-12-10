@@ -30,8 +30,6 @@ const { OVERVIEW_INTENT_CREATED_EVENT, subscribeOverviewIntentCreated } = await 
 const { ApiProblemError } = await import('../src/api/httpError.ts')
 const { SyncScopeChangedError } = await import('../src/api/request.ts')
 const syncStoreSource = await readFile(new URL('../src/store/useSyncStore.ts', import.meta.url), 'utf8')
-const fileOutlineUiSource = await readFile(new URL('../src/components/subject/FileOutlineList.vue', import.meta.url), 'utf8')
-const subjectOverviewUiSource = await readFile(new URL('../src/components/subject/SubjectOverviewSection.vue', import.meta.url), 'utf8')
 
 const outlineMarkdown = '## Limits\nSupported content'
 const summaryMarkdown = 'Calculus overview: Limits and derivatives'
@@ -239,11 +237,6 @@ test('only committed complete local writes wake sync; failures, remote installs 
 
 test('the active sync store maps committed Overview intents to a write sync request', () => {
   assert.match(syncStoreSource, /subscribeOverviewIntentCreated\([\s\S]{0,300}requestBackgroundSync\('write',\s*\['overview'\]\)/)
-})
-
-test('terminal sync error notices are not shown in File and Subject Overview panels', () => {
-  assert.doesNotMatch(fileOutlineUiSource, /本机总览尚未同步/)
-  assert.doesNotMatch(subjectOverviewUiSource, /本机学科总览尚未同步/)
 })
 
 test('a transport retry replays the exact persisted Overview request and write id', async () => {

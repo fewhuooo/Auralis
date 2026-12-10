@@ -234,12 +234,15 @@ test('File preview only queues controls before component refs exist and keeps th
   assert.match(workspaceSource, /previewControlsReady/)
 })
 
-test('SubjectWorkspace uses FilePreview and the shared upload accept list', () => {
+test('SubjectWorkspace uses FilePreview and passes the shared upload extensions list to FileRegisterDialog', () => {
   const workspacePath = path.resolve('src/views/SubjectWorkspace/index.vue')
+  const dialogPath = path.resolve('src/components/asset/FileRegisterDialog.vue')
   const source = fs.readFileSync(workspacePath, 'utf8')
+  const dialogSource = fs.readFileSync(dialogPath, 'utf8')
   assert.match(source, /FilePreview/)
   assert.match(source, /SUPPORTED_UPLOAD_EXTENSIONS/)
-  assert.match(source, /:accept="SUPPORTED_UPLOAD_EXTENSIONS\.join\('\,'\)"/)
+  assert.match(source, /:accepted-extensions="SUPPORTED_UPLOAD_EXTENSIONS"/)
+  assert.match(dialogSource, /:accept="acceptedExtensions\.join\('\,'\)"/)
   assert.match(source, /validateUploadFile/)
   assert.match(source, /@click="selectFile\(file\.id\)/)
 })
@@ -310,7 +313,7 @@ test('SubjectWorkspace falls back after local deletion while Overview refresh is
     return call.expression.getText(script) === 'watch' && call.arguments[0].getText(script) === 'activeSourceFiles'
   }).map(statement => statement.getText(script)).join('\n')
   const execute = new Function(...[
-    'subjectId', 'activeSourceFiles', 'selectedFileId', 'selectedSummaryScope', 'centerView', 'deletingFileId',
+    'subjectId', 'activeSourceFiles', 'selectedFileId', 'centerView', 'deletingFileId',
     'subjectStore', 'ElMessageBox', 'ElMessage', 'watch', 'overviewRepository', 'fileOverviewRecords',
     'subjectOverviewRecord', 'isSubjectOverviewStale', 'authStore', 'isOutlineComposer', 'isScopeLocked',
     'LocalQueryService', 'localDb',
@@ -328,8 +331,8 @@ test('SubjectWorkspace falls back after local deletion while Overview refresh is
   for (const scenario of [
     { files: [first, second], next: second, view: 'preview' },
     { files: [first], next: null, view: 'overview' },
-    { files: [first, second], choose: second, next: second, view: 'summary' },
-    { files: [first, second], choose: third, next: third, view: 'summary' },
+    { files: [first, second], choose: second, next: second, view: 'note' },
+    { files: [first, second], choose: third, next: third, view: 'note' },
   ]) {
     const commit = Promise.withResolvers()
     const refresh = Promise.withResolvers()
@@ -337,13 +340,12 @@ test('SubjectWorkspace falls back after local deletion while Overview refresh is
     const subjectId = ref('a')
     const activeSourceFiles = ref(scenario.files)
     const selectedFileId = ref(first.id)
-    const selectedSummaryScope = ref({ kind: 'file', id: first.id })
-    const centerView = ref('summary')
+    const centerView = ref('note')
     const deletingFileId = ref(null)
     const messages = []
     const unwatch = []
     const handleDeleteFile = execute(
-      subjectId, activeSourceFiles, selectedFileId, selectedSummaryScope, centerView, deletingFileId,
+      subjectId, activeSourceFiles, selectedFileId, centerView, deletingFileId,
       { async deleteSourceFile(id) {
         await commit.promise
         activeSourceFiles.value = activeSourceFiles.value.filter(file => file.id !== id)
@@ -376,14 +378,12 @@ test('SubjectWorkspace falls back after local deletion while Overview refresh is
       if (scenario.choose) {
         subjectId.value = scenario.choose.subjectId
         selectedFileId.value = scenario.choose.id
-        selectedSummaryScope.value = { kind: 'file', id: scenario.choose.id }
         if (scenario.choose.subjectId === 'b') activeSourceFiles.value = [third]
       }
       commit.resolve()
       await refreshing.promise
       await deleting
       assert.equal(selectedFileId.value, scenario.next?.id ?? null)
-      assert.equal(selectedSummaryScope.value?.id ?? null, scenario.choose?.id ?? null)
       assert.equal(centerView.value, scenario.view)
       assert.equal(deletingFileId.value, null)
       assert.deepEqual(messages, ['已删除文件'])

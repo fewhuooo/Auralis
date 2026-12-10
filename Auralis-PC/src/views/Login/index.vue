@@ -268,6 +268,29 @@ const resendRemaining = computed(() => mode.value === 'login'
   ? 0
   : Math.max(0, Math.ceil((resendAt.value[mode.value] - clock.value) / 1000)))
 let resendTimer: ReturnType<typeof setInterval> | undefined
+let isUnmounted = false
+let maximizeSyncGeneration = 0
+
+const stopResendTimer = () => {
+  if (resendTimer !== undefined) {
+    clearInterval(resendTimer)
+    resendTimer = undefined
+  }
+}
+
+const hasActiveResendCooldown = (now = Date.now()) =>
+  resendAt.value.register > now || resendAt.value.reset > now
+
+const startResendTimer = () => {
+  if (isUnmounted || resendTimer !== undefined || !hasActiveResendCooldown()) return
+  resendTimer = setInterval(() => {
+    const now = Date.now()
+    clock.value = now
+    if (!hasActiveResendCooldown(now)) {
+      stopResendTimer()
+    }
+  }, 1000)
+}
 
 const returnPath = () => resolveLoginReturnPath(
   route.query.redirect,
@@ -277,17 +300,23 @@ const returnPath = () => resolveLoginReturnPath(
 let resizeTimer: ReturnType<typeof setTimeout> | undefined
 
 const syncMaximizedState = async () => {
-  isMaximized.value = await isWindowMaximized()
+  const generation = ++maximizeSyncGeneration
+  const maximized = await isWindowMaximized()
+  if (isUnmounted || generation !== maximizeSyncGeneration) return
+  isMaximized.value = maximized
 }
 
 const handleWindowToggleMaximize = async () => {
   await toggleMaximizeWindow()
+  if (isUnmounted) return
   await syncMaximizedState()
 }
 
 const handleWindowResize = () => {
   clearTimeout(resizeTimer)
-  resizeTimer = setTimeout(() => void syncMaximizedState(), 120)
+  resizeTimer = setTimeout(() => {
+    if (!isUnmounted) void syncMaximizedState()
+  }, 120)
 }
 
 watch(
@@ -307,12 +336,13 @@ onMounted(() => {
     showSessionExpiredNotice.value = true
   }
   if (authStore.isAuthenticated) router.replace(returnPath())
-  resendTimer = setInterval(() => { clock.value = Date.now() }, 1000)
 })
 onUnmounted(() => {
+  isUnmounted = true
+  maximizeSyncGeneration += 1
   window.removeEventListener('resize', handleWindowResize)
   clearTimeout(resizeTimer)
-  clearInterval(resendTimer)
+  stopResendTimer()
 })
 
 const toggleMode = (next: Mode) => {
@@ -325,6 +355,9 @@ const toggleMode = (next: Mode) => {
   showSessionExpiredNotice.value = false
   clearReauthenticationNotice()
   fieldErrors.value = {}
+  if (hasActiveResendCooldown()) {
+    clock.value = Date.now()
+  }
 }
 
 const clearFieldError = (field: string) => {
@@ -365,13 +398,15 @@ const sendCode = async () => {
     } else {
       await useAuthApi.sendPasswordResetEmailCode({ email })
     }
+    if (isUnmounted) return
     clock.value = Date.now()
     resendAt.value[emailMode] = clock.value + 60_000
+    startResendTimer()
     ElMessage.success(t(emailMode === 'register' ? messages.codeSent : messages.resetCodeRequested))
   } catch (error: unknown) {
-    showRequestError(error)
+    if (!isUnmounted) showRequestError(error)
   } finally {
-    sendingCode.value = false
+    if (!isUnmounted) sendingCode.value = false
   }
 }
 
@@ -407,6 +442,7 @@ const handleAction = async () => {
   try {
     if (mode.value === 'reset') {
       await useAuthApi.resetPassword({ email, emailCode, newPassword: password })
+      if (isUnmounted) return
       form.value.username = email
       toggleMode('login')
       ElMessage.success(t(messages.resetComplete))
@@ -414,16 +450,18 @@ const handleAction = async () => {
     }
     if (isLogin.value) {
       await authStore.login({ username, password })
+      if (isUnmounted) return
       ElMessage.success(t(messages.welcome))
     } else {
       await authStore.register({ username, email, emailCode, password })
+      if (isUnmounted) return
       ElMessage.success(t(messages.registered))
     }
     await router.push(returnPath())
   } catch (error: unknown) {
-    showRequestError(error)
+    if (!isUnmounted) showRequestError(error)
   } finally {
-    loading.value = false
+    if (!isUnmounted) loading.value = false
   }
 }
 
