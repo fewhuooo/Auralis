@@ -268,6 +268,18 @@ const emit = defineEmits<{
 }>()
 
 const currentMode = ref<'view' | 'edit' | 'create'>(props.mode)
+const isRenderView = ref(false)
+const copied = ref(false)
+let isUnmounted = false
+let copyTimer: ReturnType<typeof setTimeout> | null = null
+let isConfirmingDelete = false
+
+const clearCopyTimer = () => {
+  if (copyTimer !== null) {
+    clearTimeout(copyTimer)
+    copyTimer = null
+  }
+}
 
 const formData = ref({
   id: '',
@@ -345,18 +357,6 @@ watch(() => props.editBaseline, (current, previous) => {
     initialSnapshot.value.content = draft.content
   }
 })
-
-const isRenderView = ref(false)
-let isUnmounted = false
-let copyTimer: ReturnType<typeof setTimeout> | null = null
-let isConfirmingDelete = false
-
-const clearCopyTimer = () => {
-  if (copyTimer !== null) {
-    clearTimeout(copyTimer)
-    copyTimer = null
-  }
-}
 
 const dialogTitle = computed(() => {
   if (currentMode.value === 'create') return '录入新知识块'
@@ -443,8 +443,6 @@ const handleSave = () => {
     source: formData.value.source
   })
 }
-
-const copied = ref(false)
 
 const rawContent = computed(() => {
   return props.block?.content || ''

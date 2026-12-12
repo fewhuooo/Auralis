@@ -1374,3 +1374,46 @@ test('resolveRejectedSubjectDelete resets review_sync_seq while preserving revie
     sql.close()
   }
 })
+
+test('subject deletion does not cancel sync jobs for an asset shared with another active Subject', async () => {
+  const { createPinia, setActivePinia } = await import('pinia')
+  const sql = await createTestSqlDatabase()
+  setActivePinia(createPinia())
+  try {
+    const repo = new LocalRepository('user-shared-asset', 'device-shared-asset', { sql, now: () => now })
+    await repo.upsert('SUBJECT', 'subject-a', { id: 'subject-a', name: 'A' }, { version: 1 })
+    await repo.upsert('SUBJECT', 'subject-b', { id: 'subject-b', name: 'B' }, { version: 1 })
+    await repo.upsert('SOURCE', 'source-a', { id: 'source-a', subjectId: 'subject-a', assetId: 'server-asset-shared' }, { version: 1 })
+    await repo.upsert('SOURCE', 'source-b', { id: 'source-b', subjectId: 'subject-b', assetId: 'server-asset-shared' }, { version: 1 })
+
+    const assetRepo = new LocalAssetRepository('user-shared-asset', 'device-shared-asset', { sql, now: () => now })
+    const assetService = new LocalAssetService(assetRepo, { nativeAdapter: new InMemoryLocalAssetAdapter() })
+    await assetRepo.createAssetFile({
+      localAssetId: 'local-asset-shared',
+      serverAssetId: 'server-asset-shared',
+      originalName: 'shared.pdf',
+      mimeType: 'application/pdf',
+      sizeBytes: 0,
+      sha256: sha,
+    })
+    const syncJob = await assetRepo.enqueueSyncJob('local-asset-shared', { serverAssetId: 'server-asset-shared' })
+
+    const coordinator = new SubjectDeletionCoordinator({ repo, assetRepo, assetService })
+    await repo.commitMutation({
+      resourceType: 'SUBJECT',
+      resourceId: 'subject-a',
+      value: { id: 'subject-a', name: 'A' },
+      version: 1,
+      deletedAt: now,
+      mutation: mutation('SUBJECT', 'subject-a', 'DELETE'),
+    })
+    await repo.markApplied('SUBJECT-subject-a-DELETE')
+    await coordinator.reconcileDeletedSubject('subject-a')
+
+    const retainedJob = await assetRepo.getActiveSyncJobForAsset('local-asset-shared')
+    assert.ok(retainedJob, 'sync job must stay active when another Subject still references the shared asset')
+    assert.equal(retainedJob.jobId, syncJob.jobId)
+  } finally {
+    sql.close()
+  }
+})

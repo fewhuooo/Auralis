@@ -79,6 +79,7 @@ export function createSmoothStreamBuffer(
   const damping = options.speedDampingFactor ?? 3.8
 
   let fullText = ''
+  let lastRenderedText = ''
   let currentCursor = 0
   let displayedLength = 0
   let currentSpeed = minSpeed
@@ -87,6 +88,11 @@ export function createSmoothStreamBuffer(
   let isStreamFinished = false
   let isDrained = true
   let destroyed = false
+
+  function emitUpdate(text: string): void {
+    lastRenderedText = text
+    onUpdate(text)
+  }
 
   function tick(timestamp: number) {
     if (destroyed || rafId === null) return
@@ -121,7 +127,7 @@ export function createSmoothStreamBuffer(
       // 仅当游标真正跨越到新字符时触发 DOM 更新
       if (nextIndex !== displayedLength) {
         displayedLength = nextIndex
-        onUpdate(fullText.slice(0, nextIndex))
+        emitUpdate(fullText.slice(0, nextIndex))
       }
 
       if (!destroyed && rafId !== null) {
@@ -131,9 +137,9 @@ export function createSmoothStreamBuffer(
       isDrained = true
       currentSpeed = minSpeed
       if (isStreamFinished) {
-        if (displayedLength !== fullText.length) {
+        if (displayedLength !== fullText.length || fullText !== lastRenderedText) {
           displayedLength = fullText.length
-          onUpdate(fullText)
+          emitUpdate(fullText)
         }
         rafId = null
         lastTimestamp = 0
@@ -153,7 +159,7 @@ export function createSmoothStreamBuffer(
     if (typeof window === 'undefined' || typeof requestAnimationFrame === 'undefined') {
       currentCursor = fullText.length
       displayedLength = fullText.length
-      onUpdate(fullText)
+      emitUpdate(fullText)
       if (!destroyed) {
         options.onComplete?.()
       }
@@ -168,12 +174,20 @@ export function createSmoothStreamBuffer(
   return {
     push(targetText: string) {
       if (destroyed) return
-      if (targetText.length < fullText.length) {
+      const previousDisplayed = fullText.slice(0, displayedLength)
+      const needsImmediateSync = targetText.length < displayedLength || !targetText.startsWith(previousDisplayed)
+      if (targetText.length < fullText.length || needsImmediateSync) {
         currentCursor = Math.min(currentCursor, targetText.length)
         displayedLength = Math.min(displayedLength, targetText.length)
       }
       fullText = targetText
       isStreamFinished = false
+      if (needsImmediateSync) {
+        const nextDisplayed = fullText.slice(0, displayedLength)
+        if (nextDisplayed !== lastRenderedText) {
+          emitUpdate(nextDisplayed)
+        }
+      }
       isDrained = displayedLength >= fullText.length
       if (!isDrained) {
         startLoop()
@@ -182,6 +196,11 @@ export function createSmoothStreamBuffer(
     finish(targetText?: string) {
       if (destroyed) return
       if (typeof targetText === 'string') {
+        const previousDisplayed = fullText.slice(0, displayedLength)
+        if (targetText.length < fullText.length || !targetText.startsWith(previousDisplayed)) {
+          currentCursor = Math.min(currentCursor, targetText.length)
+          displayedLength = Math.min(displayedLength, targetText.length)
+        }
         fullText = targetText
       }
       isStreamFinished = true
@@ -190,8 +209,13 @@ export function createSmoothStreamBuffer(
           cancelAnimationFrame(rafId)
           rafId = null
         }
+        currentCursor = fullText.length
+        displayedLength = fullText.length
         isDrained = true
         lastTimestamp = 0
+        if (fullText !== lastRenderedText) {
+          emitUpdate(fullText)
+        }
         options.onComplete?.()
       } else {
         startLoop()
@@ -212,7 +236,7 @@ export function createSmoothStreamBuffer(
       lastTimestamp = 0
       isStreamFinished = true
       isDrained = true
-      onUpdate(fullText)
+      emitUpdate(fullText)
       if (!destroyed) {
         options.onComplete?.()
       }
@@ -223,6 +247,7 @@ export function createSmoothStreamBuffer(
         rafId = null
       }
       fullText = ''
+      lastRenderedText = ''
       currentCursor = 0
       displayedLength = 0
       currentSpeed = minSpeed
@@ -236,6 +261,7 @@ export function createSmoothStreamBuffer(
         cancelAnimationFrame(rafId)
         rafId = null
       }
+      lastRenderedText = ''
       lastTimestamp = 0
     },
     isDrained() {

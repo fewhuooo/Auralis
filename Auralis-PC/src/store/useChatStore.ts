@@ -395,7 +395,7 @@ export const useChatStore = defineStore('chat', () => {
           existingById.set(existingMsg.serverMessageId, existingMsg)
         }
       }
-      const session = activeSession.value
+      const session = sessions.value.find((item) => item.id === targetSessionId) ?? activeSession.value
       if (session && detail.chatScopeState) {
         session.chatScopeState = detail.chatScopeState
         session.chatScope = detail.chatScope ?? null
@@ -538,15 +538,20 @@ export const useChatStore = defineStore('chat', () => {
         activeSessionId.value = previousSessionId
         messages.value = previousMessages
         activeRun.value = previousActiveRun
+        if (previousActiveRun?.executionActive && previousActiveRun.status !== 'UNKNOWN' && previousSessionId) {
+          isStreaming.value = true
+          void pollRunStatusUntilSettled(previousActiveRun.conversationId, previousActiveRun.runId, previousSessionId)
+        }
       }
       throw error
     }
     if (!isCurrent()) throw new SyncScopeChangedError()
+    const currentSession = sessions.value.find((item) => item.id === sessionId) ?? session
     if (detail.chatScopeState) {
-      session.chatScopeState = detail.chatScopeState
-      session.chatScope = detail.chatScope ?? null
+      currentSession.chatScopeState = detail.chatScopeState
+      currentSession.chatScope = detail.chatScope ?? null
     }
-    messages.value = (detail.messages || []).map((message) => mapMessage(message, session.id))
+    messages.value = (detail.messages || []).map((message) => mapMessage(message, currentSession.id))
 
     // Restore top-level activeRun from ConversationView including public snapshot
     if (detail.activeRun) {
@@ -838,6 +843,20 @@ export const useChatStore = defineStore('chat', () => {
     }
   }
 
+  function handleActivitySubmittedEvent(
+    event: { event?: string; blockId?: string | null; payload?: Record<string, unknown> },
+    targetSessionId: string,
+  ): void {
+    if (event.event !== 'activity.submitted') return
+    if (event.payload?.part) {
+      updateHistoricalBlockPart(event.payload.part as Parameters<typeof updateHistoricalBlockPart>[0])
+    }
+    const compId = String(event.payload?.componentId || event.blockId || '')
+    if (compId) {
+      clearActivityDraft(compId, targetSessionId)
+    }
+  }
+
   async function runCommand(message: ChatMessage, command: Protocol1MessageCommand): Promise<void> {
     if (isStreaming.value) return
     conversationGeneration += 1
@@ -885,10 +904,11 @@ export const useChatStore = defineStore('chat', () => {
               original.attemptId = event.attemptId
               original.serverMessageId = event.userMessageId
             }
-            if (command.action === 'turn' && session?.chatScopeState === 'UNBOUND') {
-              session.chatScopeState = 'BOUND'
-              session.subjectId = command.readingContext?.subjectId ?? session.subjectId
-              session.chatScope = command.readingContext ? {
+            const liveSession = sessions.value.find((item) => item.id === targetSessionId) ?? activeSession.value ?? session
+            if (command.action === 'turn' && liveSession?.chatScopeState === 'UNBOUND') {
+              liveSession.chatScopeState = 'BOUND'
+              liveSession.subjectId = command.readingContext?.subjectId ?? liveSession.subjectId
+              liveSession.chatScope = command.readingContext ? {
                 retrievalMode: command.readingContext.retrievalMode,
                 subjectId: command.readingContext.subjectId,
                 currentSourceId: command.readingContext.currentSourceId ?? null,
@@ -897,15 +917,7 @@ export const useChatStore = defineStore('chat', () => {
             }
           }
 
-          if (event.event === 'activity.submitted') {
-            if (event.payload.part) {
-              updateHistoricalBlockPart(event.payload.part)
-            }
-            const compId = String(event.payload.componentId || event.blockId || '')
-            if (compId) {
-              clearActivityDraft(compId, targetSessionId)
-            }
-          }
+          handleActivitySubmittedEvent(event, targetSessionId)
 
           const targetReplyId =
             (typeof event.replyMessageId === 'string' && event.replyMessageId.trim() ? event.replyMessageId : undefined) ||
@@ -1138,6 +1150,7 @@ export const useChatStore = defineStore('chat', () => {
         if (next === state) continue
         state = next
         message.attemptId = state.attemptId
+        handleActivitySubmittedEvent(event, targetSessionId)
         const targetReplyId =
           (typeof event.replyMessageId === 'string' && event.replyMessageId.trim() ? event.replyMessageId : undefined) ||
           state.replyMessageId ||

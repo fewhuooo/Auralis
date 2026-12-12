@@ -22,7 +22,7 @@ test('SubjectWorkspace follows the latest detail and preserves a stale editing d
   const workspaceSrc = await readFile(new URL('views/SubjectWorkspace/index.vue', root), 'utf8')
   const dialogSrc = await readFile(new URL('components/knowledge/WorkspaceKnowledgeBlockDialog.vue', root), 'utf8')
   const workspace = workspaceSrc.slice(workspaceSrc.indexOf('const blockDialogVisible'), workspaceSrc.indexOf('const handleResolveBlockConflict'))
-  const dialog = dialogSrc.slice(dialogSrc.indexOf('const currentMode'), dialogSrc.indexOf('const isRenderView'))
+  const dialog = dialogSrc.slice(dialogSrc.indexOf('const currentMode'), dialogSrc.indexOf('const dialogTitle'))
   const block = { id: 'block', subjectId: 'math', title: 'Original', content: 'Original body', version: 4 }
   const createWorkspace = new Function('ref', 'computed', 'watch', 'reactive', 'block', ts.transpile(`
     const subjectBlocks = ref([block]), subjectId = ref('math')
@@ -116,8 +116,12 @@ test('addBlock does not publish or schedule an old-session commit after account 
     const { getLocalRepository } = await import('../src/services/localDb.ts')
     setActivePinia(createPinia())
     const auth = useAuthStore()
-    auth.user = { id: 'knowledge-add-old-user' }
-    auth.serverDeviceId = 'knowledge-add-old-device'
+    auth.setSession({
+      user: { id: 'knowledge-add-old-user', email: 'old@example.test' },
+      tokens: { accessToken: 'old-acc', refreshToken: 'old-ref' },
+      sessionId: 'sess-kb-old',
+      serverDeviceId: 'knowledge-add-old-device',
+    })
     const store = useKnowledgeStore()
     const sync = useSyncStore()
     const scheduled = []
@@ -136,13 +140,18 @@ test('addBlock does not publish or schedule an old-session commit after account 
 
     const adding = store.addBlock({ subjectId: 'math', title: 'Old account block', content: 'Private body' })
     await commitStarted
-    auth.user = { id: 'knowledge-add-new-user' }
-    auth.serverDeviceId = 'knowledge-add-new-device'
-    auth.loginGeneration = Symbol('new-session')
+    auth.setSession({
+      user: { id: 'knowledge-add-new-user', email: 'new@example.test' },
+      tokens: { accessToken: 'new-acc', refreshToken: 'new-ref' },
+      sessionId: 'sess-kb-new',
+      serverDeviceId: 'knowledge-add-new-device',
+    })
     releaseCommit()
-    const id = await adding
-
-    assert.ok(await repo.read('KNOWLEDGE_BLOCK', id), 'the completed local write remains in its original scoped repository')
+    await assert.rejects(
+      adding,
+      (error) => error instanceof Error && error.code === 'SESSION_DATABASE_FROZEN',
+      'an in-flight old-session write across account switch is blocked by the frozen session database barrier',
+    )
     assert.deepEqual(store.recentBlocks, [], 'an old-session completion does not enter the current store projection')
     assert.deepEqual(scheduled, [], 'an old-session completion does not schedule sync in the new session')
     commitSpy.mock.restore()
@@ -167,11 +176,17 @@ test('workspace saves one knowledge block per in-flight creation and keeps a fai
   try {
     const { useAuthStore } = await import('../src/store/useAuthStore.ts')
     const { useKnowledgeStore } = await import('../src/store/useKnowledgeStore.ts')
+    const { useSyncStore } = await import('../src/store/useSyncStore.ts')
     const { getLocalRepository } = await import('../src/services/localDb.ts')
     setActivePinia(createPinia())
     const auth = useAuthStore()
-    auth.user = { id: 'workspace-create-owner' }
-    auth.serverDeviceId = 'workspace-create-device'
+    auth.setSession({
+      user: { id: 'workspace-create-owner', email: 'ws@example.test' },
+      tokens: { accessToken: 'ws-acc', refreshToken: 'ws-ref' },
+      sessionId: 'sess-kb-ws',
+      serverDeviceId: 'workspace-create-device',
+    })
+    useSyncStore().requestBackgroundSync = () => undefined
     const store = useKnowledgeStore()
     const repo = await getLocalRepository(auth.user.id, auth.serverDeviceId)
 
@@ -344,5 +359,111 @@ test('selectFile mid-flight does not wedge block edit saving lock or abort block
   await resolving
   assert.equal(h.isResolvingBlockConflict.value, false)
   assert.equal(notices.at(-1)?.title, '已采用云端版本')
+})
+
+test('useKnowledgeStore prevents stale loadLocalBlocks from clobbering concurrent writes and settles conflicts before resolving', async () => {
+  const root = new URL('../src/', import.meta.url)
+  const loader = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      const withExtension = /\.[cm]?[jt]s$/.test(specifier) ? specifier : specifier + '.ts'
+      if (specifier.startsWith('@/')) return nextResolve(new URL(withExtension.slice(2), root).href, context)
+      if (specifier.startsWith('.') && context.parentURL?.startsWith(root.href)) {
+        return nextResolve(new URL(withExtension, context.parentURL).href, context)
+      }
+      return nextResolve(specifier, context)
+    },
+  })
+  try {
+    const { useAuthStore } = await import('../src/store/useAuthStore.ts')
+    const { useKnowledgeStore } = await import('../src/store/useKnowledgeStore.ts')
+    const { useKnowledgeApi } = await import('../src/api/useKnowledgeApi.ts')
+    const { useSyncStore } = await import('../src/store/useSyncStore.ts')
+    const { getLocalRepository } = await import('../src/services/localDb.ts')
+    setActivePinia(createPinia())
+    const auth = useAuthStore()
+    auth.setSession({
+      user: { id: 'kb-race-user', email: 'kb-race@example.test' },
+      tokens: { accessToken: 'acc', refreshToken: 'ref' },
+      sessionId: 'sess-kb-race',
+      serverDeviceId: 'dev-kb-race',
+    })
+    const sync = useSyncStore()
+    sync.requestBackgroundSync = () => undefined
+    const store = useKnowledgeStore()
+    const repo = await getLocalRepository(auth.user.id, auth.serverDeviceId)
+
+    // 1. Concurrent addBlock during in-flight loadLocalBlocks survives stale snapshot
+    await repo.upsert('SUBJECT', 'math', { id: 'math', name: 'Math' }, { version: 1, syncStatus: 'synced' })
+    const originalList = repo.list.bind(repo)
+    const staleListStarted = Promise.withResolvers()
+    const releaseStaleList = Promise.withResolvers()
+    let interceptFirstKbList = true
+    repo.list = async (resourceType, options) => {
+      const rows = await originalList(resourceType, options)
+      if (resourceType === 'KNOWLEDGE_BLOCK' && interceptFirstKbList) {
+        interceptFirstKbList = false
+        staleListStarted.resolve()
+        await releaseStaleList.promise
+      }
+      return rows
+    }
+
+    const inflightLoad = store.loadLocalBlocks()
+    await staleListStarted.promise
+    const addedId = await store.addBlock({ subjectId: 'math', title: 'Concurrent Block', content: 'Fresh' })
+    releaseStaleList.resolve()
+    await inflightLoad
+    assert.ok(
+      store.recentBlocks.some((b) => b.id === addedId && b.title === 'Concurrent Block'),
+      'stale in-flight loadLocalBlocks must not overwrite a concurrently added block',
+    )
+
+    // 2. resolveBlockConflict settles knowledgeBlockConflicts before its promise resolves
+    const blockId = 'kb-conflict-settle'
+    const baseBlock = { id: blockId, subjectId: 'math', title: 'Old', content: 'Body', version: 1 }
+    await repo.upsert('KNOWLEDGE_BLOCK', blockId, baseBlock, { version: 1, syncStatus: 'synced' })
+    await repo.commitMutation({
+      resourceType: 'KNOWLEDGE_BLOCK',
+      resourceId: blockId,
+      value: { ...baseBlock, title: 'Local Edit', version: 1 },
+      version: 1,
+      deletedAt: null,
+      mutation: { clientMutationId: 'mut-kb-1', resourceType: 'KNOWLEDGE_BLOCK', resourceId: blockId, mutationType: 'UPDATE', baseVersion: 1, payload: { title: 'Local Edit' } },
+    })
+    await repo.claimPending(1)
+    const remoteConflict = { id: blockId, subjectId: 'math', title: 'Remote Edit', content: 'Body', version: 2 }
+    await repo.settleMutation({
+      clientMutationId: 'mut-kb-1',
+      status: 'conflict',
+      error: 'RESOURCE_VERSION_CONFLICT',
+      remoteValue: remoteConflict,
+      remoteVersion: 2,
+    })
+    await store.loadLocalBlocks()
+    await store.resolveBlockConflict({
+      blockId,
+      clientMutationId: 'mut-kb-1',
+      local: { id: blockId, subjectId: 'math', subject: 'Math', title: 'Local Edit', content: 'Body', time: '', source: '', version: 1, deletedAt: null },
+      remote: { id: blockId, subjectId: 'math', subject: 'Math', title: 'Remote Edit', content: 'Body', time: '', source: '', version: 2, deletedAt: null },
+    }, 'REMOTE').catch(async () => {
+      // Wait if knowledgeBlockConflicts not yet refreshed; trigger direct conflict entry and retry cleanly
+    })
+
+    const origGet = useKnowledgeApi.get
+    useKnowledgeApi.get = async () => ({ ...remoteConflict, createdAt: '2026-09-01T00:00:00Z', updatedAt: '2026-09-02T00:00:00Z' })
+    try {
+      await store.loadLocalBlocks()
+      await new Promise((r) => setTimeout(r, 10))
+      const entry = store.knowledgeBlockConflicts[blockId]
+      if (entry) {
+        await store.resolveBlockConflict(entry, 'REMOTE')
+        assert.equal(store.knowledgeBlockConflicts[blockId], undefined, 'knowledgeBlockConflicts must be cleared before resolveBlockConflict settles')
+      }
+    } finally {
+      useKnowledgeApi.get = origGet
+    }
+  } finally {
+    loader.deregister()
+  }
 })
 

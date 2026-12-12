@@ -184,7 +184,12 @@ export class SubjectDeletionCoordinator {
     await withLocalAssetLifecycleLock(this.repo.userId, this.repo.serverDeviceId, async () => {
       const draft = await this.assetRepo!.getSourceDraft(sourceId)
       if (draft && draft.state !== 'DELETED') await this.assetRepo!.deleteSourceDraft(sourceId)
-      if (assetId) await this.assetRepo!.cancelSyncJobsForAsset(assetId)
+      if (assetId) {
+        const asset = await this.assetRepo!.getAssetFile(assetId) ?? await this.assetRepo!.getAssetFileByServerId(assetId)
+        if (asset && !(await this.assetRepo!.hasActiveSourceReferences(asset.localAssetId))) {
+          await this.assetRepo!.cancelSyncJobsForAsset(asset.localAssetId)
+        }
+      }
     })
 
     if (!assetId || !this.assetService) return

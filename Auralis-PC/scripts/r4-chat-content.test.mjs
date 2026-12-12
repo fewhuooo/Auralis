@@ -870,3 +870,52 @@ test('resolveStreamTextDrainAction and canFinishStreamSettling prevent duplicate
   assert.equal(canFinishStreamSettling({ streaming: false, settleTimerDone: false, processDraining: false, rendererDraining: false }), false)
   assert.equal(canFinishStreamSettling({ streaming: false, settleTimerDone: true, processDraining: false, rendererDraining: false }), true)
 })
+
+test('createSmoothStreamBuffer emits updated text when push() or finish() shrinks or diverges from displayed content', async () => {
+  const { createSmoothStreamBuffer } = await import('../src/services/smoothStreamBuffer.ts')
+
+  const scheduledCallbacks = new Map()
+  let nextFrameId = 1
+  const originalWindow = globalThis.window
+  const originalRaf = globalThis.requestAnimationFrame
+  const originalCancel = globalThis.cancelAnimationFrame
+
+  globalThis.window = globalThis
+  globalThis.requestAnimationFrame = (cb) => {
+    const id = nextFrameId++
+    scheduledCallbacks.set(id, cb)
+    return id
+  }
+  globalThis.cancelAnimationFrame = (id) => {
+    scheduledCallbacks.delete(id)
+  }
+
+  try {
+    const updates = []
+    let completed = 0
+    const buffer = createSmoothStreamBuffer((val) => updates.push(val), {
+      onComplete: () => { completed += 1 },
+    })
+
+    buffer.push('abcdefghij')
+    for (let i = 1; i <= 4 && scheduledCallbacks.size > 0; i += 1) {
+      const entry = scheduledCallbacks.entries().next().value
+      scheduledCallbacks.delete(entry[0])
+      entry[1](i * 50)
+    }
+    assert.ok(updates.length > 0 && updates.at(-1).length >= 2 && updates.at(-1).length < 10)
+
+    buffer.push('xy')
+    assert.equal(updates.at(-1), 'xy', 'push() shrink/divergence must immediately sync displayed text')
+    assert.equal(buffer.isDrained(), true)
+
+    buffer.finish('x')
+    assert.equal(updates.at(-1), 'x', 'finish() shrink must emit final shortened text')
+    assert.equal(completed, 1)
+    assert.equal(buffer.isDrained(), true)
+  } finally {
+    globalThis.window = originalWindow
+    globalThis.requestAnimationFrame = originalRaf
+    globalThis.cancelAnimationFrame = originalCancel
+  }
+})

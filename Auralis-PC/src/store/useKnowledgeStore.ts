@@ -219,6 +219,9 @@ export const useKnowledgeStore = defineStore('knowledge', () => {
       }),
     })
     if (generation !== authStore.loginGeneration) return id
+    blockLoadSequence += 1
+    latestBlockLoadPromise = null
+    latestBlockLoadGeneration = null
     const subjectStore = useSubjectStore()
     const subjectName = subjectStore.subjects.find((s) => s.id === block.subjectId)?.name || block.subject
     const model = mapKnowledgeBlockView(localView, block.source, subjectName)
@@ -257,6 +260,9 @@ export const useKnowledgeStore = defineStore('knowledge', () => {
       }),
     })
     if (generation !== authStore.loginGeneration) return
+    blockLoadSequence += 1
+    latestBlockLoadPromise = null
+    latestBlockLoadGeneration = null
     const subjectStore = useSubjectStore()
     const updatedSubjectName = subjectStore.subjects.find((s) => s.id === block.subjectId)?.name || block.subject
     recentBlocks.value = recentBlocks.value.map((item) => item.id === block.id ? mapKnowledgeBlockView(localView, block.source, updatedSubjectName) : item)
@@ -288,6 +294,9 @@ export const useKnowledgeStore = defineStore('knowledge', () => {
       }),
     })
     if (generation !== authStore.loginGeneration) return
+    blockLoadSequence += 1
+    latestBlockLoadPromise = null
+    latestBlockLoadGeneration = null
     recentBlocks.value = recentBlocks.value.filter((item) => item.id !== id)
     publishProjectionChange({
       resourceTypes: new Set(['KNOWLEDGE_BLOCK']),
@@ -329,6 +338,8 @@ export const useKnowledgeStore = defineStore('knowledge', () => {
     })
     if (generation !== authStore.loginGeneration) return
     await loadLocalBlocks()
+    if (generation !== authStore.loginGeneration) return
+    await refreshKnowledgeBlockSyncStatus()
     if (generation !== authStore.loginGeneration) return
     publishProjectionChange({
       resourceTypes: new Set(['KNOWLEDGE_BLOCK']),

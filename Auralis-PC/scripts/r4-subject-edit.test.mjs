@@ -1939,3 +1939,41 @@ test('F7 SubjectWorkspace redirects missing subjects when hasLoaded is true or b
   assert.equal(validCase.stoppedManual, 0)
   assert.equal(validCase.setActiveSubjectId, 'valid-subj')
 })
+
+test('useSubjectStore.hydrateSubjects does not erase a concurrently created Subject when an earlier snapshot resolves late', async () => {
+  const { subjectId, subjectStore, repo } = await createFixture({ authenticated: true, subjectName: '初始学科' })
+  const originalList = repo.list.bind(repo)
+  const snapshotStarted = Promise.withResolvers()
+  const releaseStaleSnapshot = Promise.withResolvers()
+  let pauseFirstSubjectRead = true
+
+  repo.list = async (resourceType, options) => {
+    const rows = await originalList(resourceType, options)
+    if (resourceType === 'SUBJECT' && pauseFirstSubjectRead) {
+      pauseFirstSubjectRead = false
+      snapshotStarted.resolve()
+      await releaseStaleSnapshot.promise
+    }
+    return rows
+  }
+
+  const hydration = subjectStore.loadSubjects()
+  await snapshotStarted.promise
+
+  const createdId = await subjectStore.addSubject('并发新建学科', '不应被陈旧刷新误删', 'book')
+  assert.ok(subjectStore.subjects.some((item) => item.id === createdId))
+  subjectStore.setActiveSubject(createdId, { skipSourceLoad: true })
+
+  releaseStaleSnapshot.resolve()
+  await hydration
+
+  assert.ok(
+    subjectStore.subjects.some((item) => item.id === subjectId),
+    'initial subject remains present',
+  )
+  assert.ok(
+    subjectStore.subjects.some((item) => item.id === createdId && item.name === '并发新建学科'),
+    'concurrently created subject must survive late pre-mutation hydrateSubjects snapshot',
+  )
+  assert.equal(subjectStore.activeSubjectId, createdId)
+})

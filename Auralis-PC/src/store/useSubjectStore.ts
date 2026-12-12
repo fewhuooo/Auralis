@@ -47,6 +47,7 @@ export const useSubjectStore = defineStore('subject', () => {
   let activeHydrationPromise: Promise<void> | null = null
   let hydrationDirty = false
   let loadedScopeKey: string | null = null
+  let subjectMutationEpoch = 0
   const sourceStore = useSourceStore()
 
   function captureAuthScope(): AuthScopeSnapshot {
@@ -77,6 +78,7 @@ export const useSubjectStore = defineStore('subject', () => {
     hydrationDirty = false
     loadedScopeKey = null
     activeHydrationPromise = null
+    subjectMutationEpoch += 1
   }, { flush: 'sync' })
 
   function replaceSubjects(models: Subject[]): void {
@@ -148,8 +150,13 @@ export const useSubjectStore = defineStore('subject', () => {
           console.warn('[SubjectStore] deleted Subject reconciliation deferred', error)
         }
         if (!isCurrentAuthScope(scope)) break
+        const startedEpoch = subjectMutationEpoch
         const nextSubjects = await localSubjects(scope)
         if (!isCurrentAuthScope(scope)) break
+        if (subjectMutationEpoch !== startedEpoch) {
+          hydrationDirty = true
+          continue
+        }
         const scopeKey = `${scope.userId}\u0000${scope.serverDeviceId}`
         const previousIds = loadedScopeKey === scopeKey ? subjects.value.map((item) => item.id) : []
         const nextIds = new Set(nextSubjects.map((item) => item.id))
@@ -213,6 +220,7 @@ export const useSubjectStore = defineStore('subject', () => {
       loadedScopeKey = null
       lastError.value = null
       hydrationDirty = false
+      subjectMutationEpoch += 1
       if (authStore.isAuthenticated && authStore.user?.id && authStore.serverDeviceId) {
         void hydrateSubjects().catch((error) => {
           console.warn('[SubjectStore] projection reset refresh skipped', error)
@@ -294,6 +302,7 @@ export const useSubjectStore = defineStore('subject', () => {
       }),
     })
     if (!isCurrentAuthScope(scope)) return id
+    subjectMutationEpoch += 1
     replaceSubjects([...subjects.value, mapSubjectView(localView)])
     publishProjectionChange({ resourceTypes: new Set(['SUBJECT']), origin: 'subject', subjectId: id })
     scheduleSync()
@@ -333,6 +342,7 @@ export const useSubjectStore = defineStore('subject', () => {
       }),
     })
     if (!isCurrentAuthScope(scope)) return
+    subjectMutationEpoch += 1
     replaceSubjects(subjects.value.map((item) => item.id === subject.id ? mapSubjectView(localView, {
       blockCount: item.blockCount,
       fileCount: item.fileCount,
@@ -357,6 +367,7 @@ export const useSubjectStore = defineStore('subject', () => {
       if (!existing || existing.deletedAt !== null) {
         cancelOverviewScopeDeletion(deletionTicket)
         if (!isCurrentAuthScope(scope)) return
+        subjectMutationEpoch += 1
         clearSubjectChatStorage(scope.userId, id)
         reviewStore.clearDeletedSubject(id, reviewScopeTicket)
         useStatsStore().invalidateSubjectStats(id)
@@ -388,6 +399,7 @@ export const useSubjectStore = defineStore('subject', () => {
       tombstoneCommitted = true
       completeOverviewScopeDeletion(deletionTicket)
       if (!isCurrentAuthScope(scope)) return
+      subjectMutationEpoch += 1
       clearSubjectChatStorage(scope.userId, id)
       reviewStore.clearDeletedSubject(id, reviewScopeTicket)
       useStatsStore().invalidateSubjectStats(id)

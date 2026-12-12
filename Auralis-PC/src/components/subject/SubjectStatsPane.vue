@@ -985,8 +985,6 @@ async function toggleSubjectTask(task: Task): Promise<void> {
     : 'completed'
   try {
     await taskStore.updateTaskStatus(task.id, nextStatus)
-    if (!isComponentMounted || loginGeneration !== authStore.loginGeneration) return
-    statsStore.invalidateSubjectStats(targetSubjectId)
   } catch (error) {
     if (isComponentMounted && loginGeneration === authStore.loginGeneration && props.subjectId === targetSubjectId) {
       taskActionError.value = error instanceof Error && error.message

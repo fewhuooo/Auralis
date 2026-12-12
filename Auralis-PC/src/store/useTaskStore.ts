@@ -667,6 +667,8 @@ export const useTaskStore = defineStore('task', () => {
       : { ...model, version: committed.version }
     const task = toPresentationTask(committedModel, mutationStatus)
     if (!isCurrentAuthScope(authScope)) return task
+    const previousSubjectId = findTask(model.id)?.subjectId
+    const movedSubject = Boolean(previousSubjectId && previousSubjectId !== committedModel.subjectId)
     loadSeq += 1
     latestLoadPromise = null
     latestLoadScopeKey = ''
@@ -676,7 +678,7 @@ export const useTaskStore = defineStore('task', () => {
     publishProjectionChange({
       resourceTypes: new Set(['TASK']),
       origin: 'task',
-      ...(committedModel.subjectId ? { subjectId: committedModel.subjectId } : {}),
+      ...(!movedSubject && committedModel.subjectId ? { subjectId: committedModel.subjectId } : {}),
     })
     scheduleSync()
     return task

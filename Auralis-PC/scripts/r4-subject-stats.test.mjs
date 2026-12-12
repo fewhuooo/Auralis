@@ -1633,3 +1633,176 @@ test('SubjectStatsPane ignores out-of-order hydrateLocalCollections rejection fo
   }
 })
 
+test('SubjectStatsPane retains valid stats flow without extra invalidation when toggling a linked task', async () => {
+  const { authStore, pinia, statsStore } = fixture('stats-toggle-keep-valid')
+  useSyncStore().requestBackgroundSync = () => undefined
+  const subjectId = 'stats-toggle-keep-subj'
+  const repository = await seedSubject(authStore.user.id, authStore.serverDeviceId, subjectId)
+  await repository.upsert('TASK', 'task-toggle-keep', {
+    id: 'task-toggle-keep',
+    subjectId,
+    title: '保持统计不闪烁',
+    status: 'TODO',
+    durationMinutes: 30,
+  }, { version: 1, syncStatus: 'synced' })
+
+  const { LocalSubjectStats } = await import('../src/services/localSubjectStats.ts')
+  const originalCompute = LocalSubjectStats.compute
+  let computations = 0
+  LocalSubjectStats.compute = async (...args) => {
+    computations += 1
+    if (computations >= 2) {
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
+    return originalCompute(...args)
+  }
+
+  try {
+    const { root } = await mountStatsPane(pinia, subjectId)
+    await waitFor(
+      () => statsStore.subjectStatsStatus === 'success' && collectText(root).includes('保持统计不闪烁'),
+      'initial SubjectStatsPane render with linked task did not finish',
+    )
+    await settleVue()
+
+    const [checkButton] = findNodes(
+      root,
+      (node) => node.type === 'button' && node.props['aria-label'] === '完成 保持统计不闪烁',
+    )
+    assert.ok(checkButton)
+    await checkButton.props.onClick()
+    assert.notEqual(statsStore.subjectStatsStatus, 'idle', 'toggleSubjectTask must not issue a redundant post-update invalidation')
+
+    await waitFor(
+      () => statsStore.subjectStatsStatus === 'success' && statsStore.subjectStats?.overview.doneTaskCount === 1,
+      'toggled task stats did not settle to doneTaskCount === 1',
+    )
+    await settleVue()
+    assert.equal(computations, 2)
+    assert.match(collectText(root), /1 \/ 1 已完成/)
+  } finally {
+    LocalSubjectStats.compute = originalCompute
+  }
+})
+
+test('useStatsStore discards stale out-of-order loadDashboard and loadOverview results', async () => {
+  const { statsStore } = fixture('stats-seq-ordering')
+  const originalGetSummary = LocalQueryService.prototype.getDashboardSummary
+  const buildSummary = (activeTasks, createdKnowledgeCount) => ({
+    overview: {
+      activeKnowledgeBlocks: 1,
+      activeTasks,
+      dueReviews: 0,
+      completedReviewEvents: 0,
+      activeSources: 1,
+      focusSeconds: 0,
+      focusCompletedCount: 0,
+    },
+    weekly: {
+      from: '2026-10-05',
+      to: '2026-10-11',
+      timeZone: 'UTC',
+      days: [{
+        date: '2026-10-05',
+        reviewedCount: 0,
+        studySeconds: 0,
+        focusSeconds: 0,
+        focusCompletedCount: 0,
+        completedTaskCount: 0,
+        createdKnowledgeCount,
+      }],
+    },
+    todayFocus: {
+      date: '2026-10-05',
+      timeZone: 'UTC',
+      completedCount: 0,
+      completedSeconds: 0,
+      activeRunningSeconds: 0,
+      totalSeconds: 0,
+    },
+    dueBySubject: {},
+    pendingSyncCount: 0,
+  })
+
+  const firstDashStarted = deferred()
+  const staleDash = deferred()
+  const firstOverviewStarted = deferred()
+  const staleOverview = deferred()
+  let callIndex = 0
+  LocalQueryService.prototype.getDashboardSummary = async function () {
+    callIndex += 1
+    if (callIndex === 1) {
+      firstDashStarted.resolve()
+      return staleDash.promise
+    }
+    if (callIndex === 2) return buildSummary(222, 7)
+    if (callIndex === 3) {
+      firstOverviewStarted.resolve()
+      return staleOverview.promise
+    }
+    return buildSummary(444, 9)
+  }
+
+  try {
+    const olderDash = statsStore.loadDashboard()
+    await firstDashStarted.promise
+    const newerDash = statsStore.loadDashboard()
+    await newerDash
+    assert.equal(statsStore.overview.activeTasks, 222)
+    assert.equal(statsStore.weekly.days[0]?.createdKnowledgeCount, 7)
+
+    staleDash.resolve(buildSummary(111, 1))
+    await olderDash
+    assert.equal(statsStore.overview.activeTasks, 222)
+    assert.equal(statsStore.weekly.days[0]?.createdKnowledgeCount, 7)
+
+    const olderOverview = statsStore.loadOverview()
+    await firstOverviewStarted.promise
+    const newerOverview = statsStore.loadOverview()
+    const newerResult = await newerOverview
+    assert.equal(newerResult.activeTasks, 444)
+    assert.equal(statsStore.overview.activeTasks, 444)
+
+    staleOverview.resolve(buildSummary(333, 3))
+    await olderOverview
+    assert.equal(statsStore.overview.activeTasks, 444)
+  } finally {
+    LocalQueryService.prototype.getDashboardSummary = originalGetSummary
+    firstDashStarted.resolve()
+    firstOverviewStarted.resolve()
+    staleDash.resolve(buildSummary(0, 0))
+    staleOverview.resolve(buildSummary(0, 0))
+  }
+})
+
+test('moving a task across subjects via useTaskStore.updateTaskDetails invalidates previous subject stats cache', async () => {
+  const { authStore, statsStore } = fixture('stats-cross-subject-task-move')
+  useSyncStore().requestBackgroundSync = () => undefined
+  const subjectA = 'task-move-subj-a'
+  const subjectB = 'task-move-subj-b'
+  await seedSubject(authStore.user.id, authStore.serverDeviceId, subjectA)
+  await seedSubject(authStore.user.id, authStore.serverDeviceId, subjectB)
+
+  const taskStore = useTaskStore()
+  const taskId = await taskStore.addTask({
+    subjectId: subjectA,
+    title: '跨学科迁移任务',
+    status: 'pending',
+    durationMinutes: 30,
+  })
+
+  const initialStatsA = await statsStore.loadSubjectStats(subjectA, { days: 7, timeZone: 'UTC' })
+  assert.equal(initialStatsA.overview.activeTaskCount, 1)
+  assert.ok(statsStore.getCachedSubjectStats(subjectA, 7, 'UTC'))
+
+  await taskStore.updateTaskDetails(taskId, { subjectId: subjectB })
+  assert.equal(
+    statsStore.getCachedSubjectStats(subjectA, 7, 'UTC'),
+    null,
+    'previous subject stats cache must be invalidated when a task moves to another subject',
+  )
+
+  const updatedStatsA = await statsStore.loadSubjectStats(subjectA, { days: 7, timeZone: 'UTC' })
+  assert.equal(updatedStatsA.overview.activeTaskCount, 0)
+})
+

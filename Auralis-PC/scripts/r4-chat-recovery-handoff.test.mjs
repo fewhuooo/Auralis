@@ -911,3 +911,291 @@ test('Chat stream disconnect reconciliation preserves interleaved processTimelin
     request.post = origPost
   }
 })
+
+test('loadMessages network failure rollback restores isStreaming and restarts polling for active run', async () => {
+  setActivePinia(createPinia())
+  const authStore = useAuthStore()
+  authStore.user = { id: 'user-msg-rollback', username: 'rbuser', displayName: 'RB', version: 1, hasAvatar: false }
+
+  const chatStore = useChatStore()
+  chatStore.sessions = [
+    {
+      id: 'session-rb-1',
+      remoteId: 'conv-rb-1',
+      title: '回滚轮询',
+      version: 1,
+      chatProtocolVersion: 1,
+      chatSupported: true,
+    },
+  ]
+  chatStore.activeSessionId = 'session-rb-1'
+  chatStore.activeRun = {
+    conversationId: 'conv-rb-1',
+    runId: 'run-rb-1',
+    requestId: 'req-rb-1',
+    executionActive: true,
+    status: 'RUNNING',
+    currentAttemptId: 'att-rb-1',
+  }
+  chatStore.isStreaming = true
+
+  const origGet = request.get
+  let convCalls = 0
+  let polledRunStatus = false
+
+  try {
+    request.get = async (url) => {
+      if (url.includes('/runs/run-rb-1')) {
+        polledRunStatus = true
+        return {
+          protocolVersion: 1,
+          conversationId: 'conv-rb-1',
+          runId: 'run-rb-1',
+          requestId: 'req-rb-1',
+          status: 'COMPLETED',
+          executionActive: false,
+          currentAttemptId: 'att-rb-1',
+          userMessageId: 'user-rb-1',
+          currentReplyMessageId: 'reply-rb-1',
+        }
+      }
+      if (url.includes('/api/ai/conversations/conv-rb-1')) {
+        convCalls += 1
+        if (convCalls === 1) {
+          throw new Error('network timeout')
+        }
+        return {
+          id: 'conv-rb-1',
+          title: '回滚轮询',
+          version: 1,
+          chatProtocolVersion: 1,
+          chatSupported: true,
+          messages: [
+            { id: 'user-rb-1', role: 'USER', status: 'COMPLETED', content: 'hi', parts: [] },
+            { id: 'reply-rb-1', role: 'ASSISTANT', status: 'COMPLETED', content: 'done', parts: [] },
+          ],
+        }
+      }
+      return origGet(url)
+    }
+
+    await assert.rejects(() => chatStore.loadMessages('session-rb-1'), /network timeout/)
+    assert.equal(chatStore.activeSessionId, 'session-rb-1')
+    assert.equal(chatStore.activeRun?.executionActive, true)
+    assert.equal(chatStore.isStreaming, true)
+
+    const deadline = Date.now() + 3500
+    while (Date.now() < deadline && (!polledRunStatus || chatStore.activeRun !== null || chatStore.isStreaming)) {
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    }
+    assert.equal(polledRunStatus, true)
+    assert.equal(chatStore.activeRun, null)
+    assert.equal(chatStore.isStreaming, false)
+    assert.equal(chatStore.messages.some((m) => m.id === 'reply-rb-1' && m.status === 'COMPLETED'), true)
+  } finally {
+    chatStore.abortStream()
+    request.get = origGet
+  }
+})
+
+test('runCommand re-resolves live session before binding chatScopeState across concurrent loadSessions', async () => {
+  setActivePinia(createPinia())
+  const authStore = useAuthStore()
+  authStore.user = { id: 'user-bind-live', username: 'binduser', displayName: 'Bind', version: 1, hasAvatar: false }
+
+  const chatStore = useChatStore()
+  chatStore.sessions = [
+    {
+      id: 'conv-bind-1',
+      remoteId: 'conv-bind-1',
+      title: '初始会话',
+      version: 1,
+      chatProtocolVersion: 1,
+      chatSupported: true,
+      chatScopeState: 'UNBOUND',
+      chatScope: null,
+    },
+  ]
+  chatStore.activeSessionId = 'conv-bind-1'
+
+  const origFetch = globalThis.fetch
+  const origGet = request.get
+
+  try {
+    request.get = async (url) => {
+      if (url === '/api/ai/conversations' || url.startsWith('/api/ai/conversations?')) {
+        return [
+          {
+            id: 'conv-bind-1',
+            title: '刷新后的会话实例',
+            version: 2,
+            chatProtocolVersion: 1,
+            chatSupported: true,
+            chatScopeState: 'UNBOUND',
+            chatScope: null,
+          },
+        ]
+      }
+      return origGet(url)
+    }
+
+    globalThis.fetch = async (_url, init) => {
+      const body = JSON.parse(init.body)
+      // Simulate concurrent session list reload replacing the session object reference in-flight
+      await chatStore.loadSessions('subj-bind-1')
+      const env = (seq, event, payload) => ({
+        protocolVersion: 1,
+        conversationId: 'conv-bind-1',
+        requestId: body.requestId,
+        runId: 'run-bind-1',
+        attemptId: 'att-bind-1',
+        userMessageId: 'user-bind-1',
+        replyMessageId: 'reply-bind-1',
+        sequence: seq,
+        event,
+        payload,
+      })
+      const sseText = [
+        env(1, 'run.started', { status: 'RUNNING' }),
+        env(2, 'text.delta', { text: '已回答', publicTextDelta: '已回答' }),
+        env(3, 'run.completed', { executionActive: false, status: 'COMPLETED' }),
+      ].map((e) => `event: ${e.event}\ndata: ${JSON.stringify(e)}\n\n`).join('')
+      return new Response(sseText, {
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream' },
+      })
+    }
+
+    await chatStore.sendMessage('提问', { subjectId: 'subj-bind-1', retrievalMode: 'SUBJECT' })
+    const live = chatStore.sessions.find((s) => s.id === 'conv-bind-1')
+    assert.ok(live)
+    assert.equal(live.title, '刷新后的会话实例')
+    assert.equal(live.chatScopeState, 'BOUND')
+    assert.equal(chatStore.isBoundSession, true)
+  } finally {
+    chatStore.abortStream()
+    globalThis.fetch = origFetch
+    request.get = origGet
+  }
+})
+
+test('retryPendingMessage handles activity.submitted to update historical block part and clear draft', async () => {
+  setActivePinia(createPinia())
+  const authStore = useAuthStore()
+  authStore.user = { id: 'user-act-retry', username: 'actuser', displayName: 'Act', version: 1, hasAvatar: false }
+
+  const chatStore = useChatStore()
+  chatStore.sessions = [
+    {
+      id: 'session-act-1',
+      remoteId: 'conv-act-1',
+      title: '互动题重试',
+      version: 1,
+      chatProtocolVersion: 1,
+      chatSupported: true,
+    },
+  ]
+  chatStore.activeSessionId = 'session-act-1'
+  chatStore.messages = [
+    {
+      id: 'msg-assist-quiz',
+      serverMessageId: 'msg-assist-quiz',
+      conversationId: 'session-act-1',
+      role: 'ASSISTANT',
+      status: 'COMPLETED',
+      content: '',
+      parts: [
+        {
+          id: 'part-quiz-1',
+          componentId: 'quiz-comp-1',
+          kind: 'block',
+          component: 'quiz',
+          state: 'READY',
+          questionId: 'q-act-1',
+          meta: { question: '1+1=?', questionType: 'single' },
+          items: [{ key: 'A', text: '2' }, { key: 'B', text: '3' }],
+        },
+      ],
+    },
+    {
+      id: 'user-act-retry',
+      clientRequestId: 'req-act-retry',
+      conversationId: 'session-act-1',
+      role: 'USER',
+      status: 'FAILED',
+      content: '回答：A',
+      parts: [{ id: 'user-act-retry:text', kind: 'text', text: '回答：A' }],
+      requestCommand: {
+        protocolVersion: 1,
+        action: 'activity_submission',
+        conversationId: 'conv-act-1',
+        requestId: 'req-act-retry',
+        activityId: 'q-act-1',
+        questionVersion: 1,
+        submissionId: 'sub-act-1',
+        answer: ['A'],
+      },
+    },
+    {
+      id: 'assist-act-failed',
+      conversationId: 'session-act-1',
+      role: 'ASSISTANT',
+      status: 'FAILED',
+      content: '',
+      parts: [],
+    },
+  ]
+  chatStore.setActivityDraft('quiz-comp-1', ['A'], 'session-act-1')
+  assert.deepEqual(chatStore.getActivityDraft('quiz-comp-1', 'session-act-1'), ['A'])
+
+  const origFetch = globalThis.fetch
+  try {
+    globalThis.fetch = async (_url, init) => {
+      const body = JSON.parse(init.body)
+      const submittedPart = {
+        id: 'part-quiz-1',
+        componentId: 'quiz-comp-1',
+        kind: 'block',
+        component: 'quiz',
+        state: 'SUBMITTED',
+        questionId: 'q-act-1',
+        meta: { question: '1+1=?', questionType: 'single' },
+        items: [{ key: 'A', text: '2' }, { key: 'B', text: '3' }],
+        submittedAnswer: ['A'],
+      }
+      const env = (seq, event, payload) => ({
+        protocolVersion: 1,
+        conversationId: 'conv-act-1',
+        requestId: body.requestId,
+        runId: 'run-act-1',
+        attemptId: 'att-act-1',
+        userMessageId: 'user-act-retry',
+        replyMessageId: 'reply-act-2',
+        sequence: seq,
+        event,
+        payload,
+      })
+      const sseText = [
+        env(1, 'run.started', { status: 'RUNNING' }),
+        env(2, 'activity.submitted', { activityId: 'q-act-1', componentId: 'quiz-comp-1', part: submittedPart }),
+        env(3, 'text.delta', { text: '回答正确', publicTextDelta: '回答正确' }),
+        env(4, 'run.completed', { executionActive: false, status: 'COMPLETED' }),
+      ].map((e) => `event: ${e.event}\ndata: ${JSON.stringify(e)}\n\n`).join('')
+      return new Response(sseText, {
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream' },
+      })
+    }
+
+    await chatStore.retryPendingMessage('assist-act-failed')
+
+    assert.equal(chatStore.getActivityDraft('quiz-comp-1', 'session-act-1'), undefined)
+    const histMsg = chatStore.messages.find((m) => m.id === 'msg-assist-quiz')
+    assert.ok(histMsg)
+    assert.equal(histMsg.parts[0].state, 'SUBMITTED')
+    assert.deepEqual(histMsg.parts[0].submittedAnswer, ['A'])
+  } finally {
+    chatStore.abortStream()
+    globalThis.fetch = origFetch
+  }
+})

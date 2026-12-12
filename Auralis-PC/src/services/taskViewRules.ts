@@ -103,17 +103,24 @@ function timestamp(value?: string): number {
   return Number.isFinite(parsed) ? parsed : Number.POSITIVE_INFINITY
 }
 
+function compareTimestamps(left?: string, right?: string): number {
+  const leftTs = timestamp(left)
+  const rightTs = timestamp(right)
+  if (leftTs === rightTs) return 0
+  return leftTs - rightTs
+}
+
 function compareTasks(left: Task, right: Task): number {
-  const dueDifference = timestamp(left.dueAt) - timestamp(right.dueAt)
+  const dueDifference = compareTimestamps(left.dueAt, right.dueAt)
   if (dueDifference !== 0) return dueDifference
 
-  const scheduledDifference = timestamp(left.scheduledAt) - timestamp(right.scheduledAt)
+  const scheduledDifference = compareTimestamps(left.scheduledAt, right.scheduledAt)
   if (scheduledDifference !== 0) return scheduledDifference
 
-  const updatedDifference = timestamp(right.updatedAt) - timestamp(left.updatedAt)
+  const updatedDifference = compareTimestamps(right.updatedAt, left.updatedAt)
   if (updatedDifference !== 0) return updatedDifference
 
-  const createdDifference = timestamp(left.createdAt) - timestamp(right.createdAt)
+  const createdDifference = compareTimestamps(left.createdAt, right.createdAt)
   if (createdDifference !== 0) return createdDifference
 
   return left.id.localeCompare(right.id)

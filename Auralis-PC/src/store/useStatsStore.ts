@@ -220,6 +220,9 @@ export const useStatsStore = defineStore('stats', () => {
   const isSubjectStatsLoading = computed(() => subjectStatsStatus.value === 'loading')
 
   let dashboardGeneration = 0
+  let dashboardRequestSeq = 0
+  let overviewRequestSeq = 0
+  let weeklyRequestSeq = 0
   let hasLoadedDashboard = false
   let subjectStatsGeneration = 0
   let observedIdentity = currentIdentity(authStore)
@@ -229,6 +232,9 @@ export const useStatsStore = defineStore('stats', () => {
   const subjectStatsRequestVersions = new Map<string, number>()
 
   function clearDashboardStats(): void {
+    dashboardRequestSeq += 1
+    overviewRequestSeq += 1
+    weeklyRequestSeq += 1
     hasLoadedDashboard = false
     overview.value = createEmptyOverview()
     weekly.value = { days: [] }
@@ -293,12 +299,14 @@ export const useStatsStore = defineStore('stats', () => {
   }
 
   async function loadOverview(params: StatsQuery = { at: new Date().toISOString() }): Promise<PcStatsOverviewModel> {
-    const { identity, isCurrent } = createDashboardScopeCheck()
-    const queryService = await openQueryService(identity, isCurrent)
-    if (!queryService || !identity || !isCurrent()) return overview.value
+    const base = createDashboardScopeCheck()
+    const overviewSeq = ++overviewRequestSeq
+    const isCurrent = () => base.isCurrent() && overviewSeq === overviewRequestSeq
+    const queryService = await openQueryService(base.identity, isCurrent)
+    if (!queryService || !base.identity || !isCurrent()) return overview.value
     const parsedAt = params.at ? Date.parse(params.at) : Number.NaN
     const nowMs = Number.isFinite(parsedAt) ? parsedAt : Date.now()
-    const summary = await queryService.getDashboardSummary(identity.userId, identity.deviceId, {
+    const summary = await queryService.getDashboardSummary(base.identity.userId, base.identity.deviceId, {
       timeZone: detectLocalIanaTimeZone(),
       nowMs,
     })
@@ -317,12 +325,14 @@ export const useStatsStore = defineStore('stats', () => {
   }
 
   async function loadWeekly(params: WeeklyStatsQuery = currentWeekQuery()): Promise<WeeklyStatsModel> {
-    const { identity, isCurrent } = createDashboardScopeCheck()
-    const queryService = await openQueryService(identity, isCurrent)
-    if (!queryService || !identity || !isCurrent()) return weekly.value
+    const base = createDashboardScopeCheck()
+    const weeklySeq = ++weeklyRequestSeq
+    const isCurrent = () => base.isCurrent() && weeklySeq === weeklyRequestSeq
+    const queryService = await openQueryService(base.identity, isCurrent)
+    if (!queryService || !base.identity || !isCurrent()) return weekly.value
     const result = await queryService.getWeeklyStats(
-      identity.userId,
-      identity.deviceId,
+      base.identity.userId,
+      base.identity.deviceId,
       params.from,
       params.to,
       params.timeZone ?? detectLocalIanaTimeZone(),
@@ -334,29 +344,37 @@ export const useStatsStore = defineStore('stats', () => {
   }
 
   async function loadDashboard(): Promise<void> {
-    const { identity, isCurrent } = createDashboardScopeCheck()
+    const base = createDashboardScopeCheck()
+    const requestSeq = ++dashboardRequestSeq
+    const overviewSeq = ++overviewRequestSeq
+    const weeklySeq = ++weeklyRequestSeq
+    const isCurrent = () => base.isCurrent() && requestSeq === dashboardRequestSeq
     isLoading.value = true
     lastError.value = null
     try {
-      const queryService = await openQueryService(identity, isCurrent)
-      if (!queryService || !identity || !isCurrent()) return
+      const queryService = await openQueryService(base.identity, isCurrent)
+      if (!queryService || !base.identity || !isCurrent()) return
       const weekQuery = currentWeekQuery()
-      const summary = await queryService.getDashboardSummary(identity.userId, identity.deviceId, {
+      const summary = await queryService.getDashboardSummary(base.identity.userId, base.identity.deviceId, {
         timeZone: weekQuery.timeZone,
         weekFrom: weekQuery.from,
         weekTo: weekQuery.to,
       })
       if (!isCurrent()) return
-      overview.value = {
-        activeKnowledgeBlocks: summary.overview.activeKnowledgeBlocks,
-        activeTasks: summary.overview.activeTasks,
-        dueReviews: summary.overview.dueReviews,
-        completedReviewEvents: summary.overview.completedReviewEvents,
-        activeSources: summary.overview.activeSources,
-        focusSeconds: summary.overview.focusSeconds,
-        focusCompletedCount: summary.overview.focusCompletedCount,
+      if (overviewSeq === overviewRequestSeq) {
+        overview.value = {
+          activeKnowledgeBlocks: summary.overview.activeKnowledgeBlocks,
+          activeTasks: summary.overview.activeTasks,
+          dueReviews: summary.overview.dueReviews,
+          completedReviewEvents: summary.overview.completedReviewEvents,
+          activeSources: summary.overview.activeSources,
+          focusSeconds: summary.overview.focusSeconds,
+          focusCompletedCount: summary.overview.focusCompletedCount,
+        }
       }
-      weekly.value = { days: summary.weekly.days }
+      if (weeklySeq === weeklyRequestSeq) {
+        weekly.value = { days: summary.weekly.days }
+      }
       hasLoadedDashboard = true
     } catch (error) {
       if (error instanceof SessionDatabaseFrozenError || error instanceof SyncScopeChangedError) {

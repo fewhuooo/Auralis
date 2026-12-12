@@ -260,3 +260,17 @@ test('stored date-only deadlines are not treated as an unlimited deadline or as 
   assert.equal(isUnscheduledTaskPastDue({ dueAt: dateOnly, scheduledAt: undefined }, noonToday), false)
   assert.equal(isUnscheduledTaskPastDue({ dueAt: dateOnly, scheduledAt: undefined }, noonTomorrow), false)
 })
+
+test('getTasksForAssetGroups sorts unassigned tasks deterministically when dueAt and scheduledAt are absent', () => {
+  const groups = getTasksForAssetGroups([
+    task({ id: 'task-older', dueAt: null, scheduledAt: null, updatedAt: '2026-08-20T08:00:00Z', createdAt: '2026-08-19T08:00:00Z' }),
+    task({ id: 'task-b', dueAt: null, scheduledAt: null, updatedAt: '2026-08-21T08:00:00Z', createdAt: '2026-08-19T09:00:00Z' }),
+    task({ id: 'task-a', dueAt: null, scheduledAt: null, updatedAt: '2026-08-21T08:00:00Z', createdAt: '2026-08-19T07:00:00Z' }),
+    task({ id: 'task-newest', dueAt: null, scheduledAt: null, updatedAt: '2026-08-22T08:00:00Z', createdAt: '2026-08-19T10:00:00Z' }),
+  ])
+
+  assert.deepEqual(
+    groups.unassigned.map((item) => item.id),
+    ['task-newest', 'task-a', 'task-b', 'task-older'],
+  )
+})
