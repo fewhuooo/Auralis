@@ -18,12 +18,6 @@ export interface TaskView {
   deletedAt?: string | null
 }
 
-export interface TaskListResponse {
-  items?: TaskView[]
-  nextCursor?: string
-  hasMore?: boolean
-}
-
 export interface TaskCreateRequest {
   baseVersion: number
   subjectId?: string | null
@@ -38,12 +32,3 @@ export interface TaskCreateRequest {
 }
 
 export type TaskUpdateRequest = TaskCreateRequest
-
-export interface TaskVersionRequest {
-  baseVersion: number
-}
-
-export interface TaskQuery {
-  cursor?: string
-  limit?: number
-}

@@ -2599,3 +2599,31 @@ test('resumePending stops processing remaining ready files when cancelAll() is c
   assert.equal(results.length, 1)
   assert.equal(results[0].status, 'SKIPPED')
 })
+
+test('postOverviewSse uses refreshed bearer token on 401 retry', async () => {
+  const seenAuthHeaders = []
+  let attempts = 0
+  const result = await postOverviewSse(
+    '/api/ai/source-overviews',
+    { sourceId: 'src-401', mode: 'ALL' },
+    undefined,
+    {
+      refreshAccessToken: async () => 'refreshed-bearer-token-2',
+      fetch: async (_url, init) => {
+        attempts += 1
+        seenAuthHeaders.push(new Headers(init?.headers).get('Authorization'))
+        if (attempts === 1) {
+          return new Response('', { status: 401 })
+        }
+        return new Response(
+          `event: result\ndata: ${JSON.stringify(response('ALL'))}\n\n`,
+          { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+        )
+      },
+    },
+  )
+
+  assert.equal(attempts, 2)
+  assert.equal(seenAuthHeaders[1], 'Bearer refreshed-bearer-token-2')
+  assert.equal(result.title, '文件总览')
+})

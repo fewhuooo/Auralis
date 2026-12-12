@@ -161,18 +161,27 @@ export async function* fetchSseStream<T = unknown>(
   const decoder = new TextDecoder('utf-8')
 
   async function* readChunks(): AsyncIterable<string> {
+    let streamEnded = false
     try {
       while (true) {
         if (signal?.aborted) {
           break
         }
         const { done, value } = await reader.read()
-        if (done) break
+        if (done) {
+          streamEnded = true
+          break
+        }
         yield decoder.decode(value, { stream: true })
       }
-      const remainder = decoder.decode()
-      if (remainder) yield remainder
+      if (streamEnded) {
+        const remainder = decoder.decode()
+        if (remainder) yield remainder
+      }
     } finally {
+      if (!streamEnded) {
+        await reader.cancel().catch(() => undefined)
+      }
       reader.releaseLock()
     }
   }

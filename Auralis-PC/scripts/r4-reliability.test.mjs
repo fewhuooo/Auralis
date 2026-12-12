@@ -6,6 +6,11 @@ import {
   createStableMutation,
   isOfflineTransportFailure,
 } from '../src/services/offlineWritePolicy.ts'
+import {
+  classifyClientError,
+  SafeClientError,
+} from '../src/services/clientErrorPolicy.ts'
+import { e2ee } from '../src/api/e2ee.ts'
 import { streamWithAccessTokenRefresh } from '../src/api/authenticatedSse.ts'
 import { toApiProblem } from '../src/api/httpError.ts'
 
@@ -113,4 +118,61 @@ test('streamWithAccessTokenRefresh rejects immediately with AbortError when sign
     ]),
     (err) => err?.name === 'AbortError',
   )
+})
+
+test('classifyClientError distinguishes 401 AUTH_REQUIRED from 403 PERMISSION_DENIED and preserves SafeClientError retryAfterSeconds', () => {
+  const unauth = classifyClientError({ status: 401 }, 'CHAT')
+  assert.equal(unauth.code, 'AUTH_REQUIRED')
+  assert.equal(unauth.retryable, false)
+
+  const forbidden = classifyClientError({ status: 403 }, 'CHAT')
+  assert.equal(forbidden.code, 'PERMISSION_DENIED')
+  assert.equal(forbidden.retryable, false)
+  assert.equal(forbidden.message, '无权执行此操作')
+
+  const rateLimited = new SafeClientError({
+    code: 'RATE_LIMITED',
+    message: '请求过于频繁，请稍后重试',
+    detail: '429',
+    offline: false,
+    retryable: true,
+    retryAfterSeconds: 45,
+    resetAt: '2026-12-12T12:00:00Z',
+  })
+  const remapped = classifyClientError(rateLimited, 'AI_STREAM')
+  assert.equal(remapped.retryAfterSeconds, 45)
+  assert.equal(remapped.resetAt, '2026-12-12T12:00:00Z')
+})
+
+test('e2ee.initialize returns true when concurrent key generation reports false but key now exists', async () => {
+  const prevWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  let hasKeyChecks = 0
+  let generateCalls = 0
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    value: {
+      __TAURI_INTERNALS__: {
+        invoke: async (cmd) => {
+          if (cmd === 'crypto_has_master_key') {
+            hasKeyChecks += 1
+            return hasKeyChecks >= 2
+          }
+          if (cmd === 'crypto_generate_master_key') {
+            generateCalls += 1
+            return false
+          }
+          throw new Error(`Unexpected invoke: ${cmd}`)
+        },
+      },
+    },
+  })
+  try {
+    const initialized = await e2ee.initialize()
+    assert.equal(initialized, true)
+    assert.equal(generateCalls, 1)
+    assert.equal(hasKeyChecks, 2)
+  } finally {
+    if (prevWindow) Object.defineProperty(globalThis, 'window', prevWindow)
+    else delete globalThis.window
+  }
 })

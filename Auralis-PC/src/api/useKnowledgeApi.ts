@@ -19,12 +19,6 @@ export interface KnowledgeBlockCreateRequest {
   content: string
 }
 
-export type KnowledgeBlockUpdateRequest = KnowledgeBlockCreateRequest
-
-export interface KnowledgeBlockVersionRequest {
-  baseVersion: number
-}
-
 export const useKnowledgeApi = {
   get(id: string): Promise<KnowledgeBlockView> {
     return request.get(`/api/knowledge-blocks/${encodeURIComponent(id)}`) as unknown as Promise<KnowledgeBlockView>

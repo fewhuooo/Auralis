@@ -1,5 +1,6 @@
 import { ApiProblemError } from '../api/httpError.ts'
 import { isOfflineTransportFailure } from './offlineWritePolicy.ts'
+import { isAiQuotaError, parseRetryAfter, formatRetrySuffix, formatAiQuotaMessage } from './aiUsageGuardHelper.ts'
 
 export type ClientErrorDomain = 'SYNC' | 'CHAT' | 'AI_STREAM'
 
@@ -16,6 +17,7 @@ export interface SafeClientErrorInfo {
 const SAFE_CODES = new Set([
   'NETWORK_OFFLINE',
   'AUTH_REQUIRED',
+  'PERMISSION_DENIED',
   'RATE_LIMITED',
   'SERVICE_UNAVAILABLE',
   'SYNC_FAILED',
@@ -77,10 +79,11 @@ function messageFor(domain: ClientErrorDomain, code: string): string {
     return domain === 'SYNC' ? '网络中断，同步将在恢复后重试' : '网络中断，消息会使用相同请求 ID 重试'
   }
   if (code === 'AUTH_REQUIRED') return '登录状态已失效，请重新登录'
+  if (code === 'PERMISSION_DENIED') return '无权执行此操作'
   if (code === 'RATE_LIMITED') return '请求过于频繁，请稍后重试'
   if (code === 'SERVICE_UNAVAILABLE') return '服务暂时不可用，请稍后重试'
   if (code === 'AI_REQUEST_BUDGET_EXCEEDED') return '请求超出计算预算限制'
-  if (code === 'AI_TASK_BUDGET_EXCEEDED') return '任务执行超出计算预算限制'
+  if (code === 'AI_TASK_BUDGET_EXCEEDED') return '任务超出执行预算限制'
   if (code === 'AI_CONCURRENCY_LIMIT') return '当前并行请求过多，请稍后重试'
   if (code === 'AI_HOURLY_QUOTA_EXCEEDED') return '已超出每小时 AI 使用额度'
   if (code === 'AI_DAILY_QUOTA_EXCEEDED') return '已超出每日 AI 使用额度'
@@ -88,8 +91,6 @@ function messageFor(domain: ClientErrorDomain, code: string): string {
   if (domain === 'SYNC') return '同步失败，请重试'
   return 'AI 请求失败，请重试'
 }
-
-import { isAiQuotaError, parseRetryAfter, formatRetrySuffix, formatAiQuotaMessage } from './aiUsageGuardHelper.ts'
 
 export function classifyClientError(error: unknown, domain: ClientErrorDomain): SafeClientErrorInfo {
   if (error instanceof SafeClientError) {
@@ -99,8 +100,8 @@ export function classifyClientError(error: unknown, domain: ClientErrorDomain): 
       detail: error.detail,
       offline: error.offline,
       retryable: error.retryable,
-      ...((error as any).retryAfterSeconds !== undefined ? { retryAfterSeconds: (error as any).retryAfterSeconds } : {}),
-      ...((error as any).resetAt !== undefined ? { resetAt: (error as any).resetAt } : {}),
+      ...(error.retryAfterSeconds !== undefined ? { retryAfterSeconds: error.retryAfterSeconds } : {}),
+      ...(error.resetAt !== undefined ? { resetAt: error.resetAt } : {}),
     }
   }
   const offline = isOfflineTransportFailure(error) || candidateCode(error) === 'NETWORK_OFFLINE'
@@ -108,33 +109,34 @@ export function classifyClientError(error: unknown, domain: ClientErrorDomain): 
   let code = 'AI_REQUEST_FAILED'
   const cCode = candidateCode(error)
   if (offline) code = 'NETWORK_OFFLINE'
-  else if (status === 401 || status === 403) code = 'AUTH_REQUIRED'
+  else if (status === 401) code = 'AUTH_REQUIRED'
+  else if (status === 403) code = 'PERMISSION_DENIED'
   else if (['MODEL_PROVIDER_ERROR', 'AI_PROVIDER_ERROR', 'PROVIDER_UNAVAILABLE'].includes(cCode)) code = 'AI_PROVIDER_ERROR'
   else if (SAFE_CODES.has(cCode)) code = cCode
   else if (status === 429) code = 'RATE_LIMITED'
   else if (status !== null && status >= 500) code = 'SERVICE_UNAVAILABLE'
   else if (domain === 'SYNC') code = 'SYNC_FAILED'
   if (!SAFE_CODES.has(code)) code = domain === 'SYNC' ? 'SYNC_FAILED' : 'AI_REQUEST_FAILED'
-  
+
   const candidate = error && typeof error === 'object' ? error as Record<string, unknown> : {}
   const problem = candidate.problem && typeof candidate.problem === 'object' ? candidate.problem as Record<string, unknown> : undefined
   const response = candidate.response && typeof candidate.response === 'object' ? candidate.response as Record<string, unknown> : undefined
   const responseData = response?.data && typeof response.data === 'object' ? response.data as Record<string, unknown> : undefined
-  
-  const retryAfterHeaderRaw = response?.headers ? (response.headers as Record<string, string>)[Object.keys(response.headers as Record<string, string>).find(k => k.toLowerCase() === 'retry-after') || ''] : undefined;
-  let retryAfterSeconds = parseRetryAfter(candidate.retryAfterSeconds ?? problem?.retryAfterSeconds ?? responseData?.retryAfterSeconds ?? retryAfterHeaderRaw)
-  let resetAt = typeof candidate.resetAt === 'string' ? candidate.resetAt : typeof problem?.resetAt === 'string' ? problem.resetAt : typeof responseData?.resetAt === 'string' ? responseData.resetAt : undefined
-  
+
+  const retryAfterHeaderRaw = response?.headers ? (response.headers as Record<string, string>)[Object.keys(response.headers as Record<string, string>).find(k => k.toLowerCase() === 'retry-after') || ''] : undefined
+  const retryAfterSeconds = parseRetryAfter(candidate.retryAfterSeconds ?? problem?.retryAfterSeconds ?? responseData?.retryAfterSeconds ?? retryAfterHeaderRaw)
+  const resetAt = typeof candidate.resetAt === 'string' ? candidate.resetAt : typeof problem?.resetAt === 'string' ? problem.resetAt : typeof responseData?.resetAt === 'string' ? responseData.resetAt : undefined
+
   let finalMessage = formatAiQuotaMessage(code)
   if (finalMessage === 'AI 请求失败') finalMessage = messageFor(domain, code)
-  
+
   finalMessage += formatRetrySuffix(retryAfterSeconds, resetAt)
   return {
     code,
     message: finalMessage,
     detail: boundedDetail(error),
     offline,
-    retryable: code !== 'AUTH_REQUIRED',
+    retryable: code !== 'AUTH_REQUIRED' && code !== 'PERMISSION_DENIED',
     ...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {}),
     ...(resetAt !== undefined ? { resetAt } : {}),
   }
@@ -162,15 +164,6 @@ export class SafeClientError extends Error {
   }
 }
 
-export function toSafeClientError(error: unknown, domain: ClientErrorDomain): SafeClientError {
-  if (error instanceof SafeClientError) return error
-  return new SafeClientError(classifyClientError(error, domain))
-}
-
 export function logClientError(prefix: string, _error: unknown, info: SafeClientErrorInfo): void {
   console.warn(prefix, { code: info.code, detail: info.detail })
 }
-
-
-
-

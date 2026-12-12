@@ -194,6 +194,7 @@ export async function postOverviewSse<TRequest extends { mode: OverviewMode }>(
   const url = `${baseUrl}${path.startsWith('/') ? path : `/${path}`}`
   const requestId = context?.requestId ?? defaultRequestId()
   let hasRefreshed = false
+  let refreshedToken: string | null = null
 
   try {
     while (true) {
@@ -201,7 +202,7 @@ export async function postOverviewSse<TRequest extends { mode: OverviewMode }>(
       if (internalController.signal.aborted) {
         throw context?.signal?.reason || internalController.signal.reason || new DOMException('Operation aborted', 'AbortError')
       }
-      const token = getAuthToken()
+      const token = refreshedToken ?? getAuthToken()
 
       const headers: Record<string, string> = {
         'Accept': 'text/event-stream',
@@ -233,7 +234,11 @@ export async function postOverviewSse<TRequest extends { mode: OverviewMode }>(
 
       if (response.status === 401 && !hasRefreshed && !internalController.signal.aborted) {
         hasRefreshed = true
-        await awaitRefreshOrAbort(() => doRefresh(scope), internalController.signal, context?.signal)
+        await response.body?.cancel?.().catch(() => undefined)
+        const nextToken = await awaitRefreshOrAbort(() => doRefresh(scope), internalController.signal, context?.signal)
+        if (nextToken) {
+          refreshedToken = nextToken
+        }
         if (deadlineFired) {
           throw createDeadlineError(deadlineMs)
         }
@@ -257,6 +262,7 @@ export async function postOverviewSse<TRequest extends { mode: OverviewMode }>(
         reader.cancel().catch(() => undefined)
       }
       internalController.signal.addEventListener('abort', onAbortCancelReader, { once: true })
+      let streamEnded = false
 
       try {
         const decoder = new TextDecoder('utf-8')
@@ -304,6 +310,7 @@ export async function postOverviewSse<TRequest extends { mode: OverviewMode }>(
           }
           const { done, value } = await reader.read()
           if (done) {
+            streamEnded = true
             break
           }
           if (buffer.endsWith('\r') && value && value[0] === 0x0a) {
@@ -347,7 +354,9 @@ export async function postOverviewSse<TRequest extends { mode: OverviewMode }>(
         throw new OverviewSseProtocolError('SSE stream closed without terminal result or error')
       } finally {
         internalController.signal.removeEventListener('abort', onAbortCancelReader)
-        await reader.cancel().catch(() => undefined)
+        if (!streamEnded) {
+          await reader.cancel().catch(() => undefined)
+        }
         reader.releaseLock?.()
       }
     }

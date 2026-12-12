@@ -1,6 +1,7 @@
-import { marked } from 'marked'
+import { marked, type RendererThis, type Tokens } from 'marked'
 import katex from 'katex'
 import DOMPurify from 'dompurify'
+import { isSafeExternalHttpUrl } from './externalLink.ts'
 
 /**
  * 块级数学公式扩展 ($$...$$ 和 \[...\])
@@ -103,14 +104,23 @@ const inlineMathExtension = {
     const matchDollar = /^\$((?:\\\$|[^\$\n\r])+?)\$/.exec(src)
     if (matchDollar) {
       const content = matchDollar[1]
-      // 避免误判：首尾不能是空格，且纯数字（货币如 $100、$50.00）不作为公式
-      if (content.startsWith(' ') || content.endsWith(' ') || /^\d+([.,]\d+)?$/.test(content.trim())) {
+      const trimmed = content.trim()
+      const nextChar = src.slice(matchDollar[0].length)
+      // 避免误判：首尾不能是空格，且货币价格与范围（如 $100、$50.00、$10-$20、$5~$10、$10和$20）不作为公式
+      if (
+        content.startsWith(' ')
+        || content.endsWith(' ')
+        || /^\d/.test(nextChar)
+        || /^\d+(?:[.,]\d+)?$/.test(trimmed)
+        || /^\d+(?:[.,]\d+)?[，。、；：！？,.;:!?~–—-]+$/.test(trimmed)
+        || (/^\d+(?:[.,]\d+)?\s/.test(trimmed) && !/[=+\-*/^_<>\\{}()|]/.test(trimmed))
+      ) {
         return undefined
       }
       return {
         type: 'inlineMath',
         raw: matchDollar[0],
-        text: content.trim(),
+        text: trimmed,
         displayMode: false,
       }
     }
@@ -143,6 +153,21 @@ marked.setOptions({
 })
 marked.use({
   extensions: [blockMathExtension, inlineMathExtension],
+  renderer: {
+    link(this: RendererThis, { href, title, tokens }: Tokens.Link): string {
+      const text = this.parser.parseInline(tokens)
+      const rawHref = typeof href === 'string' ? href.trim() : ''
+      const titleAttr = title ? ` title="${escapeHtml(title)}"` : ''
+      if (rawHref.startsWith('#')) {
+        return `<a href="${escapeHtml(rawHref)}"${titleAttr}>${text}</a>`
+      }
+      const safeUrl = isSafeExternalHttpUrl(rawHref)
+      if (!safeUrl) {
+        return text
+      }
+      return `<a href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer"${titleAttr}>${text}</a>`
+    },
+  },
 })
 
 function escapeHtml(text: string): string {
@@ -263,11 +288,40 @@ export function wrapTrailingToken(html: string): string {
   return body.slice(0, startIdx) + '<span class="token-fade">' + chars + '</span>' + rest
 }
 
+let domPurifyHookRegistered = false
+
+function ensureSafeDomPurifyLinks(): void {
+  if (domPurifyHookRegistered || typeof window === 'undefined' || typeof DOMPurify?.addHook !== 'function') {
+    return
+  }
+  domPurifyHookRegistered = true
+  DOMPurify.addHook('afterSanitizeAttributes', (node) => {
+    if (node.tagName !== 'A') return
+    const href = (node.getAttribute('href') || '').trim()
+    if (href.startsWith('#')) {
+      node.removeAttribute('target')
+      node.removeAttribute('rel')
+      return
+    }
+    const safeUrl = isSafeExternalHttpUrl(href)
+    if (safeUrl) {
+      node.setAttribute('href', safeUrl)
+      node.setAttribute('target', '_blank')
+      node.setAttribute('rel', 'noopener noreferrer')
+      return
+    }
+    node.removeAttribute('href')
+    node.removeAttribute('target')
+    node.removeAttribute('rel')
+  })
+}
+
 /**
  * 安全过滤 HTML（保留 MathML 与 SVG 结构以供 KaTeX 渲染）
  */
 function sanitizeHtml(dirtyHtml: string): string {
   if (typeof window !== 'undefined' && typeof DOMPurify?.sanitize === 'function') {
+    ensureSafeDomPurifyLinks()
     return DOMPurify.sanitize(dirtyHtml, {
       USE_PROFILES: { mathMl: true, svg: true, html: true },
       ADD_TAGS: [
@@ -278,7 +332,7 @@ function sanitizeHtml(dirtyHtml: string): string {
         'svg', 'path', 'g', 'line', 'rect', 'circle',
       ],
       ADD_ATTR: [
-        'class',
+        'class', 'target', 'rel',
         'xmlns', 'viewBox', 'preserveAspectRatio', 'd', 'style', 'aria-hidden',
         'width', 'height', 'encoding', 'display',
       ],

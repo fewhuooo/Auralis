@@ -669,3 +669,33 @@ test('retryPendingMessage logic cleans stale failed assistant messages for the r
   assert.equal(messages.find((m) => m.id === 'asst-1').status, 'COMPLETED')
 })
 
+test('fetchSseStream cancels underlying reader when consumer breaks early', async () => {
+  const { fetchSseStream } = await import('../src/api/sse.ts')
+  const originalFetch = globalThis.fetch
+  let cancelCount = 0
+
+  try {
+    globalThis.fetch = async () => new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('event: text.delta\ndata: {"seq":1}\n\nevent: text.delta\ndata: {"seq":2}\n\n'))
+        },
+        cancel() {
+          cancelCount += 1
+        },
+      }),
+      { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+    )
+
+    const events = []
+    for await (const event of fetchSseStream('/api/ai/stream', { method: 'POST' })) {
+      events.push(event)
+      break
+    }
+    assert.equal(events.length, 1)
+    assert.equal(cancelCount, 1)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+

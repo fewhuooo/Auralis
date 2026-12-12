@@ -6,7 +6,6 @@ export type UserView = components['schemas']['UserView']
 export type TokenPair = components['schemas']['TokenPair']
 export type RegisterRequest = components['schemas']['RegisterRequest']
 export type LoginRequest = components['schemas']['LoginRequest']
-export type RefreshRequest = components['schemas']['RefreshRequest']
 export type SessionListResponse = components['schemas']['SessionListResponse']
 export type SessionResponse = components['schemas']['SessionResponse']
 
@@ -49,9 +48,6 @@ export const useAuthApi = {
   },
   resetPassword(data: PasswordResetRequest): Promise<void> {
     return request.post('/api/auth/password/reset', data) as unknown as Promise<void>
-  },
-  refresh(data: RefreshRequest): Promise<AuthResult> {
-    return request.post('/api/auth/refresh', data) as unknown as Promise<AuthResult>
   },
   logout(): Promise<void> {
     return request.post('/api/auth/logout') as unknown as Promise<void>

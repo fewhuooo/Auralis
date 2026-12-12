@@ -17,9 +17,3 @@ export interface SubjectCreateRequest {
   iconKey?: string
   sortKey?: string
 }
-
-export type SubjectUpdateRequest = SubjectCreateRequest
-
-export interface SubjectVersionRequest {
-  baseVersion: number
-}

@@ -143,3 +143,35 @@ test('markdownRenderer correctly renders block LaTeX formulas even directly foll
   assert.doesNotMatch(html, /\$\$E=mc\^2\$\$/)
   assert.doesNotMatch(html, /\\\[F=ma\\\]/)
 })
+
+test('markdownRenderer isolates safe HTTP(S) links, preserves #anchors, and strips unsafe schemes', () => {
+  const md = [
+    '[官网](https://example.com/docs "Docs")',
+    '[章节跳转](#section-1)',
+    '[XSS](javascript:alert(1))',
+    '[DataUrl](data:text/html,<script>alert(1)</script>)',
+    '[LocalFile](file:///C:/secret.txt)',
+  ].join(' | ')
+  const html = renderMarkdown(md)
+
+  assert.match(html, /<a href="https:\/\/example\.com\/docs" target="_blank" rel="noopener noreferrer" title="Docs">官网<\/a>/)
+  assert.match(html, /<a href="#section-1">章节跳转<\/a>/)
+  assert.match(html, /XSS/)
+  assert.match(html, /DataUrl/)
+  assert.match(html, /LocalFile/)
+  assert.doesNotMatch(html, /javascript:/i)
+  assert.doesNotMatch(html, /data:text\/html/i)
+  assert.doesNotMatch(html, /file:\/\//i)
+})
+
+test('markdownRenderer keeps currency pairs plain text while rendering genuine digit-leading math', () => {
+  const currencyHtml = renderMarkdown('价格区间为 $10-$20、$5~$10，另附 $10和$20 以及 $100。')
+  assert.doesNotMatch(currencyHtml, /class="katex"/)
+  assert.match(currencyHtml, /\$10-\$20/)
+  assert.match(currencyHtml, /\$5~\$10/)
+  assert.match(currencyHtml, /\$10和\$20/)
+  assert.match(currencyHtml, /\$100/)
+
+  const mathHtml = renderMarkdown('方程：$E = mc^2$、$2x + 1$、$10^6$、$1/2$、$1 + 2 = 3$。')
+  assert.equal((mathHtml.match(/class="katex"/g) || []).length, 5)
+})

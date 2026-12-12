@@ -5,7 +5,8 @@ export const e2ee = {
     try {
       const hasKey = await invoke<boolean>('crypto_has_master_key')
       if (!hasKey) {
-        return await invoke<boolean>('crypto_generate_master_key')
+        const created = await invoke<boolean>('crypto_generate_master_key')
+        return created || await invoke<boolean>('crypto_has_master_key')
       }
       return true
     } catch (e) {
