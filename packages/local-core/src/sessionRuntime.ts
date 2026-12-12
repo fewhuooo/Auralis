@@ -101,10 +101,10 @@ export class UserSessionRuntime<TRepository, TOverviewRepo, TFocusRepo, TReviewR
       }
       this.abortController.abort(reason)
       this.syncCoordinator?.cancelScheduled()
+      const drainPromise = this.db.disposeAndDrain()
       const stopPromise = Promise.allSettled(this.extensions.map((ext) => ext.stop?.(reason)))
       const syncPromise = this.syncCoordinator?.disposeAndWait().catch(() => undefined) ?? Promise.resolve()
-      await Promise.allSettled([stopPromise, syncPromise])
-      await this.db.disposeAndDrain()
+      await Promise.allSettled([stopPromise, syncPromise, drainPromise])
     })()
     return this.disposePromise
   }

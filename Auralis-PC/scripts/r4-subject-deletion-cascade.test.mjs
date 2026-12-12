@@ -1417,3 +1417,47 @@ test('subject deletion does not cancel sync jobs for an asset shared with anothe
     sql.close()
   }
 })
+
+test('resolveRejectedSubjectDelete keeps tombstone and avoids reset_required when remote Subject is already deleted', async () => {
+  const sql = await createTestSqlDatabase()
+  try {
+    const repo = new LocalRepository('user-rej-del-tomb', 'dev-rej-del-tomb', { sql, now: () => now })
+    await repo.upsert('SUBJECT', 'subj-tomb', { id: 'subj-tomb', name: 'Deleted Elsewhere', version: 1 }, {
+      version: 1,
+      syncStatus: 'error',
+      deletedAt: now,
+    })
+    await sql.execute(
+      `INSERT INTO sync_metadata (user_id, device_id, cursor, focus_sync_seq, review_sync_seq, reset_required, schema_version)
+       VALUES ($1, $2, 'cur-tomb', 3, 55, 0, 17)`,
+      ['user-rej-del-tomb', 'dev-rej-del-tomb'],
+    )
+    await sql.execute(
+      `INSERT INTO local_mutations (client_mutation_id, user_id, resource_type, resource_id, mutation_type, base_version, payload, status, error, created_at)
+       VALUES ('mut-rej-tomb', $1, 'SUBJECT', 'subj-tomb', 'DELETE', 1, '{}', 'error', 'RESOURCE_DELETED', $2)`,
+      ['user-rej-del-tomb', now],
+    )
+
+    const resolved = await repo.resolveRejectedSubjectDelete({
+      clientMutationId: 'mut-rej-tomb',
+      remoteVersion: 2,
+      remoteValue: { id: 'subj-tomb', name: 'Deleted Elsewhere', version: 2, deletedAt: '2026-12-12T01:00:00Z' },
+    })
+
+    assert.equal(resolved, false)
+    const subject = await repo.read('SUBJECT', 'subj-tomb')
+    assert.equal(subject?.version, 2)
+    assert.equal(subject?.deletedAt, '2026-12-12T01:00:00Z')
+    assert.equal(subject?.syncStatus, 'synced')
+
+    const syncState = await sql.select(
+      `SELECT reset_required, review_sync_seq FROM sync_metadata WHERE user_id = $1 AND device_id = $2`,
+      ['user-rej-del-tomb', 'dev-rej-del-tomb'],
+    )
+    assert.equal(syncState[0]?.reset_required, 0)
+    assert.equal(syncState[0]?.review_sync_seq, 55)
+    assert.deepEqual(await repo.listUnresolved('SUBJECT'), [])
+  } finally {
+    sql.close()
+  }
+})

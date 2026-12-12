@@ -127,20 +127,16 @@ export {
   computeKnowledgeBlockContentHashSync,
   computeSubjectInputFingerprintSync,
   normalizeIsoTimestamp,
-  sha256BytesSync,
   sha256HexSync,
 } from './contentHash.ts'
 export type { SubjectFingerprintFileInput } from './contentHash.ts'
 export {
-  LOCAL_CORE_SCHEMA_SQL,
   LOCAL_CORE_SCHEMA_VERSION,
   createStructuredLocalSchema,
 } from './schema.ts'
 export {
   clearAllStructuredResources,
   clearSyncedStructuredResources,
-  getStructuredTableMeta,
-  isStructuredResourceType,
   listStructuredResources,
   readStructuredResource,
   readStructuredResourceRaw,
@@ -176,7 +172,6 @@ export {
   CoreLocalRepository,
   LocalConflictError,
   LocalRepository,
-  mutationFromRow,
 } from './localRepository.ts'
 export {
   fetchPaginatedSnapshot,

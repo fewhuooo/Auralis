@@ -1274,3 +1274,44 @@ test('fetchSseStream maps non-JSON error Response via single read and triggers s
     globalThis.fetch = originalFetch;
   }
 });
+
+test('Commit 4A: Base64URL SyncCursor ordering, strict offline status check, and isolated projection events', async () => {
+  const { isOfflineTransportFailure, publishProjectionChange, subscribeProjectionChange } = await import('../src/services/localCore.ts');
+
+  const encodeSyncCursor = (value) => {
+    const buf = Buffer.alloc(8);
+    buf.writeBigInt64BE(BigInt(value));
+    return buf.toString('base64url');
+  };
+
+  assert.equal(isNewerCursor(encodeSyncCursor(10), encodeSyncCursor(9)), true);
+  assert.equal(isNewerCursor(encodeSyncCursor(9), encodeSyncCursor(10)), false);
+  assert.equal(isNewerCursor(encodeSyncCursor(10), encodeSyncCursor(10)), false);
+  assert.equal(isNewerCursor(encodeSyncCursor(1n << 40n), encodeSyncCursor((1n << 40n) - 1n)), true);
+  assert.equal(isNewerCursor(encodeSyncCursor((1n << 40n) - 1n), encodeSyncCursor(1n << 40n)), false);
+
+  assert.equal(isOfflineTransportFailure({ status: null }), false);
+  assert.equal(isOfflineTransportFailure({ status: '' }), false);
+  assert.equal(isOfflineTransportFailure({ status: false }), false);
+  assert.equal(isOfflineTransportFailure({ status: 0 }), true);
+
+  let secondListenerCalled = 0;
+  const unsub1 = subscribeProjectionChange(() => {
+    throw new Error('sync listener boom');
+  });
+  const unsub2 = subscribeProjectionChange(async () => {
+    throw new Error('async listener boom');
+  });
+  const unsub3 = subscribeProjectionChange(() => {
+    secondListenerCalled += 1;
+  });
+  try {
+    publishProjectionChange({ resourceTypes: new Set(['TASK']) });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(secondListenerCalled, 1);
+  } finally {
+    unsub1();
+    unsub2();
+    unsub3();
+  }
+});

@@ -77,6 +77,21 @@ export function normalizeCursor(value: unknown): string | null {
   return null
 }
 
+const BASE64URL_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
+
+function decodeBase64UrlUint64(cursor: string): bigint | null {
+  if (cursor.length !== 11) return null
+  let acc = 0n
+  for (let i = 0; i < 11; i += 1) {
+    const code = BASE64URL_ALPHABET.indexOf(cursor[i])
+    if (code < 0) return null
+    if (i === 10 && (code & 0x3) !== 0) return null
+    acc = (acc << 6n) | BigInt(code)
+  }
+  const value = acc >> 2n
+  return (value >> 63n) === 0n ? value : null
+}
+
 export function isNewerCursor(candidate: unknown, current: unknown): boolean {
   const next = normalizeCursor(candidate)
   const previous = normalizeCursor(current)
@@ -85,6 +100,12 @@ export function isNewerCursor(candidate: unknown, current: unknown): boolean {
 
   if (/^\d+$/.test(next) && /^\d+$/.test(previous)) {
     return BigInt(next) > BigInt(previous)
+  }
+
+  const nextEncoded = decodeBase64UrlUint64(next)
+  const prevEncoded = decodeBase64UrlUint64(previous)
+  if (nextEncoded !== null && prevEncoded !== null) {
+    return nextEncoded > prevEncoded
   }
 
   return next !== previous

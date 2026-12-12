@@ -2,7 +2,7 @@ import type { LocalSqlDatabase } from './types.ts'
 
 export const LOCAL_CORE_SCHEMA_VERSION = 17
 
-export const LOCAL_CORE_SCHEMA_SQL: readonly string[] = [
+const LOCAL_CORE_SCHEMA_SQL: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS local_schema_migrations (
     version INTEGER PRIMARY KEY,
     applied_at TEXT NOT NULL

@@ -441,7 +441,8 @@ export class LocalQueryService {
         `SELECT source_id, subject_id, type, server_source_id, local_source_id,
            ingestion_status, ingestion_revision, payload
          FROM sources
-         WHERE user_id = $1 AND subject_id = $2 AND deleted_at IS NULL`,
+         WHERE user_id = $1 AND subject_id = $2 AND deleted_at IS NULL
+         ORDER BY updated_at DESC, source_id ASC`,
         [userId, subjectId],
       ),
       this.db.select<TaskRow>(
@@ -1162,7 +1163,8 @@ export class LocalQueryService {
         `SELECT source_id, subject_id, type, server_source_id, local_source_id,
            ingestion_status, ingestion_revision, payload
          FROM sources
-         WHERE user_id = $1 AND subject_id = $2 AND deleted_at IS NULL`,
+         WHERE user_id = $1 AND subject_id = $2 AND deleted_at IS NULL
+         ORDER BY updated_at DESC, source_id ASC`,
         [userId, subjectId],
       ),
       this.db.select<{ input_fingerprint: string | null; status: string }>(
@@ -1302,7 +1304,8 @@ export class LocalQueryService {
                 json_extract(payload, '$.localSourceId') AS payload_local_source_id,
                 json_extract(payload, '$.id') AS raw_id
          FROM sources
-         WHERE user_id = $1 AND deleted_at IS NULL AND subject_id IS NOT NULL AND subject_id <> ''`,
+         WHERE user_id = $1 AND deleted_at IS NULL AND subject_id IS NOT NULL AND subject_id <> ''
+         ORDER BY updated_at DESC, source_id ASC`,
         [userId],
       ),
     ])

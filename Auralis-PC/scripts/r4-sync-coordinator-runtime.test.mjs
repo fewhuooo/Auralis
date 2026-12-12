@@ -3186,3 +3186,38 @@ test('useAssetStore.resolveSourceInput propagates scope and caller abort semanti
     (err) => err instanceof Error && err.message === 'NETWORK_OFFLINE',
   )
 })
+
+test('UserSessionRuntime.dispose freezes DB before extensions.stop() runs so late writes reject with SessionDatabaseFrozenError', async () => {
+  const rawSql = await createTestSqlDatabase()
+  try {
+    await rawSql.execute('CREATE TABLE IF NOT EXISTS freeze_probe (id TEXT PRIMARY KEY)')
+    const createRepo = (db) => ({ db })
+    let lateWriteRejected = false
+    const runtime = new UserSessionRuntime({
+      identity: { userId: 'u-freeze-order', serverDeviceId: 'd-freeze-order', sessionId: 's-1' },
+      database: rawSql,
+      createLocalRepository: createRepo,
+      createOverviewRepository: createRepo,
+      createFocusRepository: createRepo,
+      createReviewRepository: createRepo,
+      extensions: [{
+        name: 'late-stop-writer',
+        stop: async () => {
+          try {
+            await runtime.db.execute('INSERT INTO freeze_probe (id) VALUES ($1)', ['late-stop'])
+          } catch (error) {
+            if (error instanceof SessionDatabaseFrozenError) lateWriteRejected = true
+            else throw error
+          }
+        },
+      }],
+    })
+
+    await runtime.dispose('auth-change')
+    assert.equal(lateWriteRejected, true)
+    assert.equal(runtime.db.isFrozen(), true)
+    assert.deepEqual(await rawSql.select('SELECT id FROM freeze_probe'), [])
+  } finally {
+    rawSql.close()
+  }
+})

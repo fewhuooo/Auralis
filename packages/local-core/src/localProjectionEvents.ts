@@ -21,12 +21,21 @@ export type ProjectionChangeListener = (change: ProjectionChange) => void | Prom
 const listeners = new Set<ProjectionChangeListener>()
 
 export function publishProjectionChange(change: ProjectionChange): void {
-  for (const listener of listeners) listener(change)
+  for (const listener of [...listeners]) {
+    try {
+      const result = listener(change)
+      if (result && typeof (result as PromiseLike<void>).then === 'function') {
+        void Promise.resolve(result).catch(() => undefined)
+      }
+    } catch {
+      // Isolate listener failures while allowing remaining subscribers to complete.
+    }
+  }
 }
 
 export async function publishProjectionChangeAndWait(change: ProjectionChange): Promise<void> {
   const pending: Promise<void>[] = []
-  for (const listener of listeners) {
+  for (const listener of [...listeners]) {
     try {
       const result = listener(change)
       if (result && typeof (result as PromiseLike<void>).then === 'function') {

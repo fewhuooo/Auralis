@@ -173,11 +173,11 @@ const ORDERED_DESCRIPTOR_LIST = [...STRUCTURED_RESOURCE_TYPES]
   .sort()
   .map((type) => TABLE_DESCRIPTORS[type])
 
-export function isStructuredResourceType(resourceType: string): resourceType is StructuredResourceType {
+function isStructuredResourceType(resourceType: string): resourceType is StructuredResourceType {
   return STRUCTURED_RESOURCE_TYPES.includes(resourceType as StructuredResourceType)
 }
 
-export function getStructuredTableMeta(resourceType: string): TableDescriptor {
+function getStructuredTableMeta(resourceType: string): TableDescriptor {
   if (!isStructuredResourceType(resourceType)) {
     throw new Error(`Unsupported structured resource type: ${resourceType}`)
   }

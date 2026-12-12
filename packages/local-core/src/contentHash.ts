@@ -13,7 +13,7 @@ function rotr(value: number, bits: number): number {
   return (value >>> bits) | (value << (32 - bits))
 }
 
-export function sha256BytesSync(bytes: Uint8Array): string {
+function sha256BytesSync(bytes: Uint8Array): string {
   const paddedLen = Math.ceil((bytes.length + 9) / 64) * 64
   const padded = new Uint8Array(paddedLen)
   padded.set(bytes)

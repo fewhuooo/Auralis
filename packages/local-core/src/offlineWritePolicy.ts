@@ -15,8 +15,9 @@ export function isOfflineTransportFailure(error: unknown): boolean {
   if (!error || typeof error !== 'object') return false
 
   const candidate = error as { status?: unknown; code?: unknown }
-  const status = Number(candidate.status)
-  if (Number.isFinite(status)) return status === 0
+  if (typeof candidate.status === 'number' && Number.isFinite(candidate.status)) {
+    return candidate.status === 0
+  }
   return candidate.code === 'ERR_NETWORK' || candidate.code === 'ECONNABORTED' || candidate.code === 'NETWORK_OFFLINE'
 }
 

@@ -73,7 +73,7 @@ function parseMutationPayload<T>(payload: string): T {
   }
 }
 
-export function mutationFromRow(row: LocalMutationRow): LocalMutation {
+function mutationFromRow(row: LocalMutationRow): LocalMutation {
   return {
     clientMutationId: row.client_mutation_id,
     userId: row.user_id,
@@ -379,27 +379,15 @@ function projectCrudSettlement(
     }
   }
   if (mutation.resourceType === 'NOTE' && (input.status === 'conflict' || input.status === 'error')) {
-    if (mutation.mutationType === 'CREATE' && input.status === 'error') {
-      if (input.error === 'MUTATION_REJECTED') {
-        const remote = asNoteConflictSnapshot(value, typeof (value as { id?: unknown } | null)?.id === 'string'
-          ? String((value as { id: string }).id)
-          : mutation.resourceId)
-        if (remote && version !== undefined && remote.version === version && unresolved.length === 0) {
-          return {
-            resource: current ? { ...current, deletedAt: current.deletedAt ?? nowIso, syncStatus: 'synced' } : null,
-            archiveRejection: true,
-          }
-        }
-      }
-      if (input.error === 'RESOURCE_NOT_FOUND' || input.error === 'RESOURCE_DELETED') {
-        if (unresolved.length > 0) return { resource, archiveRejection: true }
-        return {
-          resource: current ? { ...current, deletedAt: current.deletedAt ?? nowIso, syncStatus: 'synced' } : null,
-          archiveRejection: true,
-        }
+    if (mutation.mutationType === 'CREATE') {
+      if (unresolved.length > 0) return { resource, archiveRejection: true }
+      return {
+        resource: current ? { ...current, deletedAt: current.deletedAt ?? nowIso, syncStatus: 'synced' } : null,
+        archiveRejection: true,
       }
     }
-    if (input.status === 'error' && (input.error === 'RESOURCE_NOT_FOUND' || input.error === 'RESOURCE_DELETED')) {
+    if (mutation.mutationType === 'DELETE' && input.status === 'error'
+      && (input.error === 'RESOURCE_NOT_FOUND' || input.error === 'RESOURCE_DELETED')) {
       if (unresolved.length === 0) {
         return {
           resource: current ? { ...current, deletedAt: current.deletedAt ?? nowIso, syncStatus: 'synced' } : null,
@@ -417,6 +405,14 @@ function projectCrudSettlement(
           archiveRejection: true,
         }
       }
+    }
+  }
+  if (mutation.resourceType === 'KNOWLEDGE_BLOCK' && mutation.mutationType === 'CREATE'
+    && (input.status === 'conflict' || input.status === 'error')) {
+    if (unresolved.length > 0) return { resource, archiveRejection: true }
+    return {
+      resource: current ? { ...current, deletedAt: current.deletedAt ?? nowIso, syncStatus: 'synced' } : null,
+      archiveRejection: true,
     }
   }
   if (input.status !== 'applied') {
@@ -806,25 +802,26 @@ export class CoreLocalRepository {
     value: T,
     options: LocalWriteOptions = {},
   ): Promise<LocalEntity<T>> {
-    const existing = await this.read<unknown>(resourceType, resourceId)
-    this.assertBaseVersion(existing, options.baseVersion, resourceType, resourceId)
-    const entity: LocalEntity<T> = {
-      id: resourceId,
-      resourceType,
-      userId: this.userId,
-      version: options.version ?? existing?.version ?? 0,
-      deletedAt: options.deletedAt === undefined ? existing?.deletedAt ?? null : options.deletedAt,
-      syncStatus: options.syncStatus ?? existing?.syncStatus ?? 'synced',
-      value: clone(value),
-    }
+    return this.runSqlTransaction(async (database) => {
+      const existing = await readStructuredResource<unknown>(database, this.userId, resourceType, resourceId)
+      this.assertBaseVersion(existing, options.baseVersion, resourceType, resourceId)
+      const entity: LocalEntity<T> = {
+        id: resourceId,
+        resourceType,
+        userId: this.userId,
+        version: options.version ?? existing?.version ?? 0,
+        deletedAt: options.deletedAt === undefined ? existing?.deletedAt ?? null : options.deletedAt,
+        syncStatus: options.syncStatus ?? existing?.syncStatus ?? 'synced',
+        value: clone(value),
+      }
 
-    await this.ensureSql()
-    await upsertStructuredResource(this.sql, this.userId, resourceType, resourceId, entity.value, {
-      version: entity.version,
-      deletedAt: entity.deletedAt,
-      syncStatus: entity.syncStatus,
+      await upsertStructuredResource(database, this.userId, resourceType, resourceId, entity.value, {
+        version: entity.version,
+        deletedAt: entity.deletedAt,
+        syncStatus: entity.syncStatus,
+      })
+      return entity
     })
-    return entity
   }
 
   async tombstone<T = unknown>(
@@ -832,13 +829,11 @@ export class CoreLocalRepository {
     resourceId: string,
     options: Omit<LocalWriteOptions, 'deletedAt'> & { deletedAt?: string } = {},
   ): Promise<LocalEntity<T>> {
-    const existing = await this.read<T>(resourceType, resourceId)
-    if (!existing) throw new Error(`Cannot tombstone missing ${resourceType}/${resourceId}`)
-    return this.upsert(resourceType, resourceId, existing.value, {
-      ...options,
-      deletedAt: options.deletedAt ?? this.now(),
-      syncStatus: options.syncStatus ?? 'pending',
-    })
+    if (resourceType === 'SOURCE') {
+      return this.runWithSourceLock(() =>
+        this.tombstoneUnlocked(resourceType, resourceId, options))
+    }
+    return this.tombstoneUnlocked(resourceType, resourceId, options)
   }
 
   /** Caller must already hold the owner-scoped lifecycle lock for SOURCE writes. */
@@ -847,12 +842,25 @@ export class CoreLocalRepository {
     resourceId: string,
     options: Omit<LocalWriteOptions, 'deletedAt'> & { deletedAt?: string } = {},
   ): Promise<LocalEntity<T>> {
-    const existing = await this.read<T>(resourceType, resourceId)
-    if (!existing) throw new Error(`Cannot tombstone missing ${resourceType}/${resourceId}`)
-    return this.upsertUnlocked(resourceType, resourceId, existing.value, {
-      ...options,
-      deletedAt: options.deletedAt ?? this.now(),
-      syncStatus: options.syncStatus ?? 'pending',
+    return this.runSqlTransaction(async (database) => {
+      const existing = await readStructuredResource<T>(database, this.userId, resourceType, resourceId)
+      if (!existing) throw new Error(`Cannot tombstone missing ${resourceType}/${resourceId}`)
+      this.assertBaseVersion(existing, options.baseVersion, resourceType, resourceId)
+      const entity: LocalEntity<T> = {
+        id: resourceId,
+        resourceType,
+        userId: this.userId,
+        version: options.version ?? existing.version,
+        deletedAt: options.deletedAt ?? this.now(),
+        syncStatus: options.syncStatus ?? 'pending',
+        value: clone(existing.value),
+      }
+      await upsertStructuredResource(database, this.userId, resourceType, resourceId, entity.value, {
+        version: entity.version,
+        deletedAt: entity.deletedAt,
+        syncStatus: entity.syncStatus,
+      })
+      return entity
     })
   }
 
@@ -1003,6 +1011,22 @@ export class CoreLocalRepository {
     }
 
     return this.runSqlTransaction(async (database) => {
+      const existingMutationRows = await database.select<Pick<LocalMutationRow, 'client_mutation_id'>>(
+        `SELECT client_mutation_id FROM local_mutations WHERE user_id = $1 AND client_mutation_id = $2 LIMIT 1`,
+        [this.userId, mutation.clientMutationId],
+      )
+      if (existingMutationRows.length > 0) {
+        const existingResource = await readStructuredResource<T>(database, this.userId, input.resourceType, input.resourceId)
+        return clone(existingResource ?? {
+          id: input.resourceId,
+          resourceType: input.resourceType,
+          userId: this.userId,
+          version: input.version,
+          deletedAt: input.deletedAt,
+          syncStatus: 'pending',
+          value: clone(input.value),
+        })
+      }
       if (input.rejectIfNonPendingMutation) {
         const blocked = await database.select<LocalMutationRow>(
           `SELECT client_mutation_id, user_id, resource_type, resource_id, mutation_type, base_version,
@@ -1380,6 +1404,37 @@ export class CoreLocalRepository {
       if (newerWrites.length > 0) return false
       const currentSubject = await readStructuredResource<unknown>(database, this.userId, 'SUBJECT', mutation.resourceId)
       if (currentSubject && currentSubject.version > (input.remoteVersion ?? mutation.baseVersion)) return false
+      const remoteDeletedAt = input.remoteValue && typeof input.remoteValue === 'object' && !Array.isArray(input.remoteValue)
+        && typeof (input.remoteValue as { deletedAt?: unknown }).deletedAt === 'string'
+        ? (input.remoteValue as { deletedAt: string }).deletedAt
+        : null
+      const alreadyDeletedRemotely = mutation.error === 'RESOURCE_DELETED'
+        || mutation.error === 'RESOURCE_NOT_FOUND'
+        || remoteDeletedAt !== null
+      if (alreadyDeletedRemotely) {
+        const tombstoneValue = input.remoteValue && typeof input.remoteValue === 'object' && !Array.isArray(input.remoteValue)
+          ? input.remoteValue
+          : (currentSubject ? currentSubject.value : { id: mutation.resourceId })
+        const tombstoneVersion = input.remoteVersion ?? currentSubject?.version ?? mutation.baseVersion
+        await upsertStructuredResource(database, this.userId, 'SUBJECT', mutation.resourceId, tombstoneValue, {
+          version: tombstoneVersion,
+          deletedAt: remoteDeletedAt ?? currentSubject?.deletedAt ?? this.now(),
+          syncStatus: 'synced',
+        })
+        await database.execute(
+          `UPDATE local_mutations SET status = 'rejected', error = $1, in_flight_at = NULL,
+             remote_payload = $2, remote_version = $3
+           WHERE user_id = $4 AND client_mutation_id = $5`,
+          [
+            mutation.error ?? 'RESOURCE_DELETED',
+            input.remoteValue === undefined ? null : JSON.stringify(input.remoteValue),
+            input.remoteVersion ?? null,
+            this.userId,
+            input.clientMutationId,
+          ],
+        )
+        return false
+      }
       let restoredValue = input.remoteValue ?? (currentSubject ? currentSubject.value : { id: mutation.resourceId })
       if (!restoredValue || typeof restoredValue !== 'object' || Array.isArray(restoredValue)) restoredValue = { id: mutation.resourceId }
       await upsertStructuredResource(database, this.userId, 'SUBJECT', mutation.resourceId, restoredValue, {

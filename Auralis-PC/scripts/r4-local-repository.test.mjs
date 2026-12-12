@@ -1461,3 +1461,203 @@ test('sqlite: settles SUBJECT UPDATE conflict and NOTE DELETE RESOURCE_VERSION_C
     sqlite.close();
   }
 });
+
+test('Commit 4A: single NOTE UPDATE RESOURCE_DELETED preserves conflict, duplicate commitMutation id is idempotent, and rejected CREATEs archive cleanly', async () => {
+  const sqlite = await createTestSqlDatabase();
+  try {
+    const repository = new LocalRepository('commit-4a-user', 'dev-4a', { sql: sqlite, now: () => '2026-12-12T00:00:00Z' });
+
+    // 1. Single offline NOTE UPDATE settled with RESOURCE_DELETED stays unresolved ('error') for upsertFromSync conflict capture,
+    //    while NOTE DELETE with RESOURCE_NOT_FOUND still auto-archives cleanly.
+    const activeNote = {
+      id: 'note-upd-del-1',
+      subjectId: 'subj-4a',
+      noteKind: 'STANDALONE',
+      title: 'Note',
+      contentMarkdown: 'orig',
+      version: 1,
+      deletedAt: null,
+    };
+    await repository.upsert('NOTE', activeNote.id, activeNote, { version: 1, syncStatus: 'synced' });
+    await repository.commitMutation({
+      resourceType: 'NOTE',
+      resourceId: activeNote.id,
+      value: { ...activeNote, contentMarkdown: 'offline edit' },
+      version: 1,
+      deletedAt: null,
+      expectedLocalVersion: 1,
+      requireActiveResource: true,
+      mutation: {
+        clientMutationId: 'mut-note-upd-del',
+        resourceType: 'NOTE',
+        resourceId: activeNote.id,
+        mutationType: 'UPDATE',
+        baseVersion: 1,
+        payload: { contentMarkdown: 'offline edit', baseVersion: 1 },
+      },
+    });
+    await repository.claimPending(10);
+    await repository.settleMutation({
+      resourceType: 'NOTE',
+      resourceId: activeNote.id,
+      clientMutationId: 'mut-note-upd-del',
+      mutationType: 'UPDATE',
+      status: 'error',
+      error: 'RESOURCE_DELETED',
+    });
+    const afterError = await repository.read('NOTE', activeNote.id);
+    assert.equal(afterError?.deletedAt, null);
+    assert.equal(afterError?.syncStatus, 'error');
+    const unresolvedAfterError = await repository.listUnresolved('NOTE');
+    assert.equal(unresolvedAfterError.length, 1);
+    assert.equal(unresolvedAfterError[0].status, 'error');
+
+    const captured = await repository.upsertFromSync('NOTE', activeNote.id, {
+      ...activeNote,
+      version: 2,
+      deletedAt: '2026-12-12T00:10:00Z',
+    }, { version: 2, deletedAt: '2026-12-12T00:10:00Z', syncStatus: 'synced' });
+    assert.equal(captured, true);
+    const updatedUnresolved = await repository.listUnresolved('NOTE');
+    assert.equal(updatedUnresolved[0]?.remoteVersion, 2);
+
+    const deletedNote = { ...activeNote, id: 'note-del-404' };
+    await repository.upsert('NOTE', deletedNote.id, deletedNote, { version: 1, syncStatus: 'synced' });
+    await repository.commitMutation({
+      resourceType: 'NOTE',
+      resourceId: deletedNote.id,
+      value: { ...deletedNote, deletedAt: '2026-12-12T00:05:00Z' },
+      version: 1,
+      deletedAt: '2026-12-12T00:05:00Z',
+      mutation: {
+        clientMutationId: 'mut-note-del-404',
+        resourceType: 'NOTE',
+        resourceId: deletedNote.id,
+        mutationType: 'DELETE',
+        baseVersion: 1,
+        payload: { id: deletedNote.id },
+      },
+    });
+    await repository.claimPending(10);
+    await repository.settleMutation({
+      resourceType: 'NOTE',
+      resourceId: deletedNote.id,
+      clientMutationId: 'mut-note-del-404',
+      mutationType: 'DELETE',
+      status: 'error',
+      error: 'RESOURCE_NOT_FOUND',
+    });
+    const settledDeletedNote = await repository.read('NOTE', deletedNote.id);
+    assert.ok(settledDeletedNote?.deletedAt);
+    assert.equal(settledDeletedNote?.syncStatus, 'synced');
+    assert.equal((await repository.listUnresolved('NOTE')).some((m) => m.resourceId === deletedNote.id), false);
+
+    // 2. Deterministic clientMutationId replay after settlement must not overwrite synced SOURCE back to version 0 pending.
+    const syncedSource = { id: 'src-replay-1', subjectId: 'subj-4a', type: 'FILE', title: 'Doc.pdf', version: 1 };
+    await repository.commitMutation({
+      resourceType: 'SOURCE',
+      resourceId: syncedSource.id,
+      value: { ...syncedSource, version: 0 },
+      version: 0,
+      deletedAt: null,
+      mutation: {
+        clientMutationId: 'stable-src-create-1',
+        resourceType: 'SOURCE',
+        resourceId: syncedSource.id,
+        mutationType: 'CREATE',
+        baseVersion: 0,
+        payload: { id: syncedSource.id, subjectId: 'subj-4a', type: 'FILE', title: 'Doc.pdf' },
+      },
+    });
+    await repository.claimPending(10);
+    await repository.settleMutation({
+      resourceType: 'SOURCE',
+      resourceId: syncedSource.id,
+      clientMutationId: 'stable-src-create-1',
+      mutationType: 'CREATE',
+      status: 'applied',
+      remoteValue: syncedSource,
+      remoteVersion: 1,
+    });
+    const replayed = await repository.commitMutation({
+      resourceType: 'SOURCE',
+      resourceId: syncedSource.id,
+      value: { ...syncedSource, version: 0 },
+      version: 0,
+      deletedAt: null,
+      mutation: {
+        clientMutationId: 'stable-src-create-1',
+        resourceType: 'SOURCE',
+        resourceId: syncedSource.id,
+        mutationType: 'CREATE',
+        baseVersion: 0,
+        payload: { id: syncedSource.id, subjectId: 'subj-4a', type: 'FILE', title: 'Doc.pdf' },
+      },
+    });
+    assert.equal(replayed.version, 1);
+    assert.equal(replayed.syncStatus, 'synced');
+    assert.equal((await repository.read('SOURCE', syncedSource.id))?.version, 1);
+    assert.equal((await repository.read('SOURCE', syncedSource.id))?.syncStatus, 'synced');
+
+    // 3. Terminal CREATE rejections for KNOWLEDGE_BLOCK and NOTE tombstone and archive cleanly.
+    const badKb = { id: 'kb-bad-create', subjectId: 'subj-4a', title: 'Bad', content: 'Body' };
+    await repository.commitMutation({
+      resourceType: 'KNOWLEDGE_BLOCK',
+      resourceId: badKb.id,
+      value: badKb,
+      version: 0,
+      deletedAt: null,
+      mutation: {
+        clientMutationId: 'mut-kb-bad-create',
+        resourceType: 'KNOWLEDGE_BLOCK',
+        resourceId: badKb.id,
+        mutationType: 'CREATE',
+        baseVersion: 0,
+        payload: badKb,
+      },
+    });
+    const badNote = { id: 'note-bad-create', subjectId: 'subj-4a', noteKind: 'STANDALONE', title: 'Bad', contentMarkdown: '' };
+    await repository.commitMutation({
+      resourceType: 'NOTE',
+      resourceId: badNote.id,
+      value: badNote,
+      version: 0,
+      deletedAt: null,
+      mutation: {
+        clientMutationId: 'mut-note-bad-create',
+        resourceType: 'NOTE',
+        resourceId: badNote.id,
+        mutationType: 'CREATE',
+        baseVersion: 0,
+        payload: badNote,
+      },
+    });
+    await repository.claimPending(10);
+    await repository.settleMutation({
+      resourceType: 'KNOWLEDGE_BLOCK',
+      resourceId: badKb.id,
+      clientMutationId: 'mut-kb-bad-create',
+      mutationType: 'CREATE',
+      status: 'error',
+      error: 'VALIDATION_FAILED',
+      remoteValue: null,
+    });
+    await repository.settleMutation({
+      resourceType: 'NOTE',
+      resourceId: badNote.id,
+      clientMutationId: 'mut-note-bad-create',
+      mutationType: 'CREATE',
+      status: 'error',
+      error: 'VALIDATION_FAILED',
+      remoteValue: null,
+    });
+    assert.ok((await repository.read('KNOWLEDGE_BLOCK', badKb.id))?.deletedAt);
+    assert.equal((await repository.read('KNOWLEDGE_BLOCK', badKb.id))?.syncStatus, 'synced');
+    assert.deepEqual(await repository.listUnresolved('KNOWLEDGE_BLOCK'), []);
+    assert.ok((await repository.read('NOTE', badNote.id))?.deletedAt);
+    assert.equal((await repository.read('NOTE', badNote.id))?.syncStatus, 'synced');
+    assert.equal((await repository.listUnresolved('NOTE')).some((m) => m.resourceId === badNote.id), false);
+  } finally {
+    sqlite.close();
+  }
+});
