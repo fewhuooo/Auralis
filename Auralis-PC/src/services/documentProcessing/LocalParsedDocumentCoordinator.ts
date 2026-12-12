@@ -117,12 +117,21 @@ export class LocalParsedDocumentCoordinator {
     }
   }
 
+  private hasActiveForSource(localSourceId: string): boolean {
+    for (const sourceId of this.activeSourceIds.values()) {
+      if (sourceId === localSourceId) return true
+    }
+    return false
+  }
+
   async cancel(localSourceId: string): Promise<void> {
+    if (!this.hasActiveForSource(localSourceId)) return
     this.cancelled.add(localSourceId)
     this.abortControllersForSource(localSourceId)
   }
 
   async cancelAndWait(localSourceId: string): Promise<void> {
+    if (!this.hasActiveForSource(localSourceId)) return
     this.cancelled.add(localSourceId)
     this.abortControllersForSource(localSourceId)
     const matchingTasks: Promise<LocalParsedDocumentRecord>[] = []
@@ -133,6 +142,9 @@ export class LocalParsedDocumentCoordinator {
     }
     if (matchingTasks.length > 0) {
       await Promise.allSettled(matchingTasks)
+    }
+    if (!this.hasActiveForSource(localSourceId)) {
+      this.cancelled.delete(localSourceId)
     }
   }
 

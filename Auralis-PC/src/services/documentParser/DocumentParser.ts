@@ -59,6 +59,10 @@ export async function parseDocument(
   let totalNormalizedLineCount = 0
   let lastEmptyDiagnostic: ConstructorParameters<typeof OcrDocumentEmptyError>[0] | undefined
   const progress = async (event: DocumentParserProgress): Promise<void> => { await options.onProgress?.(event) }
+  const checkAborted = (): void => {
+    if (options.signal?.aborted) throw new Error('DOCUMENT_CANCELLED')
+  }
+  checkAborted()
 
   const emit = async (block: Omit<ParsedBlock, 'ordinal'>): Promise<void> => {
     const text = assertBoundedText(normalizeText(block.text), maxBlockChars)
@@ -69,10 +73,13 @@ export async function parseDocument(
   }
 
   const emitOcrPage = async (bitmap: Uint8Array | Blob, pageNumber: number, totalPages: number, ocr: OcrAdapter): Promise<void> => {
+    checkAborted()
     const imageBytes = byteCount(bitmap)
     attemptedOcr = true
     await progress({ type: 'before-recognize', pageNumber, totalPages, imageBytes })
+    checkAborted()
     const result = await ocr.recognizePage({ taskId, pageNumber, imageBytes: bitmap instanceof Uint8Array ? bitmap : new Uint8Array(await bitmap.arrayBuffer()) })
+    checkAborted()
     const rawLineCount = result.lines.length
     const timingMs = timingOf(result.timingMs)
     await progress({ type: 'after-recognize', pageNumber, totalPages, imageBytes, rawLineCount, timingMs })
@@ -112,7 +119,9 @@ export async function parseDocument(
     const ocr = input.ocr
     try {
       for (let pageNumber = 1; pageNumber <= pdf.pageCount; pageNumber += 1) {
+        checkAborted()
         const page = await pdf.readPage(pageNumber)
+        checkAborted()
         if (page.classification === 'text') {
           await emit({ kind: 'page', pageNumber, text: page.text })
           continue
@@ -129,8 +138,12 @@ export async function parseDocument(
     const pptx: PptxDocumentSource = input.pptx
     try {
       for (let slideNumber = 1; slideNumber <= pptx.slideCount; slideNumber += 1) {
+        checkAborted()
         const slide = await pptx.getSlide(slideNumber)
-        await emit({ kind: 'slide', pageNumber: slideNumber, text: await slide.getText() })
+        checkAborted()
+        const text = await slide.getText()
+        checkAborted()
+        await emit({ kind: 'slide', pageNumber: slideNumber, text })
       }
     } finally {
       await pptx.destroy?.()
@@ -148,9 +161,12 @@ export async function parseDocument(
   const office = new OfficeTextAdapter(input.office)
   try {
     await office.prepare(input.file, options.signal)
+    checkAborted()
     const extraction = await office.extractOrFallback()
+    checkAborted()
     if (extraction.outcome === 'extract') {
       for (const chunk of extraction.chunks) {
+        checkAborted()
         await emit({
           kind: 'slide',
           text: chunk.text,
@@ -161,7 +177,9 @@ export async function parseDocument(
     } else {
       const ocr = requireOcr(input.ocr)
       for (let pageNumber = 1; pageNumber <= office.pageCount; pageNumber += 1) {
-        const bitmap = await office.renderPageBitmap(pageNumber)
+        checkAborted()
+        const bitmap = await office.renderPageBitmap(pageNumber, options.signal)
+        checkAborted()
         await emitOcrPage(bitmap, pageNumber, office.pageCount, ocr)
       }
     }

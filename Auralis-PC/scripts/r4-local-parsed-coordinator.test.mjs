@@ -1303,13 +1303,15 @@ test('SourceJobScheduler: stale server revision rebinds an UPLOADING local recor
     }
     let bindCalls = 0
     let parserCalls = 0
+    let uploadedServerCacheId = null
     const scheduler = new SourceJobScheduler({
       repository: jobRepo,
       sourceApi: { async get() {
         return { id: 'source-stale', type: 'FILE', title: 'Stale.pdf', assetId: 'server-asset-stale',
           ingestionStatus: 'AWAITING_CLIENT', ingestionRevision: 'server-revision-new' }
       } },
-      upload: { async upload(id) {
+      upload: { async upload(id, receipt) {
+        uploadedServerCacheId = receipt?.cacheId ?? null
         await jobRepo.transition(id, 'SERVER_VALIDATING')
         await jobRepo.transition(id, 'SERVER_INDEXING')
         await jobRepo.transition(id, 'READY')
@@ -1335,9 +1337,11 @@ test('SourceJobScheduler: stale server revision rebinds an UPLOADING local recor
     assert.equal(result.status, 'READY')
     assert.equal(bindCalls, 1)
     assert.equal(parserCalls, 0)
+    assert.equal(uploadedServerCacheId, 'server-new-cache')
     const record = await parsedRepo.get('source-stale', 'local-revision-stale')
     assert.equal(record?.serverIngestionRevision, 'server-revision-new')
-    assert.equal(record?.serverCacheId, 'server-new-cache')
+    assert.equal(record?.serverCacheId, null)
+    assert.equal(record?.localCacheId, null)
     assert.equal(record?.phase, 'READY')
   } finally {
     sqlite.close()
@@ -1404,6 +1408,277 @@ test('LocalParsedDocumentCoordinator.cancel awaits active task, aborts packager,
     assert.equal(coordOutcome.status, 'fulfilled')
     assert.deepEqual(deletedLocalCaches, ['local-orphan-cache'])
     assert.equal(await parsedRepo.get('local-src-cancel', 'local-rev-cancel'), null)
+  } finally {
+    sqlite.close()
+  }
+})
+
+test('SourceJobScheduler supersedes READY local record on new ingestionRevision, handles bindLocalCache failure as CORRUPT fallback, pauses cleanly on upload network failure, and clears cache on READY', async () => {
+  const sha256 = 'a'.repeat(64)
+  const makeJobRepo = () => {
+    const jobs = new Map()
+    return {
+      async create(input) {
+        const job = { ...input, phase: 'QUEUED', attempt: 0, payloadCacheId: null, payloadReceipt: null, errorCode: null, errorDetail: null }
+        jobs.set(job.jobId, job)
+        return structuredClone(job)
+      },
+      async get(id) { return jobs.has(id) ? structuredClone(jobs.get(id)) : null },
+      async list() { return [...jobs.values()].map((j) => structuredClone(j)) },
+      async removeBySource() { return [] },
+      async remove() { return null },
+      async transition(id, phase, options = {}) {
+        const job = jobs.get(id)
+        job.phase = phase
+        Object.assign(job, options)
+        return structuredClone(job)
+      },
+    }
+  }
+
+  // 1. READY local record with old serverIngestionRevision -> SUPERSEDED + delete cache + standard fallback
+  {
+    const sqlite = await createTestSqlDatabase()
+    try {
+      const parsedRepo = new LocalParsedDocumentRepository('u-reingest', 'd-1', { sql: sqlite })
+      const localReceipt = validLocalReceipt({
+        cacheId: 'old-ready-cache', localSourceId: 'src-reingest',
+        localContentRevision: 'lrev-1', sourceAssetSha256: sha256,
+      })
+      const oldServerReceipt = validServerReceipt({ cacheId: 'old-srv-cache', sourceAssetSha256: sha256 })
+      await parsedRepo.create({
+        localSourceId: 'src-reingest', localContentRevision: 'lrev-1', localAssetId: 'asset-1',
+        sourceAssetSha256: sha256, parserId: 'test-parser', parserVersion: '1.0.0', normalizationVersion: '1.0.0',
+      })
+      await parsedRepo.updatePhase('src-reingest', 'lrev-1', 'EXTRACTING')
+      await parsedRepo.updatePhase('src-reingest', 'lrev-1', 'LOCAL_PARSED_READY', { localCacheId: localReceipt.cacheId, localReceipt })
+      await parsedRepo.updatePhase('src-reingest', 'lrev-1', 'WAITING_SERVER_REVISION')
+      await parsedRepo.bindServerRevision({
+        localSourceId: 'src-reingest', localContentRevision: 'lrev-1',
+        serverSourceId: 'src-reingest', serverIngestionRevision: 'rev-old', sourceAssetSha256: sha256,
+      })
+      await parsedRepo.updatePhase('src-reingest', 'lrev-1', 'REPACKAGING')
+      await parsedRepo.updatePhase('src-reingest', 'lrev-1', 'UPLOADING', { serverCacheId: oldServerReceipt.cacheId, serverReceipt: oldServerReceipt })
+      await parsedRepo.updatePhase('src-reingest', 'lrev-1', 'SERVER_VALIDATING')
+      await parsedRepo.updatePhase('src-reingest', 'lrev-1', 'SERVER_INDEXING')
+      await parsedRepo.updatePhase('src-reingest', 'lrev-1', 'READY')
+
+      const jobRepo = makeJobRepo()
+      const deletedLocalCaches = []
+      let bindCalls = 0
+      let parserCalls = 0
+      const scheduler = new SourceJobScheduler({
+        repository: jobRepo,
+        sourceApi: { async get() {
+          return { id: 'src-reingest', type: 'FILE', title: 'R.pdf', assetId: 'srv-asset-1', ingestionStatus: 'AWAITING_CLIENT', ingestionRevision: 'rev-new' }
+        } },
+        upload: { async upload(id) {
+          await jobRepo.transition(id, 'SERVER_VALIDATING')
+          await jobRepo.transition(id, 'SERVER_INDEXING')
+          await jobRepo.transition(id, 'READY')
+          return { status: 'ACCEPTED' }
+        } },
+        localDraftService: {
+          async getDraft() { return { localSourceId: 'src-reingest', localContentRevision: 'lrev-1', localAssetId: 'asset-1', title: 'R.pdf', state: 'SYNCED', serverIngestionRevision: 'rev-old' } },
+          async bindServerIngestionRevision() { return {} },
+        },
+        localParsedRepo: parsedRepo,
+        deleteLocalCache: async (cacheId) => { deletedLocalCaches.push(cacheId) },
+        bindLocalCache: async () => { bindCalls += 1; return oldServerReceipt },
+        expectedAssetSha256: async () => sha256,
+        downloadAsset: async () => ({ file: { name: 'R.pdf' } }),
+        hashFile: async () => sha256,
+        prepareInput: async () => {},
+        runJob: async (id) => {
+          parserCalls += 1
+          await jobRepo.transition(id, 'PACKAGING', { payloadCacheId: 'fb-cache', payloadReceipt: validServerReceipt({ cacheId: 'fb-cache', sourceAssetSha256: sha256 }) })
+        },
+      })
+
+      const result = await scheduler.schedule('src-reingest')
+      assert.equal(result.status, 'READY')
+      assert.equal(bindCalls, 0)
+      assert.equal(parserCalls, 1)
+      assert.deepEqual(deletedLocalCaches, ['old-ready-cache'])
+      const rec = await parsedRepo.get('src-reingest', 'lrev-1')
+      assert.equal(rec?.phase, 'SUPERSEDED')
+      assert.equal(rec?.localCacheId, null)
+    } finally {
+      sqlite.close()
+    }
+  }
+
+  // 2. Failing bindLocalCache -> CORRUPT + delete cache + standard fallback
+  {
+    const sqlite = await createTestSqlDatabase()
+    try {
+      const parsedRepo = new LocalParsedDocumentRepository('u-corrupt', 'd-1', { sql: sqlite })
+      const localReceipt = validLocalReceipt({
+        cacheId: 'bad-local-cache', localSourceId: 'src-corrupt',
+        localContentRevision: 'lrev-corrupt', sourceAssetSha256: sha256,
+      })
+      await parsedRepo.create({
+        localSourceId: 'src-corrupt', localContentRevision: 'lrev-corrupt', localAssetId: 'asset-2',
+        sourceAssetSha256: sha256, parserId: 'test-parser', parserVersion: '1.0.0', normalizationVersion: '1.0.0',
+      })
+      await parsedRepo.updatePhase('src-corrupt', 'lrev-corrupt', 'EXTRACTING')
+      await parsedRepo.updatePhase('src-corrupt', 'lrev-corrupt', 'LOCAL_PARSED_READY', { localCacheId: localReceipt.cacheId, localReceipt })
+
+      const jobRepo = makeJobRepo()
+      const deletedLocalCaches = []
+      let parserCalls = 0
+      const scheduler = new SourceJobScheduler({
+        repository: jobRepo,
+        sourceApi: { async get() {
+          return { id: 'src-corrupt', type: 'FILE', title: 'C.pdf', assetId: 'srv-asset-2', ingestionStatus: 'AWAITING_CLIENT', ingestionRevision: 'rev-c-1' }
+        } },
+        upload: { async upload(id) {
+          await jobRepo.transition(id, 'SERVER_VALIDATING')
+          await jobRepo.transition(id, 'SERVER_INDEXING')
+          await jobRepo.transition(id, 'READY')
+          return { status: 'ACCEPTED' }
+        } },
+        localDraftService: {
+          async getDraft() { return { localSourceId: 'src-corrupt', localContentRevision: 'lrev-corrupt', localAssetId: 'asset-2', title: 'C.pdf', state: 'DRAFT', serverIngestionRevision: null } },
+          async bindServerIngestionRevision() { return {} },
+        },
+        localParsedRepo: parsedRepo,
+        deleteLocalCache: async (cacheId) => { deletedLocalCaches.push(cacheId) },
+        bindLocalCache: async () => { throw new Error('LOCAL_CACHE_BIND_FAILED') },
+        expectedAssetSha256: async () => sha256,
+        downloadAsset: async () => ({ file: { name: 'C.pdf' } }),
+        hashFile: async () => sha256,
+        prepareInput: async () => {},
+        runJob: async (id) => {
+          parserCalls += 1
+          await jobRepo.transition(id, 'PACKAGING', { payloadCacheId: 'fb-cache-2', payloadReceipt: validServerReceipt({ cacheId: 'fb-cache-2', sourceAssetSha256: sha256 }) })
+        },
+      })
+
+      const result = await scheduler.schedule('src-corrupt')
+      assert.equal(result.status, 'READY')
+      assert.equal(parserCalls, 1)
+      assert.deepEqual(deletedLocalCaches, ['bad-local-cache'])
+      const rec = await parsedRepo.get('src-corrupt', 'lrev-corrupt')
+      assert.equal(rec?.phase, 'CORRUPT')
+      assert.equal(rec?.safeErrorCode, 'LOCAL_CACHE_BIND_FAILED')
+    } finally {
+      sqlite.close()
+    }
+  }
+
+  // 3. Fast-rebind upload network error returns PAUSED_NETWORK + 4. Success clears cache fields and deletes local cache
+  {
+    const sqlite = await createTestSqlDatabase()
+    try {
+      const parsedRepo = new LocalParsedDocumentRepository('u-fast-net', 'd-1', { sql: sqlite })
+      const localReceipt = validLocalReceipt({
+        cacheId: 'fast-local-cache', localSourceId: 'src-fast-net',
+        localContentRevision: 'lrev-fn', sourceAssetSha256: sha256,
+      })
+      const srvReceipt = validServerReceipt({ cacheId: 'fast-srv-cache', sourceAssetSha256: sha256 })
+      await parsedRepo.create({
+        localSourceId: 'src-fast-net', localContentRevision: 'lrev-fn', localAssetId: 'asset-3',
+        sourceAssetSha256: sha256, parserId: 'test-parser', parserVersion: '1.0.0', normalizationVersion: '1.0.0',
+      })
+      await parsedRepo.updatePhase('src-fast-net', 'lrev-fn', 'EXTRACTING')
+      await parsedRepo.updatePhase('src-fast-net', 'lrev-fn', 'LOCAL_PARSED_READY', { localCacheId: localReceipt.cacheId, localReceipt })
+
+      const jobRepo = makeJobRepo()
+      const deletedLocalCaches = []
+      let failUploadWithNetwork = true
+      const scheduler = new SourceJobScheduler({
+        repository: jobRepo,
+        sourceApi: { async get() {
+          return { id: 'src-fast-net', type: 'FILE', title: 'N.pdf', assetId: 'srv-asset-3', ingestionStatus: 'AWAITING_CLIENT', ingestionRevision: 'rev-fn-1' }
+        } },
+        upload: { async upload(id) {
+          if (failUploadWithNetwork) {
+            throw new Error('NETWORK_OFFLINE:timeout')
+          }
+          await jobRepo.transition(id, 'SERVER_VALIDATING')
+          await jobRepo.transition(id, 'SERVER_INDEXING')
+          await jobRepo.transition(id, 'READY')
+          return { status: 'ACCEPTED' }
+        } },
+        localDraftService: {
+          async getDraft() { return { localSourceId: 'src-fast-net', localContentRevision: 'lrev-fn', localAssetId: 'asset-3', title: 'N.pdf', state: 'DRAFT', serverIngestionRevision: null } },
+          async bindServerIngestionRevision() { return {} },
+        },
+        localParsedRepo: parsedRepo,
+        deleteLocalCache: async (cacheId) => { deletedLocalCaches.push(cacheId) },
+        bindLocalCache: async () => srvReceipt,
+        expectedAssetSha256: async () => sha256,
+        downloadAsset: async () => { throw new Error('SHOULD_NOT_DOWNLOAD') },
+        hashFile: async () => sha256,
+        prepareInput: async () => {},
+        runJob: async () => { throw new Error('SHOULD_NOT_PARSE') },
+      })
+
+      const paused = await scheduler.schedule('src-fast-net')
+      assert.equal(paused.status, 'PAUSED_NETWORK')
+      assert.equal((await jobRepo.get(paused.jobId))?.phase, 'PAUSED_NETWORK')
+      assert.equal((await parsedRepo.get('src-fast-net', 'lrev-fn'))?.phase, 'PAUSED_NETWORK')
+
+      // Transition paused job back to READY via retry
+      failUploadWithNetwork = false
+      const resumed = await scheduler.schedule('src-fast-net', { retryJobId: paused.jobId })
+      assert.equal(resumed.status, 'READY')
+      const readyRec = await parsedRepo.get('src-fast-net', 'lrev-fn')
+      assert.equal(readyRec?.phase, 'READY')
+      assert.equal(readyRec?.localCacheId, null)
+      assert.equal(readyRec?.localReceipt, null)
+      assert.equal(readyRec?.serverCacheId, null)
+      assert.equal(readyRec?.serverReceipt, null)
+      assert.deepEqual(deletedLocalCaches, ['fast-local-cache'])
+    } finally {
+      sqlite.close()
+    }
+  }
+})
+
+test('LocalParsedDocumentCoordinator.cancel and cancelAndWait when idle do not block subsequent coordinate()', async () => {
+  const sqlite = await createTestSqlDatabase()
+  try {
+    const parsedRepo = new LocalParsedDocumentRepository('u-idle-cancel', 'd-1', { sql: sqlite })
+    const sha256 = 'd'.repeat(64)
+    const coordinator = new LocalParsedDocumentCoordinator({
+      repository: parsedRepo,
+      readAssetBytes: async (localAssetId) => ({
+        receipt: { localAssetId, safeExtension: 'pdf', sizeBytes: 12, sha256 },
+        bytes: new TextEncoder().encode('%PDF-1.4 idle'),
+      }),
+      packager: {
+        async begin() { return 'pkg-idle' },
+        async append() {},
+        async finish() {
+          return validLocalReceipt({
+            cacheId: 'idle-cache-1',
+            localSourceId: 'idle-src-1',
+            localContentRevision: 'idle-rev-1',
+            sourceAssetSha256: sha256,
+          })
+        },
+      },
+      parserFactory: async () => async (sink) => {
+        await sink({ ordinal: 0, kind: 'paragraph', text: 'content after idle cancel' })
+      },
+    })
+
+    await coordinator.cancel('idle-src-1')
+    await coordinator.cancelAndWait('idle-src-1')
+
+    const record = await coordinator.coordinate({
+      localSourceId: 'idle-src-1',
+      localContentRevision: 'idle-rev-1',
+      localAssetId: 'idle-asset-1',
+      sourceAssetSha256: sha256,
+      originalName: 'idle.pdf',
+      mimeType: 'application/pdf',
+      sizeBytes: 12,
+      metadata: { parserId: 'test-parser', parserVersion: '1.0.0', normalizationVersion: '1.0.0' },
+    })
+    assert.equal(record.phase, 'WAITING_SERVER_REVISION')
   } finally {
     sqlite.close()
   }

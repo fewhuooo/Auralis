@@ -14,7 +14,7 @@ export interface BackgroundParserHostHandle {
   prepare(file: File, signal?: AbortSignal): Promise<void>
   extractChunks(): FileViewerDocumentChunk[]
   extractAnchors(): Promise<FileViewerDocumentAnchor[]>
-  renderPageBitmap(pageNumber: number): Promise<Blob>
+  renderPageBitmap(pageNumber: number, signal?: AbortSignal): Promise<Blob>
   getPageCount?(): number
   dispose(): void
 }
@@ -98,10 +98,11 @@ export class FileViewerParserBridge {
     return anchors
   }
 
-  async renderPageBitmap(pageNumber: number): Promise<Blob> {
+  async renderPageBitmap(pageNumber: number, signal?: AbortSignal): Promise<Blob> {
+    if (signal?.aborted) throw new Error('DOCUMENT_CANCELLED')
     if (!this.preparedFile) throw new OfficeParserError('prepare(file) must run before renderPageBitmap()')
     if (!Number.isInteger(pageNumber) || pageNumber < 1) throw new OfficeParserError('pageNumber must be positive')
-    return this.currentHost().renderPageBitmap(pageNumber)
+    return this.currentHost().renderPageBitmap(pageNumber, signal)
   }
 
   async extractOrFallback(): Promise<{
@@ -120,8 +121,9 @@ export class FileViewerParserBridge {
   }
 
   dispose(): void {
+    const host = typeof this.host === 'function' ? this.host() : this.host.value
     try {
-      this.currentHost().dispose()
+      host?.dispose()
     } finally {
       this.preparedFile = null
     }

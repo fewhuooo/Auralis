@@ -32,8 +32,10 @@ export class OfficeTextAdapter {
       : { outcome: 'bitmap-fallback', chunks: [], anchors: [] }
   }
 
-  renderPageBitmap(pageNumber: number): Promise<Uint8Array> {
-    return this.source.bridge.renderPageBitmap(pageNumber).then(async (bitmap) => {
+  renderPageBitmap(pageNumber: number, signal?: AbortSignal): Promise<Uint8Array> {
+    if (signal?.aborted) return Promise.reject(new Error('DOCUMENT_CANCELLED'))
+    return this.source.bridge.renderPageBitmap(pageNumber, signal).then(async (bitmap) => {
+      if (signal?.aborted) throw new Error('DOCUMENT_CANCELLED')
       if (bitmap instanceof Uint8Array) return bitmap
       return new Uint8Array(await bitmap.arrayBuffer())
     })

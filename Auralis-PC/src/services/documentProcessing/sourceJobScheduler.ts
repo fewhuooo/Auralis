@@ -8,7 +8,8 @@ import { ApiProblemError } from '../../api/httpError.ts'
 import type { SourceView } from '@/api/useSourceApi'
 import type { DocumentProcessingJob, CreateDocumentProcessingJobInput } from '@/types/documentProcessing'
 import { validatedDocumentCacheId } from './cacheSafety.ts'
-import { isNetworkFailure } from './checkpointPolicy.ts'
+import { errorCode, isNetworkFailure } from './checkpointPolicy.ts'
+import type { LocalParsedDocumentPhase } from '@/types/localParsedDocument'
 import type { LocalSourceDraftService } from '@/services/localSourceDraftService'
 import type { LocalParsedDocumentRepository } from '@/services/localParsedDocumentRepository'
 import type { LocalAssetRepository } from '@/services/localAssetRepository'
@@ -99,6 +100,13 @@ interface SourceScheduleOptions {
 }
 
 const TERMINAL_PHASES = new Set<DocumentProcessingJob['phase']>(['READY', 'FAILED_LOCAL', 'FAILED_SERVER'])
+const REBINDABLE_LOCAL_PHASES: ReadonlySet<LocalParsedDocumentPhase> = new Set([
+  'LOCAL_PARSED_READY',
+  'WAITING_SERVER_REVISION',
+  'REPACKAGING',
+  'UPLOADING',
+  'PAUSED_NETWORK',
+])
 const UPLOAD_PHASES = new Set<DocumentProcessingJob['phase']>(['PACKAGING', 'UPLOADING', 'SERVER_VALIDATING', 'SERVER_INDEXING'])
 const DOCUMENT_JOB_TRANSITIONS_LOCAL_FAILURES = new Set<DocumentProcessingJob['phase']>([
   'QUEUED', 'DOWNLOADING_SOURCE', 'EXTRACTING', 'OCR_RUNNING', 'PACKAGING', 'UPLOADING', 'SERVER_VALIDATING', 'SERVER_INDEXING', 'PAUSED_NETWORK',
@@ -518,6 +526,30 @@ export class SourceJobScheduler {
 
     if (
       localRecord
+      && localRecord.phase === 'READY'
+      && localRecord.serverIngestionRevision !== authoritativeIngestionRevision
+    ) {
+      const obsoleteCacheId = localRecord.localCacheId
+      await this.localParsedRepo!.updatePhase(
+        localRecord.localSourceId,
+        localRecord.localContentRevision,
+        'SUPERSEDED',
+        {
+          localCacheId: null,
+          localReceipt: null,
+          serverCacheId: null,
+          serverReceipt: null,
+        },
+      ).catch(() => undefined)
+      if (obsoleteCacheId) {
+        await this.deleteLocalCache?.(obsoleteCacheId).catch(() => undefined)
+      }
+      localRecord = null
+    }
+
+    if (
+      localRecord
+      && REBINDABLE_LOCAL_PHASES.has(localRecord.phase)
       && localRecord.localReceipt
       && isLocalCacheReceiptV1(localRecord.localReceipt)
       && !job.payloadReceipt
@@ -531,116 +563,163 @@ export class SourceJobScheduler {
       if (this.stopped) return STOPPED_RESULT
       if (this.discardedSources.has(sourceId)) return { status: 'SKIPPED', reason: 'SOURCE_DELETED' }
 
-      if (this.localDraftService) {
-        await this.localDraftService.bindServerIngestionRevision(localRecord.localSourceId, authoritativeIngestionRevision)
-      }
-      if (this.stopped) return STOPPED_RESULT
-
-      localRecord = await this.localParsedRepo!.bindServerRevision({
-        localSourceId: localRecord.localSourceId,
-        localContentRevision: localRecord.localContentRevision,
-        serverSourceId: authoritativeSourceId,
-        serverIngestionRevision: authoritativeIngestionRevision,
-        sourceAssetSha256: localRecord.sourceAssetSha256,
-      })
-
-      if (this.stopped) return STOPPED_RESULT
-      if (this.discardedSources.has(sourceId)) return { status: 'SKIPPED', reason: 'SOURCE_DELETED' }
-
-      localRecord = await this.localParsedRepo!.updatePhase(
-        localRecord.localSourceId,
-        localRecord.localContentRevision,
-        'REPACKAGING',
-      )
-      if (this.stopped) return STOPPED_RESULT
-
-      const serverCacheId = this.idFactory()
-      const bindReq = await this.localParsedRepo!.prepareBindRequest(
-        localRecord.localSourceId,
-        localRecord.localContentRevision,
-        {
-          serverCacheId,
-          jobId: job.jobId,
-        },
-      )
-      if (this.stopped) return STOPPED_RESULT
-      if (this.discardedSources.has(sourceId)) return { status: 'SKIPPED', reason: 'SOURCE_DELETED' }
-      if (this.cancelledJobs.has(job.jobId)) return await this.cancelledResult(job)
-
-      const bindFn = this.bindLocalCache ?? documentLocalCacheBind
-      const serverReceipt = await bindFn(bindReq)
-
-      if (this.stopped || this.discardedSources.has(sourceId) || this.cancelledJobs.has(job.jobId)) {
-        await this.cleanupDiscardedBoundCache(serverReceipt.cacheId)
-        if (this.stopped) return STOPPED_RESULT
-        return this.cancelledJobs.has(job.jobId)
-          ? await this.cancelledResult(job)
-          : { status: 'SKIPPED', reason: 'SOURCE_DELETED' }
-      }
-
-      job = await this.repository.transition(job.jobId, 'UPLOADING', {
-        payloadCacheId: serverReceipt.cacheId,
-        payloadReceipt: serverReceipt,
-        errorCode: null,
-        errorDetail: null,
-      })
-
-      if (this.stopped || this.discardedSources.has(sourceId)) {
-        await this.cleanupDiscardedBoundCache(serverReceipt.cacheId)
-        return this.stopped ? STOPPED_RESULT : { status: 'SKIPPED', reason: 'SOURCE_DELETED' }
-      }
-
-      localRecord = await this.localParsedRepo!.updatePhase(
-        localRecord.localSourceId,
-        localRecord.localContentRevision,
-        'UPLOADING',
-        {
-          serverCacheId: serverReceipt.cacheId,
-          serverReceipt,
-        },
-      )
-
-      if (this.stopped || this.discardedSources.has(sourceId)) {
-        await this.cleanupDiscardedBoundCache(serverReceipt.cacheId)
-        return this.stopped ? STOPPED_RESULT : { status: 'SKIPPED', reason: 'SOURCE_DELETED' }
-      }
-      if (this.cancelledJobs.has(job.jobId)) return await this.cancelledResult(job)
-
+      let boundServerReceipt: DocumentCacheReceipt | null = null
+      let preparedFastRebind = false
       try {
-        await this.upload.upload(job.jobId, serverReceipt, { sourceAssetSha256: serverReceipt.sourceAssetSha256 })
-      } catch (uploadError) {
+        if (this.localDraftService) {
+          await this.localDraftService.bindServerIngestionRevision(localRecord.localSourceId, authoritativeIngestionRevision)
+        }
         if (this.stopped) return STOPPED_RESULT
-        if (this.cancelledJobs.has(job.jobId) || isUploadCancelledError(uploadError)) {
+
+        localRecord = await this.localParsedRepo!.bindServerRevision({
+          localSourceId: localRecord.localSourceId,
+          localContentRevision: localRecord.localContentRevision,
+          serverSourceId: authoritativeSourceId,
+          serverIngestionRevision: authoritativeIngestionRevision,
+          sourceAssetSha256: localRecord.sourceAssetSha256,
+        })
+
+        if (this.stopped) return STOPPED_RESULT
+        if (this.discardedSources.has(sourceId)) return { status: 'SKIPPED', reason: 'SOURCE_DELETED' }
+
+        localRecord = await this.localParsedRepo!.updatePhase(
+          localRecord.localSourceId,
+          localRecord.localContentRevision,
+          'REPACKAGING',
+        )
+        if (this.stopped) return STOPPED_RESULT
+
+        const serverCacheId = this.idFactory()
+        const bindReq = await this.localParsedRepo!.prepareBindRequest(
+          localRecord.localSourceId,
+          localRecord.localContentRevision,
+          {
+            serverCacheId,
+            jobId: job.jobId,
+          },
+        )
+        if (this.stopped) return STOPPED_RESULT
+        if (this.discardedSources.has(sourceId)) return { status: 'SKIPPED', reason: 'SOURCE_DELETED' }
+        if (this.cancelledJobs.has(job.jobId)) return await this.cancelledResult(job)
+
+        const bindFn = this.bindLocalCache ?? documentLocalCacheBind
+        const serverReceipt = await bindFn(bindReq)
+        boundServerReceipt = serverReceipt
+
+        if (this.stopped || this.discardedSources.has(sourceId) || this.cancelledJobs.has(job.jobId)) {
+          await this.cleanupDiscardedBoundCache(serverReceipt.cacheId)
+          if (this.stopped) return STOPPED_RESULT
+          return this.cancelledJobs.has(job.jobId)
+            ? await this.cancelledResult(job)
+            : { status: 'SKIPPED', reason: 'SOURCE_DELETED' }
+        }
+
+        job = await this.repository.transition(job.jobId, 'UPLOADING', {
+          payloadCacheId: serverReceipt.cacheId,
+          payloadReceipt: serverReceipt,
+          errorCode: null,
+          errorDetail: null,
+        })
+
+        if (this.stopped || this.discardedSources.has(sourceId)) {
+          await this.cleanupDiscardedBoundCache(serverReceipt.cacheId)
+          return this.stopped ? STOPPED_RESULT : { status: 'SKIPPED', reason: 'SOURCE_DELETED' }
+        }
+
+        localRecord = await this.localParsedRepo!.updatePhase(
+          localRecord.localSourceId,
+          localRecord.localContentRevision,
+          'UPLOADING',
+          {
+            serverCacheId: serverReceipt.cacheId,
+            serverReceipt,
+          },
+        )
+
+        if (this.stopped || this.discardedSources.has(sourceId)) {
+          await this.cleanupDiscardedBoundCache(serverReceipt.cacheId)
+          return this.stopped ? STOPPED_RESULT : { status: 'SKIPPED', reason: 'SOURCE_DELETED' }
+        }
+        if (this.cancelledJobs.has(job.jobId)) return await this.cancelledResult(job)
+        preparedFastRebind = true
+      } catch (prepError) {
+        if (this.stopped) return STOPPED_RESULT
+        if (this.discardedSources.has(sourceId)) return { status: 'SKIPPED', reason: 'SOURCE_DELETED' }
+        if (this.cancelledJobs.has(job.jobId) || isUploadCancelledError(prepError)) {
           return await this.cancelledResult(job)
         }
-        if (isNetworkFailure(uploadError)) {
-          await this.localParsedRepo!.updatePhase(
-            localRecord.localSourceId,
-            localRecord.localContentRevision,
-            'PAUSED_NETWORK',
-            { safeErrorCode: 'NETWORK_OFFLINE', safeErrorDetail: 'Upload interrupted by a network failure' },
-          ).catch(() => undefined)
+        if (boundServerReceipt) {
+          await this.cleanupDiscardedBoundCache(boundServerReceipt.cacheId)
         }
-        throw uploadError
+        const staleLocalCacheId = localRecord.localCacheId
+        await this.localParsedRepo!.updatePhase(
+          localRecord.localSourceId,
+          localRecord.localContentRevision,
+          'CORRUPT',
+          {
+            localCacheId: null,
+            localReceipt: null,
+            serverCacheId: null,
+            serverReceipt: null,
+            safeErrorCode: errorCode(prepError),
+            safeErrorDetail: prepError instanceof Error ? prepError.message.slice(0, 240) : 'Local parsed cache rebind failed',
+          },
+        ).catch(() => undefined)
+        if (staleLocalCacheId) {
+          await this.deleteLocalCache?.(staleLocalCacheId).catch(() => undefined)
+        }
+        if (job.phase === 'UPLOADING') {
+          const resetJob = await this.repository.transition(job.jobId, 'QUEUED', {
+            payloadCacheId: null,
+            payloadReceipt: null,
+            errorCode: null,
+            errorDetail: null,
+          }).catch(() => null)
+          if (resetJob) job = resetJob
+        }
+        localRecord = null
       }
-      if (this.stopped) return STOPPED_RESULT
-      if (this.cancelledJobs.has(job.jobId)) return await this.cancelledResult(job)
 
-      const completed = await this.repository.get(job.jobId)
-      if (completed?.phase === 'READY') {
-        if (localRecord) {
-          await this.markLocalParsedReady(localRecord, authoritativeSourceId, authoritativeIngestionRevision)
-        }
+      if (preparedFastRebind && boundServerReceipt && localRecord) {
         try {
-          await this.cleanupDerivedCache(completed)
-        } catch (error) {
-          const current = await this.repository.get(job.jobId)
-          if (current) await this.markCleanupFailure(current, error)
+          await this.upload.upload(job.jobId, boundServerReceipt, { sourceAssetSha256: boundServerReceipt.sourceAssetSha256 })
+        } catch (uploadError) {
+          if (this.stopped) return STOPPED_RESULT
+          if (this.cancelledJobs.has(job.jobId) || isUploadCancelledError(uploadError)) {
+            return await this.cancelledResult(job)
+          }
+          if (isNetworkFailure(uploadError)) {
+            await this.localParsedRepo!.updatePhase(
+              localRecord.localSourceId,
+              localRecord.localContentRevision,
+              'PAUSED_NETWORK',
+              { safeErrorCode: 'NETWORK_OFFLINE', safeErrorDetail: 'Upload interrupted by a network failure' },
+            ).catch(() => undefined)
+            const pausedJob = await this.repository.get(job.jobId)
+            if (pausedJob && !TERMINAL_PHASES.has(pausedJob.phase)) {
+              await this.pauseJobForNetwork(pausedJob, 'Upload interrupted by a network failure')
+            }
+            return { status: 'PAUSED_NETWORK', jobId: job.jobId }
+          }
+          throw uploadError
         }
-        return { status: 'READY', jobId: job.jobId }
+        if (this.stopped) return STOPPED_RESULT
+        if (this.cancelledJobs.has(job.jobId)) return await this.cancelledResult(job)
+
+        const completed = await this.repository.get(job.jobId)
+        if (completed?.phase === 'READY') {
+          await this.markLocalParsedReady(localRecord, authoritativeSourceId, authoritativeIngestionRevision)
+          try {
+            await this.cleanupDerivedCache(completed)
+          } catch (error) {
+            const current = await this.repository.get(job.jobId)
+            if (current) await this.markCleanupFailure(current, error)
+          }
+          return { status: 'READY', jobId: job.jobId }
+        }
+        if (completed?.phase === 'PAUSED_NETWORK') return { status: 'PAUSED_NETWORK', jobId: job.jobId }
+        return { status: completed?.phase === 'FAILED_SERVER' ? 'FAILED_SERVER' : 'FAILED_LOCAL', jobId: job.jobId }
       }
-      if (completed?.phase === 'PAUSED_NETWORK') return { status: 'PAUSED_NETWORK', jobId: job.jobId }
-      return { status: completed?.phase === 'FAILED_SERVER' ? 'FAILED_SERVER' : 'FAILED_LOCAL', jobId: job.jobId }
     }
 
     let input: SourceInput | null = null
@@ -781,6 +860,7 @@ export class SourceJobScheduler {
     if (!record || record.phase === 'READY') return
     if (record.serverSourceId !== serverSourceId || record.serverIngestionRevision !== serverIngestionRevision) return
 
+    const oldLocalCacheId = record.localCacheId
     if (record.phase === 'REPACKAGING' || record.phase === 'PAUSED_NETWORK') {
       record = await this.localParsedRepo.updatePhase(record.localSourceId, record.localContentRevision, 'UPLOADING')
     }
@@ -791,7 +871,15 @@ export class SourceJobScheduler {
       record = await this.localParsedRepo.updatePhase(record.localSourceId, record.localContentRevision, 'SERVER_INDEXING')
     }
     if (record.phase === 'SERVER_INDEXING') {
-      await this.localParsedRepo.updatePhase(record.localSourceId, record.localContentRevision, 'READY')
+      await this.localParsedRepo.updatePhase(record.localSourceId, record.localContentRevision, 'READY', {
+        localCacheId: null,
+        localReceipt: null,
+        serverCacheId: null,
+        serverReceipt: null,
+      })
+      if (oldLocalCacheId) {
+        await this.deleteLocalCache?.(oldLocalCacheId).catch(() => undefined)
+      }
     }
   }
 

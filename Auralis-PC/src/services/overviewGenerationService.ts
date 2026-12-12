@@ -343,14 +343,16 @@ export class OverviewGenerationService {
 
   async resumePending(trigger: FileOverviewTrigger): Promise<OverviewRegenerationResult[]> {
     if (!autoOverviewEnabled.value || !this.listReadyFiles) return []
+    const startGeneration = this.cancellationGeneration
     let files: ReadyFile[]
     try { files = await this.listReadyFiles() } catch {
       console.warn('[OverviewGeneration] ready-file scan failed')
       return []
     }
+    if (this.cancellationGeneration !== startGeneration || !autoOverviewEnabled.value) return []
     const results: OverviewRegenerationResult[] = []
     for (const file of files) {
-      if (!autoOverviewEnabled.value) break
+      if (this.cancellationGeneration !== startGeneration || !autoOverviewEnabled.value) break
       try {
         results.push(await this.generateReadyFileOverview(file.sourceId, file.ingestionRevision, trigger))
       } catch (error) {

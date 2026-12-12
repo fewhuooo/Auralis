@@ -104,7 +104,7 @@ export interface OfficeExtractionSource {
 export interface OfficeParserBridgeSource {
   prepare(file: ParserFile, signal?: AbortSignal): Promise<void>
   extractOrFallback(): Promise<OfficeExtractionSource>
-  renderPageBitmap(pageNumber: number): Promise<Uint8Array | Blob>
+  renderPageBitmap(pageNumber: number, signal?: AbortSignal): Promise<Uint8Array | Blob>
   dispose(): void
 }
 

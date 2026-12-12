@@ -2546,3 +2546,56 @@ test('postOverviewSse parses real non-JSON error Response without body-already-r
     else delete globalThis.crypto
   }
 })
+
+test('resumePending stops processing remaining ready files when cancelAll() is called mid-flight', async (t) => {
+  setAutoOverviewEnabled(true)
+  t.after(() => setAutoOverviewEnabled(true))
+  const repository = new FakeOverviewRepository()
+  let resolveFirstStarted
+  const firstStarted = new Promise((resolve) => { resolveFirstStarted = resolve })
+  let releaseFirst
+  const firstGate = new Promise((resolve) => { releaseFirst = resolve })
+  const calls = []
+
+  const service = new OverviewGenerationService({
+    api: {
+      async generateSourceOverview(req) {
+        calls.push(req.sourceId)
+        if (req.sourceId === 'src-resume-1') {
+          resolveFirstStarted()
+          await firstGate
+        }
+        return response('ALL')
+      },
+      async generateSubjectOverview() {
+        return response('ALL')
+      },
+    },
+    repository,
+    sourceApi: {
+      async get(sourceId) {
+        return {
+          id: sourceId,
+          type: 'FILE',
+          ingestionStatus: 'READY',
+          ingestionRevision: `rev-${sourceId}`,
+        }
+      },
+    },
+    listReadyFiles: async () => [
+      { sourceId: 'src-resume-1', ingestionRevision: 'rev-src-resume-1' },
+      { sourceId: 'src-resume-2', ingestionRevision: 'rev-src-resume-2' },
+    ],
+    isFileGenerationEligible: async () => true,
+  })
+
+  const resumePromise = service.resumePending('RESUME_BOOTSTRAP')
+  await firstStarted
+  service.cancelAll()
+  releaseFirst()
+
+  const results = await resumePromise
+  assert.deepEqual(calls, ['src-resume-1'])
+  assert.equal(results.length, 1)
+  assert.equal(results[0].status, 'SKIPPED')
+})

@@ -45,8 +45,8 @@ import { useSyncStore } from '@/store/useSyncStore'
 import { attachOfflineResetRuntime } from '@/store/useSyncStore'
 import { useOverviewApi } from '@/api/useOverviewApi'
 import { OverviewGenerationService } from '@/services/overviewGenerationService'
-import type { FileOverviewRecord } from '@/types/overview'
-import type { FileOverviewTrigger } from '@/types/overview'
+import type { FileOverviewRecord, FileOverviewTrigger, OverviewApi, OverviewRequestContext } from '@/types/overview'
+import { uuidv7 } from '@/utils/uuid'
 import type { DocumentProcessingJob } from '@/types/documentProcessing'
 import type { DocumentParserInput, DocumentParserProgress } from '@/services/documentParser/types'
 
@@ -543,8 +543,18 @@ export class DocumentProcessingRuntime {
         completeParsedDocument: (sourceId: string, parsedDocumentId: string) =>
           useSourceApi.completeParsedDocument(sourceId, parsedDocumentId, currentScopeTicket()),
       }
+      const withOverviewScope = (context?: OverviewRequestContext): OverviewRequestContext =>
+        context
+          ? { ...context, scope: context.scope ?? currentScopeTicket() }
+          : { requestId: uuidv7(), scope: currentScopeTicket() }
+      const scopedOverviewApi: OverviewApi = {
+        generateSourceOverview: (request, context) =>
+          useOverviewApi.generateSourceOverview(request, withOverviewScope(context)),
+        generateSubjectOverview: (request, context) =>
+          useOverviewApi.generateSubjectOverview(request, withOverviewScope(context)),
+      }
       const overviewGeneration = new OverviewGenerationService({
-        api: useOverviewApi,
+        api: scopedOverviewApi,
         repository: overviewRepository,
         sourceApi: scopedSourceGet,
         listReadyFiles: async () => (await repository.list())
@@ -553,6 +563,7 @@ export class DocumentProcessingRuntime {
         isFileGenerationEligible: async (sourceId, ingestionRevision) => {
           const source = sourceStore.sources.find((item) => item.id === sourceId)
           if (!source || source.type !== 'FILE' || source.ingestionRevision !== ingestionRevision) return false
+          if (source.ingestionStatus === 'READY') return true
           const jobs = await repository.list()
           return jobs.some((job) => job.sourceId === sourceId && job.ingestionRevision === ingestionRevision && job.phase === 'READY')
         },
@@ -574,6 +585,7 @@ export class DocumentProcessingRuntime {
         getLocalFileGenerationRevision: async (sourceId) => {
           const source = sourceStore.sources.find((item) => item.id === sourceId)
           if (!source || source.type !== 'FILE' || !source.ingestionRevision) return null
+          if (source.ingestionStatus === 'READY') return source.ingestionRevision
           const jobs = await repository.list()
           return jobs.some((job) => job.sourceId === sourceId && job.ingestionRevision === source.ingestionRevision && job.phase === 'READY')
             ? source.ingestionRevision

@@ -1341,3 +1341,58 @@ test('LocalAssetSyncQueue treats SyncScopeChangedError and SessionDatabaseFrozen
     }
   }
 })
+
+test('LocalAssetSyncQueue treats LOCAL_ASSET_FILE_MISSING and LOCAL_ASSET_FILE_INVALID as terminal without scheduling retries', async () => {
+  for (const [index, errorCode] of ['LOCAL_ASSET_FILE_MISSING', 'LOCAL_ASSET_FILE_INVALID'].entries()) {
+    const sqlite = await createTestSqlDatabase()
+    let queue
+    try {
+      const userId = `user-term-${errorCode.toLowerCase()}`
+      const deviceId = 'dev-term-1'
+      const localRepo = new LocalRepository(userId, deviceId, { sql: sqlite })
+      const assetRepo = new LocalAssetRepository(userId, deviceId, { sql: sqlite })
+      const adapter = new InMemoryLocalAssetAdapter()
+      adapter.uploadAssetToRemote = async () => {
+        throw new Error(`${errorCode}: local bytes unreadable`)
+      }
+      const assetService = new LocalAssetService(assetRepo, { nativeAdapter: adapter })
+      const draftService = new LocalSourceDraftService(assetRepo, localRepo)
+
+      const localAssetId = `d3b07384-d113-4f4b-a2c3-00000000010${index + 1}`
+      const file = new File(['terminal byte failure'], `term-${index}.pdf`, { type: 'application/pdf' })
+      await assetService.importAsset({
+        localAssetId,
+        file,
+        originalName: file.name,
+        mimeType: file.type,
+        sizeBytes: file.size,
+      })
+      const job = await assetRepo.enqueueSyncJob(localAssetId)
+      queue = new LocalAssetSyncQueue({
+        assetRepository: assetRepo,
+        assetService,
+        draftService,
+        api: {
+          createUploadIntent: async () => ({
+            assetId: `srv-term-${index}`,
+            uploadUrl: 'https://storage.test/upload/term',
+            headers: {},
+            uploadStatus: 'UPLOADING',
+          }),
+          completeUpload: async () => { throw new Error('UNEXPECTED_COMPLETE') },
+        },
+      })
+
+      await queue.processQueue()
+
+      const currentJob = await assetRepo.getSyncJob(job.jobId)
+      assert.equal(currentJob?.safeErrorCode, errorCode)
+      assert.equal(currentJob?.nextRetryAt, null, `${errorCode} must not schedule retries`)
+      assert.equal(await assetRepo.getNextRetryAt(), null)
+    } finally {
+      queue?.dispose()
+      await releaseLocalAssetSyncQueueAndWait(`user-term-${errorCode.toLowerCase()}`, 'dev-term-1')
+      sqlite.close()
+    }
+  }
+})

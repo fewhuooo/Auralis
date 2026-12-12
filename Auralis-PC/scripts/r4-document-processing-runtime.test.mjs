@@ -1558,3 +1558,154 @@ test('DocumentProcessingRuntime stopForReset handles null sessionId, registers l
     await new Promise((resolve) => setImmediate(resolve))
   }
 })
+
+test('DocumentProcessingRuntime allows manual overview for synced READY FILE source without local job row, forwards active scopeTicket, and keeps listReadyFiles local-jobs-only', async (t) => {
+  const { e2ee } = await import('../src/api/e2ee.ts')
+  const { useOverviewApi } = await import('../src/api/useOverviewApi.ts')
+  const { useSourceApi } = await import('../src/api/useSourceApi.ts')
+  const { useDocumentProcessingStore } = await import('../src/store/useDocumentProcessingStore.ts')
+  const { pcSessionRuntimeManager } = await import('../src/services/sessionRuntime.ts')
+  const { setAutoOverviewEnabled } = await import('../src/services/desktopPreferences.ts')
+
+  const prevWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  const prevStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  const prevNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  const originalIsEnabled = e2ee.isEnabled
+  const originalInitialize = e2ee.initialize
+  const originalSourceGet = useSourceApi.get
+  const originalGenOverview = useOverviewApi.generateSourceOverview
+  const storageMap = new Map()
+  const listeners = new Map()
+
+  setActivePinia(createPinia())
+  const authStore = useAuthStore()
+  const sourceStore = useSourceStore()
+  const syncStore = useSyncStore()
+  const originalFlush = syncStore.flushBackground
+  const originalLoadSources = sourceStore.loadSources
+
+  t.after(() => {
+    setAutoOverviewEnabled(true)
+    e2ee.isEnabled = originalIsEnabled
+    e2ee.initialize = originalInitialize
+    useSourceApi.get = originalSourceGet
+    useOverviewApi.generateSourceOverview = originalGenOverview
+    syncStore.flushBackground = originalFlush
+    sourceStore.loadSources = originalLoadSources
+    authStore.clearSession()
+    if (prevWindow) Object.defineProperty(globalThis, 'window', prevWindow)
+    else delete globalThis.window
+    if (prevStorage) Object.defineProperty(globalThis, 'localStorage', prevStorage)
+    else delete globalThis.localStorage
+    if (prevNavigator) Object.defineProperty(globalThis, 'navigator', prevNavigator)
+    else delete globalThis.navigator
+  })
+
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (key) => storageMap.get(String(key)) ?? null,
+      setItem: (key, value) => storageMap.set(String(key), String(value)),
+      removeItem: (key) => storageMap.delete(String(key)),
+      clear: () => storageMap.clear(),
+      key: (index) => [...storageMap.keys()][index] ?? null,
+      get length() { return storageMap.size },
+    },
+  })
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    get: () => ({ onLine: false }),
+  })
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    value: {
+      __TAURI_INTERNALS__: { invoke: async () => undefined },
+      localStorage: globalThis.localStorage,
+      addEventListener(type, fn) {
+        const set = listeners.get(type) ?? new Set()
+        set.add(fn)
+        listeners.set(type, set)
+      },
+      removeEventListener(type, fn) {
+        listeners.get(type)?.delete(fn)
+      },
+      dispatchEvent() { return true },
+    },
+  })
+
+  const userId = `doc-rt-synced-${Date.now()}`
+  const serverDeviceId = `dev-rt-synced-${Date.now()}`
+  authStore.setSession({
+    user: { id: userId, email: 'doc-synced@example.test' },
+    tokens: { accessToken: 'tok-synced', refreshToken: 'ref-synced' },
+    sessionId: 'sess-synced-1',
+    serverDeviceId,
+  })
+  useDocumentProcessingStore()
+  e2ee.isEnabled = async () => true
+  e2ee.initialize = async () => true
+  syncStore.flushBackground = async () => undefined
+  sourceStore.loadSources = async () => undefined
+
+  const localRepo = await getLocalRepository(userId, serverDeviceId)
+  await localRepo.upsert('SUBJECT', 'subj-sync-1', { id: 'subj-sync-1', name: 'Synced Subject' }, { version: 1, syncStatus: 'synced' })
+  await localRepo.upsert('SOURCE', 'sync-ready-src', {
+    id: 'sync-ready-src', subjectId: 'subj-sync-1', type: 'FILE', title: 'Synced.pdf',
+    ingestionStatus: 'READY', ingestionRevision: 'rev-sync-1', version: 1,
+  }, { version: 1, syncStatus: 'synced' })
+  sourceStore.sources = [{
+    id: 'sync-ready-src',
+    subjectId: 'subj-sync-1',
+    type: 'FILE',
+    name: 'Synced.pdf',
+    filePath: '',
+    fileType: 'pdf',
+    fileSize: 1024,
+    catalogJson: '[]',
+    blockCount: 0,
+    ingestionStatus: 'READY',
+    ingestionRevision: 'rev-sync-1',
+    version: 1,
+    deletedAt: null,
+  }]
+
+  useSourceApi.get = async (sourceId) => ({
+    id: sourceId,
+    subjectId: 'subj-sync-1',
+    type: 'FILE',
+    title: 'Synced.pdf',
+    ingestionStatus: 'READY',
+    ingestionRevision: 'rev-sync-1',
+    version: 1,
+  })
+  const overviewScopes = []
+  useOverviewApi.generateSourceOverview = async (_req, context) => {
+    overviewScopes.push(context?.scope)
+    return {
+      schemaVersion: 2,
+      title: 'Synced Overview',
+      outlineMarkdown: '## 第一章\n- 小节',
+      summaryMarkdown: '已同步资料总结',
+    }
+  }
+
+  const rt = new DocumentProcessingRuntime({ sourceReconciliationMaxAttempts: 1, sourceReconciliationWaitMs: 0 })
+  try {
+    await rt.start()
+    const overviewGen = rt.getSnapshot()?.overviewGeneration
+    assert.ok(overviewGen)
+
+    setAutoOverviewEnabled(true)
+    const resumeResults = await overviewGen.resumePending('RESUME_BOOTSTRAP')
+    assert.deepEqual(resumeResults, [], 'listReadyFiles must stay scoped to local jobs only')
+    assert.equal(overviewScopes.length, 0)
+
+    const manual = await overviewGen.regenerateFileOverview('sync-ready-src', 'ALL')
+    assert.equal(manual.status, 'STARTED')
+    assert.equal(overviewScopes.length, 1)
+    assert.equal(overviewScopes[0], pcSessionRuntimeManager.getCurrentFor(userId, serverDeviceId, 'sess-synced-1')?.scopeTicket)
+  } finally {
+    rt.stop()
+    await new Promise((resolve) => setImmediate(resolve))
+  }
+})

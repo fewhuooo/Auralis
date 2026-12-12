@@ -250,3 +250,84 @@ test('parseDocument and FileViewerParserBridge strip NUL characters from extract
   await bridge.prepare({ name: 'notes.docx' })
   assert.deepEqual(bridge.extractChunks().map((chunk) => chunk.text), ['Part A'])
 })
+
+test('FileViewerParserBridge.dispose() is safe before prepare and when called twice', async () => {
+  const emptyBridge = new FileViewerParserBridge({ value: null })
+  assert.doesNotThrow(() => emptyBridge.dispose())
+
+  let disposeCalls = 0
+  const mountedBridge = new FileViewerParserBridge({
+    value: {
+      async prepare() {},
+      extractChunks() { return [] },
+      extractAnchors() { return [] },
+      async renderPageBitmap() { throw new Error('unused') },
+      dispose() { disposeCalls += 1 },
+    },
+  })
+  assert.doesNotThrow(() => mountedBridge.dispose())
+  assert.doesNotThrow(() => mountedBridge.dispose())
+  assert.equal(disposeCalls, 2)
+})
+
+test('parseDocument aborts promptly on options.signal with DOCUMENT_CANCELLED and forwards signal to renderPageBitmap', async () => {
+  const pdfController = new AbortController()
+  const pdfPagesRequested = []
+  await assert.rejects(
+    parseDocument(
+      {
+        file: { name: 'abort.pdf', type: 'application/pdf' },
+        pdf: {
+          pageCount: 2,
+          async getPage(pageNumber) {
+            pdfPagesRequested.push(pageNumber)
+            return {
+              async getText() { return `Page ${pageNumber}` },
+              async renderBitmap() { return new Uint8Array([1]) },
+              cleanup() {},
+            }
+          },
+        },
+      },
+      async () => {
+        pdfController.abort()
+      },
+      { signal: pdfController.signal },
+    ),
+    /DOCUMENT_CANCELLED/,
+  )
+  assert.deepEqual(pdfPagesRequested, [1])
+
+  const officeController = new AbortController()
+  const bitmapCalls = []
+  await assert.rejects(
+    parseDocument(
+      {
+        file: { name: 'scan.docx', type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' },
+        ocr: {
+          model: 'test-ocr',
+          async recognizePage() { return { lines: ['text'], timingMs: { det: 1, rec: 1, total: 2 } } },
+        },
+        office: {
+          pageCount: 2,
+          bridge: {
+            async prepare() {},
+            async extractOrFallback() { return { outcome: 'bitmap-fallback', chunks: [], anchors: [] } },
+            async renderPageBitmap(pageNumber, signal) {
+              bitmapCalls.push({ pageNumber, signal })
+              officeController.abort()
+              return new Uint8Array([1, 2, 3])
+            },
+            dispose() {},
+          },
+        },
+      },
+      async () => {},
+      { signal: officeController.signal },
+    ),
+    /DOCUMENT_CANCELLED/,
+  )
+  assert.equal(bitmapCalls.length, 1)
+  assert.equal(bitmapCalls[0].pageNumber, 1)
+  assert.equal(bitmapCalls[0].signal, officeController.signal)
+})
