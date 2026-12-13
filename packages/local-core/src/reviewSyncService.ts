@@ -3,6 +3,8 @@ import type { CoreLocalRepository } from './localRepository.ts'
 import { LocalReviewService } from './localReviewService.ts'
 import {
   ReviewRepository,
+  shouldSupersedeUnresolvedReviews,
+  supersedeUnresolvedEffectiveReviews,
   type LocalReviewCanonicalAnchor,
   type LocalReviewIntent,
   type LocalReviewRecord,
@@ -266,9 +268,9 @@ function mergeEffectiveReview(
   const index = current.findIndex(item => item.reviewId === incoming.reviewId)
   if (index < 0) return [...current, incoming]
   const existing = current[index]
-  // A frozen selection receipt may arrive after a later confirmation. Keep the
-  // resolved row while still accepting its command acknowledgement.
-  const keepExisting = !!existing.resolvedAt && !incoming.resolvedAt
+  // A frozen selection receipt may arrive after a later confirmation or local supersession.
+  const keepExisting = (!!existing.resolvedAt || existing.resolution === 'SUPERSEDED')
+    && !incoming.resolvedAt && !incoming.resolution
   const next = current.slice()
   next[index] = keepExisting ? existing : incoming
   return next
@@ -1028,18 +1030,29 @@ export class CoreReviewSyncService {
             || latestKb.version !== kbResource.version || latestKb.payload !== kbResource.payload
             || !latestIntent || latestIntent.status !== 'inflight'
             || stableJson(latestIntent.payload) !== stableJson(intent.payload)) return
+          const hasOtherUnresolved = await this.repository.hasOtherUnresolvedIntent(
+            tx, userId, deviceId, kbId, intent.clientCommandId,
+          )
           const currentVersion = currentRecord?.state?.version ?? 0
           const currentCanonical = Number(currentRecord?.state?.canonicalVersion ?? 0)
           const receiptVersion = response.state.version
           const previousAnchor = currentRecord?.canonicalAnchor ?? null
           const command = acknowledgedCommand(response, intent)
+          const intentReviewId = typeof intent.payload.reviewId === 'string' && intent.payload.reviewId
+            ? intent.payload.reviewId
+            : null
+          const supersedes = shouldSupersedeUnresolvedReviews(response.action, intentReviewId)
+          const excludeReviewId = response.effectiveReview?.reviewId ?? intentReviewId
+          const baseAnchorReviews = supersedes
+            ? supersedeUnresolvedEffectiveReviews(previousAnchor?.effectiveReviews ?? [], excludeReviewId)
+            : (previousAnchor?.effectiveReviews ?? [])
           const canonicalAnchor: LocalReviewCanonicalAnchor = {
             knowledgeBlockVersion: response.knowledgeBlockVersion,
             subjectId,
             contentHash: String(intent.payload.contentHash),
             state: canonicalState(response.state),
             commands: mergeCommandHistory(previousAnchor?.commands ?? [], command),
-            effectiveReviews: mergeEffectiveReview(previousAnchor?.effectiveReviews ?? [], response.effectiveReview),
+            effectiveReviews: mergeEffectiveReview(baseAnchorReviews, response.effectiveReview),
           }
           if (response.knowledgeBlockVersion !== history.knowledgeBlockVersion
             && !sameRemoteAnchor(canonicalAnchor, history, subjectId, actualHash)) {
@@ -1047,8 +1060,18 @@ export class CoreReviewSyncService {
             conflict = true
             return
           }
+          const priorAnchorReviewIds = new Set((previousAnchor?.effectiveReviews ?? []).map(item => item.reviewId))
+          const baseCurrentReviews = supersedes
+            ? supersedeUnresolvedEffectiveReviews(
+              currentRecord?.effectiveReviews ?? [],
+              excludeReviewId,
+              hasOtherUnresolved ? priorAnchorReviewIds : undefined,
+            )
+            : (currentRecord?.effectiveReviews ?? [])
           const state: LifecycleStateView = {
-            ...(currentRecord?.state && currentVersion > receiptVersion ? currentRecord.state : response.state),
+            ...(currentRecord?.state && (currentVersion > receiptVersion || hasOtherUnresolved)
+              ? currentRecord.state
+              : response.state),
             knowledgeBlockVersion: kbResource.version,
             canonicalVersion: Math.max(currentCanonical, receiptVersion),
           }
@@ -1060,7 +1083,7 @@ export class CoreReviewSyncService {
             contentHash: String(intent.payload.contentHash),
             state,
             history: mergeCommandHistory(currentRecord?.history ?? [], command),
-            effectiveReviews: mergeEffectiveReview(currentRecord?.effectiveReviews ?? [], response.effectiveReview),
+            effectiveReviews: mergeEffectiveReview(baseCurrentReviews, response.effectiveReview),
             historyImported: true,
             canonicalAnchor,
             isPresenceMarker: false,
@@ -1073,8 +1096,20 @@ export class CoreReviewSyncService {
         else return { synced, conflict, protocolBlocked: false, needsCoreSync: false }
       } catch (error) {
         if (!isScopeCurrent(scope) || isScopeChangedError(error)) throw new SyncScopeChangedError()
-        if (classifyStatus(error) === 401) throw error
-        if (classifyStatus(error) === 409 || (error instanceof Error && /409|RESOURCE_VERSION_CONFLICT/.test(error.message))) {
+        const status = classifyStatus(error)
+        const errorCode = extractApiErrorInfo(error).code
+        if (status === 401) throw error
+        if (status === 404 || errorCode === 'RESOURCE_NOT_FOUND' || errorCode === 'RESOURCE_DELETED') {
+          return { synced, conflict: false, protocolBlocked: false, needsCoreSync: true }
+        }
+        const occurredAtMs = typeof intent.payload.occurredAt === 'string'
+          ? Date.parse(intent.payload.occurredAt)
+          : Number.NaN
+        const isFutureClockSkew = Number.isFinite(occurredAtMs) && occurredAtMs > Date.now()
+        const isTerminalConflict = status === 409
+          || (error instanceof Error && /409|RESOURCE_VERSION_CONFLICT/.test(error.message))
+          || ((status === 400 || status === 422) && !isFutureClockSkew)
+        if (isTerminalConflict) {
           let conflict = false
           await this.repository.executeAtomicReviewCommit(userId, deviceId, kbId, async (tx) => {
             const latest = await this.repository.getIntent(tx, userId, deviceId, intent.clientCommandId)

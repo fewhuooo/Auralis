@@ -1315,3 +1315,58 @@ test('Commit 4A: Base64URL SyncCursor ordering, strict offline status check, and
     unsub3();
   }
 });
+
+test('Commit 4B: RealtimeController ignores local clock skew on expiresAt, syncs after start() during reconnect backoff, and absorbs async requestSync errors', async () => {
+  MockWebSocket.reset();
+  const syncArgs = [];
+  let attempt = 0;
+
+  const controller = new RealtimeController({
+    getServerDeviceId: () => 'dev-clock-skew',
+    requestTicket: async () => {
+      attempt += 1;
+      return {
+        ticket: `ticket-skew-${attempt}`,
+        // Past timestamp relative to skewed client clock; server still validates real TTL.
+        expiresAt: new Date(Date.now() - 60_000).toISOString(),
+        websocketUrl: `/ws/events?ticket=ticket-skew-${attempt}`,
+      };
+    },
+    getRuntimeConfig: () => ({
+      apiBaseUrl: 'https://api.auralis.test',
+      websocketBaseUrl: 'wss://api.auralis.test',
+      isTauri: false,
+    }),
+    websocketFactory: (url) => new MockWebSocket(url),
+    maxRetryDelayMs: 200,
+    requestSync: async (ev) => {
+      syncArgs.push(ev);
+      throw new Error('async sync boom');
+    },
+  });
+
+  controller.start();
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(MockWebSocket.instances.length, 1);
+  const firstWs = MockWebSocket.instances[0];
+  firstWs.simulateOpen();
+  assert.equal(controller.getStatus(), 'connected');
+
+  // Drop socket to enter reconnect backoff, then wake early via controller.start().
+  firstWs.simulateClose(1006, 'drop');
+  assert.equal(controller.getStatus(), 'reconnecting');
+
+  controller.start();
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(MockWebSocket.instances.length, 2);
+  const secondWs = MockWebSocket.instances[1];
+  secondWs.simulateOpen();
+  secondWs.simulateMessage({ type: 'SYNC_CHANGED', resourceType: 'TASK', resourceId: 't-skew', cursor: 5 });
+  await new Promise((r) => setTimeout(r, 15));
+
+  assert.equal(controller.getStatus(), 'connected');
+  assert.equal(syncArgs.length, 2);
+  assert.equal(syncArgs[0], undefined, 'start() during reconnect backoff must still issue catch-up sync(undefined) on open');
+  assert.equal(syncArgs[1]?.resourceId, 't-skew');
+  controller.stop();
+});

@@ -3,6 +3,7 @@ import {
   FocusSessionSyncService,
   SessionRuntimeManager,
   UserSessionRuntime,
+  resetOverviewScopeLifecycle,
   type LocalSqlDatabase,
   type SessionDisposeReason,
   type SessionRuntimeExtension,
@@ -116,6 +117,14 @@ export class PcSessionRuntime extends UserSessionRuntime<
       beforeFreeze: async () => {
         await withLocalAssetLifecycleLock(identity.userId, identity.serverDeviceId, async () => undefined)
           .catch(() => undefined)
+      },
+    })
+    this.registerExtension({
+      name: 'overview-scope-lifecycle-reset',
+      stop: (reason) => {
+        if (reason === 'auth-change') {
+          resetOverviewScopeLifecycle(identity.userId, identity.serverDeviceId)
+        }
       },
     })
   }

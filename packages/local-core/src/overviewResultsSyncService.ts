@@ -428,8 +428,13 @@ export class CoreOverviewResultsSyncService {
   ): Promise<void> {
     const revision = source.ingestionRevision
     if (!revision) return
-    const fenceToken = this.repository.captureScopeFenceToken('FILE', source.id)
-    if (!this.repository.isScopeFenceTokenCurrent(fenceToken)) return
+    let fenceToken = this.repository.captureScopeFenceToken('FILE', source.id)
+    if (!this.repository.isScopeFenceTokenCurrent(fenceToken)) {
+      if (!options.isSourceCurrent || !(await this.isSourceCurrent(source, options))) return
+      if (!this.repository.reactivateRestoredScope('FILE', source.id)) return
+      fenceToken = this.repository.captureScopeFenceToken('FILE', source.id)
+      if (!this.repository.isScopeFenceTokenCurrent(fenceToken)) return
+    }
     let intents = (await this.repository.listOverviewOutbox()).filter(item => item.scopeType === 'FILE'
       && item.scopeId === source.id && item.revisionKey === revision && item.state !== 'STALE' && !isOverviewGenerationEditConflict(item))
     const stored = await this.repository.getFileOverview(source.id, revision)
@@ -617,8 +622,13 @@ export class CoreOverviewResultsSyncService {
     reportTransportError: (error: unknown) => void,
   ): Promise<void> {
     if (subjectSources.length > 100) return
-    const fenceToken = this.repository.captureScopeFenceToken('SUBJECT', subjectId)
-    if (!this.repository.isScopeFenceTokenCurrent(fenceToken)) return
+    let fenceToken = this.repository.captureScopeFenceToken('SUBJECT', subjectId)
+    if (!this.repository.isScopeFenceTokenCurrent(fenceToken)) {
+      if (!options.isSubjectCurrent || !(await this.isSubjectCurrent(subjectId, options))) return
+      if (!this.repository.reactivateRestoredScope('SUBJECT', subjectId)) return
+      fenceToken = this.repository.captureScopeFenceToken('SUBJECT', subjectId)
+      if (!this.repository.isScopeFenceTokenCurrent(fenceToken)) return
+    }
     let intents = (await this.repository.listOverviewOutbox()).filter(item => item.scopeType === 'SUBJECT'
       && item.scopeId === subjectId && item.revisionKey === 'subject-v1' && item.state !== 'STALE' && !isOverviewGenerationEditConflict(item))
     let state = await this.repository.getOverviewSyncState('SUBJECT', subjectId, 'subject-v1')

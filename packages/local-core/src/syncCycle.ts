@@ -120,7 +120,7 @@ function changeValue(change: SyncChange, current: LocalEntity<unknown> | null): 
   return change.payload ?? current?.value ?? {}
 }
 
-export function latestChangesByResource(changes: SyncChange[]): SyncChange[] {
+function latestChangesByResource(changes: SyncChange[]): SyncChange[] {
   const latest = new Map<string, SyncChange>()
   for (const change of changes) latest.set(resourceKey(change.resourceType, change.resourceId), change)
   return [...latest.values()]
@@ -317,7 +317,8 @@ export async function runSyncCycle(input: SyncCycleInput): Promise<SyncCycleResu
             ? Boolean(input.repository.resolveRejectedSourceMutation)
             : Boolean(input.repository.resolveRejectedTaskMutation)
         const skipSnapshotForNotFound = isNotFoundOrDeleted
-          && !(claimedMutation.resourceType === 'SOURCE' && claimedMutation.mutationType === 'UPDATE')
+          && !((claimedMutation.resourceType === 'SOURCE' || claimedMutation.resourceType === 'TASK')
+            && claimedMutation.mutationType === 'UPDATE')
         if (!skipSnapshotForNotFound && canResolveFromSnapshot) {
           const [currentRow, unresolvedForResource] = await Promise.all([
             input.repository.read(claimedMutation.resourceType, claimedMutation.resourceId),
@@ -363,6 +364,10 @@ export async function runSyncCycle(input: SyncCycleInput): Promise<SyncCycleResu
                 })
             checkCurrent()
             if (reconciled) {
+              if (claimedMutation.resourceType === 'TASK' && result.decision === 'REJECTED'
+                && snapshotResource && snapshotResource.deletedAt === null) {
+                rejectedTaskIds.add(claimedMutation.resourceId)
+              }
               ordinarySettled += 1
               await input.repository.replaceSnapshotPreservingPending(items)
               checkCurrent()
@@ -381,6 +386,8 @@ export async function runSyncCycle(input: SyncCycleInput): Promise<SyncCycleResu
       if (result.decision === 'APPLIED' || result.resourceType === 'TASK'
         || (result.resourceType === 'SOURCE' && (result.decision === 'REJECTED' || result.decision === 'CONFLICT'))
         || (result.resourceType === 'SUBJECT' && (result.decision === 'REJECTED' || result.decision === 'CONFLICT') && claimedMutation.mutationType !== 'DELETE')
+        || (result.resourceType === 'KNOWLEDGE_BLOCK' && claimedMutation.mutationType === 'CREATE'
+          && (result.decision === 'REJECTED' || result.decision === 'CONFLICT'))
         || ((result.resourceType === 'KNOWLEDGE_BLOCK' || result.resourceType === 'NOTE')
           && (claimedMutation.mutationType === 'UPDATE' || claimedMutation.mutationType === 'DELETE'))
         || (result.resourceType === 'NOTE' && claimedMutation.mutationType === 'CREATE')) {

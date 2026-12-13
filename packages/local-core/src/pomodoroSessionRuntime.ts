@@ -100,7 +100,9 @@ export function pausePomodoro(runtime: PomodoroRuntimeState, nowMs: number): Pom
 }
 
 export function resumePomodoro(runtime: PomodoroRuntimeState, nowMs: number): PomodoroRuntimeState {
-  if (runtime.runStartedAtMs !== null) return runtime
+  if (runtime.runStartedAtMs !== null || (runtime.phase === 'focus' && runtime.activeSession === null)) {
+    return runtime
+  }
   return { ...runtime, runStartedAtMs: nowMs }
 }
 

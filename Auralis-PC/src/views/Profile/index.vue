@@ -761,6 +761,7 @@ import {
   type CanonicalAiProvider,
 } from '@/api/aiClient'
 import { SyncOfflineError, useSyncStore } from '@/store/useSyncStore'
+import { isOfflineTransportFailure } from '@/services/localCore'
 import { autoOverviewEnabled, autoSyncEnabled, setAutoOverviewEnabled, setAutoSyncEnabled } from '@/services/desktopPreferences'
 import { useSettingsStore } from '@/store/useSettingsStore'
 import { locale, localeOptions, setLocale, t, type Message } from '@/i18n'
@@ -1553,7 +1554,9 @@ const handleSyncNow = async () => {
   } catch (e: unknown) {
     if (authStore.loginGeneration !== generation || e instanceof SyncScopeChangedError) return
     syncButtonMessage.value = profileMessages.syncFailedButton
-    const message = e instanceof SyncOfflineError ? profileMessages.syncOfflineDescription : profileMessages.syncFailedDescription
+    const isOffline = e instanceof SyncOfflineError
+      || (typeof navigator !== 'undefined' && navigator.onLine === false && isOfflineTransportFailure(e))
+    const message = isOffline ? profileMessages.syncOfflineDescription : profileMessages.syncFailedDescription
     ElNotification({ title: t(profileMessages.syncFailed), message: t(message), type: 'error', duration: 3000 })
   } finally {
     if (isComponentMounted && authStore.loginGeneration === generation) {

@@ -38,7 +38,7 @@ interface FocusSyncFlight<T> {
   promise: Promise<T>
 }
 
-export function toRemoteFocusSessionItem(
+function toRemoteFocusSessionItem(
   view: FocusSessionApiItem | null | undefined,
 ): RemoteFocusSessionItem | null {
   if (!view || typeof view !== 'object') return null

@@ -1556,3 +1556,16 @@ test('FocusSessionRepository.hasPendingTaskDependency and FocusSessionSyncServic
     sqlite.close()
   }
 })
+
+test('Commit 4B: resumePomodoro refuses to run focus phase when activeSession is null', () => {
+  assert.ok(runtimeModule)
+  const { createPomodoroRuntime, resumePomodoro } = runtimeModule
+  const idleFocus = createPomodoroRuntime()
+  assert.equal(idleFocus.phase, 'focus')
+  assert.equal(idleFocus.activeSession, null)
+  assert.equal(idleFocus.runStartedAtMs, null)
+
+  const afterResume = resumePomodoro(idleFocus, 1_700_000_000_000)
+  assert.equal(afterResume.runStartedAtMs, null)
+  assert.deepEqual(afterResume, idleFocus)
+})

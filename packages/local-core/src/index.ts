@@ -175,17 +175,14 @@ export {
 } from './localRepository.ts'
 export {
   fetchPaginatedSnapshot,
-  normalizeSyncChange,
   normalizeSyncPullResponse,
   normalizeSyncPushResponse,
   normalizeSyncSnapshotPageResponse,
-  SYNC_RESOURCE_TYPE_ORDER,
   toSyncMutationRequest,
 } from './syncSnapshot.ts'
 export type { SyncCycleInput, SyncCycleResult } from './syncCycle.ts'
 export {
   applyPullPage,
-  latestChangesByResource,
   runSyncCycle,
 } from './syncCycle.ts'
 export type {
@@ -223,7 +220,6 @@ export type {
 } from './focusSessionSyncService.ts'
 export {
   FocusSessionSyncService,
-  toRemoteFocusSessionItem,
 } from './focusSessionSyncService.ts'
 export type {
   FileFingerprintInput,
@@ -329,7 +325,6 @@ export type {
 export {
   ALL_SYNC_CHANNELS,
   createInitialChannelStatuses,
-  SYNC_ERROR_PRIORITY_ORDER,
   SyncCoordinator,
   SyncOfflineError,
 } from './syncCoordinator.ts'

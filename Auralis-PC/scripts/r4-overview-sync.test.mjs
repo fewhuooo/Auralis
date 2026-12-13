@@ -1586,3 +1586,158 @@ test('OverviewResultsSyncService keeps 429/401/AuthenticationRequiredError retry
     }
   }
 })
+
+test('Commit 4B: overview fence handles DELETED without leaking Symbol, emits onCacheUpdated after commit, ignores stale input conflicts, and reactivates restored scopes', async () => {
+  // 1. Deleted scope fence returns false instead of leaking raw Symbol; resolveConflict surfaces OVERVIEW_SCOPE_CHANGED.
+  {
+    const sql = await createTestSqlDatabase()
+    try {
+      const cacheUpdates = []
+      const repository = new OverviewRepository('u-fence', 'd-fence', {
+        sql,
+        onCacheUpdated: (detail) => cacheUpdates.push(detail),
+      })
+      const saved = await repository.saveFileOverviewPart({
+        sourceId: 'file-del',
+        ingestionRevision: 'rev-del',
+        mode: 'ALL',
+        response: { schemaVersion: 2, title: 'To Delete', outlineMarkdown, summaryMarkdown },
+      })
+      const [intent] = await repository.listOverviewOutbox()
+      assert.ok(intent)
+
+      const delTicket = repository.beginScopeDeletion('FILE', 'file-del')
+      repository.completeScopeDeletion(delTicket)
+
+      const remoteRec = record('FILE', 'file-del', 'rev-del', 'Remote')
+      const remoteState = {
+        scopeType: 'FILE',
+        scopeId: 'file-del',
+        revisionKey: 'rev-del',
+        version: 1,
+        outlineVersion: 1,
+        summaryVersion: 1,
+        outlineSourceManifest: null,
+        summarySourceManifest: null,
+        outlineInputFingerprint: null,
+        summaryInputFingerprint: null,
+        updatedAt: '2026-09-30T10:02:00.000Z',
+      }
+      assert.equal(await repository.completeOverviewIntent(intent.clientWriteId, remoteRec, remoteState), false)
+      assert.equal(await repository.useRemoteOverview(remoteRec, remoteState), false)
+      assert.equal(await repository.clearOverviewSyncState('FILE', 'file-del', 'rev-del'), false)
+
+      repository.reactivateRestoredScope('FILE', 'file-del')
+      await repository.setOverviewIntentState(intent.clientWriteId, 'CONFLICT', 'OVERVIEW_VERSION_CONFLICT')
+      assert.ok(cacheUpdates.some((d) => d.scopeId === 'file-del'), 'CONFLICT transition must emit cache update')
+
+      // Delete immediately after capture in resolveConflict path throws Error('OVERVIEW_SCOPE_CHANGED'), not Symbol.
+      const api = fakeApi({
+        getFile: async () => {
+          const t = repository.beginScopeDeletion('FILE', 'file-del')
+          repository.completeScopeDeletion(t)
+          return fileView('file-del', 'rev-del')
+        },
+      })
+      await assert.rejects(
+        () => service(repository, api).resolveConflict('FILE', 'file-del', 'rev-del', 'REMOTE', options([source('file-del', 'rev-del')])),
+        (err) => err instanceof Error && err.message === 'OVERVIEW_SCOPE_CHANGED',
+      )
+      assert.equal(saved.scopeId, 'file-del')
+    } finally {
+      sql.close()
+    }
+  }
+
+  // 2. completeOverviewIntent emits onCacheUpdated after DB commit, and regenerating Subject after OVERVIEW_INPUT_CHANGED stays PREPARED.
+  {
+    const sql = await createTestSqlDatabase()
+    try {
+      const updates = []
+      let committedInDbWhenNotified = false
+      const repository = new OverviewRepository('u-events', 'd-events', {
+        sql,
+        onCacheUpdated: async (detail) => {
+          updates.push(detail)
+          if (detail.scopeType === 'SUBJECT') {
+            const state = await repository.getOverviewSyncState('SUBJECT', 'subject-ev', 'subject-v1')
+            if (state?.version === 3) committedInDbWhenNotified = true
+          }
+        },
+      })
+      await repository.saveSubjectOverviewPart({
+        subjectId: 'subject-ev',
+        mode: 'ALL',
+        inputFingerprint: 'fp-1',
+        response: { schemaVersion: 2, title: 'S1', outlineMarkdown, summaryMarkdown },
+      })
+      const [firstIntent] = await repository.listOverviewOutbox()
+      await repository.setOverviewIntentState(firstIntent.clientWriteId, 'CONFLICT', 'OVERVIEW_INPUT_CHANGED')
+
+      await repository.saveSubjectOverviewPart({
+        subjectId: 'subject-ev',
+        mode: 'ALL',
+        inputFingerprint: 'fp-2',
+        response: { schemaVersion: 2, title: 'S2', outlineMarkdown, summaryMarkdown },
+      })
+      const latestIntent = (await repository.listOverviewOutbox()).find((i) => i.clientWriteId !== firstIntent.clientWriteId)
+      assert.equal(latestIntent?.state, 'PREPARED', 'regenerating after OVERVIEW_INPUT_CHANGED must produce syncable PREPARED intent')
+
+      const completed = await repository.completeOverviewIntent(
+        latestIntent.clientWriteId,
+        record('SUBJECT', 'subject-ev', 'subject-v1', 'S2'),
+        {
+          scopeType: 'SUBJECT',
+          scopeId: 'subject-ev',
+          revisionKey: 'subject-v1',
+          version: 3,
+          outlineVersion: 3,
+          summaryVersion: 3,
+          outlineSourceManifest: null,
+          summarySourceManifest: null,
+          outlineInputFingerprint: 'fp-2',
+          summaryInputFingerprint: 'fp-2',
+          updatedAt: '2026-09-30T10:05:00.000Z',
+        },
+      )
+      assert.equal(completed, true)
+      await new Promise((r) => setTimeout(r, 10))
+      assert.equal(committedInDbWhenNotified, true)
+      assert.ok(updates.length >= 3)
+    } finally {
+      sql.close()
+    }
+  }
+
+  // 3. Restored FILE and SUBJECT scopes reactivate during reconcile when DB callbacks confirm they are active.
+  {
+    const sql = await createTestSqlDatabase()
+    try {
+      const repository = new OverviewRepository('u-reactivate', 'd-reactivate', { sql })
+      repository.completeScopeDeletion(repository.beginScopeDeletion('FILE', 'file-r'))
+      repository.completeScopeDeletion(repository.beginScopeDeletion('SUBJECT', 'subj-r'))
+
+      const api = fakeApi({
+        getFile: async (sourceId, revision) => fileView(sourceId, revision),
+        getSubject: async (subjectId) => subjectView(subjectId, {
+          result: { title: 'Restored Subject', outlineMarkdown, summaryMarkdown },
+          sourceManifest: null,
+          inputFingerprint: null,
+        }),
+      })
+
+      await service(repository, api).reconcile({
+        sources: [source('file-r', 'rev-r', 'subj-r')],
+        subjectIds: ['subj-r'],
+        isCurrent: () => true,
+        isSourceCurrent: async () => true,
+        isSubjectCurrent: async () => true,
+      })
+
+      assert.equal((await repository.getFileOverview('file-r', 'rev-r'))?.title, 'Remote file')
+      assert.equal((await repository.getSubjectOverview('subj-r'))?.title, 'Restored Subject')
+    } finally {
+      sql.close()
+    }
+  }
+})

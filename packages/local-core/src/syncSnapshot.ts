@@ -11,7 +11,7 @@ import type {
   SyncSnapshotResponse,
 } from './syncPorts.ts'
 
-export const SYNC_RESOURCE_TYPE_ORDER: readonly SyncResourceType[] = [
+const SYNC_RESOURCE_TYPE_ORDER: readonly SyncResourceType[] = [
   'SUBJECT',
   'SOURCE',
   'KNOWLEDGE_BLOCK',
@@ -41,7 +41,7 @@ export function toSyncMutationRequest(mutation: LocalMutation): SyncMutationRequ
   }
 }
 
-export function normalizeSyncChange(change: Partial<SyncChange>): SyncChange {
+function normalizeSyncChange(change: Partial<SyncChange>): SyncChange {
   if (!change.resourceType || !RESOURCE_TYPES.has(change.resourceType)) {
     throw new Error('Sync pull returned an invalid resourceType')
   }

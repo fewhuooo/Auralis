@@ -48,6 +48,7 @@ export class CoreRealtimeController {
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
   private ticketExpiryTimer: ReturnType<typeof setTimeout> | null = null
   private retryCount = 0
+  private needsSyncOnOpen = false
   private currentCursor: string | null = null
   private readonly cursorsByType = new Map<string, string>()
   private readonly seenEvents = new Set<string>()
@@ -94,10 +95,6 @@ export class CoreRealtimeController {
 
   public getCursorForType(eventType: string): string | null {
     return this.cursorsByType.get(eventType) ?? null
-  }
-
-  public setCursor(cursor: string | number | null | undefined): void {
-    this.currentCursor = normalizeCursor(cursor)
   }
 
   private setStatus(newStatus: RealtimeStatus): void {
@@ -148,6 +145,7 @@ export class CoreRealtimeController {
     this.closeSocket(this.ws)
     this.ws = null
     this.retryCount = 0
+    this.needsSyncOnOpen = false
     this.seenEvents.clear()
     this.currentCursor = null
     this.cursorsByType.clear()
@@ -202,9 +200,6 @@ export class CoreRealtimeController {
       }
 
       const expiresAtMs = ticketResponse.expiresAt ? Date.parse(ticketResponse.expiresAt) : null
-      if (expiresAtMs !== null && Number.isFinite(expiresAtMs) && expiresAtMs <= Date.now()) {
-        throw new Error('Realtime ticket has already expired')
-      }
 
       const socket = this.websocketFactory(targetUrl)
       if (!isCurrentAttempt()) {
@@ -218,11 +213,12 @@ export class CoreRealtimeController {
           this.closeSocket(socket)
           return
         }
-        const wasReconnect = this.retryCount > 0
+        const shouldSync = this.retryCount > 0 || this.needsSyncOnOpen
         this.retryCount = 0
+        this.needsSyncOnOpen = false
         this.isConnecting = false
         this.setStatus('connected')
-        if (wasReconnect) void this.requestSync(undefined)
+        if (shouldSync) void Promise.resolve(this.requestSync(undefined)).catch(() => undefined)
       }
 
       socket.onmessage = (event: RealtimeMessageEventLike) => {
@@ -242,10 +238,11 @@ export class CoreRealtimeController {
         }
         this.ws = null
         this.isConnecting = false
+        this.needsSyncOnOpen = true
         this.scheduleReconnect(generation)
       }
 
-      if (expiresAtMs !== null && Number.isFinite(expiresAtMs)) {
+      if (expiresAtMs !== null && Number.isFinite(expiresAtMs) && expiresAtMs > Date.now()) {
         if (this.ticketExpiryTimer !== null) {
           clearTimeout(this.ticketExpiryTimer)
           this.ticketExpiryTimer = null
@@ -257,7 +254,7 @@ export class CoreRealtimeController {
           } catch {
             // The close handler still schedules a fresh ticket when available.
           }
-        }, Math.max(0, expiresAtMs - Date.now()))
+        }, expiresAtMs - Date.now())
       }
     } catch {
       if (!isCurrentAttempt()) return
@@ -349,6 +346,6 @@ export class CoreRealtimeController {
 
     this.onEvent?.(realtimeEvent)
     this.onSyncSignal?.('realtime', realtimeEvent)
-    void this.requestSync(realtimeEvent)
+    void Promise.resolve(this.requestSync(realtimeEvent)).catch(() => undefined)
   }
 }

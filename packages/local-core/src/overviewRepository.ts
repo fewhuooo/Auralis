@@ -536,7 +536,11 @@ export class CoreOverviewRepository {
     if (!complete) return false
     const existing = await this.getOutboxForScope(record.scopeType, record.scopeId, record.revisionKey, database)
     assertSaveCurrent(isStillCurrent)
-    const requiresConflictResolution = existing.some(item => item.state === 'CONFLICT' && !isGenerationEditConflict(item))
+    const requiresConflictResolution = existing.some(
+      item => item.state === 'CONFLICT'
+        && !isGenerationEditConflict(item)
+        && item.errorCode !== 'OVERVIEW_INPUT_CHANGED',
+    )
     await this.staleSupersededIntents(record.scopeType, record.scopeId, record.revisionKey, database)
     assertSaveCurrent(isStillCurrent)
     const next = this.makeIntent(record, mode, 'LOCAL_WRITE')
@@ -683,22 +687,22 @@ export class CoreOverviewRepository {
     revisionKey: string,
     expectedToken?: OverviewScopeFenceToken,
   ): Promise<boolean> {
-    const token = this.captureAndValidateToken(scopeType, scopeId, expectedToken)
-    return this.serializeWrite(async () => {
-      if (!this.isScopeFenceTokenCurrent(token)) return false
-      try {
-        return await this.transaction(async database => {
+    try {
+      const token = this.captureAndValidateToken(scopeType, scopeId, expectedToken)
+      return await this.serializeWrite(async () => {
+        if (!this.isScopeFenceTokenCurrent(token)) return false
+        return this.transaction(async database => {
           if (!this.isScopeFenceTokenCurrent(token)) throw SCOPE_FENCE_REJECTED
           await database.execute(`DELETE FROM overview_sync_states WHERE user_id=$1 AND device_id=$2 AND scope_type=$3 AND scope_id=$4 AND revision_key=$5`,
             [this.userId, this.serverDeviceId, scopeType, scopeId, revisionKey])
           if (!this.isScopeFenceTokenCurrent(token)) throw SCOPE_FENCE_REJECTED
           return true
         })
-      } catch (error) {
-        if (error === SCOPE_FENCE_REJECTED) return false
-        throw error
-      }
-    })
+      })
+    } catch (error) {
+      if (error === SCOPE_FENCE_REJECTED) return false
+      throw error
+    }
   }
 
   async enqueueLocalCacheSeed(record: OverviewCacheRecord): Promise<OverviewOutboxRecord | null> {
@@ -742,6 +746,7 @@ export class CoreOverviewRepository {
   }
 
   async setOverviewIntentState(clientWriteId: string, nextState: OverviewOutboxRecord['state'], errorCode: string | null = null): Promise<void> {
+    let updatedScope: { scopeType: 'FILE' | 'SUBJECT'; scopeId: string; revisionKey: string } | null = null
     await this.serializeWrite(async () => {
       try {
         await this.transaction(async database => {
@@ -756,11 +761,16 @@ export class CoreOverviewRepository {
             WHERE user_id=$5 AND device_id=$6 AND client_write_id=$7`,
           [next.state, JSON.stringify(next), errorCode, next.updatedAt, this.userId, this.serverDeviceId, clientWriteId])
           if (!this.isScopeFenceTokenCurrent(token)) throw SCOPE_FENCE_REJECTED
+          updatedScope = { scopeType: current.scopeType, scopeId: current.scopeId, revisionKey: current.revisionKey }
         })
       } catch (error) {
         if (error !== SCOPE_FENCE_REJECTED) throw error
       }
     })
+    if (updatedScope && (nextState === 'CONFLICT' || nextState === 'ERROR' || nextState === 'STALE')) {
+      const target = updatedScope as { scopeType: 'FILE' | 'SUBJECT'; scopeId: string; revisionKey: string }
+      this.emitCacheUpdated(target.scopeType, target.scopeId, target.revisionKey)
+    }
   }
 
   async installRemoteOverview(
@@ -771,7 +781,7 @@ export class CoreOverviewRepository {
   ): Promise<boolean> {
     try {
       const token = this.captureAndValidateToken(record.scopeType, record.scopeId, expectedToken)
-      return await this.serializeWrite(async () => {
+      const installed = await this.serializeWrite(async () => {
         if (!this.isScopeFenceTokenCurrent(token)) return false
         return this.transaction(async database => {
           if (!this.isScopeFenceTokenCurrent(token)) throw SCOPE_FENCE_REJECTED
@@ -784,10 +794,11 @@ export class CoreOverviewRepository {
           await this.saveSyncState(remoteState, database)
           if (!keepCandidate) await this.persist(record, database)
           if (!this.isScopeFenceTokenCurrent(token)) throw SCOPE_FENCE_REJECTED
-          this.emitCacheUpdated(record.scopeType, record.scopeId, record.revisionKey)
           return true
         })
       })
+      if (installed) this.emitCacheUpdated(record.scopeType, record.scopeId, record.revisionKey)
+      return installed
     } catch (error) {
       if (error === SCOPE_FENCE_REJECTED) return false
       throw error
@@ -806,16 +817,16 @@ export class CoreOverviewRepository {
     remoteState: OverviewSyncState,
     expectedToken?: OverviewScopeFenceToken,
   ): Promise<boolean> {
-    const token = this.captureAndValidateToken(record.scopeType, record.scopeId, expectedToken)
-    return this.serializeWrite(async () => {
-      if (!this.isScopeFenceTokenCurrent(token)) return false
-      try {
-        return await this.transaction(async database => {
+    try {
+      const token = this.captureAndValidateToken(record.scopeType, record.scopeId, expectedToken)
+      const completed = await this.serializeWrite(async () => {
+        if (!this.isScopeFenceTokenCurrent(token)) return false
+        return this.transaction(async database => {
           if (!this.isScopeFenceTokenCurrent(token)) throw SCOPE_FENCE_REJECTED
           const intents = await this.getOutboxForScope(remoteState.scopeType, remoteState.scopeId, remoteState.revisionKey, database)
-          const completed = intents.find(item => item.clientWriteId === clientWriteId)
-          if (!completed || completed.state === 'STALE' || completed.scopeType !== record.scopeType
-            || completed.scopeId !== record.scopeId || completed.revisionKey !== record.revisionKey) return false
+          const target = intents.find(item => item.clientWriteId === clientWriteId)
+          if (!target || target.state === 'STALE' || target.scopeType !== record.scopeType
+            || target.scopeId !== record.scopeId || target.revisionKey !== record.revisionKey) return false
           await this.removeIntent(clientWriteId, database)
           await this.saveSyncState(remoteState, database)
           const remainder = await this.getOutboxForScope(record.scopeType, record.scopeId, record.revisionKey, database)
@@ -823,11 +834,13 @@ export class CoreOverviewRepository {
           if (!this.isScopeFenceTokenCurrent(token)) throw SCOPE_FENCE_REJECTED
           return true
         })
-      } catch (error) {
-        if (error === SCOPE_FENCE_REJECTED) return false
-        throw error
-      }
-    })
+      })
+      if (completed) this.emitCacheUpdated(record.scopeType, record.scopeId, record.revisionKey)
+      return completed
+    } catch (error) {
+      if (error === SCOPE_FENCE_REJECTED) return false
+      throw error
+    }
   }
 
   async retryOverviewConflictLocally(scopeType: 'FILE' | 'SUBJECT', scopeId: string, revisionKey: string): Promise<OverviewOutboxRecord | null> {
@@ -915,11 +928,11 @@ export class CoreOverviewRepository {
     remoteState: OverviewSyncState,
     expectedToken?: OverviewScopeFenceToken,
   ): Promise<boolean> {
-    const token = this.captureAndValidateToken(record.scopeType, record.scopeId, expectedToken)
-    return this.serializeWrite(async () => {
-      if (!this.isScopeFenceTokenCurrent(token)) return false
-      try {
-        return await this.transaction(async database => {
+    try {
+      const token = this.captureAndValidateToken(record.scopeType, record.scopeId, expectedToken)
+      const applied = await this.serializeWrite(async () => {
+        if (!this.isScopeFenceTokenCurrent(token)) return false
+        return this.transaction(async database => {
           if (!this.isScopeFenceTokenCurrent(token)) throw SCOPE_FENCE_REJECTED
           const intents = await this.getOutboxForScope(remoteState.scopeType, remoteState.scopeId, remoteState.revisionKey, database)
           for (const item of intents) if (item.state !== 'STALE' && !isGenerationEditConflict(item)) {
@@ -931,20 +944,14 @@ export class CoreOverviewRepository {
           await this.saveSyncState(remoteState, database)
           await this.persist(record, database)
           if (!this.isScopeFenceTokenCurrent(token)) throw SCOPE_FENCE_REJECTED
-          this.emitCacheUpdated(record.scopeType, record.scopeId, record.revisionKey)
           return true
         })
-      } catch (error) {
-        if (error === SCOPE_FENCE_REJECTED) return false
-        throw error
-      }
-    })
-  }
-
-  async markFileRevisionStale(sourceId: string, currentRevision: string): Promise<void> {
-    const records = await this.listOverviewOutbox()
-    for (const item of records) if (item.scopeType === 'FILE' && item.scopeId === sourceId && item.revisionKey !== currentRevision && item.state !== 'STALE') {
-      await this.setOverviewIntentState(item.clientWriteId, 'STALE', 'OVERVIEW_REVISION_STALE')
+      })
+      if (applied) this.emitCacheUpdated(record.scopeType, record.scopeId, record.revisionKey)
+      return applied
+    } catch (error) {
+      if (error === SCOPE_FENCE_REJECTED) return false
+      throw error
     }
   }
 
@@ -1096,6 +1103,7 @@ export class CoreOverviewRepository {
     errorDetail: string,
   ): Promise<void> {
     const token = this.captureScopeFenceToken(scopeType, scopeId)
+    let committed = false
     await this.serializeWrite(async () => {
       if (!this.isScopeFenceTokenCurrent(token)) return
       try {
@@ -1122,12 +1130,13 @@ export class CoreOverviewRepository {
                 updatedAt: now,
               }, database)
           if (!this.isScopeFenceTokenCurrent(token)) throw SCOPE_FENCE_REJECTED
-          this.emitCacheUpdated(scopeType, scopeId, revisionKey)
+          committed = true
         })
       } catch (error) {
         if (error !== SCOPE_FENCE_REJECTED) throw error
       }
     })
+    if (committed) this.emitCacheUpdated(scopeType, scopeId, revisionKey)
   }
 
   async saveOverviewSyncState(state: OverviewSyncState): Promise<void> {

@@ -4515,3 +4515,287 @@ test('useReviewStore.adoptCloudReviewProgress triggers background review channel
 
   assert.deepEqual(syncCalls, [{ reason: 'write', channels: ['review'] }])
 })
+
+test('Commit 4B: review supersede transition, multi-command content-invalidation state retention, and 4xx terminal handling', async () => {
+  const { createHash } = await import('node:crypto')
+  const { LocalRepository } = await import('../src/services/localRepository.ts')
+  const { LocalReviewService } = await import('../src/services/localReviewService.ts')
+  const { CoreReviewSyncService } = await import('../src/services/localCore.ts')
+  const { ReviewLifecycleEngine } = await import('../src/services/reviewLifecycleEngine.ts')
+  const { ReviewRepository } = await import('../src/services/reviewRepository.ts')
+  const { ApiProblemError } = await import('../src/api/httpError.ts')
+
+  const makeServerHarness = (kbId, kbVersion) => {
+    const server = { state: null, commands: [], effectiveReviews: [], kbVersion }
+    const apply = (action, req, reviewId = null) => {
+      const previousReview = reviewId ? server.effectiveReviews.find((r) => r.reviewId === reviewId) : null
+      const res = ReviewLifecycleEngine.processCommand(
+        server.state,
+        kbId,
+        action,
+        req.rating ?? null,
+        req.occurredAt,
+        req.clientCommandId,
+        req.baseVersion,
+        req.knowledgeBlockVersion,
+        req.contentHash,
+        previousReview ? {
+          reviewId,
+          selectedRating: previousReview.selectedRating,
+          selectedAt: previousReview.selectedAt,
+          schedulingBaseline: previousReview.schedulingBaseline,
+          previousEffectiveReview: previousReview,
+        } : (reviewId ? { reviewId } : {}),
+      )
+      if (action === 'LEARNING_COMPLETED' || action === 'REVIEW_SELECTED' || action === 'REVIEW_CORRECTED'
+        || (action === 'LEARNING_REOPENED' && !reviewId)) {
+        server.effectiveReviews = server.effectiveReviews.map((r) =>
+          r.effectiveRating == null && r.reviewId !== res.effectiveReview?.reviewId
+            ? { ...r, resolution: 'SUPERSEDED' }
+            : r,
+        )
+      }
+      if (res.effectiveReview) {
+        const idx = server.effectiveReviews.findIndex((r) => r.reviewId === res.effectiveReview.reviewId)
+        if (idx >= 0) server.effectiveReviews[idx] = res.effectiveReview
+        else server.effectiveReviews.push(res.effectiveReview)
+      }
+      server.state = res.state
+      server.commands.push({
+        commandId: res.commandId,
+        clientCommandId: res.clientCommandId,
+        action: res.action,
+        occurredAt: res.occurredAt,
+        baseVersion: req.baseVersion,
+        knowledgeBlockVersion: res.knowledgeBlockVersion,
+        reviewId: reviewId ?? res.effectiveReview?.reviewId ?? null,
+        rating: req.rating ?? null,
+        durationSeconds: req.durationSeconds ?? null,
+      })
+      return res
+    }
+    return { server, apply }
+  }
+
+  // 1. REVIEW_SELECTED -> LEARNING_REOPENED(no reviewId) -> LEARNING_COMPLETED marks prior review SUPERSEDED without false CONFLICT.
+  {
+    const sql = await createTestSqlDatabase()
+    try {
+      const userId = 'u-sup'
+      const deviceId = 'd-sup'
+      const subjectId = 'subj-sup'
+      const kbId = 'kb-sup'
+      const content = 'Initial review content'
+      const contentHash = createHash('sha256').update(content).digest('hex')
+      const repo = new LocalRepository(userId, deviceId, { sql, now: () => '2026-12-01T00:00:00Z' })
+      await repo.upsert('SUBJECT', subjectId, { id: subjectId, name: 'S' }, { version: 1, syncStatus: 'synced' })
+      await repo.upsert('KNOWLEDGE_BLOCK', kbId, { id: kbId, subjectId, title: 'K', content, version: 1 }, { version: 1, syncStatus: 'synced' })
+
+      const { server, apply } = makeServerHarness(kbId, 1)
+      const localReview = new LocalReviewService(sql, repo)
+      const reviewRepo = new ReviewRepository(sql)
+      const syncService = new CoreReviewSyncService(sql, repo, {
+        async getLifecycleChanges() { return { items: [], nextSeq: 0, hasMore: false } },
+        async getLifecycleHistory() {
+          return {
+            protocolVersion: 2,
+            knowledgeBlockId: kbId,
+            knowledgeBlockVersion: server.kbVersion,
+            state: structuredClone(server.state),
+            commands: structuredClone(server.commands),
+            effectiveReviews: structuredClone(server.effectiveReviews),
+          }
+        },
+        async completeLearning(req) { return apply('LEARNING_COMPLETED', req, req.reviewId ?? null) },
+        async selectReview(req) { return apply('REVIEW_SELECTED', req, req.reviewId) },
+        async reopenLearning(req) { return apply('LEARNING_REOPENED', req, req.reviewId ?? null) },
+        async confirmReview(id, req) { return apply('REVIEW_CONFIRMED', req, id) },
+        async correctReview(id, req) { return apply('REVIEW_CORRECTED', req, id) },
+      })
+
+      await localReview.executeCommand(userId, deviceId, kbId, 'c-learn-1', 'LEARNING_COMPLETED', null, '2026-12-01T01:00:00.000Z', 0, contentHash, {
+        clientCommandId: 'c-learn-1', knowledgeBlockId: kbId, knowledgeBlockVersion: 1, baseVersion: 0, contentHash,
+        occurredAt: '2026-12-01T01:00:00.000Z', expectedStateAbsent: true,
+      })
+      const sel1 = await localReview.executeCommand(userId, deviceId, kbId, 'c-sel-1', 'REVIEW_SELECTED', 'GOOD', '2026-12-01T02:00:00.000Z', 0, contentHash, {
+        clientCommandId: 'c-sel-1', knowledgeBlockId: kbId, knowledgeBlockVersion: 1, baseVersion: 0, contentHash,
+        reviewId: 'rev-1', rating: 'GOOD', occurredAt: '2026-12-01T02:00:00.000Z', expectedStateAbsent: false,
+      })
+      assert.equal(sel1.effectiveReview?.resolution, null)
+
+      await localReview.executeCommand(userId, deviceId, kbId, 'c-reopen-1', 'LEARNING_REOPENED', null, '2026-12-01T03:00:00.000Z', 1, contentHash, {
+        clientCommandId: 'c-reopen-1', knowledgeBlockId: kbId, knowledgeBlockVersion: 1, baseVersion: 1, contentHash,
+        occurredAt: '2026-12-01T03:00:00.000Z', expectedStateAbsent: false,
+      })
+
+      const afterLocalReopen = await reviewRepo.getReviewRecord(userId, deviceId, kbId)
+      assert.equal(afterLocalReopen?.effectiveReviews.find((r) => r.reviewId === 'rev-1')?.resolution, 'SUPERSEDED')
+
+      const sync1 = await syncService.syncAllPending(userId, deviceId)
+      assert.equal(sync1.syncedCommandCount, 3)
+      assert.equal(sync1.conflictCount, 0)
+
+      const afterSync1 = await reviewRepo.getReviewRecord(userId, deviceId, kbId)
+      assert.equal(afterSync1?.canonicalAnchor?.effectiveReviews.find((r) => r.reviewId === 'rev-1')?.resolution, 'SUPERSEDED')
+
+      await localReview.executeCommand(userId, deviceId, kbId, 'c-learn-2', 'LEARNING_COMPLETED', null, '2026-12-01T04:00:00.000Z', 2, contentHash, {
+        clientCommandId: 'c-learn-2', knowledgeBlockId: kbId, knowledgeBlockVersion: 1, baseVersion: 2, contentHash,
+        occurredAt: '2026-12-01T04:00:00.000Z', expectedStateAbsent: false,
+      })
+      const sync2 = await syncService.syncAllPending(userId, deviceId)
+      assert.equal(sync2.syncedCommandCount, 1)
+      assert.equal(sync2.conflictCount, 0)
+    } finally {
+      sql.close()
+    }
+  }
+
+  // 2. 2-command offline queue after content invalidation (currentVersion === receiptVersion) keeps Command 2's local projection.
+  {
+    const sql = await createTestSqlDatabase()
+    try {
+      const userId = 'u-inv-q'
+      const deviceId = 'd-inv-q'
+      const subjectId = 'subj-inv-q'
+      const kbId = 'kb-inv-q'
+      const hash1 = createHash('sha256').update('Body v1').digest('hex')
+      const hash2 = createHash('sha256').update('Body v2 edited').digest('hex')
+      const repo = new LocalRepository(userId, deviceId, { sql, now: () => '2026-12-01T00:00:00Z' })
+      await repo.upsert('SUBJECT', subjectId, { id: subjectId, name: 'S' }, { version: 1, syncStatus: 'synced' })
+      await repo.upsert('KNOWLEDGE_BLOCK', kbId, { id: kbId, subjectId, title: 'K', content: 'Body v1', version: 1 }, { version: 1, syncStatus: 'synced' })
+
+      const localReview = new LocalReviewService(sql, repo)
+      const reviewRepo = new ReviewRepository(sql)
+      const initialLearnRes = ReviewLifecycleEngine.processCommand(
+        null, kbId, 'LEARNING_COMPLETED', null, '2026-12-01T01:00:00.000Z', 'c-init', 0, 1, hash1,
+      )
+      await localReview.importLifecycleHistory(userId, deviceId, kbId, {
+        protocolVersion: 2,
+        knowledgeBlockId: kbId,
+        knowledgeBlockVersion: 1,
+        state: { ...initialLearnRes.state, version: 2 },
+        commands: [],
+        effectiveReviews: [],
+      })
+
+      // Server invalidates content when KB bumps to v2, bumping server ReviewState to v3.
+      await repo.upsert('KNOWLEDGE_BLOCK', kbId, { id: kbId, subjectId, title: 'K', content: 'Body v2 edited', version: 2 }, { version: 2, syncStatus: 'synced' })
+      await localReview.getSubjectStates(userId, deviceId, subjectId)
+
+      await localReview.executeCommand(userId, deviceId, kbId, 'c-inv-1', 'LEARNING_COMPLETED', null, '2026-12-01T02:00:00.000Z', 2, hash2, {
+        clientCommandId: 'c-inv-1', knowledgeBlockId: kbId, knowledgeBlockVersion: 2, baseVersion: 2, contentHash: hash2,
+        occurredAt: '2026-12-01T02:00:00.000Z', expectedStateAbsent: false,
+      })
+      await localReview.executeCommand(userId, deviceId, kbId, 'c-inv-2', 'REVIEW_SELECTED', 'GOOD', '2026-12-01T03:00:00.000Z', 3, hash2, {
+        clientCommandId: 'c-inv-2', knowledgeBlockId: kbId, knowledgeBlockVersion: 2, baseVersion: 3, contentHash: hash2,
+        reviewId: 'rev-inv-2', rating: 'GOOD', occurredAt: '2026-12-01T03:00:00.000Z', expectedStateAbsent: false,
+      })
+      // Verify local state after Command 2 has version 4 and pendingReviewId 'rev-inv-2'.
+      const preSync = await reviewRepo.getReviewRecord(userId, deviceId, kbId)
+      assert.equal(preSync?.state?.version, 4)
+      assert.equal(preSync?.state?.pendingReviewId, 'rev-inv-2')
+
+      let serverState = {
+        ...initialLearnRes.state,
+        version: 3,
+        knowledgeBlockVersion: 2,
+        needsLearning: true,
+        mastered: false,
+        stableSuccessCount: 0,
+        nextReviewStage: 'EARLY_RECALL',
+        lastReviewId: null,
+        pendingReviewId: null,
+        contentHash: hash2,
+      }
+      const serverCommands = []
+      const serverReviews = []
+      let pushCount = 0
+      const syncService = new CoreReviewSyncService(sql, repo, {
+        async getLifecycleChanges() { return { items: [], nextSeq: 0, hasMore: false } },
+        async getLifecycleHistory() {
+          return {
+            protocolVersion: 2,
+            knowledgeBlockId: kbId,
+            knowledgeBlockVersion: 2,
+            state: structuredClone(serverState),
+            commands: structuredClone(serverCommands),
+            effectiveReviews: structuredClone(serverReviews),
+          }
+        },
+        async completeLearning(req) {
+          pushCount += 1
+          const r = ReviewLifecycleEngine.processCommand(
+            serverState, kbId, 'LEARNING_COMPLETED', null, req.occurredAt, req.clientCommandId, req.baseVersion, 2, hash2,
+          )
+          // Server receipt for Command 1 returns version 4 (=== localCommand2 version!).
+          r.state.version = 4
+          serverState = r.state
+          serverCommands.push({
+            commandId: r.commandId, clientCommandId: r.clientCommandId, action: r.action,
+            occurredAt: r.occurredAt, baseVersion: req.baseVersion, knowledgeBlockVersion: 2,
+            reviewId: null, rating: null, durationSeconds: null,
+          })
+          return r
+        },
+        async selectReview() {
+          // Stop before Command 2 by returning network 503 to inspect intermediate DB state after Command 1 receipt!
+          throw new Error('STOP_ON_SECOND_CMD')
+        },
+      })
+
+      await syncService.syncAllPending(userId, deviceId)
+      assert.equal(pushCount, 1)
+      const afterCmd1Receipt = await reviewRepo.getReviewRecord(userId, deviceId, kbId)
+      assert.equal(afterCmd1Receipt?.state?.pendingReviewId, 'rev-inv-2', 'Command 1 receipt at version 4 must not clobber Command 2 local pendingReviewId')
+    } finally {
+      sql.close()
+    }
+  }
+
+  // 3. 404 returns needsCoreSync: true and past 400 VALIDATION_FAILED moves frozen intent to conflict instead of staying inflight.
+  {
+    for (const mode of ['404', '400']) {
+      const sql = await createTestSqlDatabase()
+      try {
+        const userId = `u-${mode}`
+        const deviceId = `d-${mode}`
+        const subjectId = `s-${mode}`
+        const kbId = `kb-${mode}`
+        const hash = createHash('sha256').update('Body').digest('hex')
+        const repo = new LocalRepository(userId, deviceId, { sql, now: () => '2026-12-01T00:00:00Z' })
+        await repo.upsert('SUBJECT', subjectId, { id: subjectId, name: 'S' }, { version: 1, syncStatus: 'synced' })
+        await repo.upsert('KNOWLEDGE_BLOCK', kbId, { id: kbId, subjectId, title: 'K', content: 'Body', version: 1 }, { version: 1, syncStatus: 'synced' })
+
+        const localReview = new LocalReviewService(sql, repo)
+        const reviewRepo = new ReviewRepository(sql)
+        await localReview.executeCommand(userId, deviceId, kbId, `c-${mode}`, 'LEARNING_COMPLETED', null, '2020-01-01T00:00:00.000Z', 0, hash, {
+          clientCommandId: `c-${mode}`, knowledgeBlockId: kbId, knowledgeBlockVersion: 1, baseVersion: 0, contentHash: hash,
+          occurredAt: '2020-01-01T00:00:00.000Z', expectedStateAbsent: true,
+        })
+
+        const syncService = new CoreReviewSyncService(sql, repo, {
+          async getLifecycleChanges() { return { items: [], nextSeq: 0, hasMore: false } },
+          async getLifecycleHistory() {
+            return { protocolVersion: 2, knowledgeBlockId: kbId, knowledgeBlockVersion: 1, state: null, commands: [], effectiveReviews: [] }
+          },
+          async completeLearning() {
+            throw new ApiProblemError(mode === '404'
+              ? { title: 'Not Found', status: 404, code: 'RESOURCE_NOT_FOUND' }
+              : { title: 'Bad Request', status: 400, code: 'VALIDATION_FAILED' })
+          },
+        })
+
+        const res = await syncService.syncAllPending(userId, deviceId)
+        if (mode === '404') {
+          assert.equal(res.needsCoreSync, true)
+        } else {
+          assert.equal(res.conflictCount, 1)
+          const unresolved = await reviewRepo.getUnresolvedIntents(userId, deviceId, [kbId])
+          assert.equal(unresolved[0]?.status, 'conflict')
+        }
+      } finally {
+        sql.close()
+      }
+    }
+  }
+})

@@ -1,6 +1,8 @@
 import {
   ReviewRepository,
   parseLocalReviewIntentRow,
+  shouldSupersedeUnresolvedReviews,
+  supersedeUnresolvedEffectiveReviews,
   type LocalReviewCanonicalAnchor,
   type LocalReviewIntent,
   type LocalReviewRecord,
@@ -594,7 +596,14 @@ export class LocalReviewService {
         baseVersion,
         knowledgeBlockVersion: response.knowledgeBlockVersion,
       }]
-      const nextEffective = [...(currentRecord?.effectiveReviews ?? [])]
+      const requestReviewId = typeof requestPayload.reviewId === 'string' && requestPayload.reviewId
+        ? requestPayload.reviewId
+        : null
+      const excludeReviewId = response.effectiveReview?.reviewId ?? requestReviewId
+      const baseEffective = shouldSupersedeUnresolvedReviews(action, requestReviewId)
+        ? supersedeUnresolvedEffectiveReviews(currentRecord?.effectiveReviews ?? [], excludeReviewId)
+        : (currentRecord?.effectiveReviews ?? [])
+      const nextEffective = [...baseEffective]
       if (response.effectiveReview) {
         const index = nextEffective.findIndex(item => item.reviewId === response.effectiveReview!.reviewId)
         if (index >= 0) nextEffective[index] = response.effectiveReview

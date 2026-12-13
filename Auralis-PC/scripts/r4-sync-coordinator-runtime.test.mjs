@@ -3221,3 +3221,109 @@ test('UserSessionRuntime.dispose freezes DB before extensions.stop() runs so lat
     rawSql.close()
   }
 })
+
+test('Commit 4B: SyncCoordinator preserves co-planned channels on core error, throws SyncOfflineError on core offline fail, and retains focus dependency across batched core sync', async () => {
+  // 1. Transient runCore failure preserves co-planned focus/overview/review so a subsequent core flush runs them.
+  {
+    const ran = []
+    let failCore = true
+    const coord = new SyncCoordinator({
+      scope: { key: Symbol('preserve-coplanned'), isCurrent: () => true },
+      isOnline: () => true,
+      isAutoSyncEnabled: () => true,
+      classifyError: (err) => ({ message: err instanceof Error ? err.message : String(err), code: 'SYNC_FAILED' }),
+      runCore: async () => {
+        if (failCore) {
+          failCore = false
+          throw new Error('temporary 503')
+        }
+        ran.push('core')
+        return {
+          cursor: 'c-1',
+          changedResourceTypes: new Set(),
+          ordinarySettled: 0,
+          hasMorePending: false,
+          hadSnapshotReset: false,
+          sourceReadyOrDeletedChanged: false,
+        }
+      },
+      runOverview: async () => { ran.push('overview') },
+      runReview: async () => { ran.push('review'); return { protocolBlocked: false, conflictCount: 0, syncedCommandCount: 0, needsCoreSync: false } },
+      runFocus: async (ctx) => { ran.push(`focus:${ctx.focusMode}`) },
+    })
+
+    await coord.flushBackground(['core', 'overview', 'review', 'focus'])
+    assert.deepEqual(ran, [])
+    await coord.flushNow(['core'])
+    assert.deepEqual(ran, ['core', 'overview', 'review', 'focus:push_pull'])
+    await coord.disposeAndWait()
+  }
+
+  // 2. Mid-pass offline failure on runCore rethrows original transport error without recording core error, and preserves co-planned focus.
+  {
+    let online = true
+    let failCore = true
+    let focusRan = false
+    const coordOffline = new SyncCoordinator({
+      scope: { key: Symbol('core-offline'), isCurrent: () => true },
+      isOnline: () => online,
+      isAutoSyncEnabled: () => true,
+      classifyError: (err) => ({ message: err instanceof Error ? err.message : String(err), code: 'SYNC_FAILED' }),
+      runCore: async () => {
+        if (failCore) {
+          failCore = false
+          online = false
+          throw new TypeError('Failed to fetch')
+        }
+        return {
+          cursor: 'c-recovered',
+          changedResourceTypes: new Set(),
+          ordinarySettled: 0,
+          hasMorePending: false,
+          hadSnapshotReset: false,
+          sourceReadyOrDeletedChanged: false,
+        }
+      },
+      runFocus: async () => { focusRan = true },
+    })
+    await assert.rejects(() => coordOffline.flushNow(['core', 'focus']), TypeError)
+    assert.equal(coordOffline.getSnapshot().channels.core.transportError, null)
+    assert.equal(coordOffline.getSnapshot().lastSyncError, null)
+    assert.equal(focusRan, false)
+    online = true
+    await coordOffline.flushNow(['core'])
+    assert.equal(focusRan, true)
+    await coordOffline.disposeAndWait()
+  }
+
+  // 3. hasMorePending core batch with pending focus task dependency schedules focus push_pull for pass 2.
+  {
+    let batch = 0
+    const focusModes = []
+    const coordBatched = new SyncCoordinator({
+      scope: { key: Symbol('batched-focus-dep'), isCurrent: () => true },
+      isOnline: () => true,
+      isAutoSyncEnabled: () => true,
+      classifyError: (err) => ({ message: err instanceof Error ? err.message : String(err), code: 'SYNC_FAILED' }),
+      hasPendingFocusTaskDependency: async () => true,
+      runCore: async () => {
+        batch += 1
+        return {
+          cursor: `c-${batch}`,
+          changedResourceTypes: new Set(),
+          ordinarySettled: 200,
+          hasMorePending: batch === 1,
+          hadSnapshotReset: false,
+          sourceReadyOrDeletedChanged: false,
+        }
+      },
+      runFocus: async (ctx) => {
+        focusModes.push(`${batch}:${ctx.focusMode}`)
+      },
+    })
+    await coordBatched.flushNow(['core'])
+    assert.equal(batch, 2)
+    assert.deepEqual(focusModes, ['2:push_pull'])
+    await coordBatched.disposeAndWait()
+  }
+})

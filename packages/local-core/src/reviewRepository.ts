@@ -23,6 +23,31 @@ export type {
   LocalReviewStateSummary,
 }
 
+export function shouldSupersedeUnresolvedReviews(
+  action: LifecycleAction,
+  reviewId: string | null | undefined,
+): boolean {
+  if (action === 'LEARNING_COMPLETED' || action === 'REVIEW_SELECTED' || action === 'REVIEW_CORRECTED') {
+    return true
+  }
+  return action === 'LEARNING_REOPENED' && !reviewId
+}
+
+export function supersedeUnresolvedEffectiveReviews(
+  reviews: LocalReviewRecord['effectiveReviews'],
+  excludeReviewId?: string | null,
+  onlyIds?: ReadonlySet<string>,
+): LocalReviewRecord['effectiveReviews'] {
+  return reviews.map((item) =>
+    item.effectiveRating == null
+      && item.reviewId !== excludeReviewId
+      && item.resolution !== 'SUPERSEDED'
+      && (!onlyIds || onlyIds.has(item.reviewId))
+      ? { ...item, resolution: 'SUPERSEDED' }
+      : item,
+  )
+}
+
 export interface ReviewKbResourceRow {
   version: number
   deleted_at: string | null
@@ -615,12 +640,22 @@ export class ReviewRepository {
     return row ? parseLocalReviewIntentRow(row) : null
   }
 
-  async getAllPendingIntents(userId: string, deviceId: string): Promise<LocalReviewIntent[]> {
-    const rows = await this.db.select<LocalReviewIntentRow>(
-      `SELECT * FROM local_review_intents WHERE user_id = $1 AND device_id = $2 AND status IN ('pending', 'inflight', 'error') ORDER BY created_at ASC, client_command_id ASC`,
-      [userId, deviceId],
+  async hasOtherUnresolvedIntent(
+    tx: LocalSqlDatabase,
+    userId: string,
+    deviceId: string,
+    knowledgeBlockId: string,
+    excludeClientCommandId: string,
+  ): Promise<boolean> {
+    const rows = await tx.select<Record<string, unknown>>(
+      `SELECT 1 FROM local_review_intents
+       WHERE user_id = $1 AND device_id = $2 AND knowledge_block_id = $3
+         AND client_command_id <> $4
+         AND status IN ('pending', 'inflight', 'conflict', 'error')
+       LIMIT 1`,
+      [userId, deviceId, knowledgeBlockId, excludeClientCommandId],
     )
-    return rows.map(parseLocalReviewIntentRow).sort(compareIntentOrder)
+    return rows.length > 0
   }
 
   async getUnresolvedIntents(userId: string, deviceId: string, knowledgeBlockIds?: string[]): Promise<LocalReviewIntent[]> {

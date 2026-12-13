@@ -4853,3 +4853,84 @@ test('refreshInSession aborts wait promptly on scope.signal abort and ERR_CANCEL
     (err) => err?.code === 'ERR_CANCELED' && err?.name !== 'ApiProblemError',
   );
 });
+
+test('Commit 4B: runSyncCycle restores live TASK on TASK UPDATE RESOURCE_NOT_FOUND and emits rejectedTaskIds', async () => {
+  const { LocalRepository } = await import('../src/services/localRepository.ts');
+  const { runSyncCycle } = await import('../src/services/syncCycle.ts');
+  const sql = await createTestSqlDatabase();
+  try {
+    const repository = new LocalRepository('task-notfound-user', 'task-notfound-dev', {
+      sql,
+      now: () => '2026-12-12T10:00:00Z',
+    });
+    await repository.saveCursor('cursor-task-nf-1', false);
+
+    await repository.commitMutation({
+      resourceType: 'TASK',
+      resourceId: 'task-live-move',
+      value: { id: 'task-live-move', subjectId: 'sub-deleted', title: 'Move me', status: 'TODO', version: 2 },
+      version: 2,
+      deletedAt: null,
+      mutation: {
+        clientMutationId: 'm-task-live-move',
+        resourceType: 'TASK',
+        resourceId: 'task-live-move',
+        mutationType: 'UPDATE',
+        baseVersion: 2,
+        payload: { subjectId: 'sub-deleted', title: 'Move me', baseVersion: 2 },
+      },
+    });
+
+    const authoritativeTask = {
+      id: 'task-live-move',
+      subjectId: 'sub-original',
+      title: 'Move me',
+      status: 'TODO',
+      version: 2,
+      deletedAt: null,
+    };
+
+    const result = await runSyncCycle({
+      repository,
+      serverDeviceId: 'task-notfound-dev',
+      api: {
+        async pushChanges({ mutations }) {
+          return {
+            results: mutations.map((m) => ({
+              clientMutationId: m.clientMutationId,
+              decision: 'REJECTED',
+              resourceType: 'TASK',
+              resourceId: m.resourceId,
+              mutationType: 'UPDATE',
+              code: 'RESOURCE_NOT_FOUND',
+              current: null,
+            })),
+          };
+        },
+        async pullChanges({ cursor }) {
+          return { changes: [], nextCursor: cursor, hasMore: false, resetRequired: false };
+        },
+        async getSnapshot() {
+          return {
+            snapshotCursor: 'cursor-task-nf-2',
+            subjects: [],
+            sources: [],
+            knowledgeBlocks: [],
+            tasks: [authoritativeTask],
+            notes: [],
+          };
+        },
+      },
+    });
+
+    assert.equal(result.changedResourceTypes.has('TASK'), true);
+    assert.deepEqual(result.rejectedTaskIds, ['task-live-move']);
+    assert.deepEqual(await repository.listUnresolved('TASK'), []);
+    const restored = await repository.read('TASK', 'task-live-move');
+    assert.equal(restored?.syncStatus, 'synced');
+    assert.equal(restored?.deletedAt, null);
+    assert.equal(restored?.value?.subjectId, 'sub-original');
+  } finally {
+    sql.close();
+  }
+});

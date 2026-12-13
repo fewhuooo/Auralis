@@ -10,7 +10,7 @@ import { createSyncScheduler, type SyncScheduler } from './syncScheduler.ts'
 
 export type SyncChannel = 'asset' | 'core' | 'review' | 'overview' | 'focus'
 export const ALL_SYNC_CHANNELS: readonly SyncChannel[] = ['asset', 'core', 'review', 'overview', 'focus']
-export const SYNC_ERROR_PRIORITY_ORDER: readonly SyncChannel[] = ['core', 'asset', 'review', 'overview', 'focus']
+const SYNC_ERROR_PRIORITY_ORDER: readonly SyncChannel[] = ['core', 'asset', 'review', 'overview', 'focus']
 
 export type SyncTriggerReason = 'startup' | 'write' | 'realtime' | 'online' | 'read' | 'manual'
 export type FocusSyncMode = 'pull_only' | 'push_pull'
@@ -342,6 +342,7 @@ export class SyncCoordinator {
               manualOfflineChannels.add(ch)
             }
           }
+          if (passResult.deferLoopStop && !this.syncRequested) break
         } while ((this.syncRequested || this.dirtyChannels.size > 0) && this.options.isOnline() && canContinue())
         if (mode.manual) {
           if (this.syncRequested || this.dirtyChannels.size > 0) {
@@ -420,11 +421,13 @@ export class SyncCoordinator {
     succeededChannels: ReadonlySet<SyncChannel>
     recordedErrors: ReadonlyMap<SyncChannel, unknown>
     offlineChannels: ReadonlySet<SyncChannel>
+    deferLoopStop: boolean
   }> {
     const succeededChannels = new Set<SyncChannel>()
     const recordedErrors = new Map<SyncChannel, unknown>()
     const offlineChannels = new Set<SyncChannel>()
-    const currentOutcome = () => ({ succeededChannels, recordedErrors, offlineChannels })
+    let deferLoopStop = false
+    const currentOutcome = () => ({ succeededChannels, recordedErrors, offlineChannels, deferLoopStop })
     const handleChannelFailure = (channel: SyncChannel, error: unknown): void => {
       if (this.recordChannelFailure(channel, error) === 'recorded') {
         recordedErrors.set(channel, error)
@@ -584,6 +587,11 @@ export class SyncCoordinator {
 
           if (coreOutcome.ordinarySettled > 0 && coreOutcome.hasMorePending) {
             this.dirtyChannels.add('core')
+            if (planned.has('focus') || (await this.options.hasPendingFocusTaskDependency?.())) {
+              this.requireCurrent()
+              this.dirtyChannels.add('focus')
+              this.pendingFocusMode = 'push_pull'
+            }
             this.syncRequested = true
           }
         } catch (error) {
@@ -598,10 +606,20 @@ export class SyncCoordinator {
             this.resetRequired = state.resetRequired
             this.emitSnapshot()
           }
+          const hasFollowUpDirty = this.dirtyChannels.size > 0
+          if (!this.disposed && this.options.scope.isCurrent()) {
+            if (planned.has('overview')) this.dirtyChannels.add('overview')
+            if (planned.has('review')) this.dirtyChannels.add('review')
+            if (planned.has('focus')) {
+              this.dirtyChannels.add('focus')
+              if (focusMode === 'push_pull') this.pendingFocusMode = 'push_pull'
+            }
+          }
+          deferLoopStop = !hasFollowUpDirty
           if (
             !isManual()
             || (!passStartedManual
-              && (this.syncRequested || this.dirtyChannels.size > 0)
+              && (this.syncRequested || hasFollowUpDirty)
               && this.options.isOnline()
               && canContinue())
           ) {
