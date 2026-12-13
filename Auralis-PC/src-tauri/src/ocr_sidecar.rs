@@ -6,7 +6,7 @@ use std::fmt::{Display, Formatter};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, TryLockError};
 use std::thread;
@@ -732,6 +732,7 @@ impl SidecarSession {
         image_root: &Path,
         runtime_temp: &Path,
         active_job: &Arc<Mutex<Option<Arc<ChildJob>>>>,
+        shutting_down: &Arc<AtomicBool>,
     ) -> Result<Self, OcrError> {
         let executable = resolve_sidecar_executable(resource_dir).map_err(|error| {
             eprintln!(
@@ -848,8 +849,23 @@ impl SidecarSession {
             }
         });
 
-        if let Ok(mut guard) = active_job.lock() {
-            *guard = Some(Arc::clone(&job));
+        let aborted_by_shutdown = {
+            let mut guard = active_job
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if shutting_down.load(Ordering::SeqCst) {
+                true
+            } else {
+                *guard = Some(Arc::clone(&job));
+                false
+            }
+        };
+        if aborted_by_shutdown {
+            let _ = terminate_child_tree_bounded(Some(&job), &mut child, CHILD_CLEANUP_TIMEOUT);
+            let _ = join_reader_bounded(stdout_reader, READER_JOIN_TIMEOUT);
+            let _ = join_reader_bounded(stderr_reader, READER_JOIN_TIMEOUT);
+            drop(job);
+            return Err(OcrError::SidecarUnavailable);
         }
 
         Ok(Self {
@@ -1069,6 +1085,7 @@ pub struct OcrSupervisor {
     runtime_temp: PathBuf,
     session: Option<SidecarSession>,
     active_job: Arc<Mutex<Option<Arc<ChildJob>>>>,
+    shutting_down: Arc<AtomicBool>,
     restart_budget: RestartBudget,
 }
 
@@ -1110,6 +1127,7 @@ impl OcrSupervisor {
             image_root,
             runtime_temp,
             Arc::new(Mutex::new(None)),
+            Arc::new(AtomicBool::new(false)),
         )
     }
 
@@ -1118,6 +1136,7 @@ impl OcrSupervisor {
         image_root: PathBuf,
         runtime_temp: PathBuf,
         active_job: Arc<Mutex<Option<Arc<ChildJob>>>>,
+        shutting_down: Arc<AtomicBool>,
     ) -> Self {
         cleanup_stale_image_files(&image_root);
         Self {
@@ -1126,11 +1145,16 @@ impl OcrSupervisor {
             runtime_temp,
             session: None,
             active_job,
+            shutting_down,
             restart_budget: RestartBudget::new(MAX_RESTARTS),
         }
     }
 
     fn ensure_session(&mut self) -> Result<(), OcrError> {
+        if self.shutting_down.load(Ordering::SeqCst) {
+            self.session = None;
+            return Err(OcrError::SidecarUnavailable);
+        }
         if let Some(session) = self.session.as_mut() {
             if session.is_running() {
                 return Ok(());
@@ -1160,6 +1184,7 @@ impl OcrSupervisor {
             &self.image_root,
             &launch_temp,
             &self.active_job,
+            &self.shutting_down,
         );
         self.session = match session {
             Ok(session) => Some(session),
@@ -1205,6 +1230,9 @@ impl OcrSupervisor {
         let image_bytes = command.image_bytes.len();
         let result = (|| {
             validate_page_command(&command)?;
+            if self.shutting_down.load(Ordering::SeqCst) {
+                return Err(OcrError::SidecarUnavailable);
+            }
             std::fs::create_dir_all(&self.image_root).map_err(|_| OcrError::SidecarUnavailable)?;
             let image_path = self
                 .image_root
@@ -1241,7 +1269,9 @@ impl OcrSupervisor {
                         ) =>
                     {
                         self.session = None;
-                        if self.restart_budget.try_restart() {
+                        if !self.shutting_down.load(Ordering::SeqCst)
+                            && self.restart_budget.try_restart()
+                        {
                             continue;
                         }
                         break Err(error);
@@ -1287,24 +1317,29 @@ pub struct OcrSupervisorState {
     supervisor: Arc<Mutex<OcrSupervisor>>,
     gate: Arc<RequestGate>,
     active_job: Arc<Mutex<Option<Arc<ChildJob>>>>,
+    shutting_down: Arc<AtomicBool>,
 }
 
 impl OcrSupervisorState {
     pub fn new(resource_dir: PathBuf, image_root: PathBuf, runtime_temp: PathBuf) -> Self {
         let active_job = Arc::new(Mutex::new(None));
+        let shutting_down = Arc::new(AtomicBool::new(false));
         Self {
             supervisor: Arc::new(Mutex::new(OcrSupervisor::new_with_active_job(
                 resource_dir,
                 image_root,
                 runtime_temp,
                 Arc::clone(&active_job),
+                Arc::clone(&shutting_down),
             ))),
             gate: Arc::new(RequestGate::new(MAX_QUEUE_DEPTH)),
             active_job,
+            shutting_down,
         }
     }
 
     pub fn shutdown(&self) {
+        self.shutting_down.store(true, Ordering::SeqCst);
         if let Ok(mut guard) = self.active_job.lock() {
             if let Some(job) = guard.take() {
                 let _ = job.terminate();
@@ -1902,5 +1937,37 @@ mod tests {
             validate_sidecar_response(&request, &bad_task).unwrap_err().0,
             "response-identity-mismatch"
         );
+    }
+
+    #[test]
+    fn shutdown_prevents_ensure_session_and_recognize_from_spawning_sidecar() {
+        let base = std::env::temp_dir().join(format!(
+            "auralis-ocr-shutdown-fence-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let state = OcrSupervisorState::new(
+            base.join("resources"),
+            base.join("images"),
+            base.join("runtime"),
+        );
+        state.shutdown();
+
+        let mut supervisor = state.supervisor.lock().unwrap();
+        assert_eq!(supervisor.ensure_session(), Err(OcrError::SidecarUnavailable));
+        assert_eq!(
+            supervisor
+                .recognize(OcrPageCommand::new(
+                    "task-after-shutdown",
+                    1,
+                    WARMUP_PNG.to_vec(),
+                    1000,
+                ))
+                .unwrap_err(),
+            OcrError::SidecarUnavailable
+        );
+        assert_eq!(supervisor.restart_budget.count(), 0);
+        assert!(!base.join("runtime").exists());
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

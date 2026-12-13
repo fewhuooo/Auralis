@@ -484,7 +484,7 @@ test('Tauri document runtime initializes encryption before creating document pac
 test('native package creation guarantees a master key at the Rust security boundary', async () => {
   const crypto = await source('src-tauri/src/crypto.rs')
   const packager = await source('src-tauri/src/document_packager.rs')
-  assert.match(crypto, /pub\(crate\) fn ensure_master_key_bytes\(\) -> Result<Vec<u8>, String>/)
+  assert.match(crypto, /pub\(crate\) fn ensure_master_key_bytes\(\) -> Result<\[u8; MASTER_KEY_BYTES\], String>/)
   assert.match(crypto, /Err\(keyring::Error::NoEntry\)/)
   assert.match(packager, /fn store_for_new_package\(&self\) -> Result<DocumentCacheStore, String> \{[\s\S]*crypto::ensure_master_key_bytes\(\)/)
   assert.match(packager, /document_package_begin[\s\S]*PackageBuilder::begin\(state\.store_for_new_package\(\)\?/)

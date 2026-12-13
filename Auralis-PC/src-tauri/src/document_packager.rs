@@ -972,17 +972,17 @@ impl DocumentPackagerState {
     }
 
     fn store(&self) -> Result<DocumentCacheStore, String> {
-        let key = crypto::get_master_key_bytes()?
-            .try_into()
-            .map_err(|_| "MASTER_KEY_INVALID_LENGTH".to_string())?;
-        DocumentCacheStore::new(self.root.clone(), key)
+        let mut key = crypto::get_master_key_bytes()?;
+        let store = DocumentCacheStore::new(self.root.clone(), key);
+        crypto::zeroize_bytes(&mut key);
+        store
     }
 
     fn store_for_new_package(&self) -> Result<DocumentCacheStore, String> {
-        let key = crypto::ensure_master_key_bytes()?
-            .try_into()
-            .map_err(|_| "MASTER_KEY_INVALID_LENGTH".to_string())?;
-        DocumentCacheStore::new(self.root.clone(), key)
+        let mut key = crypto::ensure_master_key_bytes()?;
+        let store = DocumentCacheStore::new(self.root.clone(), key);
+        crypto::zeroize_bytes(&mut key);
+        store
     }
 
     pub fn open_decrypted_reader(

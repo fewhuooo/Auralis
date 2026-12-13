@@ -24,18 +24,17 @@ fn zeroize_string(mut value: String) {
     }
 }
 
-fn decode_and_validate_master_key(encoded: &str) -> Result<Vec<u8>, String> {
+fn decode_and_validate_master_key(encoded: &str) -> Result<[u8; MASTER_KEY_BYTES], String> {
     let mut decoded = B64
         .decode(encoded.trim())
         .map_err(|e| format!("Invalid master key encoding: {e}"))?;
-    if decoded.len() != MASTER_KEY_BYTES {
-        zeroize_bytes(&mut decoded);
-        return Err("MASTER_KEY_INVALID_LENGTH".to_string());
-    }
-    Ok(decoded)
+    let key = <[u8; MASTER_KEY_BYTES]>::try_from(decoded.as_slice())
+        .map_err(|_| "MASTER_KEY_INVALID_LENGTH".to_string());
+    zeroize_bytes(&mut decoded);
+    key
 }
 
-pub(crate) fn get_master_key_bytes() -> Result<Vec<u8>, String> {
+pub(crate) fn get_master_key_bytes() -> Result<[u8; MASTER_KEY_BYTES], String> {
     let entry = keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER)
         .map_err(|e| format!("Keyring access failed: {e}"))?;
     let encoded = match entry.get_password() {
@@ -51,7 +50,7 @@ pub(crate) fn get_master_key_bytes() -> Result<Vec<u8>, String> {
 /// Establishes the first-use key at the native package boundary. Existing
 /// encrypted caches continue to use `get_master_key_bytes` so a missing key
 /// cannot be silently replaced while attempting recovery.
-pub(crate) fn ensure_master_key_bytes() -> Result<Vec<u8>, String> {
+pub(crate) fn ensure_master_key_bytes() -> Result<[u8; MASTER_KEY_BYTES], String> {
     match get_master_key_bytes() {
         Ok(key_bytes) => Ok(key_bytes),
         Err(error) if error == MASTER_KEY_NOT_FOUND => {
@@ -98,8 +97,8 @@ fn crypto_generate_master_key_sync() -> Result<bool, String> {
                     zeroize_string(existing);
                     return Ok(None);
                 }
-                let validation = decode_and_validate_master_key(&existing).map(|mut bytes| {
-                    zeroize_bytes(&mut bytes);
+                let validation = decode_and_validate_master_key(&existing).map(|mut key| {
+                    zeroize_bytes(&mut key);
                 });
                 zeroize_string(existing);
                 validation?;
@@ -129,8 +128,8 @@ fn crypto_has_master_key_sync() -> Result<bool, String> {
     match entry.get_password() {
         Ok(encoded) => {
             let valid = decode_and_validate_master_key(&encoded)
-                .map(|mut bytes| {
-                    zeroize_bytes(&mut bytes);
+                .map(|mut key| {
+                    zeroize_bytes(&mut key);
                     true
                 })
                 .unwrap_or(false);
@@ -251,7 +250,7 @@ mod tests {
         use super::{decode_and_validate_master_key, B64, Engine};
 
         let valid = B64.encode([7_u8; 32]);
-        assert_eq!(decode_and_validate_master_key(&valid).unwrap(), vec![7_u8; 32]);
+        assert_eq!(decode_and_validate_master_key(&valid).unwrap(), [7_u8; 32]);
         assert!(decode_and_validate_master_key("").is_err());
         assert!(decode_and_validate_master_key("not-valid-base64!").is_err());
         assert_eq!(

@@ -1241,11 +1241,12 @@ fn import_reader<R: Read>(
     }
 
     let staging = staging_dir(root, user_scope, device_id)?;
-    let (part, mut output) = create_unique_staging_part(&staging, local_asset_id, &extension)?;
-    // Declare part_guard before opening the staging file so its handle closes
-    // before fs::rename or Drop-based cleanup runs on Windows.
+    let (part, output_file) = create_unique_staging_part(&staging, local_asset_id, &extension)?;
+    // Declare part_guard before moving output_file into the inner block so its
+    // handle always closes before fs::rename or Drop-based cleanup runs on Windows.
     let part_guard = PartGuard::new(part.clone());
     let (size, hash) = {
+        let mut output = output_file;
         let mut hasher = Sha256::new();
         let mut size = 0_u64;
         let mut buffer = [0_u8; 128 * 1024];
@@ -1271,7 +1272,6 @@ fn import_reader<R: Read>(
         output
             .sync_all()
             .map_err(|_| "LOCAL_ASSET_FSYNC_FAILED".to_string())?;
-        drop(output);
         (size, hex::encode(hasher.finalize()))
     };
     validate_expected(size, &hash, expected_size, expected_sha256)?;
@@ -2022,7 +2022,7 @@ fn delete_local_asset_sync(root: &Path, command: DeleteLocalAssetCommand) -> Res
         &command.device_id,
         &command.local_asset_id,
     )?;
-    let lock = acquire_asset_lock(&lock_path)?;
+    let _lock = acquire_asset_lock(&lock_path)?;
     let Some(asset) = existing_asset_dir(
         root,
         &command.user_scope,
@@ -2030,8 +2030,6 @@ fn delete_local_asset_sync(root: &Path, command: DeleteLocalAssetCommand) -> Res
         &command.local_asset_id,
     )?
     else {
-        drop(lock);
-        let _ = fs::remove_file(&lock_path);
         return Ok(());
     };
     let mut entries = fs::read_dir(&asset)
@@ -2040,8 +2038,6 @@ fn delete_local_asset_sync(root: &Path, command: DeleteLocalAssetCommand) -> Res
         .filter(|entry| entry.file_name().to_string_lossy().starts_with("content."));
     let Some(entry) = entries.next() else {
         let _ = fs::remove_dir(&asset);
-        drop(lock);
-        let _ = fs::remove_file(&lock_path);
         return Ok(());
     };
     if entries.next().is_some() {
@@ -2057,8 +2053,6 @@ fn delete_local_asset_sync(root: &Path, command: DeleteLocalAssetCommand) -> Res
         fs::remove_file(&entry_path).map_err(|_| "LOCAL_ASSET_DELETE_FAILED".to_string())?;
     }
     let _ = fs::remove_dir(&asset);
-    drop(lock);
-    let _ = fs::remove_file(&lock_path);
     Ok(())
 }
 
