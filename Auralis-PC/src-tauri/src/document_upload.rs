@@ -1,4 +1,4 @@
-use crate::document_cache::{CacheScope, DecryptedCacheReader};
+use crate::document_cache::{CacheScope, DecryptedCacheReader, MAX_LOCAL_DERIVED_BYTES};
 use crate::document_packager::DocumentPackagerState;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, CONTENT_LENGTH, HOST};
 use reqwest::Client;
@@ -130,6 +130,7 @@ struct ActiveDocumentUpload {
 pub struct DocumentUploadState {
     next_attempt_id: AtomicU64,
     active: Mutex<HashMap<String, ActiveDocumentUpload>>,
+    client: Mutex<Option<Client>>,
 }
 
 impl DocumentUploadState {
@@ -164,6 +165,27 @@ impl DocumentUploadState {
         Ok(())
     }
 
+    pub fn cancel_all(&self) {
+        if let Ok(active) = self.active.lock() {
+            for entry in active.values() {
+                entry.signal.cancel();
+            }
+        }
+    }
+
+    fn upload_client(&self) -> Result<Client, String> {
+        let mut guard = self
+            .client
+            .lock()
+            .map_err(|_| "DOCUMENT_UPLOAD_STATE_LOCK_FAILED".to_string())?;
+        if let Some(client) = guard.as_ref() {
+            return Ok(client.clone());
+        }
+        let client = build_upload_client()?;
+        *guard = Some(client.clone());
+        Ok(client)
+    }
+
     fn finish(&self, job_id: &str, attempt_id: u64) {
         if let Ok(mut active) = self.active.lock() {
             if active
@@ -174,6 +196,19 @@ impl DocumentUploadState {
             }
         }
     }
+}
+
+fn build_upload_client() -> Result<Client, String> {
+    Client::builder()
+        .connect_timeout(Duration::from_secs(30))
+        .timeout(Duration::from_secs(300))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|error| {
+            let code = upload_client_error_code();
+            eprintln!("[Document Upload] HTTP client setup failed: {code} ({error})");
+            code.to_string()
+        })
 }
 
 struct ActiveUploadGuard<'a> {
@@ -256,6 +291,7 @@ fn validate_request(request: &DocumentUploadPutRequest) -> Result<(), String> {
         return Err("DOCUMENT_UPLOAD_URL_INVALID".to_string());
     }
     if request.expected_size == 0
+        || request.expected_size > MAX_LOCAL_DERIVED_BYTES
         || request.expected_payload_sha256.len() != 64
         || !request
             .expected_payload_sha256
@@ -542,6 +578,7 @@ pub async fn document_upload_put(
 ) -> Result<DocumentUploadPutReceipt, String> {
     validate_request(&request)?;
     let headers = build_headers(&request)?;
+    let client = upload_state.upload_client()?;
     let (attempt_id, signal) = upload_state.register(&request.job_id)?;
     let _guard = ActiveUploadGuard {
         state: upload_state.inner(),
@@ -565,7 +602,7 @@ pub async fn document_upload_put(
     })
     .await
     .map_err(|_| "DOCUMENT_UPLOAD_CACHE_OPEN_TASK_JOIN_FAILED".to_string())??;
-    execute_document_upload_put_with_signal(request, headers, reader, signal).await
+    execute_document_upload_put_with_signal(request, headers, reader, signal, client).await
 }
 
 #[tauri::command]
@@ -624,6 +661,7 @@ async fn execute_document_upload_put_with_signal(
     headers: HeaderMap,
     reader: DecryptedCacheReader,
     signal: Arc<CancelSignal>,
+    client: Client,
 ) -> Result<DocumentUploadPutReceipt, String> {
     let expected_size = request.expected_size;
     let expected_sha256 = request.expected_payload_sha256.clone();
@@ -636,15 +674,6 @@ async fn execute_document_upload_put_with_signal(
     if signal.is_cancelled() {
         return Err("DOCUMENT_UPLOAD_CANCELLED".to_string());
     }
-    let client = Client::builder()
-        .timeout(Duration::from_secs(300))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|error| {
-            let code = upload_client_error_code();
-            eprintln!("[Document Upload] HTTP client setup failed: {code} ({error})");
-            code.to_string()
-        })?;
     let upload_url = request.upload_url;
     let response = await_or_cancel(&signal, "DOCUMENT_UPLOAD_CANCELLED", async move {
         client
@@ -971,8 +1000,9 @@ mod tests {
         let headers = build_headers(&req).unwrap();
 
         let started = Instant::now();
+        let client = upload_state.upload_client().unwrap();
         let err = tauri::async_runtime::block_on(execute_document_upload_put_with_signal(
-            req, headers, reader, signal,
+            req, headers, reader, signal, client,
         ))
         .unwrap_err();
         assert_eq!(err, "DOCUMENT_UPLOAD_CANCELLED");
@@ -1011,6 +1041,16 @@ mod tests {
         assert_eq!(
             validate_request(&oversized),
             Err("DOCUMENT_UPLOAD_HEADER_INVALID".to_string())
+        );
+    }
+
+    #[test]
+    fn upload_request_rejects_expected_size_over_max_local_derived_bytes() {
+        let mut oversized = request();
+        oversized.expected_size = MAX_LOCAL_DERIVED_BYTES + 1;
+        assert_eq!(
+            validate_request(&oversized),
+            Err("DOCUMENT_UPLOAD_REQUEST_INVALID".to_string())
         );
     }
 }

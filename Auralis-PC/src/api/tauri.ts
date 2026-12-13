@@ -1,4 +1,4 @@
-import { invoke } from '@tauri-apps/api/core'
+import { invoke, type InvokeArgs } from '@tauri-apps/api/core'
 
 export function normalizeInvokeError(error: unknown): Error {
   if (error instanceof Error) return error
@@ -16,7 +16,7 @@ export function normalizeInvokeError(error: unknown): Error {
 /**
  * 通用 Rust 命令调用封装
  */
-export const invokeRustCmd = async <T>(command: string, args?: Record<string, unknown>): Promise<T> => {
+export const invokeRustCmd = async <T>(command: string, args?: InvokeArgs): Promise<T> => {
   try {
     return await invoke<T>(command, args)
   } catch (error) {
@@ -372,7 +372,7 @@ export interface ImportLocalAssetBytesCommand {
   safeExtension: string
   expectedSize: number
   expectedSha256: string
-  content: number[]
+  content: Uint8Array
 }
 
 export interface ResolveLocalAssetCommand {
@@ -566,15 +566,28 @@ export const importLocalAssetBytes = (command: ImportLocalAssetBytesCommand): Pr
     || !command.localAssetId?.trim()
     || !command.safeExtension?.trim()
     || typeof command.expectedSize !== 'number'
+    || !Number.isInteger(command.expectedSize)
     || command.expectedSize < 0
     || command.expectedSize > MAX_LOCAL_ASSET_BYTES
     || !/^[a-f0-9]{64}$/i.test(command.expectedSha256)
-    || !Array.isArray(command.content)
-    || command.content.length > MAX_LOCAL_ASSET_BYTES
+    || !(command.content instanceof Uint8Array)
+    || command.content.byteLength > MAX_LOCAL_ASSET_BYTES
   ) {
     throw new Error('LOCAL_ASSET_COMMAND_INVALID')
   }
-  return invokeRustCmd<LocalAssetDescriptor>('import_local_asset_bytes', { command })
+  const headerBytes = new TextEncoder().encode(JSON.stringify({
+    userScope: command.userScope.trim(),
+    deviceId: command.deviceId.trim(),
+    localAssetId: command.localAssetId.trim(),
+    safeExtension: command.safeExtension.trim(),
+    expectedSize: command.expectedSize,
+    expectedSha256: command.expectedSha256.trim().toLowerCase(),
+  }))
+  const frame = new Uint8Array(4 + headerBytes.byteLength + command.content.byteLength)
+  new DataView(frame.buffer).setUint32(0, headerBytes.byteLength, false)
+  frame.set(headerBytes, 4)
+  frame.set(command.content, 4 + headerBytes.byteLength)
+  return invokeRustCmd<LocalAssetDescriptor>('import_local_asset_bytes', frame)
 }
 
 export const resolveLocalAssetNative = (command: ResolveLocalAssetCommand): Promise<LocalAssetDescriptor> => {

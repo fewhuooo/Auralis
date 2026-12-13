@@ -130,7 +130,6 @@ export class TauriLocalAssetNativeAdapter implements LocalAssetNativeAdapter {
         throw new Error('LOCAL_ASSET_HASH_MISMATCH')
       }
 
-      const content = Array.from(bytes)
       return importLocalAssetBytes({
         userScope: args.userId,
         deviceId: args.serverDeviceId,
@@ -138,7 +137,7 @@ export class TauriLocalAssetNativeAdapter implements LocalAssetNativeAdapter {
         safeExtension,
         expectedSize,
         expectedSha256,
-        content,
+        content: bytes,
       })
     }
 

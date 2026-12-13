@@ -1,8 +1,9 @@
 use crate::crypto;
 use crate::document_cache::{
-    is_lowercase_sha256, CacheHeader, CachePayloadInfo, CacheReceipt, CacheScope,
-    DecryptedCacheReader, DocumentCacheStore, LocalCacheHeader, LocalCacheReceipt, LocalCacheScope,
-    PlaintextStagingLease, CACHE_SCHEMA_VERSION, MAX_LOCAL_DERIVED_BYTES, MAX_LOCAL_DERIVED_RATIO,
+    delete_cache_file, delete_local_cache_file, is_lowercase_sha256, CacheHeader, CachePayloadInfo,
+    CacheReceipt, CacheScope, DecryptedCacheReader, DocumentCacheStore, LocalCacheHeader,
+    LocalCacheReceipt, LocalCacheScope, PlaintextStagingLease, CACHE_SCHEMA_VERSION,
+    MAX_LOCAL_DERIVED_BYTES, MAX_LOCAL_DERIVED_RATIO,
 };
 use flate2::{read::GzDecoder, write::GzEncoder, Compression};
 use serde::{
@@ -16,10 +17,12 @@ use std::{
     io::{self, BufReader, Read, Write},
     path::PathBuf,
     sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
 use tauri::State;
 
 const MAX_BLOCK_CHARS: usize = 100_000;
+const PENDING_PACKAGE_IDLE_TTL: Duration = Duration::from_secs(30 * 60);
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -127,6 +130,8 @@ struct PackageBuilder {
     plain_text_hash: Sha256,
     character_count: u64,
     next_ordinal: u64,
+    payload_bytes: u64,
+    last_updated: Instant,
 }
 
 impl PackageBuilder {
@@ -171,6 +176,8 @@ impl PackageBuilder {
             plain_text_hash: Sha256::new(),
             character_count: 0,
             next_ordinal: 0,
+            payload_bytes: 0,
+            last_updated: Instant::now(),
         };
         builder.write_prefix()?;
         Ok(builder)
@@ -195,31 +202,33 @@ impl PackageBuilder {
             .map_err(|e| format!("DOCUMENT_PACKAGE_HEADER_SERIALIZE_FAILED: {e}"))?;
         let parser = serde_json::to_vec(&parser)
             .map_err(|e| format!("DOCUMENT_PACKAGE_HEADER_SERIALIZE_FAILED: {e}"))?;
+        let mut prefix = Vec::new();
+        prefix.extend_from_slice(b"{\"schemaVersion\":1,\"sourceId\":");
+        prefix.extend_from_slice(&source_id);
+        prefix.extend_from_slice(b",\"ingestionRevision\":");
+        prefix.extend_from_slice(&revision);
+        prefix.extend_from_slice(b",\"sourceAssetSha256\":");
+        prefix.extend_from_slice(&asset_sha);
+        prefix.extend_from_slice(b",\"parser\":");
+        prefix.extend_from_slice(&parser);
+        prefix.extend_from_slice(b",\"blocks\":[");
         encoder
-            .write_all(b"{\"schemaVersion\":1,\"sourceId\":")
-            .and_then(|_| encoder.write_all(&source_id))
-            .and_then(|_| encoder.write_all(b",\"ingestionRevision\":"))
-            .and_then(|_| encoder.write_all(&revision))
-            .and_then(|_| encoder.write_all(b",\"sourceAssetSha256\":"))
-            .and_then(|_| encoder.write_all(&asset_sha))
-            .and_then(|_| encoder.write_all(b",\"parser\":"))
-            .and_then(|_| encoder.write_all(&parser))
-            .and_then(|_| encoder.write_all(b",\"blocks\":["))
-            .map_err(|e| format!("DOCUMENT_PACKAGE_WRITE_FAILED: {e}"))
+            .write_all(&prefix)
+            .map_err(|e| format!("DOCUMENT_PACKAGE_WRITE_FAILED: {e}"))?;
+        self.payload_bytes = prefix.len() as u64;
+        self.last_updated = Instant::now();
+        Ok(())
     }
 
     fn append(&mut self, block: ParsedDocumentBlock) -> Result<(), String> {
-        if block.ordinal != self.next_ordinal {
-            return Err("DOCUMENT_PACKAGE_ORDINAL_INVALID".to_string());
-        }
-        if block.text.trim().is_empty() {
-            return Err("DOCUMENT_PACKAGE_EMPTY_BLOCK".to_string());
-        }
-        if block.text.chars().count() > MAX_BLOCK_CHARS {
-            return Err("DOCUMENT_PACKAGE_BLOCK_TOO_LARGE".to_string());
-        }
+        validate_block(&block, self.next_ordinal, "DOCUMENT_PACKAGE")?;
         let json = serde_json::to_vec(&block)
             .map_err(|e| format!("DOCUMENT_PACKAGE_BLOCK_SERIALIZE_FAILED: {e}"))?;
+        let separator_bytes = u64::from(self.next_ordinal > 0);
+        let added_bytes = separator_bytes.saturating_add(json.len() as u64);
+        if self.payload_bytes.saturating_add(added_bytes) > MAX_LOCAL_DERIVED_BYTES {
+            return Err("DOCUMENT_PACKAGE_PAYLOAD_TOO_LARGE".to_string());
+        }
         let encoder = self
             .encoder
             .as_mut()
@@ -238,6 +247,8 @@ impl PackageBuilder {
             .character_count
             .saturating_add(block.text.chars().count() as u64);
         self.next_ordinal += 1;
+        self.payload_bytes = self.payload_bytes.saturating_add(added_bytes);
+        self.last_updated = Instant::now();
         Ok(())
     }
 
@@ -248,16 +259,21 @@ impl PackageBuilder {
         let plain_hash: [u8; 32] = self.plain_text_hash.clone().finalize().into();
         let hash_json = serde_json::to_vec(&hex::encode(plain_hash))
             .map_err(|e| format!("DOCUMENT_PACKAGE_HASH_SERIALIZE_FAILED: {e}"))?;
+        let mut suffix = Vec::new();
+        suffix.extend_from_slice(b"],\"characterCount\":");
+        suffix.extend_from_slice(self.character_count.to_string().as_bytes());
+        suffix.extend_from_slice(b",\"plainTextSha256\":");
+        suffix.extend_from_slice(&hash_json);
+        suffix.extend_from_slice(b"}");
+        if self.payload_bytes.saturating_add(suffix.len() as u64) > MAX_LOCAL_DERIVED_BYTES {
+            return Err("DOCUMENT_PACKAGE_PAYLOAD_TOO_LARGE".to_string());
+        }
         let encoder = self
             .encoder
             .as_mut()
             .ok_or_else(|| "DOCUMENT_PACKAGE_FINISHED".to_string())?;
         encoder
-            .write_all(b"],\"characterCount\":")
-            .and_then(|_| encoder.write_all(self.character_count.to_string().as_bytes()))
-            .and_then(|_| encoder.write_all(b",\"plainTextSha256\":"))
-            .and_then(|_| encoder.write_all(&hash_json))
-            .and_then(|_| encoder.write_all(b"}"))
+            .write_all(&suffix)
             .map_err(|e| format!("DOCUMENT_PACKAGE_WRITE_FAILED: {e}"))?;
         let encoder = self
             .encoder
@@ -272,8 +288,12 @@ impl PackageBuilder {
             &self.temp_path,
             plain_hash,
         )?;
-        fs::remove_file(&self.temp_path)
-            .map_err(|e| format!("DOCUMENT_PACKAGE_TEMP_CLEANUP_FAILED: {e}"))?;
+        if let Err(error) = fs::remove_file(&self.temp_path) {
+            eprintln!(
+                "[Document Packager] warning: failed to remove staging temp {}: {error}",
+                self.temp_path.display()
+            );
+        }
         Ok(receipt)
     }
 }
@@ -296,6 +316,7 @@ struct LocalPackageBuilder {
     character_count: u64,
     next_ordinal: u64,
     payload_bytes: u64,
+    last_updated: Instant,
 }
 
 impl LocalPackageBuilder {
@@ -336,6 +357,7 @@ impl LocalPackageBuilder {
             character_count: 0,
             next_ordinal: 0,
             payload_bytes: 0,
+            last_updated: Instant::now(),
         };
         builder.write_prefix()?;
         Ok(builder)
@@ -405,6 +427,7 @@ impl LocalPackageBuilder {
             .saturating_add(block.text.chars().count() as u64);
         self.next_ordinal = self.next_ordinal.saturating_add(1);
         self.payload_bytes = self.payload_bytes.saturating_add(added_bytes);
+        self.last_updated = Instant::now();
         Ok(())
     }
 
@@ -444,8 +467,12 @@ impl LocalPackageBuilder {
             &self.temp_path,
             plain_hash,
         )?;
-        fs::remove_file(&self.temp_path)
-            .map_err(|e| format!("DOCUMENT_LOCAL_PACKAGE_TEMP_CLEANUP_FAILED: {e}"))?;
+        if let Err(error) = fs::remove_file(&self.temp_path) {
+            eprintln!(
+                "[Document Packager] warning: failed to remove local staging temp {}: {error}",
+                self.temp_path.display()
+            );
+        }
         Ok(receipt)
     }
 }
@@ -493,6 +520,15 @@ pub struct DocumentPackagerState {
 enum PendingPackage {
     Server(PackageBuilder),
     Local(LocalPackageBuilder),
+}
+
+impl PendingPackage {
+    fn last_updated(&self) -> Instant {
+        match self {
+            PendingPackage::Server(builder) => builder.last_updated,
+            PendingPackage::Local(builder) => builder.last_updated,
+        }
+    }
 }
 
 struct RebindContext<'a, W: Write> {
@@ -880,8 +916,12 @@ fn bind_local_cache(
             if !rebind_receipt_matches(&existing, &cache_header, &expected_payload_info) {
                 return Err("LOCAL_CACHE_BIND_CONFLICT".to_string());
             }
-            fs::remove_file(&temp_path)
-                .map_err(|_| "LOCAL_CACHE_REBIND_TEMP_CLEANUP_FAILED".to_string())?;
+            if let Err(error) = fs::remove_file(&temp_path) {
+                eprintln!(
+                    "[Document Packager] warning: failed to remove rebind temp {}: {error}",
+                    temp_path.display()
+                );
+            }
             return Ok(existing);
         }
         let plain_hash_bytes: [u8; 32] = hex::decode(
@@ -909,8 +949,12 @@ fn bind_local_cache(
             }
             Err(error) => return Err(error),
         };
-        fs::remove_file(&temp_path)
-            .map_err(|_| "LOCAL_CACHE_REBIND_TEMP_CLEANUP_FAILED".to_string())?;
+        if let Err(error) = fs::remove_file(&temp_path) {
+            eprintln!(
+                "[Document Packager] warning: failed to remove rebind temp {}: {error}",
+                temp_path.display()
+            );
+        }
         Ok(receipt)
     })();
     if result.is_err() {
@@ -1000,7 +1044,36 @@ impl DocumentPackagerState {
         }
     }
 
+    fn evict_idle_packages(&self, max_age: Duration) {
+        let evicted: Vec<PendingPackage> = {
+            let Ok(mut packages) = self.packages.lock() else {
+                return;
+            };
+            let expired_ids: Vec<String> = packages
+                .iter()
+                .filter(|(_, pkg)| pkg.last_updated().elapsed() >= max_age)
+                .map(|(id, _)| id.clone())
+                .collect();
+            expired_ids
+                .into_iter()
+                .filter_map(|id| packages.remove(&id))
+                .collect()
+        };
+        drop(evicted);
+    }
+
+    pub fn abort_all(&self) {
+        let drained: Vec<PendingPackage> = {
+            let Ok(mut packages) = self.packages.lock() else {
+                return;
+            };
+            packages.drain().map(|(_, pkg)| pkg).collect()
+        };
+        drop(drained);
+    }
+
     pub fn begin_local_package(&self, header: LocalPackageHeader) -> Result<String, String> {
+        self.evict_idle_packages(PENDING_PACKAGE_IDLE_TTL);
         let package_id = format!("local-{}", uuid_like());
         let builder =
             LocalPackageBuilder::begin(self.store_for_new_package()?, package_id.clone(), header)?;
@@ -1098,6 +1171,7 @@ pub async fn document_package_begin(
 ) -> Result<String, String> {
     let state = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
+        state.evict_idle_packages(PENDING_PACKAGE_IDLE_TTL);
         let package_id = next_package_id();
         let builder =
             PackageBuilder::begin(state.store_for_new_package()?, package_id.clone(), header)?;
@@ -1207,8 +1281,8 @@ pub async fn document_cache_delete(
     cache_id: String,
     state: State<'_, DocumentPackagerState>,
 ) -> Result<bool, String> {
-    let state = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || state.store()?.delete(&cache_id))
+    let root = state.root.clone();
+    tauri::async_runtime::spawn_blocking(move || delete_cache_file(&root, &cache_id))
         .await
         .map_err(|_| "DOCUMENT_PACKAGE_TASK_JOIN_FAILED".to_string())?
 }
@@ -1218,8 +1292,8 @@ pub async fn document_local_cache_delete(
     cache_id: String,
     state: State<'_, DocumentPackagerState>,
 ) -> Result<bool, String> {
-    let state = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || state.store()?.delete_local(&cache_id))
+    let root = state.root.clone();
+    tauri::async_runtime::spawn_blocking(move || delete_local_cache_file(&root, &cache_id))
         .await
         .map_err(|_| "DOCUMENT_PACKAGE_TASK_JOIN_FAILED".to_string())?
 }
@@ -1666,6 +1740,74 @@ mod tests {
         assert!(state.finish_server_package("pkg-server-1").is_ok());
         assert!(state.finish_local_package("local-1").is_ok());
         assert!(state.packages.lock().unwrap().is_empty());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn server_append_enforces_cumulative_payload_limit_before_writing() {
+        let root = temp_root();
+        let store = DocumentCacheStore::new(root.join("cache"), [8u8; 32]).unwrap();
+        let mut builder =
+            PackageBuilder::begin(store, "pkg-limit-1".to_string(), header()).unwrap();
+        builder.payload_bytes = MAX_LOCAL_DERIVED_BYTES;
+        assert_eq!(
+            builder.append(block(0, "block")),
+            Err("DOCUMENT_PACKAGE_PAYLOAD_TOO_LARGE".to_string())
+        );
+        assert_eq!(builder.next_ordinal, 0);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn document_cache_delete_succeeds_without_master_key() {
+        let root = temp_root();
+        let cache_dir = root.join("cache");
+        fs::create_dir_all(&cache_dir).unwrap();
+        let server_path = cache_dir.join("server-keyless.cache");
+        let local_path = cache_dir.join("local-local-keyless.cache");
+        fs::write(&server_path, b"server").unwrap();
+        fs::write(&local_path, b"local").unwrap();
+
+        assert_eq!(delete_cache_file(&cache_dir, "server-keyless"), Ok(true));
+        assert!(!server_path.exists());
+        assert_eq!(
+            delete_local_cache_file(&cache_dir, "local-keyless"),
+            Ok(true)
+        );
+        assert!(!local_path.exists());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn abort_all_drops_pending_builders_and_removes_staging_files() {
+        let root = temp_root();
+        let state = DocumentPackagerState::for_test(root.join("cache"), [8u8; 32]);
+        let store = state.local_store_for_test();
+
+        let server_builder =
+            PackageBuilder::begin(store.clone(), "pkg-abort-all".to_string(), header()).unwrap();
+        let server_temp_path = server_builder.temp_path.clone();
+        let local_builder =
+            LocalPackageBuilder::begin(store, "local-abort-all".to_string(), local_header())
+                .unwrap();
+        let local_temp_path = local_builder.temp_path.clone();
+
+        {
+            let mut packages = state.packages.lock().unwrap();
+            packages.insert(
+                "pkg-abort-all".to_string(),
+                PendingPackage::Server(server_builder),
+            );
+            packages.insert(
+                "local-abort-all".to_string(),
+                PendingPackage::Local(local_builder),
+            );
+        }
+
+        state.abort_all();
+        assert!(state.packages.lock().unwrap().is_empty());
+        assert!(!server_temp_path.exists());
+        assert!(!local_temp_path.exists());
         let _ = fs::remove_dir_all(root);
     }
 }

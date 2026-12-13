@@ -1,4 +1,5 @@
 use crate::document_upload::{await_or_cancel, CancelSignal};
+use rand::RngCore;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, CONTENT_LENGTH, HOST};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
@@ -17,11 +18,12 @@ const LOCKS_DIR: &str = "asset-locks";
 const STAGING_DIR: &str = "asset-staging";
 const QUARANTINE_DIR: &str = "asset-quarantine";
 pub const MAX_LOCAL_ASSET_BYTES: u64 = 52_428_800;
+const MAX_IMPORT_HEADER_BYTES: usize = 16 * 1024;
+const MAX_QUARANTINE_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const MAX_UPLOAD_HEADERS: usize = 32;
 const MAX_UPLOAD_HEADER_NAME_BYTES: usize = 128;
 const MAX_UPLOAD_HEADER_VALUE_BYTES: usize = 8 * 1024;
 const MAX_UPLOAD_HEADER_BYTES: usize = 32 * 1024;
-static NONCE: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -54,15 +56,14 @@ pub struct ImportLocalAssetCommand {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ImportLocalAssetBytesCommand {
-    pub user_scope: String,
-    pub device_id: String,
-    pub local_asset_id: String,
-    pub safe_extension: String,
-    pub expected_size: u64,
-    pub expected_sha256: String,
-    pub content: Vec<u8>,
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ImportLocalAssetBytesHeader {
+    user_scope: String,
+    device_id: String,
+    local_asset_id: String,
+    safe_extension: String,
+    expected_size: u64,
+    expected_sha256: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -157,6 +158,7 @@ struct ActiveLocalAssetUpload {
 pub struct LocalAssetUploadState {
     next_attempt_id: AtomicU64,
     active: Mutex<HashMap<String, ActiveLocalAssetUpload>>,
+    client: Mutex<Option<Client>>,
 }
 
 impl LocalAssetUploadState {
@@ -191,6 +193,27 @@ impl LocalAssetUploadState {
         Ok(())
     }
 
+    pub fn cancel_all(&self) {
+        if let Ok(active) = self.active.lock() {
+            for entry in active.values() {
+                entry.signal.cancel();
+            }
+        }
+    }
+
+    fn upload_client(&self) -> Result<Client, String> {
+        let mut guard = self
+            .client
+            .lock()
+            .map_err(|_| "LOCAL_ASSET_UPLOAD_STATE_LOCK_FAILED".to_string())?;
+        if let Some(client) = guard.as_ref() {
+            return Ok(client.clone());
+        }
+        let client = build_local_asset_upload_client()?;
+        *guard = Some(client.clone());
+        Ok(client)
+    }
+
     fn finish(&self, local_asset_id: &str, attempt_id: u64) {
         if let Ok(mut active) = self.active.lock() {
             if active
@@ -201,6 +224,15 @@ impl LocalAssetUploadState {
             }
         }
     }
+}
+
+fn build_local_asset_upload_client() -> Result<Client, String> {
+    Client::builder()
+        .connect_timeout(Duration::from_secs(30))
+        .timeout(Duration::from_secs(300))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| "LOCAL_ASSET_UPLOAD_CLIENT_FAILED".to_string())
 }
 
 struct LocalAssetUploadGuard<'a> {
@@ -263,14 +295,47 @@ impl<R: Read> Read for HashingReader<R> {
     }
 }
 
+fn is_windows_reserved_name(value: &str) -> bool {
+    let stem = value.split('.').next().unwrap_or(value);
+    matches!(
+        stem.to_ascii_uppercase().as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
 pub fn validate_logical_segment(value: &str) -> Result<(), String> {
     if value.is_empty()
         || value.len() > 128
         || value == "."
         || value == ".."
+        || value.starts_with(' ')
+        || value.ends_with('.')
+        || value.ends_with(' ')
         || value
             .chars()
-            .any(|c| c.is_control() || matches!(c, '/' | '\\' | ':'))
+            .any(|c| c.is_control() || matches!(c, '/' | '\\' | ':' | '<' | '>' | '|' | '?' | '*' | '"'))
+        || is_windows_reserved_name(value)
     {
         return Err("LOCAL_ASSET_ID_INVALID".to_string());
     }
@@ -454,6 +519,31 @@ fn quarantine_dir(root: &Path, user_scope: &str, device_id: &str) -> Result<Path
     Ok(device)
 }
 
+fn random_hex_nonce() -> String {
+    let mut bytes = [0u8; 16];
+    rand::rngs::OsRng.fill_bytes(&mut bytes);
+    hex::encode(bytes)
+}
+
+fn create_unique_staging_part(
+    staging: &Path,
+    local_asset_id: &str,
+    extension: &str,
+) -> Result<(PathBuf, File), String> {
+    for _ in 0..8 {
+        let part = staging.join(format!(
+            "{local_asset_id}.{}.content.{extension}.part",
+            random_hex_nonce()
+        ));
+        match OpenOptions::new().write(true).create_new(true).open(&part) {
+            Ok(file) => return Ok((part, file)),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(_) => return Err("LOCAL_ASSET_STAGING_FAILED".to_string()),
+        }
+    }
+    Err("LOCAL_ASSET_STAGING_FAILED".to_string())
+}
+
 fn quarantine_entry(
     root: &Path,
     user_scope: &str,
@@ -467,12 +557,57 @@ fn quarantine_entry(
         .file_name()
         .map(|value| value.to_string_lossy().to_string())
         .unwrap_or_else(|| "unknown".to_string());
-    let destination = destination_dir.join(format!(
-        "{label}-{}-{basename}",
-        NONCE.fetch_add(1, Ordering::Relaxed)
-    ));
-    ensure_contained(root, &destination)?;
-    fs::rename(entry, destination).map_err(|_| "LOCAL_ASSET_QUARANTINE_FAILED".to_string())
+    for _ in 0..8 {
+        let destination =
+            destination_dir.join(format!("{label}-{}-{basename}", random_hex_nonce()));
+        ensure_contained(root, &destination)?;
+        if destination.exists() {
+            continue;
+        }
+        match fs::rename(entry, &destination) {
+            Ok(()) => return Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(_) => return Err("LOCAL_ASSET_QUARANTINE_FAILED".to_string()),
+        }
+    }
+    Err("LOCAL_ASSET_QUARANTINE_FAILED".to_string())
+}
+
+fn prune_stale_quarantine_entries(
+    root: &Path,
+    user_scope: &str,
+    device_id: &str,
+    max_age: Duration,
+) {
+    let quarantine_scope = root.join(QUARANTINE_DIR).join(user_scope).join(device_id);
+    if !quarantine_scope.is_dir() || ensure_contained(root, &quarantine_scope).is_err() {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(&quarantine_scope) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if ensure_entry_parent_contained(root, &path).is_err() {
+            continue;
+        }
+        let Ok(metadata) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        let is_stale = metadata
+            .modified()
+            .ok()
+            .and_then(|modified| modified.elapsed().ok())
+            .is_some_and(|age| age >= max_age);
+        if !is_stale {
+            continue;
+        }
+        if metadata.is_dir() && !metadata.file_type().is_symlink() {
+            let _ = fs::remove_dir_all(path);
+        } else {
+            let _ = fs::remove_file(path);
+        }
+    }
 }
 
 fn sha256_reader<R: Read>(reader: &mut R) -> Result<(u64, String), String> {
@@ -565,6 +700,29 @@ fn descriptor_for(
     })
 }
 
+fn descriptor_for_bounded(
+    path: PathBuf,
+    local_asset_id: &str,
+    extension: String,
+) -> Result<LocalAssetDescriptor, String> {
+    let metadata =
+        fs::symlink_metadata(&path).map_err(|_| "LOCAL_ASSET_FILE_MISSING".to_string())?;
+    if !metadata.file_type().is_file() {
+        return Err("LOCAL_ASSET_FILE_INVALID".to_string());
+    }
+    if metadata.len() > MAX_LOCAL_ASSET_BYTES {
+        return Err("LOCAL_ASSET_SIZE_LIMIT".to_string());
+    }
+    let (size_bytes, sha256) = sha256_file_bounded(&path)?;
+    Ok(LocalAssetDescriptor {
+        local_asset_id: local_asset_id.to_string(),
+        safe_extension: extension,
+        size_bytes,
+        sha256,
+        absolute_path: path,
+    })
+}
+
 fn asset_lock_path(
     root: &Path,
     user_scope: &str,
@@ -598,6 +756,20 @@ fn acquire_asset_lock(path: &Path) -> Result<AssetLock, String> {
         .open(path)
         .map_err(|_| "LOCAL_ASSET_LOCK_FAILED".to_string())?;
     match file.try_lock() {
+        Ok(()) => Ok(AssetLock(file)),
+        Err(std::fs::TryLockError::WouldBlock) => Err("LOCAL_ASSET_BUSY".to_string()),
+        Err(std::fs::TryLockError::Error(_)) => Err("LOCAL_ASSET_LOCK_FAILED".to_string()),
+    }
+}
+
+fn acquire_asset_read_lock(path: &Path) -> Result<AssetLock, String> {
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .open(path)
+        .map_err(|_| "LOCAL_ASSET_LOCK_FAILED".to_string())?;
+    match file.try_lock_shared() {
         Ok(()) => Ok(AssetLock(file)),
         Err(std::fs::TryLockError::WouldBlock) => Err("LOCAL_ASSET_BUSY".to_string()),
         Err(std::fs::TryLockError::Error(_)) => Err("LOCAL_ASSET_LOCK_FAILED".to_string()),
@@ -714,10 +886,12 @@ fn upload_managed_asset_with_cancel(
     command: &LocalAssetUploadPutCommand,
     cancelled: Arc<AtomicBool>,
 ) -> Result<LocalAssetUploadPutReceipt, String> {
+    let client = build_local_asset_upload_client()?;
     tauri::async_runtime::block_on(upload_managed_asset_async(
         root.to_path_buf(),
         command.clone(),
         Arc::new(CancelSignal::from_flag(cancelled)),
+        client,
     ))
 }
 
@@ -737,7 +911,7 @@ fn read_verified_asset_upload_bytes(
         &command.device_id,
         &command.local_asset_id,
     )?;
-    let _lock = acquire_asset_lock(&lock_path)?;
+    let _lock = acquire_asset_read_lock(&lock_path)?;
     let path = unique_managed_content_path(
         root,
         &command.user_scope,
@@ -805,6 +979,7 @@ async fn upload_managed_asset_async(
     root: PathBuf,
     command: LocalAssetUploadPutCommand,
     signal: Arc<CancelSignal>,
+    client: Client,
 ) -> Result<LocalAssetUploadPutReceipt, String> {
     let url = validate_upload_command(&command)?;
     let headers = build_upload_headers(&command)?;
@@ -821,11 +996,6 @@ async fn upload_managed_asset_async(
     if signal.is_cancelled() {
         return Err("LOCAL_ASSET_UPLOAD_CANCELLED".to_string());
     }
-    let client = Client::builder()
-        .timeout(Duration::from_secs(300))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|_| "LOCAL_ASSET_UPLOAD_CLIENT_FAILED".to_string())?;
     let response = await_or_cancel(&signal, "LOCAL_ASSET_UPLOAD_CANCELLED", async move {
         client
             .put(url)
@@ -875,10 +1045,13 @@ fn read_managed_asset(
     if expected_size > MAX_LOCAL_ASSET_BYTES {
         return Err("LOCAL_ASSET_SIZE_LIMIT".to_string());
     }
+    if expected_sha256.len() != 64 || !expected_sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("LOCAL_ASSET_HASH_MISMATCH".to_string());
+    }
     let _scope = existing_asset_scope(root, user_scope, device_id)?
         .ok_or_else(|| "LOCAL_ASSET_FILE_MISSING".to_string())?;
     let lock_path = asset_lock_path(root, user_scope, device_id, local_asset_id)?;
-    let _lock = acquire_asset_lock(&lock_path)?;
+    let _lock = acquire_asset_read_lock(&lock_path)?;
     let path = unique_managed_content_path(root, user_scope, device_id, local_asset_id).map_err(|error| {
         if matches!(
             error.as_str(),
@@ -907,8 +1080,6 @@ fn read_managed_asset(
     if metadata.len() != expected_size {
         return Err("LOCAL_ASSET_SIZE_MISMATCH".to_string());
     }
-    let (before_size, before_hash) = sha256_file_bounded(&path)?;
-    validate_expected(before_size, &before_hash, expected_size, expected_sha256)?;
 
     let mut file = File::open(&path).map_err(|_| "LOCAL_ASSET_FILE_MISSING".to_string())?;
     if !file
@@ -933,7 +1104,7 @@ fn read_managed_asset(
         local_asset_id: local_asset_id.to_string(),
         safe_extension: extension,
         size_bytes: expected_size,
-        sha256: before_hash.clone(),
+        sha256: expected_sha256.to_ascii_lowercase(),
     };
     let header =
         serde_json::to_vec(&receipt).map_err(|_| "LOCAL_ASSET_READ_RESPONSE_FAILED".to_string())?;
@@ -989,9 +1160,6 @@ fn read_managed_asset(
         return Err("LOCAL_ASSET_SIZE_MISMATCH".to_string());
     }
     validate_expected(after_size, &after_hash, expected_size, expected_sha256)?;
-    if before_size != after_size || !before_hash.eq_ignore_ascii_case(&after_hash) {
-        return Err("LOCAL_ASSET_CHANGED_DURING_READ".to_string());
-    }
     Ok(LocalAssetReadResult { frame })
 }
 
@@ -1034,78 +1202,91 @@ fn import_reader<R: Read>(
     expected_sha256: &str,
     mut reader: R,
 ) -> Result<LocalAssetDescriptor, String> {
-    let destination =
-        managed_asset_path(root, user_scope, device_id, local_asset_id, safe_extension)?;
+    validate_logical_segment(user_scope)?;
+    validate_logical_segment(device_id)?;
+    validate_logical_segment(local_asset_id)?;
     let extension = normalize_extension(safe_extension)?;
+    if expected_size > MAX_LOCAL_ASSET_BYTES {
+        return Err("LOCAL_ASSET_SIZE_LIMIT".to_string());
+    }
     let lock_path = asset_lock_path(root, user_scope, device_id, local_asset_id)?;
     let _lock = acquire_asset_lock(&lock_path)?;
-    if destination.exists() {
-        let existing = descriptor_for(destination, local_asset_id, extension)?;
-        validate_expected(
-            existing.size_bytes,
-            &existing.sha256,
-            expected_size,
-            expected_sha256,
-        )
-        .map(|_| existing)
-        .map_err(|_| "LOCAL_ASSET_CONFLICT".to_string())
-    } else {
-        if expected_size > MAX_LOCAL_ASSET_BYTES {
-            return Err("LOCAL_ASSET_SIZE_LIMIT".to_string());
+    let target_name = format!("content.{extension}");
+    if let Some(asset_dir) = existing_asset_dir(root, user_scope, device_id, local_asset_id)? {
+        let mut conflicting_extension = false;
+        let entries = fs::read_dir(&asset_dir).map_err(|_| "LOCAL_ASSET_DIRECTORY_FAILED".to_string())?;
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with("content.") && name != target_name {
+                conflicting_extension = true;
+                break;
+            }
         }
-        let staging = staging_dir(root, user_scope, device_id)?;
-        let part = staging.join(format!(
-            "{local_asset_id}.{}.content.{extension}.part",
-            NONCE.fetch_add(1, Ordering::Relaxed)
-        ));
-        // Declare part_guard before opening the staging file so its handle closes
-        // before fs::rename or Drop-based cleanup runs on Windows.
-        let part_guard = PartGuard::new(part.clone());
-        let (size, hash) = {
-            let mut output = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&part)
-                .map_err(|_| "LOCAL_ASSET_STAGING_FAILED".to_string())?;
-            let mut hasher = Sha256::new();
-            let mut size = 0_u64;
-            let mut buffer = [0_u8; 128 * 1024];
-            loop {
-                let read = reader
-                    .read(&mut buffer)
-                    .map_err(|_| "LOCAL_ASSET_SOURCE_READ_FAILED".to_string())?;
-                if read == 0 {
-                    break;
-                }
-                output
-                    .write_all(&buffer[..read])
-                    .map_err(|_| "LOCAL_ASSET_WRITE_FAILED".to_string())?;
-                size = size.saturating_add(read as u64);
-                if size > MAX_LOCAL_ASSET_BYTES {
-                    return Err("LOCAL_ASSET_SIZE_LIMIT".to_string());
-                }
-                hasher.update(&buffer[..read]);
+        if conflicting_extension {
+            return Err("LOCAL_ASSET_CONFLICT".to_string());
+        }
+        let destination = asset_dir.join(&target_name);
+        if destination.exists() {
+            ensure_contained(root, &destination)?;
+            let existing = descriptor_for(destination, local_asset_id, extension)?;
+            return validate_expected(
+                existing.size_bytes,
+                &existing.sha256,
+                expected_size,
+                expected_sha256,
+            )
+            .map(|_| existing)
+            .map_err(|_| "LOCAL_ASSET_CONFLICT".to_string());
+        }
+    }
+
+    let staging = staging_dir(root, user_scope, device_id)?;
+    let (part, mut output) = create_unique_staging_part(&staging, local_asset_id, &extension)?;
+    // Declare part_guard before opening the staging file so its handle closes
+    // before fs::rename or Drop-based cleanup runs on Windows.
+    let part_guard = PartGuard::new(part.clone());
+    let (size, hash) = {
+        let mut hasher = Sha256::new();
+        let mut size = 0_u64;
+        let mut buffer = [0_u8; 128 * 1024];
+        loop {
+            let read = reader
+                .read(&mut buffer)
+                .map_err(|_| "LOCAL_ASSET_SOURCE_READ_FAILED".to_string())?;
+            if read == 0 {
+                break;
             }
             output
-                .flush()
+                .write_all(&buffer[..read])
                 .map_err(|_| "LOCAL_ASSET_WRITE_FAILED".to_string())?;
-            output
-                .sync_all()
-                .map_err(|_| "LOCAL_ASSET_FSYNC_FAILED".to_string())?;
-            (size, hex::encode(hasher.finalize()))
-        };
-        validate_expected(size, &hash, expected_size, expected_sha256)?;
-        if let Err(error) = fs::rename(&part, &destination) {
-            return Err(if error.kind() == io::ErrorKind::AlreadyExists {
-                "LOCAL_ASSET_CONFLICT".to_string()
-            } else {
-                "LOCAL_ASSET_RENAME_FAILED".to_string()
-            });
+            size = size.saturating_add(read as u64);
+            if size > MAX_LOCAL_ASSET_BYTES {
+                return Err("LOCAL_ASSET_SIZE_LIMIT".to_string());
+            }
+            hasher.update(&buffer[..read]);
         }
-        part_guard.disarm();
-        sync_directory(destination.parent().unwrap());
-        descriptor_for(destination, local_asset_id, extension)
+        output
+            .flush()
+            .map_err(|_| "LOCAL_ASSET_WRITE_FAILED".to_string())?;
+        output
+            .sync_all()
+            .map_err(|_| "LOCAL_ASSET_FSYNC_FAILED".to_string())?;
+        drop(output);
+        (size, hex::encode(hasher.finalize()))
+    };
+    validate_expected(size, &hash, expected_size, expected_sha256)?;
+    let destination =
+        managed_asset_path(root, user_scope, device_id, local_asset_id, &extension)?;
+    if let Err(error) = fs::rename(&part, &destination) {
+        return Err(if error.kind() == io::ErrorKind::AlreadyExists {
+            "LOCAL_ASSET_CONFLICT".to_string()
+        } else {
+            "LOCAL_ASSET_RENAME_FAILED".to_string()
+        });
     }
+    part_guard.disarm();
+    sync_directory(destination.parent().unwrap());
+    descriptor_for(destination, local_asset_id, extension)
 }
 
 pub fn import_file(
@@ -1232,6 +1413,7 @@ fn reconcile_files_with_known(
 ) -> Result<ReconcileReport, String> {
     validate_logical_segment(user_scope)?;
     validate_logical_segment(device_id)?;
+    prune_stale_quarantine_entries(root, user_scope, device_id, MAX_QUARANTINE_AGE);
     let mut removed = 0_u64;
     let staging_root = root.join(STAGING_DIR);
     let staging_scope_path = staging_root.join(user_scope);
@@ -1364,7 +1546,16 @@ fn reconcile_files_with_known(
             continue;
         }
         let id = asset.file_name().to_string_lossy().to_string();
-        validate_logical_segment(&id)?;
+        if asset_type.is_symlink() || validate_logical_segment(&id).is_err() {
+            quarantine_entry(root, user_scope, device_id, &asset.path(), "invalid-id")?;
+            quarantined_files.push(id);
+            continue;
+        }
+        if ensure_contained(root, &asset.path()).is_err() {
+            quarantine_entry(root, user_scope, device_id, &asset.path(), "scope-escape")?;
+            quarantined_files.push(id);
+            continue;
+        }
         if let Some(known) = known_local_asset_ids {
             if !known.iter().any(|known_id| known_id == &id) {
                 quarantine_entry(root, user_scope, device_id, &asset.path(), "unknown-asset")?;
@@ -1372,10 +1563,16 @@ fn reconcile_files_with_known(
                 continue;
             }
         }
-        let entries: Vec<_> = fs::read_dir(asset.path())
-            .map_err(|_| "LOCAL_ASSET_RECONCILE_FAILED".to_string())?
-            .map(|entry| entry.map_err(|_| "LOCAL_ASSET_RECONCILE_FAILED".to_string()))
-            .collect::<Result<_, _>>()?;
+        let entries: Vec<_> = match fs::read_dir(asset.path()) {
+            Ok(read_dir) => read_dir
+                .map(|entry| entry.map_err(|_| "LOCAL_ASSET_RECONCILE_FAILED".to_string()))
+                .collect::<Result<_, _>>()?,
+            Err(_) => {
+                quarantine_entry(root, user_scope, device_id, &asset.path(), "unreadable-asset")?;
+                quarantined_files.push(id);
+                continue;
+            }
+        };
         let content_entries: Vec<_> = entries
             .iter()
             .filter(|entry| {
@@ -1398,6 +1595,18 @@ fn reconcile_files_with_known(
             continue;
         }
 
+        let (path, extension) = &content_entries[0];
+        if ensure_contained(root, path).is_err() {
+            quarantine_entry(root, user_scope, device_id, &asset.path(), "invalid-asset")?;
+            quarantined_files.push(id);
+            continue;
+        }
+        let Ok(descriptor) = descriptor_for_bounded(path.clone(), &id, extension.clone()) else {
+            quarantine_entry(root, user_scope, device_id, &asset.path(), "invalid-asset")?;
+            quarantined_files.push(id);
+            continue;
+        };
+
         for entry in &entries {
             let is_known = entry.path() == content_entries[0].0;
             if !is_known {
@@ -1406,9 +1615,7 @@ fn reconcile_files_with_known(
                 quarantined_files.push(label);
             }
         }
-        let (path, extension) = &content_entries[0];
-        ensure_contained(root, path)?;
-        files.push(descriptor_for(path.clone(), &id, extension.clone())?);
+        files.push(descriptor);
     }
     Ok(ReconcileReport {
         removed_staging_files: removed,
@@ -1439,22 +1646,48 @@ pub async fn import_local_asset(
     .map_err(|_| "LOCAL_ASSET_IMPORT_TASK_JOIN_FAILED".to_string())?
 }
 
+fn parse_import_bytes_frame(frame: &[u8]) -> Result<(ImportLocalAssetBytesHeader, &[u8]), String> {
+    if frame.len() < 4 {
+        return Err("LOCAL_ASSET_FRAME_INVALID".to_string());
+    }
+    let header_len = u32::from_be_bytes([frame[0], frame[1], frame[2], frame[3]]) as usize;
+    let payload_start = 4_usize
+        .checked_add(header_len)
+        .filter(|end| header_len > 0 && header_len <= MAX_IMPORT_HEADER_BYTES && *end <= frame.len())
+        .ok_or_else(|| "LOCAL_ASSET_FRAME_INVALID".to_string())?;
+    let header: ImportLocalAssetBytesHeader = serde_json::from_slice(&frame[4..payload_start])
+        .map_err(|_| "LOCAL_ASSET_FRAME_INVALID".to_string())?;
+    let content = &frame[payload_start..];
+    if content.len() as u64 > MAX_LOCAL_ASSET_BYTES || header.expected_size > MAX_LOCAL_ASSET_BYTES
+    {
+        return Err("LOCAL_ASSET_SIZE_LIMIT".to_string());
+    }
+    Ok((header, content))
+}
+
 #[tauri::command]
 pub async fn import_local_asset_bytes(
-    command: ImportLocalAssetBytesCommand,
+    request: tauri::ipc::Request<'_>,
     app: AppHandle,
 ) -> Result<LocalAssetDescriptor, String> {
+    let (header, owned_content) = match request.body() {
+        tauri::ipc::InvokeBody::Raw(frame) => {
+            let (header, content) = parse_import_bytes_frame(frame)?;
+            (header, content.to_vec())
+        }
+        _ => return Err("LOCAL_ASSET_FRAME_INVALID".to_string()),
+    };
     let root = crate::local_database::canonical_app_data_dir(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
         import_bytes(
             &root,
-            &command.user_scope,
-            &command.device_id,
-            &command.local_asset_id,
-            &command.safe_extension,
-            command.expected_size,
-            &command.expected_sha256,
-            &command.content,
+            &header.user_scope,
+            &header.device_id,
+            &header.local_asset_id,
+            &header.safe_extension,
+            header.expected_size,
+            &header.expected_sha256,
+            &owned_content,
         )
     })
     .await
@@ -1548,6 +1781,7 @@ pub async fn local_asset_upload_put(
     app: AppHandle,
     upload_state: State<'_, LocalAssetUploadState>,
 ) -> Result<LocalAssetUploadPutReceipt, String> {
+    let client = upload_state.upload_client()?;
     let (attempt_id, signal) = upload_state.register(&command.local_asset_id)?;
     let _guard = LocalAssetUploadGuard {
         state: upload_state.inner(),
@@ -1555,7 +1789,7 @@ pub async fn local_asset_upload_put(
         attempt_id,
     };
     let root = crate::local_database::canonical_app_data_dir(&app)?;
-    upload_managed_asset_async(root, command, signal).await
+    upload_managed_asset_async(root, command, signal, client).await
 }
 
 #[tauri::command]
@@ -1689,16 +1923,7 @@ pub async fn download_local_asset(
     let ext_for_stage = extension.clone();
     let (part, file) = tauri::async_runtime::spawn_blocking(move || {
         let staging = staging_dir(&root_for_stage, &user_scope_for_stage, &device_id_for_stage)?;
-        let part = staging.join(format!(
-            "{asset_id_for_stage}.{}.content.{ext_for_stage}.part",
-            NONCE.fetch_add(1, Ordering::Relaxed)
-        ));
-        let file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&part)
-            .map_err(|_| "LOCAL_ASSET_STAGING_FAILED".to_string())?;
-        Ok::<(PathBuf, File), String>((part, file))
+        create_unique_staging_part(&staging, &asset_id_for_stage, &ext_for_stage)
     })
     .await
     .map_err(|_| "LOCAL_ASSET_STAGING_FAILED".to_string())??;
@@ -1797,7 +2022,7 @@ fn delete_local_asset_sync(root: &Path, command: DeleteLocalAssetCommand) -> Res
         &command.device_id,
         &command.local_asset_id,
     )?;
-    let _lock = acquire_asset_lock(&lock_path)?;
+    let lock = acquire_asset_lock(&lock_path)?;
     let Some(asset) = existing_asset_dir(
         root,
         &command.user_scope,
@@ -1805,6 +2030,8 @@ fn delete_local_asset_sync(root: &Path, command: DeleteLocalAssetCommand) -> Res
         &command.local_asset_id,
     )?
     else {
+        drop(lock);
+        let _ = fs::remove_file(&lock_path);
         return Ok(());
     };
     let mut entries = fs::read_dir(&asset)
@@ -1812,14 +2039,26 @@ fn delete_local_asset_sync(root: &Path, command: DeleteLocalAssetCommand) -> Res
         .filter_map(Result::ok)
         .filter(|entry| entry.file_name().to_string_lossy().starts_with("content."));
     let Some(entry) = entries.next() else {
+        let _ = fs::remove_dir(&asset);
+        drop(lock);
+        let _ = fs::remove_file(&lock_path);
         return Ok(());
     };
     if entries.next().is_some() {
         return Err("LOCAL_ASSET_FILE_AMBIGUOUS".to_string());
     }
-    ensure_contained(root, &entry.path())?;
-    fs::remove_file(entry.path()).map_err(|_| "LOCAL_ASSET_DELETE_FAILED".to_string())?;
-    let _ = fs::remove_dir(asset);
+    let entry_path = entry.path();
+    ensure_entry_parent_contained(root, &entry_path)?;
+    let metadata =
+        fs::symlink_metadata(&entry_path).map_err(|_| "LOCAL_ASSET_DELETE_FAILED".to_string())?;
+    if metadata.is_dir() && !metadata.file_type().is_symlink() {
+        fs::remove_dir_all(&entry_path).map_err(|_| "LOCAL_ASSET_DELETE_FAILED".to_string())?;
+    } else {
+        fs::remove_file(&entry_path).map_err(|_| "LOCAL_ASSET_DELETE_FAILED".to_string())?;
+    }
+    let _ = fs::remove_dir(&asset);
+    drop(lock);
+    let _ = fs::remove_file(&lock_path);
     Ok(())
 }
 
@@ -1872,7 +2111,7 @@ mod tests {
             let path = std::env::temp_dir().join(format!(
                 "auralis-local-asset-{}-{}",
                 std::process::id(),
-                NONCE.fetch_add(1, Ordering::Relaxed)
+                random_hex_nonce()
             ));
             fs::create_dir_all(&path).unwrap();
             Self(path)
@@ -2883,6 +3122,7 @@ mod tests {
             root.path().to_path_buf(),
             cmd,
             signal,
+            build_local_asset_upload_client().unwrap(),
         ))
         .unwrap_err();
 
@@ -3078,5 +3318,137 @@ mod tests {
         assert_eq!(error, "LOCAL_ASSET_SOURCE_READ_FAILED");
         let staging = root.path().join("asset-staging/user-a/device-a");
         assert!(fs::read_dir(staging).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn parse_import_bytes_frame_validates_envelope_and_rejects_malformed_or_oversized_frames() {
+        assert_eq!(parse_import_bytes_frame(b"12").unwrap_err(), "LOCAL_ASSET_FRAME_INVALID");
+        let zero_header = [0_u8; 4];
+        assert_eq!(
+            parse_import_bytes_frame(&zero_header).unwrap_err(),
+            "LOCAL_ASSET_FRAME_INVALID"
+        );
+
+        let header_json = serde_json::json!({
+            "userScope": "user-a",
+            "deviceId": "device-a",
+            "localAssetId": "asset-a",
+            "safeExtension": "pdf",
+            "expectedSize": 5,
+            "expectedSha256": sha256_bytes(b"hello"),
+        });
+        let header_bytes = serde_json::to_vec(&header_json).unwrap();
+        let mut frame = Vec::with_capacity(4 + header_bytes.len() + 5);
+        frame.extend_from_slice(&(header_bytes.len() as u32).to_be_bytes());
+        frame.extend_from_slice(&header_bytes);
+        frame.extend_from_slice(b"hello");
+
+        let (parsed, payload) = parse_import_bytes_frame(&frame).unwrap();
+        assert_eq!(parsed.user_scope, "user-a");
+        assert_eq!(parsed.expected_size, 5);
+        assert_eq!(payload, b"hello");
+
+        let oversized_json = serde_json::json!({
+            "userScope": "user-a",
+            "deviceId": "device-a",
+            "localAssetId": "asset-a",
+            "safeExtension": "pdf",
+            "expectedSize": MAX_LOCAL_ASSET_BYTES + 1,
+            "expectedSha256": sha256_bytes(b"hello"),
+        });
+        let oversized_header = serde_json::to_vec(&oversized_json).unwrap();
+        let mut oversized_frame = Vec::with_capacity(4 + oversized_header.len());
+        oversized_frame.extend_from_slice(&(oversized_header.len() as u32).to_be_bytes());
+        oversized_frame.extend_from_slice(&oversized_header);
+        assert_eq!(
+            parse_import_bytes_frame(&oversized_frame).unwrap_err(),
+            "LOCAL_ASSET_SIZE_LIMIT"
+        );
+    }
+
+    #[test]
+    fn concurrent_shared_read_locks_allow_parallel_readers_while_blocking_writers() {
+        let root = TempRoot::new();
+        let contents = b"shared read lock bytes";
+        prepare_managed_asset(&root, contents);
+        let lock_path = asset_lock_path(root.path(), "user-a", "device-a", "asset-a").unwrap();
+        let read_lock_1 = acquire_asset_read_lock(&lock_path).unwrap();
+        let read_lock_2 = acquire_asset_read_lock(&lock_path).unwrap();
+        assert_eq!(
+            acquire_asset_lock(&lock_path).unwrap_err(),
+            "LOCAL_ASSET_BUSY"
+        );
+        let cmd = upload_command("http://127.0.0.1:9/upload".to_string(), contents);
+        assert!(read_verified_asset_upload_bytes(
+            root.path(),
+            &cmd,
+            Arc::new(AtomicBool::new(false)),
+        )
+        .is_ok());
+        assert!(read_managed_asset(
+            root.path(),
+            "user-a",
+            "device-a",
+            "asset-a",
+            contents.len() as u64,
+            &sha256_bytes(contents),
+        )
+        .is_ok());
+        drop((read_lock_1, read_lock_2));
+        let _write_lock = acquire_asset_lock(&lock_path).unwrap();
+    }
+
+    #[test]
+    fn quarantine_entry_avoids_collisions_across_repeated_entries() {
+        let root = TempRoot::new();
+        let entry1 = root.path().join("orphan-1");
+        let entry2 = root.path().join("orphan-2");
+        fs::write(&entry1, b"first").unwrap();
+        fs::write(&entry2, b"second").unwrap();
+        quarantine_entry(root.path(), "user-a", "device-a", &entry1, "staging").unwrap();
+        quarantine_entry(root.path(), "user-a", "device-a", &entry2, "staging").unwrap();
+        let qdir = quarantine_dir(root.path(), "user-a", "device-a").unwrap();
+        let entries: Vec<_> = fs::read_dir(&qdir).unwrap().filter_map(Result::ok).collect();
+        assert_eq!(entries.len(), 2);
+    }
+
+    #[test]
+    fn reconcile_quarantines_invalid_and_oversized_assets_without_aborting_valid_assets() {
+        let root = TempRoot::new();
+        let valid_bytes = b"valid asset";
+        prepare_managed_asset(&root, valid_bytes);
+        let invalid_id_dir = root.path().join("assets/user-a/device-a/ leading-space");
+        fs::create_dir_all(&invalid_id_dir).unwrap();
+        fs::write(invalid_id_dir.join("content.pdf"), b"invalid-id").unwrap();
+        let oversized_dir = root.path().join("assets/user-a/device-a/asset-too-big");
+        fs::create_dir_all(&oversized_dir).unwrap();
+        {
+            let oversized_file = File::create(oversized_dir.join("content.pdf")).unwrap();
+            oversized_file.set_len(MAX_LOCAL_ASSET_BYTES + 1).unwrap();
+        }
+
+        let report = reconcile_files(root.path(), "user-a", "device-a").unwrap();
+        assert_eq!(report.files.len(), 1);
+        assert_eq!(report.files[0].local_asset_id, "asset-a");
+        assert!(report
+            .quarantined_files
+            .iter()
+            .any(|id| id == " leading-space"));
+        assert!(report
+            .quarantined_files
+            .iter()
+            .any(|id| id == "asset-too-big"));
+    }
+
+    #[test]
+    fn validate_logical_segment_rejects_windows_reserved_names_and_illegal_chars() {
+        for bad in ["CON", "nul.txt", "COM1", "LPT9", "foo<bar", "foo*", "end.", " end", "end "] {
+            assert_eq!(
+                validate_logical_segment(bad).unwrap_err(),
+                "LOCAL_ASSET_ID_INVALID",
+                "expected invalid for {bad}"
+            );
+        }
+        assert!(validate_logical_segment("asset-123_ok.v1").is_ok());
     }
 }

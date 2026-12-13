@@ -242,7 +242,6 @@ impl DocumentCacheStore {
         let root = root.into();
         fs::create_dir_all(&root).map_err(|e| format!("CACHE_ROOT_CREATE_FAILED: {e}"))?;
         let root = fs::canonicalize(&root).map_err(|e| format!("CACHE_ROOT_CREATE_FAILED: {e}"))?;
-        cleanup_staging_files(&root, Duration::from_secs(60 * 60))?;
         Ok(Self { root, key })
     }
 
@@ -303,25 +302,36 @@ impl DocumentCacheStore {
         if final_path.exists() {
             return Err("CACHE_ALREADY_EXISTS".to_string());
         }
-        let temp_path = self.root.join(format!(".{cache_id}.tmp"));
-        let receipt = match self.encrypt_to_path(
-            cache_id,
-            &temp_path,
-            header,
-            gzip_path,
-            plain_text_sha256,
-        ) {
-            Ok(receipt) => receipt,
-            Err(error) => {
-                let _ = fs::remove_file(&temp_path);
-                return Err(error);
+        for _ in 0..8 {
+            let mut nonce = [0u8; 16];
+            rand::rngs::OsRng.fill_bytes(&mut nonce);
+            let temp_path = self.root.join(format!(
+                ".document-encrypted-server-{cache_id}-{}.tmp",
+                hex::encode(nonce)
+            ));
+            if temp_path.exists() {
+                continue;
             }
-        };
-        if let Err(error) = fs::rename(&temp_path, &final_path) {
-            let _ = fs::remove_file(&temp_path);
-            return Err(format!("CACHE_ATOMIC_RENAME_FAILED: {error}"));
+            let receipt = match self.encrypt_to_path(
+                cache_id,
+                &temp_path,
+                header,
+                gzip_path,
+                plain_text_sha256,
+            ) {
+                Ok(receipt) => receipt,
+                Err(error) => {
+                    let _ = fs::remove_file(&temp_path);
+                    return Err(error);
+                }
+            };
+            if let Err(error) = fs::rename(&temp_path, &final_path) {
+                let _ = fs::remove_file(&temp_path);
+                return Err(format!("CACHE_ATOMIC_RENAME_FAILED: {error}"));
+            }
+            return Ok(receipt);
         }
-        Ok(receipt)
+        Err("CACHE_TEMP_CREATE_FAILED".to_string())
     }
 
     pub fn encrypt_gzip_file_unique(
@@ -342,24 +352,57 @@ impl DocumentCacheStore {
                 ".document-encrypted-{cache_id}-{}.tmp",
                 hex::encode(nonce)
             ));
-            match self.encrypt_to_path(cache_id, &temp_path, header, gzip_path, plain_text_sha256) {
-                Ok(receipt) => match fs::hard_link(&temp_path, &final_path) {
-                    Ok(()) => {
-                        let _ = fs::remove_file(&temp_path);
-                        return Ok(receipt);
+            if temp_path.exists() {
+                continue;
+            }
+            let receipt = match self.encrypt_to_path(
+                cache_id,
+                &temp_path,
+                header,
+                gzip_path,
+                plain_text_sha256,
+            ) {
+                Ok(receipt) => receipt,
+                Err(error) => {
+                    let _ = fs::remove_file(&temp_path);
+                    if error.starts_with("CACHE_TEMP_OPEN_FAILED:") && temp_path.exists() {
+                        continue;
                     }
-                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                    return Err(error);
+                }
+            };
+            match fs::hard_link(&temp_path, &final_path) {
+                Ok(()) => {
+                    let _ = fs::remove_file(&temp_path);
+                    return Ok(receipt);
+                }
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                    let _ = fs::remove_file(&temp_path);
+                    return Err("CACHE_ALREADY_EXISTS".to_string());
+                }
+                Err(error)
+                    if error.kind() == io::ErrorKind::Unsupported
+                        || matches!(error.raw_os_error(), Some(1 | 50)) =>
+                {
+                    if final_path.exists() {
                         let _ = fs::remove_file(&temp_path);
                         return Err("CACHE_ALREADY_EXISTS".to_string());
                     }
-                    Err(error) => {
-                        let _ = fs::remove_file(&temp_path);
-                        return Err(format!("CACHE_ATOMIC_RENAME_FAILED: {error}"));
+                    match fs::rename(&temp_path, &final_path) {
+                        Ok(()) => return Ok(receipt),
+                        Err(rename_err) if rename_err.kind() == io::ErrorKind::AlreadyExists => {
+                            let _ = fs::remove_file(&temp_path);
+                            return Err("CACHE_ALREADY_EXISTS".to_string());
+                        }
+                        Err(rename_err) => {
+                            let _ = fs::remove_file(&temp_path);
+                            return Err(format!("CACHE_ATOMIC_RENAME_FAILED: {rename_err}"));
+                        }
                     }
-                },
+                }
                 Err(error) => {
                     let _ = fs::remove_file(&temp_path);
-                    return Err(error);
+                    return Err(format!("CACHE_ATOMIC_RENAME_FAILED: {error}"));
                 }
             }
         }
@@ -393,7 +436,20 @@ impl DocumentCacheStore {
         if final_path.exists() {
             return Err("LOCAL_CACHE_ALREADY_EXISTS".to_string());
         }
-        let temp_path = self.root.join(format!(".local-{cache_id}.tmp"));
+        let mut temp_path = None;
+        for _ in 0..8 {
+            let mut nonce = [0u8; 16];
+            rand::rngs::OsRng.fill_bytes(&mut nonce);
+            let candidate = self.root.join(format!(
+                ".document-encrypted-local-{cache_id}-{}.tmp",
+                hex::encode(nonce)
+            ));
+            if !candidate.exists() {
+                temp_path = Some(candidate);
+                break;
+            }
+        }
+        let temp_path = temp_path.ok_or_else(|| "LOCAL_CACHE_TEMP_CREATE_FAILED".to_string())?;
         let header_bytes = serde_json::to_vec(header)
             .map_err(|e| format!("LOCAL_CACHE_HEADER_SERIALIZE_FAILED: {e}"))?;
         if header_bytes.len() > MAX_HEADER_BYTES {
@@ -479,8 +535,10 @@ impl DocumentCacheStore {
         })();
         match result {
             Ok(receipt) => {
-                fs::rename(&temp_path, &final_path)
-                    .map_err(|e| format!("LOCAL_CACHE_ATOMIC_RENAME_FAILED: {e}"))?;
+                if let Err(error) = fs::rename(&temp_path, &final_path) {
+                    let _ = fs::remove_file(&temp_path);
+                    return Err(format!("LOCAL_CACHE_ATOMIC_RENAME_FAILED: {error}"));
+                }
                 Ok(receipt)
             }
             Err(error) => {
@@ -744,20 +802,51 @@ impl DocumentCacheStore {
     }
 
     pub fn delete(&self, cache_id: &str) -> Result<bool, String> {
-        let path = self.cache_path(cache_id)?;
-        match fs::remove_file(path) {
-            Ok(()) => Ok(true),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-            Err(error) => Err(format!("CACHE_DELETE_FAILED: {error}")),
-        }
+        delete_cache_file(&self.root, cache_id)
     }
 
     pub fn delete_local(&self, cache_id: &str) -> Result<bool, String> {
-        let path = self.local_cache_path(cache_id)?;
-        match fs::remove_file(path) {
-            Ok(()) => Ok(true),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-            Err(error) => Err(format!("CACHE_DELETE_FAILED: {error}")),
+        delete_local_cache_file(&self.root, cache_id)
+    }
+}
+
+pub fn delete_cache_file(root: &Path, cache_id: &str) -> Result<bool, String> {
+    validate_cache_id(cache_id)?;
+    if !root.exists() {
+        return Ok(false);
+    }
+    let root = fs::canonicalize(root).map_err(|e| format!("CACHE_ROOT_INVALID: {e}"))?;
+    let path = root.join(format!("{cache_id}.cache"));
+    match fs::remove_file(path) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(format!("CACHE_DELETE_FAILED: {error}")),
+    }
+}
+
+pub fn delete_local_cache_file(root: &Path, cache_id: &str) -> Result<bool, String> {
+    validate_cache_id(cache_id)?;
+    if !root.exists() {
+        return Ok(false);
+    }
+    let root = fs::canonicalize(root).map_err(|e| format!("CACHE_ROOT_INVALID: {e}"))?;
+    let path = root.join(format!("local-{cache_id}.cache"));
+    match fs::remove_file(path) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(format!("CACHE_DELETE_FAILED: {error}")),
+    }
+}
+
+pub fn cleanup_staging_files_best_effort(root: &Path, stale_after: Duration) -> usize {
+    if !root.exists() {
+        return 0;
+    }
+    match cleanup_staging_files(root, stale_after) {
+        Ok(removed) => removed,
+        Err(error) => {
+            eprintln!("[Document Cache] warning: staging cleanup failed: {error}");
+            0
         }
     }
 }
@@ -860,32 +949,56 @@ fn write_length_prefixed(output: &mut Vec<u8>, value: &[u8]) {
     output.extend_from_slice(value);
 }
 
+fn is_recoverable_staging_fs_error(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
+    ) || matches!(error.raw_os_error(), Some(5 | 32 | 33))
+}
+
 fn cleanup_staging_files(root: &Path, stale_after: Duration) -> Result<usize, String> {
-    let active_paths = active_staging_paths()
-        .lock()
-        .map_err(|_| "CACHE_STAGING_REGISTRY_LOCK_FAILED".to_string())?;
+    let active_snapshot = {
+        let active_paths = active_staging_paths()
+            .lock()
+            .map_err(|_| "CACHE_STAGING_REGISTRY_LOCK_FAILED".to_string())?;
+        active_paths.clone()
+    };
     let entries = fs::read_dir(root).map_err(|e| format!("CACHE_STAGING_SCAN_FAILED: {e}"))?;
     let mut removed = 0usize;
     for entry in entries {
-        let entry = entry.map_err(|e| format!("CACHE_STAGING_SCAN_FAILED: {e}"))?;
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) if is_recoverable_staging_fs_error(&error) => continue,
+            Err(error) => return Err(format!("CACHE_STAGING_SCAN_FAILED: {error}")),
+        };
         let file_name = entry.file_name();
         let Some(file_name) = file_name.to_str() else {
             continue;
         };
-        if !(file_name.starts_with(".document-staging-server-")
+        let is_staging_plaintext = (file_name.starts_with(".document-staging-server-")
             || file_name.starts_with(".document-staging-local-")
             || file_name.starts_with(".document-staging-rebind-"))
-            || !file_name.ends_with(".gzip.tmp")
-        {
+            && file_name.ends_with(".gzip.tmp");
+        let is_encrypted_tmp =
+            file_name.starts_with(".document-encrypted-") && file_name.ends_with(".tmp");
+        if !is_staging_plaintext && !is_encrypted_tmp {
             continue;
         }
-        let metadata = entry
-            .metadata()
-            .map_err(|e| format!("CACHE_STAGING_SCAN_FAILED: {e}"))?;
+        let metadata = match entry.metadata() {
+            Ok(metadata) => metadata,
+            Err(error) if is_recoverable_staging_fs_error(&error) => {
+                eprintln!(
+                    "[Document Cache] warning: skipping locked staging entry {}: {error}",
+                    entry.path().display()
+                );
+                continue;
+            }
+            Err(error) => return Err(format!("CACHE_STAGING_SCAN_FAILED: {error}")),
+        };
         if !metadata.is_file() {
             continue;
         }
-        if active_paths.contains(&entry.path()) {
+        if active_snapshot.contains(&entry.path()) {
             continue;
         }
         let stale = metadata
@@ -894,9 +1007,16 @@ fn cleanup_staging_files(root: &Path, stale_after: Duration) -> Result<usize, St
             .and_then(|modified| modified.elapsed().ok())
             .is_some_and(|age| age >= stale_after);
         if stale {
-            fs::remove_file(entry.path())
-                .map_err(|e| format!("CACHE_STAGING_CLEANUP_FAILED: {e}"))?;
-            removed = removed.saturating_add(1);
+            match fs::remove_file(entry.path()) {
+                Ok(()) => removed = removed.saturating_add(1),
+                Err(error) if is_recoverable_staging_fs_error(&error) => {
+                    eprintln!(
+                        "[Document Cache] warning: skipping busy staging cleanup {}: {error}",
+                        entry.path().display()
+                    );
+                }
+                Err(error) => return Err(format!("CACHE_STAGING_CLEANUP_FAILED: {error}")),
+            }
         }
     }
     Ok(removed)
@@ -1267,6 +1387,46 @@ mod tests {
             })
             .collect();
         assert!(leftovers.is_empty());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn keyless_delete_helpers_remove_cache_files_without_store_or_key() {
+        let root = temp_root("keyless-delete");
+        let cache_root = root.join("cache");
+        let store = DocumentCacheStore::new(&cache_root, [4u8; 32]).unwrap();
+        let server_path = store.cache_path("server-1").unwrap();
+        let local_path = store.local_cache_path("local-1").unwrap();
+        fs::write(&server_path, b"server").unwrap();
+        fs::write(&local_path, b"local").unwrap();
+        drop(store);
+
+        assert_eq!(delete_cache_file(&cache_root, "server-1"), Ok(true));
+        assert!(!server_path.exists());
+        assert_eq!(delete_cache_file(&cache_root, "server-1"), Ok(false));
+        assert_eq!(delete_local_cache_file(&cache_root, "local-1"), Ok(true));
+        assert!(!local_path.exists());
+        assert_eq!(
+            delete_cache_file(&cache_root, "../escape").unwrap_err(),
+            "CACHE_ID_INVALID"
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn cleanup_staging_files_also_removes_orphaned_encrypted_tmp_files() {
+        let root = temp_root("encrypted-tmp-cleanup");
+        let cache_root = root.join("cache");
+        fs::create_dir_all(&cache_root).unwrap();
+        let encrypted_tmp = cache_root.join(".document-encrypted-cache-1-abcdef.tmp");
+        let keep_cache = cache_root.join("cache-1.cache");
+        fs::write(&encrypted_tmp, b"partial-enc").unwrap();
+        fs::write(&keep_cache, b"valid-cache").unwrap();
+
+        let removed = cleanup_staging_files(&cache_root, Duration::ZERO).unwrap();
+        assert_eq!(removed, 1);
+        assert!(!encrypted_tmp.exists());
+        assert!(keep_cache.exists());
         let _ = fs::remove_dir_all(root);
     }
 }
