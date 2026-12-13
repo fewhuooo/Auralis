@@ -1183,12 +1183,16 @@ test('useAssetStore.upload rolls back native asset and skips enqueueSyncJob & re
         __TAURI_INTERNALS__: {
           invoke: async (cmd, args) => {
             if (cmd === 'import_local_asset_bytes') {
+              assert.ok(args instanceof Uint8Array)
+              const view = new DataView(args.buffer, args.byteOffset, args.byteLength)
+              const headerLength = view.getUint32(0, false)
+              const header = JSON.parse(new TextDecoder('utf-8').decode(args.subarray(4, 4 + headerLength)))
               return {
-                localAssetId: args.command.localAssetId,
-                safeExtension: args.command.safeExtension,
-                sizeBytes: args.command.expectedSize,
-                sha256: args.command.expectedSha256,
-                absolutePath: `C:/AppData/assets/${args.command.userScope}/${args.command.deviceId}/${args.command.localAssetId}/content.${args.command.safeExtension}`,
+                localAssetId: header.localAssetId,
+                safeExtension: header.safeExtension,
+                sizeBytes: header.expectedSize,
+                sha256: header.expectedSha256,
+                absolutePath: `C:/AppData/assets/${header.userScope}/${header.deviceId}/${header.localAssetId}/content.${header.safeExtension}`,
               }
             }
             if (cmd === 'delete_local_asset') {
