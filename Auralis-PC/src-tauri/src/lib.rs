@@ -17,20 +17,36 @@ pub fn run() {
             let resource_dir = app.path().resource_dir()?;
             let image_root = app.path().app_data_dir()?.join("ocr-images");
             let runtime_temp = ocr_sidecar::runtime_temp_dir(&app.path().app_cache_dir()?);
-            let removed = ocr_sidecar::prepare_runtime_temp(&runtime_temp, false)?;
-            if removed > 0 {
-                eprintln!(
-                    "[OCR Sidecar] removed {removed} stale private _MEI directories during startup"
-                );
+            match ocr_sidecar::prepare_runtime_temp(&runtime_temp, false) {
+                Ok(removed) if removed > 0 => {
+                    eprintln!(
+                        "[OCR Sidecar] removed {removed} stale private _MEI directories during startup"
+                    );
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    eprintln!(
+                        "[OCR Sidecar] warning: startup runtime temp cleanup failed under {}: {error}",
+                        runtime_temp.display()
+                    );
+                }
             }
             app.manage(ocr_sidecar::OcrSupervisorState::new(
                 resource_dir,
                 image_root,
                 runtime_temp,
             ));
-            app.manage(document_packager::DocumentPackagerState::new(
-                app.path().app_data_dir()?.join("document-cache"),
-            ));
+            let cache_root = app.path().app_data_dir()?.join("document-cache");
+            let removed_cache_staging = document_cache::cleanup_staging_files_best_effort(
+                &cache_root,
+                std::time::Duration::from_secs(60 * 60),
+            );
+            if removed_cache_staging > 0 {
+                eprintln!(
+                    "[Document Cache] removed {removed_cache_staging} stale staging temp files during startup"
+                );
+            }
+            app.manage(document_packager::DocumentPackagerState::new(cache_root));
             app.manage(document_upload::DocumentUploadState::default());
             app.manage(local_asset_store::LocalAssetUploadState::default());
             if cfg!(debug_assertions) {
@@ -86,6 +102,22 @@ pub fn run() {
             local_asset_store::delete_local_asset,
             local_asset_store::reconcile_local_assets,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app_handle, event| {
+            if let tauri::RunEvent::Exit = event {
+                app_handle
+                    .state::<document_upload::DocumentUploadState>()
+                    .cancel_all();
+                app_handle
+                    .state::<local_asset_store::LocalAssetUploadState>()
+                    .cancel_all();
+                app_handle
+                    .state::<document_packager::DocumentPackagerState>()
+                    .abort_all();
+                app_handle
+                    .state::<ocr_sidecar::OcrSupervisorState>()
+                    .shutdown();
+            }
+        });
 }

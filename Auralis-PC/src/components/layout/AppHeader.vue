@@ -1,5 +1,5 @@
 <template>
-  <header class="app-header" data-tauri-drag-region @dblclick="handleHeaderDblClick">
+  <header class="app-header" data-tauri-drag-region>
     <!-- Left: Page context title -->
     <div class="header-left">
       <h2 class="page-title">{{ currentPageTitle }}</h2>
@@ -193,15 +193,6 @@ const handleWindowToggleMaximize = async () => {
 
 const handleWindowClose = () => {
   void closeWindow()
-}
-
-const handleHeaderDblClick = (event: MouseEvent) => {
-  const target = event.target as HTMLElement | null
-  if (!target) return
-  if (target.closest('button, input, a')) return
-  if (isDesktopApp.value) {
-    void handleWindowToggleMaximize()
-  }
 }
 
 const isPomodoroActive = computed(() => {

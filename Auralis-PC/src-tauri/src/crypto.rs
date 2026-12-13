@@ -1,12 +1,39 @@
 use aes_gcm::aead::OsRng;
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use rand::RngCore;
+use std::sync::atomic::{compiler_fence, Ordering};
 use std::sync::Mutex;
 
 const KEYRING_SERVICE: &str = "auralis";
 const KEYRING_USER: &str = "master_key";
+const MASTER_KEY_BYTES: usize = 32;
 const MASTER_KEY_NOT_FOUND: &str = "Master key not found. Please initialize encryption first.";
 static MASTER_KEY_INIT_LOCK: Mutex<()> = Mutex::new(());
+
+pub(crate) fn zeroize_bytes(bytes: &mut [u8]) {
+    for byte in bytes.iter_mut() {
+        // Use volatile writes so dead-store elimination cannot elide key scrubbing.
+        unsafe { std::ptr::write_volatile(byte, 0) };
+    }
+    compiler_fence(Ordering::SeqCst);
+}
+
+fn zeroize_string(mut value: String) {
+    unsafe {
+        zeroize_bytes(value.as_bytes_mut());
+    }
+}
+
+fn decode_and_validate_master_key(encoded: &str) -> Result<Vec<u8>, String> {
+    let mut decoded = B64
+        .decode(encoded.trim())
+        .map_err(|e| format!("Invalid master key encoding: {e}"))?;
+    if decoded.len() != MASTER_KEY_BYTES {
+        zeroize_bytes(&mut decoded);
+        return Err("MASTER_KEY_INVALID_LENGTH".to_string());
+    }
+    Ok(decoded)
+}
 
 pub(crate) fn get_master_key_bytes() -> Result<Vec<u8>, String> {
     let entry = keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER)
@@ -16,8 +43,9 @@ pub(crate) fn get_master_key_bytes() -> Result<Vec<u8>, String> {
         Err(keyring::Error::NoEntry) => return Err(MASTER_KEY_NOT_FOUND.to_string()),
         Err(error) => return Err(format!("Keyring read failed: {error}")),
     };
-    B64.decode(encoded)
-        .map_err(|e| format!("Invalid master key encoding: {e}"))
+    let decoded = decode_and_validate_master_key(&encoded);
+    zeroize_string(encoded);
+    decoded
 }
 
 /// Establishes the first-use key at the native package boundary. Existing
@@ -49,10 +77,13 @@ where
     if get_existing()?.is_some() {
         return Ok(false);
     }
-    let mut key_bytes = [0u8; 32];
+    let mut key_bytes = [0u8; MASTER_KEY_BYTES];
     OsRng.fill_bytes(&mut key_bytes);
     let encoded = B64.encode(key_bytes);
-    store_new(&encoded)?;
+    zeroize_bytes(&mut key_bytes);
+    let store_result = store_new(&encoded);
+    zeroize_string(encoded);
+    store_result?;
     Ok(true)
 }
 
@@ -62,7 +93,18 @@ fn crypto_generate_master_key_sync() -> Result<bool, String> {
     generate_key_if_missing_with_lock(
         &MASTER_KEY_INIT_LOCK,
         || match entry.get_password() {
-            Ok(existing) => Ok(Some(existing)),
+            Ok(existing) => {
+                if existing.trim().is_empty() {
+                    zeroize_string(existing);
+                    return Ok(None);
+                }
+                let validation = decode_and_validate_master_key(&existing).map(|mut bytes| {
+                    zeroize_bytes(&mut bytes);
+                });
+                zeroize_string(existing);
+                validation?;
+                Ok(Some(String::new()))
+            }
             Err(keyring::Error::NoEntry) => Ok(None),
             Err(error) => Err(format!("Keyring read failed: {error}")),
         },
@@ -85,7 +127,16 @@ fn crypto_has_master_key_sync() -> Result<bool, String> {
     let entry = keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER)
         .map_err(|e| format!("Keyring access failed: {e}"))?;
     match entry.get_password() {
-        Ok(_) => Ok(true),
+        Ok(encoded) => {
+            let valid = decode_and_validate_master_key(&encoded)
+                .map(|mut bytes| {
+                    zeroize_bytes(&mut bytes);
+                    true
+                })
+                .unwrap_or(false);
+            zeroize_string(encoded);
+            Ok(valid)
+        }
         Err(keyring::Error::NoEntry) => Ok(false),
         Err(error) => Err(format!("Keyring read failed: {error}")),
     }
@@ -193,5 +244,26 @@ mod tests {
         assert_eq!(results.iter().filter(|created| **created).count(), 1);
         assert_eq!(*writes.lock().unwrap(), 1);
         assert!(store.lock().unwrap().is_some());
+    }
+
+    #[test]
+    fn decode_and_validate_master_key_accepts_32_bytes_and_rejects_corrupt_entries() {
+        use super::{decode_and_validate_master_key, B64, Engine};
+
+        let valid = B64.encode([7_u8; 32]);
+        assert_eq!(decode_and_validate_master_key(&valid).unwrap(), vec![7_u8; 32]);
+        assert!(decode_and_validate_master_key("").is_err());
+        assert!(decode_and_validate_master_key("not-valid-base64!").is_err());
+        assert_eq!(
+            decode_and_validate_master_key(&B64.encode([1_u8; 16])).unwrap_err(),
+            "MASTER_KEY_INVALID_LENGTH"
+        );
+    }
+
+    #[test]
+    fn zeroize_bytes_clears_buffer() {
+        let mut buf = [0xAA_u8; 32];
+        super::zeroize_bytes(&mut buf);
+        assert!(buf.iter().all(|&b| b == 0));
     }
 }

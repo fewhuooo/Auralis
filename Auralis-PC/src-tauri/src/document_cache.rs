@@ -237,6 +237,12 @@ pub struct DocumentCacheStore {
     key: [u8; 32],
 }
 
+impl Drop for DocumentCacheStore {
+    fn drop(&mut self) {
+        crate::crypto::zeroize_bytes(&mut self.key);
+    }
+}
+
 impl DocumentCacheStore {
     pub fn new(root: impl Into<PathBuf>, key: [u8; 32]) -> Result<Self, String> {
         let root = root.into();
@@ -801,10 +807,12 @@ impl DocumentCacheStore {
         })
     }
 
+    #[cfg(test)]
     pub fn delete(&self, cache_id: &str) -> Result<bool, String> {
         delete_cache_file(&self.root, cache_id)
     }
 
+    #[cfg(test)]
     pub fn delete_local(&self, cache_id: &str) -> Result<bool, String> {
         delete_local_cache_file(&self.root, cache_id)
     }

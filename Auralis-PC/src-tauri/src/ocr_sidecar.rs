@@ -27,6 +27,8 @@ pub const MAX_RESTARTS: u8 = 2;
 const MAX_QUEUE_DEPTH: usize = 1;
 const MAX_STDERR_LINES: usize = 20;
 const MAX_STDERR_LINE_CHARS: usize = 1_024;
+const MAX_STDOUT_LINE_BYTES: usize = 512 * 1024;
+const MAX_STDERR_READ_BYTES: usize = 16 * 1024;
 const MAX_PAGE_SUMMARY_CHARS: usize = 512;
 const MAX_PAGE_SUMMARY_TOKEN_CHARS: usize = 64;
 const CHILD_CLEANUP_TIMEOUT: Duration = Duration::from_secs(2);
@@ -319,6 +321,28 @@ enum StdoutEvent {
     Eof,
 }
 
+enum BoundedLine {
+    Eof,
+    Line,
+    ExceededLimit,
+}
+
+fn read_line_bounded<R: BufRead>(
+    reader: &mut R,
+    limit: usize,
+    out: &mut Vec<u8>,
+) -> io::Result<BoundedLine> {
+    out.clear();
+    let read = reader.take((limit + 1) as u64).read_until(b'\n', out)?;
+    if read == 0 {
+        return Ok(BoundedLine::Eof);
+    }
+    if out.len() > limit && out.last() != Some(&b'\n') {
+        return Ok(BoundedLine::ExceededLimit);
+    }
+    Ok(BoundedLine::Line)
+}
+
 fn spawn_stdout_reader<R>(stdout: R) -> (Receiver<StdoutEvent>, JoinHandle<()>)
 where
     R: Read + Send + 'static,
@@ -328,13 +352,18 @@ where
         let mut reader = BufReader::new(stdout);
         let mut bytes = Vec::new();
         loop {
-            bytes.clear();
-            match reader.read_until(b'\n', &mut bytes) {
-                Ok(0) => {
+            match read_line_bounded(&mut reader, MAX_STDOUT_LINE_BYTES, &mut bytes) {
+                Ok(BoundedLine::Eof) => {
                     let _ = sender.send(StdoutEvent::Eof);
                     break;
                 }
-                Ok(_) => match String::from_utf8(bytes.clone()) {
+                Ok(BoundedLine::ExceededLimit) => {
+                    let _ = sender.send(StdoutEvent::ReaderFailed {
+                        message: "stdout line exceeded size limit".to_owned(),
+                    });
+                    break;
+                }
+                Ok(BoundedLine::Line) => match String::from_utf8(std::mem::take(&mut bytes)) {
                     Ok(line) => {
                         if sender.send(StdoutEvent::Line(line)).is_err() {
                             break;
@@ -466,21 +495,23 @@ fn terminate_child_bounded(child: &mut Child, timeout: Duration) -> io::Result<O
 }
 
 fn terminate_child_tree_bounded(
-    job: &ChildJob,
+    job: Option<&ChildJob>,
     child: &mut Child,
     timeout: Duration,
 ) -> io::Result<Option<ExitStatus>> {
+    let job_terminated = job.is_some_and(ChildJob::terminate);
     if let Some(status) = child.try_wait()? {
         return Ok(Some(status));
     }
-    if !job.terminate() {
+    if !job_terminated {
         let _ = child.kill();
     }
     terminate_child_bounded(child, timeout)
 }
 
 fn is_sharing_violation(error: &io::Error) -> bool {
-    matches!(error.raw_os_error(), Some(32 | 33))
+    error.kind() == io::ErrorKind::PermissionDenied
+        || matches!(error.raw_os_error(), Some(5 | 32 | 33 | 145))
 }
 
 fn cleanup_runtime_entries<F>(entries: &[PathBuf], mut remove_dir: F) -> io::Result<(usize, usize)>
@@ -492,6 +523,7 @@ where
     for path in entries {
         match remove_dir(path) {
             Ok(()) => removed += 1,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) if is_sharing_violation(&error) => {
                 skipped += 1;
                 eprintln!(
@@ -653,11 +685,16 @@ impl RestartBudget {
     pub fn count(&self) -> u8 {
         self.used
     }
+
+    pub fn reset(&mut self) {
+        self.used = 0;
+    }
 }
 
 struct SidecarSession {
     child: Child,
-    job: ChildJob,
+    job: Option<Arc<ChildJob>>,
+    active_job: Arc<Mutex<Option<Arc<ChildJob>>>>,
     stdin: ChildStdin,
     responses: Receiver<StdoutEvent>,
     stdout_reader: Option<JoinHandle<()>>,
@@ -667,11 +704,34 @@ struct SidecarSession {
     runtime_temp: PathBuf,
 }
 
+fn validate_sidecar_response(
+    request: &SidecarRequest,
+    response: &OcrPageResult,
+) -> Result<(), (&'static str, String)> {
+    if response.protocol_version != 1 {
+        return Err((
+            "invalid-protocol-version",
+            response.protocol_version.to_string(),
+        ));
+    }
+    if response.task_id != request.task_id || response.page_number != request.page_number {
+        return Err((
+            "response-identity-mismatch",
+            format!(
+                "expected={}:{} actual={}:{}",
+                request.task_id, request.page_number, response.task_id, response.page_number
+            ),
+        ));
+    }
+    Ok(())
+}
+
 impl SidecarSession {
     fn spawn(
         resource_dir: &Path,
         image_root: &Path,
         runtime_temp: &Path,
+        active_job: &Arc<Mutex<Option<Arc<ChildJob>>>>,
     ) -> Result<Self, OcrError> {
         let executable = resolve_sidecar_executable(resource_dir).map_err(|error| {
             eprintln!(
@@ -719,7 +779,7 @@ impl SidecarSession {
             ))
         })?;
 
-        let job = ChildJob::attach(&child).map_err(|error| {
+        let job = Arc::new(ChildJob::attach(&child).map_err(|error| {
             let _ = child.kill();
             let _ = child.wait();
             eprintln!(
@@ -728,7 +788,7 @@ impl SidecarSession {
             OcrError::SidecarUnavailableDiagnostic(format!(
                 "OCR_SIDECAR_UNAVAILABLE:job-object-failed:error={error}:context={launch_context}"
             ))
-        })?;
+        })?);
 
         let stdin = child.stdin.take().ok_or_else(|| {
             eprintln!("[OCR Sidecar] child stdin unavailable");
@@ -750,10 +810,9 @@ impl SidecarSession {
             let mut reader = BufReader::new(stderr);
             let mut bytes = Vec::new();
             loop {
-                bytes.clear();
-                match reader.read_until(b'\n', &mut bytes) {
-                    Ok(0) => break,
-                    Ok(_) => {
+                match read_line_bounded(&mut reader, MAX_STDERR_READ_BYTES, &mut bytes) {
+                    Ok(BoundedLine::Eof) | Err(_) => break,
+                    Ok(BoundedLine::Line) => {
                         let line = String::from_utf8_lossy(&bytes)
                             .trim_end_matches(['\r', '\n'])
                             .to_owned();
@@ -761,14 +820,42 @@ impl SidecarSession {
                             push_stderr_line(&mut tail, line);
                         }
                     }
-                    Err(_) => break,
+                    Ok(BoundedLine::ExceededLimit) => {
+                        let line = String::from_utf8_lossy(&bytes)
+                            .trim_end_matches(['\r', '\n'])
+                            .to_owned();
+                        if let Ok(mut tail) = stderr_reader_tail.lock() {
+                            push_stderr_line(&mut tail, line);
+                        }
+                        loop {
+                            let (drained, hit_newline) = match reader.fill_buf() {
+                                Ok([]) | Err(_) => break,
+                                Ok(buf) => {
+                                    if let Some(pos) = buf.iter().position(|&b| b == b'\n') {
+                                        (pos + 1, true)
+                                    } else {
+                                        (buf.len(), false)
+                                    }
+                                }
+                            };
+                            reader.consume(drained);
+                            if hit_newline {
+                                break;
+                            }
+                        }
+                    }
                 }
             }
         });
 
+        if let Ok(mut guard) = active_job.lock() {
+            *guard = Some(Arc::clone(&job));
+        }
+
         Ok(Self {
             child,
-            job,
+            job: Some(job),
+            active_job: Arc::clone(active_job),
             stdin,
             responses,
             stdout_reader: Some(stdout_reader),
@@ -822,13 +909,18 @@ impl SidecarSession {
                 ));
             }
         };
-        match serde_json::from_str(response.trim()) {
-            Ok(response) => Ok(response),
+        let parsed: OcrPageResult = match serde_json::from_str(response.trim()) {
+            Ok(response) => response,
             Err(error) => {
                 eprintln!("[OCR Sidecar] invalid response: {error}");
-                Err(self.capture_protocol_failure("invalid-response-json", &error.to_string()))
+                return Err(self.capture_protocol_failure("invalid-response-json", &error.to_string()));
             }
+        };
+        if let Err((reason, detail)) = validate_sidecar_response(request, &parsed) {
+            eprintln!("[OCR Sidecar] protocol validation failed: {reason} ({detail})");
+            return Err(self.capture_protocol_failure(reason, &detail));
         }
+        Ok(parsed)
     }
 
     fn log_exit_diagnostics(&mut self) {
@@ -903,7 +995,11 @@ impl SidecarSession {
     }
 
     fn stop_child(&mut self) -> Option<ExitStatus> {
-        match terminate_child_tree_bounded(&self.job, &mut self.child, CHILD_CLEANUP_TIMEOUT) {
+        match terminate_child_tree_bounded(
+            self.job.as_deref(),
+            &mut self.child,
+            CHILD_CLEANUP_TIMEOUT,
+        ) {
             Ok(Some(status)) => Some(status),
             Ok(None) => {
                 eprintln!("[OCR Sidecar] child did not exit within cleanup timeout");
@@ -932,8 +1028,17 @@ impl SidecarSession {
 
 impl Drop for SidecarSession {
     fn drop(&mut self) {
-        let _ = terminate_child_tree_bounded(&self.job, &mut self.child, CHILD_CLEANUP_TIMEOUT);
+        let _ =
+            terminate_child_tree_bounded(self.job.as_deref(), &mut self.child, CHILD_CLEANUP_TIMEOUT);
         self.join_readers();
+        if let Some(job) = self.job.take() {
+            if let Ok(mut guard) = self.active_job.lock() {
+                if guard.as_ref().is_some_and(|current| Arc::ptr_eq(current, &job)) {
+                    *guard = None;
+                }
+            }
+            drop(job);
+        }
         cleanup_runtime_temp_dir(&self.runtime_temp);
     }
 }
@@ -963,6 +1068,7 @@ pub struct OcrSupervisor {
     image_root: PathBuf,
     runtime_temp: PathBuf,
     session: Option<SidecarSession>,
+    active_job: Arc<Mutex<Option<Arc<ChildJob>>>>,
     restart_budget: RestartBudget,
 }
 
@@ -997,13 +1103,29 @@ fn cleanup_stale_image_files(image_root: &Path) {
 }
 
 impl OcrSupervisor {
+    #[cfg(test)]
     pub fn new(resource_dir: PathBuf, image_root: PathBuf, runtime_temp: PathBuf) -> Self {
+        Self::new_with_active_job(
+            resource_dir,
+            image_root,
+            runtime_temp,
+            Arc::new(Mutex::new(None)),
+        )
+    }
+
+    fn new_with_active_job(
+        resource_dir: PathBuf,
+        image_root: PathBuf,
+        runtime_temp: PathBuf,
+        active_job: Arc<Mutex<Option<Arc<ChildJob>>>>,
+    ) -> Self {
         cleanup_stale_image_files(&image_root);
         Self {
             resource_dir,
             image_root,
             runtime_temp,
             session: None,
+            active_job,
             restart_budget: RestartBudget::new(MAX_RESTARTS),
         }
     }
@@ -1033,7 +1155,12 @@ impl OcrSupervisor {
             );
             OcrError::SidecarUnavailableDiagnostic("runtime-temp-unavailable".to_owned())
         })?;
-        let session = SidecarSession::spawn(&self.resource_dir, &self.image_root, &launch_temp);
+        let session = SidecarSession::spawn(
+            &self.resource_dir,
+            &self.image_root,
+            &launch_temp,
+            &self.active_job,
+        );
         self.session = match session {
             Ok(session) => Some(session),
             Err(error) => {
@@ -1095,12 +1222,20 @@ impl OcrSupervisor {
                     .ok_or(OcrError::SidecarUnavailable)?
                     .request(&request);
                 match response {
-                    Ok(result) => break Ok(result),
+                    Ok(result) => {
+                        if result.ok {
+                            self.restart_budget.reset();
+                        }
+                        break Ok(result);
+                    }
+                    Err(OcrError::Timeout) => {
+                        self.session = None;
+                        break Err(OcrError::Timeout);
+                    }
                     Err(error)
                         if matches!(
                             error,
-                            OcrError::Timeout
-                                | OcrError::SidecarUnavailable
+                            OcrError::SidecarUnavailable
                                 | OcrError::SidecarUnavailableDiagnostic(_)
                                 | OcrError::SidecarProtocolDiagnostic(_)
                         ) =>
@@ -1151,17 +1286,33 @@ impl OcrSupervisor {
 pub struct OcrSupervisorState {
     supervisor: Arc<Mutex<OcrSupervisor>>,
     gate: Arc<RequestGate>,
+    active_job: Arc<Mutex<Option<Arc<ChildJob>>>>,
 }
 
 impl OcrSupervisorState {
     pub fn new(resource_dir: PathBuf, image_root: PathBuf, runtime_temp: PathBuf) -> Self {
+        let active_job = Arc::new(Mutex::new(None));
         Self {
-            supervisor: Arc::new(Mutex::new(OcrSupervisor::new(
+            supervisor: Arc::new(Mutex::new(OcrSupervisor::new_with_active_job(
                 resource_dir,
                 image_root,
                 runtime_temp,
+                Arc::clone(&active_job),
             ))),
             gate: Arc::new(RequestGate::new(MAX_QUEUE_DEPTH)),
+            active_job,
+        }
+    }
+
+    pub fn shutdown(&self) {
+        if let Ok(mut guard) = self.active_job.lock() {
+            if let Some(job) = guard.take() {
+                let _ = job.terminate();
+            }
+        }
+        if let Ok(mut supervisor) = self.supervisor.try_lock() {
+            supervisor.session = None;
+            cleanup_stale_image_files(&supervisor.image_root);
         }
     }
 }
@@ -1673,5 +1824,83 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn runtime_temp_cleanup_skips_access_denied_and_dir_not_empty() {
+        let root = PathBuf::from(r"C:\auralis-ocr-runtime-temp");
+        let entries = vec![root.join("launch-denied"), root.join("launch-not-empty")];
+        let mut codes = [5_i32, 145_i32].into_iter();
+        let (removed, skipped) = cleanup_runtime_entries(&entries, |_path| {
+            Err(io::Error::from_raw_os_error(codes.next().unwrap()))
+        })
+        .expect("Windows access-denied and non-empty errors must not abort startup");
+
+        assert_eq!((removed, skipped), (0, 2));
+    }
+
+    #[test]
+    fn restart_budget_resets_after_healthy_recovery() {
+        let mut budget = RestartBudget::new(MAX_RESTARTS);
+        assert!(budget.try_restart());
+        assert_eq!(budget.count(), 1);
+        budget.reset();
+        assert_eq!(budget.count(), 0);
+        assert!(budget.try_restart());
+        assert!(budget.try_restart());
+        assert!(!budget.try_restart());
+    }
+
+    #[test]
+    fn stdout_reader_rejects_oversized_line_without_unbounded_allocation() {
+        let payload = vec![b'x'; MAX_STDOUT_LINE_BYTES + 32];
+        let (receiver, reader) = spawn_stdout_reader(Cursor::new(payload));
+
+        match receiver.recv().expect("stdout reader event") {
+            StdoutEvent::ReaderFailed { message } => {
+                assert!(message.contains("exceeded size limit"));
+            }
+            event => panic!("expected oversized line failure, got {event:?}"),
+        }
+        reader.join().expect("oversized stdout reader exits cleanly");
+    }
+
+    #[test]
+    fn validate_sidecar_response_rejects_wrong_protocol_version_and_mismatched_identity() {
+        let request = SidecarRequest {
+            protocol_version: 1,
+            task_id: "task-expected".to_owned(),
+            page_number: 3,
+            image_path: "unused.png".to_owned(),
+            timeout_ms: 1000,
+        };
+        let valid = OcrPageResult {
+            protocol_version: 1,
+            ok: true,
+            task_id: "task-expected".to_owned(),
+            page_number: 3,
+            lines: Vec::new(),
+            timing_ms: OcrTimingMs {
+                det: 1.0,
+                rec: 1.0,
+                total: 2.0,
+            },
+            error_code: None,
+        };
+        assert!(validate_sidecar_response(&request, &valid).is_ok());
+
+        let mut bad_version = valid.clone();
+        bad_version.protocol_version = 2;
+        assert_eq!(
+            validate_sidecar_response(&request, &bad_version).unwrap_err().0,
+            "invalid-protocol-version"
+        );
+
+        let mut bad_task = valid;
+        bad_task.task_id = "task-other".to_owned();
+        assert_eq!(
+            validate_sidecar_response(&request, &bad_task).unwrap_err().0,
+            "response-identity-mismatch"
+        );
     }
 }
