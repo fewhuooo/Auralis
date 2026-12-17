@@ -529,3 +529,126 @@ test('router catch-all fallback redirects unknown paths safely for authenticated
   assert.equal(authGuard.resolveAuthRedirect('/LOGIN?redirect=/asset', false, true), '/')
   assert.equal(authGuard.resolveAuthRedirect('/LOGIN', false, false), null)
 })
+
+test('DesktopDatabaseStartup handles DB failure, post-DB chunk reload, app failure recovery, and retry reentrancy', async (t) => {
+  const { readFile } = await import('node:fs/promises')
+  const { runInNewContext } = await import('node:vm')
+  const vue = await import('vue')
+  const { compileScript, parse } = await import('@vue/compiler-sfc')
+  const ts = (await import('typescript')).default
+  const { t: translate } = await import('../src/i18n.ts')
+
+  const source = await readFile(new URL('../src/DesktopDatabaseStartup.vue', import.meta.url), 'utf8')
+  const { descriptor } = parse(source)
+  const { content } = compileScript(descriptor, { id: 'desktop-db-startup', inlineTemplate: true })
+  const { outputText } = ts.transpileModule(content, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  })
+
+  const mountCallbacks = []
+  let dbInitImpl = async () => undefined
+  const recoveryCalls = []
+  let recoveryReturn = false
+  const StartupSplashScreenStub = { name: 'StartupSplashScreen' }
+
+  const modules = {
+    vue: {
+      ...vue,
+      onMounted(cb) { mountCallbacks.push(cb) },
+    },
+    '@/i18n': { t: translate },
+    '@/router/routePreload': {
+      recoverFromDynamicImportError: (err, target) => {
+        recoveryCalls.push({ err, target })
+        return recoveryReturn
+      },
+    },
+    '@/components/StartupSplashScreen.vue': { default: StartupSplashScreenStub },
+    '@/services/localDb': { localDb: { init: () => dbInitImpl() } },
+  }
+
+  const exports = {}
+  runInNewContext(outputText, {
+    exports,
+    require(name) {
+      assert.ok(Object.hasOwn(modules, name), `Unexpected DesktopDatabaseStartup import: ${name}`)
+      return modules[name]
+    },
+    window: { location: { pathname: '/subject/1', search: '?view=notes', hash: '#top' } },
+    console: { ...console, error() {} },
+  })
+
+  const component = exports.default
+  const scope = vue.effectScope()
+  t.after(() => scope.stop())
+
+  const setupComponent = (props) => {
+    mountCallbacks.length = 0
+    const render = scope.run(() => component.setup(props, { expose() {}, emit() {} }))
+    return { render, runMounted: () => mountCallbacks[0]() }
+  }
+
+  // 1. Database init failure shows database error state, then retry recovers into onReady.
+  let onReadyCalls = 0
+  let dbCalls = 0
+  dbInitImpl = async () => {
+    dbCalls += 1
+    if (dbCalls === 1) throw new Error('SQLITE_OPEN_FAILED')
+  }
+  const case1 = setupComponent({
+    onReady: async () => { onReadyCalls += 1 },
+  })
+  await case1.runMounted()
+  let vnode = case1.render({}, [])
+  assert.equal(vnode.props.failed, true)
+  assert.equal(vnode.props['error-title'], '无法打开本地数据库')
+  assert.equal(onReadyCalls, 0)
+
+  await vnode.props.onRetry()
+  vnode = case1.render({}, [])
+  assert.equal(dbCalls, 2)
+  assert.equal(onReadyCalls, 1)
+  assert.equal(vnode.props.failed, false)
+
+  // 2. Post-DB dynamic import error invokes recoverFromDynamicImportError; when reload happens, stays non-failed.
+  dbInitImpl = async () => undefined
+  recoveryCalls.length = 0
+  recoveryReturn = true
+  const chunkError = new TypeError('Failed to fetch dynamically imported module: /assets/App.js')
+  const case2 = setupComponent({
+    onReady: async () => { throw chunkError },
+  })
+  await case2.runMounted()
+  vnode = case2.render({}, [])
+  assert.equal(recoveryCalls.length, 1)
+  assert.equal(recoveryCalls[0].target, '/subject/1?view=notes#top')
+  assert.equal(vnode.props.failed, false)
+
+  // 3. Non-recoverable post-DB onReady error switches to app failure state and allows retry; concurrent retries are guarded.
+  recoveryCalls.length = 0
+  recoveryReturn = false
+  let appAttempts = 0
+  let releaseSecondReady
+  const case3 = setupComponent({
+    onReady: async () => {
+      appAttempts += 1
+      if (appAttempts === 1) throw new Error('CONFIG_INVALID')
+      await new Promise((resolve) => { releaseSecondReady = resolve })
+    },
+  })
+  await case3.runMounted()
+  vnode = case3.render({}, [])
+  assert.equal(vnode.props.failed, true)
+  assert.equal(vnode.props['error-title'], '无法启动应用')
+  assert.equal(vnode.props['error-message'], '应用界面加载失败，请重试。')
+
+  const pendingRetry1 = vnode.props.onRetry()
+  await new Promise((resolve) => setImmediate(resolve))
+  await vnode.props.onRetry()
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(appAttempts, 2, 'concurrent retry while initialization is running must be ignored')
+  releaseSecondReady()
+  await pendingRetry1
+  vnode = case3.render({}, [])
+  assert.equal(vnode.props.failed, false)
+})

@@ -32,7 +32,7 @@ pyz = PYZ(a.pure)
 exe = EXE(
     pyz,
     a.scripts,
-    [("X", "utf8", "OPTION")],
+    [("X utf8", None, "OPTION")],
     a.binaries,
     a.datas,
     [],

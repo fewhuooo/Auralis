@@ -1,3 +1,4 @@
+import errno
 import json
 import io
 import sys
@@ -250,6 +251,41 @@ class ProtocolValidationTests(unittest.TestCase):
         self.assertEqual(frames[3]["taskId"], "task-crash")
         self.assertEqual(frames[3]["pageNumber"], 4)
         self.assertEqual(frames[3]["errorCode"], "OCR_MODEL_FAILED")
+
+    def test_run_exits_zero_cleanly_when_stdout_pipe_raises_windows_einval(self):
+        request = {
+            "protocolVersion": 1,
+            "taskId": "task-pipe",
+            "pageNumber": 1,
+            "imagePath": str(self.image),
+            "timeoutMs": 30_000,
+        }
+
+        class StubEngine:
+            def process_request(self, req):
+                return {
+                    "protocolVersion": 1,
+                    "ok": True,
+                    "taskId": req["taskId"],
+                    "pageNumber": req["pageNumber"],
+                    "lines": [],
+                    "timingMs": {"det": 0, "rec": 0, "total": 0},
+                }
+
+        class ClosedPipeStdout:
+            def write(self, _data):
+                raise OSError(errno.EINVAL, "Invalid argument")
+
+            def flush(self):
+                pass
+
+        with patch.object(main.sys, "stdin", io.StringIO(json.dumps(request) + "\n")):
+            with patch.object(main.sys, "stdout", ClosedPipeStdout()):
+                with patch.object(main.sys, "stderr", io.StringIO()):
+                    with patch.object(main, "OcrEngine", lambda **_kwargs: StubEngine()):
+                        rc = main.run(self.root, self.root / "manifest.json", self.root)
+
+        self.assertEqual(rc, 0)
 
 
 if __name__ == "__main__":

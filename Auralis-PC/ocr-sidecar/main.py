@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import io
 import json
 import os
@@ -22,6 +23,12 @@ from protocol import (
 
 class _HostPipeClosed(Exception):
     """Raised when the Rust host closed the protocol pipe."""
+
+
+def _is_closed_pipe_error(exc: BaseException) -> bool:
+    if isinstance(exc, BrokenPipeError):
+        return True
+    return isinstance(exc, OSError) and exc.errno in (errno.EPIPE, errno.EINVAL)
 
 
 class _OversizedRequestLine:
@@ -49,8 +56,10 @@ class _RawProtocolWriter:
             while view:
                 try:
                     written = os.write(self._fd, view)
-                except BrokenPipeError as exc:
-                    raise _HostPipeClosed() from exc
+                except OSError as exc:
+                    if _is_closed_pipe_error(exc):
+                        raise _HostPipeClosed() from exc
+                    raise
                 if written <= 0:
                     raise OSError("short write to protocol stdout")
                 view = view[written:]
@@ -59,16 +68,25 @@ class _RawProtocolWriter:
         buffer = getattr(self._stdout, "buffer", self._stdout)
         try:
             buffer.write(encoded)
-        except BrokenPipeError as exc:
-            raise _HostPipeClosed() from exc
         except TypeError:
             # Test doubles and unusual embedded hosts may expose only a text writer.
             # The frame is ASCII, so this fallback cannot consult a local code page.
-            buffer.write(encoded.decode("ascii"))
+            try:
+                buffer.write(encoded.decode("ascii"))
+            except OSError as exc:
+                if _is_closed_pipe_error(exc):
+                    raise _HostPipeClosed() from exc
+                raise
+        except OSError as exc:
+            if _is_closed_pipe_error(exc):
+                raise _HostPipeClosed() from exc
+            raise
         try:
             buffer.flush()
-        except BrokenPipeError as exc:
-            raise _HostPipeClosed() from exc
+        except OSError as exc:
+            if _is_closed_pipe_error(exc):
+                raise _HostPipeClosed() from exc
+            raise
 
     def close(self) -> None:
         if self._fd is not None:
