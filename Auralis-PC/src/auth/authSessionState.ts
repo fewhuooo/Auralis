@@ -52,11 +52,6 @@ export class AuthenticationRequiredError extends Error {
   }
 }
 
-export function isAuthenticationRequired(error: unknown): boolean {
-  return error instanceof AuthenticationRequiredError
-    || Boolean(error && typeof error === 'object' && (error as { code?: unknown }).code === 'AUTHENTICATION_REQUIRED')
-}
-
 export function isPublicAuthPath(url: string): boolean {
   const path = authPath(url)
   return path === '/api/auth/login'

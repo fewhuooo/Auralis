@@ -39,14 +39,14 @@ export default defineConfig(({ mode }) => {
     }),
   ],
   resolve: {
-    alias: {
-      '@': fileURLToPath(new URL('./src', import.meta.url)),
-      '@auralis/local-core': fileURLToPath(new URL('../packages/local-core/src/index.ts', import.meta.url)),
+    alias: [
+      { find: '@', replacement: fileURLToPath(new URL('./src', import.meta.url)) },
+      { find: '@auralis/local-core', replacement: fileURLToPath(new URL('../packages/local-core/src/index.ts', import.meta.url)) },
       // File Viewer renderers import the package root. Resolve that edge to
       // JSZip's self-contained browser bundle so Vite never follows the
       // Node/readable-stream branch. This is an alias, not a stream polyfill.
-      'jszip$': fileURLToPath(new URL('./node_modules/jszip/dist/jszip.min.js', import.meta.url)),
-    }
+      { find: /^jszip$/, replacement: fileURLToPath(new URL('./node_modules/jszip/dist/jszip.min.js', import.meta.url)) },
+    ],
   },
   optimizeDeps: {
     include: [
@@ -97,7 +97,7 @@ export default defineConfig(({ mode }) => {
   // Tauri expect a fixed port, fail if that port is not available
   server: {
     port: 5173,
-    strictPort: false,
+    strictPort: true,
     // File Viewer copies a large generated asset tree during dev startup and
     // Rust builds churn src-tauri/target; ignore both so Vite's watcher stays lean.
     watch: {

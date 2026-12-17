@@ -28,8 +28,17 @@ export function isValidUuid(id: unknown): boolean {
   return typeof id === 'string' && UUID_REGEX.test(id.trim())
 }
 
+function resolveLocalStorage(): Storage | null {
+  if (typeof window === 'undefined') return null
+  try {
+    return window.localStorage
+  } catch {
+    return null
+  }
+}
+
 export function getOrCreateClientDeviceKey(storage?: Storage | null): string {
-  const store = storage !== undefined ? storage : (typeof window !== 'undefined' ? window.localStorage : null)
+  const store = storage !== undefined ? storage : resolveLocalStorage()
   if (store) {
     try {
       const existing = store.getItem(DEVICE_ID_KEY)

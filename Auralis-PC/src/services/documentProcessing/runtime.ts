@@ -47,6 +47,7 @@ import { useOverviewApi } from '@/api/useOverviewApi'
 import { OverviewGenerationService } from '@/services/overviewGenerationService'
 import type { FileOverviewRecord, FileOverviewTrigger, OverviewApi, OverviewRequestContext } from '@/types/overview'
 import { uuidv7 } from '@/utils/uuid'
+import { sha256Bytes } from '@/utils/sha256'
 import type { DocumentProcessingJob } from '@/types/documentProcessing'
 import type { DocumentParserInput, DocumentParserProgress } from '@/services/documentParser/types'
 
@@ -80,10 +81,7 @@ function extensionOf(fileName: string): string {
 
 async function sha256File(file: SourceInput['file']): Promise<string> {
   const runtimeFile = asRuntimeFile(file)
-  const subtle = globalThis.crypto?.subtle
-  if (!subtle) throw new Error('CRYPTO_SUBTLE_UNAVAILABLE')
-  const digest = await subtle.digest('SHA-256', await runtimeFile.arrayBuffer())
-  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')
+  return sha256Bytes(new Uint8Array(await runtimeFile.arrayBuffer()))
 }
 
 function serialized<T>(task: () => Promise<T>): Promise<T> {

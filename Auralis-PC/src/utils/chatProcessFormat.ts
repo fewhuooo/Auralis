@@ -23,7 +23,7 @@ export function formatToolCapsuleLabel(tool: ToolDisplayInput): string {
   const explicit = tool.label?.trim()
   if (explicit) return explicit
   const normalized = tool.name.trim()
-  if (normalized in ASCII_TOOL_LABELS) return ASCII_TOOL_LABELS[normalized]
+  if (Object.hasOwn(ASCII_TOOL_LABELS, normalized)) return ASCII_TOOL_LABELS[normalized]
   if (normalized.startsWith('render_')) return '生成展示卡片'
   return normalized || '检索资料'
 }

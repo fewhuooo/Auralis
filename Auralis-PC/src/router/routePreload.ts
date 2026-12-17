@@ -102,32 +102,31 @@ export function recoverFromDynamicImportError(
 
   const safePath = resolveSafeSameOriginPath(targetPath) ?? ''
   const storage = options.storage !== undefined ? options.storage : defaultStorage()
+  if (!storage) return false
   const cooldownMs = options.cooldownMs ?? DEFAULT_RELOAD_COOLDOWN_MS
   const now = Date.now()
 
-  if (storage) {
-    let lastTimestamp: number | null = null
-    try {
-      const raw = storage.getItem(CHUNK_RELOAD_STORAGE_KEY)
-      if (raw) {
-        const parsed = JSON.parse(raw) as { timestamp?: unknown } | null
-        if (typeof parsed?.timestamp === 'number') {
-          lastTimestamp = parsed.timestamp
-        }
+  let lastTimestamp: number | null = null
+  try {
+    const raw = storage.getItem(CHUNK_RELOAD_STORAGE_KEY)
+    if (raw) {
+      const parsed = JSON.parse(raw) as { timestamp?: unknown } | null
+      if (typeof parsed?.timestamp === 'number') {
+        lastTimestamp = parsed.timestamp
       }
-    } catch {
-      lastTimestamp = null
     }
+  } catch {
+    lastTimestamp = null
+  }
 
-    if (lastTimestamp !== null && now - lastTimestamp < cooldownMs) {
-      return false
-    }
+  if (lastTimestamp !== null && now - lastTimestamp < cooldownMs) {
+    return false
+  }
 
-    try {
-      storage.setItem(CHUNK_RELOAD_STORAGE_KEY, JSON.stringify({ targetPath: safePath, timestamp: now }))
-    } catch {
-      // Proceed with bounded reload attempt if sessionStorage write fails.
-    }
+  try {
+    storage.setItem(CHUNK_RELOAD_STORAGE_KEY, JSON.stringify({ targetPath: safePath, timestamp: now }))
+  } catch {
+    return false
   }
 
   const reload = options.reload ?? defaultReload

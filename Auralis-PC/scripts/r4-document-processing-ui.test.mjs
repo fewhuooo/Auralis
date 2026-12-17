@@ -703,3 +703,30 @@ test('DocumentProcessingStore.cancel routes through scheduler.cancel when attach
   await store.cancel('job-runner')
   assert.deepEqual(calls, ['scheduler.cancel:job-sched', 'runner.cancel:job-runner'])
 })
+
+test('document processing status and OCR diagnostics guard prototype keys and localize separators', async () => {
+  const { setLocale } = await import('../src/i18n.ts')
+  assert.equal(sourcePhaseLabel('constructor'), '等待状态同步')
+  assert.equal(sourceDetailLabel('toString'), '处理状态尚未同步，请稍后刷新')
+
+  try {
+    setLocale('en')
+    const view = formatOcrDiagnostics({
+      phase: 'OCR_RUNNING',
+      checkpoint: {
+        pageNumber: 1,
+        diagnostic: {
+          pageNumber: 1,
+          totalPages: 2,
+          outcome: 'toString',
+          imageBytes: 128,
+        },
+      },
+    })
+    assert.equal(view.rows[1].value, 'Unknown status')
+    assert.match(view.clipboardText, /: Unknown status/)
+    assert.doesNotMatch(view.clipboardText, /：/)
+  } finally {
+    setLocale('zh-CN')
+  }
+})

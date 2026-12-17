@@ -1709,3 +1709,149 @@ test('DocumentProcessingRuntime allows manual overview for synced READY FILE sou
     await new Promise((resolve) => setImmediate(resolve))
   }
 })
+
+test('DocumentProcessingRuntime hashes source files with pure-JS SHA-256 fallback when crypto.subtle is absent (LAN HTTP)', async (t) => {
+  const { createHash } = await import('node:crypto')
+  const { e2ee } = await import('../src/api/e2ee.ts')
+  const { useSourceApi } = await import('../src/api/useSourceApi.ts')
+  const { useDocumentProcessingStore } = await import('../src/store/useDocumentProcessingStore.ts')
+  const { useAssetStore } = await import('../src/store/useAssetStore.ts')
+  const { useSourceStore } = await import('../src/store/useSourceStore.ts')
+  const { useSyncStore } = await import('../src/store/useSyncStore.ts')
+  const { useAuthStore } = await import('../src/store/useAuthStore.ts')
+  const { getLocalRepository } = await import('../src/services/localDb.ts')
+  const { DocumentProcessingRuntime } = await import('../src/services/documentProcessing/runtime.ts')
+
+  const prevWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  const prevStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  const prevNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  const prevCrypto = Object.getOwnPropertyDescriptor(globalThis, 'crypto')
+  const originalIsEnabled = e2ee.isEnabled
+  const originalInitialize = e2ee.initialize
+  const originalSourceGet = useSourceApi.get
+  const storageMap = new Map()
+
+  setActivePinia(createPinia())
+  const authStore = useAuthStore()
+  const syncStore = useSyncStore()
+  const sourceStore = useSourceStore()
+  const assetStore = useAssetStore()
+  const originalFlushBackground = syncStore.flushBackground
+  const originalLoadSources = sourceStore.loadSources
+  const originalResolveLocalFile = assetStore.resolveLocalFile
+  const originalGetAssetSha256 = assetStore.getAssetSha256
+
+  t.after(() => {
+    e2ee.isEnabled = originalIsEnabled
+    e2ee.initialize = originalInitialize
+    useSourceApi.get = originalSourceGet
+    syncStore.flushBackground = originalFlushBackground
+    sourceStore.loadSources = originalLoadSources
+    assetStore.resolveLocalFile = originalResolveLocalFile
+    assetStore.getAssetSha256 = originalGetAssetSha256
+    if (prevWindow) Object.defineProperty(globalThis, 'window', prevWindow)
+    else delete globalThis.window
+    if (prevStorage) Object.defineProperty(globalThis, 'localStorage', prevStorage)
+    else delete globalThis.localStorage
+    if (prevNavigator) Object.defineProperty(globalThis, 'navigator', prevNavigator)
+    else delete globalThis.navigator
+    if (prevCrypto) Object.defineProperty(globalThis, 'crypto', prevCrypto)
+    else delete globalThis.crypto
+  })
+
+  const storage = {
+    getItem: (key) => storageMap.get(key) ?? null,
+    setItem: (key, value) => { storageMap.set(key, String(value)) },
+    removeItem: (key) => { storageMap.delete(key) },
+  }
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: storage })
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { onLine: true } })
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    value: {
+      __TAURI__: true,
+      localStorage: storage,
+      addEventListener() {},
+      removeEventListener() {},
+      dispatchEvent() { return true },
+    },
+  })
+  // Simulate LAN non-secure HTTP context where crypto.subtle is unavailable.
+  Object.defineProperty(globalThis, 'crypto', {
+    configurable: true,
+    value: prevCrypto?.value?.getRandomValues
+      ? { getRandomValues: prevCrypto.value.getRandomValues.bind(prevCrypto.value) }
+      : {},
+  })
+
+  const userId = `doc-lan-http-${Date.now()}`
+  const serverDeviceId = `dev-lan-http-${Date.now()}`
+  authStore.setSession({
+    user: { id: userId, email: 'lan-http@example.test' },
+    tokens: { accessToken: 'tok-lan', refreshToken: 'ref-lan' },
+    sessionId: 'sess-lan-1',
+    serverDeviceId,
+  })
+  useDocumentProcessingStore()
+  e2ee.isEnabled = async () => true
+  e2ee.initialize = async () => true
+  syncStore.flushBackground = async () => undefined
+  sourceStore.loadSources = async () => undefined
+
+  const fileBytes = new TextEncoder().encode('lan-http-fallback-bytes')
+  const expectedSha = createHash('sha256').update(fileBytes).digest('hex')
+  assetStore.resolveLocalFile = async () => ({
+    file: {
+      name: 'lan.pdf',
+      type: 'application/pdf',
+      size: fileBytes.byteLength,
+      arrayBuffer: async () => fileBytes.buffer.slice(fileBytes.byteOffset, fileBytes.byteOffset + fileBytes.byteLength),
+    },
+  })
+  assetStore.getAssetSha256 = async () => expectedSha
+
+  const localRepo = await getLocalRepository(userId, serverDeviceId)
+  await localRepo.upsert('SUBJECT', 'subj-lan-1', { id: 'subj-lan-1', name: 'LAN Subject' }, { version: 1, syncStatus: 'synced' })
+  await localRepo.upsert('SOURCE', 'lan-src-1', {
+    id: 'lan-src-1',
+    subjectId: 'subj-lan-1',
+    type: 'FILE',
+    title: 'lan.pdf',
+    assetId: 'asset-lan-1',
+    ingestionStatus: 'AWAITING_CLIENT',
+    ingestionRevision: 'rev-lan-1',
+    version: 1,
+  }, { version: 1, syncStatus: 'synced' })
+  useSourceApi.get = async (sourceId) => ({
+    id: sourceId,
+    subjectId: 'subj-lan-1',
+    type: 'FILE',
+    title: 'lan.pdf',
+    assetId: 'asset-lan-1',
+    ingestionStatus: 'AWAITING_CLIENT',
+    ingestionRevision: 'rev-lan-1',
+    version: 1,
+  })
+
+  const rt = new DocumentProcessingRuntime({ sourceReconciliationMaxAttempts: 1, sourceReconciliationWaitMs: 0 })
+  try {
+    await rt.start()
+    const snapshot = rt.getSnapshot()
+    assert.ok(snapshot)
+    let seenMetadataSha = null
+    const originalRun = snapshot.runner.start.bind(snapshot.runner)
+    snapshot.runner.start = async (_jobId, metadata) => {
+      seenMetadataSha = metadata?.sourceAssetSha256 ?? null
+      throw new Error('STOP_AFTER_HASH_CHECK')
+    }
+    try {
+      await snapshot.scheduler.schedule('lan-src-1').catch(() => undefined)
+    } finally {
+      snapshot.runner.start = originalRun
+    }
+    assert.equal(seenMetadataSha, expectedSha)
+  } finally {
+    rt.stop()
+    await new Promise((resolve) => setImmediate(resolve))
+  }
+})

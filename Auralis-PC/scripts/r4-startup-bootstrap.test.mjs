@@ -253,6 +253,32 @@ test('dynamic import recovery reloads once per cooldown, ignores non-chunk error
   // Unsafe target path is sanitized to '' (triggers plain reload rather than external assign).
   assert.deepEqual(reloads, [''])
   assert.equal(JSON.parse(store.get('auralis:pc:chunk-reload')).targetPath, '')
+
+  // Unavailable or throwing storage must NOT fall through to unbounded reloads.
+  const abortedReloads = []
+  assert.equal(
+    recoverFromDynamicImportError(
+      new TypeError('Failed to fetch dynamically imported module: /src/views/Dashboard/index.vue'),
+      '/dashboard',
+      { storage: null, reload: (path) => abortedReloads.push(path) },
+    ),
+    false,
+  )
+  assert.equal(
+    recoverFromDynamicImportError(
+      new TypeError('Failed to fetch dynamically imported module: /src/views/Dashboard/index.vue'),
+      '/dashboard',
+      {
+        storage: {
+          getItem: () => null,
+          setItem: () => { throw new Error('QuotaExceededError') },
+        },
+        reload: (path) => abortedReloads.push(path),
+      },
+    ),
+    false,
+  )
+  assert.deepEqual(abortedReloads, [])
 })
 
 test('createRoutePreloader deduplicates concurrent/cached preloads and evicts rejected entries for retry', async () => {
@@ -497,4 +523,9 @@ test('router catch-all fallback redirects unknown paths safely for authenticated
   authStore.isAuthenticated = true
   await router.push('/unknown/deep/path')
   assert.equal(router.currentRoute.value.path, '/')
+
+  // Case/trailing-slash login paths follow the exact same auth redirect policy as /login.
+  assert.equal(authGuard.resolveAuthRedirect('/login/', false, true), '/')
+  assert.equal(authGuard.resolveAuthRedirect('/LOGIN?redirect=/asset', false, true), '/')
+  assert.equal(authGuard.resolveAuthRedirect('/LOGIN', false, false), null)
 })

@@ -230,6 +230,8 @@
                 :title="isWorkspaceRoute ? undefined : syncBadgeTitle"
                 :aria-label="syncBadgeTitle"
                 @click.stop="$emit('retrySync')"
+                @keydown.enter.stop
+                @keydown.space.stop
               >
                 <span class="avatar-sync-ripple" :class="`status-${connectionProjection.level}`"></span>
                 <span class="avatar-sync-dot" :class="`status-${connectionProjection.level}`"></span>

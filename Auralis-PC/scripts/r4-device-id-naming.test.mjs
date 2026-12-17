@@ -30,3 +30,25 @@ test('PC canonical server device id is used for local and sync boundaries', () =
   assert.match(repository, /serverDeviceId/)
   assert.match(documentRuntime, /serverDeviceId/)
 })
+
+test('getOrCreateClientDeviceKey tolerates restricted WebView localStorage getter throwing SecurityError', async () => {
+  const { getOrCreateClientDeviceKey, isValidUuid } = await import('../src/auth/deviceIdentity.ts')
+  const prevWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  const restrictedWindow = {}
+  Object.defineProperty(restrictedWindow, 'localStorage', {
+    get() {
+      throw new Error('SecurityError: access is denied')
+    },
+  })
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    value: restrictedWindow,
+  })
+  try {
+    const key = getOrCreateClientDeviceKey()
+    assert.equal(isValidUuid(key), true)
+  } finally {
+    if (prevWindow) Object.defineProperty(globalThis, 'window', prevWindow)
+    else delete globalThis.window
+  }
+})

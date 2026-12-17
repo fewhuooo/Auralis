@@ -1,3 +1,5 @@
+import { t } from '../i18n.ts'
+
 export const MAX_FILE_SIZE_MB = 50
 export const MAX_FILE_SIZE_BYTES = MAX_FILE_SIZE_MB * 1024 * 1024
 
@@ -24,6 +26,24 @@ type FileLike = {
 export interface FilePreviewSource {
   id: string
   assetId?: string | null
+}
+
+const filePreviewMessages = {
+  sizeExceeded: {
+    'zh-CN': '文件大小 {sizeMb} MB 超过上限 {maxMb} MB，请压缩后重试',
+    en: 'File size {sizeMb} MB exceeds the {maxMb} MB limit. Please compress and try again.',
+    ja: 'ファイルサイズ {sizeMb} MB が上限 {maxMb} MB を超えています。圧縮して再試行してください。',
+  },
+  excelUnsupported: {
+    'zh-CN': '暂不支持 Excel 文件',
+    en: 'Excel files are not supported yet.',
+    ja: 'Excel ファイルはまだサポートされていません。',
+  },
+  uploadFormatUnsupported: {
+    'zh-CN': '仅支持上传 PDF、DOC、DOCX、PPT、PPTX 文件；图片和文本仅可预览',
+    en: 'Only PDF, DOC, DOCX, PPT, and PPTX files can be uploaded; images and text files are preview-only.',
+    ja: 'アップロードできるのは PDF・DOC・DOCX・PPT・PPTX ファイルのみです。画像やテキストはプレビュー専用です。',
+  },
 }
 
 const CAPABILITIES: Record<string, FileCapability> = {
@@ -61,30 +81,37 @@ export function getPreviewSourceIdentity(file: FilePreviewSource): string {
 
 export function resolveFileCapability(file: Pick<FileLike, 'name' | 'type'>): FileCapability {
   const extension = getFileExtension(file.name)
-  return cloneCapability(CAPABILITIES[extension] || {
-    allowedForUpload: false,
-    kind: 'unsupported',
-    renderer: 'unsupported',
-    extension,
-  })
+  const capability = Object.hasOwn(CAPABILITIES, extension)
+    ? CAPABILITIES[extension]
+    : {
+        allowedForUpload: false,
+        kind: 'unsupported' as const,
+        renderer: 'unsupported' as const,
+        extension,
+      }
+  return cloneCapability(capability)
 }
 
 export function canPreviewFile(file: Pick<FileLike, 'name' | 'type'>): boolean {
   return resolveFileCapability(file).renderer === 'file-viewer'
 }
 
+export function formatFileSizeLimitError(sizeBytes: number): string {
+  const sizeMb = (sizeBytes / (1024 * 1024)).toFixed(1)
+  return t(filePreviewMessages.sizeExceeded, { sizeMb, maxMb: MAX_FILE_SIZE_MB })
+}
+
 export function validateUploadFile(file: FileLike): FileCapability {
   if (typeof file.size === 'number' && file.size > MAX_FILE_SIZE_BYTES) {
-    const sizeMb = (file.size / (1024 * 1024)).toFixed(1)
-    throw new Error(`文件大小 ${sizeMb} MB 超过上限 ${MAX_FILE_SIZE_MB} MB，请压缩后重试`)
+    throw new Error(formatFileSizeLimitError(file.size))
   }
 
   const capability = resolveFileCapability(file)
   if (capability.extension === 'xls' || capability.extension === 'xlsx') {
-    throw new Error('暂不支持 Excel 文件')
+    throw new Error(t(filePreviewMessages.excelUnsupported))
   }
   if (!capability.allowedForUpload) {
-    throw new Error('仅支持上传 PDF、DOC、DOCX、PPT、PPTX 文件；图片和文本仅可预览')
+    throw new Error(t(filePreviewMessages.uploadFormatUnsupported))
   }
   return capability
 }

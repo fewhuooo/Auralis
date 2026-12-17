@@ -26,9 +26,11 @@ const pendingPhase = { 'zh-CN': '等待状态同步', en: 'Waiting for status', 
 const pendingDetail = { 'zh-CN': '处理状态尚未同步，请稍后刷新', en: 'Status has not synced yet. Refresh in a moment.', ja: '処理状況はまだ同期されていません。しばらくしてから更新してください。' }
 
 export function sourcePhaseLabel(phase: string | undefined): string {
-  return t(SOURCE_PHASE_LABELS[phase || ''] ?? pendingPhase)
+  const key = phase || ''
+  return t(Object.hasOwn(SOURCE_PHASE_LABELS, key) ? SOURCE_PHASE_LABELS[key] : pendingPhase)
 }
 
 export function sourceDetailLabel(phase: string | undefined): string {
-  return t(SOURCE_DETAIL_LABELS[phase || ''] ?? pendingDetail)
+  const key = phase || ''
+  return t(Object.hasOwn(SOURCE_DETAIL_LABELS, key) ? SOURCE_DETAIL_LABELS[key] : pendingDetail)
 }

@@ -1,4 +1,4 @@
-import type { t, Message } from '../i18n.ts'
+import { t as defaultTranslate, type Message } from '../i18n.ts'
 import type { DocumentJobCheckpoint, DocumentJobPhase } from '@/types/documentProcessing'
 import { copyTextSafely } from './clipboard.ts'
 
@@ -65,11 +65,13 @@ const messages = {
   progress: { 'zh-CN': '正在识别第 {page} 页', en: 'Recognizing page {page}', ja: 'ページ {page} を認識中' },
   waitingNetwork: { 'zh-CN': '本地解析已完成，等待网络继续上传', en: 'Local parsing complete. Waiting for network to upload.', ja: 'ローカルでの解析が完了しました。アップロードには接続が必要です。' },
   blankWarning: { 'zh-CN': '第 {page} 页未识别到文字', en: 'No text recognized on page {page}', ja: 'ページ {page} のテキストを認識できませんでした' },
+  other: { 'zh-CN': '其他', en: 'Other', ja: 'その他' },
+  labelSeparator: { 'zh-CN': '：', en: ': ', ja: '：' },
 }
 
 export function formatOcrDiagnostics(
   input: OcrDiagnosticInput,
-  translate: typeof t = (message, params) => message['zh-CN'].replace('{page}', String(params?.page ?? '')),
+  translate: typeof defaultTranslate = defaultTranslate,
 ): OcrDiagnosticsView {
   const diagnostic = input.checkpoint?.diagnostic
   const rows: OcrDiagnosticRow[] = []
@@ -79,7 +81,8 @@ export function formatOcrDiagnostics(
 
   if (pageLabel) rows.push({ group: translate(messages.page), label: translate(messages.pageNumber), value: pageLabel })
   if (diagnostic) {
-    rows.push({ group: translate(messages.page), label: translate(messages.outcome), value: translate(outcomes[diagnostic.outcome] ?? messages.unknown) })
+    const outcomeMessage = Object.hasOwn(outcomes, diagnostic.outcome) ? outcomes[diagnostic.outcome] : messages.unknown
+    rows.push({ group: translate(messages.page), label: translate(messages.outcome), value: translate(outcomeMessage) })
     rows.push({ group: translate(messages.page), label: translate(messages.imageBytes), value: `${diagnostic.imageBytes} bytes` })
     if (diagnostic.rawLineCount !== undefined) rows.push({ group: translate(messages.page), label: translate(messages.rawLines), value: String(diagnostic.rawLineCount) })
     if (diagnostic.normalizedLineCount !== undefined) rows.push({ group: translate(messages.page), label: translate(messages.normalizedLines), value: String(diagnostic.normalizedLineCount) })
@@ -95,9 +98,10 @@ export function formatOcrDiagnostics(
   const errorDetail = typeof input.errorDetail === 'string' ? safeText(input.errorDetail) : ''
   const isOffline = input.phase === 'PAUSED_NETWORK' || errorCode === 'NETWORK_OFFLINE'
   const uploadFailure = /^PARSED_DOCUMENT_UPLOAD_PAUSED:(?:upload|complete):(connect|timeout|body|request|client|retryable-response)$/.exec(errorDetail)
-  const localizedErrorDetail = isOffline
-    ? translate((uploadFailure && uploadFailures[uploadFailure[1]]) || messages.uploadPaused)
-    : errorDetail
+  const uploadFailureMessage = uploadFailure && Object.hasOwn(uploadFailures, uploadFailure[1])
+    ? uploadFailures[uploadFailure[1]]
+    : messages.uploadPaused
+  const localizedErrorDetail = isOffline ? translate(uploadFailureMessage) : errorDetail
   if (errorCode) rows.push({ group: translate(messages.processingStatus), label: translate(messages.errorCode), value: errorCode })
   if (localizedErrorDetail) rows.push({ group: translate(messages.processingStatus), label: translate(messages.errorDetail), value: localizedErrorDetail })
 
@@ -107,10 +111,12 @@ export function formatOcrDiagnostics(
   const warning = diagnostic?.outcome === 'empty' && pageLabel ? translate(messages.blankWarning, { page: pageLabel }) : null
 
   const groupMap = new Map<string, string[]>()
+  const fallbackGroup = translate(messages.other)
+  const labelSeparator = translate(messages.labelSeparator)
   for (const row of rows) {
-    const group = row.group || '其他'
+    const group = row.group || fallbackGroup
     if (!groupMap.has(group)) groupMap.set(group, [])
-    groupMap.get(group)!.push(`${row.label}：${row.value}`)
+    groupMap.get(group)!.push(`${row.label}${labelSeparator}${row.value}`)
   }
   const clipboardTextParts: string[] = []
   for (const [group, lines] of groupMap.entries()) {

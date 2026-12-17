@@ -1,8 +1,8 @@
 import request, { buildScopedRequestConfig, type ScopedRequestOptions, type SyncRequestScopeTicket, type SyncScopedAxiosRequestConfig } from './request.ts'
 import type { components } from './generated/schema.ts'
 import {
+  formatFileSizeLimitError,
   MAX_FILE_SIZE_BYTES,
-  MAX_FILE_SIZE_MB,
   validateUploadFile,
 } from '@/utils/filePreview'
 
@@ -27,8 +27,7 @@ export interface AssetView {
  */
 export function validateFileSize(file: { size: number }): void {
   if (file.size > MAX_FILE_SIZE_BYTES) {
-    const sizeMb = (file.size / (1024 * 1024)).toFixed(1)
-    throw new Error(`文件大小 ${sizeMb} MB 超过上限 ${MAX_FILE_SIZE_MB} MB，请压缩后重试`)
+    throw new Error(formatFileSizeLimitError(file.size))
   }
 }
 

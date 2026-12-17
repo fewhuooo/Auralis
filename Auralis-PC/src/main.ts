@@ -44,4 +44,6 @@ async function start(): Promise<void> {
   startup.mount('#app')
 }
 
-void start()
+void start().catch((error) => {
+  console.error('[App Startup] Fatal bootstrap failure', error)
+})

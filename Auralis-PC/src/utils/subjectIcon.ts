@@ -19,22 +19,22 @@ import {
 } from '@tabler/icons-vue'
 
 export const subjectIconOptions = [
-  { key: 'math', label: '高等数学', component: IconMathFunction },
-  { key: 'code', label: '程序设计', component: IconTerminal2 },
-  { key: 'physics', label: '大学物理', component: IconAtom },
-  { key: 'chemistry', label: '基础化学', component: IconFlask },
-  { key: 'biology', label: '生命科学', component: IconDna },
-  { key: 'computer', label: '电子信息', component: IconCpu },
-  { key: 'analysis', label: '数据与AI', component: IconChartDots },
-  { key: 'language', label: '学术外语', component: IconLanguage },
-  { key: 'book', label: '文学传播', component: IconBook2 },
-  { key: 'economics', label: '经济金融', component: IconTrendingUp },
-  { key: 'business', label: '工商管理', component: IconBriefcase },
-  { key: 'law', label: '法律法学', component: IconScale },
-  { key: 'medicine', label: '临床医学', component: IconStethoscope },
-  { key: 'engineering', label: '建筑土木', component: IconBuilding },
-  { key: 'art', label: '艺术设计', component: IconPalette },
-  { key: 'school', label: '通识思政', component: IconSchool }
+  { key: 'math', component: IconMathFunction },
+  { key: 'code', component: IconTerminal2 },
+  { key: 'physics', component: IconAtom },
+  { key: 'chemistry', component: IconFlask },
+  { key: 'biology', component: IconDna },
+  { key: 'computer', component: IconCpu },
+  { key: 'analysis', component: IconChartDots },
+  { key: 'language', component: IconLanguage },
+  { key: 'book', component: IconBook2 },
+  { key: 'economics', component: IconTrendingUp },
+  { key: 'business', component: IconBriefcase },
+  { key: 'law', component: IconScale },
+  { key: 'medicine', component: IconStethoscope },
+  { key: 'engineering', component: IconBuilding },
+  { key: 'art', component: IconPalette },
+  { key: 'school', component: IconSchool },
 ] as const
 
 export type SubjectIconKey = (typeof subjectIconOptions)[number]['key']

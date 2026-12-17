@@ -919,3 +919,10 @@ test('createSmoothStreamBuffer emits updated text when push() or finish() shrink
     globalThis.cancelAnimationFrame = originalCancel
   }
 })
+
+test('formatToolCapsuleLabel ignores Object.prototype keys', async () => {
+  const { formatToolCapsuleLabel } = await import('../src/utils/chatProcessFormat.ts')
+  assert.equal(formatToolCapsuleLabel({ name: 'constructor' }), 'constructor')
+  assert.equal(formatToolCapsuleLabel({ name: 'toString' }), 'toString')
+  assert.equal(formatToolCapsuleLabel({ name: 'search' }), '检索资料')
+})

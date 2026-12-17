@@ -14,7 +14,7 @@ import {
 } from '../src/utils/filePreview.ts'
 import { isSafeExternalHttpUrl } from '../src/utils/externalLink.ts'
 import { PreviewRequestGate } from '../src/components/preview/PreviewRequestGate.ts'
-import { t } from '../src/i18n.ts'
+import { setLocale, t } from '../src/i18n.ts'
 
 test('rejects Excel before upload intent', () => {
   assert.throws(
@@ -878,4 +878,27 @@ test('FileViewerRenderer runViewerAction queues actions before viewerRef mounts 
   await ctrl.flushPendingActions()
   assert.deepEqual(executed, ['zoom-before-ref'])
   assert.equal(ctrl.pendingActions.length, 0)
+})
+
+test('resolveFileCapability blocks Object.prototype keys and validateUploadFile honors locale', () => {
+  for (const name of ['a.constructor', 'a.__proto__', 'a.toString']) {
+    const cap = resolveFileCapability({ name, type: '' })
+    assert.equal(cap.kind, 'unsupported')
+    assert.equal(cap.renderer, 'unsupported')
+    assert.equal(cap.allowedForUpload, false)
+  }
+
+  try {
+    setLocale('en')
+    assert.throws(
+      () => validateUploadFile({ name: 'grades.xlsx', type: '', size: 10 }),
+      /Excel files are not supported yet/,
+    )
+    assert.throws(
+      () => validateUploadFile({ name: 'payload.bin', type: '', size: 10 }),
+      /Only PDF, DOC, DOCX, PPT, and PPTX files can be uploaded/,
+    )
+  } finally {
+    setLocale('zh-CN')
+  }
 })
