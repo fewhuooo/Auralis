@@ -1,6 +1,6 @@
 # PC 前端模块
 
-更新时间：2026-12-10
+更新时间：2026-12-17
 
 文档状态：现行模块说明
 
@@ -65,8 +65,8 @@ UI 使用语义字体、颜色和字重令牌；图标解析集中在 `src/utils
 - 同一登录世代共享一次在途 refresh，每个业务请求最多重放一次；`performRefresh` 仅绑定 `__auralisAuthSession` 而非 `__auralisSyncScope`，防止离线重置推进 sync scope 时误丢已轮换的 refresh token。明确续期失效时进入 `reauthentication-required`，停止受保护工作并导航登录，保留原受保护入口。暂时性续期故障保留本机会话。`RealtimeController` 对连接、ticket 请求、定时器、`onclose` 与重连全链路附加 `attemptGeneration` 世代围栏，`App.vue` 认证重连统一使用 `reconnect()` 避免残余僵尸 WebSocket。登录、注册、邮箱发码、密码重置、显式 refresh 和 health 使用公开入口。
 - Element Plus 确认与密码输入弹窗依赖入口全局加载的 `el-overlay.css`，确保遮罩固定于视窗；个人中心危险操作及文件删除继续要求确认。
 - 登出使用发起时的凭据，确认、清理、通知和导航绑定同一世代。BYOK 密钥不从浏览器存储读取或作为自定义请求头发送。
-- `main.ts` / `DesktopDatabaseStartup.vue` / `StartupSplashScreen.vue` 在应用渲染前提前同步持久化暗色主题，并在桌面 SQLite 初始化成功且 `router.isReady()` 解析初始路由后才卸载启动页并挂载 `App.vue`；失败时显示「无法打开本地数据库」与「重试」，初始化失败时不启动同步、解析和资产整理。
-- 已登录冷启动在主窗口就绪前通过 `StartupSplashScreen.vue` 与 `startupBootstrap.ts` 并行完成本地投影加载（学科、知识块、任务与专注态）、各受保护路由分片预加载（`routePreload.ts`）与受控初始同步预热（遵守 `autoSyncEnabled` 与在线状态，受最长等待上限与登录世代围栏约束，并在退场后启动文档处理后台运行时）；`router/index.ts` 与 `vite.config.ts` 预构建 Element Plus 样式子路径、热身核心页面并在动态模块拉取失效时执行限同源路径与冷却上限的单次自愈重载。
+- `main.ts` / `DesktopDatabaseStartup.vue` / `StartupSplashScreen.vue` 在应用渲染前提前同步持久化暗色主题，并在桌面 SQLite 初始化成功、`onReady` 完成异步挂载与 `router.isReady()` 解析初始路由后才卸载启动页；库初始化失败显示「无法打开本地数据库」与「重试」，库就绪后挂载失败先尝试有界的动态分片重载自愈（`recoverFromDynamicImportError` 在 `sessionStorage` 不可用或写入失败时直接返回 `false` 避免死循环重载），否则切至「无法启动应用」可重试态并防止重试并发重入，初始化失败时不启动同步、解析和资产整理。
+- 已登录冷启动在主窗口就绪前通过 `StartupSplashScreen.vue` 与 `startupBootstrap.ts` 并行完成本地投影加载（学科、知识块、任务与专注态）、各受保护路由分片预加载（`routePreload.ts`）与受控初始同步预热（遵守 `autoSyncEnabled` 与在线状态，受最长等待上限与登录世代围栏约束，并在退场后启动文档处理后台运行时）；`router/index.ts` 与 `vite.config.ts`（`strictPort: true` 及正则精确 `/^jszip$/` 别名）预构建 Element Plus 样式子路径、热身核心页面并在动态模块拉取失效时执行限同源路径与冷却上限的单次自愈重载。`filePreview.ts`、`useAssetApi.ts`、`ocrDiagnostics.ts`、`chatProcessFormat.ts` 与 `documentProcessingStatus.ts` 使用 `Object.hasOwn` 规避原型链键查表，上传及 OCR 诊断文案接入 `i18n.ts`，`documentProcessing/runtime.ts` `sha256File` 使用 `sha256Bytes` 纯 JS 回退以兼容非安全局域网 HTTP。
 - Rust Tauri 命令 `local_asset_store`（导入、解析、字节读取、PUT 上传、删除、磁盘对账，建议锁外置至 `asset-locks/`）、`crypto` 密钥检查/生成与 `document_upload_put` 均在 `spawn_blocking` 完成盘片校验、AES 解密/SHA 核对并立即释放文件句柄与建议锁，再经可由 `CancelSignal` 秒级中断的异步 `reqwest::Client` 执行 HTTP PUT（Windows 缓存读同时启用 `FILE_SHARE_DELETE`）；`document_packager` 同步暴露 `document_package_abort` / `document_local_package_abort` 与带租约的明文暂存清理，避免阻塞桌面 WebView 主界面线程或遗留文件锁。
 
 ## Store 与 API 边界
@@ -210,7 +210,7 @@ npm.cmd run build
 npm.cmd run tauri -- build --no-bundle
 ```
 
-按任务范围选择命令，不默认全部执行。未全部纳入聚合脚本的定向测试以 `package.json` 与对应脚本为准。CLI 缺失排障见 [Runbook](../operations/Runbook.md)。
+按任务范围选择命令，不默认全部执行。`test:r4-pc` 已统一覆盖 `scripts/` 下全部 75 个 `.test.mjs` 套件，`check:r4-pc` 扫描全量 `src/`、`src-tauri/src` 与 `@auralis/local-core` 共 219 个生产文件（含直接调用 `crypto.subtle` 守卫）。CLI 缺失排障见 [Runbook](../operations/Runbook.md)。
 
 - 类型检查与 Web 构建不能证明 Tauri、安装包或业务流程；`--no-bundle` 不证明 MSI 安装/升级/卸载。
 - 登录切换、真实 Server/Provider、双设备同步、OCR/keyring、文件上传与断网恢复仍须按当前问题清单取得实际环境证据。
