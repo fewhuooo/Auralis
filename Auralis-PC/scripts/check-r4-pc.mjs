@@ -6,11 +6,18 @@ import { fileURLToPath } from 'node:url';
 const root = fileURLToPath(new URL('..', import.meta.url));
 const scanRoots = [
   'src/api',
-  'src/store',
-  'src/services',
-  'src/views',
+  'src/auth',
+  'src/components',
+  'src/config',
   'src/router',
+  'src/services',
+  'src/store',
+  'src/utils',
+  'src/views',
   'src/App.vue',
+  'src/DesktopDatabaseStartup.vue',
+  'src/i18n.ts',
+  'src/main.ts',
   'src-tauri/src',
   '../packages/local-core/src',
 ];
@@ -22,6 +29,11 @@ const forbidden = [
   { label: 'legacy sync cursor', pattern: /\b(?:afterId|lastMutationId|truncated)\b/ },
   { label: 'legacy asset endpoint', pattern: /\/api\/(?:fs\/presigned-url|assets\/bind)\b/ },
   { label: 'legacy AI endpoint', pattern: /\/api\/ai\/(?:chat|ingest\/file)\b/ },
+  {
+    label: 'direct crypto.subtle call (use src/utils/sha256.ts fallback)',
+    pattern: /\bcrypto\??\.subtle\b/,
+    allowFiles: ['src/utils/sha256.ts'],
+  },
 ];
 
 function rustTestModuleEnd(source, openingBrace) {
@@ -163,6 +175,7 @@ for (const file of files) {
   const text = file.endsWith('.rs') ? stripRustTestModules(source) : source;
   const displayPath = relative(root, file).replaceAll('\\', '/');
   for (const rule of forbidden) {
+    if (rule.allowFiles?.includes(displayPath)) continue;
     if (rule.pattern.test(text)) violations.push(`${displayPath}: ${rule.label}`);
   }
 }
