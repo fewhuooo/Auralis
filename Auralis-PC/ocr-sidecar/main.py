@@ -11,7 +11,24 @@ from pathlib import Path
 from typing import Any
 
 from engine import OcrEngine
-from protocol import ProtocolError, parse_json_request, validate_response
+from protocol import (
+    MAX_REQUEST_BYTES,
+    ProtocolError,
+    encode_wire_response,
+    extract_request_identity,
+    validate_request,
+)
+
+
+class _HostPipeClosed(Exception):
+    """Raised when the Rust host closed the protocol pipe."""
+
+
+class _OversizedRequestLine:
+    """Sentinel yielded when an inbound NDJSON request exceeds MAX_REQUEST_BYTES."""
+
+
+_OVERSIZED_REQUEST = _OversizedRequestLine()
 
 
 class _RawProtocolWriter:
@@ -26,24 +43,32 @@ class _RawProtocolWriter:
             self._fd = None
 
     def write(self, payload: dict[str, Any]) -> None:
-        normalized = validate_response(payload)
-        encoded = (
-            json.dumps(normalized, ensure_ascii=True, separators=(",", ":")) + "\n"
-        ).encode("ascii")
+        encoded = encode_wire_response(payload)
         if self._fd is not None:
             view = memoryview(encoded)
             while view:
-                view = view[os.write(self._fd, view) :]
+                try:
+                    written = os.write(self._fd, view)
+                except BrokenPipeError as exc:
+                    raise _HostPipeClosed() from exc
+                if written <= 0:
+                    raise OSError("short write to protocol stdout")
+                view = view[written:]
             return
 
         buffer = getattr(self._stdout, "buffer", self._stdout)
         try:
             buffer.write(encoded)
+        except BrokenPipeError as exc:
+            raise _HostPipeClosed() from exc
         except TypeError:
             # Test doubles and unusual embedded hosts may expose only a text writer.
             # The frame is ASCII, so this fallback cannot consult a local code page.
             buffer.write(encoded.decode("ascii"))
-        buffer.flush()
+        try:
+            buffer.flush()
+        except BrokenPipeError as exc:
+            raise _HostPipeClosed() from exc
 
     def close(self) -> None:
         if self._fd is not None:
@@ -58,17 +83,61 @@ def _configure_stdio() -> _RawProtocolWriter:
     """Keep protocol bytes on the original stdout and route incidental output to stderr."""
     stdout = sys.stdout
     stderr = sys.stderr
-    for stream in (stdout, stderr):
+    stdin = sys.stdin
+    for stream in (stdout, stderr, stdin):
+        flush = getattr(stream, "flush", None)
+        if flush is not None:
+            try:
+                flush()
+            except (OSError, ValueError):
+                pass
         reconfigure = getattr(stream, "reconfigure", None)
         if reconfigure is not None:
             reconfigure(encoding="utf-8", errors="strict", newline="\n", write_through=True)
     protocol_stdout = _RawProtocolWriter(stdout)
+    try:
+        stdout_fd = stdout.fileno()
+        stderr_fd = stderr.fileno()
+        if stdout_fd != stderr_fd:
+            os.dup2(stderr_fd, stdout_fd)
+    except (AttributeError, OSError, io.UnsupportedOperation):
+        pass
     sys.stdout = stderr
     return protocol_stdout
 
 
-def _write_protocol_response(protocol_stdout: _RawProtocolWriter, payload: dict[str, Any]) -> None:
-    protocol_stdout.write(payload)
+def _safe_write_protocol_response(
+    protocol_stdout: _RawProtocolWriter,
+    payload: dict[str, Any],
+    task_id: str,
+    page_number: int,
+    fallback_code: str = "OCR_MODEL_FAILED",
+) -> None:
+    try:
+        protocol_stdout.write(payload)
+    except (ProtocolError, UnicodeEncodeError, ValueError) as exc:
+        code = exc.code if isinstance(exc, ProtocolError) else fallback_code
+        protocol_stdout.write(_error_response(task_id=task_id, page_number=page_number, code=code))
+
+
+def _iter_stdin_lines():
+    """Read raw UTF-8 NDJSON lines from binary stdin when available, falling back to text streams in tests."""
+    stdin = sys.stdin
+    binary_stdin = getattr(stdin, "buffer", None)
+    stream = binary_stdin if binary_stdin is not None else stdin
+    newline: bytes | str = b"\n" if binary_stdin is not None else "\n"
+    while True:
+        chunk = stream.readline(MAX_REQUEST_BYTES + 1)
+        if not chunk:
+            return
+        if len(chunk) > MAX_REQUEST_BYTES and not chunk.endswith(newline):
+            while True:
+                extra = stream.readline(MAX_REQUEST_BYTES + 1)
+                if not extra or extra.endswith(newline):
+                    break
+            yield _OVERSIZED_REQUEST
+            continue
+        yield chunk
 
 
 def _error_response(task_id: str = "unknown", page_number: int = 1, code: str = "OCR_PROTOCOL_INVALID") -> dict[str, Any]:
@@ -76,7 +145,7 @@ def _error_response(task_id: str = "unknown", page_number: int = 1, code: str = 
         "protocolVersion": 1,
         "ok": False,
         "taskId": task_id or "unknown",
-        "pageNumber": page_number if isinstance(page_number, int) and page_number > 0 else 1,
+        "pageNumber": page_number if isinstance(page_number, int) and not isinstance(page_number, bool) and 1 <= page_number <= 0xFFFF_FFFF else 1,
         "lines": [],
         "timingMs": {"det": 0, "rec": 0, "total": 0},
         "errorCode": code,
@@ -95,21 +164,54 @@ def run(resources: Path, manifest: Path, allowed_image_root: Path) -> int:
     protocol_stdout = _configure_stdio()
     try:
         engine = OcrEngine(resources_root=resources, manifest_path=manifest)
-        for line in sys.stdin:
-            if not line.strip():
+        for raw_line in _iter_stdin_lines():
+            if raw_line is not _OVERSIZED_REQUEST and not raw_line.strip():
                 continue
+            task_id = "unknown"
+            page_number = 1
             try:
-                request = parse_json_request(line, allowed_image_root)
+                if raw_line is _OVERSIZED_REQUEST:
+                    raise ProtocolError("OCR_PROTOCOL_INVALID", "request exceeds byte limit")
+                if isinstance(raw_line, (bytes, bytearray)):
+                    try:
+                        line_text = bytes(raw_line).decode("utf-8", errors="strict")
+                    except UnicodeDecodeError as exc:
+                        raise ProtocolError("OCR_PROTOCOL_INVALID", "request is not valid UTF-8") from exc
+                else:
+                    line_text = raw_line
+                try:
+                    raw_payload = json.loads(line_text)
+                except (TypeError, json.JSONDecodeError) as exc:
+                    raise ProtocolError("OCR_PROTOCOL_INVALID", "request is not valid JSON") from exc
+                task_id, page_number = extract_request_identity(raw_payload)
+                request = validate_request(raw_payload, allowed_image_root)
                 response = engine.process_request(request)
+                _safe_write_protocol_response(protocol_stdout, response, task_id, page_number)
+            except _HostPipeClosed:
+                return 0
             except ProtocolError as exc:
-                _write_protocol_response(protocol_stdout, _error_response(code=exc.code))
-                continue
+                try:
+                    _safe_write_protocol_response(
+                        protocol_stdout,
+                        _error_response(task_id=task_id, page_number=page_number, code=exc.code),
+                        task_id,
+                        page_number,
+                        fallback_code=exc.code,
+                    )
+                except _HostPipeClosed:
+                    return 0
             except Exception as exc:
                 if os.environ.get("AURALIS_OCR_DEBUG") == "1":
                     print(f"OCR sidecar error: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
-                _write_protocol_response(protocol_stdout, _error_response(code="OCR_MODEL_FAILED"))
-                continue
-            _write_protocol_response(protocol_stdout, response)
+                try:
+                    _safe_write_protocol_response(
+                        protocol_stdout,
+                        _error_response(task_id=task_id, page_number=page_number, code="OCR_MODEL_FAILED"),
+                        task_id,
+                        page_number,
+                    )
+                except _HostPipeClosed:
+                    return 0
         return 0
     finally:
         protocol_stdout.close()

@@ -5,15 +5,24 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Iterable, NamedTuple
 
 from protocol import ProtocolError, validate_response
 
 
 MODEL_NAMES = ("det.onnx", "rec.onnx", "cls.onnx")
+MAX_IMAGE_BYTES = 20 * 1024 * 1024
+MAX_IMAGE_SIDE = 10_000
+MAX_IMAGE_PIXELS = 25_000_000
+
+
+class VerifiedModelAssets(NamedTuple):
+    model_paths: list[Path]
+    dictionary_path: Path
 
 
 class ModelIntegrityError(RuntimeError):
@@ -30,8 +39,10 @@ def _load_json(path: Path) -> dict[str, Any]:
     return payload
 
 
-def verify_model_manifest(manifest_path: str | Path, resources_root: str | Path) -> list[Path]:
-    """Verify the exact three model files and return their safe resource paths."""
+def verify_model_assets(
+    manifest_path: str | Path, resources_root: str | Path
+) -> VerifiedModelAssets:
+    """Verify the fixed model and dictionary files and return their safe resource paths."""
 
     manifest = _load_json(Path(manifest_path))
     if manifest.get("schemaVersion") != 1:
@@ -109,33 +120,61 @@ def verify_model_manifest(manifest_path: str | Path, resources_root: str | Path)
     actual_dictionary_digest = hashlib.sha256(dictionary_path.read_bytes()).hexdigest()
     if actual_dictionary_digest != dictionary_digest.lower():
         raise ModelIntegrityError("dictionary SHA-256 mismatch")
-    return model_paths
+    return VerifiedModelAssets(model_paths=model_paths, dictionary_path=dictionary_path)
+
+
+def verify_model_manifest(manifest_path: str | Path, resources_root: str | Path) -> list[Path]:
+    """Verify the exact three model files and return their safe resource paths."""
+
+    return verify_model_assets(manifest_path, resources_root).model_paths
+
+
+def _load_bounded_bgr_image(image_path: str):
+    """Open and decode an image with strict pixel limits while closing the file handle before inference."""
+    import numpy as np
+    from PIL import Image
+
+    try:
+        with Image.open(image_path) as img:
+            width, height = img.size
+            if (
+                width <= 0
+                or height <= 0
+                or width > MAX_IMAGE_SIDE
+                or height > MAX_IMAGE_SIDE
+                or width * height > MAX_IMAGE_PIXELS
+            ):
+                raise ProtocolError("OCR_PROTOCOL_INVALID", "image dimensions exceed limit")
+            rgb = img.convert("RGB")
+            array = np.asarray(rgb, dtype=np.uint8)
+            return array[:, :, ::-1].copy()
+    except Image.DecompressionBombError as exc:
+        raise ProtocolError("OCR_PROTOCOL_INVALID", "image dimensions exceed limit") from exc
 
 
 class _RapidOcrBackend:
-    def __init__(self, model_paths: Iterable[Path]):
+    def __init__(self, model_paths: Iterable[Path], *, dictionary_path: Path | None = None):
         paths = list(model_paths)
         if [path.name for path in paths] != list(MODEL_NAMES):
             raise ModelIntegrityError("rapidocr backend received unexpected model order")
         try:
             from rapidocr import RapidOCR
-        except ImportError:
-            try:
-                from rapidocr_onnxruntime import RapidOCR
-            except ImportError as exc:
-                raise RuntimeError("RapidOCR runtime is not installed") from exc
+        except ImportError as exc:
+            raise RuntimeError("RapidOCR runtime is not installed") from exc
 
+        resolved_dict = dictionary_path or (paths[0].parent / "ppocr_keys_v1.txt")
         params = {
             "Det.model_path": str(paths[0]),
             "Rec.model_path": str(paths[1]),
             "Cls.model_path": str(paths[2]),
-            "Rec.rec_keys_path": str(paths[0].parent / "ppocr_keys_v1.txt"),
+            "Rec.rec_keys_path": str(resolved_dict),
             "Global.use_cls": True,
         }
         self._engine = RapidOCR(params=params)
 
     def recognize(self, image_path: str, *, use_classifier: bool) -> list[dict[str, Any]]:
-        result = self._engine(image_path, use_cls=use_classifier)
+        image = _load_bounded_bgr_image(image_path)
+        result = self._engine(image, use_cls=use_classifier)
         if isinstance(result, tuple):
             result = result[0]
         if result is None:
@@ -174,14 +213,19 @@ class OcrEngine:
     ):
         self._resources_root = Path(resources_root)
         self._manifest_path = Path(manifest_path)
-        self._backend_factory = backend_factory or _RapidOcrBackend
+        self._custom_backend_factory = backend_factory
         self._backend: Any | None = None
         self._process_lock = threading.Lock()
 
     def _ensure_backend(self) -> Any:
         if self._backend is None:
-            model_paths = verify_model_manifest(self._manifest_path, self._resources_root)
-            self._backend = self._backend_factory(model_paths)
+            assets = verify_model_assets(self._manifest_path, self._resources_root)
+            if self._custom_backend_factory is not None:
+                self._backend = self._custom_backend_factory(assets.model_paths)
+            else:
+                self._backend = _RapidOcrBackend(
+                    assets.model_paths, dictionary_path=assets.dictionary_path
+                )
         return self._backend
 
     def process_request(self, request: dict[str, Any]) -> dict[str, Any]:
@@ -208,6 +252,8 @@ class OcrEngine:
             try:
                 if not path.is_file():
                     raise FileNotFoundError(path)
+                if path.stat().st_size > MAX_IMAGE_BYTES:
+                    raise ProtocolError("OCR_PROTOCOL_INVALID", "image file exceeds size limit")
                 backend = self._ensure_backend()
                 lines = backend.recognize(
                     str(path), use_classifier=bool(rotation_degrees % 360)
@@ -231,7 +277,7 @@ class OcrEngine:
                 return self._error(task_id, page_number, "OCR_TIMEOUT", (time.perf_counter() - started) * 1_000)
             except Exception as exc:
                 if os.environ.get("AURALIS_OCR_DEBUG") == "1":
-                    print(f"OCR engine error: {type(exc).__name__}: {exc}", file=os.sys.stderr, flush=True)
+                    print(f"OCR engine error: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
                 return self._error(task_id, page_number, "OCR_MODEL_FAILED", (time.perf_counter() - started) * 1_000)
 
     @staticmethod

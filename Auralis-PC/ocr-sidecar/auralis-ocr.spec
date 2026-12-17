@@ -5,15 +5,10 @@ import rapidocr
 
 
 ROOT = Path(SPECPATH)
-MODEL_ROOT = ROOT / "resources"
-datas = [(str(ROOT / "model_manifest.json"), ".")]
+datas = []
 rapidocr_root = Path(rapidocr.__file__).parent
 for data_name in ("config.yaml", "default_models.yaml"):
     datas.append((str(rapidocr_root / data_name), "rapidocr"))
-for model_name in ("det.onnx", "rec.onnx", "cls.onnx", "ppocr_keys_v1.txt"):
-    model_path = MODEL_ROOT / model_name
-    if model_path.is_file():
-        datas.append((str(model_path), "resources"))
 
 hiddenimports = [
     "onnxruntime",
@@ -37,6 +32,7 @@ pyz = PYZ(a.pure)
 exe = EXE(
     pyz,
     a.scripts,
+    [("X", "utf8", "OPTION")],
     a.binaries,
     a.datas,
     [],

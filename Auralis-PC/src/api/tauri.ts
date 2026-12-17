@@ -54,10 +54,18 @@ export interface OcrWarmupView {
 }
 
 const validateOcrPageCommand = (command: OcrPageCommand): void => {
-  if (!command.taskId.trim() || command.pageNumber < 1 || command.imageBytes.length > MAX_OCR_IMAGE_BYTES) {
+  const trimmedTaskId = command.taskId.trim()
+  if (
+    !trimmedTaskId
+    || command.taskId !== trimmedTaskId
+    || command.taskId.length > 128
+    || !Number.isInteger(command.pageNumber)
+    || command.pageNumber < 1
+    || command.imageBytes.length > MAX_OCR_IMAGE_BYTES
+  ) {
     throw new Error('OCR_PROTOCOL_INVALID')
   }
-  if (command.timeoutMs < 1 || command.timeoutMs > MAX_OCR_TIMEOUT_MS) {
+  if (!Number.isInteger(command.timeoutMs) || command.timeoutMs < 1 || command.timeoutMs > MAX_OCR_TIMEOUT_MS) {
     throw new Error('OCR_PROTOCOL_INVALID')
   }
 }

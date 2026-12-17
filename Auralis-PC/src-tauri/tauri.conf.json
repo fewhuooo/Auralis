@@ -33,7 +33,8 @@
     "targets": ["msi"],
     "externalBin": ["binaries/auralis-ocr"],
     "resources": {
-      "../ocr-sidecar": "ocr-sidecar",
+      "../ocr-sidecar/model_manifest.json": "ocr-sidecar/model_manifest.json",
+      "../ocr-sidecar/resources": "ocr-sidecar/resources",
       "resources": "resources"
     },
     "icon": [

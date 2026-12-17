@@ -111,6 +111,7 @@ impl OcrPageCommand {
 
 pub fn validate_page_command(command: &OcrPageCommand) -> Result<(), OcrError> {
     if command.task_id.trim().is_empty()
+        || command.task_id != command.task_id.trim()
         || command.task_id.len() > 128
         || command.page_number == 0
         || command.timeout_ms == 0
@@ -1969,5 +1970,11 @@ mod tests {
         assert_eq!(supervisor.restart_budget.count(), 0);
         assert!(!base.join("runtime").exists());
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn validate_page_command_rejects_untrimmed_task_id() {
+        let padded = OcrPageCommand::new(" task-1 ", 1, WARMUP_PNG.to_vec(), 1000);
+        assert_eq!(validate_page_command(&padded), Err(OcrError::ProtocolInvalid));
     }
 }

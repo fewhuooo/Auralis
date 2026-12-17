@@ -128,6 +128,129 @@ class ProtocolValidationTests(unittest.TestCase):
         self.assertEqual(payload.count(b"\n"), 1)
         self.assertIn("third-party diagnostic", stderr.getvalue())
 
+    def test_wire_response_enforces_ascii_encoded_byte_limit(self):
+        # 60,000 CJK chars is ~180 KiB in UTF-8 (<256 KiB), but expands to ~360 KiB in ensure_ascii=True JSON (>256 KiB).
+        dense_cjk = {
+            "protocolVersion": 1,
+            "ok": True,
+            "taskId": "task-cjk",
+            "pageNumber": 1,
+            "lines": [{"text": "汉" * 5000, "score": 0.99}] * 12,
+            "timingMs": {"det": 1, "rec": 1, "total": 2},
+        }
+        with self.assertRaisesRegex(ProtocolError, "OCR_RESPONSE_TOO_LARGE"):
+            validate_response(dense_cjk)
+
+    def test_rejects_whitespace_padded_task_id_lone_surrogates_and_non_finite_numbers(self):
+        base_request = {
+            "protocolVersion": 1,
+            "taskId": " task-1 ",
+            "pageNumber": 1,
+            "imagePath": str(self.image),
+            "timeoutMs": 30_000,
+        }
+        with self.assertRaisesRegex(ProtocolError, "OCR_PROTOCOL_INVALID"):
+            validate_request(base_request, self.root)
+
+        bad_timing = {
+            "protocolVersion": 1,
+            "ok": True,
+            "taskId": "task-1",
+            "pageNumber": 1,
+            "lines": [],
+            "timingMs": {"det": float("nan"), "rec": 1, "total": 2},
+        }
+        with self.assertRaisesRegex(ProtocolError, "OCR_PROTOCOL_INVALID"):
+            validate_response(bad_timing)
+
+        surrogate_response = {
+            "protocolVersion": 1,
+            "ok": True,
+            "taskId": "task-1",
+            "pageNumber": 1,
+            "lines": [{"text": "\udca0", "score": 0.9}],
+            "timingMs": {"det": 1, "rec": 1, "total": 2},
+        }
+        with self.assertRaisesRegex(ProtocolError, "OCR_PROTOCOL_INVALID"):
+            validate_response(surrogate_response)
+
+    def test_run_reads_raw_utf8_bytes_from_cp1252_stdin_and_preserves_error_identity(self):
+        non_ascii_dir = self.root / "ocr_测试_"
+        non_ascii_dir.mkdir(parents=True, exist_ok=True)
+        non_ascii_image = non_ascii_dir / "测试页.png"
+        valid_req = {
+            "protocolVersion": 1,
+            "taskId": "task-中文",
+            "pageNumber": 2,
+            "imagePath": str(non_ascii_image),
+            "timeoutMs": 30_000,
+        }
+        disallowed_req = {
+            "protocolVersion": 1,
+            "taskId": "task-bad-path",
+            "pageNumber": 3,
+            "imagePath": str(Path(tempfile.mkdtemp(prefix="auralis-ocr-outside-")) / "x.png"),
+            "timeoutMs": 30_000,
+        }
+        crash_req = {
+            "protocolVersion": 1,
+            "taskId": "task-crash",
+            "pageNumber": 4,
+            "imagePath": str(non_ascii_image),
+            "timeoutMs": 30_000,
+        }
+        raw_stdin_bytes = (
+            json.dumps(valid_req, ensure_ascii=False).encode("utf-8")
+            + b"\n"
+            + b'{"protocolVersion":1,"taskId":"\xff\xfe","pageNumber":1}\n'
+            + json.dumps(disallowed_req, ensure_ascii=False).encode("utf-8")
+            + b"\n"
+            + json.dumps(crash_req, ensure_ascii=False).encode("utf-8")
+            + b"\n"
+        )
+
+        class StubEngine:
+            def process_request(self, req):
+                if req["taskId"] == "task-crash":
+                    raise RuntimeError("boom")
+                return {
+                    "protocolVersion": 1,
+                    "ok": True,
+                    "taskId": req["taskId"],
+                    "pageNumber": req["pageNumber"],
+                    "lines": [{"text": Path(req["imagePath"]).name, "score": 0.99}],
+                    "timingMs": {"det": 1, "rec": 0, "total": 1},
+                }
+
+        stdin_text = io.TextIOWrapper(io.BytesIO(raw_stdin_bytes), encoding="cp1252")
+        stdout_bytes = io.BytesIO()
+        stdout = io.TextIOWrapper(stdout_bytes, encoding="cp1252", write_through=True)
+        stderr = io.StringIO()
+
+        with patch.object(main.sys, "stdin", stdin_text):
+            with patch.object(main.sys, "stdout", stdout):
+                with patch.object(main.sys, "stderr", stderr):
+                    with patch.object(main, "OcrEngine", lambda **_kwargs: StubEngine()):
+                        rc = main.run(self.root, self.root / "manifest.json", self.root)
+
+        self.assertEqual(rc, 0)
+        frames = [json.loads(line) for line in stdout_bytes.getvalue().decode("ascii").splitlines()]
+        self.assertEqual(len(frames), 4)
+        self.assertEqual(frames[0]["ok"], True)
+        self.assertEqual(frames[0]["taskId"], "task-中文")
+        self.assertEqual(frames[0]["pageNumber"], 2)
+        self.assertEqual(frames[0]["lines"][0]["text"], "测试页.png")
+        self.assertEqual(frames[1]["ok"], False)
+        self.assertEqual(frames[1]["errorCode"], "OCR_PROTOCOL_INVALID")
+        self.assertEqual(frames[2]["ok"], False)
+        self.assertEqual(frames[2]["taskId"], "task-bad-path")
+        self.assertEqual(frames[2]["pageNumber"], 3)
+        self.assertEqual(frames[2]["errorCode"], "OCR_PROTOCOL_INVALID")
+        self.assertEqual(frames[3]["ok"], False)
+        self.assertEqual(frames[3]["taskId"], "task-crash")
+        self.assertEqual(frames[3]["pageNumber"], 4)
+        self.assertEqual(frames[3]["errorCode"], "OCR_MODEL_FAILED")
+
 
 if __name__ == "__main__":
     unittest.main()

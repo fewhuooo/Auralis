@@ -56,6 +56,7 @@ const requireFile = async (file, label) => {
 }
 
 const sha256 = async (file) => createHash('sha256').update(await readFile(file)).digest('hex')
+const isHex64 = (value) => typeof value === 'string' && /^[0-9a-f]{64}$/i.test(value)
 
 try {
   const root = path.resolve(bundleDir)
@@ -74,21 +75,44 @@ try {
     .filter((name) => /^auralis-ocr-[^/\\]+\.exe$/i.test(name))
     .map((name) => path.join(sourceRoot, 'binaries', name))
   if (sidecarFiles.length !== 1) fail(`expected exactly one target-triple sidecar in source bundle, found ${sidecarFiles.length}`)
+  if ((await stat(sidecarFiles[0])).size <= 0) fail(`sidecar binary is empty: ${sidecarFiles[0]}`)
 
   const manifestPath = await requireFile(path.join(ocrRoot, 'model_manifest.json'), 'model_manifest.json')
   const manifest = JSON.parse(await readFile(manifestPath, 'utf8'))
+  if (manifest.schemaVersion !== 1) fail(`unsupported manifest schemaVersion: ${String(manifest.schemaVersion)}`)
+  if (
+    !manifest.runtime
+    || typeof manifest.runtime.rapidocr !== 'string' || !manifest.runtime.rapidocr.trim()
+    || typeof manifest.runtime.onnxruntime !== 'string' || !manifest.runtime.onnxruntime.trim()
+    || typeof manifest.runtime.pyinstaller !== 'string' || !manifest.runtime.pyinstaller.trim()
+  ) {
+    fail('manifest runtime versions are incomplete')
+  }
   const modelNames = ['det.onnx', 'rec.onnx', 'cls.onnx']
   if (!Array.isArray(manifest.models) || manifest.models.length !== modelNames.length) {
     fail('manifest must contain the three fixed model entries')
   }
+  const seenModels = new Set()
   for (const model of manifest.models) {
-    if (!modelNames.includes(model.name)) fail(`unexpected model ${model.name}`)
+    if (!model || typeof model.name !== 'string' || !modelNames.includes(model.name) || seenModels.has(model.name)) {
+      fail(`unexpected or duplicate model ${String(model?.name)}`)
+    }
+    if (!isHex64(model.sha256)) fail(`invalid sha256 digest for ${model.name}`)
+    seenModels.add(model.name)
     const modelPath = await requireFile(path.join(ocrRoot, 'resources', model.name), model.name)
     const digest = await sha256(modelPath)
     if (digest !== model.sha256.toLowerCase()) fail(`${model.name} SHA-256 mismatch`)
   }
+  if (seenModels.size !== modelNames.length) fail('manifest does not cover all required models')
 
-  if (!manifest.dictionary?.name || !manifest.dictionary?.sha256) fail('manifest dictionary is missing')
+  if (
+    !manifest.dictionary
+    || typeof manifest.dictionary.name !== 'string'
+    || path.basename(manifest.dictionary.name) !== manifest.dictionary.name
+    || !isHex64(manifest.dictionary.sha256)
+  ) {
+    fail('manifest dictionary entry is invalid')
+  }
   const dictionaryPath = await requireFile(path.join(ocrRoot, 'resources', manifest.dictionary.name), manifest.dictionary.name)
   const dictionaryDigest = await sha256(dictionaryPath)
   if (dictionaryDigest !== manifest.dictionary.sha256.toLowerCase()) fail('dictionary SHA-256 mismatch')
@@ -96,7 +120,13 @@ try {
   const noticesPath = await requireFile(path.join(sourceRoot, 'resources', 'licenses', 'THIRD-PARTY-NOTICES.txt'), 'third-party notices')
   const sbomPath = await requireFile(path.join(sourceRoot, 'resources', 'sbom', 'ocr-components.cdx.json'), 'OCR SBOM')
 
-  const wixRoot = path.join(sourceRoot, 'target', 'release', 'wix')
+  const derivedWixRoot = path.resolve(root, '..', 'wix')
+  let wixRoot = path.join(sourceRoot, 'target', 'release', 'wix')
+  try {
+    if ((await stat(derivedWixRoot)).isDirectory()) wixRoot = derivedWixRoot
+  } catch {
+    // Fall back to default release wix location when bundle-dir is standalone.
+  }
   const wixFiles = (await walk(wixRoot)).filter((file) => path.basename(file).toLowerCase() === 'main.wxs')
   if (wixFiles.length !== 1) fail(`expected exactly one generated WiX main.wxs, found ${wixFiles.length}`)
   const wix = await readFile(wixFiles[0], 'utf8')
@@ -111,6 +141,16 @@ try {
   ]
   for (const reference of expectedWixReferences) {
     if (!wix.includes(reference)) fail(`generated WiX source does not reference ${reference}`)
+  }
+  const forbiddenWixReferences = [
+    'test_engine.py',
+    'test_protocol.py',
+    'auralis-ocr.spec',
+    'ocr-sidecar\\dist',
+    'ocr-sidecar/dist',
+  ]
+  for (const forbiddenRef of forbiddenWixReferences) {
+    if (wix.includes(forbiddenRef)) fail(`generated WiX source bundles forbidden artifact ${forbiddenRef}`)
   }
 
   const packageBytes = (await stat(msi[0])).size

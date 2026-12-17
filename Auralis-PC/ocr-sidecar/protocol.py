@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 from typing import Any
 
 
 PROTOCOL_VERSION = 1
 MAX_TIMEOUT_MS = 120_000
+MAX_REQUEST_BYTES = 64 * 1_024
+MAX_PAGE_NUMBER = 0xFFFF_FFFF
 MAX_LINES = 2_048
 MAX_LINE_BYTES = 16 * 1_024
 MAX_RESPONSE_BYTES = 256 * 1_024
@@ -49,18 +52,60 @@ def _require_version(payload: dict[str, Any]) -> None:
         raise _invalid("unsupported protocolVersion")
 
 
+def _require_utf8_text(value: str, label: str) -> str:
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise _invalid(f"{label} contains invalid Unicode surrogates") from exc
+    return value
+
+
 def _require_task_page(payload: dict[str, Any]) -> None:
     task_id = payload.get("taskId")
     page_number = payload.get("pageNumber")
-    if not isinstance(task_id, str) or not task_id.strip() or len(task_id) > 128:
-        raise _invalid("taskId must be a non-empty string of at most 128 characters")
-    if not _is_int(page_number) or page_number < 1:
-        raise _invalid("pageNumber must be a positive integer")
+    if (
+        not isinstance(task_id, str)
+        or not task_id.strip()
+        or task_id != task_id.strip()
+        or len(task_id) > 128
+    ):
+        raise _invalid("taskId must be a trimmed non-empty string of at most 128 characters")
+    _require_utf8_text(task_id, "taskId")
+    if not _is_int(page_number) or not 1 <= page_number <= MAX_PAGE_NUMBER:
+        raise _invalid("pageNumber must be a positive 32-bit integer")
+
+
+def extract_request_identity(payload: Any) -> tuple[str, int]:
+    """Best-effort extract a valid taskId/pageNumber pair for structured error responses."""
+    if not isinstance(payload, dict):
+        return ("unknown", 1)
+    raw_task_id = payload.get("taskId")
+    task_id = "unknown"
+    if (
+        isinstance(raw_task_id, str)
+        and raw_task_id.strip()
+        and raw_task_id == raw_task_id.strip()
+        and len(raw_task_id) <= 128
+    ):
+        try:
+            raw_task_id.encode("utf-8")
+            task_id = raw_task_id
+        except UnicodeEncodeError:
+            task_id = "unknown"
+
+    raw_page_number = payload.get("pageNumber")
+    page_number = (
+        raw_page_number
+        if _is_int(raw_page_number) and 1 <= raw_page_number <= MAX_PAGE_NUMBER
+        else 1
+    )
+    return (task_id, page_number)
 
 
 def _canonical_image_path(raw_path: Any, allowed_image_root: str | Path) -> str:
     if not isinstance(raw_path, str) or not raw_path.strip():
         raise _invalid("imagePath must be a non-empty absolute path")
+    _require_utf8_text(raw_path, "imagePath")
     try:
         candidate = Path(raw_path)
         root = Path(allowed_image_root)
@@ -92,7 +137,7 @@ def validate_request(
 
     return {
         "protocolVersion": PROTOCOL_VERSION,
-        "taskId": request["taskId"].strip(),
+        "taskId": request["taskId"],
         "pageNumber": request["pageNumber"],
         "imagePath": _canonical_image_path(request.get("imagePath"), allowed_image_root),
         "timeoutMs": timeout_ms,
@@ -105,8 +150,13 @@ def _validate_timing(timing: Any) -> dict[str, int | float]:
     result: dict[str, int | float] = {}
     for key in ("det", "rec", "total"):
         value = timing.get(key)
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
-            raise _invalid(f"timingMs.{key} must be a non-negative number")
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(value)
+            or value < 0
+        ):
+            raise _invalid(f"timingMs.{key} must be a non-negative finite number")
         result[key] = value
     return result
 
@@ -121,13 +171,14 @@ def _validate_lines(lines: Any) -> list[dict[str, Any]]:
     for line in lines:
         if not isinstance(line, dict) or not isinstance(line.get("text"), str):
             raise _invalid("each line must contain text")
-        text = line["text"]
+        text = _require_utf8_text(line["text"], "line text")
         if len(text.encode("utf-8")) > MAX_LINE_BYTES:
             raise ProtocolError("OCR_RESPONSE_TOO_LARGE", "line exceeds byte limit")
         score = line.get("score")
         if score is not None and (
             isinstance(score, bool)
             or not isinstance(score, (int, float))
+            or not math.isfinite(score)
             or not 0 <= score <= 1
         ):
             raise _invalid("line score must be between 0 and 1")
@@ -138,9 +189,7 @@ def _validate_lines(lines: Any) -> list[dict[str, Any]]:
     return normalized
 
 
-def validate_response(payload: Any) -> dict[str, Any]:
-    """Validate a sidecar response and enforce the bounded response envelope."""
-
+def _normalize_and_encode_wire_response(payload: Any) -> tuple[dict[str, Any], bytes]:
     response = _require_object(payload, "response")
     _require_version(response)
     _require_task_page(response)
@@ -158,7 +207,7 @@ def validate_response(payload: Any) -> dict[str, Any]:
     normalized: dict[str, Any] = {
         "protocolVersion": PROTOCOL_VERSION,
         "ok": response["ok"],
-        "taskId": response["taskId"].strip(),
+        "taskId": response["taskId"],
         "pageNumber": response["pageNumber"],
         "lines": lines,
         "timingMs": timing,
@@ -166,18 +215,33 @@ def validate_response(payload: Any) -> dict[str, Any]:
     if error_code is not None:
         normalized["errorCode"] = error_code
 
-    encoded = json.dumps(normalized, ensure_ascii=False, separators=(",", ":")).encode(
-        "utf-8"
-    )
-    if len(encoded) > MAX_RESPONSE_BYTES:
+    wire_bytes = (
+        json.dumps(normalized, ensure_ascii=True, allow_nan=False, separators=(",", ":"))
+        + "\n"
+    ).encode("ascii")
+    if len(wire_bytes) > MAX_RESPONSE_BYTES:
         raise ProtocolError("OCR_RESPONSE_TOO_LARGE", "response exceeds byte limit")
+    return normalized, wire_bytes
+
+
+def validate_response(payload: Any) -> dict[str, Any]:
+    """Validate a sidecar response and enforce the bounded wire response envelope."""
+
+    normalized, _ = _normalize_and_encode_wire_response(payload)
     return normalized
+
+
+def encode_wire_response(payload: Any) -> bytes:
+    """Validate a sidecar response and encode the exact bounded ASCII NDJSON frame."""
+
+    _, wire_bytes = _normalize_and_encode_wire_response(payload)
+    return wire_bytes
 
 
 def parse_json_request(raw: str | bytes, allowed_image_root: str | Path) -> dict[str, Any]:
     try:
         payload = json.loads(raw)
-    except (TypeError, json.JSONDecodeError) as exc:
+    except (TypeError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise _invalid("request is not valid JSON") from exc
     return validate_request(payload, allowed_image_root)
 
@@ -185,11 +249,11 @@ def parse_json_request(raw: str | bytes, allowed_image_root: str | Path) -> dict
 def parse_json_response(raw: str | bytes) -> dict[str, Any]:
     try:
         payload = json.loads(raw)
-    except (TypeError, json.JSONDecodeError) as exc:
+    except (TypeError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise _invalid("response is not valid JSON") from exc
     return validate_response(payload)
 
 
 def encode_response(payload: Any) -> str:
     normalized = validate_response(payload)
-    return json.dumps(normalized, ensure_ascii=False, separators=(",", ":"))
+    return json.dumps(normalized, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
