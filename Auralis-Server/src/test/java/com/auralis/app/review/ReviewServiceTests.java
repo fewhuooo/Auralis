@@ -15,7 +15,10 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
 
+import java.lang.reflect.Method;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
@@ -160,6 +163,44 @@ class ReviewServiceTests {
         assertThat(otherChanges.states()).isEmpty();
         assertThat(otherChanges.subjectSettings()).isEmpty();
         assertThat(otherChanges.events()).isEmpty();
+    }
+
+    @Test
+    void changesUsesRepeatableReadAndSubjectSettingsUpdateMaintainsMonotonicSequence() throws Exception {
+        Method changesMethod = ReviewService.class.getMethod("changes", UUID.class, long.class, int.class);
+        Transactional tx = changesMethod.getAnnotation(Transactional.class);
+        assertThat(tx).isNotNull();
+        assertThat(tx.readOnly()).isTrue();
+        assertThat(tx.isolation()).isEqualTo(Isolation.REPEATABLE_READ);
+
+        UUID userId = registerUser("fsrs-seq");
+        var subject = subjectService.create(userId, new SubjectCommand("Linear Algebra", null, null, "001"));
+        var block = knowledgeBlockService.create(userId,
+                new KnowledgeBlockCommand(subject.id(), null, "Rank", "Row echelon rank"));
+        String hash = KnowledgeBlockContentHash.sha256(block.content());
+        Instant base = Instant.now().minus(1, ChronoUnit.HOURS).truncatedTo(ChronoUnit.MICROS);
+        LocalDate baseDate = base.atOffset(ZoneOffset.UTC).toLocalDate();
+
+        var s1 = reviewService.updateSubjectSettings(userId, subject.id(),
+                new ReviewDtos.SubjectSettingRequest(baseDate.plusDays(14), false));
+        var r1 = reviewService.recordReview(userId, new ReviewDtos.RecordRequest(
+                UUID.randomUUID(), block.id(), ReviewAction.REVIEW, ReviewRating.GOOD, base, baseDate, 8, hash));
+        var s2 = reviewService.updateSubjectSettings(userId, subject.id(),
+                new ReviewDtos.SubjectSettingRequest(baseDate.plusDays(14), true));
+
+        assertThat(s1.syncSeq()).isPositive();
+        assertThat(r1.state().syncSeq()).isGreaterThan(s1.syncSeq());
+        assertThat(r1.event().syncSeq()).isGreaterThan(r1.state().syncSeq());
+        assertThat(s2.syncSeq()).isGreaterThan(r1.event().syncSeq());
+
+        var changes = reviewService.changes(userId, 0L, 100);
+        assertThat(changes.subjectSettings()).hasSize(1);
+        assertThat(changes.subjectSettings().getFirst().syncSeq()).isEqualTo(s2.syncSeq());
+        assertThat(changes.states()).hasSize(1);
+        assertThat(changes.states().getFirst().syncSeq()).isEqualTo(r1.state().syncSeq());
+        assertThat(changes.events()).hasSize(1);
+        assertThat(changes.events().getFirst().syncSeq()).isEqualTo(r1.event().syncSeq());
+        assertThat(changes.nextSeq()).isEqualTo(s2.syncSeq());
     }
 
     private UUID registerUser(String prefix) {

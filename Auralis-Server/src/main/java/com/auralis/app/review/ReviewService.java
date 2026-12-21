@@ -21,6 +21,7 @@ import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.event.EventListener;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.ObjectMapper;
 
@@ -289,9 +290,9 @@ public class ReviewService {
 
         Instant now = truncateMicros(Instant.now());
         boolean concluded = Boolean.TRUE.equals(request.concluded());
-        long syncSeq = sequenceAllocator.nextSeq(userId);
 
         ReviewSubjectSettingEntity setting = subjectSettingRepository.findForUpdate(userId, subjectId).orElse(null);
+        long syncSeq = sequenceAllocator.nextSeq(userId);
         Instant concludedAt;
         if (concluded) {
             concludedAt = (setting != null && setting.isConcluded() && setting.getConcludedAt() != null)
@@ -315,7 +316,7 @@ public class ReviewService {
         return toSettingView(setting);
     }
 
-    @Transactional(readOnly = true)
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public ReviewDtos.ChangesResponse changes(UUID userId, long afterSeq, int limit) {
         int fetchSize = limit + 1;
         PageRequest pageRequest = PageRequest.of(0, fetchSize);
