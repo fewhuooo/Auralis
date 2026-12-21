@@ -16,6 +16,8 @@
       :milestone-visible="session.milestoneVisible.value"
       :milestone-count="session.passedCount.value"
       :action-error="session.actionError.value"
+      :rating-counts="session.ratingCounts.value"
+      :upcoming-items="upcomingSessionItems"
       @reveal="session.reveal()"
       @rate="handleRate"
       @undo="handleUndo"
@@ -263,6 +265,12 @@ const currentSourceName = computed(() => {
 })
 const currentPreviews = computed(() =>
   session.computePreviews(currentMeta.value, courseEndDate.value, nowMs.value),
+)
+const upcomingSessionItems = computed(() =>
+  session.queue.value.slice(1, 6).flatMap((item) => {
+    const meta = metaById.value.get(item.blockId)
+    return meta ? [{ id: item.blockId, title: meta.block.title, isRetry: item.isRetry }] : []
+  }),
 )
 const canContinueWeak = computed(() => {
   const sourceId = session.sourceFilterId.value

@@ -1,180 +1,253 @@
 <template>
   <div class="review-session">
-    <header class="review-session__topbar">
-      <div class="review-session__left">
-        <button
-          type="button"
-          class="review-session__top-btn"
-          :disabled="isSubmitting"
-          @click="emit('finish')"
-        >
-          <IconArrowLeft :size="14" :stroke-width="1.9" />
-          <span>{{ t(reviewMessages.endBtn) }}</span>
-        </button>
-        <span v-if="practiceOnly" class="review-session__mode-pill">
-          {{ t(reviewMessages.modePractice) }}
-        </span>
-      </div>
-
-      <div class="review-session__center">
-        <span class="review-session__counter">
-          {{ t(reviewMessages.progressLabel, { done: passedCount, remaining: remainingCount }) }}
-        </span>
-        <div class="review-session__mini-track" aria-hidden="true">
-          <div class="review-session__mini-fill" :style="{ width: `${progressPercent}%` }"></div>
+    <div class="review-session__shell">
+      <header class="review-session__topbar">
+        <div class="review-session__topbar-left">
+          <button
+            type="button"
+            class="review-session__ghost-btn review-session__ghost-btn--lead"
+            :disabled="isSubmitting"
+            @click="emit('finish')"
+          >
+            <IconArrowLeft :size="14" :stroke-width="1.9" />
+            <span>{{ t(reviewMessages.endBtn) }}</span>
+          </button>
+          <span v-if="subjectName" class="review-session__meta-sep" aria-hidden="true">·</span>
+          <span v-if="subjectName" class="review-session__subject-name">{{ subjectName }}</span>
+          <span class="review-session__mode-badge">
+            {{ practiceOnly ? t(reviewMessages.modePractice) : t(reviewMessages.modeContinuous) }}
+          </span>
         </div>
+
+        <div class="review-session__topbar-right">
+          <button
+            type="button"
+            class="review-session__ghost-btn"
+            :disabled="!canUndo || isSubmitting"
+            @click="emit('undo')"
+          >
+            <IconArrowBackUp :size="14" :stroke-width="1.9" />
+            <span>{{ t(reviewMessages.undoBtn) }}</span>
+          </button>
+
+          <button
+            v-if="isArchived"
+            type="button"
+            class="review-session__ghost-btn review-session__ghost-btn--tail"
+            :disabled="isSubmitting"
+            @click="emit('reopen')"
+          >
+            <IconRotate :size="14" :stroke-width="1.9" />
+            <span>{{ t(reviewMessages.reopenBtn) }}</span>
+          </button>
+          <button
+            v-else
+            type="button"
+            class="review-session__ghost-btn review-session__ghost-btn--tail"
+            :disabled="isSubmitting"
+            @click="emit('archive')"
+          >
+            <IconArchive :size="14" :stroke-width="1.9" />
+            <span>{{ t(reviewMessages.archiveBtn) }}</span>
+          </button>
+        </div>
+      </header>
+
+      <div v-if="milestoneVisible" class="review-session__notice review-session__notice--milestone" role="status">
+        <span>{{ t(reviewMessages.milestoneBanner, { count: milestoneCount }) }}</span>
+        <button type="button" class="review-session__notice-btn" @click="emit('dismiss-milestone')">
+          {{ t({ 'zh-CN': '知道了', en: 'Got it', ja: '閉じる' }) }}
+        </button>
       </div>
 
-      <div class="review-session__top-actions">
-        <button
-          type="button"
-          class="review-session__top-btn"
-          :disabled="!canUndo || isSubmitting"
-          @click="emit('undo')"
-        >
-          <IconArrowBackUp :size="14" :stroke-width="1.9" />
-          <span>{{ t(reviewMessages.undoBtn) }}</span>
-        </button>
-
-        <button
-          v-if="isArchived"
-          type="button"
-          class="review-session__top-btn"
-          :disabled="isSubmitting"
-          @click="emit('reopen')"
-        >
-          <IconRotate :size="14" :stroke-width="1.9" />
-          <span>{{ t(reviewMessages.reopenBtn) }}</span>
-        </button>
-        <button
-          v-else
-          type="button"
-          class="review-session__top-btn"
-          :disabled="isSubmitting"
-          @click="emit('archive')"
-        >
-          <IconArchive :size="14" :stroke-width="1.9" />
-          <span>{{ t(reviewMessages.archiveBtn) }}</span>
+      <div v-if="actionError" class="review-session__notice review-session__notice--error" role="alert">
+        <span>{{ actionError }}</span>
+        <button type="button" class="review-session__notice-btn" @click="emit('dismiss-error')">
+          {{ t({ 'zh-CN': '关闭', en: 'Dismiss', ja: '閉じる' }) }}
         </button>
       </div>
-    </header>
 
-    <div class="review-session__progress-rail" aria-hidden="true">
-      <div class="review-session__progress-fill" :style="{ width: `${progressPercent}%` }"></div>
-    </div>
+      <div class="review-session__grid">
+        <article class="review-session__card">
+          <template v-if="!revealed">
+            <div class="review-session__eyebrow">
+              <div class="review-session__eyebrow-left">
+                <span class="review-session__ordinal">#{{ currentOrdinal }}</span>
+                <template v-if="sourceName">
+                  <span class="review-session__meta-sep" aria-hidden="true">·</span>
+                  <span class="review-session__source">{{ sourceName }}</span>
+                </template>
+              </div>
+              <div class="review-session__eyebrow-tags">
+                <span v-if="isRetry" class="review-session__tag review-session__tag--retry">
+                  {{ t(reviewMessages.requeueTag) }}
+                </span>
+                <span v-if="retentionPercent !== null" class="review-session__tag">
+                  {{ t(reviewMessages.retentionLabel, { pct: retentionPercent }) }}
+                </span>
+                <span v-else class="review-session__tag review-session__tag--new">
+                  {{ t(reviewMessages.newCardTag) }}
+                </span>
+              </div>
+            </div>
 
-    <div v-if="milestoneVisible" class="review-session__banner review-session__banner--milestone" role="status">
-      <span>{{ t(reviewMessages.milestoneBanner, { count: milestoneCount }) }}</span>
-      <button type="button" class="review-session__banner-btn" @click="emit('dismiss-milestone')">
-        {{ t({ 'zh-CN': '知道了', en: 'Got it', ja: '閉じる' }) }}
-      </button>
-    </div>
+            <div class="review-session__recall-stage" @click="!isSubmitting && emit('reveal')">
+              <h2 class="review-session__front-title">{{ meta.block.title }}</h2>
+              <span class="review-session__front-rule" aria-hidden="true"></span>
+              <p class="review-session__recall-hint">{{ t(reviewMessages.recallHint) }}</p>
+            </div>
 
-    <div v-if="actionError" class="review-session__banner review-session__banner--error" role="alert">
-      <span>{{ actionError }}</span>
-      <button type="button" class="review-session__banner-btn" @click="emit('dismiss-error')">
-        {{ t({ 'zh-CN': '关闭', en: 'Dismiss', ja: '閉じる' }) }}
-      </button>
-    </div>
-
-    <main class="review-session__stage">
-      <article
-        v-if="!revealed"
-        class="review-session__prompt"
-        @click="!isSubmitting && emit('reveal')"
-      >
-        <div class="review-session__meta">
-          <span v-if="subjectName" class="review-session__context">{{ subjectName }}</span>
-          <template v-if="sourceName">
-            <span v-if="subjectName" class="review-session__meta-sep" aria-hidden="true">·</span>
-            <span class="review-session__context">{{ sourceName }}</span>
+            <footer class="review-session__card-footer review-session__card-footer--front">
+              <span class="review-session__footer-cue">
+                <kbd>Space</kbd> {{ t({ 'zh-CN': '翻面', en: 'Flip', ja: '表示' }) }}
+                <span class="review-session__meta-sep" aria-hidden="true">·</span>
+                <kbd>Esc</kbd> {{ t({ 'zh-CN': '结束', en: 'Exit', ja: '終了' }) }}
+              </span>
+              <button
+                type="button"
+                class="review-session__reveal-btn"
+                :disabled="isSubmitting"
+                @click="emit('reveal')"
+              >
+                <IconEye :size="15" :stroke-width="1.9" />
+                <span>{{ t(reviewMessages.revealBtn) }}</span>
+              </button>
+            </footer>
           </template>
-          <span v-if="isRetry" class="review-session__tag review-session__tag--retry">
-            {{ t(reviewMessages.requeueTag) }}
-          </span>
-          <span v-if="retentionPercent !== null" class="review-session__tag">
-            {{ t(reviewMessages.retentionLabel, { pct: retentionPercent }) }}
-          </span>
-          <span v-else class="review-session__tag review-session__tag--new">
-            {{ t(reviewMessages.newCardTag) }}
-          </span>
-        </div>
 
-        <h2 class="review-session__prompt-title">{{ meta.block.title }}</h2>
-        <span class="review-session__prompt-rule" aria-hidden="true"></span>
-        <p class="review-session__recall-hint">{{ t(reviewMessages.recallHint) }}</p>
-      </article>
+          <template v-else>
+            <header class="review-session__card-head">
+              <div class="review-session__eyebrow review-session__eyebrow--flush">
+                <div class="review-session__eyebrow-left">
+                  <span class="review-session__ordinal">#{{ currentOrdinal }}</span>
+                  <template v-if="sourceName">
+                    <span class="review-session__meta-sep" aria-hidden="true">·</span>
+                    <span class="review-session__source">{{ sourceName }}</span>
+                  </template>
+                </div>
+                <div class="review-session__eyebrow-tags">
+                  <span v-if="isRetry" class="review-session__tag review-session__tag--retry">
+                    {{ t(reviewMessages.requeueTag) }}
+                  </span>
+                  <span v-if="retentionPercent !== null" class="review-session__tag">
+                    {{ t(reviewMessages.retentionLabel, { pct: retentionPercent }) }}
+                  </span>
+                  <span v-else class="review-session__tag review-session__tag--new">
+                    {{ t(reviewMessages.newCardTag) }}
+                  </span>
+                </div>
+              </div>
+              <h2 class="review-session__back-title">{{ meta.block.title }}</h2>
+            </header>
 
-      <article v-else class="review-session__sheet">
-        <header class="review-session__sheet-head">
-          <div class="review-session__meta review-session__meta--sheet">
-            <div class="review-session__meta-context">
-              <span v-if="subjectName" class="review-session__context">{{ subjectName }}</span>
-              <template v-if="sourceName">
-                <span v-if="subjectName" class="review-session__meta-sep" aria-hidden="true">·</span>
-                <span class="review-session__context">{{ sourceName }}</span>
-              </template>
+            <div class="review-session__body">
+              <!-- eslint-disable-next-line vue/no-v-html -->
+              <div v-if="hasContent" class="review-session__content markdown-body" v-html="renderedContent"></div>
+              <p v-else class="review-session__empty-body">{{ t(reviewMessages.emptyCardContent) }}</p>
             </div>
-            <div class="review-session__meta-tags">
-              <span v-if="isRetry" class="review-session__tag review-session__tag--retry">
-                {{ t(reviewMessages.requeueTag) }}
+
+            <footer class="review-session__card-footer review-session__card-footer--ratings">
+              <div class="review-session__ratings">
+                <button
+                  v-for="option in ratingOptions"
+                  :key="option.rating"
+                  type="button"
+                  class="review-session__rate-btn"
+                  :class="`review-session__rate-btn--${option.tone}`"
+                  :disabled="isSubmitting"
+                  @click="emit('rate', option.rating)"
+                >
+                  <span class="review-session__rate-top">
+                    <i class="review-session__rate-dot" aria-hidden="true"></i>
+                    <span class="review-session__rate-label">{{ t(option.label) }}</span>
+                    <kbd class="review-session__rate-key">{{ option.key }}</kbd>
+                  </span>
+                  <span class="review-session__rate-interval">{{ intervalText(option.rating) }}</span>
+                </button>
+              </div>
+            </footer>
+          </template>
+        </article>
+
+        <aside class="review-session__aside">
+          <section class="review-session__panel">
+            <div class="review-session__panel-head">
+              <h3 class="review-session__panel-title">{{ t(reviewMessages.sessionProgressTitle) }}</h3>
+              <span class="review-session__panel-meta">{{ passedCount }} / {{ totalCount }}</span>
+            </div>
+
+            <div class="review-session__progress-body">
+              <div class="review-session__progress-pct">
+                <strong>{{ progressPercent }}</strong><small>%</small>
+              </div>
+              <div
+                class="review-session__bar-track"
+                role="progressbar"
+                :aria-valuenow="passedCount"
+                :aria-valuemin="0"
+                :aria-valuemax="totalCount"
+              >
+                <div class="review-session__bar-fill" :style="{ width: `${progressPercent}%` }"></div>
+              </div>
+            </div>
+
+            <div class="review-session__tally">
+              <span class="review-session__tally-item">
+                <i class="review-session__dot review-session__dot--again"></i>
+                <span>{{ t(reviewMessages.ratingAgain) }}</span>
+                <strong>{{ effectiveRatingCounts.AGAIN }}</strong>
               </span>
-              <span v-if="retentionPercent !== null" class="review-session__tag">
-                {{ t(reviewMessages.retentionLabel, { pct: retentionPercent }) }}
+              <span class="review-session__tally-item">
+                <i class="review-session__dot review-session__dot--hard"></i>
+                <span>{{ t(reviewMessages.ratingHard) }}</span>
+                <strong>{{ effectiveRatingCounts.HARD }}</strong>
               </span>
-              <span v-else class="review-session__tag review-session__tag--new">
-                {{ t(reviewMessages.newCardTag) }}
+              <span class="review-session__tally-item">
+                <i class="review-session__dot review-session__dot--good"></i>
+                <span>{{ t(reviewMessages.ratingGood) }}</span>
+                <strong>{{ effectiveRatingCounts.GOOD }}</strong>
+              </span>
+              <span class="review-session__tally-item">
+                <i class="review-session__dot review-session__dot--easy"></i>
+                <span>{{ t(reviewMessages.ratingEasy) }}</span>
+                <strong>{{ effectiveRatingCounts.EASY }}</strong>
               </span>
             </div>
+          </section>
+
+          <section class="review-session__panel review-session__panel--queue">
+            <div class="review-session__panel-head">
+              <h3 class="review-session__panel-title">{{ t(reviewMessages.queuePreviewTitle) }}</h3>
+              <span class="review-session__panel-meta">
+                {{ t(reviewMessages.remainingBadge, { count: remainingCount }) }}
+              </span>
+            </div>
+
+            <ul v-if="effectiveUpcomingItems.length > 0" class="review-session__queue-list">
+              <li
+                v-for="(item, index) in effectiveUpcomingItems"
+                :key="`${item.id}-${index}`"
+                class="review-session__queue-row"
+              >
+                <span class="review-session__queue-index">{{ String(passedCount + 2 + index).padStart(2, '0') }}</span>
+                <span class="review-session__queue-title" :title="item.title">{{ item.title }}</span>
+                <i v-if="item.isRetry" class="review-session__retry-dot" :title="t(reviewMessages.requeueTag)"></i>
+              </li>
+            </ul>
+            <p v-else class="review-session__queue-empty">
+              {{ t(reviewMessages.lastCardHint) }}
+            </p>
+          </section>
+
+          <div class="review-session__shortcut-legend">
+            <span class="review-session__legend-item"><kbd>Space</kbd> {{ t({ 'zh-CN': '翻面', en: 'Flip', ja: '表示' }) }}</span>
+            <span class="review-session__legend-item"><kbd>1–4</kbd> {{ t({ 'zh-CN': '评分', en: 'Rate', ja: '評価' }) }}</span>
+            <span class="review-session__legend-item"><kbd>Ctrl+Z</kbd> {{ t({ 'zh-CN': '撤销', en: 'Undo', ja: '戻す' }) }}</span>
+            <span class="review-session__legend-item"><kbd>Esc</kbd> {{ t({ 'zh-CN': '结束', en: 'Exit', ja: '終了' }) }}</span>
           </div>
-
-          <h2 class="review-session__sheet-title">{{ meta.block.title }}</h2>
-        </header>
-
-        <!-- eslint-disable-next-line vue/no-v-html -->
-        <div v-if="hasContent" class="review-session__content markdown-body" v-html="renderedContent"></div>
-        <p v-else class="review-session__empty-body">{{ t(reviewMessages.emptyCardContent) }}</p>
-      </article>
-    </main>
-
-    <footer class="review-session__dock">
-      <button
-        v-if="!revealed"
-        type="button"
-        class="review-session__reveal-btn"
-        :disabled="isSubmitting"
-        @click="emit('reveal')"
-      >
-        <IconEye :size="15" :stroke-width="1.9" />
-        <span>{{ t(reviewMessages.revealBtn) }}</span>
-      </button>
-
-      <div v-else class="review-session__ratings">
-        <button
-          v-for="option in ratingOptions"
-          :key="option.rating"
-          type="button"
-          class="review-session__rate-btn"
-          :class="`review-session__rate-btn--${option.tone}`"
-          :disabled="isSubmitting"
-          @click="emit('rate', option.rating)"
-        >
-          <span class="review-session__rate-top">
-            <i class="review-session__rate-dot" aria-hidden="true"></i>
-            <span class="review-session__rate-label">{{ t(option.label) }}</span>
-            <kbd class="review-session__rate-key">{{ option.key }}</kbd>
-          </span>
-          <span class="review-session__rate-interval">{{ intervalText(option.rating) }}</span>
-        </button>
+        </aside>
       </div>
-
-      <div class="review-session__hint">
-        <span class="review-session__hint-item"><kbd>Space</kbd> {{ t({ 'zh-CN': '翻面', en: 'Flip', ja: '表示' }) }}</span>
-        <span class="review-session__hint-item"><kbd>1–4</kbd> {{ t({ 'zh-CN': '评分', en: 'Rate', ja: '評価' }) }}</span>
-        <span class="review-session__hint-item"><kbd>Ctrl+Z</kbd> {{ t({ 'zh-CN': '撤销', en: 'Undo', ja: '戻す' }) }}</span>
-        <span class="review-session__hint-item"><kbd>Esc</kbd> {{ t({ 'zh-CN': '结束', en: 'Exit', ja: '終了' }) }}</span>
-      </div>
-    </footer>
+    </div>
   </div>
 </template>
 
@@ -202,6 +275,8 @@ const props = defineProps<{
   milestoneVisible: boolean
   milestoneCount: number
   actionError: string | null
+  ratingCounts?: Record<ReviewRating, number>
+  upcomingItems?: Array<{ id: string; title: string; isRetry: boolean }>
 }>()
 
 const emit = defineEmits<{
@@ -229,17 +304,24 @@ const ratingOptions: Array<{
 
 const isArchived = computed(() => props.meta.state?.state === 'ARCHIVED')
 const hasContent = computed(() => Boolean(props.meta.block.content?.trim()))
+const totalCount = computed(() => props.passedCount + props.remainingCount)
+const currentOrdinal = computed(() => String(props.passedCount + 1).padStart(2, '0'))
 
 const progressPercent = computed(() => {
-  const total = props.passedCount + props.remainingCount
-  if (total <= 0) return 0
-  return Math.min(100, Math.round((props.passedCount / total) * 100))
+  if (totalCount.value <= 0) return 0
+  return Math.min(100, Math.round((props.passedCount / totalCount.value) * 100))
 })
 
 const retentionPercent = computed<number | null>(() => {
   if (props.meta.retrievability === null) return null
   return Math.max(0, Math.min(100, Math.round(props.meta.retrievability * 100)))
 })
+
+const effectiveRatingCounts = computed<Record<ReviewRating, number>>(() =>
+  props.ratingCounts ?? { AGAIN: 0, HARD: 0, GOOD: 0, EASY: 0 },
+)
+
+const effectiveUpcomingItems = computed(() => props.upcomingItems ?? [])
 
 const renderedContent = computed(() => renderMarkdown(props.meta.block.content ?? ''))
 
@@ -257,101 +339,101 @@ function intervalText(rating: ReviewRating): string {
   width: 100%;
   height: 100%;
   min-height: 0;
+  background: transparent;
+  container-type: inline-size;
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
-  background: var(--surface-card);
-  border-radius: 16px;
-  border: 1px solid var(--card-border-subtle);
-  box-shadow: var(--card-shadow-minimal);
-  box-sizing: border-box;
-  overflow: hidden;
 }
 
-/* Zone 1: Edge-to-edge topbar */
+.review-session__shell {
+  width: min(92%, 1140px);
+  max-width: 1140px;
+  height: 100%;
+  max-height: 700px;
+  margin: auto;
+  padding: 20px 24px 36px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  box-sizing: border-box;
+}
+
+/* Unboxed top strip directly on #F7F6F3 / #181816 canvas */
 .review-session__topbar {
   flex-shrink: 0;
-  display: grid;
-  grid-template-columns: 1fr auto 1fr;
+  display: flex;
   align-items: center;
-  gap: 16px;
-  padding: 12px 28px;
-  border-bottom: 1px solid var(--hairline-divider);
-  background: var(--surface-card);
-}
-
-.review-session__left {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-  justify-self: start;
-}
-
-.review-session__center {
-  display: inline-flex;
-  align-items: center;
+  justify-content: space-between;
   gap: 12px;
-  justify-self: center;
 }
 
-.review-session__counter {
-  font-size: 12.5px;
-  color: var(--ink-muted);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.review-session__mini-track {
-  width: 88px;
-  height: 3px;
-  border-radius: 999px;
-  background: var(--surface-subtle);
-  overflow: hidden;
-}
-
-.review-session__mini-fill {
-  height: 100%;
-  border-radius: 999px;
-  background: var(--olive-accent);
-  transition: width 0.3s cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.review-session__top-actions {
+.review-session__topbar-left,
+.review-session__topbar-right {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  justify-self: end;
+  gap: 6px;
+  min-width: 0;
 }
 
-.review-session__top-btn {
+.review-session__ghost-btn {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 30px;
-  padding: 0 10px;
-  border-radius: 8px;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 7px;
   border: none;
   background: transparent;
-  color: var(--ink-secondary);
+  color: var(--ink-muted);
   font-size: 12.5px;
   font-weight: 500;
   font-family: inherit;
   cursor: pointer;
   white-space: nowrap;
-  transition: color 0.15s ease, background-color 0.15s ease;
+  flex-shrink: 0;
+  transition: background-color 0.15s ease, color 0.15s ease;
 }
 
-.review-session__top-btn:hover:not(:disabled) {
-  background: var(--surface-subtle);
+.review-session__ghost-btn--lead {
+  margin-left: -8px;
+  color: var(--ink-secondary);
+}
+
+.review-session__ghost-btn--tail {
+  margin-right: -8px;
+}
+
+.review-session__ghost-btn:hover:not(:disabled) {
+  background: rgba(44, 46, 43, 0.045);
   color: var(--ink-primary);
 }
 
-.review-session__top-btn:disabled {
-  opacity: 0.42;
-  cursor: not-allowed;
+:global(html.dark) .review-session__ghost-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.06);
 }
 
-.review-session__mode-pill {
+.review-session__ghost-btn:disabled {
+  opacity: 0.42;
+  cursor: default;
+}
+
+.review-session__subject-name {
+  font-size: calc(13.5px + var(--ui-font-size-adjustment, 0px));
+  font-weight: 500;
+  color: var(--ink-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.review-session__meta-sep {
+  color: var(--ink-muted);
+  opacity: 0.45;
+  flex-shrink: 0;
+}
+
+.review-session__mode-badge {
   display: inline-flex;
   align-items: center;
   padding: 2px 8px;
@@ -361,110 +443,111 @@ function intervalText(rating: ReviewRating): string {
   color: var(--accent-text-emphasis);
   background: var(--color-primary-light);
   white-space: nowrap;
-}
-
-.review-session__progress-rail {
-  width: 100%;
-  height: 2px;
-  background: transparent;
   flex-shrink: 0;
-  margin-top: -1px;
 }
 
-.review-session__progress-fill {
-  height: 100%;
-  background: var(--olive-accent);
-  transition: width 0.35s cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-/* Inline banners */
-.review-session__banner {
+/* Inline flat notices matching ReviewDashboard */
+.review-session__notice {
   flex-shrink: 0;
-  max-width: 760px;
-  width: calc(100% - 48px);
-  margin: 14px auto 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 10px 16px;
-  border-radius: 11px;
+  padding: 11px 16px;
+  border-radius: 12px;
+  border: 1px solid var(--card-border-subtle);
+  background: var(--surface-card);
+  box-shadow: 0 2px 10px rgba(44, 46, 43, 0.025);
   font-size: 12.5px;
   line-height: 1.45;
-  box-sizing: border-box;
 }
 
-.review-session__banner--milestone {
-  border: 1px solid rgba(107, 123, 92, 0.25);
-  background: var(--color-primary-light);
+.review-session__notice--milestone {
+  border-color: rgba(107, 123, 92, 0.32);
   color: var(--accent-text-emphasis);
 }
 
-.review-session__banner--error {
-  border: 1px solid rgba(200, 85, 80, 0.32);
-  background: var(--tone-again-tint);
+.review-session__notice--error {
+  border-color: rgba(200, 85, 80, 0.35);
   color: var(--tone-again);
 }
 
-.review-session__banner-btn {
-  border: none;
+.review-session__notice-btn {
+  border: 1px solid currentColor;
   background: transparent;
   color: inherit;
+  border-radius: 7px;
+  padding: 3px 10px;
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 500;
   font-family: inherit;
   cursor: pointer;
   white-space: nowrap;
+  flex-shrink: 0;
 }
 
-/* Zone 2: Unboxed editorial reading stage */
-.review-session__stage {
+/* Balanced 2-column studio grid */
+.review-session__grid {
   flex: 1;
   min-height: 0;
-  overflow-y: auto;
-  padding: 36px 32px 44px;
-  display: flex;
-  flex-direction: column;
-  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 288px;
+  gap: 20px;
 }
 
-.review-session__meta {
+/* Left: Primary pure-white flat flashcard panel */
+.review-session__card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--surface-card);
+  border: 1px solid var(--card-border-subtle);
+  border-radius: 14px;
+  box-shadow: 0 2px 10px rgba(44, 46, 43, 0.025);
+  overflow: hidden;
+}
+
+.review-session__eyebrow {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 20px 30px 0;
+}
+
+.review-session__eyebrow--flush {
+  padding: 0;
+}
+
+.review-session__eyebrow-left {
   display: inline-flex;
   align-items: center;
-  justify-content: center;
-  flex-wrap: wrap;
   gap: 8px;
+  min-width: 0;
   font-size: 12.5px;
   color: var(--ink-muted);
 }
 
-.review-session__meta--sheet {
-  width: 100%;
-  justify-content: space-between;
+.review-session__ordinal {
+  font-weight: 600;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
 }
 
-.review-session__meta-context {
-  display: inline-flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  min-width: 0;
+.review-session__source {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.review-session__meta-tags {
+.review-session__eyebrow-tags {
   display: inline-flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
-}
-
-.review-session__context {
-  color: var(--ink-muted);
-}
-
-.review-session__meta-sep {
-  color: var(--ink-muted);
-  opacity: 0.48;
 }
 
 .review-session__tag {
@@ -477,6 +560,7 @@ function intervalText(rating: ReviewRating): string {
   color: var(--ink-secondary);
   background: var(--surface-subtle);
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .review-session__tag--new {
@@ -489,44 +573,43 @@ function intervalText(rating: ReviewRating): string {
   background: var(--due-tint);
 }
 
-/* Front: calm optically centered prompt */
-.review-session__prompt {
-  width: 100%;
-  max-width: 720px;
-  margin: auto;
-  padding: 24px 0;
+/* Front recall stage */
+.review-session__recall-stage {
+  flex: 1;
+  min-height: 0;
   display: flex;
   flex-direction: column;
-  align-items: center;
-  text-align: center;
-  gap: 20px;
+  justify-content: center;
+  align-items: flex-start;
+  padding: 24px 30px 32px;
+  gap: 16px;
   cursor: pointer;
   user-select: none;
-  animation: review-content-in 0.2s ease-out;
+  animation: review-card-fade 0.18s ease-out;
 }
 
-.review-session__prompt-title {
+.review-session__front-title {
   margin: 0;
-  font-size: clamp(28px, 3vw, 36px);
+  font-size: clamp(24px, 2.4vw, 30px);
   font-weight: 600;
-  letter-spacing: -0.02em;
-  line-height: 1.32;
+  letter-spacing: -0.015em;
+  line-height: 1.35;
   color: var(--ink-primary);
   text-wrap: balance;
 }
 
-.review-session__prompt-rule {
-  width: 44px;
+.review-session__front-rule {
+  width: 36px;
   height: 2px;
   border-radius: 999px;
   background: var(--olive-accent);
-  opacity: 0.5;
+  opacity: 0.55;
   transition: width 0.2s ease, opacity 0.2s ease;
 }
 
-.review-session__prompt:hover .review-session__prompt-rule {
-  width: 64px;
-  opacity: 0.85;
+.review-session__recall-stage:hover .review-session__front-rule {
+  width: 54px;
+  opacity: 0.88;
 }
 
 .review-session__recall-hint {
@@ -537,18 +620,34 @@ function intervalText(rating: ReviewRating): string {
   color: var(--ink-muted);
 }
 
-/* Back: unclipped editorial reading sheet */
-.review-session__sheet {
-  width: 100%;
-  max-width: 760px;
-  margin: 0 auto;
+/* Back answer stage */
+.review-session__card-head {
+  flex-shrink: 0;
   display: flex;
   flex-direction: column;
-  gap: 22px;
-  animation: review-content-in 0.2s ease-out;
+  gap: 10px;
+  padding: 20px 30px 18px;
+  border-bottom: 1px solid var(--hairline-divider);
 }
 
-@keyframes review-content-in {
+.review-session__back-title {
+  margin: 0;
+  font-size: clamp(20px, 2vw, 24px);
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  line-height: 1.35;
+  color: var(--ink-primary);
+}
+
+.review-session__body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 24px 30px;
+  animation: review-card-fade 0.18s ease-out;
+}
+
+@keyframes review-card-fade {
   from {
     opacity: 0;
     transform: translateY(4px);
@@ -559,26 +658,9 @@ function intervalText(rating: ReviewRating): string {
   }
 }
 
-.review-session__sheet-head {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding-bottom: 20px;
-  border-bottom: 1px solid var(--hairline-divider);
-}
-
-.review-session__sheet-title {
-  margin: 0;
-  font-size: clamp(24px, 2.4vw, 30px);
-  font-weight: 650;
-  letter-spacing: -0.018em;
-  line-height: 1.34;
-  color: var(--ink-primary);
-}
-
 .review-session__content {
-  font-size: 16px;
-  line-height: 1.88;
+  font-size: 15.5px;
+  line-height: 1.85;
   color: var(--ink-primary);
   word-break: break-word;
 }
@@ -592,24 +674,24 @@ function intervalText(rating: ReviewRating): string {
 }
 
 .review-session__content :deep(p) {
-  margin-bottom: 0.95em;
+  margin-bottom: 0.92em;
 }
 
 .review-session__content :deep(ul),
 .review-session__content :deep(ol) {
-  margin: 0.6em 0 0.95em;
+  margin: 0.6em 0 0.92em;
   padding-left: 1.4em;
 }
 
 .review-session__content :deep(li) {
-  margin-bottom: 0.38em;
+  margin-bottom: 0.36em;
 }
 
 .review-session__content :deep(h1),
 .review-session__content :deep(h2),
 .review-session__content :deep(h3),
 .review-session__content :deep(h4) {
-  margin: 1.15em 0 0.5em;
+  margin: 1.12em 0 0.48em;
   font-weight: 600;
   color: var(--ink-primary);
 }
@@ -642,7 +724,7 @@ function intervalText(rating: ReviewRating): string {
   width: 100%;
   border-collapse: collapse;
   margin: 14px 0;
-  font-size: 14.5px;
+  font-size: 14px;
 }
 
 .review-session__content :deep(th),
@@ -659,48 +741,71 @@ function intervalText(rating: ReviewRating): string {
 
 .review-session__empty-body {
   margin: 0;
-  font-size: 14.5px;
+  font-size: 14px;
   color: var(--ink-muted);
 }
 
-/* Zone 3: Full-width anchored bottom dock */
-.review-session__dock {
+/* Integrated card footer */
+.review-session__card-footer {
   flex-shrink: 0;
   border-top: 1px solid var(--hairline-divider);
   background: var(--surface-paper);
-  padding: 16px 28px 14px;
+}
+
+.review-session__card-footer--front {
+  padding: 14px 30px;
   display: flex;
-  flex-direction: column;
   align-items: center;
-  gap: 10px;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.review-session__card-footer--ratings {
+  padding: 14px 22px 16px;
+}
+
+.review-session__footer-cue {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+
+.review-session__footer-cue kbd,
+.review-session__legend-item kbd {
+  font-family: var(--font-family-mono, monospace);
+  font-size: 10.5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid var(--card-border-subtle);
+  background: var(--surface-card);
+  color: var(--ink-secondary);
 }
 
 .review-session__reveal-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
-  height: 44px;
-  min-width: 240px;
-  padding: 0 28px;
-  border-radius: 10px;
+  gap: 7px;
+  height: 40px;
+  padding: 0 22px;
+  border-radius: 9px;
   border: none;
   background: var(--olive-solid-bg);
   color: #FFFFFF;
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 600;
   font-family: inherit;
   cursor: pointer;
   white-space: nowrap;
-  transition: background-color 0.15s ease, opacity 0.15s ease, transform 0.12s ease;
+  flex-shrink: 0;
+  transition: background-color 0.15s ease, opacity 0.15s ease;
 }
 
 .review-session__reveal-btn:hover:not(:disabled) {
   background: var(--olive-solid-hover);
-}
-
-.review-session__reveal-btn:active:not(:disabled) {
-  transform: scale(0.99);
 }
 
 .review-session__reveal-btn:disabled {
@@ -709,8 +814,6 @@ function intervalText(rating: ReviewRating): string {
 }
 
 .review-session__ratings {
-  width: 100%;
-  max-width: 740px;
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 10px;
@@ -721,8 +824,8 @@ function intervalText(rating: ReviewRating): string {
   flex-direction: column;
   align-items: flex-start;
   gap: 4px;
-  padding: 11px 14px;
-  border-radius: 11px;
+  padding: 10px 12px;
+  border-radius: 10px;
   border: 1px solid var(--card-border-subtle);
   background: var(--surface-card);
   box-shadow: var(--card-shadow-minimal);
@@ -749,7 +852,7 @@ function intervalText(rating: ReviewRating): string {
   width: 100%;
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
 }
 
 .review-session__rate-dot {
@@ -760,7 +863,7 @@ function intervalText(rating: ReviewRating): string {
 }
 
 .review-session__rate-label {
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 600;
   color: var(--ink-primary);
 }
@@ -777,8 +880,8 @@ function intervalText(rating: ReviewRating): string {
 }
 
 .review-session__rate-interval {
-  padding-left: 14px;
-  font-size: 12px;
+  padding-left: 13px;
+  font-size: 11.5px;
   color: var(--ink-muted);
   font-variant-numeric: tabular-nums;
   transition: color 0.15s ease;
@@ -845,64 +948,285 @@ function intervalText(rating: ReviewRating): string {
   color: var(--tone-easy);
 }
 
-.review-session__hint {
+/* Right: Calm context rail */
+.review-session__aside {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+  min-height: 0;
+}
+
+.review-session__panel {
+  background: var(--surface-card);
+  border: 1px solid var(--card-border-subtle);
+  border-radius: 14px;
+  box-shadow: 0 2px 10px rgba(44, 46, 43, 0.025);
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.review-session__panel--queue {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.review-session__panel-head {
   display: flex;
   align-items: center;
-  justify-content: center;
-  flex-wrap: wrap;
-  gap: 16px;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 14px;
+  flex-shrink: 0;
+}
+
+.review-session__panel-title {
+  margin: 0;
+  font-size: calc(14px + var(--ui-font-size-adjustment, 0px));
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.review-session__panel-meta {
+  font-size: 12px;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.review-session__progress-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.review-session__progress-pct {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 2px;
+  font-variant-numeric: tabular-nums;
+}
+
+.review-session__progress-pct strong {
+  font-size: 36px;
+  font-weight: 300;
+  line-height: 1;
+  letter-spacing: -0.03em;
+  color: var(--ink-primary);
+}
+
+.review-session__progress-pct small {
+  font-size: 14px;
+  font-weight: 400;
+  color: var(--ink-muted);
+}
+
+.review-session__bar-track {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--surface-subtle);
+  overflow: hidden;
+}
+
+.review-session__bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--olive-accent);
+  transition: width 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.review-session__tally {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--hairline-divider);
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 14px;
+}
+
+.review-session__tally-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.review-session__tally-item strong {
+  margin-left: auto;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.review-session__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.review-session__dot--again { background: var(--tone-again); }
+.review-session__dot--hard { background: var(--tone-hard); }
+.review-session__dot--good { background: var(--tone-good); }
+.review-session__dot--easy { background: var(--tone-easy); }
+
+.review-session__queue-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  min-height: 0;
+}
+
+.review-session__queue-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 0;
+  border-top: 1px solid var(--hairline-divider);
+  font-size: 13px;
+  color: var(--ink-secondary);
+}
+
+.review-session__queue-row:first-child {
+  border-top: none;
+  padding-top: 2px;
+}
+
+.review-session__queue-index {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.review-session__queue-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-primary);
+}
+
+.review-session__retry-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--due-accent);
+  flex-shrink: 0;
+}
+
+.review-session__queue-empty {
+  margin: 0;
+  padding: 12px 0 4px;
+  font-size: 12.5px;
+  color: var(--ink-muted);
+}
+
+.review-session__shortcut-legend {
+  flex-shrink: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 12px;
+  padding: 2px 4px 0;
   font-size: 11.5px;
   color: var(--ink-muted);
 }
 
-.review-session__hint-item {
+.review-session__legend-item {
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  white-space: nowrap;
 }
 
-.review-session__hint kbd {
-  font-family: var(--font-family-mono, monospace);
-  font-size: 10.5px;
-  padding: 1px 6px;
-  border-radius: 5px;
-  border: 1px solid var(--card-border-subtle);
-  background: var(--surface-card);
-  color: var(--ink-secondary);
+/* Responsive adaptation via container queries */
+@media (max-height: 740px) {
+  .review-session__shell {
+    max-height: none;
+    padding: 14px 20px 20px;
+  }
 }
 
-@media (max-width: 720px) {
-  .review-session__topbar {
-    grid-template-columns: 1fr auto;
-    padding: 10px 16px;
-    gap: 10px;
+@container (max-width: 860px) {
+  .review-session__shell {
+    height: auto;
+    max-height: none;
   }
 
-  .review-session__center {
+  .review-session__grid {
+    grid-template-columns: 1fr;
+  }
+
+  .review-session__card {
+    min-height: 360px;
+  }
+
+  .review-session__aside {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px;
+  }
+
+  .review-session__shortcut-legend {
     grid-column: 1 / -1;
-    order: 3;
-    justify-self: start;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 14px;
+  }
+}
+
+@container (max-width: 600px) {
+  .review-session__shell {
+    padding: 14px 16px 24px;
   }
 
-  .review-session__banner {
-    width: calc(100% - 32px);
+  .review-session__eyebrow {
+    padding: 16px 20px 0;
   }
 
-  .review-session__stage {
-    padding: 28px 20px 36px;
+  .review-session__recall-stage {
+    padding: 20px 20px 26px;
   }
 
-  .review-session__dock {
-    padding: 14px 16px 12px;
+  .review-session__card-head {
+    padding: 16px 20px 14px;
   }
 
-  .review-session__reveal-btn {
-    width: 100%;
-    min-width: 0;
+  .review-session__body {
+    padding: 18px 20px;
+  }
+
+  .review-session__card-footer--front {
+    padding: 12px 20px;
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .review-session__footer-cue {
+    justify-content: center;
+  }
+
+  .review-session__card-footer--ratings {
+    padding: 12px 16px 14px;
   }
 
   .review-session__ratings {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .review-session__aside {
+    grid-template-columns: 1fr;
   }
 }
 </style>
