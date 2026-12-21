@@ -16,15 +16,15 @@
 
 ## 代码问题与自动检查状态
 
-### P1-Review-FSRS6-Live-Gate：FSRS-6 复习系统重构待真机与数据库重建验收（2026-12-21，分支 `refactor/review-fsrs6-redesign`）
+### P1-Review-FSRS6-Live-Gate：FSRS-6 复习系统重构待服务端重建容器与多端并发实测验收（2026-12-22，分支 `refactor/review-fsrs6-redesign`）
 
-- **状态**：Server（`793b2b79`，`931/931`）、OpenAPI（`e88e0093`，`18/18`）、`@auralis/local-core` v18（`82d6b341`）、PC 集成与视图模块化（`a33b596d`、`c15534b1`）及单一只读 Reviewer 6 项 `IMPORTANT` 收口（`242290c8`，PC `1154/1154`）已通过自动验证与构建；8 项 `OPTIONAL` 依 `AGENTS.md §6` 登记保留不改（`SubjectReviewPane` 跨学科切换时 `finally` 重置 `isSubmitting`、`canUndo` 同卡二次回炉限制、`upsertCachedState` 标记 `loaded`、`adoptCloudReviewProgress` 重复拉取、`pullChanges` 非离线错误早退、TS/Java 时区与微秒微小误差、`ReviewService` 并发跨块复用 `clientEventId`、级联删学科时未删本地 `review_events`）。
-- **关闭条件**：合并前或合并后重建 PostgreSQL `V55` 与桌面 `< v18` `auralis.db`，完成真机连续复习、结课/恢复学习、考前间隔上限、离线重连同步与多端冲突采用验收。
+- **状态**：已完成 Server（`793b2b79`、`a8e0c36b`）、OpenAPI（`e88e0093`，`18/18`）、`@auralis/local-core` v18（`82d6b341`）、PC 集成与双模式 UI 定型（`计划复习` / `自由自测`，`a33b596d..6c3d91e2`：移除里程碑提示条、`不再复习`/`重学此卡` 顶栏按钮与评分间隔副文案，采用温润画布双栏学习台与莫兰迪无边框单行四色评分按钮），以及两轮只读 Reviewer 收口（`242290c8` 修复 6 项 `IMPORTANT`；`a8e0c36b`、`a040bda9` 修复 3 项 `BLOCKER`：在线撤销回声清零 `last_client_event_id`、推送循环复活已撤销 `pending` 意图、`changes()` `READ COMMITTED` 漏同步，以及 8 项 `IMPORTANT`：锁序、`pullChanges` 陈旧快照、`adoptCloud` 吞错且绕过协调器、跨学科移动删旧学科误删进度、`getDashboardSummary` 漏传时区、`pending` 撤销后游标漏拉、Mobile 滞后说明与权威文档漂移，并清理零引用 `src/services/fsrs6.ts`、`currentPreviews` 与未用 CSS 变量）。PC `type-check`、`check:r4-pc`（`272` 文件）、`test:r4-pc`（`1159/1159`）、`vite build` 与 Server 定向 PG17 测试（`18/18`）均已通过；单机 `V55` 数据卷与桌面端 `v18` 常规刷卡已跑通。
+- **关闭条件**：重建运行中的 `auralis-backend` 容器以包含 `a8e0c36b`（`REPEATABLE_READ` 与锁序），并在桌面端完成浅/深色最终 UI 目视复核、在线立即 `Ctrl+Z` 撤销、跨学科移动知识块、离线重连同步与双端冲突采用实测。
 
 ### P1-Mobile-Unified-Sync-Lag：`Auralis-Mobile` 滞后于 2026-12-01 后端统一同步流重构（按用户授权延后单独修复）
 
 - **证据与影响**：`Auralis-Server` 提交 `2d526e0` 已下线移除 `/api/stats/*`、`Subject`/`Task`/`Note`/`Relation` REST 控制器、`GET /api/reviews/states`、`GET /api/reviews/queue` 与整库 `GET /api/sync/snapshot`；2026-12-21 `V55` 进一步替换 `/api/reviews/lifecycle/*` 为 FSRS-6 4 路由并更新了 `Auralis-Mobile/src/api/generated/schema.ts`（未改业务代码）。
-- **处理与关闭条件**：在独立 Mobile 适配任务中接入 `packages/local-core`（`@auralis/local-core` schema v17 + `LocalQueryService` + 已抽离的 `LocalRepository`/`runSyncCycle`/`FocusSessionSyncService`/`CoreReviewSyncService`/`CoreOverviewResultsSyncService`/`CoreRealtimeController`/`FreezableSqlDatabase`/`UserSessionRuntime`/`SyncCoordinator`）及分页同步流（`GET /api/sync/snapshot/pages`、`GET /api/focus-sessions`、`GET /api/reviews/lifecycle/changes`），并通过 Mobile/Tablet `vue-tsc`、`test:r4-mobile`、`test:tablet` 与真机联调后关闭（`RELATION` 与知识块选色字段已于 2026-12-04 随 `V54`/`2ad2514d` 提前在 Mobile 同步清理）。
+- **处理与关闭条件**：在独立 Mobile 适配任务中接入 `packages/local-core`（`@auralis/local-core` schema v18 + `LocalQueryService` + 已抽离的 `LocalRepository`/`runSyncCycle`/`FocusSessionSyncService`/`CoreReviewSyncService`/`CoreOverviewResultsSyncService`/`CoreRealtimeController`/`FreezableSqlDatabase`/`UserSessionRuntime`/`SyncCoordinator`）及分页同步流（`GET /api/sync/snapshot/pages`、`GET /api/focus-sessions`、`GET /api/reviews/changes`），并通过 Mobile/Tablet `vue-tsc`、`test:r4-mobile`、`test:tablet` 与真机联调后关闭（`RELATION` 与知识块选色字段已于 2026-12-04 随 `V54`/`2ad2514d` 提前在 Mobile 同步清理）。
 
 ### P1-Unified-Sync-PG17-And-GUI-Gate：统一同步与纯 Tauri SQLite 的桌面实测门禁（PG17/MinIO、删库重建与单机桌面常规试测已通过；仅余极端并发/双设备、Android 真机及正式远程镜像构建）
 
