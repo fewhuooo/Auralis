@@ -38,8 +38,8 @@
     <div class="resizer" v-show="tier2Open && drawerPinned" @mousedown="startResizeLeft"></div>
 
     <!-- ===== CENTER: Main Workspace ===== -->
-    <main class="workspace-center">
-      <!-- Micro Status Bar (Hidden in Note view so WorkspaceNoteEditor toolbar owns the unified header) -->
+    <main class="workspace-center" :class="{ 'is-review-canvas': centerView === 'review' }">
+      <!-- Micro Status Bar (Hidden in Note and Review views so they own their unified header/canvas) -->
       <WorkspaceCenterHeader
         :center-view="centerView"
         :active-subject-name="activeSubject?.name ?? ''"
@@ -4677,6 +4677,21 @@ html.dark .workspace-center {
   display: flex;
   flex-direction: column;
   background: var(--surface-card);
+}
+
+.workspace-center.is-review-canvas {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  border-radius: 0;
+}
+
+html.dark .workspace-center.is-review-canvas {
+  border-color: transparent;
+}
+
+.workspace-center.is-review-canvas > .center-body {
+  background: transparent;
 }
 
 

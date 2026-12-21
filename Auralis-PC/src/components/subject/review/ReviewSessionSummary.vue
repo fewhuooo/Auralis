@@ -1,11 +1,12 @@
 <template>
   <div class="review-summary">
-    <section class="review-summary__overview-card">
-      <div class="review-summary__overview-top">
-        <div class="review-summary__heading">
-          <div class="review-summary__emblem">
-            <IconCircleCheck :size="18" :stroke-width="1.9" />
+    <div class="review-summary__masthead-block">
+      <div class="review-summary__focal-row">
+        <div class="review-summary__masthead">
+          <div class="review-summary__display-num">
+            <span>{{ totalRated > 0 ? recallRatePercent : history.length }}</span><small v-if="totalRated > 0">%</small>
           </div>
+          <span class="review-summary__masthead-sep" aria-hidden="true"></span>
           <div class="review-summary__heading-copy">
             <h2>{{ t(reviewMessages.summaryTitle) }}</h2>
             <p>{{ t(reviewMessages.summarySubtitle, { total: history.length, mastered: newlyMasteredCount }) }}</p>
@@ -15,10 +16,23 @@
           </div>
         </div>
 
-        <div v-if="totalRated > 0" class="review-summary__recall">
-          <strong>{{ recallRatePercent }}<small>%</small></strong>
-          <span>{{ t(reviewMessages.recallRateLabel) }}</span>
-        </div>
+        <footer class="review-summary__actions">
+          <button
+            type="button"
+            class="review-summary__btn"
+            @click="emit('back')"
+          >
+            {{ t(reviewMessages.summaryBackBtn) }}
+          </button>
+          <button
+            type="button"
+            class="review-summary__btn review-summary__btn--primary"
+            :disabled="!canContinueWeak"
+            @click="emit('continue-weak')"
+          >
+            {{ t(reviewMessages.continueWeakBtn) }}
+          </button>
+        </footer>
       </div>
 
       <div class="review-summary__distribution">
@@ -30,6 +44,9 @@
         </div>
 
         <div class="review-summary__counts">
+          <span v-if="totalRated > 0" class="review-summary__recall-caption">
+            {{ t(reviewMessages.recallRateLabel) }}
+          </span>
           <span class="review-summary__count-item">
             <i class="review-summary__dot review-summary__dot--again"></i>
             <span>{{ t(reviewMessages.ratingAgain) }}</span>
@@ -52,7 +69,9 @@
           </span>
         </div>
       </div>
-    </section>
+    </div>
+
+    <div v-if="history.length > 0" class="review-summary__canvas-divider" aria-hidden="true"></div>
 
     <section v-if="history.length > 0" class="review-summary__table-card">
       <div class="review-summary__table-head">
@@ -73,30 +92,11 @@
         <span class="review-summary__row-interval">{{ intervalLabel(entry) }}</span>
       </div>
     </section>
-
-    <footer class="review-summary__actions">
-      <button
-        type="button"
-        class="review-summary__btn"
-        @click="emit('back')"
-      >
-        {{ t(reviewMessages.summaryBackBtn) }}
-      </button>
-      <button
-        type="button"
-        class="review-summary__btn review-summary__btn--primary"
-        :disabled="!canContinueWeak"
-        @click="emit('continue-weak')"
-      >
-        {{ t(reviewMessages.continueWeakBtn) }}
-      </button>
-    </footer>
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed } from 'vue'
-import { IconCircleCheck } from '@tabler/icons-vue'
 import { t } from '@/i18n'
 import type { ReviewRating } from '@/services/localCore'
 import { reviewMessages } from './reviewMessages'
@@ -152,51 +152,59 @@ function intervalLabel(entry: ReviewSessionHistoryEntry): string {
 
 <style scoped>
 .review-summary {
-  max-width: 820px;
-  width: 100%;
-  margin: 0 auto;
-  padding: 28px 36px 48px;
+  width: min(90%, 860px);
+  max-width: 860px;
+  margin: auto;
+  padding: 28px 24px 44px;
   display: flex;
   flex-direction: column;
-  gap: 20px;
   box-sizing: border-box;
 }
 
-.review-summary__overview-card {
+.review-summary__masthead-block {
   display: flex;
   flex-direction: column;
-  gap: 18px;
-  padding: 24px 28px;
-  border-radius: 14px;
-  border: 1px solid var(--card-border-subtle);
-  background: var(--surface-card);
-  box-shadow: var(--card-shadow-minimal);
+  gap: 22px;
 }
 
-.review-summary__overview-top {
+.review-summary__focal-row {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 16px;
+  gap: 20px;
 }
 
-.review-summary__heading {
+.review-summary__masthead {
   display: flex;
-  align-items: flex-start;
-  gap: 12px;
+  align-items: center;
+  gap: 18px;
   min-width: 0;
 }
 
-.review-summary__emblem {
-  width: 36px;
-  height: 36px;
-  border-radius: 10px;
-  background: var(--color-primary-light);
-  color: var(--accent-text-emphasis);
-  display: flex;
-  align-items: center;
-  justify-content: center;
+.review-summary__display-num {
+  display: inline-flex;
+  align-items: baseline;
+  font-size: 48px;
+  font-weight: 300;
+  line-height: 1;
+  letter-spacing: -0.03em;
+  color: var(--ink-primary);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.review-summary__display-num small {
+  font-size: 18px;
+  font-weight: 400;
+  color: var(--ink-muted);
+  margin-left: 3px;
+}
+
+.review-summary__masthead-sep {
+  width: 1px;
+  height: 42px;
+  background: var(--card-border-subtle);
   flex-shrink: 0;
 }
 
@@ -209,64 +217,77 @@ function intervalLabel(entry: ReviewSessionHistoryEntry): string {
 
 .review-summary__heading-copy h2 {
   margin: 0;
-  font-size: 20px;
-  font-weight: 600;
-  letter-spacing: -0.01em;
+  font-size: calc(17px + var(--ui-font-size-adjustment, 0px));
+  font-weight: 500;
+  letter-spacing: 0.01em;
   color: var(--ink-primary);
-  line-height: 1.25;
+  line-height: 1.3;
 }
 
 .review-summary__heading-copy p {
   margin: 0;
-  font-size: 13px;
-  color: var(--ink-secondary);
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--ink-muted);
 }
 
 .review-summary__practice-note {
   display: inline-flex;
   align-self: flex-start;
   margin-top: 4px;
-  padding: 3px 9px;
+  padding: 2px 8px;
   border-radius: 6px;
   background: var(--due-tint);
   color: var(--due-accent);
-  font-size: 12px;
+  font-size: 11.5px;
 }
 
-.review-summary__recall {
+.review-summary__actions {
   display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 2px;
-  font-variant-numeric: tabular-nums;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
 }
 
-.review-summary__recall strong {
-  font-size: 36px;
-  font-weight: 600;
-  line-height: 1;
-  letter-spacing: -0.025em;
+.review-summary__btn {
+  height: 36px;
+  padding: 0 18px;
+  border-radius: 9px;
+  border: 1px solid var(--card-border-subtle);
+  background: var(--surface-card);
   color: var(--ink-primary);
-}
-
-.review-summary__recall strong small {
-  font-size: 16px;
+  font-size: 13px;
   font-weight: 500;
-  color: var(--ink-muted);
-  margin-left: 2px;
+  font-family: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
 }
 
-.review-summary__recall span {
-  font-size: 12px;
-  color: var(--ink-muted);
+.review-summary__btn:hover:not(:disabled) {
+  border-color: rgba(107, 123, 92, 0.42);
+}
+
+.review-summary__btn--primary {
+  border: none;
+  background: var(--olive-solid-bg);
+  color: #FFFFFF;
+  font-weight: 600;
+}
+
+.review-summary__btn--primary:hover:not(:disabled) {
+  background: var(--olive-solid-hover);
+}
+
+.review-summary__btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .review-summary__distribution {
   display: flex;
   flex-direction: column;
   gap: 12px;
-  padding-top: 16px;
-  border-top: 1px solid var(--hairline-divider);
 }
 
 .review-summary__bar {
@@ -275,7 +296,7 @@ function intervalLabel(entry: ReviewSessionHistoryEntry): string {
   border-radius: 999px;
   overflow: hidden;
   gap: 2px;
-  background: var(--hairline-divider);
+  background: var(--surface-subtle);
 }
 
 .review-summary__seg--again { background: var(--tone-again); }
@@ -291,6 +312,11 @@ function intervalLabel(entry: ReviewSessionHistoryEntry): string {
   font-size: 12.5px;
   color: var(--ink-muted);
   font-variant-numeric: tabular-nums;
+}
+
+.review-summary__recall-caption {
+  color: var(--ink-secondary);
+  font-weight: 500;
 }
 
 .review-summary__count-item {
@@ -316,11 +342,19 @@ function intervalLabel(entry: ReviewSessionHistoryEntry): string {
 .review-summary__dot--good { background: var(--tone-good); }
 .review-summary__dot--easy { background: var(--tone-easy); }
 
+.review-summary__canvas-divider {
+  height: 1px;
+  width: 100%;
+  background: var(--card-border-subtle);
+  margin: 22px 0;
+  flex-shrink: 0;
+}
+
 .review-summary__table-card {
   border-radius: 14px;
   border: 1px solid var(--card-border-subtle);
   background: var(--surface-card);
-  box-shadow: var(--card-shadow-minimal);
+  box-shadow: 0 2px 10px rgba(44, 46, 43, 0.025);
   overflow: hidden;
 }
 
@@ -330,7 +364,7 @@ function intervalLabel(entry: ReviewSessionHistoryEntry): string {
   grid-template-columns: 1fr 104px 104px;
   gap: 12px;
   align-items: center;
-  padding: 11px 20px;
+  padding: 12px 22px;
   font-size: 12.5px;
 }
 
@@ -388,57 +422,13 @@ function intervalLabel(entry: ReviewSessionHistoryEntry): string {
   text-align: right;
 }
 
-.review-summary__actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 10px;
-}
-
-.review-summary__btn {
-  height: 36px;
-  padding: 0 18px;
-  border-radius: 9px;
-  border: 1px solid var(--card-border-subtle);
-  background: var(--surface-card);
-  color: var(--ink-primary);
-  font-size: 13px;
-  font-weight: 500;
-  font-family: inherit;
-  cursor: pointer;
-  transition: border-color 0.15s ease, background-color 0.15s ease;
-}
-
-.review-summary__btn:hover:not(:disabled) {
-  border-color: rgba(107, 123, 92, 0.42);
-}
-
-.review-summary__btn--primary {
-  border: none;
-  background: var(--olive-solid-bg);
-  color: #FFFFFF;
-  font-weight: 600;
-}
-
-.review-summary__btn--primary:hover:not(:disabled) {
-  background: var(--olive-solid-hover);
-}
-
-.review-summary__btn:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
 @media (max-width: 640px) {
   .review-summary {
     padding: 20px 18px 36px;
   }
 
-  .review-summary__overview-card {
-    padding: 18px 20px;
-  }
-
-  .review-summary__recall {
-    align-items: flex-start;
+  .review-summary__display-num {
+    font-size: 40px;
   }
 }
 </style>

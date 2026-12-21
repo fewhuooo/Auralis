@@ -126,7 +126,6 @@
               @click="emit('update:mode', 'practice')"
             >
               <span>{{ t(reviewMessages.modePractice) }}</span>
-              <span class="review-dashboard__mode-tag">{{ t(reviewMessages.practiceTag) }}</span>
               <span class="review-dashboard__mode-count">{{ modeCounts.practice }}</span>
             </button>
           </div>
@@ -507,7 +506,7 @@ onUnmounted(() => {
   width: min(90%, 980px);
   max-width: 980px;
   margin: auto;
-  padding: 28px 24px 40px;
+  padding: 28px 24px 64px;
   display: flex;
   flex-direction: column;
   box-sizing: border-box;
@@ -825,21 +824,6 @@ onUnmounted(() => {
   color: var(--ink-primary);
   font-weight: 600;
   border-bottom-color: var(--olive-accent);
-}
-
-.review-dashboard__mode-tag {
-  padding: 1px 6px;
-  border-radius: 5px;
-  background: var(--surface-subtle);
-  color: var(--ink-muted);
-  font-size: 10.5px;
-  font-weight: 500;
-  line-height: 1.4;
-}
-
-.review-dashboard__mode-tab.is-active .review-dashboard__mode-tag {
-  background: var(--color-primary-light);
-  color: var(--accent-text-emphasis);
 }
 
 .review-dashboard__mode-count {

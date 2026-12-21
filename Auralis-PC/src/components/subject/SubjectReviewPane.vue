@@ -257,10 +257,9 @@ const currentMeta = computed<ReviewBlockMeta | null>(() => {
 })
 const currentSourceName = computed(() => {
   const sourceId = currentMeta.value?.block.sourceFileId
-  if (sourceId && sourceNameById.value.has(sourceId)) {
-    return sourceNameById.value.get(sourceId) ?? t(reviewMessages.unclassifiedSource)
-  }
-  return currentMeta.value?.block.source || t(reviewMessages.unclassifiedSource)
+  const raw = currentMeta.value?.block.source?.trim() ?? ''
+  return (sourceId && sourceNameById.value.get(sourceId))
+    || (raw && raw !== '未分类材料' ? raw : '')
 })
 const currentPreviews = computed(() =>
   session.computePreviews(currentMeta.value, courseEndDate.value, nowMs.value),
@@ -621,7 +620,7 @@ onUnmounted(() => {
   overflow-x: hidden;
   display: flex;
   flex-direction: column;
-  background: var(--canvas-bg);
+  background: transparent;
   color: var(--ink-primary);
 
   --canvas-bg: #F7F6F3;

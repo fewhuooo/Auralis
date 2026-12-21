@@ -591,14 +591,14 @@ test('SubjectReviewPane supports FSRS-6 keyboard shortcuts, ignores editable tar
 
   const { root } = mountComponent(SubjectReviewPane, { subjectId, initialReviewState: 'due' }, pinia)
   await waitFor(() => {
-    const startBtn = findButton(root, '开始连续复习')
+    const startBtn = findButton(root, '开始计划复习')
     return reviewStore.isSubjectStatesLoaded(subjectId) && startBtn && !startBtn.props.disabled
   }, 'review dashboard should finish loading due review state')
 
-  const continuousTab = findNodes(root, (n) => n.type === 'button' && n.props?.role === 'tab' && collectText(n).includes('连续复习'))[0]
+  const continuousTab = findNodes(root, (n) => n.type === 'button' && n.props?.role === 'tab' && collectText(n).includes('计划复习'))[0]
   assert.equal(continuousTab?.props?.['aria-selected'], true, 'initialReviewState=due selects the continuous review mode tab')
 
-  await findButton(root, '开始连续复习').props.onClick()
+  await findButton(root, '开始计划复习').props.onClick()
   await settleVue()
 
   await waitFor(() => Boolean(findButton(root, '显示答案')), 'session should open on card front with reveal button')
@@ -674,11 +674,11 @@ test('SubjectReviewPane handleKeydown ignores key repeat, open modal dialogs, an
   const originalQuerySelector = globalThis.document?.querySelector
   try {
     await waitFor(() => {
-      const startBtn = findButton(root, '开始连续复习')
+      const startBtn = findButton(root, '开始计划复习')
       return reviewStore.isSubjectStatesLoaded(subjectId) && startBtn && !startBtn.props.disabled
     }, 'review dashboard should finish loading due review state')
 
-    await findButton(root, '开始连续复习').props.onClick()
+    await findButton(root, '开始计划复习').props.onClick()
     await waitFor(() => Boolean(findButton(root, '显示答案')), 'session should enter card front')
 
     // 1. Repeat keydown must be ignored
@@ -1199,8 +1199,8 @@ test('SubjectReviewPane skips local rescan on origin=review and isolates per-car
     await waitFor(
       () => reviewStore.isSubjectStatesLoaded(subjectId)
         && knowledgeListReads >= 1
-        && Boolean(findButton(root, '开始连续复习'))
-        && !findButton(root, '开始连续复习').props.disabled,
+        && Boolean(findButton(root, '开始计划复习'))
+        && !findButton(root, '开始计划复习').props.disabled,
       'initial review pane load must scan local blocks once and render dashboard',
     )
 

@@ -109,7 +109,6 @@ export const messages = {
   createTask: { 'zh-CN': "创建学习任务", en: "Create study task", ja: "学習タスクを作成" },
   addToSchedule: { 'zh-CN': "加入排期", en: "Add to schedule", ja: "予定に追加" },
   blocksCount: { 'zh-CN': "知识块 · {count} 个知识块", en: "Knowledge blocks · {count} total", ja: "知識ブロック · {count} 件" },
-  reviewFor: { 'zh-CN': "{name} · 复习", en: "{name} · Review", ja: "{name} · 復習" },
   statsFor: { 'zh-CN': "{name} · 统计", en: "{name} · Statistics", ja: "{name} · 統計" },
   selectionLength: { 'zh-CN': "已选 {count} 字", en: "Selection length: {count}", ja: "{count} 文字を選択" },
   resultsCount: { 'zh-CN': "共 {count} 条记录", en: "Results: {count}", ja: "{count} 件の結果" },

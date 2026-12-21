@@ -1,5 +1,5 @@
 <template>
-  <header v-if="centerView !== 'note'" class="center-status-bar">
+  <header v-if="centerView !== 'note' && centerView !== 'review'" class="center-status-bar">
     <div class="status-left">
       <span v-if="centerView === 'preview' && selectedFile" class="status-file">
         <IconFileText :size="14" :stroke-width="1.6" class="status-icon" /> {{ selectedFile.name }}
@@ -7,7 +7,6 @@
       <span v-else-if="centerView === 'blocks'" class="status-file">
         <IconNotes :size="14" :stroke-width="1.6" class="status-icon" /> {{ t(messages.blocksCount, { count: subjectBlocksCount }) }}
       </span>
-      <span v-else-if="centerView === 'review'" class="status-file">{{ t(messages.reviewFor, { name: activeSubjectName }) }}</span>
       <span v-else-if="centerView === 'stats'" class="status-file">{{ t(messages.statsFor, { name: activeSubjectName }) }}</span>
       <span v-else class="status-file">{{ activeSubjectName }}</span>
     </div>
