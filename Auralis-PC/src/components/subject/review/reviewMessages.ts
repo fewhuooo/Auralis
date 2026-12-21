@@ -92,6 +92,7 @@ export const reviewMessages = {
   scopeDescAll: { 'zh-CN': '连续刷完本学科全部知识块，适合考前整轮回顾。', en: 'Stream through every block in this subject — ideal for exam review.', ja: '科目の全知識ブロックを連続復習。試験前の総復習に最適です。' },
   viewAllQueueShort: { 'zh-CN': '查看全部 {count} 张', en: 'All {count}', ja: '全 {count} 枚' },
   collapseShort: { 'zh-CN': '收起', en: 'Collapse', ja: '閉じる' },
+  masteryProgressTitle: { 'zh-CN': '掌握进度', en: 'Mastery progress', ja: '習熟状況' },
 } satisfies Record<string, Message>
 
 export type ReviewScopeFilter = 'smart' | 'learning' | 'due' | 'mastered' | 'all'
