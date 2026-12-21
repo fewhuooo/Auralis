@@ -10,7 +10,6 @@
       :revealed="session.revealed.value"
       :passed-count="session.passedCount.value"
       :remaining-count="session.queue.value.length"
-      :previews="currentPreviews"
       :can-undo="session.canUndo.value"
       :is-submitting="session.isSubmitting.value"
       :action-error="session.actionError.value"

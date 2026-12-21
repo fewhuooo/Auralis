@@ -125,12 +125,11 @@
                   :key="option.rating"
                   type="button"
                   class="review-session__rate-btn"
-                  :class="[`review-session__rate-btn--${option.tone}`, { 'is-compact': practiceOnly }]"
+                  :class="`review-session__rate-btn--${option.tone}`"
                   :disabled="isSubmitting"
                   @click="emit('rate', option.rating)"
                 >
                   <span class="review-session__rate-label">{{ t(option.label) }}</span>
-                  <span v-if="!practiceOnly" class="review-session__rate-interval">{{ intervalText(option.rating) }}</span>
                 </button>
               </div>
             </footer>
@@ -223,7 +222,7 @@
 import { computed } from 'vue'
 import { IconArrowBackUp, IconArrowLeft, IconEye } from '@tabler/icons-vue'
 import { t, type Message } from '@/i18n'
-import type { Fsrs6IntervalPreview, ReviewRating } from '@/services/localCore'
+import type { ReviewRating } from '@/services/localCore'
 import { renderMarkdown } from '@/utils/markdown'
 import { reviewMessages } from './reviewMessages'
 import type { ReviewBlockMeta } from './useReviewSession'
@@ -237,7 +236,6 @@ const props = defineProps<{
   revealed: boolean
   passedCount: number
   remainingCount: number
-  previews: Record<ReviewRating, Fsrs6IntervalPreview> | null
   canUndo: boolean
   isSubmitting: boolean
   actionError: string | null
@@ -285,13 +283,6 @@ const effectiveRatingCounts = computed<Record<ReviewRating, number>>(() =>
 const effectiveUpcomingItems = computed(() => props.upcomingItems ?? [])
 
 const renderedContent = computed(() => renderMarkdown(props.meta.block.content ?? ''))
-
-function intervalText(rating: ReviewRating): string {
-  if (rating === 'AGAIN') return t(reviewMessages.intervalNow)
-  const days = props.previews?.[rating]?.scheduledDays ?? 0
-  if (days <= 0) return t(reviewMessages.intervalNow)
-  return t(reviewMessages.intervalDays, { days })
-}
 </script>
 
 <style scoped>
@@ -708,8 +699,8 @@ function intervalText(rating: ReviewRating): string {
 }
 
 .review-session__card-footer--front {
-  min-height: 64px;
-  padding: 12px 28px;
+  min-height: 70px;
+  padding: 14px 28px;
   box-sizing: border-box;
   display: flex;
   align-items: center;
@@ -778,22 +769,18 @@ function intervalText(rating: ReviewRating): string {
 
 .review-session__rate-btn {
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
   align-items: center;
   justify-content: center;
-  gap: 3px;
-  height: 54px;
+  height: 42px;
   padding: 0 12px;
   border: none;
   border-radius: 10px;
   font-family: inherit;
   text-align: center;
+  white-space: nowrap;
   cursor: pointer;
   transition: background-color 0.16s ease, transform 0.12s ease, opacity 0.15s ease;
-}
-
-.review-session__rate-btn.is-compact {
-  height: 44px;
 }
 
 .review-session__rate-btn:active:not(:disabled) {
@@ -815,14 +802,6 @@ function intervalText(rating: ReviewRating): string {
   font-weight: 600;
   line-height: 1.25;
   color: currentColor;
-}
-
-.review-session__rate-interval {
-  font-size: 11.5px;
-  line-height: 1.2;
-  color: currentColor;
-  opacity: 0.72;
-  font-variant-numeric: tabular-nums;
 }
 
 .review-session__rate-btn--again {
