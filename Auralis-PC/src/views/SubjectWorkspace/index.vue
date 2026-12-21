@@ -4719,7 +4719,7 @@ html.dark .workspace-center {
   overflow: hidden;
   min-width: 300px;
   max-width: 650px;
-  transition: width 0.3s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.3s ease, border-width 0.3s ease;
+  transition: width 0.3s cubic-bezier(0.16, 1, 0.3, 1), min-width 0.3s cubic-bezier(0.16, 1, 0.3, 1), margin-left 0.3s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.3s ease, border-width 0.3s ease;
 }
 
 .workspace-right.is-resizing {
@@ -4728,6 +4728,8 @@ html.dark .workspace-center {
 
 .workspace-right:not(.is-open) {
   width: 0 !important;
+  min-width: 0 !important;
+  margin-left: calc(-14px + var(--layout-gap-reduction));
   opacity: 0;
   border-width: 0;
   pointer-events: none;

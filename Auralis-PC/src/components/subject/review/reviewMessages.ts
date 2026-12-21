@@ -85,6 +85,13 @@ export const reviewMessages = {
   nextCardPrefix: { 'zh-CN': '下一张', en: 'Next up', ja: '次のカード' },
   viewQueueBtn: { 'zh-CN': '查看待过队列（{count}）', en: 'View queue ({count})', ja: 'キューを表示（{count}）' },
   hideQueueBtn: { 'zh-CN': '收起待过队列', en: 'Hide queue', ja: 'キューを閉じる' },
+  scopeDescSmart: { 'zh-CN': '优先推送到期与薄弱卡，其余时间自动衔接未学新卡。', en: 'Prioritizes due and weak cards, then continues seamlessly with new blocks.', ja: '期限到来・弱点カードを優先し、自動で未学習カードへ繋ぎます。' },
+  scopeDescLearning: { 'zh-CN': '专注首次学习本学科尚未开始的知识块。', en: 'Focus strictly on blocks you have not studied yet.', ja: 'まだ学習していない新規知識ブロックに集中します。' },
+  scopeDescDue: { 'zh-CN': '按当前记忆保持率从低到高集中巩固薄弱项。', en: 'Focus on due and lowest-retention blocks first.', ja: '期限到来や保持率の低いカードから優先して定着させます。' },
+  scopeDescMastered: { 'zh-CN': '抽查已掌握的知识块，确认长期记忆是否稳固。', en: 'Spot-check mastered blocks to verify long-term retention.', ja: '習得済みブロックを抜き打ち確認し、長期記憶を点検します。' },
+  scopeDescAll: { 'zh-CN': '连续刷完本学科全部知识块，适合考前整轮回顾。', en: 'Stream through every block in this subject — ideal for exam review.', ja: '科目の全知識ブロックを連続復習。試験前の総復習に最適です。' },
+  viewAllQueueShort: { 'zh-CN': '查看全部 {count} 张', en: 'All {count}', ja: '全 {count} 枚' },
+  collapseShort: { 'zh-CN': '收起', en: 'Collapse', ja: '閉じる' },
 } satisfies Record<string, Message>
 
 export type ReviewScopeFilter = 'smart' | 'learning' | 'due' | 'mastered' | 'all'
