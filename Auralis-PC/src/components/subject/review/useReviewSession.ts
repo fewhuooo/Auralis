@@ -109,7 +109,6 @@ export function useReviewSession() {
   const cardShownAtMs = ref(0)
   const history = ref<ReviewSessionHistoryEntry[]>([])
   const passedCount = ref(0)
-  const milestoneVisible = ref(false)
   const isSubmitting = ref(false)
   const actionError = ref<string | null>(null)
 
@@ -147,7 +146,6 @@ export function useReviewSession() {
     cardShownAtMs.value = Date.now()
     history.value = []
     passedCount.value = 0
-    milestoneVisible.value = false
     actionError.value = null
     showSummary.value = false
     active.value = true
@@ -175,7 +173,6 @@ export function useReviewSession() {
     showSummary.value = false
     revealed.value = false
     cardShownAtMs.value = Date.now()
-    milestoneVisible.value = false
     return true
   }
 
@@ -188,7 +185,6 @@ export function useReviewSession() {
     if (nextQueue.length === 0) {
       if (history.value.length > 0) {
         showSummary.value = true
-        milestoneVisible.value = false
       } else {
         exitToDashboard()
       }
@@ -273,15 +269,8 @@ export function useReviewSession() {
     revealed.value = false
     cardShownAtMs.value = Date.now()
 
-    if (!shouldRequeue && passedCount.value > 0 && passedCount.value % 10 === 0 && rest.length > 0) {
-      milestoneVisible.value = true
-    } else if (shouldRequeue) {
-      milestoneVisible.value = false
-    }
-
     if (rest.length === 0) {
       showSummary.value = true
-      milestoneVisible.value = false
     }
   }
 
@@ -293,7 +282,6 @@ export function useReviewSession() {
     passedCount.value = entry.previousPassedCount
     revealed.value = true
     showSummary.value = false
-    milestoneVisible.value = false
     cardShownAtMs.value = Date.now()
     return entry
   }
@@ -301,7 +289,6 @@ export function useReviewSession() {
   function finishToSummary(): void {
     if (history.value.length > 0) {
       showSummary.value = true
-      milestoneVisible.value = false
       return
     }
     exitToDashboard()
@@ -312,7 +299,6 @@ export function useReviewSession() {
     showSummary.value = false
     queue.value = []
     revealed.value = false
-    milestoneVisible.value = false
     actionError.value = null
   }
 
@@ -331,7 +317,6 @@ export function useReviewSession() {
     revealed,
     history,
     passedCount,
-    milestoneVisible,
     isSubmitting,
     actionError,
     currentItem,

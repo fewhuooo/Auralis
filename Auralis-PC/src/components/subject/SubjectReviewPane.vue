@@ -13,18 +13,13 @@
       :previews="currentPreviews"
       :can-undo="session.canUndo.value"
       :is-submitting="session.isSubmitting.value"
-      :milestone-visible="session.milestoneVisible.value"
-      :milestone-count="session.passedCount.value"
       :action-error="session.actionError.value"
       :rating-counts="session.ratingCounts.value"
       :upcoming-items="upcomingSessionItems"
       @reveal="session.reveal()"
       @rate="handleRate"
       @undo="handleUndo"
-      @archive="handleArchive"
-      @reopen="handleReopen"
       @finish="session.finishToSummary()"
-      @dismiss-milestone="session.milestoneVisible.value = false"
       @dismiss-error="session.actionError.value = null"
     />
 
@@ -388,59 +383,6 @@ async function handleRate(rating: ReviewRating): Promise<void> {
     session.isSubmitting.value = false
   }
 }
-
-async function handleArchiveOrReopen(action: 'ARCHIVE' | 'REOPEN'): Promise<void> {
-  const item = currentItem.value
-  const meta = currentMeta.value
-  if (!item || !meta || session.isSubmitting.value) return
-  const targetSubjectId = props.subjectId
-  const loginGeneration = authStore.loginGeneration
-  const durationSeconds = session.elapsedDurationSeconds()
-
-  if (session.practiceOnly.value) {
-    session.advanceAfterAction({
-      item,
-      meta,
-      rating: action,
-      eventId: null,
-      scheduledDays: 0,
-      nextState: meta.state,
-    })
-    return
-  }
-
-  session.isSubmitting.value = true
-  session.actionError.value = null
-  try {
-    const result = await reviewStore.submitReviewAction({
-      subjectId: targetSubjectId,
-      knowledgeBlockId: meta.block.id,
-      knowledgeBlockVersion: meta.block.version,
-      contentHash: meta.contentHash,
-      action,
-      rating: null,
-      durationSeconds,
-    })
-    if (!sameScope(targetSubjectId, loginGeneration)) return
-    nowMs.value = Date.now()
-    session.advanceAfterAction({
-      item,
-      meta,
-      rating: action,
-      eventId: result.eventId,
-      scheduledDays: result.scheduledDays,
-      nextState: result.state,
-    })
-  } catch (error) {
-    if (error instanceof SyncScopeChangedError || !sameScope(targetSubjectId, loginGeneration)) return
-    session.actionError.value = error instanceof Error ? error.message : t(reviewMessages.actionFailed)
-  } finally {
-    session.isSubmitting.value = false
-  }
-}
-
-const handleArchive = () => handleArchiveOrReopen('ARCHIVE')
-const handleReopen = () => handleArchiveOrReopen('REOPEN')
 
 async function handleUndo(): Promise<void> {
   if (!session.canUndo.value) return

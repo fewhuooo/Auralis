@@ -22,43 +22,15 @@
         <div class="review-session__topbar-right">
           <button
             type="button"
-            class="review-session__ghost-btn"
+            class="review-session__ghost-btn review-session__ghost-btn--tail"
             :disabled="!canUndo || isSubmitting"
             @click="emit('undo')"
           >
             <IconArrowBackUp :size="14" :stroke-width="1.9" />
             <span>{{ t(reviewMessages.undoBtn) }}</span>
           </button>
-
-          <button
-            v-if="isArchived"
-            type="button"
-            class="review-session__ghost-btn review-session__ghost-btn--tail"
-            :disabled="isSubmitting"
-            @click="emit('reopen')"
-          >
-            <IconRotate :size="14" :stroke-width="1.9" />
-            <span>{{ t(reviewMessages.reopenBtn) }}</span>
-          </button>
-          <button
-            v-else
-            type="button"
-            class="review-session__ghost-btn review-session__ghost-btn--tail"
-            :disabled="isSubmitting"
-            @click="emit('archive')"
-          >
-            <IconArchive :size="14" :stroke-width="1.9" />
-            <span>{{ t(reviewMessages.archiveBtn) }}</span>
-          </button>
         </div>
       </header>
-
-      <div v-if="milestoneVisible" class="review-session__notice review-session__notice--milestone" role="status">
-        <span>{{ t(reviewMessages.milestoneBanner, { count: milestoneCount }) }}</span>
-        <button type="button" class="review-session__notice-btn" @click="emit('dismiss-milestone')">
-          {{ t({ 'zh-CN': '知道了', en: 'Got it', ja: '閉じる' }) }}
-        </button>
-      </div>
 
       <div v-if="actionError" class="review-session__notice review-session__notice--error" role="alert">
         <span>{{ actionError }}</span>
@@ -153,16 +125,16 @@
                   :key="option.rating"
                   type="button"
                   class="review-session__rate-btn"
-                  :class="`review-session__rate-btn--${option.tone}`"
+                  :class="[`review-session__rate-btn--${option.tone}`, { 'is-compact': practiceOnly }]"
                   :disabled="isSubmitting"
                   @click="emit('rate', option.rating)"
                 >
-                  <span class="review-session__rate-top">
+                  <span class="review-session__rate-key" aria-hidden="true">{{ option.key }}</span>
+                  <span class="review-session__rate-main">
                     <i class="review-session__rate-dot" aria-hidden="true"></i>
                     <span class="review-session__rate-label">{{ t(option.label) }}</span>
-                    <kbd class="review-session__rate-key">{{ option.key }}</kbd>
                   </span>
-                  <span class="review-session__rate-interval">{{ intervalText(option.rating) }}</span>
+                  <span v-if="!practiceOnly" class="review-session__rate-interval">{{ intervalText(option.rating) }}</span>
                 </button>
               </div>
             </footer>
@@ -253,7 +225,7 @@
 
 <script setup lang="ts">
 import { computed } from 'vue'
-import { IconArchive, IconArrowBackUp, IconArrowLeft, IconEye, IconRotate } from '@tabler/icons-vue'
+import { IconArrowBackUp, IconArrowLeft, IconEye } from '@tabler/icons-vue'
 import { t, type Message } from '@/i18n'
 import type { Fsrs6IntervalPreview, ReviewRating } from '@/services/localCore'
 import { renderMarkdown } from '@/utils/markdown'
@@ -272,8 +244,6 @@ const props = defineProps<{
   previews: Record<ReviewRating, Fsrs6IntervalPreview> | null
   canUndo: boolean
   isSubmitting: boolean
-  milestoneVisible: boolean
-  milestoneCount: number
   actionError: string | null
   ratingCounts?: Record<ReviewRating, number>
   upcomingItems?: Array<{ id: string; title: string; isRetry: boolean }>
@@ -283,10 +253,7 @@ const emit = defineEmits<{
   reveal: []
   rate: [rating: ReviewRating]
   undo: []
-  archive: []
-  reopen: []
   finish: []
-  'dismiss-milestone': []
   'dismiss-error': []
 }>()
 
@@ -302,7 +269,6 @@ const ratingOptions: Array<{
   { rating: 'EASY', key: '4', label: reviewMessages.ratingEasy, tone: 'easy' },
 ]
 
-const isArchived = computed(() => props.meta.state?.state === 'ARCHIVED')
 const hasContent = computed(() => Boolean(props.meta.block.content?.trim()))
 const totalCount = computed(() => props.passedCount + props.remainingCount)
 const currentOrdinal = computed(() => String(props.passedCount + 1).padStart(2, '0'))
@@ -326,7 +292,6 @@ const effectiveUpcomingItems = computed(() => props.upcomingItems ?? [])
 const renderedContent = computed(() => renderMarkdown(props.meta.block.content ?? ''))
 
 function intervalText(rating: ReviewRating): string {
-  if (props.practiceOnly) return t(reviewMessages.practiceTag)
   if (rating === 'AGAIN') return t(reviewMessages.intervalNow)
   const days = props.previews?.[rating]?.scheduledDays ?? 0
   if (days <= 0) return t(reviewMessages.intervalNow)
@@ -460,11 +425,6 @@ function intervalText(rating: ReviewRating): string {
   box-shadow: 0 2px 10px rgba(44, 46, 43, 0.025);
   font-size: 12.5px;
   line-height: 1.45;
-}
-
-.review-session__notice--milestone {
-  border-color: rgba(107, 123, 92, 0.32);
-  color: var(--accent-text-emphasis);
 }
 
 .review-session__notice--error {
@@ -816,27 +776,31 @@ function intervalText(rating: ReviewRating): string {
 .review-session__ratings {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 10px;
+  gap: 8px;
 }
 
 .review-session__rate-btn {
+  position: relative;
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
-  gap: 4px;
-  padding: 10px 12px;
-  border-radius: 10px;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-height: 54px;
+  padding: 9px 12px;
+  border-radius: 9px;
   border: 1px solid var(--card-border-subtle);
   background: var(--surface-card);
-  box-shadow: var(--card-shadow-minimal);
+  box-shadow: none;
   font-family: inherit;
-  text-align: left;
+  text-align: center;
   cursor: pointer;
-  transition: transform 0.14s ease, border-color 0.15s ease, background-color 0.15s ease;
+  transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
 }
 
-.review-session__rate-btn:hover:not(:disabled) {
-  transform: translateY(-1px);
+.review-session__rate-btn.is-compact {
+  min-height: 42px;
+  padding: 0 12px;
 }
 
 .review-session__rate-btn:active:not(:disabled) {
@@ -848,40 +812,51 @@ function intervalText(rating: ReviewRating): string {
   cursor: not-allowed;
 }
 
-.review-session__rate-top {
-  width: 100%;
-  display: flex;
+.review-session__rate-main {
+  display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 6px;
 }
 
 .review-session__rate-dot {
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
   flex-shrink: 0;
 }
 
 .review-session__rate-label {
   font-size: 13.5px;
-  font-weight: 600;
+  font-weight: 500;
   color: var(--ink-primary);
+  line-height: 1.25;
 }
 
 .review-session__rate-key {
-  margin-left: auto;
+  position: absolute;
+  top: 6px;
+  right: 9px;
   font-family: var(--font-family-mono, monospace);
   font-size: 10.5px;
-  padding: 0 5px;
-  border-radius: 4px;
-  border: 1px solid var(--card-border-subtle);
-  background: var(--surface-paper);
+  line-height: 1;
   color: var(--ink-muted);
+  opacity: 0.38;
+  transition: opacity 0.15s ease;
+}
+
+.review-session__rate-btn.is-compact .review-session__rate-key {
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+.review-session__rate-btn:hover:not(:disabled) .review-session__rate-key {
+  opacity: 0.72;
 }
 
 .review-session__rate-interval {
-  padding-left: 13px;
   font-size: 11.5px;
+  line-height: 1.2;
   color: var(--ink-muted);
   font-variant-numeric: tabular-nums;
   transition: color 0.15s ease;
@@ -892,7 +867,7 @@ function intervalText(rating: ReviewRating): string {
 }
 
 .review-session__rate-btn--again:hover:not(:disabled) {
-  border-color: var(--tone-again);
+  border-color: rgba(200, 85, 80, 0.45);
   background: var(--tone-again-tint);
 }
 
@@ -905,7 +880,7 @@ function intervalText(rating: ReviewRating): string {
 }
 
 .review-session__rate-btn--hard:hover:not(:disabled) {
-  border-color: var(--tone-hard);
+  border-color: rgba(184, 128, 66, 0.45);
   background: var(--tone-hard-tint);
 }
 
@@ -913,26 +888,17 @@ function intervalText(rating: ReviewRating): string {
   color: var(--tone-hard);
 }
 
-.review-session__rate-btn--good {
-  border-color: rgba(107, 123, 92, 0.34);
-  background: linear-gradient(180deg, var(--surface-card) 0%, var(--tone-good-tint) 100%);
-}
-
-:global(html.dark) .review-session__rate-btn--good {
-  border-color: rgba(139, 154, 110, 0.38);
-}
-
 .review-session__rate-btn--good .review-session__rate-dot {
   background: var(--tone-good);
 }
 
-.review-session__rate-btn--good .review-session__rate-interval {
-  color: var(--accent-text-emphasis);
+.review-session__rate-btn--good:hover:not(:disabled) {
+  border-color: rgba(107, 123, 92, 0.48);
+  background: var(--tone-good-tint);
 }
 
-.review-session__rate-btn--good:hover:not(:disabled) {
-  border-color: var(--tone-good);
-  background: var(--tone-good-tint);
+.review-session__rate-btn--good:hover:not(:disabled) .review-session__rate-interval {
+  color: var(--accent-text-emphasis);
 }
 
 .review-session__rate-btn--easy .review-session__rate-dot {
@@ -940,12 +906,28 @@ function intervalText(rating: ReviewRating): string {
 }
 
 .review-session__rate-btn--easy:hover:not(:disabled) {
-  border-color: var(--tone-easy);
+  border-color: rgba(70, 124, 110, 0.46);
   background: var(--tone-easy-tint);
 }
 
 .review-session__rate-btn--easy:hover:not(:disabled) .review-session__rate-interval {
   color: var(--tone-easy);
+}
+
+:global(html.dark) .review-session__rate-btn--again:hover:not(:disabled) {
+  border-color: rgba(224, 122, 116, 0.48);
+}
+
+:global(html.dark) .review-session__rate-btn--hard:hover:not(:disabled) {
+  border-color: rgba(215, 174, 126, 0.48);
+}
+
+:global(html.dark) .review-session__rate-btn--good:hover:not(:disabled) {
+  border-color: rgba(139, 154, 110, 0.5);
+}
+
+:global(html.dark) .review-session__rate-btn--easy:hover:not(:disabled) {
+  border-color: rgba(109, 179, 161, 0.48);
 }
 
 /* Right: Calm context rail */

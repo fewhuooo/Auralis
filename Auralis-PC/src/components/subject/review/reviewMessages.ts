@@ -52,7 +52,6 @@ export const reviewMessages = {
   archiveBtn: { 'zh-CN': '不再复习', en: 'Archive', ja: '以後出題しない' },
   reopenBtn: { 'zh-CN': '重学此卡', en: 'Relearn', ja: '学び直す' },
   endBtn: { 'zh-CN': '结束本轮', en: 'Finish', ja: '終了' },
-  milestoneBanner: { 'zh-CN': '已连续过完 {count} 张卡片，继续保持或随时结束查看复盘。', en: 'Completed {count} cards in a row. Keep going or finish to review summary.', ja: '{count} 枚連続で完了しました。このまま続けるか終了できます。' },
   summaryTitle: { 'zh-CN': '本轮复习复盘', en: 'Session summary', ja: '今回の復習まとめ' },
   summarySubtitle: { 'zh-CN': '本轮共完成 {total} 次有效评估，其中新掌握 {mastered} 个知识块。', en: '{total} ratings completed · {mastered} newly mastered.', ja: '合計 {total} 回の評価・新規習得 {mastered} 件。' },
   summaryPracticeNote: { 'zh-CN': '本轮为纯自测模式，长期调度计划未被修改。', en: 'Practice-only mode: long-term schedules were not changed.', ja: '確認のみモードのため長期スケジュールは変更されていません。' },
