@@ -6,7 +6,7 @@ import { t } from '../src/i18n.ts'
 import { profileMessages } from '../src/views/Profile/profileMessages.ts'
 
 test('Profile confirms logout and only reports or navigates for the active login', async () => {
-  const profileSource = await readFile(new URL('../src/views/Profile/index.vue', import.meta.url), 'utf8')
+  const profileSource = await readFile(new URL('../src/views/Profile/components/ProfileAccountSecurityCard.vue', import.meta.url), 'utf8')
 
   assert.match(profileSource, /@click="handleLogout"/, 'Must bind handleLogout to a button')
   assert.match(profileSource, /@click="handleLogout">\{\{ t\(profileMessages\.signOut\) \}\}/, 'Must display the sign-out label')
@@ -160,7 +160,7 @@ test('auth refresh failure enters re-authentication without recursively calling 
 })
 
 test('Profile navigates to /login after deleteAccount clears session and advances loginGeneration', async () => {
-  const profileSource = await readFile(new URL('../src/views/Profile/index.vue', import.meta.url), 'utf8')
+  const profileSource = await readFile(new URL('../src/views/Profile/components/ProfileAccountSecurityCard.vue', import.meta.url), 'utf8')
   const handlerSource = profileSource.match(/^const handleDeleteAccount = async \(\) => \{[\s\S]*?^\}/m)?.[0]
   assert.ok(handlerSource)
   class SyncScopeChangedError extends Error {}

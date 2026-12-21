@@ -4,244 +4,34 @@
       <!-- ===== LEFT RAIL: 身份概览与账户安全 ===== -->
       <aside class="studio-left">
       <!-- 1. 用户基本资料 -->
-      <div class="user-profile-card">
-        <button
-          type="button"
-          class="avatar-wrap"
-          :disabled="isAvatarBusy"
-          :title="t(profileMessages.changeAvatarTitle)"
-          :aria-label="t(profileMessages.changeAvatarTitle)"
-          @click="triggerAvatarUpload"
-        >
-          <img v-if="userAvatarUrl" :src="userAvatarUrl" class="user-avatar-img" :alt="t(profileMessages.avatar)" />
-          <div v-else class="user-avatar">{{ userInitial }}</div>
-          <div class="avatar-hover-overlay" aria-hidden="true">
-            <IconCamera :size="14" />
-          </div>
-        </button>
-        <div class="user-profile-meta">
-          <h2 class="user-name" :title="accountName">{{ accountName }}</h2>
-          <div class="user-badges">
-            <span class="user-streak-pill">
-              <IconFlame :size="13" :stroke-width="2.1" class="streak-icon" aria-hidden="true" />
-              <span>{{ t(profileMessages.focusDays, { count: continuousStudyDays }) }}</span>
-            </span>
-          </div>
-        </div>
-      </div>
+      <ProfileIdentityCard
+        :account-name="accountName"
+        :user-initial="userInitial"
+        :user-avatar-url="userAvatarUrl"
+        :continuous-study-days="continuousStudyDays"
+        :is-avatar-busy="isAvatarBusy"
+        @change-avatar="triggerAvatarUpload"
+      />
 
-      <!-- 2. 核心学习指标 -->
-      <section class="left-section-card study-stats-card" aria-labelledby="profile-metrics-title">
-        <div class="left-card-header">
-          <h3 id="profile-metrics-title" class="left-card-title">{{ t(profileMessages.learningMetrics) }}</h3>
-          <button
-            type="button"
-            class="icon-action-btn"
-            :disabled="statsStore.isLoading"
-            :title="t(profileMessages.refresh)"
-            :aria-label="t(profileMessages.refresh)"
-            @click="loadStats"
-          >
-            <IconRefresh :size="14" :stroke-width="2" :class="{ 'is-spinning': statsStore.isLoading }" />
-          </button>
-        </div>
-
-        <div v-if="statsError" class="inline-error-banner" role="alert">
-          <span class="inline-error-text">{{ statsError }}</span>
-          <button type="button" class="inline-retry-btn" :disabled="statsStore.isLoading" @click="loadStats">
-            {{ t(profileMessages.retry) }}
-          </button>
-        </div>
-
-        <div class="stats-grid">
-          <div v-for="s in coreStats" :key="s.id" class="stat-cell">
-            <div class="stat-top">
-              <div class="stat-icon-wrap" aria-hidden="true">
-                <component :is="s.icon" :size="14" :stroke-width="2" class="stat-icon" />
-              </div>
-              <span class="stat-label">{{ t(s.label) }}</span>
-            </div>
-            <span class="stat-value" :class="{ accent: s.accent }">{{ s.value }}</span>
-          </div>
-        </div>
-      </section>
-
-      <!-- 3. 学科知识分布 -->
-      <section class="left-section-card subject-dist-card" aria-labelledby="profile-subjects-title">
-        <div class="left-card-header">
-          <h3 id="profile-subjects-title" class="left-card-title">{{ t(profileMessages.subjectDistribution) }}</h3>
-        </div>
-        <div v-if="subjects.length === 0" class="no-data-hint">
-          {{ t(profileMessages.noSubjectData) }}
-        </div>
-        <div v-else class="subject-list">
-          <div v-for="sub in subjects" :key="sub.id" class="subject-row">
-            <span class="subject-dot" :style="{ backgroundColor: sub.color }"></span>
-            <span class="subject-name" :title="sub.name">{{ sub.name }}</span>
-            <div class="subject-bar-bg" aria-hidden="true">
-              <div class="subject-bar-fill" :style="{ width: `${sub.pct}%`, backgroundColor: sub.color }"></div>
-            </div>
-            <span class="subject-count-badge">{{ t(profileMessages.blockCount, { count: sub.count }) }}</span>
-          </div>
-        </div>
-      </section>
+      <!-- 2–3. 核心学习指标与学科知识分布 -->
+      <ProfileLearningStatsSection
+        :core-stats="coreStats"
+        :subjects="subjects"
+        :stats-error="statsError"
+        :loading="statsStore.isLoading"
+        @refresh="loadStats"
+      />
 
       <!-- 4. 账号与安全凭证管理 -->
-      <section class="left-section-card account-card" aria-labelledby="profile-account-title">
-        <h2 id="profile-account-title" class="account-card-title">{{ t(profileMessages.accountSecurity) }}</h2>
-
-        <div class="account-section" role="group" aria-labelledby="profile-account-details-title">
-          <div class="account-section-header">
-            <h3 id="profile-account-details-title" class="account-section-title setting-label-with-icon">
-              <IconId class="setting-icon" aria-hidden="true" />
-              {{ t(profileMessages.accountProfile) }}
-            </h3>
-          </div>
-          <div class="account-details account-section-body">
-            <div class="account-detail">
-              <span class="cell-label">{{ t(profileMessages.account) }}</span>
-              <span class="cell-val">{{ accountName }}</span>
-            </div>
-
-            <div class="account-detail">
-              <span class="cell-label">{{ t(profileMessages.userAvatar) }}</span>
-              <div class="mini-avatar">
-                <img v-if="userAvatarUrl" :src="userAvatarUrl" class="mini-avatar-img" :alt="t(profileMessages.avatar)" />
-                <span v-else>{{ userInitial }}</span>
-              </div>
-              <div class="cell-actions">
-                <button
-                  v-if="userAvatarUrl"
-                  type="button"
-                  class="cell-btn"
-                  :disabled="isAvatarBusy"
-                  :aria-label="t(profileMessages.resetAvatar)"
-                  @click="resetAvatar"
-                >
-                  {{ t(profileMessages.reset) }}
-                </button>
-                <button
-                  type="button"
-                  class="cell-btn"
-                  :disabled="isAvatarBusy"
-                  :aria-label="t(profileMessages.changeAvatar)"
-                  @click="triggerAvatarUpload"
-                >
-                  {{ t(profileMessages.change) }}
-                </button>
-              </div>
-            </div>
-
-            <div class="account-detail">
-              <span class="cell-label">{{ t(profileMessages.password) }}</span>
-              <span class="cell-sub">••••••••</span>
-              <button
-                type="button"
-                class="cell-btn"
-                :aria-label="t(profileMessages.editPassword)"
-                @click="openPasswordModal"
-              >
-                {{ t(profileMessages.edit) }}
-              </button>
-            </div>
-          </div>
-        </div>
-
-        <section class="account-sessions" aria-labelledby="profile-sessions-title">
-          <div class="account-section-header">
-            <h3 id="profile-sessions-title" class="account-section-title setting-label-with-icon">
-              <IconDevices class="setting-icon" aria-hidden="true" />
-              {{ t(profileMessages.devices) }}
-            </h3>
-            <div class="section-header-actions">
-              <button
-                type="button"
-                class="icon-action-btn"
-                :disabled="sessionsLoading"
-                :title="t(profileMessages.refreshDevices)"
-                :aria-label="t(profileMessages.refreshDevices)"
-                @click="loadSessions"
-              >
-                <IconRefresh :size="13" :stroke-width="2" :class="{ 'is-spinning': sessionsLoading }" />
-              </button>
-              <button class="cell-btn" type="button" :disabled="isLoggingOut" @click="handleLogout">{{ t(profileMessages.signOut) }}</button>
-            </div>
-          </div>
-          <div class="account-section-body">
-            <p v-if="sessionsLoading && sessions.length === 0" class="session-empty">{{ t(profileMessages.loadingDevices) }}</p>
-            <div v-else-if="sessionsError" class="session-error-row" role="alert">
-              <p class="session-empty session-error">{{ sessionsError }}</p>
-              <button type="button" class="inline-retry-btn" :disabled="sessionsLoading" @click="loadSessions">
-                {{ t(profileMessages.retry) }}
-              </button>
-            </div>
-            <p v-else-if="sessions.length === 0" class="session-empty">{{ t(profileMessages.noOtherDevices) }}</p>
-            <div v-if="sessions.length > 0">
-              <div v-for="session in sessions" :key="session.id || session.serverDeviceId" class="account-operation">
-                <div class="row-info">
-                  <div class="session-title-line">
-                    <span class="row-label">{{ session.deviceName || session.platform || t(profileMessages.unknownDevice) }}</span>
-                    <span v-if="isCurrentSession(session)" class="session-current-pill">{{ t(profileMessages.currentDevice) }}</span>
-                  </div>
-                  <span class="row-desc">
-                    {{ t(profileMessages.lastActive, { platform: session.platform || t(profileMessages.unknownDate), date: formatSessionDate(session.lastUsedAt) }) }}
-                  </span>
-                </div>
-                <button
-                  v-if="session.id && !isCurrentSession(session)"
-                  class="cell-btn danger"
-                  type="button"
-                  :disabled="revokingSessionIds.has(session.id)"
-                  @click="handleRevokeSession(session)"
-                >
-                  {{ t(revokingSessionIds.has(session.id) ? profileMessages.revoking : profileMessages.revoke) }}
-                </button>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        <section class="danger-zone" aria-labelledby="profile-reset-title">
-          <div class="account-section-header">
-            <h3 id="profile-reset-title" class="account-section-title setting-label-with-icon">
-              <IconShieldLock class="setting-icon" aria-hidden="true" />
-              {{ t(profileMessages.accountReset) }}
-            </h3>
-          </div>
-          <div class="account-section-body">
-            <div class="account-operation">
-              <div class="row-info">
-                <span class="row-label">{{ t(profileMessages.resetOfflineData) }}</span>
-                <span class="row-desc">{{ t(profileMessages.resetOfflineDescription) }}</span>
-              </div>
-              <button
-                class="cell-btn danger"
-                type="button"
-                :disabled="isResettingOffline"
-                :aria-label="t(profileMessages.resetOfflineData)"
-                @click="handleResetOfflineData"
-              >
-                {{ t(profileMessages.reset) }}
-              </button>
-            </div>
-            <div class="account-operation">
-              <div class="row-info">
-                <span class="row-label">{{ t(profileMessages.closeAccount) }}</span>
-                <span class="row-desc">{{ t(profileMessages.closeAccountDescription) }}</span>
-              </div>
-              <button
-                class="cell-btn danger"
-                type="button"
-                :disabled="isDeletingAccount"
-                :aria-label="t(profileMessages.closeAccount)"
-                @click="handleDeleteAccount"
-              >
-                {{ t(profileMessages.close) }}
-              </button>
-            </div>
-          </div>
-        </section>
-      </section>
+      <ProfileAccountSecurityCard
+        :account-name="accountName"
+        :user-initial="userInitial"
+        :user-avatar-url="userAvatarUrl"
+        :is-avatar-busy="isAvatarBusy"
+        :refresh-stats="loadStats"
+        @change-avatar="triggerAvatarUpload"
+        @reset-avatar="resetAvatar"
+      />
     </aside>
 
     <!-- ===== RIGHT WORKSPACE: 分项设置 ===== -->
@@ -250,120 +40,7 @@
         <h1 class="settings-title">{{ t(profileMessages.personalSettings) }}</h1>
 
         <!-- Display & Sync Settings Groups -->
-        <section
-          v-for="group in settingGroups"
-          :id="`profile-section-${group.id}`"
-          :key="group.id"
-          class="settings-group"
-          :aria-labelledby="`profile-group-${group.id}`"
-        >
-          <div class="group-header">
-            <h3 :id="`profile-group-${group.id}`" class="group-title setting-label-with-icon">
-              <component :is="group.icon" class="setting-icon" aria-hidden="true" />
-              {{ t(group.title) }}
-            </h3>
-          </div>
-          <div class="group-items">
-            <div
-              v-for="item in group.items"
-              :key="item.id"
-              class="settings-row"
-            >
-              <div class="row-info">
-                <span class="row-label setting-label-with-icon">
-                  <component :is="item.icon" class="setting-icon" aria-hidden="true" />
-                  {{ t(item.label) }}
-                </span>
-              </div>
-
-              <div class="row-control" :class="{ 'sync-status-controls': item.id === 'sync_status' }">
-                <!-- Toggle -->
-                <button
-                  v-if="item.type === 'toggle'"
-                  class="toggle-btn"
-                  type="button"
-                  role="switch"
-                  :aria-checked="item.value"
-                  :aria-label="t(item.label)"
-                  :class="{ 'is-on': item.value }"
-                  @click="handleToggle(item)"
-                >
-                  <span class="toggle-knob"></span>
-                </button>
-
-                <!-- Custom Language Dropdown -->
-                <div v-else-if="item.id === 'lang'" :ref="setLangDropdownRef" class="custom-select-wrap">
-                  <button
-                    type="button"
-                    class="custom-select-trigger"
-                    aria-haspopup="listbox"
-                    :aria-expanded="showLangMenu"
-                    :aria-label="t(item.label)"
-                    @click="showLangMenu = !showLangMenu"
-                  >
-                    <span>{{ activeLocaleLabel }}</span>
-                    <IconChevronDown :size="14" :stroke-width="2" class="select-chevron" :class="{ 'is-open': showLangMenu }" />
-                  </button>
-                  <div v-if="showLangMenu" class="custom-select-menu" role="listbox" :aria-label="t(item.label)">
-                    <button
-                      v-for="option in localeOptions"
-                      :key="option.value"
-                      type="button"
-                      role="option"
-                      class="custom-select-option"
-                      :class="{ 'is-active': locale === option.value }"
-                      :aria-selected="locale === option.value"
-                      @click="selectLocale(option.value)"
-                    >
-                      <span>{{ option.label }}</span>
-                      <IconCheck v-if="locale === option.value" :size="14" :stroke-width="2.2" />
-                    </button>
-                  </div>
-                </div>
-
-                <!-- Segmented Font Size Control -->
-                <div
-                  v-else-if="item.id === 'font_size'"
-                  class="segmented-control"
-                  role="radiogroup"
-                  :aria-label="t(item.label)"
-                >
-                  <button
-                    v-for="sizeOpt in fontSizeOptions"
-                    :key="sizeOpt.value"
-                    type="button"
-                    role="radio"
-                    class="segmented-btn"
-                    :class="{ 'is-active': settingsStore.fontSize === sizeOpt.value }"
-                    :aria-checked="settingsStore.fontSize === sizeOpt.value"
-                    @click="settingsStore.setFontSize(sizeOpt.value)"
-                  >
-                    {{ t(sizeOpt.label) }}
-                  </button>
-                </div>
-
-                <!-- Sync Status Pill & Sync Now -->
-                <template v-else>
-                  <div
-                    class="status-pill-badge"
-                    :class="`is-${syncStatusLevel}`"
-                  >
-                    <span class="status-dot-indicator"></span>
-                    <span>{{ syncStatusText }}</span>
-                  </div>
-                  <button
-                    class="action-btn primary"
-                    type="button"
-                    :disabled="syncStore.isSyncing || syncButtonMessage === profileMessages.syncingButton"
-                    @click="handleSyncNow"
-                  >
-                    {{ t(syncButtonMessage) }}
-                  </button>
-                </template>
-              </div>
-            </div>
-          </div>
-        </section>
+        <ProfileDisplaySyncSection :refresh-stats="loadStats" />
 
         <!-- AI Settings & Usage -->
         <section id="profile-section-ai" class="settings-group" aria-labelledby="profile-ai-title">
@@ -692,18 +369,9 @@
     </main>
     </div>
 
-    <!-- Password Change Modal -->
-    <ChangePasswordDialog
-      v-model="showPasswordModal"
-      :submitting="pwdSubmitting"
-      :error-message="pwdError"
-      @clear-error="pwdError = ''"
-      @submit="submitPasswordChange"
-    />
-
     <!-- Avatar File Input -->
     <input
-      ref="avatarFileInputRef"
+      :ref="setAvatarFileInputRef"
       type="file"
       accept="image/png,image/jpeg"
       style="display: none"
@@ -713,43 +381,21 @@
 </template>
 
 <script setup lang="ts">
-import { ref, shallowRef, reactive, computed, onMounted, onUnmounted, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { ref, computed, onMounted, onUnmounted, reactive, watch } from 'vue'
 import {
-  IconActivity,
-  IconCamera,
-  IconCheck,
-  IconChecklist,
-  IconChevronDown,
-  IconClock,
-  IconCloud,
   IconCpu,
-  IconDeviceDesktop,
-  IconDevices,
   IconEye,
   IconEyeOff,
   IconFileDescription,
-  IconFlame,
   IconGauge,
-  IconId,
   IconKey,
-  IconLanguage,
-  IconLayoutRows,
   IconLink,
   IconMessages,
-  IconMoon,
-  IconNotes,
   IconRefresh,
   IconServer,
-  IconShieldLock,
   IconSparkles,
-  IconTextSize,
-  IconTrendingUp,
-  type Icon,
 } from '@tabler/icons-vue'
 import { isCurrentUsageRequest, nextRequestGeneration } from '@/services/aiUsageGuardHelper.ts'
-import type { SessionResponse } from '@/api/useAuthApi'
-import { hasOpenModals, hasVisibleExternalOverlay } from '@/components/modal/modalManager'
 import {
   getAiSettings,
   getAiUsage,
@@ -761,75 +407,44 @@ import {
   type AiUsageView,
   type CanonicalAiProvider,
 } from '@/api/aiClient'
-import { SyncOfflineError, useSyncStore } from '@/store/useSyncStore'
-import { isOfflineTransportFailure } from '@/services/localCore'
-import { autoOverviewEnabled, autoSyncEnabled, setAutoOverviewEnabled, setAutoSyncEnabled } from '@/services/desktopPreferences'
-import { useSettingsStore } from '@/store/useSettingsStore'
-import { locale, localeOptions, setLocale, t, type Message } from '@/i18n'
+import { useSyncStore } from '@/store/useSyncStore'
+import { autoOverviewEnabled, setAutoOverviewEnabled } from '@/services/desktopPreferences'
+import { locale, t, type Message } from '@/i18n'
 import { profileMessages } from './profileMessages'
-import { useKnowledgeStore } from '@/store/useKnowledgeStore'
+import { extractErrorDetail } from './profileErrors'
+import { useProfileAvatar } from './useProfileAvatar'
+import { useProfileStats } from './useProfileStats'
+import ProfileIdentityCard from './components/ProfileIdentityCard.vue'
+import ProfileLearningStatsSection from './components/ProfileLearningStatsSection.vue'
+import ProfileAccountSecurityCard from './components/ProfileAccountSecurityCard.vue'
+import ProfileDisplaySyncSection from './components/ProfileDisplaySyncSection.vue'
 import { useStatsStore } from '@/store/useStatsStore'
 import { useAuthStore } from '@/store/useAuthStore'
 import { SyncScopeChangedError } from '@/api/request'
-import { useSubjectStore } from '@/store/useSubjectStore'
 import { usePomodoroStore } from '@/store/usePomodoroStore'
-import { ElNotification, ElMessageBox } from 'element-plus'
+import { ElNotification } from 'element-plus'
 import 'element-plus/theme-chalk/el-notification.css'
 import 'element-plus/theme-chalk/el-message-box.css'
-import ChangePasswordDialog from '@/components/profile/ChangePasswordDialog.vue'
+import './profileShared.css'
 
-interface ApiErrorShape {
-  message?: string
-  problem?: {
-    detail?: string
-  }
-}
-
-interface SubjectDistributionItem {
-  id: string
-  name: string
-  color: string
-  count: number
-  pct: number
-}
-
-function extractErrorDetail(error: unknown, fallback: string): string {
-  if (error && typeof error === 'object') {
-    const candidate = error as ApiErrorShape
-    if (candidate.problem?.detail) return candidate.problem.detail
-    if (candidate.message) return candidate.message
-  }
-  return fallback
-}
-
-const settingsStore = useSettingsStore()
-const knowledgeStore = useKnowledgeStore()
 const statsStore = useStatsStore()
 const authStore = useAuthStore()
-const subjectStore = useSubjectStore()
 const pomodoroStore = usePomodoroStore()
-const router = useRouter()
+const { coreStats, subjects, continuousStudyDays, statsError, loadStats } = useProfileStats()
+const {
+  userAvatarUrl,
+  avatarFileInputRef,
+  isAvatarBusy,
+  loadAvatar,
+  triggerAvatarUpload,
+  handleAvatarFileSelected,
+  resetAvatar,
+} = useProfileAvatar()
 
-const fontSizeOptions: ReadonlyArray<{ value: '12px' | '14px' | '16px'; label: Message }> = [
-  { value: '12px', label: profileMessages.fontSmall },
-  { value: '14px', label: profileMessages.fontMedium },
-  { value: '16px', label: profileMessages.fontLarge },
-]
-
-const showLangMenu = ref(false)
-const langDropdownRef = ref<{ contains: (target: Node | null) => boolean } | null>(null)
-const activeLocaleLabel = computed(() => localeOptions.find(opt => opt.value === locale.value)?.label || locale.value)
-
-function setLangDropdownRef(el: unknown) {
-  langDropdownRef.value =
-    el && typeof el === 'object' && 'contains' in el
-      ? (el as { contains: (target: Node | null) => boolean })
-      : null
-}
-
-function selectLocale(nextLocale: string) {
-  setLocale(nextLocale)
-  showLangMenu.value = false
+function setAvatarFileInputRef(el: unknown) {
+  avatarFileInputRef.value = el && typeof el === 'object' && 'click' in el
+    ? (el as HTMLInputElement)
+    : null
 }
 
 function formatTokenCount(count: number | undefined): string {
@@ -858,245 +473,8 @@ const dailyUsagePercent = computed(() => {
   return Math.min(100, Math.max(0, Math.round((remaining / limit) * 100)))
 })
 
-const sessions = ref<SessionResponse[]>([])
-const sessionsLoading = ref(false)
-const sessionsError = ref<string | null>(null)
-const revokingSessionIds = ref<Set<string>>(new Set())
-
 const accountName = computed(() => authStore.username || t(profileMessages.notSignedIn))
 const userInitial = computed(() => authStore.username?.charAt(0).toUpperCase() || 'A')
-
-const continuousStudyDays = ref(0)
-const statsError = ref<string | null>(null)
-
-// === Avatar State & Methods ===
-const userAvatarUrl = computed(() => authStore.avatarUrl)
-const avatarFileInputRef = ref<HTMLInputElement | null>(null)
-const isAvatarBusy = ref(false)
-
-const loadAvatar = async () => {
-  // authStore.loadAvatar() encapsulates IndexedDB avatar cache fallback and useAuthApi.getAvatarBlob() sync
-  await authStore.loadAvatar()
-}
-
-const triggerAvatarUpload = () => {
-  if (isAvatarBusy.value) return
-  avatarFileInputRef.value?.click()
-}
-
-const handleAvatarFileSelected = async (event: Event) => {
-  const target = event.target as HTMLInputElement
-  const file = target.files?.[0]
-  if (!file || isAvatarBusy.value) {
-    target.value = ''
-    return
-  }
-
-  const mime = file.type?.toLowerCase() || ''
-  if (!mime.includes('png') && !mime.includes('jpeg') && !mime.includes('jpg')) {
-    ElNotification({
-      title: t(profileMessages.unsupportedImage),
-      message: t(profileMessages.imageFormats),
-      type: 'warning',
-      duration: 3000,
-    })
-    target.value = ''
-    return
-  }
-
-  if (file.size > 5 * 1024 * 1024) {
-    ElNotification({
-      title: t(profileMessages.imageTooLarge),
-      message: t(profileMessages.avatarSizeLimit),
-      type: 'warning',
-      duration: 3000,
-    })
-    target.value = ''
-    return
-  }
-
-  const generation = authStore.loginGeneration
-  isAvatarBusy.value = true
-  try {
-    await authStore.uploadAvatar(file)
-    if (authStore.loginGeneration !== generation) return
-    ElNotification({
-      title: t(profileMessages.avatarUpdated),
-      message: t(profileMessages.avatarSynced),
-      type: 'success',
-      duration: 2500,
-    })
-  } catch (err: unknown) {
-    if (authStore.loginGeneration !== generation) return
-    ElNotification({
-      title: t(profileMessages.avatarUploadFailed),
-      message: extractErrorDetail(err, t(profileMessages.avatarUploadRetry)),
-      type: 'error',
-      duration: 3500,
-    })
-  } finally {
-    if (authStore.loginGeneration === generation) {
-      isAvatarBusy.value = false
-    }
-    target.value = ''
-  }
-}
-
-const resetAvatar = async () => {
-  if (isAvatarBusy.value) return
-  const generation = authStore.loginGeneration
-  isAvatarBusy.value = true
-  try {
-    try {
-      await ElMessageBox.confirm(t(profileMessages.confirmResetAvatar), t(profileMessages.resetAvatar), {
-        confirmButtonText: t(profileMessages.reset),
-        cancelButtonText: t(profileMessages.cancel),
-        type: 'warning',
-      })
-    } catch {
-      return
-    }
-    if (authStore.loginGeneration !== generation) return
-
-    await authStore.resetAvatar()
-    if (authStore.loginGeneration !== generation) return
-    ElNotification({
-      title: t(profileMessages.avatarReset),
-      message: t(profileMessages.avatarResetDescription),
-      type: 'info',
-      duration: 2500,
-    })
-  } catch (err: unknown) {
-    if (authStore.loginGeneration !== generation || err instanceof SyncScopeChangedError) return
-    ElNotification({
-      title: t(profileMessages.avatarResetFailed),
-      message: extractErrorDetail(err, t(profileMessages.networkRetry)),
-      type: 'error',
-      duration: 3000,
-    })
-  } finally {
-    if (authStore.loginGeneration === generation) {
-      isAvatarBusy.value = false
-    }
-  }
-}
-
-// === Password Modal State & Methods ===
-const showPasswordModal = ref(false)
-const pwdSubmitting = ref(false)
-const pwdError = ref('')
-
-const openPasswordModal = () => {
-  pwdError.value = ''
-  showPasswordModal.value = true
-}
-
-const submitPasswordChange = async ({ oldPassword, newPassword }: { oldPassword: string; newPassword: string }) => {
-  if (pwdSubmitting.value) return
-  const generation = authStore.loginGeneration
-  pwdError.value = ''
-  pwdSubmitting.value = true
-  try {
-    const baseVersion = authStore.user?.version ?? 0
-    await authStore.changePassword({
-      baseVersion,
-      currentPassword: oldPassword,
-      newPassword: newPassword,
-    })
-    if (authStore.loginGeneration !== generation) return
-    sessions.value = sessions.value.filter(isCurrentSession)
-    showPasswordModal.value = false
-    pwdSubmitting.value = false
-    ElNotification({
-      title: t(profileMessages.passwordChanged),
-      message: t(profileMessages.passwordSessionsRevoked),
-      type: 'success',
-      duration: 4000,
-    })
-    void Promise.all([loadSessions(), authStore.fetchMe().catch(() => undefined)])
-  } catch (err: unknown) {
-    if (authStore.loginGeneration !== generation || err instanceof SyncScopeChangedError) return
-    pwdError.value = extractErrorDetail(err, t(profileMessages.passwordUpdateFailed))
-  } finally {
-    if (authStore.loginGeneration === generation) pwdSubmitting.value = false
-  }
-}
-
-// === Stats ===
-const coreStats = ref([
-  { id: 'blocks', label: profileMessages.knowledgeBlocks, value: '0', accent: false, icon: IconNotes },
-  { id: 'tasks', label: profileMessages.activeTasks, value: '0', accent: false, icon: IconChecklist },
-  { id: 'focus', label: profileMessages.totalFocus, value: '0h', accent: true, icon: IconClock },
-  { id: 'pomodoros', label: profileMessages.completedPomodoros, value: '0', accent: false, icon: IconFlame },
-  { id: 'weekly_new', label: profileMessages.newThisWeek, value: '0', accent: false, icon: IconTrendingUp },
-])
-
-const subjects = ref<SubjectDistributionItem[]>([])
-
-const formatSessionDate = (value?: string) => {
-  if (!value) return t(profileMessages.unknownDate)
-  const parsed = new Date(value)
-  return Number.isNaN(parsed.getTime()) ? t(profileMessages.unknownDate) : parsed.toLocaleString(locale.value, { dateStyle: 'short', timeStyle: 'short' })
-}
-
-const isCurrentSession = (session: SessionResponse) => Boolean(session.current || session.serverDeviceId === authStore.serverDeviceId)
-
-let sessionsLoadGeneration = 0
-const loadSessions = async () => {
-  const generation = ++sessionsLoadGeneration
-  sessionsLoading.value = true
-  sessionsError.value = null
-  try {
-    const response = await authStore.listSessions()
-    if (generation !== sessionsLoadGeneration) return
-    sessions.value = response?.items ?? []
-  } catch (error: unknown) {
-    if (generation !== sessionsLoadGeneration || error instanceof SyncScopeChangedError) return
-    sessionsError.value = error instanceof Error ? error.message : t(profileMessages.sessionsLoadFailed)
-  } finally {
-    if (generation === sessionsLoadGeneration) sessionsLoading.value = false
-  }
-}
-
-const handleRevokeSession = async (session: SessionResponse) => {
-  const sessionId = session.id
-  if (!sessionId || isCurrentSession(session) || revokingSessionIds.value.has(sessionId)) return
-  const generation = authStore.loginGeneration
-  const deviceLabel = session.deviceName || session.platform || t(profileMessages.unknownDevice)
-  const nextRevoking = new Set(revokingSessionIds.value)
-  nextRevoking.add(sessionId)
-  revokingSessionIds.value = nextRevoking
-  try {
-    try {
-      await ElMessageBox.confirm(
-        t(profileMessages.confirmRevokeSession, { device: deviceLabel }),
-        t(profileMessages.revoke),
-        {
-          confirmButtonText: t(profileMessages.revoke),
-          cancelButtonText: t(profileMessages.cancel),
-          type: 'warning',
-        },
-      )
-    } catch {
-      return
-    }
-    if (authStore.loginGeneration !== generation) return
-
-    await authStore.revokeSession(sessionId)
-    if (authStore.loginGeneration !== generation) return
-    sessions.value = sessions.value.filter((item) => item.id !== sessionId)
-    ElNotification({ title: t(profileMessages.sessionRevoked), message: t(profileMessages.sessionRevokedDescription), type: 'success', duration: 3000 })
-  } catch (error: unknown) {
-    if (authStore.loginGeneration !== generation || error instanceof SyncScopeChangedError) return
-    ElNotification({ title: t(profileMessages.sessionRevokeFailed), message: error instanceof Error ? error.message : t(profileMessages.retryLater), type: 'error', duration: 3000 })
-  } finally {
-    if (authStore.loginGeneration === generation) {
-      const remaining = new Set(revokingSessionIds.value)
-      remaining.delete(sessionId)
-      revokingSessionIds.value = remaining
-    }
-  }
-}
 
 // === BYOK AI Settings ===
 const defaultAiBaseUrls: Record<CanonicalAiProvider, string> = {
@@ -1334,162 +712,9 @@ const handleSaveAiSettings = async () => {
 }
 
 const syncStore = useSyncStore()
-const hasPendingFocusSessions = computed(() => pomodoroStore.pendingSessions.length > 0)
-const isNetworkOnline = ref(typeof navigator !== 'undefined' ? navigator.onLine : true)
-
-const syncStatusLevel = computed<'offline' | 'error' | 'warning' | 'ready'>(() => {
-  if (!isNetworkOnline.value) return 'offline'
-  if (syncStore.lastSyncError || syncStore.reviewSyncError) return 'error'
-  if (syncStore.resetRequired || !autoSyncEnabled.value || hasPendingFocusSessions.value) return 'warning'
-  return 'ready'
-})
-
-const syncStatusText = computed(() => {
-  if (syncStore.isSyncing) return t(profileMessages.syncing)
-  if (!isNetworkOnline.value) return t(profileMessages.offline)
-  if (syncStore.lastSyncError) return t(profileMessages.syncError, { error: syncStore.lastSyncError })
-  if (syncStore.reviewSyncError) return syncStore.reviewSyncError
-  if (syncStore.resetRequired) return t(profileMessages.resetRequired)
-  if (!autoSyncEnabled.value) return t(profileMessages.syncPaused)
-  if (hasPendingFocusSessions.value) return t(profileMessages.pendingFocus)
-  return t(profileMessages.synced)
-})
-
-const hasLoadedDashboardStats = ref(false)
-
-const resetCoreStats = () => {
-  hasLoadedDashboardStats.value = false
-  continuousStudyDays.value = 0
-  statsError.value = null
-  coreStats.value[0].value = '0'
-  coreStats.value[1].value = '0'
-  coreStats.value[2].value = '0h'
-  coreStats.value[3].value = '0'
-  coreStats.value[4].value = '0'
-  subjects.value = []
-}
-
-const applyDashboardCoreStats = () => {
-  const overview = statsStore.overview
-  const weekly = statsStore.weekly
-  const activeDayKeys = new Set(weekly.days.filter((day) => day.focusSeconds > 0).map((day) => day.date))
-
-  continuousStudyDays.value = activeDayKeys.size
-  coreStats.value[0].value = String(overview.activeKnowledgeBlocks ?? 0)
-  coreStats.value[1].value = String(overview.activeTasks ?? 0)
-  coreStats.value[2].value = `${((overview.focusSeconds ?? 0) / 3600).toFixed(1)}h`
-  coreStats.value[3].value = String(overview.focusCompletedCount ?? 0)
-  coreStats.value[4].value = String(weekly.days.reduce((sum, day) => sum + day.createdKnowledgeCount, 0))
-}
-
-let statsLoadGeneration = 0
-
-const loadLocalSubjectDistribution = async (generation: symbol, requestGen: number) => {
-  try {
-    await knowledgeStore.loadLocalBlocks()
-  } catch {
-    // Keep going so subject headers still appear if blocks cache is empty.
-  }
-  if (subjectStore.subjects.length === 0) {
-    try {
-      await subjectStore.loadSubjects()
-    } catch {
-      // Ignore offline subject list refresh errors.
-    }
-  }
-  if (generation !== authStore.loginGeneration || requestGen !== statsLoadGeneration) return
-
-  const blocks = knowledgeStore.recentBlocks || []
-  const blockCountBySubject = new Map<string, number>()
-  for (const b of blocks) {
-    if (b.deletedAt) continue
-    if (b.subjectId) {
-      blockCountBySubject.set(b.subjectId, (blockCountBySubject.get(b.subjectId) || 0) + 1)
-    } else if (b.subject) {
-      blockCountBySubject.set(b.subject, (blockCountBySubject.get(b.subject) || 0) + 1)
-    }
-  }
-
-  if (subjectStore.subjects.length === 0) {
-    subjects.value = []
-    return
-  }
-
-  const colors = ['#6B7B5C', '#C49A6C', '#6B8290', '#8A7B96', '#94A684']
-  const subjectList = subjectStore.subjects
-    .map((subj) => ({
-      id: subj.id,
-      name: subj.name,
-      count: blockCountBySubject.get(subj.id) ?? blockCountBySubject.get(subj.name) ?? 0,
-    }))
-    .sort((a, b) => b.count - a.count)
-    .slice(0, 5)
-  const maxCount = Math.max(...subjectList.map((s) => s.count), 1)
-
-  subjects.value = subjectList.map((subj, idx) => ({
-    id: subj.id,
-    name: subj.name,
-    color: colors[idx % colors.length],
-    count: subj.count,
-    pct: subj.count > 0 ? Math.max(10, Math.round((subj.count * 100) / maxCount)) : 0,
-  }))
-}
-
-const loadStats = async () => {
-  const generation = authStore.loginGeneration
-  const requestGen = ++statsLoadGeneration
-  statsError.value = null
-
-  const localDistributionPromise = loadLocalSubjectDistribution(generation, requestGen)
-  try {
-    await statsStore.loadDashboard()
-    if (generation !== authStore.loginGeneration || requestGen !== statsLoadGeneration) return
-    hasLoadedDashboardStats.value = true
-    applyDashboardCoreStats()
-  } catch (error: unknown) {
-    if (
-      generation !== authStore.loginGeneration
-      || requestGen !== statsLoadGeneration
-      || error instanceof SyncScopeChangedError
-    ) {
-      return
-    }
-    statsError.value = extractErrorDetail(error, t(profileMessages.statsLoadFailed))
-    applyDashboardCoreStats()
-  }
-  await localDistributionPromise
-}
-
-// === Settings ===
-type ToggleSetting = { id: 'dark' | 'compact' | 'auto_sync' | 'auto_overview'; label: Message; type: 'toggle'; value: boolean }
-type SettingItem = (ToggleSetting | { id: 'lang' | 'font_size' | 'sync_status'; label: Message; type: 'select' | 'status' }) & { icon: Icon }
-
-const settingGroups = reactive<{ id: string; title: Message; icon: Icon; items: SettingItem[] }[]>([
-  {
-    id: 'display',
-    title: profileMessages.display,
-    icon: IconDeviceDesktop,
-    items: [
-      { id: 'dark', label: profileMessages.darkMode, icon: IconMoon, type: 'toggle', get value() { return settingsStore.isDark } },
-      { id: 'compact', label: profileMessages.compactLayout, icon: IconLayoutRows, type: 'toggle', get value() { return settingsStore.compactLayout } },
-      { id: 'lang', label: profileMessages.interfaceLanguage, icon: IconLanguage, type: 'select' },
-      { id: 'font_size', label: profileMessages.baseFontSize, icon: IconTextSize, type: 'select' },
-    ],
-  },
-  {
-    id: 'sync',
-    title: profileMessages.syncAndData,
-    icon: IconCloud,
-    items: [
-      { id: 'sync_status', label: profileMessages.syncStatus, icon: IconActivity, type: 'status' },
-      { id: 'auto_sync', label: profileMessages.autoSync, icon: IconRefresh, type: 'toggle', get value() { return autoSyncEnabled.value } },
-    ],
-  },
-])
-
-const syncButtonMessage = shallowRef(profileMessages.syncNow)
-let syncFeedbackTimer: ReturnType<typeof setTimeout> | undefined
 let isComponentMounted = true
+
+type ToggleSetting = { id: 'auto_overview'; label: Message; type: 'toggle'; value: boolean }
 
 const autoOverviewSetting = reactive({
   id: 'auto_overview',
@@ -1499,16 +724,7 @@ const autoOverviewSetting = reactive({
 } satisfies ToggleSetting)
 
 const handleToggle = (item: ToggleSetting) => {
-  if (item.id === 'dark') {
-    settingsStore.toggleDark()
-    return
-  }
-  if (item.id === 'compact') {
-    settingsStore.compactLayout = !settingsStore.compactLayout
-    return
-  }
   const enabled = !item.value
-  if (item.id === 'auto_sync') setAutoSyncEnabled(enabled)
   if (item.id === 'auto_overview') setAutoOverviewEnabled(enabled)
   ElNotification({
     title: t(profileMessages.settingsUpdated),
@@ -1516,209 +732,6 @@ const handleToggle = (item: ToggleSetting) => {
     type: 'success',
     duration: 2000,
   })
-}
-
-const handleSyncNow = async () => {
-  if (syncStore.isSyncing || syncButtonMessage.value === profileMessages.syncingButton) return
-  const generation = authStore.loginGeneration
-  clearTimeout(syncFeedbackTimer)
-  syncButtonMessage.value = profileMessages.syncingButton
-  try {
-    await syncStore.flushNow()
-    if (authStore.loginGeneration !== generation) return
-    const assetUploadStatus = await syncStore.getUnfinishedAssetUploadStatus()
-    await loadStats()
-    if (authStore.loginGeneration !== generation) return
-    if (assetUploadStatus) {
-      const failed = assetUploadStatus === 'failed'
-      syncButtonMessage.value = failed ? profileMessages.syncFailedButton : profileMessages.pendingAssetUpload
-      ElNotification({
-        title: t(failed ? profileMessages.failedAssetUpload : profileMessages.pendingAssetUpload),
-        message: t(failed ? profileMessages.failedAssetDescription : profileMessages.pendingAssetDescription),
-        type: failed ? 'error' : 'warning',
-        duration: 3000,
-      })
-      return
-    }
-    if (hasPendingFocusSessions.value) {
-      syncButtonMessage.value = profileMessages.pendingRecordsButton
-      ElNotification({ title: t(profileMessages.pendingFocusUpload), message: t(profileMessages.pendingFocusDescription), type: 'warning', duration: 3000 })
-      return
-    }
-    if (syncStore.lastSyncError) {
-      syncButtonMessage.value = profileMessages.syncFailedButton
-      ElNotification({ title: t(profileMessages.syncFailed), message: syncStore.lastSyncError, type: 'error', duration: 3000 })
-      return
-    }
-    syncButtonMessage.value = profileMessages.syncSucceededButton
-    ElNotification({ title: t(profileMessages.syncCompleted), message: t(profileMessages.syncCompletedDescription), type: 'success', duration: 3000 })
-  } catch (e: unknown) {
-    if (authStore.loginGeneration !== generation || e instanceof SyncScopeChangedError) return
-    syncButtonMessage.value = profileMessages.syncFailedButton
-    const isOffline = e instanceof SyncOfflineError
-      || (typeof navigator !== 'undefined' && navigator.onLine === false && isOfflineTransportFailure(e))
-    const message = isOffline ? profileMessages.syncOfflineDescription : profileMessages.syncFailedDescription
-    ElNotification({ title: t(profileMessages.syncFailed), message: t(message), type: 'error', duration: 3000 })
-  } finally {
-    if (isComponentMounted && authStore.loginGeneration === generation) {
-      syncFeedbackTimer = setTimeout(() => {
-        if (isComponentMounted && authStore.loginGeneration === generation) {
-          syncButtonMessage.value = profileMessages.syncNow
-        }
-      }, 2500)
-    }
-  }
-}
-
-const isLoggingOut = ref(false)
-
-const handleLogout = async () => {
-  if (isLoggingOut.value) return
-  const generation = authStore.loginGeneration
-  isLoggingOut.value = true
-  try {
-    try {
-      const action = await ElMessageBox.confirm(t(profileMessages.confirmSignOut), t(profileMessages.signOut), {
-        confirmButtonText: t(profileMessages.confirmExit),
-        cancelButtonText: t(profileMessages.cancel),
-        type: 'warning',
-      })
-      if (action !== 'confirm') return
-    } catch (error) {
-      if (error !== 'cancel' && error !== 'close') {
-        console.warn('[Profile] ElMessageBox confirm exception, aborting logout:', error)
-      }
-      return
-    }
-    if (authStore.loginGeneration !== generation) return
-
-    try {
-      await authStore.logout()
-      if (authStore.isAuthenticated) return
-      ElNotification({ title: t(profileMessages.signedOut), message: t(profileMessages.seeYouAgain), type: 'success', duration: 2000 })
-    } catch (error) {
-      if (error instanceof SyncScopeChangedError || authStore.isAuthenticated) return
-      console.warn('[Profile] authStore.logout error, local session cleared:', error)
-      ElNotification({ title: t(profileMessages.signOutError), message: t(profileMessages.signOutErrorDescription), type: 'warning', duration: 3000 })
-    }
-    await router.push('/login').catch(() => {
-      if (!authStore.isAuthenticated && typeof window !== 'undefined' && window.location.pathname !== '/login') {
-        window.location.assign('/login')
-      }
-    })
-  } finally {
-    if (authStore.loginGeneration === generation) {
-      isLoggingOut.value = false
-    }
-  }
-}
-
-const isResettingOffline = ref(false)
-const isDeletingAccount = ref(false)
-
-const handleResetOfflineData = async () => {
-  if (isResettingOffline.value) return
-  const generation = authStore.loginGeneration
-  isResettingOffline.value = true
-  try {
-    try {
-      await ElMessageBox.confirm(
-        t(profileMessages.confirmLocalReset),
-        t(profileMessages.clearOfflineData),
-        {
-          confirmButtonText: t(profileMessages.resetOfflineAction),
-          cancelButtonText: t(profileMessages.cancel),
-          type: 'warning',
-        },
-      )
-    } catch {
-      return
-    }
-    if (authStore.loginGeneration !== generation) return
-
-    await syncStore.resetOfflineData()
-    if (authStore.loginGeneration !== generation) return
-    ElNotification({
-      title: t(profileMessages.offlineDataReset),
-      message: t(profileMessages.offlineDataResync),
-      type: 'warning',
-      duration: 4000,
-    })
-    await loadStats()
-  } catch (error: unknown) {
-    if (authStore.loginGeneration !== generation || error instanceof SyncScopeChangedError) return
-    await loadStats().catch(() => undefined)
-    if (authStore.loginGeneration !== generation) return
-    ElNotification({
-      title: t(profileMessages.resetFailed),
-      message: extractErrorDetail(error, t(profileMessages.offlineResetRetry)),
-      type: 'error',
-      duration: 4000,
-    })
-  } finally {
-    if (authStore.loginGeneration === generation) {
-      isResettingOffline.value = false
-    }
-  }
-}
-
-const handleDeleteAccount = async () => {
-  if (isDeletingAccount.value) return
-  const generation = authStore.loginGeneration
-  let inputPwd = ''
-  let deleted = false
-  isDeletingAccount.value = true
-  try {
-    try {
-      const result = await ElMessageBox.prompt(
-        t(profileMessages.confirmAccountClose),
-        t(profileMessages.accountCloseTitle),
-        {
-          confirmButtonText: t(profileMessages.confirmClose),
-          cancelButtonText: t(profileMessages.cancel),
-          type: 'warning',
-          inputType: 'password',
-          inputPlaceholder: t(profileMessages.accountPasswordPlaceholder),
-          inputValidator: (value: string) => Boolean(value.trim()) || t(profileMessages.passwordRequired),
-        },
-      )
-      inputPwd = result.value
-    } catch {
-      return
-    }
-    if (authStore.loginGeneration !== generation || !inputPwd.trim()) return
-
-    const res = await authStore.deleteAccount({ password: inputPwd })
-    if (authStore.loginGeneration !== generation) return
-    deleted = true
-    authStore.clearSession()
-    ElNotification({
-      title: t(profileMessages.accountCloseAccepted),
-      message: t(profileMessages.accountCloseRequest, { id: res.id ? String(res.id).slice(0, 8) : t(profileMessages.referenceGenerated) }),
-      type: 'warning',
-      duration: 6000,
-    })
-  } catch (apiErr: unknown) {
-    if (authStore.loginGeneration !== generation || apiErr instanceof SyncScopeChangedError) return
-    ElNotification({
-      title: t(profileMessages.accountCloseFailed),
-      message: extractErrorDetail(apiErr, t(profileMessages.accountCloseFailedDescription)),
-      type: 'error',
-      duration: 4000,
-    })
-  } finally {
-    if (authStore.loginGeneration === generation) {
-      isDeletingAccount.value = false
-    }
-  }
-
-  if (deleted && !authStore.isAuthenticated) {
-    await router.push('/login').catch(() => {
-      if (!authStore.isAuthenticated && typeof window !== 'undefined' && window.location.pathname !== '/login') {
-        window.location.assign('/login')
-      }
-    })
-  }
 }
 
 // === AI Usage Guard B Logic ===
@@ -1758,20 +771,7 @@ const fetchAiUsage = async () => {
 
 watch(() => authStore.loginGeneration, () => {
   loginGenerationSeq += 1
-  sessionsLoadGeneration += 1
-  statsLoadGeneration += 1
   aiSettingsLoadGeneration += 1
-  sessions.value = []
-  sessionsError.value = null
-  sessionsLoading.value = false
-  revokingSessionIds.value = new Set()
-  isLoggingOut.value = false
-  isAvatarBusy.value = false
-  isResettingOffline.value = false
-  isDeletingAccount.value = false
-  pwdError.value = ''
-  pwdSubmitting.value = false
-  showPasswordModal.value = false
   aiSettingsList.value = []
   aiSettingsLoadError.value = null
   aiSettingsInitializing.value = Boolean(authStore.token)
@@ -1785,91 +785,35 @@ watch(() => authStore.loginGeneration, () => {
   detectedModels.value = []
   detectingModels.value = false
   testingConnection.value = false
-  resetCoreStats()
   currentUsageRequestGeneration = nextRequestGeneration()
   aiUsage.value = null
   aiUsageError.value = ''
   loadingAiUsage.value = false
-  clearTimeout(syncFeedbackTimer)
-  syncButtonMessage.value = profileMessages.syncNow
 }, { flush: 'sync' })
 
 watch(() => authStore.loginGeneration, () => {
   if (!isComponentMounted || !authStore.token) return
   void fetchAiUsage()
   void loadAiSettings()
-  void loadSessions()
-  void loadStats()
 })
-
-watch(() => pomodoroStore.syncRevision, (revision, previous) => {
-  if (revision > previous) void loadStats()
-})
-
-watch(
-  [
-    () => statsStore.overview.focusSeconds,
-    () => statsStore.overview.focusCompletedCount,
-    () => statsStore.weekly.days,
-  ],
-  () => {
-    if (!hasLoadedDashboardStats.value) {
-      return
-    }
-    applyDashboardCoreStats()
-  },
-)
-
-watch(() => pomodoroStore.localSessions?.length ?? 0, () => {
-  if (hasLoadedDashboardStats.value) void loadStats()
-})
-
-const handleOnlineStatusChange = () => {
-  isNetworkOnline.value = typeof navigator !== 'undefined' ? navigator.onLine : true
-}
-
-const handleWindowPointerDown = (event: MouseEvent) => {
-  if (!showLangMenu.value) return
-  const target = event.target as Node | null
-  if (langDropdownRef.value && target && langDropdownRef.value.contains(target)) return
-  showLangMenu.value = false
-}
-
-const handleWindowKeydown = (event: KeyboardEvent) => {
-  if (event.isComposing || event.keyCode === 229 || hasOpenModals() || hasVisibleExternalOverlay()) return
-  if (event.key === 'Escape' && showLangMenu.value) {
-    showLangMenu.value = false
-  }
-}
 
 onMounted(async () => {
-  window.addEventListener('online', handleOnlineStatusChange)
-  window.addEventListener('offline', handleOnlineStatusChange)
-  window.addEventListener('mousedown', handleWindowPointerDown)
-  window.addEventListener('keydown', handleWindowKeydown)
-
   void loadAiSettings()
   if (authStore.token) {
     void fetchAiUsage()
   }
   void pomodoroStore.initialize().then(() => {
-    if (hasPendingFocusSessions.value) syncStore.requestBackgroundSync('write', ['focus'])
+    if (pomodoroStore.pendingSessions.length > 0) syncStore.requestBackgroundSync('write', ['focus'])
   }).catch((error) => console.error('Failed to initialize focus sessions:', error))
 
   await Promise.all([
     authStore.fetchMe().catch(() => undefined).then(() => loadAvatar()),
     loadStats(),
-    loadSessions(),
   ])
 })
 
 onUnmounted(() => {
   isComponentMounted = false
-  clearTimeout(syncFeedbackTimer)
-  window.removeEventListener('online', handleOnlineStatusChange)
-  window.removeEventListener('offline', handleOnlineStatusChange)
-  window.removeEventListener('mousedown', handleWindowPointerDown)
-  window.removeEventListener('keydown', handleWindowKeydown)
 })
 </script>
 
@@ -1996,557 +940,6 @@ html.dark .profile-studio {
   box-sizing: border-box;
 }
 
-.user-profile-card {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  padding: 2px 2px 6px;
-  background: transparent;
-  border: none;
-  border-radius: 0;
-}
-
-.avatar-wrap {
-  position: relative;
-  width: 54px;
-  height: 54px;
-  padding: 0;
-  border: none;
-  background: transparent;
-  flex-shrink: 0;
-  cursor: pointer;
-  border-radius: 50%;
-  box-shadow: 0 0 0 2px var(--color-primary-light);
-  transition: box-shadow 0.16s ease, opacity 0.16s ease;
-}
-
-.avatar-wrap:hover:not(:disabled) {
-  box-shadow: 0 0 0 3px var(--olive-accent);
-}
-
-.avatar-wrap:disabled {
-  opacity: 0.6;
-  cursor: wait;
-}
-
-.user-avatar-img {
-  width: 54px;
-  height: 54px;
-  border-radius: 50%;
-  object-fit: cover;
-  display: block;
-}
-
-.user-avatar {
-  width: 54px;
-  height: 54px;
-  border-radius: 50%;
-  background: var(--olive-solid-bg);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: calc(20px + var(--ui-font-size-adjustment, 0px));
-  font-weight: 600;
-  color: #FFFFFF;
-}
-
-.avatar-hover-overlay {
-  position: absolute;
-  inset: 0;
-  border-radius: 50%;
-  background: rgba(17, 17, 15, 0.48);
-  color: #FFFFFF;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  opacity: 0;
-  transition: opacity 0.16s ease;
-  pointer-events: none;
-}
-
-.avatar-wrap:hover:not(:disabled) .avatar-hover-overlay,
-.avatar-wrap:focus-visible .avatar-hover-overlay {
-  opacity: 1;
-}
-
-.user-profile-meta {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.user-name {
-  margin: 0;
-  font-size: calc(22px + var(--ui-font-size-adjustment, 0px));
-  font-weight: 600;
-  color: var(--ink-primary);
-  letter-spacing: 0.015em;
-  line-height: 1.2;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.user-badges {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
-.user-streak-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  background: var(--due-tint);
-  border: none;
-  padding: 3px 10px;
-  border-radius: 999px;
-  font-size: calc(11.5px + var(--ui-font-size-adjustment, 0px));
-  color: var(--due-accent);
-  font-weight: 500;
-}
-
-.streak-icon {
-  color: var(--due-accent);
-}
-
-.left-section-card {
-  background: var(--surface-card);
-  border: 1px solid var(--card-border-subtle);
-  border-radius: 14px;
-  box-shadow: var(--card-shadow-minimal);
-  padding: calc(18px - var(--card-padding-reduction, 0px)) calc(20px - var(--card-padding-reduction, 0px));
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
-.left-card-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.left-card-title {
-  margin: 0;
-  font-size: calc(14px + var(--ui-font-size-adjustment, 0px));
-  font-weight: 600;
-  color: var(--ink-primary);
-}
-
-.icon-action-btn {
-  width: 28px;
-  height: 28px;
-  padding: 0;
-  border-radius: 7px;
-  border: none;
-  background: transparent;
-  color: var(--ink-muted);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  flex-shrink: 0;
-  transition: background-color 0.14s ease, color 0.14s ease, opacity 0.14s ease;
-}
-
-.icon-action-btn:hover:not(:disabled) {
-  background: var(--surface-subtle);
-  color: var(--ink-primary);
-}
-
-.icon-action-btn:disabled {
-  opacity: 0.45;
-  cursor: default;
-}
-
-.is-spinning {
-  animation: profile-spin 0.85s linear infinite;
-}
-
-@keyframes profile-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-.inline-error-banner {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 8px 12px;
-  border-radius: 10px;
-  background: var(--danger-tint);
-  border: 1px solid var(--danger-ring);
-  color: var(--danger-accent);
-  font-size: calc(12px + var(--ui-font-size-adjustment, 0px));
-}
-
-.inline-error-text {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-.inline-retry-btn {
-  padding: 3px 9px;
-  border-radius: 6px;
-  border: 1px solid var(--danger-ring);
-  background: transparent;
-  color: var(--danger-accent);
-  font-size: calc(11.5px + var(--ui-font-size-adjustment, 0px));
-  font-weight: 600;
-  font-family: inherit;
-  cursor: pointer;
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-
-.inline-retry-btn:hover:not(:disabled) {
-  background: var(--danger-tint);
-}
-
-.stats-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-}
-
-.stat-cell {
-  background: var(--surface-subtle);
-  border: none;
-  border-radius: 10px;
-  padding: 11px 13px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  min-width: 0;
-}
-
-.stat-cell:last-child:nth-child(odd) {
-  grid-column: 1 / -1;
-  flex-direction: row;
-  align-items: center;
-  justify-content: space-between;
-  padding: 10px 14px;
-}
-
-.stat-top {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-
-.stat-icon-wrap {
-  width: auto;
-  height: auto;
-  border-radius: 0;
-  background: transparent;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--olive-accent);
-  flex-shrink: 0;
-}
-
-.stat-icon {
-  color: var(--olive-accent);
-}
-
-.stat-label {
-  font-size: calc(12px + var(--ui-font-size-adjustment, 0px));
-  font-weight: 500;
-  color: var(--ink-muted);
-}
-
-.stat-value {
-  font-size: calc(20px + var(--ui-font-size-adjustment, 0px));
-  font-weight: 650;
-  color: var(--ink-primary);
-  line-height: 1.1;
-  letter-spacing: -0.015em;
-  font-variant-numeric: tabular-nums;
-}
-
-.stat-value.accent {
-  color: var(--accent-text-emphasis);
-}
-
-.no-data-hint {
-  font-size: calc(12px + var(--ui-font-size-adjustment, 0px));
-  color: var(--ink-muted);
-  text-align: center;
-  padding: 10px 0;
-}
-
-.subject-list {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.subject-row {
-  display: grid;
-  grid-template-columns: 8px minmax(88px, 118px) minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 10px;
-}
-
-.subject-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-}
-
-.subject-name {
-  width: auto;
-  min-width: 0;
-  font-size: calc(12.5px + var(--ui-font-size-adjustment, 0px));
-  font-weight: 500;
-  color: var(--ink-secondary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.subject-bar-bg {
-  width: 100%;
-  height: 5px;
-  background: var(--bar-track);
-  border-radius: 999px;
-  overflow: hidden;
-}
-
-.subject-bar-fill {
-  height: 100%;
-  border-radius: 999px;
-  transition: width 0.35s ease;
-}
-
-.subject-count-badge {
-  font-size: calc(12px + var(--ui-font-size-adjustment, 0px));
-  font-weight: 600;
-  color: var(--ink-primary);
-  min-width: 40px;
-  text-align: right;
-  white-space: nowrap;
-  font-variant-numeric: tabular-nums;
-}
-
-/* Account & Security */
-.account-card-title {
-  margin: 0;
-  padding-bottom: 10px;
-  border-bottom: 1px solid var(--hairline-divider);
-  font-size: calc(14px + var(--ui-font-size-adjustment, 0px));
-  font-weight: 600;
-  color: var(--ink-primary);
-}
-
-.account-section-title {
-  margin: 0;
-  color: var(--ink-primary);
-  font-size: calc(13px + var(--ui-font-size-adjustment, 0px));
-  font-weight: 600;
-}
-
-.account-sessions,
-.danger-zone {
-  border-top: 1px solid var(--hairline-divider);
-  padding-top: 12px;
-}
-
-.account-section-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 6px;
-}
-
-.section-header-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.account-section-title .setting-icon {
-  color: var(--olive-accent);
-}
-
-.account-section-body {
-  margin-left: 0;
-}
-
-.account-detail {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 10px;
-  min-height: 38px;
-  padding-block: 6px;
-  font-size: calc(12.5px + var(--ui-font-size-adjustment, 0px));
-}
-
-.account-detail + .account-detail {
-  border-top: 1px solid var(--hairline-divider);
-}
-
-.cell-label {
-  min-width: 4.8em;
-  flex-shrink: 0;
-  font-weight: 500;
-  color: var(--ink-secondary);
-}
-
-.cell-val,
-.cell-sub {
-  flex: 1 1 80px;
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-.cell-val {
-  color: var(--ink-primary);
-  font-weight: 500;
-}
-
-.cell-sub {
-  color: var(--ink-muted);
-}
-
-.mini-avatar {
-  width: 26px;
-  height: 26px;
-  border-radius: 50%;
-  background: var(--olive-solid-bg);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  overflow: hidden;
-  font-weight: 600;
-  color: #FFFFFF;
-  font-size: 12px;
-  flex: 0 0 26px;
-}
-
-.mini-avatar-img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-}
-
-.cell-actions {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-left: auto;
-}
-
-.account-detail > .cell-btn {
-  margin-left: auto;
-}
-
-.cell-btn {
-  padding: 4px 11px;
-  border-radius: 8px;
-  font-size: calc(11.5px + var(--ui-font-size-adjustment, 0px));
-  font-weight: 500;
-  border: 1px solid var(--card-border-subtle);
-  background: var(--surface-subtle);
-  color: var(--ink-secondary);
-  cursor: pointer;
-  font-family: inherit;
-  flex-shrink: 0;
-  white-space: nowrap;
-  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
-}
-
-.cell-btn:hover:not(:disabled) {
-  border-color: var(--olive-accent);
-  background: var(--surface-card);
-  color: var(--accent-text-emphasis);
-}
-
-.cell-btn:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
-
-.cell-btn.danger {
-  border-color: var(--danger-ring);
-  background: transparent;
-  color: var(--danger-accent);
-}
-
-.cell-btn.danger:hover:not(:disabled) {
-  background: var(--danger-tint);
-  border-color: var(--danger-accent);
-  color: var(--danger-accent);
-}
-
-.session-empty {
-  margin: 4px 0 2px;
-  font-size: calc(12px + var(--ui-font-size-adjustment, 0px));
-  color: var(--ink-muted);
-  overflow-wrap: anywhere;
-}
-
-.session-error-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.session-error {
-  color: var(--danger-accent);
-}
-
-.account-operation {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding-block: 8px;
-}
-
-.account-operation + .account-operation {
-  border-top: 1px solid var(--hairline-divider);
-}
-
-.account-operation .row-label,
-.account-operation .row-desc {
-  overflow-wrap: anywhere;
-}
-
-.account-operation .row-label {
-  font-size: calc(12.5px + var(--ui-font-size-adjustment, 0px));
-}
-
-.session-title-line {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 2px 8px;
-  min-width: 0;
-}
-
-.session-current-pill {
-  font-size: 11px;
-  font-weight: 600;
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: var(--color-primary-light);
-  border: none;
-  color: var(--accent-text-emphasis);
-}
-
 /* ===== Right Column: Personal Settings Cards ===== */
 .studio-right {
   min-width: 0;
@@ -2575,281 +968,8 @@ html.dark .profile-studio {
   line-height: 1.2;
 }
 
-/* Settings Groups & Rows */
-.settings-group {
-  background: var(--surface-card);
-  border: 1px solid var(--card-border-subtle);
-  border-radius: 14px;
-  box-shadow: var(--card-shadow-minimal);
-  padding: calc(18px - var(--card-padding-reduction, 0px)) calc(22px - var(--card-padding-reduction, 0px));
-  overflow: visible;
-}
-
-.group-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 0 0 12px;
-  border-bottom: 1px solid var(--hairline-divider);
-  background: transparent;
-  border-radius: 0;
-}
-
-.group-title {
-  margin: 0;
-  font-size: calc(14px + var(--ui-font-size-adjustment, 0px));
-  font-weight: 600;
-  color: var(--ink-primary);
-}
-
-.group-items {
-  padding: 2px 0 0;
-}
-
-.settings-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: calc(13px - var(--card-padding-reduction, 0px)) 0;
-  border-bottom: 1px solid var(--hairline-divider);
-  gap: 16px;
-  min-height: 50px;
-  box-sizing: border-box;
-}
-
-.settings-row:last-child {
-  border-bottom: none;
-  padding-bottom: 2px;
-}
-
-.row-info {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  flex: 1;
-  min-width: 0;
-}
-
-.row-label {
-  font-size: calc(13.5px + var(--ui-font-size-adjustment, 0px));
-  font-weight: 500;
-  color: var(--ink-primary);
-}
-
-.row-desc {
-  font-size: calc(12px + var(--ui-font-size-adjustment, 0px));
-  color: var(--ink-muted);
-  line-height: 1.45;
-}
-
-.setting-label-with-icon {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.setting-icon {
-  width: 16px;
-  height: 16px;
-  flex-shrink: 0;
-  color: var(--ink-muted);
-  stroke-width: 1.85;
-}
-
-.group-header .setting-icon {
-  color: var(--olive-accent);
-}
-
 .setting-label-with-icon + .row-desc {
   margin-left: 24px;
-}
-
-.row-control {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  flex-shrink: 0;
-}
-
-.sync-status-controls {
-  gap: 10px;
-  min-width: 0;
-  flex-shrink: 1;
-  flex-wrap: wrap;
-}
-
-.sync-status-controls .status-pill-badge {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-/* Toggle Switch */
-.toggle-btn {
-  width: 44px;
-  height: 24px;
-  border-radius: 999px;
-  background: var(--track-off);
-  border: none;
-  cursor: pointer;
-  position: relative;
-  transition: background-color 0.2s ease;
-  flex-shrink: 0;
-  padding: 0;
-}
-
-.toggle-btn.is-on {
-  background: var(--olive-solid-bg);
-}
-
-.toggle-knob {
-  position: absolute;
-  top: 3px;
-  left: 3px;
-  width: 18px;
-  height: 18px;
-  border-radius: 50%;
-  background: #FFFFFF;
-  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
-}
-
-.toggle-btn.is-on .toggle-knob {
-  transform: translateX(20px);
-}
-
-/* Custom Language Dropdown */
-.custom-select-wrap {
-  position: relative;
-}
-
-.custom-select-trigger {
-  height: 34px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  min-width: 136px;
-  padding: 0 10px 0 12px;
-  border-radius: 9px;
-  border: 1px solid var(--card-border-subtle);
-  background: var(--surface-subtle);
-  color: var(--ink-primary);
-  font-family: inherit;
-  font-size: calc(12.5px + var(--ui-font-size-adjustment, 0px));
-  font-weight: 500;
-  cursor: pointer;
-  transition: border-color 0.15s ease, background-color 0.15s ease;
-}
-
-.custom-select-trigger:hover {
-  border-color: var(--olive-accent);
-  background: var(--surface-card);
-}
-
-.select-chevron {
-  color: var(--ink-muted);
-  transition: transform 0.16s ease;
-}
-
-.select-chevron.is-open {
-  transform: rotate(180deg);
-}
-
-.custom-select-menu {
-  position: absolute;
-  top: calc(100% + 6px);
-  right: 0;
-  z-index: 60;
-  min-width: 152px;
-  padding: 6px;
-  border-radius: 12px;
-  background: var(--surface-card);
-  border: 1px solid var(--card-border-subtle);
-  box-shadow: var(--card-shadow-popover);
-}
-
-html.dark .custom-select-menu {
-  background: #2A2926;
-  border-color: rgba(255, 255, 255, 0.11);
-}
-
-.custom-select-option {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 7px 10px;
-  border: none;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--ink-primary);
-  font-family: inherit;
-  font-size: calc(12.5px + var(--ui-font-size-adjustment, 0px));
-  font-weight: 500;
-  text-align: left;
-  cursor: pointer;
-  transition: background-color 0.12s ease, color 0.12s ease;
-}
-
-.custom-select-option:hover {
-  background: var(--surface-subtle);
-}
-
-.custom-select-option.is-active {
-  background: var(--color-primary-light);
-  color: var(--accent-text-emphasis);
-  font-weight: 600;
-}
-
-/* Segmented Control (Font size) */
-.segmented-control {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 3px;
-  border-radius: 10px;
-  background: var(--surface-subtle);
-  border: none;
-}
-
-html.dark .segmented-control {
-  background: rgba(0, 0, 0, 0.24);
-}
-
-.segmented-btn {
-  height: 28px;
-  padding: 0 11px;
-  border: none;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--ink-secondary);
-  font-family: inherit;
-  font-size: calc(12px + var(--ui-font-size-adjustment, 0px));
-  font-weight: 500;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: background-color 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
-}
-
-.segmented-btn:hover:not(:disabled) {
-  color: var(--ink-primary);
-}
-
-.segmented-btn.is-active {
-  background: var(--surface-card);
-  color: var(--accent-text-emphasis);
-  font-weight: 600;
-  box-shadow: var(--card-shadow-minimal);
-}
-
-html.dark .segmented-btn.is-active {
-  background: #2E2D2A;
-}
-
-.segmented-btn:disabled {
-  opacity: 0.5;
-  cursor: default;
 }
 
 /* Inputs & Action Buttons */
@@ -2883,106 +1003,6 @@ html.dark .segmented-btn.is-active {
 .settings-input:disabled {
   opacity: 0.55;
   cursor: default;
-}
-
-.action-btn {
-  height: 34px;
-  padding: 0 14px;
-  border-radius: 9px;
-  font-size: calc(12.5px + var(--ui-font-size-adjustment, 0px));
-  font-weight: 500;
-  cursor: pointer;
-  border: 1px solid var(--card-border-subtle);
-  background: var(--surface-subtle);
-  color: var(--ink-primary);
-  font-family: inherit;
-  white-space: nowrap;
-  flex-shrink: 0;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, opacity 0.15s ease;
-}
-
-.action-btn:hover:not(:disabled) {
-  border-color: var(--olive-accent);
-  background: var(--surface-card);
-  color: var(--accent-text-emphasis);
-}
-
-.action-btn:disabled {
-  opacity: 0.48;
-  cursor: default;
-}
-
-.action-btn.primary {
-  background: var(--olive-solid-bg);
-  border-color: transparent;
-  color: #FFFFFF;
-}
-
-.action-btn.primary:hover:not(:disabled) {
-  background: var(--olive-solid-hover);
-  border-color: transparent;
-  color: #FFFFFF;
-}
-
-/* Status Pill */
-.status-pill-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  padding: 5px 12px;
-  border-radius: 999px;
-  background: var(--color-primary-light);
-  border: none;
-  font-size: calc(12px + var(--ui-font-size-adjustment, 0px));
-  color: var(--accent-text-emphasis);
-  font-weight: 500;
-}
-
-.status-dot-indicator {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--olive-accent);
-  flex-shrink: 0;
-}
-
-.status-pill-badge.is-ready {
-  background: var(--color-primary-light);
-  color: var(--accent-text-emphasis);
-}
-
-.status-pill-badge.is-ready .status-dot-indicator {
-  background: var(--olive-accent);
-}
-
-.status-pill-badge.is-warning {
-  background: var(--due-tint);
-  color: var(--due-accent);
-}
-
-.status-pill-badge.is-warning .status-dot-indicator {
-  background: var(--due-accent);
-}
-
-.status-pill-badge.is-error {
-  background: var(--danger-tint);
-  color: var(--danger-accent);
-}
-
-.status-pill-badge.is-error .status-dot-indicator {
-  background: var(--danger-accent);
-}
-
-.status-pill-badge.is-offline {
-  background: var(--surface-subtle);
-  color: var(--ink-secondary);
-}
-
-.status-pill-badge.is-offline .status-dot-indicator {
-  background: var(--ink-secondary);
 }
 
 /* ===== AI Settings & Usage ===== */
@@ -3315,16 +1335,7 @@ html.dark .segmented-btn.is-active {
   color: var(--accent-text-emphasis);
 }
 
-/* Focus rings across all interactive controls */
-.avatar-wrap:focus-visible,
-.icon-action-btn:focus-visible,
-.inline-retry-btn:focus-visible,
-.cell-btn:focus-visible,
-.toggle-btn:focus-visible,
-.custom-select-trigger:focus-visible,
-.custom-select-option:focus-visible,
-.segmented-btn:focus-visible,
-.action-btn:focus-visible,
+/* Focus rings across AI interactive controls */
 .model-chip:focus-visible,
 .eye-toggle-btn:focus-visible {
   outline: 2px solid var(--olive-accent);
@@ -3340,10 +1351,6 @@ html.dark .segmented-btn.is-active {
   .profile-shell {
     grid-template-columns: minmax(310px, 356px) minmax(0, 1fr);
     gap: calc(22px - var(--layout-gap-reduction, 0px));
-  }
-
-  .settings-row {
-    flex-wrap: wrap;
   }
 
   .byok-field-row {

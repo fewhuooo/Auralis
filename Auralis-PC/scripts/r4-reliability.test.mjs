@@ -58,9 +58,10 @@ test('refreshes once and retries an SSE request with the same logical stream', a
 })
 
 test('keeps BYOK credentials out of browser request headers and browser storage', async () => {
-  const [requestSource, profileSource] = await Promise.all([
+  const [requestSource, profileSource, accountSecuritySource] = await Promise.all([
     readFile(new URL('../src/api/request.ts', import.meta.url), 'utf8'),
     readFile(new URL('../src/views/Profile/index.vue', import.meta.url), 'utf8'),
+    readFile(new URL('../src/views/Profile/components/ProfileAccountSecurityCard.vue', import.meta.url), 'utf8'),
   ])
 
   assert.doesNotMatch(requestSource, /X-User-(Api-Key|Base-Url)|auralis_custom_api_key/i)
@@ -77,7 +78,7 @@ test('keeps BYOK credentials out of browser request headers and browser storage'
   assert.match(aiGroup, /t\(profileMessages\.aiUsage\)/)
   assert.match(aiGroup, /t\(profileMessages\.modelsAndServices\)/)
   assert.match(aiGroup, /@click="handleSaveAiSettings"/)
-  assert.equal([...profileSource.matchAll(/class="danger-zone"/g)].length, 1)
+  assert.equal([...`${profileSource}\n${accountSecuritySource}`.matchAll(/class="danger-zone"/g)].length, 1)
 })
 
 test('persists stable clientRequestId and submissionId without automatic offline chargeable replay', async () => {

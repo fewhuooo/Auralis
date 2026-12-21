@@ -5,6 +5,7 @@ import { register } from 'node:module'
 import test from 'node:test'
 import { t } from '../src/i18n.ts'
 import { profileMessages } from '../src/views/Profile/profileMessages.ts'
+import { extractErrorDetail } from '../src/views/Profile/profileErrors.ts'
 import { validateNewPassword } from '../src/utils/passwordPolicy.ts'
 import { runInNewContext } from 'node:vm'
 import ts from 'typescript'
@@ -64,23 +65,26 @@ test('aiClient defines and exports normalizeProvider, listAiModels, and testAiCo
 })
 
 test('Profile connects real identity endpoints for avatar and password change', async () => {
-  const [profileSource, passwordDialog] = await Promise.all([
+  const [profileSource, avatarSource, accountSecuritySource, passwordDialog] = await Promise.all([
     readFile(new URL('../src/views/Profile/index.vue', import.meta.url), 'utf8'),
+    readFile(new URL('../src/views/Profile/useProfileAvatar.ts', import.meta.url), 'utf8'),
+    readFile(new URL('../src/views/Profile/components/ProfileAccountSecurityCard.vue', import.meta.url), 'utf8'),
     readFile(new URL('../src/components/profile/ChangePasswordDialog.vue', import.meta.url), 'utf8'),
   ])
+  const combinedSource = `${profileSource}\n${avatarSource}\n${accountSecuritySource}`
 
   // Avatar: store encapsulates server upload/reset/fetch and never uses localStorage for avatar data
-  assert.match(profileSource, /useAuthApi\.getAvatarBlob\(\)/, 'Must document store avatar blob sync')
-  assert.match(profileSource, /authStore\.uploadAvatar\(file\)/, 'Must delegate avatar upload to authStore')
-  assert.match(profileSource, /authStore\.resetAvatar\(\)/, 'Must delegate avatar reset to authStore')
-  assert.doesNotMatch(profileSource, /localStorage\.(getItem|setItem)\(['"]auralis_user_avatar['"]/, 'Must not store avatar in localStorage')
+  assert.match(avatarSource, /useAuthApi\.getAvatarBlob\(\)/, 'Must document store avatar blob sync')
+  assert.match(avatarSource, /authStore\.uploadAvatar\(file\)/, 'Must delegate avatar upload to authStore')
+  assert.match(avatarSource, /authStore\.resetAvatar\(\)/, 'Must delegate avatar reset to authStore')
+  assert.doesNotMatch(combinedSource, /localStorage\.(getItem|setItem)\(['"]auralis_user_avatar['"]/, 'Must not store avatar in localStorage')
 
   assert.match(profileSource, /const accountName = computed\(\(\) => authStore\.username/, 'Profile displays the login username')
-  assert.doesNotMatch(profileSource, /useAuthApi\.updateProfile\(/, 'Profile has no display-name editing action')
+  assert.doesNotMatch(combinedSource, /useAuthApi\.updateProfile\(/, 'Profile has no display-name editing action')
 
   assert.match(passwordDialog, /validateNewPassword\(form\.newPassword\)/, 'The password dialog uses the shared password policy')
   assert.match(passwordDialog, /messages\.passwordRequirements/, 'The password dialog explains the composition requirements')
-  assert.match(profileSource, /authStore\.changePassword\(\{/, 'Must call changePassword through authStore')
+  assert.match(accountSecuritySource, /authStore\.changePassword\(\{/, 'Must call changePassword through authStore')
 })
 
 test('new passwords require eight characters, uppercase, lowercase, and punctuation or symbols within 72 UTF-8 bytes', async () => {
@@ -125,7 +129,12 @@ test('avatar blob request accepts PNG success and Problem Details errors', async
 })
 
 test('Profile connects real AI endpoints and keeps device and reset actions in the account area', async () => {
-  const profileSource = await readFile(new URL('../src/views/Profile/index.vue', import.meta.url), 'utf8')
+  const [profileSource, accountSecuritySource, displaySyncSource] = await Promise.all([
+    readFile(new URL('../src/views/Profile/index.vue', import.meta.url), 'utf8'),
+    readFile(new URL('../src/views/Profile/components/ProfileAccountSecurityCard.vue', import.meta.url), 'utf8'),
+    readFile(new URL('../src/views/Profile/components/ProfileDisplaySyncSection.vue', import.meta.url), 'utf8'),
+  ])
+  const combinedSource = `${profileSource}\n${accountSecuritySource}\n${displaySyncSource}`
 
   // AI discovery
   assert.match(profileSource, /listAiModels\(/, 'Must call listAiModels for model detection')
@@ -146,13 +155,14 @@ test('Profile connects real AI endpoints and keeps device and reset actions in t
 
   const accountPanel = profileSource.match(/<aside class="studio-left">([\s\S]*?)<\/aside>/)?.[1]
   assert.ok(accountPanel, 'Must render the left account panel')
-  assert.match(accountPanel, /@click="handleRevokeSession\(session\)"/, 'Account panel must allow revoking other devices')
-  assert.match(accountPanel, /@click="handleResetOfflineData"/, 'Account panel must expose offline reset')
-  assert.match(accountPanel, /@click="handleDeleteAccount"/, 'Account panel must expose account deletion')
-  assert.doesNotMatch(profileSource, /handleExportData|handleClearCache|sc_setting_(?:diagnostic_log|auto_tag|auto_summary)/)
-  assert.match(profileSource, /syncStore\.resetOfflineData\(\)/, 'Offline reset handler must call syncStore.resetOfflineData()')
-  assert.match(profileSource, /authStore\.deleteAccount\(\{/, 'Must call deleteAccount through authStore')
-  assert.match(profileSource, /syncStatusText/, 'Must bind dynamic sync status text')
+  assert.match(accountPanel, /<ProfileAccountSecurityCard/, 'Account panel must mount ProfileAccountSecurityCard')
+  assert.match(accountSecuritySource, /@click="handleRevokeSession\(session\)"/, 'Account panel must allow revoking other devices')
+  assert.match(accountSecuritySource, /@click="handleResetOfflineData"/, 'Account panel must expose offline reset')
+  assert.match(accountSecuritySource, /@click="handleDeleteAccount"/, 'Account panel must expose account deletion')
+  assert.doesNotMatch(combinedSource, /handleExportData|handleClearCache|sc_setting_(?:diagnostic_log|auto_tag|auto_summary)/)
+  assert.match(accountSecuritySource, /syncStore\.resetOfflineData\(\)/, 'Offline reset handler must call syncStore.resetOfflineData()')
+  assert.match(accountSecuritySource, /authStore\.deleteAccount\(\{/, 'Must call deleteAccount through authStore')
+  assert.match(displaySyncSource, /syncStatusText/, 'Must bind dynamic sync status text')
 })
 
 const deepseekSettings = { provider: 'DEEPSEEK', baseUrl: 'https://api.deepseek.com', chatModel: 'deepseek-chat', hasApiKey: true }
@@ -402,17 +412,19 @@ test('password confirmation 401 does not trigger global auth recovery', async ()
 })
 
 test('avatar offline caching integrates IndexedDB with auth store and Profile', async () => {
-  const [profileSource, storeSource, cacheSource, headerSource] = await Promise.all([
+  const [profileSource, avatarSource, storeSource, cacheSource, headerSource] = await Promise.all([
     readFile(new URL('../src/views/Profile/index.vue', import.meta.url), 'utf8'),
+    readFile(new URL('../src/views/Profile/useProfileAvatar.ts', import.meta.url), 'utf8'),
     readFile(new URL('../src/store/useAuthStore.ts', import.meta.url), 'utf8'),
     readFile(new URL('../src/services/avatarCache.ts', import.meta.url), 'utf8'),
     readFile(new URL('../src/components/layout/AppHeader.vue', import.meta.url), 'utf8'),
   ])
 
-  // Profile delegates to store and does not overwrite avatarUrl on failure
-  assert.match(profileSource, /computed\(\(\)\s*=>\s*authStore\.avatarUrl\)/, 'Profile must compute userAvatarUrl directly from authStore')
-  assert.match(profileSource, /await\s+authStore\.loadAvatar\(\)/, 'Profile must delegate loadAvatar to authStore.loadAvatar()')
-  assert.doesNotMatch(profileSource, /catch\s*\{[\s\S]*?authStore\.setAvatarUrl\(['"]['"]\)/, 'Profile must not wipe authStore avatarUrl on network failure')
+  // Profile delegates to store via useProfileAvatar and does not overwrite avatarUrl on failure
+  assert.match(profileSource, /useProfileAvatar\(\)/, 'Profile must use useProfileAvatar()')
+  assert.match(avatarSource, /computed\(\(\)\s*=>\s*authStore\.avatarUrl\)/, 'useProfileAvatar must compute userAvatarUrl directly from authStore')
+  assert.match(avatarSource, /await\s+authStore\.loadAvatar\(\)/, 'useProfileAvatar must delegate loadAvatar to authStore.loadAvatar()')
+  assert.doesNotMatch(`${profileSource}\n${avatarSource}`, /catch\s*\{[\s\S]*?authStore\.setAvatarUrl\(['"]['"]\)/, 'Profile must not wipe authStore avatarUrl on network failure')
 
   // Auth store loads local cache first and syncs in background
   assert.match(storeSource, /import\s*\{[^}]*getAvatarCache[^}]*\}\s*from\s*['"]@\/services\/avatarCache['"]/, 'Store must import avatarCache service')
@@ -429,9 +441,9 @@ test('avatar offline caching integrates IndexedDB with auth store and Profile', 
 })
 
 test('hasAvatar contract skips avatar fetch when false, queries when true, and synchronizes state', async () => {
-  const [storeSource, profileSource, schemaSource] = await Promise.all([
+  const [storeSource, avatarSource, schemaSource] = await Promise.all([
     readFile(new URL('../src/store/useAuthStore.ts', import.meta.url), 'utf8'),
-    readFile(new URL('../src/views/Profile/index.vue', import.meta.url), 'utf8'),
+    readFile(new URL('../src/views/Profile/useProfileAvatar.ts', import.meta.url), 'utf8'),
     readFile(new URL('../src/api/generated/schema.ts', import.meta.url), 'utf8'),
   ])
 
@@ -481,14 +493,14 @@ test('hasAvatar contract skips avatar fetch when false, queries when true, and s
 
   // Profile delegates upload/reset to useAuthStore and useAuthStore syncs hasAvatar via API
   assert.match(
-    profileSource,
+    avatarSource,
     /authStore\.uploadAvatar\(file\)/,
-    'Profile must call authStore.uploadAvatar(file)',
+    'useProfileAvatar must call authStore.uploadAvatar(file)',
   )
   assert.match(
-    profileSource,
+    avatarSource,
     /authStore\.resetAvatar\(\)/,
-    'Profile must call authStore.resetAvatar()',
+    'useProfileAvatar must call authStore.resetAvatar()',
   )
   assert.match(
     storeSource,
@@ -576,18 +588,22 @@ test('Profile BYOK form surfaces settings load errors, warns info on empty model
 })
 
 test('Profile isolates dashboard stats failure from local subjects, prioritizes offline sync status, and revokes sessions by id', async () => {
-  const profileSource = await readFile(new URL('../src/views/Profile/index.vue', import.meta.url), 'utf8')
-  const extractErrorSlice = profileSource.slice(
-    profileSource.indexOf('function extractErrorDetail('),
-    profileSource.indexOf('const settingsStore = useSettingsStore()'),
+  const [accountSecuritySource, displaySyncSource, statsSource] = await Promise.all([
+    readFile(new URL('../src/views/Profile/components/ProfileAccountSecurityCard.vue', import.meta.url), 'utf8'),
+    readFile(new URL('../src/views/Profile/components/ProfileDisplaySyncSection.vue', import.meta.url), 'utf8'),
+    readFile(new URL('../src/views/Profile/useProfileStats.ts', import.meta.url), 'utf8'),
+  ])
+  const sessionsSlice = accountSecuritySource.slice(
+    accountSecuritySource.indexOf('const formatSessionDate ='),
+    accountSecuritySource.indexOf('const isLoggingOut ='),
   )
-  const sessionsSlice = profileSource.slice(
-    profileSource.indexOf('const formatSessionDate ='),
-    profileSource.indexOf('// === BYOK AI Settings ==='),
+  const syncStatusSlice = displaySyncSource.slice(
+    displaySyncSource.indexOf('const hasPendingFocusSessions ='),
+    displaySyncSource.indexOf('type ToggleSetting ='),
   )
-  const statsSyncSlice = profileSource.slice(
-    profileSource.indexOf('const syncStore = useSyncStore()'),
-    profileSource.indexOf('// === Settings ==='),
+  const statsSlice = statsSource.slice(
+    statsSource.indexOf('const hasLoadedDashboardStats ='),
+    statsSource.indexOf('watch(() => authStore.loginGeneration,'),
   )
 
   const sessions = ref([
@@ -624,9 +640,10 @@ test('Profile isolates dashboard stats failure from local subjects, prioritizes 
   }
 
   const { outputText } = ts.transpileModule(`
-    ${extractErrorSlice}
+    const syncStore = useSyncStore()
+    ${syncStatusSlice}
     ${sessionsSlice}
-    ${statsSyncSlice}
+    ${statsSlice}
     ;({ isNetworkOnline, syncStatusLevel, syncStatusText, loadStats, handleRevokeSession })
   `, { compilerOptions: { target: ts.ScriptTarget.ES2022 } })
 
@@ -635,6 +652,7 @@ test('Profile isolates dashboard stats failure from local subjects, prioritizes 
     computed,
     t,
     profileMessages,
+    extractErrorDetail,
     Error,
     Set,
     SyncScopeChangedError: TestSyncScopeChangedError,
@@ -688,22 +706,21 @@ test('Profile isolates dashboard stats failure from local subjects, prioritizes 
 })
 
 test('Profile language dropdown dismisses on outside click/Escape and modal actions guard loginGeneration across confirmation', async () => {
-  const profileSource = await readFile(new URL('../src/views/Profile/index.vue', import.meta.url), 'utf8')
-  const extractErrorSlice = profileSource.slice(
-    profileSource.indexOf('function extractErrorDetail('),
-    profileSource.indexOf('const settingsStore = useSettingsStore()'),
+  const [accountSecuritySource, displaySyncSource] = await Promise.all([
+    readFile(new URL('../src/views/Profile/components/ProfileAccountSecurityCard.vue', import.meta.url), 'utf8'),
+    readFile(new URL('../src/views/Profile/components/ProfileDisplaySyncSection.vue', import.meta.url), 'utf8'),
+  ])
+  const dropdownSlice = displaySyncSource.slice(
+    displaySyncSource.indexOf('const showLangMenu = ref('),
+    displaySyncSource.indexOf('function selectLocale('),
   )
-  const dropdownSlice = profileSource.slice(
-    profileSource.indexOf('const showLangMenu = ref('),
-    profileSource.indexOf('function selectLocale('),
+  const resetDeleteSlice = accountSecuritySource.slice(
+    accountSecuritySource.indexOf('const isResettingOffline = ref('),
+    accountSecuritySource.indexOf('let isComponentMounted = true'),
   )
-  const resetDeleteSlice = profileSource.slice(
-    profileSource.indexOf('const isResettingOffline = ref('),
-    profileSource.indexOf('// === AI Usage Guard B Logic ==='),
-  )
-  const pointerSlice = profileSource.slice(
-    profileSource.indexOf('const handleWindowPointerDown ='),
-    profileSource.indexOf('onMounted(async () => {'),
+  const pointerSlice = displaySyncSource.slice(
+    displaySyncSource.indexOf('const handleWindowPointerDown ='),
+    displaySyncSource.indexOf('onMounted(() => {'),
   )
 
   const notifications = []
@@ -727,7 +744,6 @@ test('Profile language dropdown dismisses on outside click/Escape and modal acti
     const localeOptions = [{ value: 'zh-CN', label: '简体中文' }]
     const locale = ref('zh-CN')
     const isNetworkOnline = ref(true)
-    ${extractErrorSlice}
     ${dropdownSlice}
     ${resetDeleteSlice}
     ${pointerSlice}
@@ -739,9 +755,11 @@ test('Profile language dropdown dismisses on outside click/Escape and modal acti
     computed,
     t,
     profileMessages,
+    extractErrorDetail,
     Error,
     navigator: { onLine: true },
     authStore: authStoreMock,
+    props: { refreshStats: async () => {} },
     syncStore: { resetOfflineData: async () => { resetOfflineCalls.push(true) } },
     hasOpenModals: () => overlayState.open,
     hasVisibleExternalOverlay: () => overlayState.external,
@@ -749,7 +767,6 @@ test('Profile language dropdown dismisses on outside click/Escape and modal acti
       push: async () => { throw new Error('Navigation cancelled') },
     },
     SyncScopeChangedError: TestSyncScopeChangedError,
-    loadStats: async () => {},
     ElMessageBox: {
       confirm: async () => {
         authStoreMock.loginGeneration = 2
@@ -789,18 +806,10 @@ test('Profile language dropdown dismisses on outside click/Escape and modal acti
 })
 
 test('Profile coreStats reads unified local SQLite overview and weekly metrics without double-counting pending sessions', async () => {
-  const profileSource = await readFile(new URL('../src/views/Profile/index.vue', import.meta.url), 'utf8')
-  const extractErrorSlice = profileSource.slice(
-    profileSource.indexOf('function extractErrorDetail('),
-    profileSource.indexOf('const settingsStore = useSettingsStore()'),
-  )
-  const sessionsSlice = profileSource.slice(
-    profileSource.indexOf('const formatSessionDate ='),
-    profileSource.indexOf('// === BYOK AI Settings ==='),
-  )
-  const statsSyncSlice = profileSource.slice(
-    profileSource.indexOf('const syncStore = useSyncStore()'),
-    profileSource.indexOf('// === Settings ==='),
+  const statsSource = await readFile(new URL('../src/views/Profile/useProfileStats.ts', import.meta.url), 'utf8')
+  const statsSlice = statsSource.slice(
+    statsSource.indexOf('const hasLoadedDashboardStats ='),
+    statsSource.indexOf('watch(() => authStore.loginGeneration,'),
   )
 
   const formatLocalDate = (date) => {
@@ -835,9 +844,7 @@ test('Profile coreStats reads unified local SQLite overview and weekly metrics w
     const subjects = ref([])
 
     const { outputText } = ts.transpileModule(`
-      ${extractErrorSlice}
-      ${sessionsSlice}
-      ${statsSyncSlice}
+      ${statsSlice}
       ;({ loadStats, continuousStudyDays, coreStats, statsError })
     `, { compilerOptions: { target: ts.ScriptTarget.ES2022 } })
 
@@ -846,6 +853,7 @@ test('Profile coreStats reads unified local SQLite overview and weekly metrics w
       computed,
       t,
       profileMessages,
+      extractErrorDetail,
       Error,
       Set,
       SyncScopeChangedError: TestSyncScopeChangedError,
@@ -923,9 +931,7 @@ test('Profile coreStats reads unified local SQLite overview and weekly metrics w
   ])
   const seqSubjects = ref([])
   const { outputText: seqStatsOutput } = ts.transpileModule(`
-    ${extractErrorSlice}
-    ${sessionsSlice}
-    ${statsSyncSlice}
+    ${statsSlice}
     ;({ loadStats, statsError, subjects })
   `, { compilerOptions: { target: ts.ScriptTarget.ES2022 } })
   const seqStatsObj = {
@@ -944,6 +950,7 @@ test('Profile coreStats reads unified local SQLite overview and weekly metrics w
     computed,
     t,
     profileMessages,
+    extractErrorDetail,
     Error,
     Set,
     SyncScopeChangedError: TestSyncScopeChangedError,
@@ -1040,14 +1047,10 @@ test('Profile AI handlers and concurrent session revocations guard loginGenerati
   assert.equal(form.notifications.length, 0, 'SyncScopeChangedError on saveAiSettings must be suppressed cleanly')
   form.aiSettingsLoading.value = false
 
-  const profileSource = await readFile(new URL('../src/views/Profile/index.vue', import.meta.url), 'utf8')
-  const extractErrorSlice = profileSource.slice(
-    profileSource.indexOf('function extractErrorDetail('),
-    profileSource.indexOf('const settingsStore = useSettingsStore()'),
-  )
-  const sessionsSlice = profileSource.slice(
-    profileSource.indexOf('const formatSessionDate ='),
-    profileSource.indexOf('// === BYOK AI Settings ==='),
+  const accountSecuritySource = await readFile(new URL('../src/views/Profile/components/ProfileAccountSecurityCard.vue', import.meta.url), 'utf8')
+  const sessionsSlice = accountSecuritySource.slice(
+    accountSecuritySource.indexOf('const formatSessionDate ='),
+    accountSecuritySource.indexOf('const isLoggingOut ='),
   )
   const sessions = ref([
     { id: 'sess-cur', serverDeviceId: 'dev-1', current: true },
@@ -1073,7 +1076,6 @@ test('Profile AI handlers and concurrent session revocations guard loginGenerati
     }),
   }
   const { outputText } = ts.transpileModule(`
-    ${extractErrorSlice}
     ${sessionsSlice}
     ;({ handleRevokeSession })
   `, { compilerOptions: { target: ts.ScriptTarget.ES2022 } })
@@ -1220,19 +1222,28 @@ test('ChangePasswordDialog prevents ModalShell close while submitting', async ()
 })
 
 test('Profile aiUsage stays stable across token refresh and resets cleanly on loginGeneration change', async () => {
-  const profileSource = await readFile(new URL('../src/views/Profile/index.vue', import.meta.url), 'utf8')
+  const [profileSource, accountSecuritySource, statsSource] = await Promise.all([
+    readFile(new URL('../src/views/Profile/index.vue', import.meta.url), 'utf8'),
+    readFile(new URL('../src/views/Profile/components/ProfileAccountSecurityCard.vue', import.meta.url), 'utf8'),
+    readFile(new URL('../src/views/Profile/useProfileStats.ts', import.meta.url), 'utf8'),
+  ])
   const { isCurrentUsageRequest, nextRequestGeneration } = await import('../src/services/aiUsageGuardHelper.ts')
-  const extractErrorSlice = profileSource.slice(
-    profileSource.indexOf('function extractErrorDetail('),
-    profileSource.indexOf('const settingsStore = useSettingsStore()'),
-  )
   const usageSlice = profileSource.slice(
     profileSource.indexOf('// === AI Usage Guard B Logic ==='),
-    profileSource.indexOf('watch(() => pomodoroStore.syncRevision'),
+    profileSource.indexOf('onMounted(async () => {'),
+  )
+  const accountWatchSlice = accountSecuritySource.slice(
+    accountSecuritySource.indexOf('watch(() => authStore.loginGeneration,'),
+    accountSecuritySource.indexOf('onMounted(() => {'),
+  )
+  const statsWatchSlice = statsSource.slice(
+    statsSource.indexOf('watch(() => authStore.loginGeneration,'),
+    statsSource.indexOf('watch(() => pomodoroStore.syncRevision'),
   )
   const { outputText } = ts.transpileModule(`
-    ${extractErrorSlice}
     ${usageSlice}
+    ${accountWatchSlice}
+    ${statsWatchSlice}
     ;({ aiUsage, loadingAiUsage, aiUsageError, fetchAiUsage, aiSettingsList, customProvider, customApiKey, detectedModels, aiConnectionGeneration })
   `, { compilerOptions: { target: ts.ScriptTarget.ES2022 } })
 
@@ -1253,6 +1264,7 @@ test('Profile aiUsage stays stable across token refresh and resets cleanly on lo
     Set,
     t,
     profileMessages,
+    extractErrorDetail,
     SyncScopeChangedError: TestSyncScopeChangedError,
     isCurrentUsageRequest,
     nextRequestGeneration,
@@ -1266,12 +1278,7 @@ test('Profile aiUsage stays stable across token refresh and resets cleanly on lo
     },
     pomodoroStore: {},
     isComponentMounted: true,
-    clearTimeout,
-    syncFeedbackTimer: undefined,
-    syncButtonMessage: ref(profileMessages.syncNow),
-    isAvatarBusy: ref(false),
-    isResettingOffline: ref(false),
-    isDeletingAccount: ref(false),
+    isMounted: true,
     statsLoadGeneration: 0,
     aiSettingsLoadGeneration: 0,
     loadAiSettings: async () => { aiSettingsLoadCount += 1 },
@@ -1282,6 +1289,8 @@ test('Profile aiUsage stays stable across token refresh and resets cleanly on lo
     sessionsLoadGeneration: 0,
     revokingSessionIds: ref(new Set()),
     isLoggingOut: ref(false),
+    isResettingOffline: ref(false),
+    isDeletingAccount: ref(false),
     pwdError: ref(''),
     pwdSubmitting: ref(false),
     showPasswordModal: ref(false),
@@ -1300,10 +1309,7 @@ test('Profile aiUsage stays stable across token refresh and resets cleanly on lo
     detectingModels: ref(true),
     testingConnection: ref(true),
     resetCoreStats: () => {},
-    applyDashboardCoreStats: () => {},
-    hasLoadedDashboardStats: ref(false),
     loadStats: async () => { statsLoadCount += 1 },
-    statsStore: { overview: {}, weekly: { days: [] } },
   })
 
   await ctrl.fetchAiUsage()

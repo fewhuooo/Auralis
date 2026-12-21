@@ -114,9 +114,12 @@ test('generic API availability updates the global connection projection', async 
 })
 
 test('Profile displays only a mask in the password summary', async () => {
-  const profile = await read('src/views/Profile/index.vue')
-  assert.match(profile, /<span class="cell-label">\{\{ t\(profileMessages\.password\) \}\}<\/span>\s*<span class="cell-sub">••••••••<\/span>/)
-  assert.doesNotMatch(profile, /凭证加密托管/)
+  const [profile, accountSecurity] = await Promise.all([
+    read('src/views/Profile/index.vue'),
+    read('src/views/Profile/components/ProfileAccountSecurityCard.vue'),
+  ])
+  assert.match(accountSecurity, /<span class="cell-label">\{\{ t\(profileMessages\.password\) \}\}<\/span>\s*<span class="cell-sub">••••••••<\/span>/)
+  assert.doesNotMatch(`${profile}\n${accountSecurity}`, /凭证加密托管/)
 })
 
 test('workspace renders chat errors inside the chat region', async () => {
