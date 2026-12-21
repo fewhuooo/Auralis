@@ -267,7 +267,7 @@ test('saveCursor persists the current local schema version', async () => {
 });
 
 
-test('PC SQLite startup retries failed schema initialization and initializes v17 structured schema', async (t) => {
+test('PC SQLite startup retries failed schema initialization and initializes v18 structured schema', async (t) => {
   const sqlite = createRawTestSqlite();
   const previousWindow = globalThis.window;
   t.after(() => {

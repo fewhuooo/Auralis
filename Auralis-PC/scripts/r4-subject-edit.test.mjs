@@ -150,6 +150,8 @@ function createSaveHarness({ subjectStore, subject, formSubjectData = subject, d
   const parentSave = setupCallback(hallScript, 'handleSaveSubject', {
     authStore: useAuthStore(),
     subjectStore,
+    reviewStore: useReviewStore(),
+    loadSubjectMasteryData: async () => undefined,
     selectedSubjectForEdit,
     selectedSubjectId,
     activeFilter,
@@ -854,6 +856,7 @@ test('SubjectCreateModal watchers reset form, update input focus across Create/E
       description: '',
       icon: 'book',
       version: 0,
+      courseEndDate: null,
     })
 
     // Closing and reopening focuses #subj-name again
@@ -877,12 +880,13 @@ for (const switchAccount of [false, true]) {
       { version: 1, syncStatus: 'synced' })
     const reviewStore = useReviewStore()
     const subjectMasteryMap = ref({ retained: { total: 42 } })
+    const { formatLocalDate, isSubjectConcluded } = await import('../src/services/localCore.ts')
     const load = setupCallback(hallScript, 'loadSubjectMasteryData', {
       subjectStore: fixture.subjectStore, authStore, reviewStore, subjectMasteryMap,
       isLoadingMastery: false, masteryPending: false, masteryGeneration: 0, disposed: false,
-      computeMasteryDistribution,
+      computeMasteryDistribution, formatLocalDate, isSubjectConcluded,
       defaultMasteryStats: { masteredPercent: 0, pendingPct: 0, reviewingPct: 0, masteredPct: 0,
-        pendingCount: 0, reviewingCount: 0, masteredCount: 0, total: 0 },
+        pendingCount: 0, reviewingCount: 0, masteredCount: 0, total: 0, concluded: false, courseEndDate: null },
     })
     const originalLoadSummary = reviewStore.loadAllSubjectsReviewSummary
     reviewStore.loadAllSubjectsReviewSummary = async (...args) => {
@@ -903,8 +907,8 @@ for (const switchAccount of [false, true]) {
 
 test('SubjectHall batch summary computes due counts and resets stale content hashes without N+1 queries', async () => {
   const { getScopedSqlDatabase } = await import('../src/services/localDb.ts')
-  const { LocalReviewService, computeKnowledgeBlockContentHash } = await import('../src/services/localReviewService.ts')
   const { ReviewRepository } = await import('../src/services/reviewRepository.ts')
+  const { computeKnowledgeBlockContentHashSync, LocalQueryService } = await import('../src/services/localCore.ts')
 
   const fixture = await createFixture({ authenticated: true })
   const authStore = useAuthStore()
@@ -922,75 +926,67 @@ test('SubjectHall batch summary computes due counts and resets stale content has
     id: 'hall-stale-hash', subjectId: fixture.subjectId, content: 'original-body',
   }, { version: 1, syncStatus: 'synced' })
 
-  const reviewService = new LocalReviewService(getScopedSqlDatabase(authStore.user.id, authStore.serverDeviceId), fixture.repo)
-  const [dueHash, masteredHash, staleOriginalHash] = await Promise.all([
-    computeKnowledgeBlockContentHash({ content: 'due-body' }),
-    computeKnowledgeBlockContentHash({ content: 'mastered-body' }),
-    computeKnowledgeBlockContentHash({ content: 'original-body' }),
-  ])
+  const reviewRepo = new ReviewRepository(getScopedSqlDatabase(authStore.user.id, authStore.serverDeviceId))
+  const dueHash = computeKnowledgeBlockContentHashSync({ content: 'due-body' })
+  const masteredHash = computeKnowledgeBlockContentHashSync({ content: 'mastered-body' })
+  const staleOriginalHash = computeKnowledgeBlockContentHashSync({ content: 'original-body' })
 
-  await reviewService.importLifecycleHistory(authStore.user.id, authStore.serverDeviceId, 'hall-due', {
+  await reviewRepo.upsertState({
+    userId: authStore.user.id,
+    deviceId: authStore.serverDeviceId,
     knowledgeBlockId: 'hall-due',
+    subjectId: fixture.subjectId,
     knowledgeBlockVersion: 1,
-    protocolVersion: 2,
-    state: {
-      knowledgeBlockId: 'hall-due',
-      dueAt: '2026-01-01T00:00:00.000Z',
-      version: 1,
-      knowledgeBlockVersion: 1,
-      needsLearning: false,
-      mastered: false,
-      stableSuccessCount: 1,
-      nextReviewStage: 'EARLY_RECALL',
-      lastPracticeAt: '2025-12-30T00:00:00.000Z',
-      lastReviewId: 'review-due',
-      pendingReviewId: null,
-      contentHash: dueHash,
-    },
-    commands: [],
-    effectiveReviews: [],
+    state: 'REVIEW',
+    difficulty: 5.0,
+    stability: 4.0,
+    dueAt: '2026-01-01T00:00:00.000Z',
+    lastReviewedAt: '2025-12-30T00:00:00.000Z',
+    reps: 1,
+    lapses: 0,
+    lastEventId: null,
+    contentHash: dueHash,
+    syncSeq: 1,
+    version: 1,
+    updatedAt: '2025-12-30T00:00:00.000Z',
   })
-  await reviewService.importLifecycleHistory(authStore.user.id, authStore.serverDeviceId, 'hall-mastered', {
+  await reviewRepo.upsertState({
+    userId: authStore.user.id,
+    deviceId: authStore.serverDeviceId,
     knowledgeBlockId: 'hall-mastered',
+    subjectId: fixture.subjectId,
     knowledgeBlockVersion: 1,
-    protocolVersion: 2,
-    state: {
-      knowledgeBlockId: 'hall-mastered',
-      dueAt: '2099-01-01T00:00:00.000Z',
-      version: 2,
-      knowledgeBlockVersion: 1,
-      needsLearning: false,
-      mastered: true,
-      stableSuccessCount: 4,
-      nextReviewStage: null,
-      lastPracticeAt: '2026-09-01T00:00:00.000Z',
-      lastReviewId: 'review-mastered',
-      pendingReviewId: null,
-      contentHash: masteredHash,
-    },
-    commands: [],
-    effectiveReviews: [],
+    state: 'REVIEW',
+    difficulty: 3.5,
+    stability: 30.0,
+    dueAt: '2099-01-01T00:00:00.000Z',
+    lastReviewedAt: '2026-09-01T00:00:00.000Z',
+    reps: 4,
+    lapses: 0,
+    lastEventId: null,
+    contentHash: masteredHash,
+    syncSeq: 2,
+    version: 2,
+    updatedAt: '2026-09-01T00:00:00.000Z',
   })
-  await reviewService.importLifecycleHistory(authStore.user.id, authStore.serverDeviceId, 'hall-stale-hash', {
+  await reviewRepo.upsertState({
+    userId: authStore.user.id,
+    deviceId: authStore.serverDeviceId,
     knowledgeBlockId: 'hall-stale-hash',
+    subjectId: fixture.subjectId,
     knowledgeBlockVersion: 1,
-    protocolVersion: 2,
-    state: {
-      knowledgeBlockId: 'hall-stale-hash',
-      dueAt: '2026-01-01T00:00:00.000Z',
-      version: 1,
-      knowledgeBlockVersion: 1,
-      needsLearning: false,
-      mastered: false,
-      stableSuccessCount: 1,
-      nextReviewStage: 'EARLY_RECALL',
-      lastPracticeAt: '2025-12-30T00:00:00.000Z',
-      lastReviewId: 'review-stale',
-      pendingReviewId: null,
-      contentHash: staleOriginalHash,
-    },
-    commands: [],
-    effectiveReviews: [],
+    state: 'REVIEW',
+    difficulty: 5.0,
+    stability: 4.0,
+    dueAt: '2026-01-01T00:00:00.000Z',
+    lastReviewedAt: '2025-12-30T00:00:00.000Z',
+    reps: 1,
+    lapses: 0,
+    lastEventId: null,
+    contentHash: staleOriginalHash,
+    syncSeq: 3,
+    version: 1,
+    updatedAt: '2025-12-30T00:00:00.000Z',
   })
 
   // Local content edit invalidates stored review state hash
@@ -998,20 +994,20 @@ test('SubjectHall batch summary computes due counts and resets stale content has
     id: 'hall-stale-hash', subjectId: fixture.subjectId, content: 'modified-body',
   }, { version: 1, syncStatus: 'synced' })
 
-  const { LocalQueryService } = await import('../src/services/localCore.ts')
-  const originalGetSubjectRecords = ReviewRepository.prototype.getSubjectRecords
+  const originalGetStates = ReviewRepository.prototype.getSubjectStates
   const originalGetAllSummaries = LocalQueryService.prototype.getAllSubjectsReviewSummary
   let subjectRecordsCalls = 0
   let batchSummaryCalls = 0
-  ReviewRepository.prototype.getSubjectRecords = async function (...args) {
+  ReviewRepository.prototype.getSubjectStates = async function (...args) {
     subjectRecordsCalls += 1
-    return originalGetSubjectRecords.apply(this, args)
+    return originalGetStates.apply(this, args)
   }
   LocalQueryService.prototype.getAllSubjectsReviewSummary = async function (...args) {
     batchSummaryCalls += 1
     return originalGetAllSummaries.apply(this, args)
   }
 
+  const { formatLocalDate, isSubjectConcluded } = await import('../src/services/localCore.ts')
   const subjectMasteryMap = ref({})
   const load = setupCallback(hallScript, 'loadSubjectMasteryData', {
     subjectStore: fixture.subjectStore,
@@ -1023,6 +1019,8 @@ test('SubjectHall batch summary computes due counts and resets stale content has
     masteryGeneration: 0,
     disposed: false,
     computeMasteryDistribution,
+    formatLocalDate,
+    isSubjectConcluded,
     defaultMasteryStats: {
       masteredPercent: 0,
       pendingPct: 0,
@@ -1033,13 +1031,15 @@ test('SubjectHall batch summary computes due counts and resets stale content has
       masteredCount: 0,
       dueCount: 0,
       total: 0,
+      concluded: false,
+      courseEndDate: null,
     },
   })
 
   try {
     await load()
     const stats = subjectMasteryMap.value[fixture.subjectId]
-    assert.equal(subjectRecordsCalls, 0, 'SubjectHall must not trigger N+1 getSubjectRecords queries')
+    assert.equal(subjectRecordsCalls, 0, 'SubjectHall must not trigger N+1 getSubjectStates queries')
     assert.equal(batchSummaryCalls, 1, 'SubjectHall must read review summaries in a single batch call')
     assert.equal(stats.total, 4)
     assert.equal(stats.pendingCount, 2)
@@ -1048,7 +1048,7 @@ test('SubjectHall batch summary computes due counts and resets stale content has
     assert.equal(stats.dueCount, 1)
     assert.equal(stats.masteredPercent, 25)
   } finally {
-    ReviewRepository.prototype.getSubjectRecords = originalGetSubjectRecords
+    ReviewRepository.prototype.getSubjectStates = originalGetStates
     LocalQueryService.prototype.getAllSubjectsReviewSummary = originalGetAllSummaries
   }
 })

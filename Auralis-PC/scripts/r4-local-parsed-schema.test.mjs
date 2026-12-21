@@ -43,10 +43,10 @@ class TemporarySqlite {
   }
 }
 
-test('clean database initializes to schema v17 with local_parsed_documents table and clean migrations', async () => {
+test('clean database initializes to schema v18 with local_parsed_documents table and clean migrations', async () => {
   const sqlite = new TemporarySqlite()
   try {
-    assert.equal(LOCAL_CORE_SCHEMA_VERSION, 17, 'LOCAL_CORE_SCHEMA_VERSION must be 17')
+    assert.equal(LOCAL_CORE_SCHEMA_VERSION, 18, 'LOCAL_CORE_SCHEMA_VERSION must be 18')
     await createVersionedLocalSchema(sqlite)
 
     const tableNames = sqlite.database.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((r) => r.name)
@@ -64,7 +64,7 @@ test('clean database initializes to schema v17 with local_parsed_documents table
   }
 })
 
-test('schema initialization is repeatable and idempotent on clean v17', async () => {
+test('schema initialization is repeatable and idempotent on clean v18', async () => {
   const sqlite = new TemporarySqlite()
   try {
     await createVersionedLocalSchema(sqlite)

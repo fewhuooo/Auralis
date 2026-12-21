@@ -2840,7 +2840,23 @@ test('useSyncStore.resetOfflineData cancels/awaits in-flight sync cycle, wipes d
     assert.equal(subjectStore.subjects.length, 1);
     assert.equal(noteStore.notes.length, 1);
     assert.equal(pomodoroStore.isRunning, true);
-    reviewStore.subjectStatesBySubjectId['sub-r1'] = [{ id: 'kb-1', dueAt: '2026-10-08T00:00:00.000Z', knowledgeBlockId: 'kb-1', version: 1, knowledgeBlockVersion: 1, needsLearning: false, mastered: false, stableSuccessCount: 1, nextReviewStage: 'CROSS_DAY', lastPracticeAt: null, lastReviewId: null, pendingReviewId: null, contentHash: null }];
+    reviewStore.subjectStatesBySubjectId['sub-r1'] = [{
+      knowledgeBlockId: 'kb-1',
+      subjectId: 'sub-r1',
+      knowledgeBlockVersion: 1,
+      state: 'REVIEW',
+      difficulty: 5.0,
+      stability: 5.0,
+      dueAt: '2026-10-08T00:00:00.000Z',
+      lastReviewedAt: '2026-10-05T00:00:00.000Z',
+      reps: 1,
+      lapses: 0,
+      lastEventId: null,
+      contentHash: 'a'.repeat(64),
+      syncSeq: 1,
+      version: 1,
+      updatedAt: '2026-10-05T00:00:00.000Z',
+    }];
     assetStore.assets.push({ id: 'asset-mem-1', originalName: 'x.pdf', mimeType: 'application/pdf', sizeBytes: 10, sha256: 'c'.repeat(64), status: 'READY' });
     assert.ok(storageMap.has(`auralis:note-ai-baselines:${userId}:${deviceId}`));
 

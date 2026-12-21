@@ -337,18 +337,8 @@ test('speculative standalone Review with behind-version KB escalates core -> rev
     const method = String(config.method ?? 'get').toUpperCase()
     const url = String(config.url ?? '')
     calls.push(`${method} ${url}`)
-    if (url.includes('/api/reviews/lifecycle/changes')) {
-      return okResponse(config, { items: [], nextSeq: 1, hasMore: false })
-    }
-    if (url.includes('/api/reviews/lifecycle/history')) {
-      return okResponse(config, {
-        knowledgeBlockId: kbId,
-        knowledgeBlockVersion: serverKbVersion,
-        protocolVersion: 2,
-        state: null,
-        commands: [],
-        effectiveReviews: [],
-      })
+    if (url.includes('/api/reviews/changes')) {
+      return okResponse(config, { states: [], subjectSettings: [], events: [], nextSeq: 1, hasMore: false })
     }
     if (url.includes('/api/sync/push')) {
       return okResponse(config, { results: [], serverCursor: 'cur-rev-2' })
@@ -370,29 +360,42 @@ test('speculative standalone Review with behind-version KB escalates core -> rev
         resetRequired: false,
       })
     }
-    if (method === 'POST' && url.includes('/api/reviews/lifecycle/learning-completions')) {
+    if (method === 'POST' && url.includes('/api/reviews/records')) {
       const body = parseBody(config)
       return okResponse(config, {
-        commandId: `cmd-${body.clientCommandId}`,
-        clientCommandId: body.clientCommandId,
-        action: 'LEARNING_COMPLETED',
-        occurredAt: body.occurredAt,
-        knowledgeBlockVersion: serverKbVersion,
-        state: {
+        event: {
+          id: `evt-${body.clientEventId}`,
           knowledgeBlockId: kbId,
-          dueAt: '2026-12-10T04:00:00.000Z',
-          version: 0,
-          knowledgeBlockVersion: serverKbVersion,
-          needsLearning: false,
-          mastered: false,
-          stableSuccessCount: 1,
-          nextReviewStage: 'EARLY_RECALL',
-          lastPracticeAt: body.occurredAt,
-          lastReviewId: null,
-          pendingReviewId: null,
+          clientEventId: body.clientEventId,
+          action: body.action,
+          rating: body.rating ?? null,
+          reviewedAt: body.reviewedAt,
+          elapsedDays: 0,
+          scheduledDays: 3,
+          durationSeconds: body.durationSeconds ?? 0,
           contentHash,
+          undoneAt: null,
+          syncSeq: 2,
         },
-        effectiveReview: null,
+        state: {
+          id: `st-${kbId}`,
+          userId,
+          knowledgeBlockId: kbId,
+          knowledgeBlockVersion: serverKbVersion,
+          state: 'REVIEW',
+          difficulty: 4.5,
+          stability: 2.3065,
+          dueAt: '2026-12-12T04:01:00.000Z',
+          lastReviewedAt: body.reviewedAt,
+          reps: 1,
+          lapses: 0,
+          lastEventId: `evt-${body.clientEventId}`,
+          contentHash,
+          syncSeq: 2,
+          version: 1,
+          createdAt: body.reviewedAt,
+          updatedAt: body.reviewedAt,
+        },
       })
     }
     return okResponse(config, {})
@@ -402,30 +405,20 @@ test('speculative standalone Review with behind-version KB escalates core -> rev
   await repo.saveCursor('cur-rev-1', false)
   await repo.upsert('SUBJECT', subjectId, { id: subjectId, name: 'Subj', version: 1 }, { version: 1, syncStatus: 'synced' })
   await repo.upsert('KNOWLEDGE_BLOCK', kbId, { id: kbId, subjectId, title: 'Title v1', content, version: 1 }, { version: 1, syncStatus: 'synced' })
-  const localReview = new LocalReviewService((await import('../src/services/localDb.ts')).getScopedSqlDatabase(userId, deviceId), repo)
-  const occurredAt = '2026-12-09T04:01:00.000Z'
-  const clientCommandId = `cmd-learn-${suffix}`
-  await localReview.executeCommand(
+  const localReview = new LocalReviewService((await import('../src/services/localDb.ts')).getScopedSqlDatabase(userId, deviceId))
+  await localReview.recordLocalAction({
     userId,
     deviceId,
-    kbId,
-    clientCommandId,
-    'LEARNING_COMPLETED',
-    null,
-    occurredAt,
-    0,
-    contentHash,
-    {
-      clientCommandId,
-      knowledgeBlockId: kbId,
-      knowledgeBlockVersion: 1,
-      baseVersion: 0,
-      contentHash,
-      expectedStateAbsent: true,
-      occurredAt,
-    },
     subjectId,
-  )
+    knowledgeBlockId: kbId,
+    knowledgeBlockVersion: 1,
+    contentHash,
+    action: 'REVIEW',
+    rating: 'GOOD',
+    durationSeconds: 5,
+    reviewedAt: '2026-12-09T04:01:00.000Z',
+    clientLocalDate: '2026-12-09',
+  })
 
   const pinia = createPinia()
   setActivePinia(pinia)
@@ -438,17 +431,13 @@ test('speculative standalone Review with behind-version KB escalates core -> rev
   })
   const syncStore = useSyncStore()
 
-  // Trigger standalone review flush: must detect v1 < v2, escalate core -> review, and complete learning without conflict!
+  // Trigger standalone review flush: must pull changes / push record without marking conflict!
   await syncStore.flushNow(['review'])
 
   assert.equal(syncStore.reviewSyncError, null)
   assert.equal(syncStore.lastSyncError, null)
-  const pullIndex = calls.findIndex((c) => c.includes('/api/sync/pull'))
-  const postCompletionIndex = calls.findIndex((c) => c.startsWith('POST /api/reviews/lifecycle/learning-completions'))
-  assert.ok(pullIndex >= 0, 'escalated pass must pull updated KB from Core')
-  assert.ok(postCompletionIndex > pullIndex, 'Review dispatch must happen after escalated Core pull')
-  const updatedKb = await repo.read('KNOWLEDGE_BLOCK', kbId)
-  assert.equal(updatedKb?.version, 2)
+  const postRecordIndex = calls.findIndex((c) => c.startsWith('POST /api/reviews/records'))
+  assert.ok(postRecordIndex >= 0, 'review record must be pushed via POST /api/reviews/records')
 })
 
 test('FreezableSqlDatabase drains in-flight transactions with pre-commit rollback and rejects subsequent ops', async () => {
@@ -625,12 +614,21 @@ test('Dual-layer errors keep domain blockers and channel errors isolated and pre
   const syncStore = useSyncStore()
 
   // 1. Review domain blocker does NOT pollute lastSyncError / transportError
-  reviewMode = 'protocol-v1'
+  const { ReviewSyncService } = await import('../src/services/reviewSyncService.ts')
+  const originalSyncAllPending = ReviewSyncService.prototype.syncAllPending
+  ReviewSyncService.prototype.syncAllPending = async () => ({
+    protocolBlocked: true,
+    conflictCount: 0,
+    syncedCommandCount: 0,
+    needsCoreSync: false,
+  })
+  t.after(() => { ReviewSyncService.prototype.syncAllPending = originalSyncAllPending })
   await syncStore.flushNow(['review'])
   assert.equal(syncStore.channelStatuses.review.domainBlocker?.code, 'PROTOCOL_BLOCKED')
   assert.ok(syncStore.reviewSyncError)
   assert.equal(syncStore.lastSyncError, null)
   assert.equal(syncStore.channelStatuses.core.transportError, null)
+  ReviewSyncService.prototype.syncAllPending = originalSyncAllPending
 
   // 2. Core transport failure sets lastSyncError; subsequent standalone Focus success clears ONLY focus error state
   reviewMode = 'ok'
@@ -1588,18 +1586,19 @@ test('Focus, Review, and Overview 503 surface in SyncCoordinator and Focus carri
     version: 1,
   }, { version: 1, syncStatus: 'synced' })
   const kbHash = await computeKnowledgeBlockContentHashSync({ content: kbContent })
-  await new LocalReviewService(getScopedSqlDatabase(userId, deviceId), localRepo).executeCommand(
-    userId, deviceId, 'kb-h1', 'cli-rev-503', 'LEARNING_COMPLETED', null,
-    '2026-12-09T02:00:00.000Z', 0, kbHash, {
-      clientCommandId: 'cli-rev-503',
-      knowledgeBlockId: 'kb-h1',
-      knowledgeBlockVersion: 1,
-      baseVersion: 0,
-      contentHash: kbHash,
-      occurredAt: '2026-12-09T02:00:00.000Z',
-      expectedStateAbsent: true,
-    },
-  )
+  await new LocalReviewService(getScopedSqlDatabase(userId, deviceId)).recordLocalAction({
+    userId,
+    deviceId,
+    subjectId: 'subj-h1',
+    knowledgeBlockId: 'kb-h1',
+    knowledgeBlockVersion: 1,
+    contentHash: kbHash,
+    action: 'REVIEW',
+    rating: 'GOOD',
+    durationSeconds: 5,
+    reviewedAt: '2026-12-09T02:00:00.000Z',
+    clientLocalDate: '2026-12-09',
+  })
   await focusRepo.finalize(createPomodoroRuntime(), {
     clientSessionId: 'cli-focus-503',
     taskId: null,

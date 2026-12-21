@@ -38,10 +38,10 @@ class TemporarySqlite {
   }
 }
 
-test('clean database initializes to schema v17 with the local asset tables', async () => {
+test('clean database initializes to schema v18 with the local asset tables', async () => {
   const sqlite = new TemporarySqlite()
   try {
-    assert.equal(LOCAL_CORE_SCHEMA_VERSION, 17, 'LOCAL_CORE_SCHEMA_VERSION must be 17')
+    assert.equal(LOCAL_CORE_SCHEMA_VERSION, 18, 'LOCAL_CORE_SCHEMA_VERSION must be 18')
     await createVersionedLocalSchema(sqlite)
 
     const tableNames = sqlite.database.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((r) => r.name)
@@ -56,7 +56,7 @@ test('clean database initializes to schema v17 with the local asset tables', asy
   }
 })
 
-test('pre-v17 database rejects initialization with LOCAL_SCHEMA_REBUILD_REQUIRED', async () => {
+test('pre-v18 database rejects initialization with LOCAL_SCHEMA_REBUILD_REQUIRED', async () => {
   const sqlite = new TemporarySqlite()
   try {
     await sqlite.execute("CREATE TABLE local_schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)")

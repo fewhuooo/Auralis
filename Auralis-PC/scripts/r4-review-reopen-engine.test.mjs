@@ -1,309 +1,185 @@
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
 import { register } from 'node:module'
 import { test } from 'node:test'
-
-const storageValues = new Map()
-globalThis.localStorage = {
-  getItem: (key) => storageValues.get(String(key)) ?? null,
-  setItem: (key, value) => storageValues.set(String(key), String(value)),
-  removeItem: (key) => storageValues.delete(String(key)),
-}
 
 const srcRootUrl = new URL('../src/', import.meta.url).href
 const loaderCode = `
 export async function resolve(specifier, context, nextResolve) {
   if (specifier.startsWith('@/')) {
-    const root = '${srcRootUrl}';
-    const subPath = specifier.slice(2);
-    const withExt = subPath.endsWith('.ts') ? subPath : subPath + '.ts';
-    return nextResolve(new URL(withExt, root).href, context);
+    const subPath = specifier.slice(2)
+    const withExt = subPath.endsWith('.ts') ? subPath : subPath + '.ts'
+    return nextResolve(new URL(withExt, '${srcRootUrl}').href, context)
   }
   if ((specifier.startsWith('./') || specifier.startsWith('../'))
-    && context.parentURL && !/\\.(?:ts|js|mjs)$/.test(specifier)) {
-    return nextResolve(new URL(specifier + '.ts', context.parentURL).href, context);
+    && context.parentURL && !/\\.(?:ts|js|mjs|json)$/.test(specifier)) {
+    return nextResolve(new URL(specifier + '.ts', context.parentURL).href, context)
   }
-  return nextResolve(specifier, context);
+  return nextResolve(specifier, context)
 }
 `
 register(`data:text/javascript;base64,${Buffer.from(loaderCode).toString('base64')}`, import.meta.url)
 
-test('mastered learning reopen resets the cycle and completion schedules ten minutes', async () => {
-  const fixtureUrl = new URL('./fixtures/review-lifecycle-parity-fixtures.json', import.meta.url)
-  const fixtures = JSON.parse(await readFile(fixtureUrl, 'utf8'))
-  const masteredFixture = fixtures.find((scenario) => scenario.name === 'mastered-good')
-  assert.ok(masteredFixture, 'use the real Java mastered-state fixture as the starting state')
-  const fixtureState = masteredFixture.events[0].input.state
-  assert.equal(fixtureState.mastered, true)
-  assert.equal(fixtureState.stableSuccessCount, 3)
-  assert.equal(fixtureState.nextReviewStage, null)
+const {
+  FSRS6_WEIGHTS,
+  FSRS6_MASTERED_STABILITY_DAYS,
+  classifyReviewCard,
+  computeKnowledgeBlockContentHashSync,
+  computeRetrievability,
+  isSubjectConcluded,
+  previewFsrs6Intervals,
+  scheduleFsrs6,
+} = await import('../src/services/localCore.ts')
+const { buildReviewBlockMetas, useReviewSession } = await import('../src/components/subject/review/useReviewSession.ts')
 
-  const { ReviewLifecycleEngine } = await import('../src/services/reviewLifecycleEngine.ts')
-  const knowledgeBlockId = 'mastered-reopen-kb'
-  const knowledgeBlockVersion = 12
-  const previousHash = 'a'.repeat(64)
-  const currentHash = 'b'.repeat(64)
-  const initialState = {
-    ...fixtureState,
-    knowledgeBlockId,
-    version: 4,
-    knowledgeBlockVersion,
-    lastReviewId: 'previous-good-review',
-    pendingReviewId: 'previous-good-review',
-    contentHash: previousHash,
-  }
-  const reopenAt = '2026-10-09T08:15:30.654321Z'
-  const reopened = ReviewLifecycleEngine.processCommand(
-    initialState,
-    knowledgeBlockId,
-    'LEARNING_REOPENED',
-    null,
-    reopenAt,
-    'mastered-reopen-command',
-    initialState.version,
-    knowledgeBlockVersion,
-    currentHash,
-  )
+test('FSRS-6 uses official 21-weight vector and schedules new cards monotonically across ratings', () => {
+  assert.equal(FSRS6_WEIGHTS.length, 21)
+  const now = '2026-10-01T08:00:00.000Z'
+  const previews = previewFsrs6Intervals(null, now, '2026-10-01', null)
 
-  assert.equal(reopened.action, 'LEARNING_REOPENED')
-  assert.equal(reopened.clientCommandId, 'mastered-reopen-command')
-  assert.equal(reopened.knowledgeBlockVersion, knowledgeBlockVersion)
-  assert.equal(reopened.state.needsLearning, true)
-  assert.equal(reopened.state.mastered, false)
-  assert.equal(reopened.state.stableSuccessCount, 0)
-  assert.equal(reopened.state.nextReviewStage, 'EARLY_RECALL')
-  assert.equal(reopened.state.dueAt, reopenAt)
-  assert.equal(reopened.state.contentHash, currentHash)
-  assert.equal(reopened.state.knowledgeBlockVersion, knowledgeBlockVersion)
-  assert.equal(reopened.state.lastPracticeAt, fixtureState.lastPracticeAt,
-    'manual reopen preserves lastPracticeAt as the Java service does')
-  assert.equal(reopened.state.lastReviewId, null)
-  assert.equal(reopened.state.pendingReviewId, null)
-  assert.equal(reopened.effectiveReview, null,
-    'manual reopen without reviewId must not create or rewrite a review result')
+  assert.equal(previews.AGAIN.state, 'LEARNING')
+  assert.equal(previews.AGAIN.scheduledDays, 0)
+  assert.equal(previews.HARD.state, 'REVIEW')
+  assert.equal(previews.GOOD.state, 'REVIEW')
+  assert.equal(previews.EASY.state, 'REVIEW')
 
-  const completionAt = '2026-10-09T08:17:00.123456Z'
-  const completed = ReviewLifecycleEngine.processCommand(
-    reopened.state,
-    knowledgeBlockId,
-    'LEARNING_COMPLETED',
-    null,
-    completionAt,
-    'mastered-reopen-completion-command',
-    reopened.state.version,
-    knowledgeBlockVersion,
-    currentHash,
-  )
-
-  assert.equal(completed.action, 'LEARNING_COMPLETED')
-  assert.equal(completed.clientCommandId, 'mastered-reopen-completion-command')
-  assert.equal(completed.knowledgeBlockVersion, knowledgeBlockVersion)
-  assert.equal(completed.state.needsLearning, false)
-  assert.equal(completed.state.mastered, false)
-  assert.equal(completed.state.stableSuccessCount, 0)
-  assert.equal(completed.state.nextReviewStage, 'EARLY_RECALL')
-  assert.equal(completed.state.dueAt, '2026-10-09T08:27:00.123456Z')
-  assert.equal(completed.state.lastPracticeAt, completionAt)
-  assert.equal(completed.state.contentHash, currentHash)
-  assert.equal(completed.state.knowledgeBlockVersion, knowledgeBlockVersion)
-  assert.equal(completed.state.lastReviewId, null)
-  assert.equal(completed.state.pendingReviewId, null)
-  assert.equal(completed.effectiveReview, null,
-    'learning completion remains a separate command and does not create a review result')
-
-  const commandHistory = [reopened, completed].map(({ action, clientCommandId, effectiveReview }) => ({
-    action,
-    clientCommandId,
-    reviewId: effectiveReview?.reviewId ?? null,
-  }))
-  assert.deepEqual(commandHistory, [
-    { action: 'LEARNING_REOPENED', clientCommandId: 'mastered-reopen-command', reviewId: null },
-    { action: 'LEARNING_COMPLETED', clientCommandId: 'mastered-reopen-completion-command', reviewId: null },
-  ], 'reopen and completion keep their separate command IDs and do not synthesize review history')
+  assert.ok(previews.AGAIN.stability < previews.HARD.stability)
+  assert.ok(previews.HARD.stability < previews.GOOD.stability)
+  assert.ok(previews.GOOD.stability < previews.EASY.stability)
+  assert.ok(previews.HARD.scheduledDays <= previews.GOOD.scheduledDays)
+  assert.ok(previews.GOOD.scheduledDays <= previews.EASY.scheduledDays)
 })
 
-test('local GOOD confirmation preserves early progress and graduates only after due final verification', async () => {
-  const { ReviewLifecycleEngine } = await import('../src/services/reviewLifecycleEngine.ts')
-  const fixtures = JSON.parse(await readFile(
-    new URL('./fixtures/review-lifecycle-parity-fixtures.json', import.meta.url), 'utf8',
-  ))
-  const selectedAt = '2026-10-09T08:00:00.123456Z'
-  const resolvedAt = '2026-10-09T09:00:00.123456Z'
-  const cases = [
-    { name: 'ten-minute early recall', fixture: 'early-good', dueAt: '2026-10-09T07:59:00.123456Z', lastPracticeAt: '2026-10-09T07:49:00.123456Z',
-      expected: { dueAt: '2026-10-12T08:00:00.123456Z', mastered: false, stableSuccessCount: 1, nextReviewStage: 'CROSS_DAY' } },
-    { name: 'ahead of due date', fixture: 'ahead-of-due-good', dueAt: '2026-10-10T08:00:00.123456Z',
-      expected: { dueAt: '2026-10-10T08:00:00.123456Z', mastered: false, stableSuccessCount: 1, nextReviewStage: 'CROSS_DAY' } },
-    { name: 'one microsecond before due', fixture: 'ahead-of-due-good', dueAt: '2026-10-09T08:00:00.123457Z',
-      expected: { dueAt: '2026-10-09T08:00:00.123457Z', mastered: false, stableSuccessCount: 1, nextReviewStage: 'CROSS_DAY' } },
-    { name: 'due final verification after thirty days', fixture: 'due-good-stable-3', dueAt: selectedAt, lastPracticeAt: '2026-09-09T08:00:00.123456Z',
-      expected: { dueAt: '2026-11-08T08:00:00.123456Z', mastered: true, stableSuccessCount: 3, nextReviewStage: null } },
-    { name: 'due final verification before thirty days', fixture: 'due-good-stable-3', dueAt: selectedAt, lastPracticeAt: '2026-09-10T08:00:00.123456Z',
-      expected: { dueAt: '2026-11-08T08:00:00.123456Z', mastered: false, stableSuccessCount: 3, nextReviewStage: 'FINAL_VERIFICATION' } },
-    { name: 'one microsecond before thirty days', fixture: 'due-good-stable-3', dueAt: selectedAt, lastPracticeAt: '2026-09-09T08:00:00.123457Z',
-      expected: { dueAt: '2026-11-08T08:00:00.123456Z', mastered: false, stableSuccessCount: 3, nextReviewStage: 'FINAL_VERIFICATION' } },
-    { name: 'final verification practiced early', fixture: 'due-good-stable-3', dueAt: '2026-10-10T08:00:00.123456Z', lastPracticeAt: '2026-09-09T08:00:00.123456Z',
-      expected: { dueAt: '2026-11-08T08:00:00.123456Z', mastered: false, stableSuccessCount: 3, nextReviewStage: 'FINAL_VERIFICATION' } },
-    { name: 'mastered sample', fixture: 'mastered-good', dueAt: '2026-10-10T08:00:00.123456Z',
-      expected: { dueAt: '2026-10-10T08:00:00.123456Z', mastered: true, stableSuccessCount: 3, nextReviewStage: null } },
+test('FSRS-6 same-day short-term formula prevents fake graduation and cross-day review grows stability', () => {
+  const t0 = '2026-10-01T08:00:00.000Z'
+  const first = scheduleFsrs6(null, 'GOOD', t0, '2026-10-01', null)
+  const sameDay = scheduleFsrs6(first, 'GOOD', '2026-10-01T08:05:00.000Z', '2026-10-01', null)
+  assert.ok(sameDay.stability < FSRS6_MASTERED_STABILITY_DAYS, 'same-day repeat must not jump straight to mastered')
+
+  const afterTenDays = scheduleFsrs6(first, 'GOOD', '2026-10-11T08:00:00.000Z', '2026-10-11', null)
+  assert.ok(afterTenDays.stability > first.stability * 2, 'cross-day successful recall must meaningfully increase stability')
+
+  const lapsed = scheduleFsrs6(afterTenDays, 'AGAIN', '2026-10-20T08:00:00.000Z', '2026-10-20', null)
+  assert.equal(lapsed.state, 'LEARNING')
+  assert.equal(lapsed.lapses, 1)
+  assert.ok(lapsed.stability < afterTenDays.stability)
+})
+
+test('FSRS-6 applies Cepeda finite-horizon cap before courseEndDate and ignores it afterward', () => {
+  const mature = {
+    state: 'REVIEW',
+    difficulty: 3.0,
+    stability: 40.0,
+    dueAt: '2026-10-01T08:00:00.000Z',
+    lastReviewedAt: '2026-09-01T08:00:00.000Z',
+    reps: 4,
+    lapses: 0,
+  }
+  const capped = scheduleFsrs6(mature, 'EASY', '2026-10-01T08:00:00.000Z', '2026-10-01', '2026-10-11')
+  assert.ok(capped.scheduledDays <= 5, `expected capped <= floor(10/2)=5, got ${capped.scheduledDays}`)
+
+  const expired = scheduleFsrs6(mature, 'EASY', '2026-10-15T08:00:00.000Z', '2026-10-15', '2026-10-11')
+  assert.ok(expired.scheduledDays > 5, 'expired courseEndDate must not cap intervals')
+})
+
+test('classifyReviewCard and isSubjectConcluded implement mastered stability threshold, hash reset, and reminder muting', () => {
+  const hash = computeKnowledgeBlockContentHashSync({ content: 'hello' })
+  const nowMs = Date.parse('2026-10-10T10:00:00.000Z')
+
+  assert.equal(isSubjectConcluded({ courseEndDate: '2026-10-09', concluded: false }, '2026-10-10'), true)
+  assert.equal(isSubjectConcluded({ courseEndDate: '2026-10-10', concluded: false }, '2026-10-10'), false)
+  assert.equal(isSubjectConcluded({ courseEndDate: null, concluded: true }, '2026-10-10'), true)
+
+  assert.equal(classifyReviewCard(null, hash, nowMs, false), 'learning')
+  assert.equal(classifyReviewCard({ state: 'ARCHIVED', stability: 0.5, dueAt: null, contentHash: hash }, hash, nowMs, false), 'mastered')
+  assert.equal(classifyReviewCard({ state: 'REVIEW', stability: 14, dueAt: '2026-10-30T00:00:00.000Z', contentHash: hash }, hash, nowMs, false), 'mastered')
+  assert.equal(classifyReviewCard({ state: 'REVIEW', stability: 14, dueAt: '2026-10-09T00:00:00.000Z', contentHash: hash }, hash, nowMs, false), 'due')
+  assert.equal(classifyReviewCard({ state: 'REVIEW', stability: 14, dueAt: '2026-10-09T00:00:00.000Z', contentHash: hash }, hash, nowMs, true), 'mastered')
+  assert.equal(classifyReviewCard({ state: 'REVIEW', stability: 10, dueAt: '2026-10-09T00:00:00.000Z', contentHash: hash }, 'different', nowMs, false), 'learning')
+  assert.ok(computeRetrievability(10, 0) > 0.999)
+  assert.ok(Math.abs(computeRetrievability(10, 10) - 0.9) < 0.001)
+})
+
+test('useReviewSession orders continuous stream by due (lowest R) -> new -> reviewing, requeues AGAIN/HARD, supports undo and source filter', () => {
+  const nowMs = Date.parse('2026-10-10T10:00:00.000Z')
+  const makeBlock = (id, sourceFileId = 'src-a') => ({
+    id,
+    subject: 'Math',
+    subjectId: 'sub-1',
+    title: id,
+    content: `body-${id}`,
+    time: '',
+    source: sourceFileId,
+    sourceFileId,
+    version: 1,
+    deletedAt: null,
+  })
+  const makeState = (id, overrides = {}) => ({
+    knowledgeBlockId: id,
+    subjectId: 'sub-1',
+    knowledgeBlockVersion: 1,
+    state: 'REVIEW',
+    difficulty: 5.0,
+    stability: 4.0,
+    dueAt: '2026-10-09T00:00:00.000Z',
+    lastReviewedAt: '2026-10-01T00:00:00.000Z',
+    reps: 1,
+    lapses: 0,
+    lastEventId: null,
+    contentHash: computeKnowledgeBlockContentHashSync({ content: `body-${id}` }),
+    syncSeq: 1,
+    version: 1,
+    updatedAt: '2026-10-01T00:00:00.000Z',
+    ...overrides,
+  })
+
+  const blocks = [
+    makeBlock('b-new', 'src-a'),
+    makeBlock('b-due-low', 'src-a'),
+    makeBlock('b-due-high', 'src-a'),
+    makeBlock('b-rev', 'src-a'),
+    makeBlock('b-other-src', 'src-b'),
   ]
-  for (const scenario of cases) {
-    const fixture = fixtures.find(item => item.name === scenario.fixture)
-    assert.ok(fixture, scenario.fixture)
-    const state = {
-      ...fixture.events[0].input.state, knowledgeBlockId: 'confirmation-kb',
-      version: 3, knowledgeBlockVersion: 9, contentHash: 'a'.repeat(64),
-      pendingReviewId: null, lastReviewId: null, dueAt: scenario.dueAt,
-      ...(scenario.lastPracticeAt ? { lastPracticeAt: scenario.lastPracticeAt } : {}),
-    }
-    const reviewId = `confirmation-${scenario.fixture}-${scenario.name}`
-    const selected = ReviewLifecycleEngine.processCommand(state, state.knowledgeBlockId,
-      'REVIEW_SELECTED', 'GOOD', selectedAt, `select-${reviewId}`, state.version, 9, state.contentHash, { reviewId })
-    const confirmed = ReviewLifecycleEngine.processCommand(selected.state, state.knowledgeBlockId,
-      'REVIEW_CONFIRMED', null, resolvedAt, `confirm-${reviewId}`, selected.state.version, 9, state.contentHash,
-      { reviewId, selectedRating: 'GOOD', selectedAt, schedulingBaseline: selected.effectiveReview.schedulingBaseline })
-    for (const key of Object.keys(scenario.expected)) {
-      assert.equal(confirmed.state[key], scenario.expected[key], `${scenario.name}: ${key}`)
-    }
-    assert.equal(confirmed.state.lastPracticeAt, selectedAt, 'confirmation retains the original attempt time')
-    assert.equal(confirmed.state.pendingReviewId, null)
-    assert.equal(confirmed.effectiveReview.selectedAt, selectedAt)
-    assert.equal(confirmed.effectiveReview.resolvedAt, resolvedAt)
-  }
-})
+  const states = [
+    makeState('b-due-low', { stability: 1.5, lastReviewedAt: '2026-10-01T00:00:00.000Z' }),
+    makeState('b-due-high', { stability: 10.0, lastReviewedAt: '2026-10-09T00:00:00.000Z' }),
+    makeState('b-rev', { stability: 6.0, dueAt: '2026-10-20T00:00:00.000Z' }),
+    makeState('b-other-src', { stability: 2.0 }),
+  ]
 
-test('learning completion with an existing state always restarts at ten minutes and clears old progress', async () => {
-  const { ReviewLifecycleEngine } = await import('../src/services/reviewLifecycleEngine.ts')
-  const fixtures = JSON.parse(await readFile(
-    new URL('./fixtures/review-lifecycle-parity-fixtures.json', import.meta.url), 'utf8',
-  ))
-  const before = fixtures.find(item => item.name === 'due-good-stable-2').events[0].input.state
-  const state = { ...before, knowledgeBlockId: 'existing-learning-kb', version: 2, knowledgeBlockVersion: 9,
-    needsLearning: true, pendingReviewId: 'superseded-review', lastReviewId: null, contentHash: 'b'.repeat(64) }
-  const response = ReviewLifecycleEngine.processCommand(state, state.knowledgeBlockId,
-    'LEARNING_COMPLETED', null, '2026-10-09T08:00:00.123456Z', 'existing-learning-completion', 2, 9, state.contentHash)
-  assert.equal(response.state.dueAt, '2026-10-09T08:10:00.123456Z')
-  assert.equal(response.state.stableSuccessCount, 0)
-  assert.equal(response.state.mastered, false)
-  assert.equal(response.state.nextReviewStage, 'EARLY_RECALL')
-  assert.equal(response.state.pendingReviewId, null)
-})
+  const metas = buildReviewBlockMetas(blocks, states, null, nowMs)
+  const session = useReviewSession()
 
-test('local review history keeps prior review results and records reopen then completion', async () => {
-  const { createTestSqlDatabase } = await import('./helpers/sqliteTestAdapter.mjs')
-  const { LocalRepository } = await import('../src/services/localRepository.ts')
-  const { LocalReviewService } = await import('../src/services/localReviewService.ts')
-  const { ReviewRepository } = await import('../src/services/reviewRepository.ts')
+  assert.equal(session.startSession(metas, { scope: 'smart', sourceId: 'src-a', practiceOnly: false }), true)
+  assert.deepEqual(session.queue.value.map((item) => item.blockId), ['b-due-low', 'b-due-high', 'b-new', 'b-rev'])
 
-  const sql = await createTestSqlDatabase()
-  try {
-    const userId = 'mastered-reopen-history-user'
-    const deviceId = 'mastered-reopen-history-device'
-    const subjectId = 'mastered-reopen-history-subject'
-    const knowledgeBlockId = 'mastered-reopen-history-kb'
-    const knowledgeBlockVersion = 12
-    const content = 'Mastered local content for reopen history.'
-    const contentHash = Array.from(new Uint8Array(await globalThis.crypto.subtle.digest(
-      'SHA-256', new TextEncoder().encode(content),
-    )), (value) => value.toString(16).padStart(2, '0')).join('')
-    const repository = new LocalRepository(userId, deviceId, { sql })
-    await repository.upsert('SUBJECT', subjectId, { id: subjectId, name: 'Mastered history' }, { version: 1, syncStatus: 'synced' })
-    await repository.upsert('KNOWLEDGE_BLOCK', knowledgeBlockId, {
-      id: knowledgeBlockId, subjectId, title: 'Mastered block', content,
-    }, { version: knowledgeBlockVersion, syncStatus: 'synced' })
+  // AGAIN requeues at index 2 of remaining items
+  const firstMeta = metas.find((m) => m.block.id === 'b-due-low')
+  session.advanceAfterAction({
+    item: session.currentItem.value,
+    meta: firstMeta,
+    rating: 'AGAIN',
+    eventId: 'evt-1',
+    scheduledDays: 0,
+    nextState: firstMeta.state,
+  })
+  assert.deepEqual(session.queue.value.map((item) => item.blockId), ['b-due-high', 'b-new', 'b-due-low', 'b-rev'])
+  assert.equal(session.queue.value[2].isRetry, true)
 
-    const fixtures = JSON.parse(await readFile(
-      new URL('./fixtures/review-lifecycle-parity-fixtures.json', import.meta.url), 'utf8',
-    ))
-    const masteredState = fixtures.find((scenario) => scenario.name === 'mastered-good').events[0].input.state
-    const previousReview = {
-      reviewId: 'prior-effective-review',
-      selectedRating: 'GOOD',
-      effectiveRating: 'GOOD',
-      selectedAt: '2026-10-07T10:00:00.000000Z',
-      resolvedAt: '2026-10-07T10:01:00.000000Z',
-      resolution: 'CONFIRMED',
-      schedulingBaseline: null,
-    }
-    const initialVersion = 4
-    const reviewRepository = new ReviewRepository(sql)
-    await reviewRepository.saveReviewRecord(sql, userId, deviceId, {
-      knowledgeBlockId,
-      subjectId,
-      localRevision: 3,
-      serverKnowledgeBlockVersion: knowledgeBlockVersion,
-      contentHash,
-      state: {
-        ...masteredState,
-        knowledgeBlockId,
-        version: initialVersion,
-        knowledgeBlockVersion,
-        lastReviewId: null,
-        pendingReviewId: null,
-        contentHash,
-        canonicalVersion: initialVersion,
-        persistedStatePresent: true,
-        statePresenceKnown: true,
-      },
-      history: [{
-        commandId: 'prior-command-id',
-        clientCommandId: 'prior-client-command-id',
-        action: 'REVIEW_CONFIRMED',
-        occurredAt: previousReview.resolvedAt,
-        reviewId: previousReview.reviewId,
-        rating: 'GOOD',
-        durationSeconds: null,
-        baseVersion: 3,
-        knowledgeBlockVersion,
-      }],
-      effectiveReviews: [previousReview],
-      historyImported: true,
-      isPresenceMarker: false, canonicalAnchor: null, updatedAt: '2026-10-07T10:01:00.000000Z',
-    })
+  // Undo restores exact queue and reveals card
+  const undone = session.popUndoEntry()
+  assert.equal(undone?.eventId, 'evt-1')
+  assert.deepEqual(session.queue.value.map((item) => item.blockId), ['b-due-low', 'b-due-high', 'b-new', 'b-rev'])
+  assert.equal(session.revealed.value, true)
 
-    const service = new LocalReviewService(sql, repository)
-    const reopenAt = '2026-10-09T08:15:30.654321Z'
-    const reopened = await service.executeCommand(
-      userId, deviceId, knowledgeBlockId, 'history-reopen-command', 'LEARNING_REOPENED', null,
-      reopenAt, initialVersion, contentHash,
-      {
-        clientCommandId: 'history-reopen-command', knowledgeBlockId, knowledgeBlockVersion,
-        baseVersion: initialVersion, contentHash, occurredAt: reopenAt, expectedStateAbsent: false,
-      },
-      subjectId,
-    )
-    const completionAt = '2026-10-09T08:17:00.123456Z'
-    await service.executeCommand(
-      userId, deviceId, knowledgeBlockId, 'history-complete-command', 'LEARNING_COMPLETED', null,
-      completionAt, reopened.state.version, contentHash,
-      {
-        clientCommandId: 'history-complete-command', knowledgeBlockId, knowledgeBlockVersion,
-        baseVersion: reopened.state.version, contentHash, occurredAt: completionAt, expectedStateAbsent: false,
-      },
-      subjectId,
-    )
+  // pruneMissingBlocks removes deleted card cleanly
+  session.pruneMissingBlocks(new Set(['b-due-high', 'b-new', 'b-rev']))
+  assert.deepEqual(session.queue.value.map((item) => item.blockId), ['b-due-high', 'b-new', 'b-rev'])
 
-    const record = await reviewRepository.getReviewRecord(userId, deviceId, knowledgeBlockId)
-    assert.ok(record)
-    assert.deepEqual(record.history.map(({ action, clientCommandId, reviewId }) => ({ action, clientCommandId, reviewId })), [
-      { action: 'REVIEW_CONFIRMED', clientCommandId: 'prior-client-command-id', reviewId: 'prior-effective-review' },
-      { action: 'LEARNING_REOPENED', clientCommandId: 'history-reopen-command', reviewId: null },
-      { action: 'LEARNING_COMPLETED', clientCommandId: 'history-complete-command', reviewId: null },
-    ])
-    assert.deepEqual(record.effectiveReviews.map(({ reviewId }) => reviewId), ['prior-effective-review'],
-      'reopening learning does not delete or duplicate the existing effective review')
-    assert.equal(record.state.dueAt, '2026-10-09T08:27:00.123456Z')
-    assert.equal(record.state.mastered, false)
-    assert.equal(record.state.stableSuccessCount, 0)
-    assert.equal(record.state.nextReviewStage, 'EARLY_RECALL')
-    assert.equal(record.state.contentHash, contentHash)
-    assert.equal(record.state.knowledgeBlockVersion, knowledgeBlockVersion)
-    assert.deepEqual((await reviewRepository.getPendingIntents(userId, deviceId, knowledgeBlockId))
-      .map(({ action, clientCommandId, occurredAt, status }) => ({ action, clientCommandId, occurredAt, status })), [
-        { action: 'LEARNING_REOPENED', clientCommandId: 'history-reopen-command', occurredAt: reopenAt, status: 'pending' },
-        { action: 'LEARNING_COMPLETED', clientCommandId: 'history-complete-command', occurredAt: completionAt, status: 'pending' },
-      ])
-  } finally {
-    sql.close()
-  }
+  // scope === 'due' includes reviewing cards after due cards for continuous flow
+  assert.equal(session.startSession(metas, { scope: 'due', sourceId: 'src-a', practiceOnly: true }), true)
+  assert.deepEqual(session.queue.value.map((item) => item.blockId), ['b-due-low', 'b-due-high', 'b-rev'])
+
+  // appendWeakCards respects sourceFilterId
+  assert.equal(session.appendWeakCards(metas), true)
+  assert.ok(session.queue.value.every((item) => item.blockId !== 'b-other-src'))
 })

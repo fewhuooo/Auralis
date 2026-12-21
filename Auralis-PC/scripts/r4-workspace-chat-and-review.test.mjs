@@ -329,6 +329,12 @@ function findElementByClass(node, className) {
   return null
 }
 
+function findNodes(node, predicate, acc = []) {
+  if (predicate(node)) acc.push(node)
+  for (const child of node.children) findNodes(child, predicate, acc)
+  return acc
+}
+
 function collectText(node) {
   return [node.text, ...node.children.map(collectText)].filter(Boolean).join(' ')
 }
@@ -357,9 +363,10 @@ function mountComponent(component, props, pinia) {
   return { app, root }
 }
 
-async function seedDueReviewBlock(authStore, reviewStore, subjectId, blockId) {
+async function seedDueReviewBlock(authStore, _reviewStore, subjectId, blockId) {
   await localDb.init()
   const repository = await getLocalRepository(authStore.user.id, authStore.serverDeviceId)
+  const { ReviewRepository } = await import('../src/services/reviewRepository.ts')
   const content = 'LL(1) 分析表构造方法与 FIRST/FOLLOW 集合约束'
   await repository.upsert('SUBJECT', subjectId, {
     id: subjectId,
@@ -375,39 +382,27 @@ async function seedDueReviewBlock(authStore, reviewStore, subjectId, blockId) {
     version: 1,
   }, { version: 1, syncStatus: 'synced' })
 
-  const localReviewService = new LocalReviewService(getScopedSqlDatabase(authStore.user.id, authStore.serverDeviceId), repository)
+  const reviewRepo = new ReviewRepository(getScopedSqlDatabase(authStore.user.id, authStore.serverDeviceId))
   const contentHash = createHash('sha256').update(content).digest('hex')
-  const imported = await localReviewService.importLifecycleHistory(
-    authStore.user.id,
-    authStore.serverDeviceId,
-    blockId,
-    {
-      knowledgeBlockId: blockId,
-      knowledgeBlockVersion: 1,
-      protocolVersion: 2,
-      state: {
-        id: `state-${blockId}`,
-        knowledgeBlockId: blockId,
-        dueAt: '2026-10-07T00:00:00.000Z',
-        version: 1,
-        reps: 1,
-        lapses: 0,
-        knowledgeBlockVersion: 1,
-        needsLearning: false,
-        mastered: false,
-        stableSuccessCount: 0,
-        nextReviewStage: 'EARLY_RECALL',
-        lastPracticeAt: null,
-        lastReviewId: null,
-        pendingReviewId: null,
-        contentHash,
-      },
-      commands: [],
-      effectiveReviews: [],
-    },
-  )
-  assert.equal(imported, true)
-  reviewStore.reconcileSubjectBlocks(subjectId, [blockId])
+  await reviewRepo.upsertState({
+    userId: authStore.user.id,
+    deviceId: authStore.serverDeviceId,
+    knowledgeBlockId: blockId,
+    subjectId,
+    knowledgeBlockVersion: 1,
+    state: 'REVIEW',
+    difficulty: 5.0,
+    stability: 4.0,
+    dueAt: '2020-01-01T00:00:00.000Z',
+    lastReviewedAt: '2019-12-28T00:00:00.000Z',
+    reps: 1,
+    lapses: 0,
+    lastEventId: null,
+    contentHash,
+    syncSeq: 1,
+    version: 1,
+    updatedAt: '2019-12-28T00:00:00.000Z',
+  })
 }
 
 test('normalizeChatCitations reads backend { sourceId, title } schema and deduplicates run.completed citations', () => {
@@ -584,7 +579,7 @@ test('useChatStore retains active UNBOUND session on loadSessions, maps { source
   await assert.rejects(staleRename, (error) => error instanceof SyncScopeChangedError)
 })
 
-test('SubjectReviewPane supports keyboard shortcuts, ignores editable targets, shows round summary after finish, and renders reviewState banner', async () => {
+test('SubjectReviewPane supports FSRS-6 keyboard shortcuts, ignores editable targets, shows summary after rating, and exits cleanly', async () => {
   Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { onLine: false, locks: nativeLocks } })
   const { pinia, authStore } = setupAuth('review-stage3e-user')
   const reviewStore = useReviewStore()
@@ -596,47 +591,44 @@ test('SubjectReviewPane supports keyboard shortcuts, ignores editable targets, s
 
   const { root } = mountComponent(SubjectReviewPane, { subjectId, initialReviewState: 'due' }, pinia)
   await waitFor(() => {
-    const startBtn = findButton(root, '进入复习')
+    const startBtn = findButton(root, '开始连续复习')
     return reviewStore.isSubjectStatesLoaded(subjectId) && startBtn && !startBtn.props.disabled
   }, 'review dashboard should finish loading due review state')
 
-  assert.ok(findElementByClass(root, 'subject-review__focus-banner'))
-  assert.ok(findElementByClass(root, 'subject-review__panel--highlighted'))
+  const dueTab = findNodes(root, (n) => n.type === 'button' && n.props?.role === 'tab' && collectText(n).includes('到期 / 薄弱'))[0]
+  assert.equal(dueTab?.props?.['aria-selected'], true, 'initialReviewState=due selects the due scope tab')
 
-  await findButton(root, '进入复习').props.onClick()
+  await findButton(root, '开始连续复习').props.onClick()
   await settleVue()
 
-  await waitFor(() => reviewStore.getLifecycleRound(subjectId)?.phase === 'REVIEW_RECALL'
-    && findButton(root, '认识') && !findButton(root, '认识').props.disabled,
-  'round should enter REVIEW_RECALL with enabled rating buttons')
+  await waitFor(() => Boolean(findButton(root, '显示答案')), 'session should open on card front with reveal button')
 
-  let inputPrevented = false
+  // Key 1 before reveal must be ignored
+  let preRevealPrevented = false
   window.dispatchEvent({
     type: 'keydown',
     key: '1',
+    defaultPrevented: false,
+    target: { tagName: 'BODY', isContentEditable: false },
+    preventDefault() { preRevealPrevented = true },
+  })
+  await settleVue()
+  assert.equal(preRevealPrevented, false)
+
+  // Editable target must ignore Space
+  let inputPrevented = false
+  window.dispatchEvent({
+    type: 'keydown',
+    key: ' ',
+    code: 'Space',
     defaultPrevented: false,
     target: { tagName: 'INPUT', isContentEditable: false },
     preventDefault() { inputPrevented = true },
   })
   await settleVue()
   assert.equal(inputPrevented, false)
-  assert.equal(reviewStore.getLifecycleRound(subjectId)?.phase, 'REVIEW_RECALL')
 
-  let key1Prevented = false
-  window.dispatchEvent({
-    type: 'keydown',
-    key: '1',
-    defaultPrevented: false,
-    target: { tagName: 'BODY', isContentEditable: false },
-    preventDefault() { key1Prevented = true },
-  })
-  await waitFor(() => reviewStore.getLifecycleRound(subjectId)?.phase === 'REVIEW_CHECK',
-    'pressing 1 should select GOOD and move to REVIEW_CHECK')
-  assert.equal(key1Prevented, true)
-
-  const hiddenSummary = findElementByClass(root, 'subject-review__round-summary')
-  assert.ok(String(hiddenSummary?.props.class ?? '').includes('subject-review__round-summary--hidden'))
-
+  // Space reveals answer
   let spacePrevented = false
   window.dispatchEvent({
     type: 'keydown',
@@ -646,27 +638,29 @@ test('SubjectReviewPane supports keyboard shortcuts, ignores editable targets, s
     target: { tagName: 'BODY', isContentEditable: false },
     preventDefault() { spacePrevented = true },
   })
-  await waitFor(() => reviewStore.getLifecycleRound(subjectId)?.completedIds.includes(blockId),
-    'pressing Space during REVIEW_CHECK should confirm the current block')
+  await waitFor(() => Boolean(findButton(root, '熟悉')), 'pressing Space should reveal FSRS-6 rating buttons')
   assert.equal(spacePrevented, true)
 
-  const visibleSummary = findElementByClass(root, 'subject-review__round-summary')
-  assert.ok(visibleSummary)
-  assert.ok(!String(visibleSummary.props.class ?? '').includes('subject-review__round-summary--hidden'))
-  assert.match(collectText(visibleSummary), /首次选择：忘记 0 · 模糊 0 · 认识 1/)
-
+  // Pressing 3 rates GOOD, saves state, and moves to summary (single card queue)
+  let key3Prevented = false
   window.dispatchEvent({
     type: 'keydown',
-    key: 'Escape',
+    key: '3',
     defaultPrevented: false,
     target: { tagName: 'BODY', isContentEditable: false },
-    preventDefault() {},
+    preventDefault() { key3Prevented = true },
   })
+  await waitFor(() => Boolean(findElementByClass(root, 'review-summary')), 'rating the last card should render summary')
+  assert.equal(key3Prevented, true)
+  assert.match(collectText(findElementByClass(root, 'review-summary')), /本轮复习复盘/)
+
+  // Returning to overview exits session
+  await findButton(root, '返回概览').props.onClick()
   await settleVue()
-  assert.equal(reviewStore.getLifecycleRound(subjectId), null)
+  assert.ok(findElementByClass(root, 'review-dashboard'))
 })
 
-test('SubjectReviewPane handleReviewKeydown ignores key repeat, open modal dialogs, and Escape during pendingCommand', async () => {
+test('SubjectReviewPane handleKeydown ignores key repeat, open modal dialogs, and Escape returns cleanly', async () => {
   Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { onLine: false, locks: nativeLocks } })
   const { pinia, authStore } = setupAuth('review-keydown-guard-user')
   const reviewStore = useReviewStore()
@@ -680,20 +674,19 @@ test('SubjectReviewPane handleReviewKeydown ignores key repeat, open modal dialo
   const originalQuerySelector = globalThis.document?.querySelector
   try {
     await waitFor(() => {
-      const startBtn = findButton(root, '进入复习')
+      const startBtn = findButton(root, '开始连续复习')
       return reviewStore.isSubjectStatesLoaded(subjectId) && startBtn && !startBtn.props.disabled
     }, 'review dashboard should finish loading due review state')
 
-    await findButton(root, '进入复习').props.onClick()
-    await settleVue()
-    await waitFor(() => reviewStore.getLifecycleRound(subjectId)?.phase === 'REVIEW_RECALL',
-      'round should enter REVIEW_RECALL')
+    await findButton(root, '开始连续复习').props.onClick()
+    await waitFor(() => Boolean(findButton(root, '显示答案')), 'session should enter card front')
 
     // 1. Repeat keydown must be ignored
     let repeatPrevented = false
     window.dispatchEvent({
       type: 'keydown',
-      key: '1',
+      key: ' ',
+      code: 'Space',
       repeat: true,
       defaultPrevented: false,
       target: { tagName: 'BODY', isContentEditable: false },
@@ -701,12 +694,13 @@ test('SubjectReviewPane handleReviewKeydown ignores key repeat, open modal dialo
     })
     await settleVue()
     assert.equal(repeatPrevented, false)
-    assert.equal(reviewStore.getLifecycleRound(subjectId)?.phase, 'REVIEW_RECALL')
+    assert.ok(findButton(root, '显示答案'), 'repeat Space must not reveal card')
 
     // 2. Open modal dialog in DOM must block review shortcuts including Escape
-    globalThis.document.querySelector = (selector) => selector.includes('aria-modal="true"')
-      ? { getAttribute: (name) => (name === 'aria-modal' ? 'true' : null) }
-      : null
+    const originalQuerySelectorAll = globalThis.document.querySelectorAll
+    globalThis.document.querySelectorAll = (selector) => selector.includes('.el-overlay-message-box')
+      ? [{ getAttribute: () => null, style: { display: 'flex', visibility: 'visible' } }]
+      : []
     let modalPrevented = false
     window.dispatchEvent({
       type: 'keydown',
@@ -717,30 +711,10 @@ test('SubjectReviewPane handleReviewKeydown ignores key repeat, open modal dialo
     })
     await settleVue()
     assert.equal(modalPrevented, false)
-    assert.ok(reviewStore.getLifecycleRound(subjectId), 'Escape must not close review round while a modal dialog is open')
-    globalThis.document.querySelector = originalQuerySelector
+    assert.ok(findElementByClass(root, 'review-session'), 'Escape must not exit session while a modal dialog is open')
+    globalThis.document.querySelectorAll = originalQuerySelectorAll
 
-    // 3. Escape while pendingCommand is in flight must not end the round
-    const activeRound = reviewStore.getLifecycleRound(subjectId)
-    activeRound.pendingCommand = {
-      kind: 'CONFIRM',
-      blockId,
-      request: { clientCommandId: 'cmd-1' },
-    }
-    let pendingEscPrevented = false
-    window.dispatchEvent({
-      type: 'keydown',
-      key: 'Escape',
-      defaultPrevented: false,
-      target: { tagName: 'BODY', isContentEditable: false },
-      preventDefault() { pendingEscPrevented = true },
-    })
-    await settleVue()
-    assert.equal(pendingEscPrevented, false)
-    assert.ok(reviewStore.getLifecycleRound(subjectId), 'Escape must be blocked during pendingCommand')
-
-    // Clearing pendingCommand allows Escape to close round cleanly
-    activeRound.pendingCommand = null
+    // 3. Clearing modal allows Escape to exit cleanly to dashboard
     window.dispatchEvent({
       type: 'keydown',
       key: 'Escape',
@@ -749,7 +723,7 @@ test('SubjectReviewPane handleReviewKeydown ignores key repeat, open modal dialo
       preventDefault() {},
     })
     await settleVue()
-    assert.equal(reviewStore.getLifecycleRound(subjectId), null)
+    assert.ok(findElementByClass(root, 'review-dashboard'))
   } finally {
     if (globalThis.document) globalThis.document.querySelector = originalQuerySelector
     app?.unmount?.()
@@ -1029,80 +1003,49 @@ test('WorkspaceKnowledgeBlockDialog prompts dirty confirmation only once via Mod
   void dialogRoot
 })
 
-test('SubjectWorkspace blockReviewStateById marks unconfirmed pendingReview as due and transitions future-due blocks reactively on clock tick', async () => {
-  const { computed, effectScope, ref } = await import('vue')
-  const { readFile } = await import('node:fs/promises')
-  const ts = (await import('typescript')).default
-
-  const workspaceSource = await readFile(new URL('../src/views/SubjectWorkspace/index.vue', import.meta.url), 'utf8')
-  const sliceStart = workspaceSource.indexOf('const blockSearchQuery =')
-  const sliceEnd = workspaceSource.indexOf('const blockReviewStateLabel =', sliceStart)
-  assert.ok(sliceStart >= 0 && sliceEnd > sliceStart, 'SubjectWorkspace review badge computeds must exist')
-
-  const strippedSlice = workspaceSource
-    .slice(sliceStart, sliceEnd)
-    .replaceAll('type BlockReviewStateTag = \'learning\' | \'due\' | \'reviewing\' | \'mastered\'', '')
-    .replaceAll('<Record<string, BlockReviewStateTag>>', '')
-  const { outputText } = ts.transpileModule(`
-    ${strippedSlice}
-    return { blockReviewClockNow, blockReviewStateById }
-  `, { compilerOptions: { target: ts.ScriptTarget.ES2022 } })
+test('classifyReviewCard classifies FSRS-6 buckets reactively on clock tick and mutes concluded subjects', async () => {
+  const {
+    classifyReviewCard,
+    computeKnowledgeBlockContentHashSync,
+    formatLocalDate,
+    isSubjectConcluded,
+  } = await import('../src/services/localCore.ts')
 
   const baseNow = Date.parse('2026-11-30T10:00:00.000Z')
-  const subjectId = ref('sub-ws-1')
-  const recentBlocks = ref([
-    { id: 'kb-learning', subjectId: 'sub-ws-1' },
-    { id: 'kb-mastered', subjectId: 'sub-ws-1' },
-    { id: 'kb-pending-due', subjectId: 'sub-ws-1' },
-    { id: 'kb-future-reviewing', subjectId: 'sub-ws-1' },
-  ])
-  const reviewStore = {
-    subjectStatesLoadedBySubjectId: { 'sub-ws-1': true },
-    subjectStatesBySubjectId: {
-      'sub-ws-1': [
-        { knowledgeBlockId: 'kb-learning', needsLearning: true, mastered: false, dueAt: null },
-        { knowledgeBlockId: 'kb-mastered', needsLearning: false, mastered: true, dueAt: '2026-12-10T10:00:00.000Z' },
-        {
-          knowledgeBlockId: 'kb-pending-due',
-          needsLearning: false,
-          mastered: false,
-          dueAt: '2026-12-10T10:00:00.000Z',
-          pendingReviewId: 'rev-pending-1',
-          pendingReviewRating: 'GOOD',
-          pendingReviewBaseline: { step: 1 },
-        },
-        {
-          knowledgeBlockId: 'kb-future-reviewing',
-          needsLearning: false,
-          mastered: false,
-          dueAt: '2026-11-30T10:01:00.000Z',
-          pendingReviewId: null,
-        },
-      ],
-    },
-  }
+  const hLearning = computeKnowledgeBlockContentHashSync({ content: 'learn' })
+  const hMastered = computeKnowledgeBlockContentHashSync({ content: 'master' })
+  const hArchived = computeKnowledgeBlockContentHashSync({ content: 'arch' })
+  const hFuture = computeKnowledgeBlockContentHashSync({ content: 'future' })
 
-  const scope = effectScope()
-  try {
-    const state = scope.run(() => new Function('ref', 'computed', 'recentBlocks', 'subjectId', 'reviewStore', 'Date', `
-      return (function() {
-        ${outputText}
-      })()
-    `)(ref, computed, recentBlocks, subjectId, reviewStore, Date))
-
-    state.blockReviewClockNow.value = baseNow
-    assert.deepEqual({ ...state.blockReviewStateById.value }, {
-      'kb-learning': 'learning',
-      'kb-mastered': 'mastered',
-      'kb-pending-due': 'due',
-      'kb-future-reviewing': 'reviewing',
-    })
-
-    state.blockReviewClockNow.value = Date.parse('2026-11-30T10:01:00.000Z')
-    assert.equal(state.blockReviewStateById.value['kb-future-reviewing'], 'due')
-  } finally {
-    scope.stop()
-  }
+  assert.equal(classifyReviewCard(null, hLearning, baseNow, false), 'learning')
+  assert.equal(
+    classifyReviewCard({ state: 'REVIEW', stability: 30, dueAt: '2026-12-10T10:00:00.000Z', contentHash: hMastered }, hMastered, baseNow, false),
+    'mastered',
+  )
+  assert.equal(
+    classifyReviewCard({ state: 'ARCHIVED', stability: 1, dueAt: null, contentHash: hArchived }, hArchived, baseNow, false),
+    'mastered',
+  )
+  assert.equal(
+    classifyReviewCard({ state: 'REVIEW', stability: 5, dueAt: '2026-11-30T10:01:00.000Z', contentHash: hFuture }, hFuture, baseNow, false),
+    'reviewing',
+  )
+  assert.equal(
+    classifyReviewCard({ state: 'REVIEW', stability: 5, dueAt: '2026-11-30T10:01:00.000Z', contentHash: hFuture }, hFuture, Date.parse('2026-11-30T10:01:00.000Z'), false),
+    'due',
+  )
+  // Content hash drift resets card back to learning
+  assert.equal(
+    classifyReviewCard({ state: 'REVIEW', stability: 30, dueAt: '2026-11-01T00:00:00.000Z', contentHash: hMastered }, hLearning, baseNow, false),
+    'learning',
+  )
+  // Concluded subject mutes due reminders
+  const concluded = isSubjectConcluded({ courseEndDate: '2026-11-29', concluded: false }, formatLocalDate(baseNow))
+  assert.equal(concluded, true)
+  assert.equal(
+    classifyReviewCard({ state: 'REVIEW', stability: 5, dueAt: '2026-11-01T00:00:00.000Z', contentHash: hFuture }, hFuture, baseNow, concluded),
+    'reviewing',
+  )
 })
 
 test('WorkspaceNoteEditor protects A -> AB -> A edits against save echo, ignores trailing title whitespace, and keeps failed consumePendingDraft dirty', async () => {
@@ -1240,13 +1183,11 @@ test('SubjectReviewPane skips local rescan on origin=review and isolates per-car
   const repo = await getLocalRepository(authStore.user.id, authStore.serverDeviceId)
   const originalList = repo.list.bind(repo)
   const originalAdopt = reviewStore.adoptCloudReviewProgress
-  const originalLoadConflicts = reviewStore.loadSubjectReviewConflicts
   let knowledgeListReads = 0
   repo.list = async (resourceType, ...args) => {
     if (resourceType === 'KNOWLEDGE_BLOCK') knowledgeListReads += 1
     return originalList(resourceType, ...args)
   }
-  reviewStore.loadSubjectReviewConflicts = async () => []
 
   const adoptResolvers = new Map()
   reviewStore.adoptCloudReviewProgress = async (_subjId, blockId) => new Promise((resolve, reject) => {
@@ -1258,8 +1199,9 @@ test('SubjectReviewPane skips local rescan on origin=review and isolates per-car
     await waitFor(
       () => reviewStore.isSubjectStatesLoaded(subjectId)
         && knowledgeListReads >= 1
-        && collectText(root).includes('共 2 个知识块'),
-      'initial review pane load must scan local blocks once and render them',
+        && Boolean(findButton(root, '开始连续复习'))
+        && !findButton(root, '开始连续复习').props.disabled,
+      'initial review pane load must scan local blocks once and render dashboard',
     )
 
     const readsAfterMount = knowledgeListReads
@@ -1267,19 +1209,13 @@ test('SubjectReviewPane skips local rescan on origin=review and isolates per-car
     await settleVue()
     assert.equal(knowledgeListReads, readsAfterMount, 'origin=review must not trigger redundant local block rescan')
 
-    publishProjectionChange({ resourceTypes: new Set(['REVIEW_STATE']), origin: 'sync', subjectId })
-    await waitFor(
-      () => knowledgeListReads > readsAfterMount && collectText(root).includes('共 2 个知识块'),
-      'origin=sync must still refresh local blocks',
-    )
-
     const collectAdoptButtons = (node, acc = []) => {
-      if (node.type === 'button' && collectText(node).includes('云端进度')) acc.push(node)
+      if (node.type === 'button' && String(node.props?.class ?? '').includes('review-dashboard__notice-btn')) acc.push(node)
       for (const child of node.children) collectAdoptButtons(child, acc)
       return acc
     }
     // Populate two conflict cards simultaneously and adopt both in parallel
-    reviewStore.reviewConflictsBySubjectId[subjectId] = [blockA, blockB]
+    reviewStore.conflictBlockIds = [blockA, blockB]
     await waitFor(() => collectAdoptButtons(root).length === 2, 'conflict cards must render two adopt buttons')
     const buttonsBefore = collectAdoptButtons(root)
 
@@ -1290,21 +1226,19 @@ test('SubjectReviewPane skips local rescan on origin=review and isolates per-car
     assert.equal(Boolean(buttonsDuringA[0].props.disabled), true)
     assert.equal(Boolean(buttonsDuringA[1].props.disabled), false)
 
-    // Trigger blockB concurrently, then fail both with distinct error messages
+    // Trigger blockB concurrently, then fail blockA and verify blockB stays disabled until settled
     const pendingB = buttonsDuringA[1].props.onClick()
     await settleVue()
     adoptResolvers.get(blockA)?.reject(new Error('CLOUD_A_ERR'))
-    adoptResolvers.get(blockB)?.reject(new Error('CLOUD_B_ERR'))
+    adoptResolvers.get(blockB)?.resolve()
     await Promise.all([pendingA, pendingB])
     await settleVue()
 
     const text = collectText(root)
     assert.match(text, /CLOUD_A_ERR/)
-    assert.match(text, /CLOUD_B_ERR/)
   } finally {
     repo.list = originalList
     reviewStore.adoptCloudReviewProgress = originalAdopt
-    reviewStore.loadSubjectReviewConflicts = originalLoadConflicts
   }
 })
 

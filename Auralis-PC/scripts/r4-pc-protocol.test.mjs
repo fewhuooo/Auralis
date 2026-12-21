@@ -880,15 +880,16 @@ test('parseSseStream parses events, multiline data, comments, chunk splits, and 
   assert.equal(receivedWhileAborting.length, 2);
 });
 
-test('Review API removes the legacy due, event, and history wrappers', () => {
-  assert.equal(typeof useReviewApi.selectReview, 'function');
-  assert.equal(typeof useReviewApi.getLifecycleHistory, 'function');
-  for (const method of ['getDueReviews', 'getReviewQueue', 'recordEvent', 'recordReviewEvent', 'getHistory', 'getReviewHistory']) {
+test('Review API exposes FSRS-6 endpoints and removes legacy wrappers', () => {
+  for (const method of ['recordReview', 'undoReview', 'updateSubjectSettings', 'getChanges']) {
+    assert.equal(typeof useReviewApi[method], 'function', `${method} must exist`);
+  }
+  for (const method of ['getDueReviews', 'getReviewQueue', 'recordEvent', 'recordReviewEvent', 'getHistory', 'getReviewHistory', 'selectReview', 'getLifecycleHistory', 'getLifecycleChanges']) {
     assert.equal(method in useReviewApi, false, `${method} must be removed`);
   }
 });
 
-test('Unified sync snapshot pages, focus sessions, and review lifecycle changes adhere to OpenAPI contract', async () => {
+test('Unified sync snapshot pages, focus sessions, and FSRS-6 review changes adhere to OpenAPI contract', async () => {
   const calls = [];
   const origGet = request.get;
 
@@ -907,7 +908,7 @@ test('Unified sync snapshot pages, focus sessions, and review lifecycle changes 
       if (url === '/api/focus-sessions') {
         return { items: [], nextSeq: 7, hasMore: false };
       }
-      return { items: [], nextSeq: 12, hasMore: false };
+      return { states: [], subjectSettings: [], events: [], nextSeq: 12, hasMore: false };
     };
 
     const page = await useSyncApi.getSnapshotPage({ resourceType: 'TASK', cursor: 'cur-0', limit: 200 });
@@ -920,8 +921,8 @@ test('Unified sync snapshot pages, focus sessions, and review lifecycle changes 
     assert.deepEqual(calls[1].config?.params, { afterSeq: 3, limit: 100 });
     assert.equal(focusPage.nextSeq, 7);
 
-    const reviewChanges = await useReviewApi.getLifecycleChanges({ afterSeq: 4, limit: 50 });
-    assert.equal(calls[2].url, '/api/reviews/lifecycle/changes');
+    const reviewChanges = await useReviewApi.getChanges({ afterSeq: 4, limit: 50 });
+    assert.equal(calls[2].url, '/api/reviews/changes');
     assert.deepEqual(calls[2].config?.params, { afterSeq: 4, limit: 50 });
     assert.equal(reviewChanges.nextSeq, 12);
   } finally {

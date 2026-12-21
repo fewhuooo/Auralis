@@ -523,23 +523,18 @@ test('tombstoneSubjectChildren deletes review_states, archives pending intents, 
     )
     for (const [kbId, subjId] of [['kb-del', 'subj-del'], ['kb-orphan', 'subj-del'], ['kb-keep', 'subj-keep']]) {
       await sql.execute(
-        `INSERT INTO review_states (user_id, device_id, knowledge_block_id, subject_id, content_hash, updated_at)
-         VALUES ($1, $2, $3, $4, 'hash', $5)`,
+        `INSERT INTO review_states (user_id, device_id, knowledge_block_id, subject_id, state, difficulty, stability, content_hash, updated_at)
+         VALUES ($1, $2, $3, $4, 'REVIEW', 5.0, 5.0, 'hash', $5)`,
         ['user-f3', 'device-f3', kbId, subjId, now],
       )
       await sql.execute(
-        `INSERT INTO review_lifecycle_reviews (user_id, device_id, knowledge_block_id, review_id, selected_at, resolved_at, effective_rating, resolution)
-         VALUES ($1, $2, $3, $4, $5, $5, 'GOOD', 'RESOLVED')`,
-        ['user-f3', 'device-f3', kbId, `rev-${kbId}`, now],
+        `INSERT INTO review_events (user_id, device_id, event_id, client_event_id, knowledge_block_id, action, rating, reviewed_at, elapsed_days, scheduled_days, duration_seconds, content_hash)
+         VALUES ($1, $2, $3, $4, $5, 'REVIEW', 'GOOD', $6, 1.0, 3, 10, 'hash')`,
+        ['user-f3', 'device-f3', `evt-${kbId}`, `cevt-${kbId}`, kbId, now],
       )
       await sql.execute(
-        `INSERT INTO review_lifecycle_commands (user_id, device_id, knowledge_block_id, client_command_id, action, occurred_at)
-         VALUES ($1, $2, $3, $4, 'REVIEW_ATTEMPT', $5)`,
-        ['user-f3', 'device-f3', kbId, `cmd-${kbId}`, now],
-      )
-      await sql.execute(
-        `INSERT INTO local_review_intents (client_command_id, user_id, device_id, knowledge_block_id, action, occurred_at, payload_json, status, created_at)
-         VALUES ($1, $2, $3, $4, 'REVIEW_ATTEMPT', $5, '{}', 'pending', $5)`,
+        `INSERT INTO local_review_intents (intent_id, user_id, device_id, kind, target_id, payload_json, status, created_at)
+         VALUES ($1, $2, $3, 'RECORD', $4, '{}', 'pending', $5)`,
         [`intent-${kbId}`, 'user-f3', 'device-f3', kbId, now],
       )
     }
@@ -558,22 +553,20 @@ test('tombstoneSubjectChildren deletes review_states, archives pending intents, 
     )
     assert.equal(keepReviewStates.length, 1, 'review_states must preserve bystander rows')
 
-    for (const table of ['review_lifecycle_reviews', 'review_lifecycle_commands']) {
-      const preservedRows = await sql.select(
-        `SELECT knowledge_block_id FROM ${table} WHERE user_id = $1 AND device_id = $2 AND knowledge_block_id IN ('kb-del', 'kb-orphan', 'kb-keep')`,
-        ['user-f3', 'device-f3'],
-      )
-      assert.equal(preservedRows.length, 3, `${table} must preserve historical review logs across subject deletion`)
-    }
+    const preservedRows = await sql.select(
+      `SELECT knowledge_block_id FROM review_events WHERE user_id = $1 AND device_id = $2 AND knowledge_block_id IN ('kb-del', 'kb-orphan', 'kb-keep')`,
+      ['user-f3', 'device-f3'],
+    )
+    assert.equal(preservedRows.length, 3, 'review_events must preserve historical review logs across subject deletion')
 
     const archivedIntents = await sql.select(
-      `SELECT knowledge_block_id, status FROM local_review_intents WHERE user_id = $1 AND device_id = $2 ORDER BY knowledge_block_id ASC`,
+      `SELECT target_id, status FROM local_review_intents WHERE user_id = $1 AND device_id = $2 ORDER BY target_id ASC`,
       ['user-f3', 'device-f3'],
     )
     assert.deepEqual(archivedIntents.map((row) => ({ ...row })), [
-      { knowledge_block_id: 'kb-del', status: 'archived' },
-      { knowledge_block_id: 'kb-keep', status: 'pending' },
-      { knowledge_block_id: 'kb-orphan', status: 'archived' },
+      { target_id: 'kb-del', status: 'archived' },
+      { target_id: 'kb-keep', status: 'pending' },
+      { target_id: 'kb-orphan', status: 'archived' },
     ])
 
     const summary = await queryService.getDashboardSummary('user-f3', 'device-f3')
@@ -671,13 +664,17 @@ test('deleted subject projection cleans chat/review/note caches and subjectStore
     globalThis.localStorage.setItem('auralis.chat.protocol1.f3-f7-user.subj-del-unhydrated', 'chat-unhydrated')
     globalThis.localStorage.setItem('auralis.chat.protocol1.f3-f7-user.subj-keep', 'chat-keep')
 
-    reviewStore.reviewConflictsBySubjectId['subj-del'] = ['kb-1']
-    reviewStore.reviewConflictsBySubjectId['subj-keep'] = ['kb-keep']
+    reviewStore.subjectStatesBySubjectId['subj-del'] = []
+    reviewStore.subjectStatesBySubjectId['subj-keep'] = []
+    reviewStore.subjectSettingsBySubjectId['subj-del'] = { subjectId: 'subj-del', courseEndDate: null, concluded: false }
+    reviewStore.subjectSettingsBySubjectId['subj-keep'] = { subjectId: 'subj-keep', courseEndDate: null, concluded: false }
 
     const ticket = reviewStore.captureScopeTicket()
     reviewStore.clearDeletedSubject('subj-del', ticket)
-    assert.equal(reviewStore.reviewConflictsBySubjectId['subj-del'], undefined)
-    assert.deepEqual(reviewStore.reviewConflictsBySubjectId['subj-keep'], ['kb-keep'])
+    assert.equal(reviewStore.subjectStatesBySubjectId['subj-del'], undefined)
+    assert.equal(reviewStore.subjectSettingsBySubjectId['subj-del'], undefined)
+    assert.deepEqual(reviewStore.subjectStatesBySubjectId['subj-keep'], [])
+    assert.ok(reviewStore.subjectSettingsBySubjectId['subj-keep'])
 
     publishProjectionChange({
       resourceTypes: new Set(['SUBJECT']),
@@ -794,8 +791,10 @@ test('useSubjectStore.hydrateSubjects detects remotely removed subjects and clea
     },
   ]
   chatStore.activeSessionId = 'chat-remote-del'
-  reviewStore.reviewConflictsBySubjectId['subj-remote-del'] = ['kb-r-1']
-  reviewStore.reviewConflictsBySubjectId['subj-remote-keep'] = ['kb-r-keep']
+  reviewStore.subjectStatesBySubjectId['subj-remote-del'] = []
+  reviewStore.subjectStatesBySubjectId['subj-remote-keep'] = []
+  reviewStore.subjectSettingsBySubjectId['subj-remote-del'] = { subjectId: 'subj-remote-del', courseEndDate: null, concluded: false }
+  reviewStore.subjectSettingsBySubjectId['subj-remote-keep'] = { subjectId: 'subj-remote-keep', courseEndDate: null, concluded: false }
 
   // Simulate remote sync tombstone of subj-remote-del without calling store.deleteSubject.
   await repo.upsertFromSync('SUBJECT', 'subj-remote-del', {
@@ -809,8 +808,10 @@ test('useSubjectStore.hydrateSubjects detects remotely removed subjects and clea
   assert.deepEqual(subjectStore.subjects.map((s) => s.id), ['subj-remote-keep'])
   assert.deepEqual(chatStore.sessions.map((s) => s.id), ['chat-remote-keep'])
   assert.equal(chatStore.activeSessionId, null)
-  assert.equal(reviewStore.reviewConflictsBySubjectId['subj-remote-del'], undefined)
-  assert.deepEqual(reviewStore.reviewConflictsBySubjectId['subj-remote-keep'], ['kb-r-keep'])
+  assert.equal(reviewStore.subjectStatesBySubjectId['subj-remote-del'], undefined)
+  assert.equal(reviewStore.subjectSettingsBySubjectId['subj-remote-del'], undefined)
+  assert.deepEqual(reviewStore.subjectStatesBySubjectId['subj-remote-keep'], [])
+  assert.ok(reviewStore.subjectSettingsBySubjectId['subj-remote-keep'])
   assert.equal(statsStore.subjectStats, null)
 })
 
@@ -1321,7 +1322,7 @@ test('tombstoneSubjectChildren handles pre-move edits, move+manual delete, infli
   }
 })
 
-test('resolveRejectedSubjectDelete resets review_sync_seq while preserving review_lifecycle audit tables', async () => {
+test('resolveRejectedSubjectDelete resets review_sync_seq while preserving review_events audit table', async () => {
   const sql = await createTestSqlDatabase()
   try {
     const repo = new LocalRepository('user-rej-del', 'dev-rej-del', { sql, now: () => now })
@@ -1329,17 +1330,12 @@ test('resolveRejectedSubjectDelete resets review_sync_seq while preserving revie
     await repo.upsert('KNOWLEDGE_BLOCK', 'kb-rej', { id: 'kb-rej', subjectId: 'subj-rej', content: 'Body' }, { version: 1, syncStatus: 'synced' })
     await sql.execute(
       `INSERT INTO sync_metadata (user_id, device_id, cursor, focus_sync_seq, review_sync_seq, reset_required, schema_version)
-       VALUES ($1, $2, 'cur-1', 3, 42, 0, 17)`,
+       VALUES ($1, $2, 'cur-1', 3, 42, 0, 18)`,
       ['user-rej-del', 'dev-rej-del'],
     )
     await sql.execute(
-      `INSERT INTO review_lifecycle_reviews (user_id, device_id, knowledge_block_id, review_id, selected_at, resolved_at, effective_rating, resolution)
-       VALUES ($1, $2, 'kb-rej', 'rev-keep', $3, $3, 'GOOD', 'RESOLVED')`,
-      ['user-rej-del', 'dev-rej-del', now],
-    )
-    await sql.execute(
-      `INSERT INTO review_lifecycle_commands (user_id, device_id, knowledge_block_id, client_command_id, action, occurred_at)
-       VALUES ($1, $2, 'kb-rej', 'cmd-keep', 'REVIEW_SELECTED', $3)`,
+      `INSERT INTO review_events (user_id, device_id, event_id, client_event_id, knowledge_block_id, action, rating, reviewed_at, elapsed_days, scheduled_days, duration_seconds, content_hash)
+       VALUES ($1, $2, 'evt-keep', 'cevt-keep', 'kb-rej', 'REVIEW', 'GOOD', $3, 1.0, 3, 10, 'hash')`,
       ['user-rej-del', 'dev-rej-del', now],
     )
     await sql.execute(
@@ -1366,10 +1362,8 @@ test('resolveRejectedSubjectDelete resets review_sync_seq while preserving revie
     assert.equal(subject?.version, 2)
     assert.equal(subject?.deletedAt, null)
 
-    const reviews = await sql.select(`SELECT review_id FROM review_lifecycle_reviews WHERE user_id = $1 AND device_id = $2`, ['user-rej-del', 'dev-rej-del'])
-    const cmds = await sql.select(`SELECT client_command_id FROM review_lifecycle_commands WHERE user_id = $1 AND device_id = $2`, ['user-rej-del', 'dev-rej-del'])
-    assert.deepEqual(reviews.map((row) => row.review_id), ['rev-keep'])
-    assert.deepEqual(cmds.map((row) => row.client_command_id), ['cmd-keep'])
+    const events = await sql.select(`SELECT event_id FROM review_events WHERE user_id = $1 AND device_id = $2`, ['user-rej-del', 'dev-rej-del'])
+    assert.deepEqual(events.map((row) => row.event_id), ['evt-keep'])
   } finally {
     sql.close()
   }

@@ -33,7 +33,7 @@ const { ReviewRepository } = await import('../src/services/reviewRepository.ts')
 const { FocusSessionRepository } = await import('../src/services/focusSessionRepository.ts')
 const { LocalSubjectStats } = await import('../src/services/localSubjectStats.ts')
 
-test('createStructuredLocalSchema initializes v17 core tables without PC-only extension tables, and createVersionedLocalSchema adds PC tables', async () => {
+test('createStructuredLocalSchema initializes v18 core tables without PC-only extension tables, and createVersionedLocalSchema adds PC tables', async () => {
   const sqlite = createRawTestSqlite()
   try {
     await createStructuredLocalSchema(sqlite)
@@ -59,12 +59,12 @@ test('createStructuredLocalSchema initializes v17 core tables without PC-only ex
       'focus_sessions',
       'overview_sync_states',
       'overview_sync_outbox',
+      'review_subject_settings',
       'review_states',
-      'review_lifecycle_reviews',
-      'review_lifecycle_commands',
+      'review_events',
       'local_review_intents',
     ]) {
-      assert.ok(coreTables.has(expectedTable), `Expected v17 core table ${expectedTable}`)
+      assert.ok(coreTables.has(expectedTable), `Expected v18 core table ${expectedTable}`)
     }
     const pcOnlyTables = [
       'document_processing_jobs',
@@ -129,7 +129,7 @@ test('createStructuredLocalSchema initializes v17 core tables without PC-only ex
   }
 })
 
-test('LocalQueryService classifies 4 mutually exclusive review states with offset dueAt, drift, and cross-subject guard', async () => {
+test('LocalQueryService classifies FSRS-6 review buckets with offset dueAt, drift, and course concluded muting', async () => {
   const sqlite = await createTestSqlDatabase()
   try {
     const userId = 'q-user'
@@ -139,6 +139,7 @@ test('LocalQueryService classifies 4 mutually exclusive review states with offse
     const query = new LocalQueryService(sqlite)
 
     await repo.upsert('SUBJECT', 'sub-a', { id: 'sub-a', name: 'Math', createdAt: '2026-10-01T00:00:00.000Z', updatedAt: '2026-10-01T00:00:00.000Z' }, { version: 1 })
+    await repo.upsert('SUBJECT', 'sub-concluded', { id: 'sub-concluded', name: 'Done Course', createdAt: '2026-10-01T00:00:00.000Z', updatedAt: '2026-10-01T00:00:00.000Z' }, { version: 1 })
     await repo.upsert('SUBJECT', 'sub-deleted', { id: 'sub-deleted', name: 'Old' }, { version: 1, deletedAt: '2026-10-02T00:00:00.000Z' })
 
     const makeBlock = async (id, subjectId, content, deletedAt = null) => {
@@ -153,109 +154,81 @@ test('LocalQueryService classifies 4 mutually exclusive review states with offse
     await makeBlock('kb-unlearned', 'sub-a', 'never studied')
     await makeBlock('kb-drifted', 'sub-a', 'updated content')
     await makeBlock('kb-due-offset', 'sub-a', 'due via offset')
-    await makeBlock('kb-due-pending', 'sub-a', 'due via pending selection')
-    await makeBlock('kb-scheduled-cross', 'sub-a', 'moved cross-subject')
+    await makeBlock('kb-due-future', 'sub-a', 'scheduled reviewing')
     await makeBlock('kb-mastered', 'sub-a', 'mastered content')
+    await makeBlock('kb-archived', 'sub-a', 'archived content')
     await makeBlock('kb-deleted', 'sub-a', 'deleted', '2026-10-08T01:00:00.000Z')
     await makeBlock('kb-orphan', 'sub-deleted', 'under deleted subject')
+    await makeBlock('kb-concluded-due', 'sub-concluded', 'concluded due')
 
     const nowMs = Date.parse('2026-10-08T03:00:00.000Z')
-    const saveState = async (kbId, recordSubjectId, hash, overrides = {}, effectiveReviews = []) => {
-      await reviewRepo.saveReviewRecord(sqlite, userId, deviceId, {
+    const saveState = async (kbId, subjectId, hash, overrides = {}) => {
+      await reviewRepo.upsertState({
+        userId,
+        deviceId,
         knowledgeBlockId: kbId,
-        subjectId: recordSubjectId,
-        localRevision: 1,
-        serverKnowledgeBlockVersion: 1,
+        subjectId,
+        knowledgeBlockVersion: 1,
+        state: 'REVIEW',
+        difficulty: 5.0,
+        stability: 5.0,
+        dueAt: '2026-10-08T10:00:00+08:00',
+        lastReviewedAt: '2026-10-07T00:00:00.000Z',
+        reps: 2,
+        lapses: 0,
+        lastEventId: null,
         contentHash: hash,
-        state: {
-          knowledgeBlockId: kbId,
-          dueAt: '2026-10-08T10:00:00+08:00',
-          version: 1,
-          knowledgeBlockVersion: 1,
-          needsLearning: false,
-          mastered: false,
-          stableSuccessCount: 1,
-          nextReviewStage: 'CROSS_DAY',
-          lastPracticeAt: '2026-10-07T00:00:00.000Z',
-          lastReviewId: null,
-          pendingReviewId: null,
-          contentHash: hash,
-          ...overrides,
-        },
-        history: [],
-        effectiveReviews,
-        historyImported: true,
-        canonicalAnchor: null,
-        isPresenceMarker: false,
+        syncSeq: 1,
+        version: 1,
         updatedAt: '2026-10-08T01:00:00.000Z',
+        ...overrides,
       })
     }
 
     await saveState('kb-drifted', 'sub-a', computeKnowledgeBlockContentHashSync({ content: 'stale content' }))
     await saveState('kb-due-offset', 'sub-a', computeKnowledgeBlockContentHashSync({ content: 'due via offset' }))
-    await saveState(
-      'kb-due-pending',
-      'sub-a',
-      computeKnowledgeBlockContentHashSync({ content: 'due via pending selection' }),
-      { dueAt: '2026-12-01T00:00:00.000Z', pendingReviewId: 'rev-1' },
-      [{
-        reviewId: 'rev-1',
-        selectedRating: 'GOOD',
-        effectiveRating: null,
-        selectedAt: '2026-10-08T02:00:00.000Z',
-        resolvedAt: null,
-        resolution: null,
-        schedulingBaseline: {
-          dueAt: '2026-10-08T02:00:00.000Z',
-          mastered: false,
-          intervalSeconds: 3600,
-          nextReviewStage: 'CROSS_DAY',
-          stableSuccessCount: 1,
-          needsLearning: false,
-        },
-      }],
-    )
-    // Stale pending selection from another subject MUST NOT count as due when dueAt is in the future
-    await saveState(
-      'kb-scheduled-cross',
-      'sub-old',
-      computeKnowledgeBlockContentHashSync({ content: 'moved cross-subject' }),
-      { dueAt: '2026-12-01T00:00:00.000Z', pendingReviewId: 'rev-old' },
-      [{
-        reviewId: 'rev-old',
-        selectedRating: 'GOOD',
-        effectiveRating: null,
-        selectedAt: '2026-10-08T02:00:00.000Z',
-        resolvedAt: null,
-        resolution: null,
-        schedulingBaseline: {
-          dueAt: '2026-10-08T02:00:00.000Z',
-          mastered: false,
-          intervalSeconds: 3600,
-          nextReviewStage: 'CROSS_DAY',
-          stableSuccessCount: 1,
-          needsLearning: false,
-        },
-      }],
-    )
+    await saveState('kb-due-future', 'sub-a', computeKnowledgeBlockContentHashSync({ content: 'scheduled reviewing' }), {
+      dueAt: '2026-12-01T00:00:00.000Z',
+    })
     await saveState('kb-mastered', 'sub-a', computeKnowledgeBlockContentHashSync({ content: 'mastered content' }), {
-      mastered: true,
-      stableSuccessCount: 3,
-      dueAt: '2026-10-01T00:00:00.000Z',
+      stability: 20.0,
+      dueAt: '2026-12-20T00:00:00.000Z',
+    })
+    await saveState('kb-archived', 'sub-a', computeKnowledgeBlockContentHashSync({ content: 'archived content' }), {
+      state: 'ARCHIVED',
+      stability: 1.0,
+      dueAt: null,
+    })
+    await saveState('kb-concluded-due', 'sub-concluded', computeKnowledgeBlockContentHashSync({ content: 'concluded due' }))
+    await reviewRepo.upsertSubjectSetting({
+      userId,
+      deviceId,
+      subjectId: 'sub-concluded',
+      courseEndDate: null,
+      concluded: true,
+      concludedAt: '2026-10-08T01:00:00.000Z',
+      syncSeq: 1,
+      version: 1,
+      updatedAt: '2026-10-08T01:00:00.000Z',
     })
 
     const summary = await query.getAllSubjectsReviewSummary(userId, deviceId, nowMs)
     assert.deepEqual(summary['sub-a'], {
-      dueCount: 2,
+      dueCount: 1,
       pendingLearningCount: 2,
-      reviewingCount: 3,
-      masteredCount: 1,
+      reviewingCount: 2,
+      masteredCount: 2,
       totalCount: 6,
+      concluded: false,
+      courseEndDate: null,
     })
+    assert.equal(summary['sub-concluded'].concluded, true)
+    assert.equal(summary['sub-concluded'].dueCount, 0)
     assert.equal(summary['sub-deleted'], undefined)
 
     const dueOnly = await query.getAllSubjectsDueSummary(userId, deviceId, nowMs)
-    assert.deepEqual(dueOnly['sub-a'], { dueCount: 2, pendingLearningCount: 2 })
+    assert.deepEqual(dueOnly['sub-a'], { dueCount: 1, pendingLearningCount: 2 })
+    assert.equal(dueOnly['sub-concluded'], undefined)
   } finally {
     sqlite.close()
   }
@@ -280,50 +253,48 @@ test('LocalQueryService.getSubjectStats and LocalSubjectStats.compute agree on s
     await repo.upsert('TASK', 'task-cancelled', { id: 'task-cancelled', subjectId: 'sub-1', title: 'Drop', status: 'CANCELLED' }, { version: 1 })
 
     const nowIso = new Date().toISOString()
-    await reviewRepo.saveReviewRecord(sqlite, userId, deviceId, {
+    const hash = computeKnowledgeBlockContentHashSync({ content: 'v = dx/dt' })
+    await reviewRepo.upsertState({
+      userId,
+      deviceId,
       knowledgeBlockId: 'kb-1',
       subjectId: 'sub-1',
-      localRevision: 1,
-      serverKnowledgeBlockVersion: 1,
-      contentHash: computeKnowledgeBlockContentHashSync({ content: 'v = dx/dt' }),
-      state: {
-        knowledgeBlockId: 'kb-1',
-        dueAt: '2099-01-01T00:00:00.000Z',
-        version: 1,
-        knowledgeBlockVersion: 1,
-        needsLearning: false,
-        mastered: false,
-        stableSuccessCount: 1,
-        nextReviewStage: 'CROSS_DAY',
-        lastPracticeAt: nowIso,
-        lastReviewId: 'rev-1',
-        pendingReviewId: null,
-        contentHash: computeKnowledgeBlockContentHashSync({ content: 'v = dx/dt' }),
-      },
-      history: [{
-        commandId: 'cmd-1',
-        clientCommandId: 'cc-1',
-        action: 'LEARNING_COMPLETED',
-        occurredAt: nowIso,
-        baseVersion: 0,
-        knowledgeBlockVersion: 1,
-      }],
-      effectiveReviews: [{
-        reviewId: 'rev-1',
-        selectedRating: 'GOOD',
-        effectiveRating: 'EASY',
-        selectedAt: nowIso,
-        resolvedAt: nowIso,
-        resolution: 'USER_CONFIRMED',
-      }],
-      historyImported: true,
-      canonicalAnchor: null,
-      isPresenceMarker: false,
+      knowledgeBlockVersion: 1,
+      state: 'REVIEW',
+      difficulty: 4.5,
+      stability: 6.0,
+      dueAt: '2099-01-01T00:00:00.000Z',
+      lastReviewedAt: nowIso,
+      reps: 1,
+      lapses: 0,
+      lastEventId: 'evt-1',
+      contentHash: hash,
+      syncSeq: 1,
+      version: 1,
       updatedAt: nowIso,
+    })
+    await reviewRepo.insertEvent({
+      userId,
+      deviceId,
+      eventId: 'evt-1',
+      clientEventId: 'cevt-1',
+      knowledgeBlockId: 'kb-1',
+      action: 'REVIEW',
+      rating: 'EASY',
+      reviewedAt: nowIso,
+      clientLocalDate: null,
+      elapsedDays: 0,
+      scheduledDays: 6,
+      durationSeconds: 12,
+      contentHash: hash,
+      undoneAt: null,
+      undoClientEventId: null,
+      beforeStateJson: null,
+      syncSeq: 1,
     })
 
     const fromService = await query.getSubjectStats(userId, deviceId, 'sub-1', 7, 'Asia/Shanghai')
-    const fromFacade = await LocalSubjectStats.compute(sqlite, userId, deviceId, 'sub-1', 7, 'Asia/Shanghai', repo)
+    const fromFacade = await LocalSubjectStats.compute(sqlite, userId, deviceId, 'sub-1', 7, 'Asia/Shanghai')
 
     assert.equal(fromService.overview.fileSourceCount, 1)
     assert.equal(fromService.overview.urlSourceCount, 1)
@@ -610,7 +581,7 @@ test('LocalQueryService.searchLocal deduplicates alias sources, excludes unsuppo
   }
 })
 
-test('sqlUnlearnedCondition treats NULL review_states.content_hash as unlearned rather than SQL UNKNOWN', async () => {
+test('classifyReviewCard treats empty or mismatched content_hash as learning rather than due', async () => {
   const sqlite = await createTestSqlDatabase()
   try {
     const userId = 'null-hash-user'
@@ -621,48 +592,11 @@ test('sqlUnlearnedCondition treats NULL review_states.content_hash as unlearned 
     await repo.upsert('SUBJECT', 'sub-1', { id: 'sub-1', name: 'NullHash' }, { version: 1 })
     await repo.upsert('KNOWLEDGE_BLOCK', 'kb-1', { id: 'kb-1', subjectId: 'sub-1', title: 'Block', content: 'Body v1' }, { version: 1 })
 
-    // Recreate review_states with nullable content_hash to verify COALESCE handles NULL cleanly.
-    sqlite.raw.exec(`
-      CREATE TABLE review_states_nullable AS SELECT * FROM review_states WHERE 0;
-      DROP TABLE review_states;
-      CREATE TABLE review_states (
-        user_id TEXT NOT NULL,
-        device_id TEXT NOT NULL,
-        knowledge_block_id TEXT NOT NULL,
-        subject_id TEXT NOT NULL,
-        local_revision INTEGER NOT NULL DEFAULT 0,
-        server_knowledge_block_version INTEGER NOT NULL DEFAULT 0,
-        content_hash TEXT,
-        state_version INTEGER NOT NULL DEFAULT 0,
-        knowledge_block_version INTEGER NOT NULL DEFAULT 0,
-        last_review_id TEXT,
-        pending_review_id TEXT,
-        pending_has_valid_selection INTEGER NOT NULL DEFAULT 0,
-        due_at TEXT,
-        state_due_at TEXT,
-        interval_seconds INTEGER NOT NULL DEFAULT 0,
-        next_review_stage TEXT,
-        stable_success_count INTEGER NOT NULL DEFAULT 0,
-        last_practice_at TEXT,
-        mastered INTEGER NOT NULL DEFAULT 0,
-        needs_learning INTEGER NOT NULL DEFAULT 1,
-        state_content_hash TEXT,
-        canonical_version INTEGER,
-        state_extra_json TEXT,
-        history_imported INTEGER NOT NULL DEFAULT 0,
-        is_presence_marker INTEGER NOT NULL DEFAULT 0,
-        has_state INTEGER NOT NULL DEFAULT 0,
-        canonical_anchor_json TEXT,
-        state_updated_at TEXT,
-        updated_at TEXT NOT NULL,
-        PRIMARY KEY (user_id, device_id, knowledge_block_id)
-      );
-    `)
     await sqlite.execute(
       `INSERT INTO review_states (
-        user_id, device_id, knowledge_block_id, subject_id, content_hash,
-        has_state, needs_learning, mastered, due_at, updated_at
-      ) VALUES ($1, $2, 'kb-1', 'sub-1', NULL, 1, 0, 0, '2026-01-01T00:00:00.000Z', '2026-10-01T00:00:00.000Z')`,
+        user_id, device_id, knowledge_block_id, subject_id, state, difficulty, stability,
+        due_at, content_hash, updated_at
+      ) VALUES ($1, $2, 'kb-1', 'sub-1', 'REVIEW', 5.0, 4.0, '2026-01-01T00:00:00.000Z', '', '2026-10-01T00:00:00.000Z')`,
       [userId, deviceId],
     )
 
@@ -673,6 +607,8 @@ test('sqlUnlearnedCondition treats NULL review_states.content_hash as unlearned 
       reviewingCount: 0,
       masteredCount: 0,
       totalCount: 1,
+      concluded: false,
+      courseEndDate: null,
     })
   } finally {
     sqlite.close()
@@ -696,78 +632,64 @@ test('LocalQueryService includes conflict review intents, preserves deleted hist
     await repo.upsert('KNOWLEDGE_BLOCK', 'kb-gone', { id: 'kb-gone', subjectId: 'sub-del', title: 'Gone', content: 'old' }, { version: 1, deletedAt: '2026-10-09T00:00:00.000Z' })
 
     const activeHash = computeKnowledgeBlockContentHashSync({ content: 'body 1' })
-    await reviewRepo.saveIntent(sqlite, userId, deviceId, {
-      clientCommandId: 'cmd-conflict-1',
+    await reviewRepo.enqueueIntent({
+      intentId: 'intent-conflict-1',
       userId,
       deviceId,
-      knowledgeBlockId: 'kb-active',
-      action: 'LEARNING_COMPLETED',
-      occurredAt: '2026-10-08T05:00:00.000Z',
-      status: 'conflict',
-      createdAt: '2026-10-08T05:00:00.000Z',
-      prepared: false,
-      preparation: {
-        anchorFingerprint: null,
-        anchorSubjectId: null,
-        anchorContentHash: null,
-        anchorCommandIds: [],
-        predecessorClientCommandIds: [],
-        knownLocalCreate: false,
-        allowContentInvalidation: false,
-        sequence: 1,
-      },
+      kind: 'RECORD',
+      targetId: 'kb-active',
       payload: {
-        clientCommandId: 'cmd-conflict-1',
+        clientEventId: 'evt-conflict-1',
         knowledgeBlockId: 'kb-active',
-        occurredAt: '2026-10-08T05:00:00.000Z',
-        baseVersion: 0,
-        knowledgeBlockVersion: 1,
-        expectedStateAbsent: true,
+        action: 'REVIEW',
+        rating: 'GOOD',
+        reviewedAt: '2026-10-08T05:00:00.000Z',
         contentHash: activeHash,
       },
+      status: 'conflict',
+      errorCode: 'CONFLICT',
+      createdAt: '2026-10-08T05:00:00.000Z',
     })
 
     // Historical completed review belonging to deleted KB and deleted subject
-    await reviewRepo.saveReviewRecord(sqlite, userId, deviceId, {
+    const goneHash = computeKnowledgeBlockContentHashSync({ content: 'old' })
+    await reviewRepo.upsertState({
+      userId,
+      deviceId,
       knowledgeBlockId: 'kb-gone',
       subjectId: 'sub-del',
-      localRevision: 1,
-      serverKnowledgeBlockVersion: 1,
-      contentHash: computeKnowledgeBlockContentHashSync({ content: 'old' }),
-      state: {
-        knowledgeBlockId: 'kb-gone',
-        dueAt: '2026-10-20T00:00:00.000Z',
-        version: 2,
-        knowledgeBlockVersion: 1,
-        needsLearning: false,
-        mastered: false,
-        stableSuccessCount: 1,
-        nextReviewStage: 'CROSS_DAY',
-        lastPracticeAt: '2026-10-08T06:00:00+00:00',
-        lastReviewId: 'rev-gone-1',
-        pendingReviewId: null,
-        contentHash: computeKnowledgeBlockContentHashSync({ content: 'old' }),
-      },
-      history: [{
-        commandId: 'srv-cmd-1',
-        clientCommandId: 'cc-gone-1',
-        action: 'LEARNING_COMPLETED',
-        occurredAt: '2026-10-08T06:00:00+00:00',
-        baseVersion: 0,
-        knowledgeBlockVersion: 1,
-      }],
-      effectiveReviews: [{
-        reviewId: 'rev-gone-1',
-        selectedRating: 'GOOD',
-        effectiveRating: 'GOOD',
-        selectedAt: '2026-10-08T07:00:00+00:00',
-        resolvedAt: '2026-10-08T07:00:05+00:00',
-        resolution: 'USER_CONFIRMED',
-      }],
-      historyImported: true,
-      canonicalAnchor: null,
-      isPresenceMarker: false,
+      knowledgeBlockVersion: 1,
+      state: 'REVIEW',
+      difficulty: 5.0,
+      stability: 5.0,
+      dueAt: '2026-10-20T00:00:00.000Z',
+      lastReviewedAt: '2026-10-08T06:00:00+00:00',
+      reps: 1,
+      lapses: 0,
+      lastEventId: 'rev-gone-1',
+      contentHash: goneHash,
+      syncSeq: 1,
+      version: 2,
       updatedAt: '2026-10-08T07:00:05+00:00',
+    })
+    await reviewRepo.insertEvent({
+      userId,
+      deviceId,
+      eventId: 'rev-gone-1',
+      clientEventId: 'cevt-gone-1',
+      knowledgeBlockId: 'kb-gone',
+      action: 'REVIEW',
+      rating: 'GOOD',
+      reviewedAt: '2026-10-08T07:00:00+00:00',
+      clientLocalDate: null,
+      elapsedDays: 1,
+      scheduledDays: 4,
+      durationSeconds: 5,
+      contentHash: goneHash,
+      undoneAt: null,
+      undoClientEventId: null,
+      beforeStateJson: null,
+      syncSeq: 2,
     })
 
     // Focus session slightly in future (clock skew) still included in all-time dashboard totals
@@ -848,24 +770,23 @@ test('LocalQueryService includes conflict review intents, preserves deleted hist
       noteCount: 1,
     })
 
-    // Verify normalized UTC columns & verbatim offset round-trip in ReviewRepository
+    // Verify persisted event round-trip in ReviewRepository
     const normalizedRow = sqlite.raw.prepare(
-      'SELECT selected_at, resolved_at FROM review_lifecycle_reviews WHERE user_id = ? AND device_id = ? AND review_id = ?',
+      'SELECT reviewed_at FROM review_events WHERE user_id = ? AND device_id = ? AND event_id = ?',
     ).get(userId, deviceId, 'rev-gone-1')
-    assert.equal(normalizedRow.selected_at, '2026-10-08T07:00:00.000Z')
-    assert.equal(normalizedRow.resolved_at, '2026-10-08T07:00:05.000Z')
-    const roundTripped = await reviewRepo.getReviewRecord(userId, deviceId, 'kb-gone')
-    assert.equal(roundTripped?.effectiveReviews[0]?.selectedAt, '2026-10-08T07:00:00+00:00')
+    assert.equal(normalizedRow.reviewed_at, '2026-10-08T07:00:00+00:00')
+    const event = await reviewRepo.getEventByClientId(userId, deviceId, 'cevt-gone-1')
+    assert.equal(event?.reviewedAt, '2026-10-08T07:00:00+00:00')
   } finally {
     sqlite.close()
   }
 })
 
-test('createStructuredLocalSchema rejects incompatible pre-v17 databases with LOCAL_SCHEMA_REBUILD_REQUIRED', async () => {
+test('createStructuredLocalSchema rejects incompatible pre-v18 databases with LOCAL_SCHEMA_REBUILD_REQUIRED', async () => {
   const sqlite = createRawTestSqlite()
   try {
     await sqlite.execute('CREATE TABLE local_schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)')
-    await sqlite.execute("INSERT INTO local_schema_migrations (version, applied_at) VALUES (16, '2026-12-01T00:00:00.000Z')")
+    await sqlite.execute("INSERT INTO local_schema_migrations (version, applied_at) VALUES (17, '2026-12-01T00:00:00.000Z')")
 
     await assert.rejects(
       () => createStructuredLocalSchema(sqlite),

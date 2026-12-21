@@ -453,27 +453,28 @@ test('stats pane renders locally computed subject totals', async () => {
     ...block,
   }, { version: 1, syncStatus: 'synced' })
   const { LocalReviewService } = await import('../src/services/localReviewService.ts')
-  const reviewService = new LocalReviewService(getScopedSqlDatabase(authStore.user.id, authStore.serverDeviceId), repository)
-  const contentHash = Array.from(new Uint8Array(await globalThis.crypto.subtle.digest(
-    'SHA-256', new TextEncoder().encode(block.content),
-  )), value => value.toString(16).padStart(2, '0')).join('')
-  await reviewService.importLifecycleHistory(authStore.user.id, authStore.serverDeviceId, block.id, {
-    knowledgeBlockId: block.id, knowledgeBlockVersion: 1, protocolVersion: 2,
-    state: null, commands: [], effectiveReviews: [],
-  }, [])
-  const occurredAt = new Date().toISOString()
-  await reviewService.executeCommand(authStore.user.id, authStore.serverDeviceId, block.id,
-    'stats-render-learning-command', 'LEARNING_COMPLETED', null, occurredAt, 0, contentHash, {
-      clientCommandId: 'stats-render-learning-command', knowledgeBlockId: block.id,
-      knowledgeBlockVersion: 1, baseVersion: 0, contentHash, occurredAt, expectedStateAbsent: true,
-    }, subjectId)
+  const { computeKnowledgeBlockContentHashSync } = await import('../src/services/localCore.ts')
+  const reviewService = new LocalReviewService(getScopedSqlDatabase(authStore.user.id, authStore.serverDeviceId))
+  const contentHash = computeKnowledgeBlockContentHashSync({ content: block.content })
+  await reviewService.recordLocalAction({
+    userId: authStore.user.id,
+    deviceId: authStore.serverDeviceId,
+    subjectId,
+    knowledgeBlockId: block.id,
+    knowledgeBlockVersion: 1,
+    contentHash,
+    action: 'REVIEW',
+    rating: 'GOOD',
+    durationSeconds: 10,
+    reviewedAt: new Date().toISOString(),
+  })
   const { root } = await mountStatsPane(pinia, subjectId)
   await waitFor(() => statsStore.subjectStatsStatus === 'success', 'stats pane did not finish local calculation')
   await settleVue()
 
   const rendered = collectText(root)
   assert.equal(statsStore.subjectStats.pendingReviewCommandCount, 1)
-  assert.match(rendered, /待学习/)
+  assert.match(rendered, /复习中/)
   assert.match(rendered, /等待联网同步/,
     'pending review intent notice and locally computed stats stay visible in the same stats branch')
   assert.match(rendered, /1/)
@@ -568,39 +569,29 @@ test('stats pane renders line chart trend, current-subject material cards, and t
   assert.doesNotMatch(rendered, /其他学科任务/)
 })
 
-test('SubjectStatsPane visibly renders both incomplete-history and pending-review notice banners without hidden CSS classes', async () => {
+test('SubjectStatsPane visibly renders pending-review notice banner without hidden CSS classes', async () => {
   const { authStore, pinia, statsStore } = fixture('stats-notices-visible-user')
   const subjectId = 'stats-notices-subject'
   const repository = await seedSubject(authStore.user.id, authStore.serverDeviceId, subjectId)
-  const block = { id: 'kb-notice-1', subjectId, title: 'Incomplete Notice Block', content: 'body' }
+  const block = { id: 'kb-notice-1', subjectId, title: 'Pending Notice Block', content: 'body' }
   await repository.upsert('KNOWLEDGE_BLOCK', block.id, block, { version: 1, syncStatus: 'synced' })
 
-  const { LocalReviewService, computeKnowledgeBlockContentHash } = await import('../src/services/localReviewService.ts')
-  const reviewService = new LocalReviewService(getScopedSqlDatabase(authStore.user.id, authStore.serverDeviceId), repository)
-  const contentHash = await computeKnowledgeBlockContentHash(block)
-  const nowIso = new Date().toISOString()
-  await reviewService.executeCommand(
-    authStore.user.id,
-    authStore.serverDeviceId,
-    block.id,
-    'cmd-notice-pending-1',
-    'LEARNING_COMPLETED',
-    null,
-    nowIso,
-    0,
-    contentHash,
-    {
-      clientCommandId: 'cmd-notice-pending-1',
-      knowledgeBlockId: block.id,
-      action: 'LEARNING_COMPLETED',
-      occurredAt: nowIso,
-      baseVersion: 0,
-      knowledgeBlockVersion: 1,
-      contentHash,
-      expectedStateAbsent: true,
-    },
+  const { LocalReviewService } = await import('../src/services/localReviewService.ts')
+  const { computeKnowledgeBlockContentHashSync } = await import('../src/services/localCore.ts')
+  const reviewService = new LocalReviewService(getScopedSqlDatabase(authStore.user.id, authStore.serverDeviceId))
+  const contentHash = computeKnowledgeBlockContentHashSync({ content: block.content })
+  await reviewService.recordLocalAction({
+    userId: authStore.user.id,
+    deviceId: authStore.serverDeviceId,
     subjectId,
-  )
+    knowledgeBlockId: block.id,
+    knowledgeBlockVersion: 1,
+    contentHash,
+    action: 'REVIEW',
+    rating: 'GOOD',
+    durationSeconds: 5,
+    reviewedAt: new Date().toISOString(),
+  })
 
   const { root } = await mountStatsPane(pinia, subjectId)
   await waitFor(
@@ -610,12 +601,11 @@ test('SubjectStatsPane visibly renders both incomplete-history and pending-revie
   await settleVue()
 
   const noticeNodes = findNodes(root, (node) => String(node.props?.class ?? '').includes('subject-stats__notice'))
-  assert.equal(noticeNodes.length, 2)
+  assert.equal(noticeNodes.length, 1)
   for (const node of noticeNodes) {
     assert.equal(String(node.props.class).includes('subject-stats__notice--hidden'), false)
   }
   const noticeText = noticeNodes.map(collectText).join('\n')
-  assert.match(noticeText, /当前设备历史复习记录未完全同步，趋势图仅统计当前已有记录。/)
   assert.match(noticeText, /等待联网同步/)
 })
 
@@ -887,58 +877,57 @@ test('completing a task via useTaskStore persists completedAt so LocalSubjectSta
   assert.equal(stats.daily.reduce((sum, day) => sum + day.completedTaskCount, 0), 1)
 })
 
-test('LocalSubjectStats counts future-due reviewing block with valid pendingReviewId as dueReviewCount', async () => {
+test('LocalSubjectStats counts overdue FSRS-6 review block as dueReviewCount and mutes concluded subjects', async () => {
   const { authStore, statsStore } = fixture('stats-pending-due-user')
   const subjectId = 'stats-pending-due-subject'
   const repository = await seedSubject(authStore.user.id, authStore.serverDeviceId, subjectId)
-  const block = { id: 'stats-pending-due-kb', subjectId, title: 'Pending selection block', content: 'pending-selection-body' }
+  const block = { id: 'stats-pending-due-kb', subjectId, title: 'Due FSRS block', content: 'due-fsrs-body' }
   await repository.upsert('KNOWLEDGE_BLOCK', block.id, block, { version: 1, syncStatus: 'synced' })
 
-  const { LocalReviewService, computeKnowledgeBlockContentHash } = await import('../src/services/localReviewService.ts')
-  const reviewService = new LocalReviewService(getScopedSqlDatabase(authStore.user.id, authStore.serverDeviceId), repository)
-  const contentHash = await computeKnowledgeBlockContentHash(block)
+  const { ReviewRepository } = await import('../src/services/reviewRepository.ts')
+  const { computeKnowledgeBlockContentHashSync } = await import('../src/services/localCore.ts')
+  const reviewRepo = new ReviewRepository(getScopedSqlDatabase(authStore.user.id, authStore.serverDeviceId))
+  const contentHash = computeKnowledgeBlockContentHashSync({ content: block.content })
 
-  await reviewService.importLifecycleHistory(authStore.user.id, authStore.serverDeviceId, block.id, {
+  await reviewRepo.upsertState({
+    userId: authStore.user.id,
+    deviceId: authStore.serverDeviceId,
     knowledgeBlockId: block.id,
+    subjectId,
     knowledgeBlockVersion: 1,
-    protocolVersion: 2,
-    state: {
-      knowledgeBlockId: block.id,
-      dueAt: '2099-01-01T00:00:00.000Z',
-      version: 2,
-      knowledgeBlockVersion: 1,
-      needsLearning: false,
-      mastered: false,
-      stableSuccessCount: 1,
-      nextReviewStage: 'EARLY_RECALL',
-      lastPracticeAt: '2026-10-01T00:00:00.000Z',
-      lastReviewId: 'rev-prev',
-      pendingReviewId: 'rev-pending-1',
-      contentHash,
-    },
-    commands: [],
-    effectiveReviews: [{
-      reviewId: 'rev-pending-1',
-      knowledgeBlockId: block.id,
-      rating: null,
-      selectedRating: 'GOOD',
-      resolution: null,
-      schedulingBaseline: {
-        dueAt: '2026-10-01T00:00:00.000Z',
-        stableSuccessCount: 1,
-        nextReviewStage: 'EARLY_RECALL',
-        needsLearning: false,
-        mastered: false,
-      },
-      selectedAt: '2026-10-02T00:00:00.000Z',
-      resolvedAt: null,
-    }],
-  }, [])
+    state: 'REVIEW',
+    difficulty: 5.0,
+    stability: 4.0,
+    dueAt: '2020-01-01T00:00:00.000Z',
+    lastReviewedAt: '2019-12-28T00:00:00.000Z',
+    reps: 1,
+    lapses: 0,
+    lastEventId: null,
+    contentHash,
+    syncSeq: 1,
+    version: 1,
+    updatedAt: '2019-12-28T00:00:00.000Z',
+  })
 
   const stats = await statsStore.loadSubjectStats(subjectId, { days: 7, timeZone: 'UTC' })
   assert.equal(stats.overview.reviewingCount, 1)
   assert.equal(stats.overview.dueReviewCount, 1)
   assert.equal(stats.overview.scheduledReviewCount, 0)
+
+  await reviewRepo.upsertSubjectSetting({
+    userId: authStore.user.id,
+    deviceId: authStore.serverDeviceId,
+    subjectId,
+    courseEndDate: null,
+    concluded: true,
+    concludedAt: '2026-10-01T00:00:00.000Z',
+    syncSeq: 2,
+    version: 1,
+    updatedAt: '2026-10-01T00:00:00.000Z',
+  })
+  const mutedStats = await statsStore.loadSubjectStats(subjectId, { days: 7, timeZone: 'UTC' })
+  assert.equal(mutedStats.overview.dueReviewCount, 0)
+  assert.equal(mutedStats.overview.reviewingCount, 1)
 })
 
 test('SubjectStatsPane excludes cancelled tasks from totalTasks and hides summary bar when only cancelled tasks exist', async () => {
@@ -1201,77 +1190,77 @@ test('SubjectStatsPane unifies mastery distribution, uses 复习中 & 今日活�
   const { authStore, pinia, statsStore } = fixture('stats-unified-terms-user')
   const subjectId = 'stats-unified-terms-subject'
   const repository = await seedSubject(authStore.user.id, authStore.serverDeviceId, subjectId)
-  const { LocalReviewService, computeKnowledgeBlockContentHash } = await import('../src/services/localReviewService.ts')
+  const { ReviewRepository } = await import('../src/services/reviewRepository.ts')
+  const { computeKnowledgeBlockContentHashSync } = await import('../src/services/localCore.ts')
   const { publishProjectionChange } = await import('../src/services/localProjectionEvents.ts')
-  const reviewService = new LocalReviewService(getScopedSqlDatabase(authStore.user.id, authStore.serverDeviceId), repository)
+  const reviewRepo = new ReviewRepository(getScopedSqlDatabase(authStore.user.id, authStore.serverDeviceId))
 
   const futureIso = '2099-01-01T00:00:00.000Z'
   const nowIso = new Date().toISOString()
 
   const reviewingBlock = { id: 'kb-rev-only', subjectId, title: 'Reviewing Block', content: 'rev-body' }
+  const reviewingHash = computeKnowledgeBlockContentHashSync({ content: reviewingBlock.content })
   await repository.upsert('KNOWLEDGE_BLOCK', reviewingBlock.id, reviewingBlock, { version: 1, syncStatus: 'synced' })
-  await reviewService.importLifecycleHistory(authStore.user.id, authStore.serverDeviceId, reviewingBlock.id, {
+  await reviewRepo.upsertState({
+    userId: authStore.user.id,
+    deviceId: authStore.serverDeviceId,
     knowledgeBlockId: reviewingBlock.id,
+    subjectId,
     knowledgeBlockVersion: 1,
-    protocolVersion: 2,
-    state: {
-      knowledgeBlockId: reviewingBlock.id,
-      dueAt: futureIso,
-      version: 2,
-      knowledgeBlockVersion: 1,
-      needsLearning: false,
-      mastered: false,
-      stableSuccessCount: 1,
-      nextReviewStage: 'EARLY_RECALL',
-      lastPracticeAt: nowIso,
-      lastReviewId: 'rev-event-1',
-      pendingReviewId: null,
-      contentHash: await computeKnowledgeBlockContentHash(reviewingBlock),
-    },
-    commands: [{
-      commandId: 'srv-cmd-learn-1',
-      clientCommandId: 'cmd-learn-1',
-      knowledgeBlockId: reviewingBlock.id,
-      action: 'LEARNING_COMPLETED',
-      occurredAt: nowIso,
-      knowledgeBlockVersion: 1,
-      baseVersion: 0,
-    }],
-    effectiveReviews: [{
-      reviewId: 'rev-event-1',
-      knowledgeBlockId: reviewingBlock.id,
-      rating: 'GOOD',
-      effectiveRating: 'GOOD',
-      selectedRating: 'GOOD',
-      resolution: 'CONFIRMED',
-      selectedAt: nowIso,
-      resolvedAt: nowIso,
-    }],
+    state: 'REVIEW',
+    difficulty: 5.0,
+    stability: 4.0,
+    dueAt: futureIso,
+    lastReviewedAt: nowIso,
+    reps: 1,
+    lapses: 0,
+    lastEventId: 'rev-event-1',
+    contentHash: reviewingHash,
+    syncSeq: 1,
+    version: 2,
+    updatedAt: nowIso,
+  })
+  await reviewRepo.insertEvent({
+    userId: authStore.user.id,
+    deviceId: authStore.serverDeviceId,
+    eventId: 'rev-event-1',
+    clientEventId: 'cevt-1',
+    knowledgeBlockId: reviewingBlock.id,
+    action: 'REVIEW',
+    rating: 'GOOD',
+    reviewedAt: nowIso,
+    clientLocalDate: null,
+    elapsedDays: 0,
+    scheduledDays: 4,
+    durationSeconds: 10,
+    contentHash: reviewingHash,
+    undoneAt: null,
+    undoClientEventId: null,
+    beforeStateJson: null,
+    syncSeq: 1,
   })
 
   for (let idx = 0; idx < 7; idx += 1) {
     const masteredBlock = { id: `kb-mast-${idx}`, subjectId, title: `Mastered ${idx}`, content: `mast-body-${idx}` }
     await repository.upsert('KNOWLEDGE_BLOCK', masteredBlock.id, masteredBlock, { version: 1, syncStatus: 'synced' })
-    await reviewService.importLifecycleHistory(authStore.user.id, authStore.serverDeviceId, masteredBlock.id, {
+    await reviewRepo.upsertState({
+      userId: authStore.user.id,
+      deviceId: authStore.serverDeviceId,
       knowledgeBlockId: masteredBlock.id,
+      subjectId,
       knowledgeBlockVersion: 1,
-      protocolVersion: 2,
-      state: {
-        knowledgeBlockId: masteredBlock.id,
-        dueAt: futureIso,
-        version: 4,
-        knowledgeBlockVersion: 1,
-        needsLearning: false,
-        mastered: true,
-        stableSuccessCount: 3,
-        nextReviewStage: null,
-        lastPracticeAt: nowIso,
-        lastReviewId: `mast-rev-${idx}`,
-        pendingReviewId: null,
-        contentHash: await computeKnowledgeBlockContentHash(masteredBlock),
-      },
-      commands: [],
-      effectiveReviews: [],
+      state: 'REVIEW',
+      difficulty: 3.5,
+      stability: 30.0,
+      dueAt: futureIso,
+      lastReviewedAt: nowIso,
+      reps: 4,
+      lapses: 0,
+      lastEventId: `mast-rev-${idx}`,
+      contentHash: computeKnowledgeBlockContentHashSync({ content: masteredBlock.content }),
+      syncSeq: 2 + idx,
+      version: 4,
+      updatedAt: nowIso,
     })
   }
 
@@ -1287,7 +1276,7 @@ test('SubjectStatsPane unifies mastery distribution, uses 复习中 & 今日活�
   assert.match(text, /已掌握 88%/)
   assert.match(text, /复习中 12%/)
   assert.doesNotMatch(text, /待复习/)
-  assert.match(text, /今日活跃 2\s+·\s+近 7 天复习 1\s+·\s+完成学习 1/)
+  assert.match(text, /近 7 天复习 1/)
 
   const reviewActionBtn = findNodes(root, (n) => n.type === 'button' && String(n.props?.class ?? '').includes('subject-stats__action-card--review'))[0]
   const learnActionBtn = findNodes(root, (n) => n.type === 'button' && String(n.props?.class ?? '').includes('subject-stats__action-card--learn'))[0]
@@ -1299,26 +1288,24 @@ test('SubjectStatsPane unifies mastery distribution, uses 复习中 & 今日活�
   assert.deepEqual(routerReplaces.at(-1), { path: `/subject/${subjectId}`, query: { view: 'review', reviewState: 'learning' } })
 
   // Make the reviewing block due and verify the reviewing action card deep-links to 'due'.
-  await reviewService.importLifecycleHistory(authStore.user.id, authStore.serverDeviceId, reviewingBlock.id, {
+  await reviewRepo.upsertState({
+    userId: authStore.user.id,
+    deviceId: authStore.serverDeviceId,
     knowledgeBlockId: reviewingBlock.id,
+    subjectId,
     knowledgeBlockVersion: 1,
-    protocolVersion: 2,
-    state: {
-      knowledgeBlockId: reviewingBlock.id,
-      dueAt: '2020-01-01T00:00:00.000Z',
-      version: 3,
-      knowledgeBlockVersion: 1,
-      needsLearning: false,
-      mastered: false,
-      stableSuccessCount: 1,
-      nextReviewStage: 'EARLY_RECALL',
-      lastPracticeAt: nowIso,
-      lastReviewId: 'rev-event-1',
-      pendingReviewId: null,
-      contentHash: await computeKnowledgeBlockContentHash(reviewingBlock),
-    },
-    commands: [],
-    effectiveReviews: [],
+    state: 'REVIEW',
+    difficulty: 5.0,
+    stability: 4.0,
+    dueAt: '2020-01-01T00:00:00.000Z',
+    lastReviewedAt: nowIso,
+    reps: 1,
+    lapses: 0,
+    lastEventId: 'rev-event-1',
+    contentHash: reviewingHash,
+    syncSeq: 20,
+    version: 3,
+    updatedAt: nowIso,
   })
   publishProjectionChange({ resourceTypes: new Set(['REVIEW_STATE']) })
   await waitFor(
