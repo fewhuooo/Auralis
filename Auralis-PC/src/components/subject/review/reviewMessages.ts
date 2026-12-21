@@ -82,6 +82,9 @@ export const reviewMessages = {
   collapseQueueBtn: { 'zh-CN': '收起列表', en: 'Show fewer', ja: '折りたたむ' },
   switchToSmartBtn: { 'zh-CN': '切到智能连续', en: 'Switch to Smart', ja: 'スマート連続へ' },
   switchToAllBtn: { 'zh-CN': '全科连刷', en: 'Study all', ja: '全件連続へ' },
+  nextCardPrefix: { 'zh-CN': '下一张', en: 'Next up', ja: '次のカード' },
+  viewQueueBtn: { 'zh-CN': '查看待过队列（{count}）', en: 'View queue ({count})', ja: 'キューを表示（{count}）' },
+  hideQueueBtn: { 'zh-CN': '收起待过队列', en: 'Hide queue', ja: 'キューを閉じる' },
 } satisfies Record<string, Message>
 
 export type ReviewScopeFilter = 'smart' | 'learning' | 'due' | 'mastered' | 'all'

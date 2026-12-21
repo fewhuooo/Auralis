@@ -243,9 +243,7 @@ const previewItems = computed(() => {
     const meta = metaById.value.get(item.blockId)
     if (!meta) return []
     const sourceId = meta.block.sourceFileId
-    const sourceName = (sourceId && sourceNameById.value.get(sourceId))
-      || meta.block.source
-      || t(reviewMessages.unclassifiedSource)
+    const sourceName = (sourceId && sourceNameById.value.get(sourceId)) || ''
     return [{
       id: meta.block.id,
       title: meta.block.title,

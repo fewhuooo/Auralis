@@ -88,154 +88,154 @@
     </div>
 
     <template v-else>
-      <!-- 第一级：一体化掌握度与启动卡（对齐 SubjectStatsPane Hero Card） -->
-      <section class="review-dashboard__hero-card">
-        <div class="review-dashboard__hero-mastery">
-          <div class="review-dashboard__subject-header">
-            <div class="review-dashboard__subject-icon-box">
-              <IconBook :size="18" :stroke-width="1.8" />
+      <section class="review-dashboard__card">
+        <div class="review-dashboard__hero-grid">
+          <div class="review-dashboard__hero-mastery">
+            <div class="review-dashboard__subject-header">
+              <div class="review-dashboard__subject-icon-box">
+                <IconBook :size="18" :stroke-width="1.8" />
+              </div>
+              <div class="review-dashboard__subject-info">
+                <strong class="review-dashboard__subject-name">{{ subjectName }}</strong>
+                <span class="review-dashboard__subject-meta" :class="{ 'is-due': dueCount > 0 }">
+                  {{ t(reviewMessages.subjectSummaryMeta, { total: totalCount, due: dueCount }) }}
+                </span>
+              </div>
             </div>
-            <div class="review-dashboard__subject-info">
-              <strong class="review-dashboard__subject-name">{{ subjectName }}</strong>
-              <span class="review-dashboard__subject-meta">
-                {{ t(reviewMessages.subjectSummaryMeta, { total: totalCount, due: dueCount }) }}
+
+            <div class="review-dashboard__mastery-display">
+              <span class="review-dashboard__mastery-val">{{ masteredPercent }}<small>%</small></span>
+              <span class="review-dashboard__mastery-fraction">
+                {{ t(reviewMessages.masteredLabel) }} <strong>{{ masteredCount }}</strong> / {{ totalCount }}
               </span>
+            </div>
+
+            <div class="review-dashboard__bar-wrap">
+              <div
+                class="review-dashboard__bar-track"
+                role="progressbar"
+                :aria-valuenow="masteredCount"
+                :aria-valuemin="0"
+                :aria-valuemax="totalCount"
+              >
+                <div
+                  v-if="distribution.pendingPct > 0"
+                  class="review-dashboard__bar-seg review-dashboard__bar-seg--learning"
+                  :style="{ width: `${distribution.pendingPct}%` }"
+                ></div>
+                <div
+                  v-if="distribution.reviewingPct > 0"
+                  class="review-dashboard__bar-seg review-dashboard__bar-seg--reviewing"
+                  :style="{ width: `${distribution.reviewingPct}%` }"
+                ></div>
+                <div
+                  v-if="distribution.masteredPct > 0"
+                  class="review-dashboard__bar-seg review-dashboard__bar-seg--mastered"
+                  :style="{ width: `${distribution.masteredPct}%` }"
+                ></div>
+              </div>
+              <div class="review-dashboard__bar-legend">
+                <span class="review-dashboard__legend-item">
+                  <i class="review-dashboard__dot review-dashboard__dot--learning"></i>
+                  {{ t(reviewMessages.learningLabel) }} {{ learningCount }}
+                </span>
+                <span class="review-dashboard__legend-item">
+                  <i class="review-dashboard__dot review-dashboard__dot--reviewing"></i>
+                  {{ t(reviewMessages.reviewingLabel) }} {{ reviewingCount }}
+                </span>
+                <span class="review-dashboard__legend-item">
+                  <i class="review-dashboard__dot review-dashboard__dot--mastered"></i>
+                  {{ t(reviewMessages.masteredLabel) }} {{ masteredCount }}
+                </span>
+              </div>
             </div>
           </div>
 
-          <div class="review-dashboard__mastery-display">
-            <span class="review-dashboard__mastery-val">{{ masteredPercent }}<small>%</small></span>
-            <span class="review-dashboard__mastery-fraction">
-              {{ t(reviewMessages.masteredLabel) }} <strong>{{ masteredCount }}</strong> / {{ totalCount }}
-            </span>
-          </div>
+          <div class="review-dashboard__hero-launch">
+            <div class="review-dashboard__launch-top">
+              <span class="review-dashboard__launch-cue">
+                {{ matchedCount > 0
+                  ? t(reviewMessages.launchpadCue, { count: matchedCount })
+                  : t(reviewMessages.noMatchTitle) }}
+              </span>
 
-          <div class="review-dashboard__bar-wrap">
-            <div
-              class="review-dashboard__bar-track"
-              role="progressbar"
-              :aria-valuenow="masteredCount"
-              :aria-valuemin="0"
-              :aria-valuemax="totalCount"
-            >
-              <div
-                v-if="distribution.pendingPct > 0"
-                class="review-dashboard__bar-seg review-dashboard__bar-seg--learning"
-                :style="{ width: `${distribution.pendingPct}%` }"
-              ></div>
-              <div
-                v-if="distribution.reviewingPct > 0"
-                class="review-dashboard__bar-seg review-dashboard__bar-seg--reviewing"
-                :style="{ width: `${distribution.reviewingPct}%` }"
-              ></div>
-              <div
-                v-if="distribution.masteredPct > 0"
-                class="review-dashboard__bar-seg review-dashboard__bar-seg--mastered"
-                :style="{ width: `${distribution.masteredPct}%` }"
-              ></div>
+              <button
+                type="button"
+                role="switch"
+                :aria-checked="practiceOnly"
+                :title="t(reviewMessages.practiceModeDesc)"
+                class="review-dashboard__practice-toggle"
+                :class="{ 'is-on': practiceOnly }"
+                @click="emit('update:practiceOnly', !practiceOnly)"
+              >
+                <span class="review-dashboard__practice-check" aria-hidden="true">
+                  <IconCheck v-if="practiceOnly" :size="11" :stroke-width="2.6" />
+                </span>
+                <span>{{ t(reviewMessages.practiceShortLabel) }}</span>
+              </button>
             </div>
-            <div class="review-dashboard__bar-legend">
-              <span class="review-dashboard__legend-item">
-                <i class="review-dashboard__dot review-dashboard__dot--learning"></i>
-                {{ t(reviewMessages.learningLabel) }} {{ learningCount }}
-              </span>
-              <span class="review-dashboard__legend-item">
-                <i class="review-dashboard__dot review-dashboard__dot--reviewing"></i>
-                {{ t(reviewMessages.reviewingLabel) }} {{ reviewingCount }}
-              </span>
-              <span class="review-dashboard__legend-item">
-                <i class="review-dashboard__dot review-dashboard__dot--mastered"></i>
-                {{ t(reviewMessages.masteredLabel) }} {{ masteredCount }}
-              </span>
+
+            <div class="review-dashboard__launch-main">
+              <div class="review-dashboard__ready-metric">
+                <strong>{{ matchedCount }}</strong>
+                <span>{{ t(reviewMessages.readyQueueUnit) }}</span>
+              </div>
+
+              <button
+                type="button"
+                class="review-dashboard__start-btn"
+                :disabled="isLoading || matchedCount === 0"
+                @click="emit('start')"
+              >
+                <IconPlayerPlay :size="14" :stroke-width="2.1" class="review-dashboard__start-icon" />
+                <span>{{ startButtonLabel }}</span>
+              </button>
+            </div>
+
+            <div class="review-dashboard__next-line">
+              <button
+                v-if="firstPreviewItem"
+                type="button"
+                class="review-dashboard__next-btn"
+                :title="t(reviewMessages.queueStartHere)"
+                @click="emit('start-from-card', firstPreviewItem.id)"
+              >
+                <span class="review-dashboard__next-prefix">{{ t(reviewMessages.nextCardPrefix) }}</span>
+                <span class="review-dashboard__next-sep" aria-hidden="true">·</span>
+                <span class="review-dashboard__next-title">{{ firstPreviewItem.title }}</span>
+                <span
+                  class="review-dashboard__queue-status"
+                  :class="`review-dashboard__queue-status--${firstPreviewItem.bucket}`"
+                >
+                  <i class="review-dashboard__status-dot"></i>
+                  <span>{{ previewBadgeText(firstPreviewItem) }}</span>
+                </span>
+              </button>
+
+              <div v-else class="review-dashboard__next-empty">
+                <span>{{ t(reviewMessages.noMatchHint) }}</span>
+                <button
+                  v-if="scopeFilter !== 'smart' && scopeCounts.smart > 0"
+                  type="button"
+                  class="review-dashboard__inline-link"
+                  @click="emit('update:scopeFilter', 'smart')"
+                >
+                  {{ t(reviewMessages.switchToSmartBtn) }}
+                </button>
+                <button
+                  v-else-if="scopeFilter !== 'all' && scopeCounts.all > 0"
+                  type="button"
+                  class="review-dashboard__inline-link"
+                  @click="emit('update:scopeFilter', 'all')"
+                >
+                  {{ t(reviewMessages.switchToAllBtn) }}
+                </button>
+              </div>
             </div>
           </div>
         </div>
 
-        <div class="review-dashboard__hero-launch">
-          <div class="review-dashboard__launch-top">
-            <span class="review-dashboard__launch-cue">
-              {{ matchedCount > 0
-                ? t(reviewMessages.launchpadCue, { count: matchedCount })
-                : t(reviewMessages.noMatchTitle) }}
-            </span>
-
-            <button
-              type="button"
-              role="switch"
-              :aria-checked="practiceOnly"
-              :title="t(reviewMessages.practiceModeDesc)"
-              class="review-dashboard__practice-toggle"
-              :class="{ 'is-on': practiceOnly }"
-              @click="emit('update:practiceOnly', !practiceOnly)"
-            >
-              <span class="review-dashboard__practice-check" aria-hidden="true">
-                <IconCheck v-if="practiceOnly" :size="11" :stroke-width="2.6" />
-              </span>
-              <span>{{ t(reviewMessages.practiceShortLabel) }}</span>
-            </button>
-          </div>
-
-          <div class="review-dashboard__launch-main">
-            <div class="review-dashboard__ready-metric">
-              <strong>{{ matchedCount }}</strong>
-              <span>{{ t(reviewMessages.readyQueueUnit) }}</span>
-            </div>
-
-            <button
-              type="button"
-              class="review-dashboard__start-btn"
-              :disabled="isLoading || matchedCount === 0"
-              @click="emit('start')"
-            >
-              <IconPlayerPlay :size="14" :stroke-width="2.1" class="review-dashboard__start-icon" />
-              <span>{{ startButtonLabel }}</span>
-            </button>
-          </div>
-
-          <div class="review-dashboard__stat-strip">
-            <button
-              type="button"
-              class="review-dashboard__stat-btn"
-              :class="{ 'is-due-active': dueCount > 0 }"
-              @click="emit('update:scopeFilter', 'due')"
-            >
-              <span class="review-dashboard__stat-label">
-                <i class="review-dashboard__dot review-dashboard__dot--due"></i>
-                {{ t(reviewMessages.dueLabel) }}
-              </span>
-              <strong>{{ dueCount }}</strong>
-            </button>
-
-            <button
-              type="button"
-              class="review-dashboard__stat-btn"
-              @click="emit('update:scopeFilter', 'learning')"
-            >
-              <span class="review-dashboard__stat-label">
-                <i class="review-dashboard__dot review-dashboard__dot--learning"></i>
-                {{ t(reviewMessages.learningLabel) }}
-              </span>
-              <strong>{{ learningCount }}</strong>
-            </button>
-
-            <button
-              type="button"
-              class="review-dashboard__stat-btn"
-              @click="emit('update:scopeFilter', 'due')"
-            >
-              <span class="review-dashboard__stat-label">
-                <i class="review-dashboard__dot review-dashboard__dot--reviewing"></i>
-                {{ t(reviewMessages.reviewingLabel) }}
-              </span>
-              <strong>{{ reviewingCount }}</strong>
-            </button>
-          </div>
-        </div>
-      </section>
-
-      <!-- 第二级：筛选与即将出题队列卡 -->
-      <section class="review-dashboard__queue-card">
-        <div class="review-dashboard__queue-toolbar">
+        <div class="review-dashboard__scope-bar">
           <div class="review-dashboard__scope-tabs" role="tablist">
             <button
               v-for="item in scopeItems"
@@ -300,10 +300,31 @@
             </div>
           </div>
         </div>
+      </section>
 
-        <template v-if="previewItems.length > 0">
+      <div v-if="previewItems.length > 0" class="review-dashboard__queue-disclosure">
+        <button
+          type="button"
+          class="review-dashboard__queue-toggle"
+          :aria-expanded="isQueueOpen"
+          @click="isQueueOpen = !isQueueOpen"
+        >
+          <span>
+            {{ isQueueOpen
+              ? t(reviewMessages.hideQueueBtn)
+              : t(reviewMessages.viewQueueBtn, { count: previewItems.length }) }}
+          </span>
+          <IconChevronDown
+            :size="14"
+            :stroke-width="2"
+            class="review-dashboard__queue-toggle-chevron"
+            :class="{ 'is-open': isQueueOpen }"
+          />
+        </button>
+
+        <section v-if="isQueueOpen" class="review-dashboard__queue-drawer">
           <ul class="review-dashboard__queue-list">
-            <li v-for="(item, index) in visiblePreviewItems" :key="item.id">
+            <li v-for="(item, index) in previewItems" :key="item.id">
               <button
                 type="button"
                 class="review-dashboard__queue-row"
@@ -312,7 +333,7 @@
               >
                 <span class="review-dashboard__queue-index">{{ String(index + 1).padStart(2, '0') }}</span>
                 <span class="review-dashboard__queue-name">{{ item.title }}</span>
-                <span class="review-dashboard__queue-source">{{ item.sourceName }}</span>
+                <span v-if="item.sourceName" class="review-dashboard__queue-source">{{ item.sourceName }}</span>
                 <span
                   class="review-dashboard__queue-status"
                   :class="`review-dashboard__queue-status--${item.bucket}`"
@@ -324,43 +345,8 @@
               </button>
             </li>
           </ul>
-
-          <div v-if="previewItems.length > DEFAULT_VISIBLE_PREVIEW" class="review-dashboard__queue-footer">
-            <button
-              type="button"
-              class="review-dashboard__expand-btn"
-              @click="showAllQueue = !showAllQueue"
-            >
-              {{ showAllQueue
-                ? t(reviewMessages.collapseQueueBtn)
-                : t(reviewMessages.expandQueueBtn, { count: previewItems.length }) }}
-            </button>
-          </div>
-        </template>
-
-        <div v-else class="review-dashboard__queue-empty">
-          <strong>{{ t(reviewMessages.noMatchTitle) }}</strong>
-          <p>{{ t(reviewMessages.noMatchHint) }}</p>
-          <div class="review-dashboard__queue-empty-actions">
-            <button
-              v-if="scopeFilter !== 'smart' && scopeCounts.smart > 0"
-              type="button"
-              class="review-dashboard__link-btn"
-              @click="emit('update:scopeFilter', 'smart')"
-            >
-              {{ t(reviewMessages.switchToSmartBtn) }}
-            </button>
-            <button
-              v-if="scopeFilter !== 'all' && scopeCounts.all > 0"
-              type="button"
-              class="review-dashboard__link-btn"
-              @click="emit('update:scopeFilter', 'all')"
-            >
-              {{ t(reviewMessages.switchToAllBtn) }}
-            </button>
-          </div>
-        </div>
-      </section>
+        </section>
+      </div>
     </template>
   </div>
 </template>
@@ -387,8 +373,6 @@ export interface ReviewPreviewItem {
   bucket: ReviewCardBucket
   retrievability: number | null
 }
-
-const DEFAULT_VISIBLE_PREVIEW = 8
 
 const props = defineProps<{
   subjectName: string
@@ -435,7 +419,7 @@ const scopeItems: Array<{ value: ReviewScopeFilter; label: Message }> = [
   { value: 'all', label: reviewMessages.scopeAll },
 ]
 
-const showAllQueue = ref(false)
+const isQueueOpen = ref(false)
 const isSourceMenuOpen = ref(false)
 const sourceDropdownRef = ref<HTMLElement | null>(null)
 
@@ -461,9 +445,7 @@ const selectedSourceLabel = computed(() => {
     ?? t(reviewMessages.sourceFilterAll)
 })
 
-const visiblePreviewItems = computed(() => (
-  showAllQueue.value ? props.previewItems : props.previewItems.slice(0, DEFAULT_VISIBLE_PREVIEW)
-))
+const firstPreviewItem = computed(() => props.previewItems[0] ?? null)
 
 function selectSource(sourceId: string | null): void {
   isSourceMenuOpen.value = false
@@ -497,9 +479,9 @@ function handleDocumentKeydown(event: KeyboardEvent): void {
 }
 
 watch(
-  () => [props.scopeFilter, props.sourceFilterId],
-  () => {
-    showAllQueue.value = false
+  () => props.previewItems.length,
+  (count) => {
+    if (count === 0) isQueueOpen.value = false
   },
 )
 
@@ -520,17 +502,16 @@ onUnmounted(() => {
 
 <style scoped>
 .review-dashboard {
-  max-width: 1120px;
+  max-width: 980px;
   width: 100%;
   margin: 0 auto;
-  padding: 28px 36px 48px;
+  padding: clamp(32px, 7vh, 72px) 36px 56px;
   display: flex;
   flex-direction: column;
-  gap: 24px;
+  gap: 20px;
   box-sizing: border-box;
 }
 
-/* 顶部标题栏（对齐 SubjectStatsPane / SubjectHall） */
 .review-dashboard__header {
   display: flex;
   align-items: center;
@@ -609,7 +590,6 @@ onUnmounted(() => {
   cursor: default;
 }
 
-/* 状态与异常提示 */
 .review-dashboard__notice {
   display: flex;
   align-items: center;
@@ -681,7 +661,6 @@ onUnmounted(() => {
   white-space: nowrap;
 }
 
-/* 空态与加载态 */
 .review-dashboard__empty {
   display: flex;
   flex-direction: column;
@@ -738,23 +717,26 @@ onUnmounted(() => {
   }
 }
 
-/* 第一级：一体化 Hero Card */
-.review-dashboard__hero-card {
-  display: grid;
-  grid-template-columns: 1.08fr 0.92fr;
-  gap: 32px;
+/* 单一居中一体化主卡 */
+.review-dashboard__card {
   background: var(--surface-card);
   border: 1px solid var(--card-border-subtle);
   border-radius: 14px;
-  padding: 24px 28px;
   box-shadow: var(--card-shadow-minimal);
+}
+
+.review-dashboard__hero-grid {
+  display: grid;
+  grid-template-columns: 1.05fr 0.95fr;
+  gap: 32px;
+  padding: 28px 30px;
 }
 
 .review-dashboard__hero-mastery {
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  gap: 18px;
+  gap: 20px;
   padding-right: 28px;
   border-right: 1px solid var(--hairline-divider);
   min-width: 0;
@@ -800,6 +782,10 @@ onUnmounted(() => {
   line-height: 1.4;
   color: var(--ink-muted);
   font-variant-numeric: tabular-nums;
+}
+
+.review-dashboard__subject-meta.is-due {
+  color: var(--due-accent);
 }
 
 .review-dashboard__mastery-display {
@@ -901,20 +887,16 @@ onUnmounted(() => {
   background: var(--mastery-reviewing-fill);
 }
 
-.review-dashboard__dot--due {
-  background: var(--due-accent);
-}
-
 .review-dashboard__dot--mastered {
   background: var(--olive-accent);
 }
 
-/* 右列：本轮启动区 */
+/* 右列：克制聚焦的启动区 */
 .review-dashboard__hero-launch {
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  gap: 18px;
+  gap: 20px;
   min-width: 0;
 }
 
@@ -999,7 +981,7 @@ onUnmounted(() => {
 }
 
 .review-dashboard__ready-metric strong {
-  font-size: 34px;
+  font-size: 36px;
   font-weight: 600;
   line-height: 1;
   letter-spacing: -0.02em;
@@ -1017,7 +999,7 @@ onUnmounted(() => {
   justify-content: center;
   gap: 7px;
   height: 40px;
-  padding: 0 20px;
+  padding: 0 22px;
   border: none;
   border-radius: 9px;
   background: var(--olive-solid-bg);
@@ -1045,78 +1027,95 @@ onUnmounted(() => {
   flex-shrink: 0;
 }
 
-.review-dashboard__stat-strip {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
+.review-dashboard__next-line {
   padding-top: 14px;
   border-top: 1px solid var(--hairline-divider);
+  min-width: 0;
 }
 
-.review-dashboard__stat-btn {
+.review-dashboard__next-btn {
+  width: 100%;
   display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 4px;
-  padding: 7px 9px;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px;
+  margin: -4px -6px;
   border: none;
-  border-radius: 8px;
+  border-radius: 7px;
   background: transparent;
-  color: inherit;
-  text-align: left;
   font-family: inherit;
+  font-size: 12.5px;
+  text-align: left;
   cursor: pointer;
-  transition: background-color 0.15s ease;
+  transition: background-color 0.14s ease;
 }
 
-.review-dashboard__stat-btn:hover {
+.review-dashboard__next-btn:hover {
   background: rgba(0, 0, 0, 0.025);
 }
 
-:global(html.dark) .review-dashboard__stat-btn:hover {
+:global(html.dark) .review-dashboard__next-btn:hover {
   background: rgba(255, 255, 255, 0.035);
 }
 
-.review-dashboard__stat-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 11.5px;
+.review-dashboard__next-prefix {
   color: var(--ink-muted);
+  flex-shrink: 0;
+}
+
+.review-dashboard__next-sep {
+  color: var(--ink-muted);
+  opacity: 0.45;
+  flex-shrink: 0;
+}
+
+.review-dashboard__next-title {
+  flex: 1;
+  min-width: 0;
+  color: var(--ink-primary);
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.review-dashboard__stat-btn strong {
-  font-size: 18px;
-  font-weight: 600;
-  line-height: 1.1;
-  color: var(--ink-primary);
-  font-variant-numeric: tabular-nums;
-}
-
-.review-dashboard__stat-btn.is-due-active strong {
-  color: var(--due-accent);
-}
-
-/* 第二级：队列与筛选卡 */
-.review-dashboard__queue-card {
+.review-dashboard__next-empty {
   display: flex;
-  flex-direction: column;
-  background: var(--surface-card);
-  border: 1px solid var(--card-border-subtle);
-  border-radius: 14px;
-  padding: 18px 26px 14px;
-  box-shadow: var(--card-shadow-minimal);
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--ink-muted);
 }
 
-.review-dashboard__queue-toolbar {
+.review-dashboard__inline-link {
+  border: none;
+  background: transparent;
+  padding: 0;
+  font-size: 12px;
+  font-weight: 500;
+  font-family: inherit;
+  color: var(--accent-text-emphasis);
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.review-dashboard__inline-link:hover {
+  text-decoration: underline;
+}
+
+/* 集成底栏：范围筛选 Tab + 来源下拉 */
+.review-dashboard__scope-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 16px;
-  padding-bottom: 12px;
-  border-bottom: 1px solid var(--hairline-divider);
+  padding: 14px 30px;
+  border-top: 1px solid var(--hairline-divider);
+  background: var(--surface-paper);
+  border-radius: 0 0 14px 14px;
 }
 
 .review-dashboard__scope-tabs {
@@ -1133,10 +1132,9 @@ onUnmounted(() => {
   background: none;
   border: none;
   border-bottom: 2px solid transparent;
-  padding: 4px 0 6px;
-  margin-bottom: -13px;
+  padding: 2px 0 4px;
   color: var(--ink-muted);
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 500;
   font-family: inherit;
   cursor: pointer;
@@ -1165,7 +1163,6 @@ onUnmounted(() => {
   color: var(--accent-text-emphasis);
 }
 
-/* 扁平来源筛选下拉（对齐 SubjectHall sort-dropdown） */
 .review-dashboard__source-dropdown {
   position: relative;
   flex-shrink: 0;
@@ -1190,7 +1187,7 @@ onUnmounted(() => {
 }
 
 .review-dashboard__source-trigger:hover {
-  background: var(--surface-subtle);
+  background: var(--surface-card);
   border-color: var(--card-border-subtle);
   color: var(--ink-primary);
 }
@@ -1262,10 +1259,58 @@ onUnmounted(() => {
   font-weight: 600;
 }
 
-/* 即将出题队列行 */
+/* 可选默认折叠的待过队列 */
+.review-dashboard__queue-disclosure {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+
+.review-dashboard__queue-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: none;
+  background: transparent;
+  padding: 4px 10px;
+  border-radius: 7px;
+  color: var(--ink-muted);
+  font-size: 12px;
+  font-weight: 500;
+  font-family: inherit;
+  cursor: pointer;
+  transition: color 0.15s ease, background-color 0.15s ease;
+}
+
+.review-dashboard__queue-toggle:hover {
+  color: var(--ink-primary);
+  background: var(--surface-subtle);
+}
+
+.review-dashboard__queue-toggle-chevron {
+  transition: transform 0.18s ease;
+}
+
+.review-dashboard__queue-toggle-chevron.is-open {
+  transform: rotate(180deg);
+}
+
+.review-dashboard__queue-drawer {
+  width: 100%;
+  max-height: 290px;
+  overflow-y: auto;
+  border-radius: 12px;
+  border: 1px solid var(--card-border-subtle);
+  background: var(--surface-card);
+  box-shadow: var(--card-shadow-minimal);
+  padding: 6px 14px;
+  box-sizing: border-box;
+}
+
 .review-dashboard__queue-list {
   list-style: none;
-  margin: 4px 0 0;
+  margin: 0;
   padding: 0;
   display: flex;
   flex-direction: column;
@@ -1281,10 +1326,10 @@ onUnmounted(() => {
 
 .review-dashboard__queue-row {
   width: 100%;
-  height: 46px;
+  height: 44px;
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: 12px;
   padding: 0 8px;
   border: none;
   border-radius: 7px;
@@ -1317,7 +1362,7 @@ onUnmounted(() => {
 .review-dashboard__queue-name {
   flex: 1;
   min-width: 0;
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 500;
   color: var(--ink-primary);
   overflow: hidden;
@@ -1390,87 +1435,15 @@ onUnmounted(() => {
   transform: translateX(2px);
 }
 
-.review-dashboard__queue-footer {
-  display: flex;
-  justify-content: center;
-  padding-top: 8px;
-  border-top: 1px solid var(--hairline-divider);
-}
-
-.review-dashboard__expand-btn {
-  border: none;
-  border-radius: 7px;
-  background: transparent;
-  padding: 5px 14px;
-  font-size: 12px;
-  font-weight: 500;
-  font-family: inherit;
-  color: var(--ink-muted);
-  cursor: pointer;
-  transition: color 0.15s ease, background-color 0.15s ease;
-}
-
-.review-dashboard__expand-btn:hover {
-  color: var(--ink-primary);
-  background: var(--surface-subtle);
-}
-
-/* 筛选空态 */
-.review-dashboard__queue-empty {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  text-align: center;
-  gap: 6px;
-  padding: 40px 16px 32px;
-}
-
-.review-dashboard__queue-empty strong {
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--ink-primary);
-}
-
-.review-dashboard__queue-empty p {
-  margin: 0;
-  font-size: 12.5px;
-  color: var(--ink-muted);
-}
-
-.review-dashboard__queue-empty-actions {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin-top: 6px;
-}
-
-.review-dashboard__link-btn {
-  border: 1px solid var(--card-border-subtle);
-  border-radius: 8px;
-  background: var(--surface-card);
-  color: var(--accent-text-emphasis);
-  padding: 5px 12px;
-  font-size: 12px;
-  font-weight: 500;
-  font-family: inherit;
-  cursor: pointer;
-  transition: border-color 0.15s ease, background-color 0.15s ease;
-}
-
-.review-dashboard__link-btn:hover {
-  border-color: rgba(107, 123, 92, 0.42);
-  background: var(--color-primary-light);
-}
-
 @media (max-width: 960px) {
   .review-dashboard {
-    padding: 22px 20px 40px;
+    padding: 24px 20px 40px;
   }
 
-  .review-dashboard__hero-card {
+  .review-dashboard__hero-grid {
     grid-template-columns: 1fr;
     gap: 20px;
-    padding: 20px;
+    padding: 22px 20px;
   }
 
   .review-dashboard__hero-mastery {
@@ -1480,12 +1453,8 @@ onUnmounted(() => {
     border-bottom: 1px solid var(--hairline-divider);
   }
 
-  .review-dashboard__queue-card {
-    padding: 16px 18px 12px;
-  }
-
-  .review-dashboard__scope-tab {
-    margin-bottom: 0;
+  .review-dashboard__scope-bar {
+    padding: 12px 20px;
   }
 
   .review-dashboard__queue-source {
