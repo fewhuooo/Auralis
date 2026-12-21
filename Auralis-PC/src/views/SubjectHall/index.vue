@@ -248,16 +248,6 @@
             <div class="detail-actions">
               <button
                 type="button"
-                class="detail-conclude-btn"
-                :disabled="isUpdatingReviewSetting"
-                @click="toggleSubjectConcluded(selectedSubject.id)"
-              >
-                {{ getSubjectProportions(selectedSubject).concluded
-                  ? t({ 'zh-CN': '恢复学习', en: 'Resume', ja: '再開' })
-                  : t({ 'zh-CN': '结课', en: 'Conclude', ja: '修了' }) }}
-              </button>
-              <button
-                type="button"
                 class="detail-icon-btn"
                 data-subject-popover-trigger
                 :aria-label="t({ 'zh-CN': '编辑学科', en: 'Edit subject', ja: '科目を編集' })"
@@ -268,6 +258,27 @@
                 @blur="hideZenTooltip"
               >
                 <IconPencil :size="15" :stroke-width="1.9" />
+              </button>
+              <button
+                type="button"
+                class="detail-icon-btn"
+                :class="{ 'is-concluded': getSubjectProportions(selectedSubject).concluded }"
+                :disabled="isUpdatingReviewSetting"
+                :aria-label="getSubjectProportions(selectedSubject).concluded
+                  ? t({ 'zh-CN': '恢复学习 · 重新开启复习提醒', en: 'Resume study · re-enable reminders', ja: '学習を再開・通知をオン' })
+                  : t({ 'zh-CN': '标记结课 · 暂停首页复习提醒', en: 'Conclude course · pause reminders', ja: '修了済みにする・通知を停止' })"
+                @click="toggleSubjectConcluded(selectedSubject.id)"
+                @mouseenter="showZenTooltip($event, 'detail-conclude', getSubjectProportions(selectedSubject).concluded
+                  ? t({ 'zh-CN': '恢复学习 · 重新开启复习提醒', en: 'Resume study · re-enable reminders', ja: '学習を再開・通知をオン' })
+                  : t({ 'zh-CN': '标记结课 · 暂停首页复习提醒', en: 'Conclude course · pause reminders', ja: '修了済みにする・通知を停止' }))"
+                @mouseleave="hideZenTooltip"
+                @focus="showZenTooltip($event, 'detail-conclude', getSubjectProportions(selectedSubject).concluded
+                  ? t({ 'zh-CN': '恢复学习 · 重新开启复习提醒', en: 'Resume study · re-enable reminders', ja: '学習を再開・通知をオン' })
+                  : t({ 'zh-CN': '标记结课 · 暂停首页复习提醒', en: 'Conclude course · pause reminders', ja: '修了済みにする・通知を停止' }))"
+                @blur="hideZenTooltip"
+              >
+                <IconRotate v-if="getSubjectProportions(selectedSubject).concluded" :size="15" :stroke-width="1.9" />
+                <IconCircleCheck v-else :size="15" :stroke-width="1.9" />
               </button>
               <button
                 type="button"
@@ -477,6 +488,8 @@ import {
   IconX,
   IconArrowRight,
   IconChevronDown,
+  IconCircleCheck,
+  IconRotate,
   IconUpload,
 } from '@tabler/icons-vue'
 import 'element-plus/theme-chalk/el-notification.css'
@@ -2291,31 +2304,6 @@ html.dark .subject-card.is-selected {
   flex-shrink: 0;
 }
 
-.detail-conclude-btn {
-  height: 34px;
-  padding: 0 12px;
-  border-radius: 9px;
-  border: 1px solid var(--card-border-subtle);
-  background: var(--surface-card);
-  color: var(--ink-secondary);
-  font-size: 12.5px;
-  font-weight: 500;
-  font-family: inherit;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
-}
-
-.detail-conclude-btn:hover:not(:disabled) {
-  border-color: rgba(107, 123, 92, 0.42);
-  color: var(--ink-primary);
-}
-
-.detail-conclude-btn:disabled {
-  opacity: 0.55;
-  cursor: default;
-}
-
 .detail-icon-btn {
   width: 34px;
   height: 34px;
@@ -2329,6 +2317,17 @@ html.dark .subject-card.is-selected {
   cursor: pointer;
   padding: 0;
   transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.detail-icon-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.detail-icon-btn.is-concluded {
+  border-color: rgba(107, 123, 92, 0.36);
+  background: var(--color-primary-light);
+  color: var(--accent-text-emphasis);
 }
 
 .detail-icon-btn:hover {

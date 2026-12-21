@@ -32,11 +32,13 @@
         <button
           type="button"
           class="review-dashboard__conclude-btn"
+          :class="{ 'is-concluded': concluded }"
+          :title="concluded ? t(reviewMessages.resumeTooltip) : t(reviewMessages.concludeTooltip)"
           :disabled="isUpdatingSetting || isLoading"
           @click="emit('toggle-conclude')"
         >
-          <IconRotate v-if="concluded" :size="13" :stroke-width="1.9" />
-          <IconCheck v-else :size="13" :stroke-width="1.9" />
+          <IconRotate v-if="concluded" :size="13.5" :stroke-width="1.9" class="review-dashboard__conclude-icon" />
+          <IconCircleCheck v-else :size="13.5" :stroke-width="1.9" class="review-dashboard__conclude-icon" />
           <span>{{ concluded ? t(reviewMessages.resumeBtn) : t(reviewMessages.concludeBtn) }}</span>
         </button>
       </header>
@@ -353,7 +355,6 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
   IconArrowRight,
   IconBook,
-  IconCheck,
   IconChevronDown,
   IconCircleCheck,
   IconPlayerPlay,
@@ -573,28 +574,46 @@ onUnmounted(() => {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 30px;
-  padding: 0 11px;
-  border-radius: 8px;
-  border: 1px solid var(--card-border-subtle);
-  background: var(--surface-card);
-  color: var(--ink-secondary);
+  height: 28px;
+  padding: 0 8px;
+  margin-right: -8px;
+  border-radius: 7px;
+  border: none;
+  background: transparent;
+  color: var(--ink-muted);
   font-size: 12px;
   font-weight: 500;
   font-family: inherit;
   cursor: pointer;
   white-space: nowrap;
   flex-shrink: 0;
-  transition: border-color 0.15s ease, color 0.15s ease;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.review-dashboard__conclude-icon {
+  opacity: 0.78;
+  transition: opacity 0.15s ease;
 }
 
 .review-dashboard__conclude-btn:hover:not(:disabled) {
-  border-color: rgba(107, 123, 92, 0.42);
+  background: rgba(44, 46, 43, 0.045);
   color: var(--ink-primary);
 }
 
+.review-dashboard__conclude-btn:hover:not(:disabled) .review-dashboard__conclude-icon {
+  opacity: 1;
+}
+
+:global(html.dark) .review-dashboard__conclude-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.review-dashboard__conclude-btn.is-concluded {
+  color: var(--accent-text-emphasis);
+}
+
 .review-dashboard__conclude-btn:disabled {
-  opacity: 0.55;
+  opacity: 0.5;
   cursor: default;
 }
 
