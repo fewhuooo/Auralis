@@ -4,6 +4,22 @@
  */
 
 export interface paths {
+    "/api/reviews/subjects/{subjectId}/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["updateSubjectSettings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/overview-results/subjects/{subjectId}": {
         parameters: {
             query?: never;
@@ -148,7 +164,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/reviews/lifecycle/learning-reopens": {
+    "/api/reviews/undo": {
         parameters: {
             query?: never;
             header?: never;
@@ -157,14 +173,14 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        post: operations["learningReopen"];
+        post: operations["undo"];
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/api/reviews/lifecycle/learning-completions": {
+    "/api/reviews/records": {
         parameters: {
             query?: never;
             header?: never;
@@ -173,55 +189,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        post: operations["learningCompletion"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/reviews/lifecycle/attempts": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post: operations["reviewAttempt"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/reviews/lifecycle/attempts/{reviewId}/corrections": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post: operations["correctReview"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/reviews/lifecycle/attempts/{reviewId}/confirmations": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post: operations["confirmReview"];
+        post: operations["record"];
         delete?: never;
         options?: never;
         head?: never;
@@ -684,30 +652,14 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/reviews/lifecycle/history": {
+    "/api/reviews/changes": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        get: operations["lifecycleHistory"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/reviews/lifecycle/changes": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["lifecycleChanges"];
+        get: operations["changes"];
         put?: never;
         post?: never;
         delete?: never;
@@ -832,6 +784,26 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        SubjectSettingRequest: {
+            /** Format: date */
+            courseEndDate?: string | null;
+            concluded: boolean;
+        };
+        SubjectSettingView: {
+            /** Format: uuid */
+            subjectId?: string;
+            /** Format: date */
+            courseEndDate?: string | null;
+            concluded?: boolean;
+            /** Format: date-time */
+            concludedAt?: string | null;
+            /** Format: int64 */
+            syncSeq?: number;
+            /** Format: int64 */
+            version?: number;
+            /** Format: date-time */
+            updatedAt?: string;
+        };
         OverviewResponse: {
             /** Format: int32 */
             schemaVersion: number;
@@ -1087,50 +1059,38 @@ export interface components {
             /** Format: date-time */
             deletedAt?: string;
         };
-        LearningReopenRequest: {
+        UndoRequest: {
             /** Format: uuid */
-            clientCommandId: string;
+            clientUndoId: string;
             /** Format: uuid */
             knowledgeBlockId: string;
-            /** Format: int64 */
-            knowledgeBlockVersion: number;
-            /** Format: int64 */
-            baseVersion: number;
-            contentHash: string;
             /** Format: uuid */
-            reviewId?: string;
-            /** Format: date-time */
-            occurredAt?: string | null;
-            expectedStateAbsent?: boolean | null;
+            targetClientEventId: string;
         };
-        CommandResponse: {
+        EventView: {
             /** Format: uuid */
-            commandId?: string;
+            id?: string;
             /** Format: uuid */
-            clientCommandId?: string;
+            knowledgeBlockId?: string;
+            /** Format: uuid */
+            clientEventId?: string;
             /** @enum {string} */
-            action?: "LEARNING_COMPLETED" | "REVIEW_SELECTED" | "REVIEW_CONFIRMED" | "REVIEW_CORRECTED" | "LEARNING_REOPENED";
+            action?: "REVIEW" | "ARCHIVE" | "REOPEN";
+            /** @enum {string} */
+            rating?: "AGAIN" | "HARD" | "GOOD" | "EASY";
             /** Format: date-time */
-            occurredAt?: string;
+            reviewedAt?: string;
+            /** Format: double */
+            elapsedDays?: number;
+            /** Format: int32 */
+            scheduledDays?: number;
+            /** Format: int32 */
+            durationSeconds?: number;
+            contentHash?: string;
+            /** Format: date-time */
+            undoneAt?: string | null;
             /** Format: int64 */
-            knowledgeBlockVersion?: number;
-            state?: components["schemas"]["ReviewStateView"];
-            effectiveReview?: components["schemas"]["EffectiveReview"];
-        };
-        EffectiveReview: {
-            /** Format: uuid */
-            reviewId?: string;
-            /** @enum {string} */
-            selectedRating?: "GOOD" | "HARD" | "AGAIN";
-            /** @enum {string|null} */
-            effectiveRating?: "GOOD" | "HARD" | "AGAIN" | null;
-            /** Format: date-time */
-            selectedAt?: string;
-            /** Format: date-time */
-            resolvedAt?: string | null;
-            /** @enum {string|null} */
-            resolution?: "AGAIN_SELECTED" | "CONFIRMED" | "CORRECTED_AGAIN" | "SUPERSEDED" | null;
-            schedulingBaseline?: components["schemas"]["SchedulingBaseline"];
+            syncSeq?: number;
         };
         ReviewStateView: {
             /** Format: uuid */
@@ -1139,103 +1099,58 @@ export interface components {
             userId?: string;
             /** Format: uuid */
             knowledgeBlockId?: string;
-            /** Format: uuid */
-            parameterSetId?: string;
+            /** Format: int64 */
+            knowledgeBlockVersion?: number;
+            /** @enum {string} */
+            state?: "NEW" | "LEARNING" | "REVIEW" | "ARCHIVED";
             /** Format: double */
             difficulty?: number;
             /** Format: double */
             stability?: number;
             /** Format: date-time */
-            dueAt?: string;
+            dueAt?: string | null;
             /** Format: date-time */
-            lastReviewedAt?: string;
+            lastReviewedAt?: string | null;
             /** Format: int32 */
             reps?: number;
             /** Format: int32 */
             lapses?: number;
+            /** Format: uuid */
+            lastEventId?: string | null;
+            contentHash?: string;
+            /** Format: int64 */
+            syncSeq?: number;
             /** Format: int64 */
             version?: number;
             /** Format: date-time */
             createdAt?: string;
             /** Format: date-time */
             updatedAt?: string;
-            /** Format: int64 */
-            knowledgeBlockVersion?: number;
-            needsLearning?: boolean;
-            mastered?: boolean;
-            /** Format: int32 */
-            stableSuccessCount?: number;
-            nextReviewStage?: string;
-            /** Format: date-time */
-            lastPracticeAt?: string;
-            /** Format: uuid */
-            lastReviewId?: string;
-            /** Format: uuid */
-            pendingReviewId?: string;
-            contentHash?: string | null;
         };
-        SchedulingBaseline: {
-            /** Format: date-time */
-            dueAt?: string | null;
-            mastered?: boolean;
-            /** Format: int32 */
-            stableSuccessCount?: number;
-            /** @enum {string|null} */
-            nextReviewStage?: "EARLY_RECALL" | "CROSS_DAY" | "FINAL_VERIFICATION" | null;
-            /** Format: date-time */
-            lastPracticeAt?: string | null;
-            /** Format: double */
-            stability?: number;
+        UndoResponse: {
+            event?: components["schemas"]["EventView"];
+            state?: components["schemas"]["ReviewStateView"];
         };
-        LearningCompletionRequest: {
+        RecordRequest: {
             /** Format: uuid */
-            clientCommandId: string;
+            clientEventId: string;
             /** Format: uuid */
             knowledgeBlockId: string;
-            /** Format: int64 */
-            knowledgeBlockVersion: number;
-            /** Format: int64 */
-            baseVersion: number;
-            contentHash: string;
-            /** Format: uuid */
-            reviewId?: string;
-            /** Format: date-time */
-            occurredAt?: string | null;
-            expectedStateAbsent?: boolean | null;
-        };
-        ReviewAttemptRequest: {
-            /** Format: uuid */
-            clientCommandId: string;
-            /** Format: uuid */
-            knowledgeBlockId: string;
-            /** Format: int64 */
-            knowledgeBlockVersion: number;
-            /** Format: int64 */
-            baseVersion: number;
-            contentHash: string;
-            /** Format: uuid */
-            reviewId: string;
             /** @enum {string} */
-            rating: "GOOD" | "HARD" | "AGAIN";
+            action: "REVIEW" | "ARCHIVE" | "REOPEN";
+            /** @enum {string} */
+            rating?: "AGAIN" | "HARD" | "GOOD" | "EASY";
+            /** Format: date-time */
+            reviewedAt?: string | null;
+            /** Format: date */
+            clientLocalDate?: string | null;
             /** Format: int32 */
-            durationSeconds?: number;
-            /** Format: date-time */
-            occurredAt?: string | null;
-            expectedStateAbsent?: boolean | null;
-        };
-        ReviewResolutionRequest: {
-            /** Format: uuid */
-            clientCommandId: string;
-            /** Format: uuid */
-            knowledgeBlockId: string;
-            /** Format: int64 */
-            knowledgeBlockVersion: number;
-            /** Format: int64 */
-            baseVersion: number;
+            durationSeconds?: number | null;
             contentHash: string;
-            /** Format: date-time */
-            occurredAt?: string | null;
-            expectedStateAbsent?: boolean | null;
+        };
+        RecordResponse: {
+            event?: components["schemas"]["EventView"];
+            state?: components["schemas"]["ReviewStateView"];
         };
         TicketResponse: {
             ticket?: string;
@@ -1510,27 +1425,27 @@ export interface components {
             empty?: boolean;
             null?: boolean;
             float?: boolean;
+            missingNode?: boolean;
             container?: boolean;
             object?: boolean;
-            pojo?: boolean;
-            short?: boolean;
+            string?: boolean;
             int?: boolean;
-            long?: boolean;
             double?: boolean;
+            number?: boolean;
+            binary?: boolean;
+            pojo?: boolean;
+            boolean?: boolean;
             /** @deprecated */
             textual?: boolean;
-            boolean?: boolean;
-            binary?: boolean;
-            string?: boolean;
-            number?: boolean;
-            missingNode?: boolean;
-            floatingPointNumber?: boolean;
+            short?: boolean;
+            long?: boolean;
+            integralNumber?: boolean;
+            valueNode?: boolean;
+            bigDecimal?: boolean;
             /** @enum {string} */
             nodeType?: "ARRAY" | "BINARY" | "BOOLEAN" | "MISSING" | "NULL" | "NUMBER" | "OBJECT" | "POJO" | "STRING";
-            integralNumber?: boolean;
-            bigDecimal?: boolean;
             bigInteger?: boolean;
-            valueNode?: boolean;
+            floatingPointNumber?: boolean;
             embeddedValue?: boolean;
         };
         ReadingContext: {
@@ -1716,44 +1631,10 @@ export interface components {
             hasMore?: boolean;
             resetRequired?: boolean;
         };
-        CommandHistory: {
-            /** Format: uuid */
-            commandId?: string;
-            /** Format: uuid */
-            clientCommandId?: string;
-            /** @enum {string} */
-            action?: "LEARNING_COMPLETED" | "REVIEW_SELECTED" | "REVIEW_CONFIRMED" | "REVIEW_CORRECTED" | "LEARNING_REOPENED";
-            /** Format: date-time */
-            occurredAt?: string;
-            /** Format: uuid */
-            reviewId?: string;
-            /** @enum {string|null} */
-            rating?: "GOOD" | "HARD" | "AGAIN" | null;
-            /** Format: int32 */
-            durationSeconds?: number;
-            /** Format: int64 */
-            baseVersion?: number;
-            /** Format: int64 */
-            knowledgeBlockVersion?: number;
-        };
-        LifecycleHistory: {
-            /** Format: uuid */
-            knowledgeBlockId?: string;
-            /** Format: int64 */
-            knowledgeBlockVersion?: number;
-            /** Format: int32 */
-            protocolVersion?: number;
-            state?: components["schemas"]["ReviewStateView"];
-            commands?: components["schemas"]["CommandHistory"][];
-            effectiveReviews?: components["schemas"]["EffectiveReview"][];
-        };
-        LifecycleChangeItem: {
-            /** Format: int64 */
-            seq?: number;
-            history?: components["schemas"]["LifecycleHistory"];
-        };
-        LifecycleChangesResponse: {
-            items?: components["schemas"]["LifecycleChangeItem"][];
+        ChangesResponse: {
+            states?: components["schemas"]["ReviewStateView"][];
+            subjectSettings?: components["schemas"]["SubjectSettingView"][];
+            events?: components["schemas"]["EventView"][];
             /** Format: int64 */
             nextSeq?: number;
             hasMore?: boolean;
@@ -1864,6 +1745,32 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    updateSubjectSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                subjectId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SubjectSettingRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "*/*": components["schemas"]["SubjectSettingView"];
+                };
+            };
+        };
+    };
     getSubject: {
         parameters: {
             query?: never;
@@ -2213,7 +2120,7 @@ export interface operations {
             };
         };
     };
-    learningReopen: {
+    undo: {
         parameters: {
             query?: never;
             header?: never;
@@ -2222,7 +2129,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["LearningReopenRequest"];
+                "application/json": components["schemas"]["UndoRequest"];
             };
         };
         responses: {
@@ -2232,12 +2139,12 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "*/*": components["schemas"]["CommandResponse"];
+                    "*/*": components["schemas"]["UndoResponse"];
                 };
             };
         };
     };
-    learningCompletion: {
+    record: {
         parameters: {
             query?: never;
             header?: never;
@@ -2246,7 +2153,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["LearningCompletionRequest"];
+                "application/json": components["schemas"]["RecordRequest"];
             };
         };
         responses: {
@@ -2256,83 +2163,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "*/*": components["schemas"]["CommandResponse"];
-                };
-            };
-        };
-    };
-    reviewAttempt: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ReviewAttemptRequest"];
-            };
-        };
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "*/*": components["schemas"]["CommandResponse"];
-                };
-            };
-        };
-    };
-    correctReview: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                reviewId: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ReviewResolutionRequest"];
-            };
-        };
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "*/*": components["schemas"]["CommandResponse"];
-                };
-            };
-        };
-    };
-    confirmReview: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                reviewId: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ReviewResolutionRequest"];
-            };
-        };
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "*/*": components["schemas"]["CommandResponse"];
+                    "*/*": components["schemas"]["RecordResponse"];
                 };
             };
         };
@@ -3124,29 +2955,7 @@ export interface operations {
             };
         };
     };
-    lifecycleHistory: {
-        parameters: {
-            query: {
-                knowledgeBlockId: string;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "*/*": components["schemas"]["LifecycleHistory"];
-                };
-            };
-        };
-    };
-    lifecycleChanges: {
+    changes: {
         parameters: {
             query?: {
                 afterSeq?: number;
@@ -3164,7 +2973,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "*/*": components["schemas"]["LifecycleChangesResponse"];
+                    "*/*": components["schemas"]["ChangesResponse"];
                 };
             };
         };

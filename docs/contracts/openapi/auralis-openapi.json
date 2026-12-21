@@ -10,6 +10,46 @@
     "description" : "Generated server url"
   } ],
   "paths" : {
+    "/api/reviews/subjects/{subjectId}/settings" : {
+      "put" : {
+        "tags" : [ "review-controller" ],
+        "operationId" : "updateSubjectSettings",
+        "parameters" : [ {
+          "name" : "subjectId",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string",
+            "format" : "uuid"
+          }
+        } ],
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/SubjectSettingRequest"
+              }
+            }
+          },
+          "required" : true
+        },
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/SubjectSettingView"
+                }
+              }
+            }
+          }
+        },
+        "security" : [ {
+          "bearerAuth" : [ ]
+        } ]
+      }
+    },
     "/api/overview-results/subjects/{subjectId}" : {
       "get" : {
         "tags" : [ "overview-result-controller" ],
@@ -479,15 +519,15 @@
         } ]
       }
     },
-    "/api/reviews/lifecycle/learning-reopens" : {
+    "/api/reviews/undo" : {
       "post" : {
         "tags" : [ "review-controller" ],
-        "operationId" : "learningReopen",
+        "operationId" : "undo",
         "requestBody" : {
           "content" : {
             "application/json" : {
               "schema" : {
-                "$ref" : "#/components/schemas/LearningReopenRequest"
+                "$ref" : "#/components/schemas/UndoRequest"
               }
             }
           },
@@ -499,7 +539,7 @@
             "content" : {
               "*/*" : {
                 "schema" : {
-                  "$ref" : "#/components/schemas/CommandResponse"
+                  "$ref" : "#/components/schemas/UndoResponse"
                 }
               }
             }
@@ -510,15 +550,15 @@
         } ]
       }
     },
-    "/api/reviews/lifecycle/learning-completions" : {
+    "/api/reviews/records" : {
       "post" : {
         "tags" : [ "review-controller" ],
-        "operationId" : "learningCompletion",
+        "operationId" : "record",
         "requestBody" : {
           "content" : {
             "application/json" : {
               "schema" : {
-                "$ref" : "#/components/schemas/LearningCompletionRequest"
+                "$ref" : "#/components/schemas/RecordRequest"
               }
             }
           },
@@ -530,118 +570,7 @@
             "content" : {
               "*/*" : {
                 "schema" : {
-                  "$ref" : "#/components/schemas/CommandResponse"
-                }
-              }
-            }
-          }
-        },
-        "security" : [ {
-          "bearerAuth" : [ ]
-        } ]
-      }
-    },
-    "/api/reviews/lifecycle/attempts" : {
-      "post" : {
-        "tags" : [ "review-controller" ],
-        "operationId" : "reviewAttempt",
-        "requestBody" : {
-          "content" : {
-            "application/json" : {
-              "schema" : {
-                "$ref" : "#/components/schemas/ReviewAttemptRequest"
-              }
-            }
-          },
-          "required" : true
-        },
-        "responses" : {
-          "200" : {
-            "description" : "OK",
-            "content" : {
-              "*/*" : {
-                "schema" : {
-                  "$ref" : "#/components/schemas/CommandResponse"
-                }
-              }
-            }
-          }
-        },
-        "security" : [ {
-          "bearerAuth" : [ ]
-        } ]
-      }
-    },
-    "/api/reviews/lifecycle/attempts/{reviewId}/corrections" : {
-      "post" : {
-        "tags" : [ "review-controller" ],
-        "operationId" : "correctReview",
-        "parameters" : [ {
-          "name" : "reviewId",
-          "in" : "path",
-          "required" : true,
-          "schema" : {
-            "type" : "string",
-            "format" : "uuid"
-          }
-        } ],
-        "requestBody" : {
-          "content" : {
-            "application/json" : {
-              "schema" : {
-                "$ref" : "#/components/schemas/ReviewResolutionRequest"
-              }
-            }
-          },
-          "required" : true
-        },
-        "responses" : {
-          "200" : {
-            "description" : "OK",
-            "content" : {
-              "*/*" : {
-                "schema" : {
-                  "$ref" : "#/components/schemas/CommandResponse"
-                }
-              }
-            }
-          }
-        },
-        "security" : [ {
-          "bearerAuth" : [ ]
-        } ]
-      }
-    },
-    "/api/reviews/lifecycle/attempts/{reviewId}/confirmations" : {
-      "post" : {
-        "tags" : [ "review-controller" ],
-        "operationId" : "confirmReview",
-        "parameters" : [ {
-          "name" : "reviewId",
-          "in" : "path",
-          "required" : true,
-          "schema" : {
-            "type" : "string",
-            "format" : "uuid"
-          }
-        } ],
-        "requestBody" : {
-          "content" : {
-            "application/json" : {
-              "schema" : {
-                "$ref" : "#/components/schemas/ReviewResolutionRequest"
-              }
-            }
-          },
-          "required" : true
-        },
-        "responses" : {
-          "200" : {
-            "description" : "OK",
-            "content" : {
-              "*/*" : {
-                "schema" : {
-                  "$ref" : "#/components/schemas/CommandResponse"
+                  "$ref" : "#/components/schemas/RecordResponse"
                 }
               }
             }
@@ -1730,40 +1659,10 @@
         } ]
       }
     },
-    "/api/reviews/lifecycle/history" : {
+    "/api/reviews/changes" : {
       "get" : {
         "tags" : [ "review-controller" ],
-        "operationId" : "lifecycleHistory",
-        "parameters" : [ {
-          "name" : "knowledgeBlockId",
-          "in" : "query",
-          "required" : true,
-          "schema" : {
-            "type" : "string",
-            "format" : "uuid"
-          }
-        } ],
-        "responses" : {
-          "200" : {
-            "description" : "OK",
-            "content" : {
-              "*/*" : {
-                "schema" : {
-                  "$ref" : "#/components/schemas/LifecycleHistory"
-                }
-              }
-            }
-          }
-        },
-        "security" : [ {
-          "bearerAuth" : [ ]
-        } ]
-      }
-    },
-    "/api/reviews/lifecycle/changes" : {
-      "get" : {
-        "tags" : [ "review-controller" ],
-        "operationId" : "lifecycleChanges",
+        "operationId" : "changes",
         "parameters" : [ {
           "name" : "afterSeq",
           "in" : "query",
@@ -1781,8 +1680,8 @@
           "schema" : {
             "type" : "integer",
             "format" : "int32",
-            "default" : 50,
-            "maximum" : 100,
+            "default" : 100,
+            "maximum" : 200,
             "minimum" : 1
           }
         } ],
@@ -1792,7 +1691,7 @@
             "content" : {
               "*/*" : {
                 "schema" : {
-                  "$ref" : "#/components/schemas/LifecycleChangesResponse"
+                  "$ref" : "#/components/schemas/ChangesResponse"
                 }
               }
             }
@@ -1983,6 +1882,51 @@
   },
   "components" : {
     "schemas" : {
+      "SubjectSettingRequest" : {
+        "type" : "object",
+        "properties" : {
+          "courseEndDate" : {
+            "type" : [ "string", "null" ],
+            "format" : "date"
+          },
+          "concluded" : {
+            "type" : "boolean"
+          }
+        },
+        "required" : [ "concluded" ]
+      },
+      "SubjectSettingView" : {
+        "type" : "object",
+        "properties" : {
+          "subjectId" : {
+            "type" : "string",
+            "format" : "uuid"
+          },
+          "courseEndDate" : {
+            "type" : [ "string", "null" ],
+            "format" : "date"
+          },
+          "concluded" : {
+            "type" : "boolean"
+          },
+          "concludedAt" : {
+            "type" : [ "string", "null" ],
+            "format" : "date-time"
+          },
+          "syncSeq" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "version" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "updatedAt" : {
+            "type" : "string",
+            "format" : "date-time"
+          }
+        }
+      },
       "OverviewResponse" : {
         "type" : "object",
         "properties" : {
@@ -2643,10 +2587,10 @@
           }
         }
       },
-      "LearningReopenRequest" : {
+      "UndoRequest" : {
         "type" : "object",
         "properties" : {
-          "clientCommandId" : {
+          "clientUndoId" : {
             "type" : "string",
             "format" : "uuid"
           },
@@ -2654,96 +2598,62 @@
             "type" : "string",
             "format" : "uuid"
           },
-          "knowledgeBlockVersion" : {
-            "type" : "integer",
-            "format" : "int64",
-            "minimum" : 0
-          },
-          "baseVersion" : {
-            "type" : "integer",
-            "format" : "int64",
-            "minimum" : 0
-          },
-          "contentHash" : {
-            "type" : "string",
-            "pattern" : "[0-9a-f]{64}"
-          },
-          "reviewId" : {
+          "targetClientEventId" : {
             "type" : "string",
             "format" : "uuid"
-          },
-          "occurredAt" : {
-            "type" : [ "string", "null" ],
-            "format" : "date-time"
-          },
-          "expectedStateAbsent" : {
-            "type" : [ "boolean", "null" ]
           }
         },
-        "required" : [ "baseVersion", "clientCommandId", "contentHash", "knowledgeBlockId", "knowledgeBlockVersion" ]
+        "required" : [ "clientUndoId", "knowledgeBlockId", "targetClientEventId" ]
       },
-      "CommandResponse" : {
+      "EventView" : {
         "type" : "object",
         "properties" : {
-          "commandId" : {
+          "id" : {
             "type" : "string",
             "format" : "uuid"
           },
-          "clientCommandId" : {
+          "knowledgeBlockId" : {
+            "type" : "string",
+            "format" : "uuid"
+          },
+          "clientEventId" : {
             "type" : "string",
             "format" : "uuid"
           },
           "action" : {
             "type" : "string",
-            "enum" : [ "LEARNING_COMPLETED", "REVIEW_SELECTED", "REVIEW_CONFIRMED", "REVIEW_CORRECTED", "LEARNING_REOPENED" ]
+            "enum" : [ "REVIEW", "ARCHIVE", "REOPEN" ]
           },
-          "occurredAt" : {
+          "rating" : {
+            "type" : "string",
+            "enum" : [ "AGAIN", "HARD", "GOOD", "EASY" ]
+          },
+          "reviewedAt" : {
             "type" : "string",
             "format" : "date-time"
           },
-          "knowledgeBlockVersion" : {
+          "elapsedDays" : {
+            "type" : "number",
+            "format" : "double"
+          },
+          "scheduledDays" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "durationSeconds" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "contentHash" : {
+            "type" : "string"
+          },
+          "undoneAt" : {
+            "type" : [ "string", "null" ],
+            "format" : "date-time"
+          },
+          "syncSeq" : {
             "type" : "integer",
             "format" : "int64"
-          },
-          "state" : {
-            "$ref" : "#/components/schemas/ReviewStateView"
-          },
-          "effectiveReview" : {
-            "type" : [ "object", "null" ],
-            "$ref" : "#/components/schemas/EffectiveReview"
-          }
-        }
-      },
-      "EffectiveReview" : {
-        "type" : "object",
-        "properties" : {
-          "reviewId" : {
-            "type" : "string",
-            "format" : "uuid"
-          },
-          "selectedRating" : {
-            "type" : "string",
-            "enum" : [ "GOOD", "HARD", "AGAIN" ]
-          },
-          "effectiveRating" : {
-            "type" : [ "string", "null" ],
-            "enum" : [ "GOOD", "HARD", "AGAIN" ]
-          },
-          "selectedAt" : {
-            "type" : "string",
-            "format" : "date-time"
-          },
-          "resolvedAt" : {
-            "type" : [ "string", "null" ],
-            "format" : "date-time"
-          },
-          "resolution" : {
-            "type" : [ "string", "null" ],
-            "enum" : [ "AGAIN_SELECTED", "CONFIRMED", "CORRECTED_AGAIN", "SUPERSEDED" ]
-          },
-          "schedulingBaseline" : {
-            "type" : [ "object", "null" ],
-            "$ref" : "#/components/schemas/SchedulingBaseline"
           }
         }
       },
@@ -2762,9 +2672,13 @@
             "type" : "string",
             "format" : "uuid"
           },
-          "parameterSetId" : {
+          "knowledgeBlockVersion" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "state" : {
             "type" : "string",
-            "format" : "uuid"
+            "enum" : [ "NEW", "LEARNING", "REVIEW", "ARCHIVED" ]
           },
           "difficulty" : {
             "type" : "number",
@@ -2775,11 +2689,11 @@
             "format" : "double"
           },
           "dueAt" : {
-            "type" : "string",
+            "type" : [ "string", "null" ],
             "format" : "date-time"
           },
           "lastReviewedAt" : {
-            "type" : "string",
+            "type" : [ "string", "null" ],
             "format" : "date-time"
           },
           "reps" : {
@@ -2789,6 +2703,17 @@
           "lapses" : {
             "type" : "integer",
             "format" : "int32"
+          },
+          "lastEventId" : {
+            "type" : [ "string", "null" ],
+            "format" : "uuid"
+          },
+          "contentHash" : {
+            "type" : "string"
+          },
+          "syncSeq" : {
+            "type" : "integer",
+            "format" : "int64"
           },
           "version" : {
             "type" : "integer",
@@ -2801,73 +2726,24 @@
           "updatedAt" : {
             "type" : "string",
             "format" : "date-time"
-          },
-          "knowledgeBlockVersion" : {
-            "type" : "integer",
-            "format" : "int64"
-          },
-          "needsLearning" : {
-            "type" : "boolean"
-          },
-          "mastered" : {
-            "type" : "boolean"
-          },
-          "stableSuccessCount" : {
-            "type" : "integer",
-            "format" : "int32"
-          },
-          "nextReviewStage" : {
-            "type" : "string"
-          },
-          "lastPracticeAt" : {
-            "type" : "string",
-            "format" : "date-time"
-          },
-          "lastReviewId" : {
-            "type" : "string",
-            "format" : "uuid"
-          },
-          "pendingReviewId" : {
-            "type" : "string",
-            "format" : "uuid"
-          },
-          "contentHash" : {
-            "type" : [ "string", "null" ]
           }
         }
       },
-      "SchedulingBaseline" : {
+      "UndoResponse" : {
         "type" : "object",
         "properties" : {
-          "dueAt" : {
-            "type" : [ "string", "null" ],
-            "format" : "date-time"
+          "event" : {
+            "$ref" : "#/components/schemas/EventView"
           },
-          "mastered" : {
-            "type" : "boolean"
-          },
-          "stableSuccessCount" : {
-            "type" : "integer",
-            "format" : "int32"
-          },
-          "nextReviewStage" : {
-            "type" : [ "string", "null" ],
-            "enum" : [ "EARLY_RECALL", "CROSS_DAY", "FINAL_VERIFICATION" ]
-          },
-          "lastPracticeAt" : {
-            "type" : [ "string", "null" ],
-            "format" : "date-time"
-          },
-          "stability" : {
-            "type" : "number",
-            "format" : "double"
+          "state" : {
+            "$ref" : "#/components/schemas/ReviewStateView"
           }
         }
       },
-      "LearningCompletionRequest" : {
+      "RecordRequest" : {
         "type" : "object",
         "properties" : {
-          "clientCommandId" : {
+          "clientEventId" : {
             "type" : "string",
             "format" : "uuid"
           },
@@ -2875,116 +2751,46 @@
             "type" : "string",
             "format" : "uuid"
           },
-          "knowledgeBlockVersion" : {
-            "type" : "integer",
-            "format" : "int64",
-            "minimum" : 0
-          },
-          "baseVersion" : {
-            "type" : "integer",
-            "format" : "int64",
-            "minimum" : 0
-          },
-          "contentHash" : {
+          "action" : {
             "type" : "string",
-            "pattern" : "[0-9a-f]{64}"
-          },
-          "reviewId" : {
-            "type" : "string",
-            "format" : "uuid"
-          },
-          "occurredAt" : {
-            "type" : [ "string", "null" ],
-            "format" : "date-time"
-          },
-          "expectedStateAbsent" : {
-            "type" : [ "boolean", "null" ]
-          }
-        },
-        "required" : [ "baseVersion", "clientCommandId", "contentHash", "knowledgeBlockId", "knowledgeBlockVersion" ]
-      },
-      "ReviewAttemptRequest" : {
-        "type" : "object",
-        "properties" : {
-          "clientCommandId" : {
-            "type" : "string",
-            "format" : "uuid"
-          },
-          "knowledgeBlockId" : {
-            "type" : "string",
-            "format" : "uuid"
-          },
-          "knowledgeBlockVersion" : {
-            "type" : "integer",
-            "format" : "int64",
-            "minimum" : 0
-          },
-          "baseVersion" : {
-            "type" : "integer",
-            "format" : "int64",
-            "minimum" : 0
-          },
-          "contentHash" : {
-            "type" : "string",
-            "pattern" : "[0-9a-f]{64}"
-          },
-          "reviewId" : {
-            "type" : "string",
-            "format" : "uuid"
+            "enum" : [ "REVIEW", "ARCHIVE", "REOPEN" ]
           },
           "rating" : {
             "type" : "string",
-            "enum" : [ "GOOD", "HARD", "AGAIN" ]
+            "enum" : [ "AGAIN", "HARD", "GOOD", "EASY" ]
           },
-          "durationSeconds" : {
-            "type" : "integer",
-            "format" : "int32",
-            "minimum" : 0
-          },
-          "occurredAt" : {
+          "reviewedAt" : {
             "type" : [ "string", "null" ],
             "format" : "date-time"
           },
-          "expectedStateAbsent" : {
-            "type" : [ "boolean", "null" ]
-          }
-        },
-        "required" : [ "baseVersion", "clientCommandId", "contentHash", "knowledgeBlockId", "knowledgeBlockVersion", "rating", "reviewId" ]
-      },
-      "ReviewResolutionRequest" : {
-        "type" : "object",
-        "properties" : {
-          "clientCommandId" : {
-            "type" : "string",
-            "format" : "uuid"
+          "clientLocalDate" : {
+            "type" : [ "string", "null" ],
+            "format" : "date"
           },
-          "knowledgeBlockId" : {
-            "type" : "string",
-            "format" : "uuid"
-          },
-          "knowledgeBlockVersion" : {
-            "type" : "integer",
-            "format" : "int64",
-            "minimum" : 0
-          },
-          "baseVersion" : {
-            "type" : "integer",
-            "format" : "int64",
+          "durationSeconds" : {
+            "type" : [ "integer", "null" ],
+            "format" : "int32",
+            "maximum" : 86400,
             "minimum" : 0
           },
           "contentHash" : {
             "type" : "string",
-            "pattern" : "[0-9a-f]{64}"
-          },
-          "occurredAt" : {
-            "type" : [ "string", "null" ],
-            "format" : "date-time"
-          },
-          "expectedStateAbsent" : {
-            "type" : [ "boolean", "null" ]
+            "minLength" : 1,
+            "pattern" : "^[0-9a-f]{64}$"
           }
         },
-        "required" : [ "baseVersion", "clientCommandId", "contentHash", "knowledgeBlockId", "knowledgeBlockVersion" ]
+        "required" : [ "action", "clientEventId", "contentHash", "knowledgeBlockId" ]
+      },
+      "RecordResponse" : {
+        "type" : "object",
+        "properties" : {
+          "event" : {
+            "$ref" : "#/components/schemas/EventView"
+          },
+          "state" : {
+            "$ref" : "#/components/schemas/ReviewStateView"
+          }
+        }
       },
       "TicketResponse" : {
         "type" : "object",
@@ -3683,63 +3489,63 @@
           "float" : {
             "type" : "boolean"
           },
+          "missingNode" : {
+            "type" : "boolean"
+          },
           "container" : {
             "type" : "boolean"
           },
           "object" : {
             "type" : "boolean"
           },
-          "pojo" : {
-            "type" : "boolean"
-          },
-          "short" : {
+          "string" : {
             "type" : "boolean"
           },
           "int" : {
             "type" : "boolean"
           },
-          "long" : {
+          "double" : {
             "type" : "boolean"
           },
-          "double" : {
+          "number" : {
+            "type" : "boolean"
+          },
+          "binary" : {
+            "type" : "boolean"
+          },
+          "pojo" : {
+            "type" : "boolean"
+          },
+          "boolean" : {
             "type" : "boolean"
           },
           "textual" : {
             "type" : "boolean",
             "deprecated" : true
           },
-          "boolean" : {
+          "short" : {
             "type" : "boolean"
           },
-          "binary" : {
+          "long" : {
             "type" : "boolean"
           },
-          "string" : {
+          "integralNumber" : {
             "type" : "boolean"
           },
-          "number" : {
+          "valueNode" : {
             "type" : "boolean"
           },
-          "missingNode" : {
-            "type" : "boolean"
-          },
-          "floatingPointNumber" : {
+          "bigDecimal" : {
             "type" : "boolean"
           },
           "nodeType" : {
             "type" : "string",
             "enum" : [ "ARRAY", "BINARY", "BOOLEAN", "MISSING", "NULL", "NUMBER", "OBJECT", "POJO", "STRING" ]
           },
-          "integralNumber" : {
-            "type" : "boolean"
-          },
-          "bigDecimal" : {
-            "type" : "boolean"
-          },
           "bigInteger" : {
             "type" : "boolean"
           },
-          "valueNode" : {
+          "floatingPointNumber" : {
             "type" : "boolean"
           },
           "embeddedValue" : {
@@ -4205,99 +4011,25 @@
           }
         }
       },
-      "CommandHistory" : {
+      "ChangesResponse" : {
         "type" : "object",
         "properties" : {
-          "commandId" : {
-            "type" : "string",
-            "format" : "uuid"
-          },
-          "clientCommandId" : {
-            "type" : "string",
-            "format" : "uuid"
-          },
-          "action" : {
-            "type" : "string",
-            "enum" : [ "LEARNING_COMPLETED", "REVIEW_SELECTED", "REVIEW_CONFIRMED", "REVIEW_CORRECTED", "LEARNING_REOPENED" ]
-          },
-          "occurredAt" : {
-            "type" : "string",
-            "format" : "date-time"
-          },
-          "reviewId" : {
-            "type" : "string",
-            "format" : "uuid"
-          },
-          "rating" : {
-            "type" : [ "string", "null" ],
-            "enum" : [ "GOOD", "HARD", "AGAIN" ]
-          },
-          "durationSeconds" : {
-            "type" : "integer",
-            "format" : "int32"
-          },
-          "baseVersion" : {
-            "type" : "integer",
-            "format" : "int64"
-          },
-          "knowledgeBlockVersion" : {
-            "type" : "integer",
-            "format" : "int64"
-          }
-        }
-      },
-      "LifecycleHistory" : {
-        "type" : "object",
-        "properties" : {
-          "knowledgeBlockId" : {
-            "type" : "string",
-            "format" : "uuid"
-          },
-          "knowledgeBlockVersion" : {
-            "type" : "integer",
-            "format" : "int64"
-          },
-          "protocolVersion" : {
-            "type" : "integer",
-            "format" : "int32"
-          },
-          "state" : {
-            "type" : [ "object", "null" ],
-            "$ref" : "#/components/schemas/ReviewStateView"
-          },
-          "commands" : {
+          "states" : {
             "type" : "array",
             "items" : {
-              "$ref" : "#/components/schemas/CommandHistory"
+              "$ref" : "#/components/schemas/ReviewStateView"
             }
           },
-          "effectiveReviews" : {
+          "subjectSettings" : {
             "type" : "array",
             "items" : {
-              "$ref" : "#/components/schemas/EffectiveReview"
+              "$ref" : "#/components/schemas/SubjectSettingView"
             }
-          }
-        }
-      },
-      "LifecycleChangeItem" : {
-        "type" : "object",
-        "properties" : {
-          "seq" : {
-            "type" : "integer",
-            "format" : "int64"
           },
-          "history" : {
-            "$ref" : "#/components/schemas/LifecycleHistory"
-          }
-        }
-      },
-      "LifecycleChangesResponse" : {
-        "type" : "object",
-        "properties" : {
-          "items" : {
+          "events" : {
             "type" : "array",
             "items" : {
-              "$ref" : "#/components/schemas/LifecycleChangeItem"
+              "$ref" : "#/components/schemas/EventView"
             }
           },
           "nextSeq" : {
