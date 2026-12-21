@@ -199,11 +199,7 @@ impl DocumentUploadState {
 }
 
 fn build_upload_client() -> Result<Client, String> {
-    Client::builder()
-        .connect_timeout(Duration::from_secs(30))
-        .timeout(Duration::from_secs(300))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
+    crate::http_client::build_http_client(Duration::from_secs(30), Duration::from_secs(300))
         .map_err(|error| {
             let code = upload_client_error_code();
             eprintln!("[Document Upload] HTTP client setup failed: {code} ({error})");

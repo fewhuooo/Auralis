@@ -2,9 +2,11 @@ mod crypto;
 mod document_cache;
 mod document_packager;
 mod document_upload;
+mod http_client;
 mod local_asset_store;
 mod local_database;
 mod ocr_sidecar;
+mod single_instance;
 mod window_theme;
 use tauri::Manager;
 use tauri_plugin_log::{Target, TargetKind};
@@ -14,8 +16,22 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_sql::Builder::default().build())
         .setup(|app| {
+            let app_data_dir = app.path().app_data_dir()?;
+            let instance_guard = match single_instance::try_acquire(&app_data_dir) {
+                Ok(guard) => guard,
+                Err(single_instance::SingleInstanceAcquireError::AlreadyRunning(existing)) => {
+                    let focused = single_instance::focus_existing_window(existing.as_ref());
+                    eprintln!(
+                        "[Single Instance] another Auralis instance is already running for this data directory (focused_existing={focused}); exiting"
+                    );
+                    std::process::exit(0);
+                }
+                Err(single_instance::SingleInstanceAcquireError::Io(error)) => {
+                    return Err(Box::new(error));
+                }
+            };
             let resource_dir = app.path().resource_dir()?;
-            let image_root = app.path().app_data_dir()?.join("ocr-images");
+            let image_root = app_data_dir.join("ocr-images");
             let runtime_temp = ocr_sidecar::runtime_temp_dir(&app.path().app_cache_dir()?);
             match ocr_sidecar::prepare_runtime_temp(&runtime_temp, false) {
                 Ok(removed) if removed > 0 => {
@@ -36,7 +52,7 @@ pub fn run() {
                 image_root,
                 runtime_temp,
             ));
-            let cache_root = app.path().app_data_dir()?.join("document-cache");
+            let cache_root = app_data_dir.join("document-cache");
             let removed_cache_staging = document_cache::cleanup_staging_files_best_effort(
                 &cache_root,
                 std::time::Duration::from_secs(60 * 60),
@@ -61,10 +77,16 @@ pub fn run() {
 
             #[cfg(target_os = "windows")]
             {
+                let mut main_hwnd = None;
                 for window in app.webview_windows().values() {
                     window_theme::apply_theme(window, false);
+                    if main_hwnd.is_none() {
+                        main_hwnd = window.hwnd().ok().map(|hwnd| hwnd.0 as isize);
+                    }
                 }
+                instance_guard.record_main_window(main_hwnd);
             }
+            app.manage(instance_guard);
 
             Ok(())
         })

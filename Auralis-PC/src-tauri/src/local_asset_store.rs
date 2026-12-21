@@ -227,11 +227,7 @@ impl LocalAssetUploadState {
 }
 
 fn build_local_asset_upload_client() -> Result<Client, String> {
-    Client::builder()
-        .connect_timeout(Duration::from_secs(30))
-        .timeout(Duration::from_secs(300))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
+    crate::http_client::build_http_client(Duration::from_secs(30), Duration::from_secs(300))
         .map_err(|_| "LOCAL_ASSET_UPLOAD_CLIENT_FAILED".to_string())
 }
 
@@ -1862,6 +1858,7 @@ fn finalize_downloaded_local_asset_sync(
 pub async fn download_local_asset(
     command: DownloadLocalAssetCommand,
     app: AppHandle,
+    state: State<'_, LocalAssetUploadState>,
 ) -> Result<LocalAssetDescriptor, String> {
     validate_logical_segment(&command.user_scope)?;
     validate_logical_segment(&command.device_id)?;
@@ -1895,11 +1892,8 @@ pub async fn download_local_asset(
     }
     let size_limit = command.expected_size.min(MAX_LOCAL_ASSET_BYTES);
 
-    let client = Client::builder()
-        .connect_timeout(Duration::from_secs(30))
-        .timeout(Duration::from_secs(300))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
+    let client = state
+        .upload_client()
         .map_err(|_| "LOCAL_ASSET_DOWNLOAD_FAILED".to_string())?;
     let mut response = client
         .get(url)
