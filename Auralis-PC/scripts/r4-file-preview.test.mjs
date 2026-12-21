@@ -447,15 +447,19 @@ test('unused Home and Settings views are removed', () => {
 
 test('Asset view uses FilePreview with assetId and fileType and removes legacy preview branches', () => {
   const assetPath = path.resolve('src/views/Asset/index.vue')
+  const drawerPath = path.resolve('src/views/Asset/components/AssetPreviewDrawer.vue')
   const assetSource = fs.readFileSync(assetPath, 'utf8')
-  assert.doesNotMatch(assetSource, /PdfViewer/)
-  assert.doesNotMatch(assetSource, /selected\.filePath/)
-  assert.doesNotMatch(assetSource, /filePath:/)
-  assert.doesNotMatch(assetSource, /selected\.markdown/)
-  assert.doesNotMatch(assetSource, /markdown-preview/)
-  assert.match(assetSource, /import FilePreview from ['"]@\/components\/FilePreview\.vue['"]/)
+  const drawerSource = fs.readFileSync(drawerPath, 'utf8')
+  for (const content of [assetSource, drawerSource]) {
+    assert.doesNotMatch(content, /PdfViewer/)
+    assert.doesNotMatch(content, /selected\.filePath/)
+    assert.doesNotMatch(content, /filePath:/)
+    assert.doesNotMatch(content, /selected\.markdown/)
+    assert.doesNotMatch(content, /markdown-preview/)
+  }
+  assert.match(drawerSource, /import FilePreview from ['"]@\/components\/FilePreview\.vue['"]/)
   assert.match(assetSource, /previewFile/)
-  assert.match(assetSource, /<FilePreview[\s\S]*?:file="previewFile"[\s\S]*?:bare="false"/)
+  assert.match(drawerSource, /<FilePreview[\s\S]*?:file="previewFile"[\s\S]*?:bare="false"/)
   assert.match(assetSource, /assetId/)
   assert.match(assetSource, /fileType/)
 })

@@ -1,10 +1,15 @@
 import assert from 'node:assert/strict'
 import { registerHooks } from 'node:module'
+import { readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
+import { dirname, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { runInNewContext } from 'node:vm'
 import test from 'node:test'
 import { createPinia, setActivePinia } from 'pinia'
 import ts from 'typescript'
-import { computed, nextTick, reactive, ref, watch } from 'vue'
+import { computed, effectScope, nextTick, reactive, ref, watch } from 'vue'
+import { compileScript, parse } from 'vue/compiler-sfc'
 
 const srcRoot = new URL('../src/', import.meta.url)
 
@@ -224,6 +229,7 @@ test('useSourceStore.updateSourceFile handles synced updates, local drafts, dele
 
 test('Asset desktop file manager drives selection, preview reactivity, status badges, and 1/N sequential import queue', async () => {
   const loader = registerTsHooks()
+  const scope = effectScope()
   try {
     const { validateUploadFile, getFileExtension, SUPPORTED_UPLOAD_EXTENSIONS } = await import('../src/utils/filePreview.ts')
     const { sourcePhaseLabel } = await import('../src/utils/documentProcessingStatus.ts')
@@ -238,18 +244,21 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
     const { subscribeProjectionChange, publishProjectionChange } = await import('../src/services/localProjectionEvents.ts')
     const { t, locale } = await import('../src/i18n.ts')
 
-    const assetSource = await readFile(new URL('../src/views/Asset/index.vue', import.meta.url), 'utf8')
+    const assetIndexUrl = new URL('../src/views/Asset/index.vue', import.meta.url)
+    const assetDir = dirname(fileURLToPath(assetIndexUrl))
+    const assetSource = await readFile(assetIndexUrl, 'utf8')
+    const assetSidebarSource = await readFile(new URL('../src/views/Asset/components/AssetSidebar.vue', import.meta.url), 'utf8')
+    const assetProcessingDrawerSource = await readFile(new URL('../src/views/Asset/components/AssetProcessingDrawer.vue', import.meta.url), 'utf8')
     assert.doesNotMatch(assetSource, /KnowledgeGraph/)
     assert.doesNotMatch(assetSource, /useTaskStore/)
     assert.doesNotMatch(assetSource, /useKnowledgeStore/)
-    assert.match(assetSource, /DocumentProcessingCenter/)
+    assert.match(assetSource, /AssetProcessingDrawer/)
+    assert.match(assetProcessingDrawerSource, /DocumentProcessingCenter/)
 
-    const script = assetSource.match(/<script setup lang="ts">([\s\S]*?)<\/script>/)[1]
-    const ast = ts.createSourceFile('AssetExplorer.ts', script, ts.ScriptTarget.Latest, true)
-    const extracted = ast.statements
-      .filter(statement => !ts.isImportDeclaration(statement) && !ts.isTypeAliasDeclaration(statement) && !ts.isInterfaceDeclaration(statement))
-      .map(statement => statement.getText(ast))
-      .join('\n')
+    const { content: compiledScript } = compileScript(parse(assetSource).descriptor, { id: 'asset-explorer-test' })
+    const { outputText: compiledOutput } = ts.transpileModule(compiledScript, {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+    })
 
     const notifications = []
     const createdCalls = []
@@ -478,201 +487,170 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
       retrySourceProcessing: async (id) => { retryCalls.push(id) },
     }
 
-    const factory = new Function(
-      'computed',
-      'nextTick',
-      'onMounted',
-      'onUnmounted',
-      'ref',
-      'watch',
-      'useRouter',
-      'useAuthStore',
-      'useSubjectStore',
-      'useSourceStore',
-      'useNoteStore',
-      'useAssetStore',
-      'useDocumentProcessingStore',
-      'subscribeProjectionChange',
-      'hasOpenModals',
-      'hasVisibleExternalOverlay',
-      'ElNotification',
-      't',
-      'locale',
-      'sourcePhaseLabel',
-      'isSafeExternalHttpUrl',
-      'getFileExtension',
-      'SUPPORTED_UPLOAD_EXTENSIONS',
-      'validateUploadFile',
-      'renderMarkdown',
-      'dedupeActiveSubjectSources',
-      'isValidRegistrationTitle',
-      'sanitizeRegistrationTitle',
-      'uploadAndRegisterFileSource',
-      'getSubjectIconComponent',
-      'window',
-      'document',
-      'URL',
-      'fetch',
-      ts.transpile(`
-        ${extracted}
-        return {
-          activeNav,
-          searchQuery,
-          sortField,
-          sortAscending,
-          showSortMenu,
-          displayedItems,
-          visibleSubjectFolders,
-          selectedItemKeys,
-          previewTarget,
-          previewFile,
-          previewSource,
-          previewNote,
-          renderedPreviewNoteHtml,
-          contextMenu,
-          contextMenuRef,
-          showRegisterModal,
-          registerDialogTitle,
-          registerDialogSubmitText,
-          activeImportFile,
-          importDefaultSubjectId,
-          importQueue,
-          isUploading,
-          isRenaming,
-          isDeleting,
-          isMoving,
-          isExporting,
-          dragOverSubjectId,
-          uploadProgress,
-          reparsingSourceIds,
-          queueStats,
-          formatFolderMeta,
-          getIngestionStateKind,
-          canReparseFile,
-          buildDownloadFilename,
-          handleItemClick,
-          handleSubjectDragOver,
-          handleStageDrop,
-          handleDropOnSubject,
-          openItemPreview,
-          openFilePreview,
-          openNotePreview,
-          openNoteInWorkspace,
-          closePreviewDrawer,
-          openImportDialog,
-          enqueueImportFiles,
-          handleRegisterSubmit,
-          selectSortField,
-          runCtxRename,
-          renameDraft,
-          submitRename,
-          moveItemsToSubject,
-          runCtxRequestDelete,
-          runCtxReparse,
-          confirmDeleteItems,
-          runCtxExportItems,
-          handleWindowScroll,
-          handleWindowPointerDown,
-          handleWindowKeydown,
-          isQueueDrawerOpen,
-          isRefreshingQueue,
-          queueDrawerRef,
-          queueTriggerRef,
-          toggleQueueDrawer,
-          closeQueueDrawer,
-          refreshQueueDrawer,
-          handleWindowScroll,
-          showSortMenu,
-          enterSubjectFolder,
-          navigateToAll,
-          totalItemCount,
-          activeSources,
-          activeNotes,
-          wrapFileItem,
-          wrapNoteItem,
-        }
-      `, { target: ts.ScriptTarget.ES2022 }),
-    )
-
-    const ctrl = factory(
-      computed,
-      nextTick,
-      fn => mountedHooks.push(fn),
-      fn => unmountedHooks.push(fn),
-      ref,
-      watch,
-      () => ({ push: target => routePushes.push(target) }),
-      () => authMock,
-      () => ({ get subjects() { return mockSubjects.value }, loadSubjects: async () => mockSubjects.value }),
-      () => sourceStoreMock,
-      () => noteStoreMock,
-      () => assetMock,
-      () => ({
-        get jobs() { return mockDocJobs.value },
-        get pausedDraftSourceIds() { return mockPausedDraftSourceIds.value },
-        localOcrProgressBySource: {},
-        refresh: async () => {
-          docRefreshCalls += 1
-        },
-        resumePausedDraft: async (id) => {
-          resumePausedDraftCalls.push(id)
-          return nextPausedDraftResult
-        },
-        retry: async (jobId) => {
-          docRetryCalls.push(jobId)
-          return nextDocRetryResult
-        },
-        setProcessingDotActive: (key, active, serverActive) => {
-          dotCalls.push({ key, active, serverActive })
-        },
-      }),
-      subscribeProjectionChange,
-      () => openModalFlag,
-      () => externalOverlayFlag,
-      note => notifications.push(note),
-      t,
-      locale,
-      sourcePhaseLabel,
-      isSafeExternalHttpUrl,
-      getFileExtension,
-      SUPPORTED_UPLOAD_EXTENSIONS,
-      validateUploadFile,
-      renderMarkdown,
-      dedupeActiveSubjectSources,
-      isValidRegistrationTitle,
-      sanitizeRegistrationTitle,
-      uploadAndRegisterFileSource,
-      () => 'IconMock',
-      mockWindow,
-      mockDocument,
-      mockUrl,
-      (...args) => currentFetch(...args),
-    )
     let currentFetch = mockFetch
+    const modules = {
+      vue: {
+        computed,
+        defineComponent: (comp) => comp,
+        nextTick,
+        onMounted: fn => mountedHooks.push(fn),
+        onUnmounted: fn => unmountedHooks.push(fn),
+        reactive,
+        ref,
+        watch,
+      },
+      'vue-router': {
+        useRouter: () => ({ push: target => routePushes.push(target) }),
+      },
+      'element-plus': {
+        ElNotification: note => notifications.push(note),
+      },
+      '@/i18n': { t, locale },
+      '@/components/modal/modalManager': {
+        hasOpenModals: () => openModalFlag,
+        hasVisibleExternalOverlay: () => externalOverlayFlag,
+      },
+      '@/store/useAuthStore': {
+        useAuthStore: () => authMock,
+      },
+      '@/store/useSubjectStore': {
+        useSubjectStore: () => ({ get subjects() { return mockSubjects.value }, loadSubjects: async () => mockSubjects.value }),
+      },
+      '@/store/useSourceStore': {
+        useSourceStore: () => sourceStoreMock,
+      },
+      '@/store/useNoteStore': {
+        useNoteStore: () => noteStoreMock,
+      },
+      '@/store/useAssetStore': {
+        useAssetStore: () => assetMock,
+      },
+      '@/store/useDocumentProcessingStore': {
+        useDocumentProcessingStore: () => ({
+          get jobs() { return mockDocJobs.value },
+          get pausedDraftSourceIds() { return mockPausedDraftSourceIds.value },
+          localOcrProgressBySource: {},
+          refresh: async () => {
+            docRefreshCalls += 1
+          },
+          resumePausedDraft: async (id) => {
+            resumePausedDraftCalls.push(id)
+            return nextPausedDraftResult
+          },
+          retry: async (jobId) => {
+            docRetryCalls.push(jobId)
+            return nextDocRetryResult
+          },
+          setProcessingDotActive: (key, active, serverActive) => {
+            dotCalls.push({ key, active, serverActive })
+          },
+        }),
+      },
+      '@/services/localProjectionEvents': { subscribeProjectionChange },
+      '@/utils/documentProcessingStatus': { sourcePhaseLabel },
+      '@/utils/filePreview': { getFileExtension, SUPPORTED_UPLOAD_EXTENSIONS, validateUploadFile },
+      '@/utils/markdown': { renderMarkdown },
+      '@/utils/statsMetrics': { dedupeActiveSubjectSources },
+      '@/utils/subjectIcon': { getSubjectIconComponent: () => 'IconMock' },
+      '@/composables/useFileRegistration': {
+        isValidRegistrationTitle,
+        sanitizeRegistrationTitle,
+        uploadAndRegisterFileSource,
+      },
+    }
+
+    const sandboxBase = {
+      Error,
+      File,
+      Blob,
+      Symbol,
+      Set,
+      Map,
+      Promise,
+      Date,
+      Math,
+      Number,
+      Boolean,
+      String,
+      Array,
+      JSON,
+      Object,
+      TextEncoder,
+      window: mockWindow,
+      document: mockDocument,
+      URL: mockUrl,
+      fetch: (...args) => currentFetch(...args),
+      setTimeout: mockWindow.setTimeout,
+      clearTimeout: mockWindow.clearTimeout,
+      console,
+    }
+    const localModuleCache = new Map()
+    const loadLocalModule = (baseDir, specifier) => {
+      const candidate = resolve(baseDir, specifier)
+      const filePath = candidate.endsWith('.ts') ? candidate : `${candidate}.ts`
+      if (localModuleCache.has(filePath)) return localModuleCache.get(filePath)
+      const source = readFileSync(filePath, 'utf8')
+      const transpiled = ts.transpileModule(source, {
+        compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+      }).outputText
+      const modExports = {}
+      localModuleCache.set(filePath, modExports)
+      runInNewContext(transpiled, {
+        ...sandboxBase,
+        exports: modExports,
+        require: (name) => {
+          if (name.startsWith('./') || name.startsWith('../')) {
+            if (name.endsWith('.vue') || name.endsWith('.css')) return {}
+            return loadLocalModule(dirname(filePath), name)
+          }
+          return modules[name] ?? {}
+        },
+      })
+      return modExports
+    }
+
+    const formatters = loadLocalModule(assetDir, './assetFormatters')
+    const setupResult = scope.run(() => {
+      const exports = {}
+      runInNewContext(compiledOutput, {
+        ...sandboxBase,
+        exports,
+        require: (name) => {
+          if (name.startsWith('./') || name.startsWith('../')) {
+            if (name.endsWith('.vue') || name.endsWith('.css')) return {}
+            return loadLocalModule(assetDir, name)
+          }
+          return modules[name] ?? {}
+        },
+      })
+      return exports.default.setup({}, { expose() {}, emit: assert.fail })
+    })
+    const plain = (value) => JSON.parse(JSON.stringify(value))
+    const ctrl = { ...formatters, ...setupResult }
 
     // Root shows only folders when search is empty, puts recently updated folders first, includes notes in folder meta, and surfaces files + notes on search or folder entry
-    assert.deepEqual(ctrl.displayedItems.value, [])
-    assert.deepEqual(ctrl.visibleSubjectFolders.value.map(s => s.id), ['sub-2', 'sub-1', 'sub-empty'])
+    assert.deepEqual(plain(ctrl.displayedItems.value), [])
+    assert.deepEqual(plain(ctrl.visibleSubjectFolders.value.map(s => s.id)), ['sub-2', 'sub-1', 'sub-empty'])
     assert.equal(ctrl.formatFolderMeta('sub-1'), '2 个文件 · 2 篇笔记')
     assert.equal(ctrl.formatFolderMeta('sub-2'), '1 个文件')
     assert.equal(ctrl.formatFolderMeta('sub-empty'), '0 项')
 
     ctrl.searchQuery.value = '高数'
-    assert.deepEqual(ctrl.displayedItems.value.map(i => i.key), ['file:file-pending', 'file:file-ready'])
+    assert.deepEqual(plain(ctrl.displayedItems.value.map(i => i.key)), ['file:file-pending', 'file:file-ready'])
     ctrl.searchQuery.value = '错题'
-    assert.deepEqual(ctrl.displayedItems.value.map(i => i.key), ['note:note-std-sub1'])
+    assert.deepEqual(plain(ctrl.displayedItems.value.map(i => i.key)), ['note:note-std-sub1'])
     ctrl.searchQuery.value = 'do'
-    assert.deepEqual(ctrl.displayedItems.value.map(i => i.key), ['file:file-failed'])
+    assert.deepEqual(plain(ctrl.displayedItems.value.map(i => i.key)), ['file:file-failed'])
     ctrl.searchQuery.value = 'ma'
-    assert.deepEqual(ctrl.displayedItems.value, [])
+    assert.deepEqual(plain(ctrl.displayedItems.value), [])
     ctrl.searchQuery.value = 'md'
-    assert.deepEqual(ctrl.displayedItems.value.map(i => i.key), ['note:note-ai-sub1', 'note:note-std-sub1'])
+    assert.deepEqual(plain(ctrl.displayedItems.value.map(i => i.key)), ['note:note-ai-sub1', 'note:note-std-sub1'])
     ctrl.searchQuery.value = '笔记'
-    assert.deepEqual(ctrl.displayedItems.value.map(i => i.key), ['note:note-ai-sub1', 'note:note-std-sub1'])
+    assert.deepEqual(plain(ctrl.displayedItems.value.map(i => i.key)), ['note:note-ai-sub1', 'note:note-std-sub1'])
     ctrl.searchQuery.value = ''
 
     ctrl.enterSubjectFolder('sub-1')
-    assert.deepEqual(ctrl.displayedItems.value.map(i => i.key), [
+    assert.deepEqual(plain(ctrl.displayedItems.value.map(i => i.key)), [
       'note:note-ai-sub1',
       'file:file-pending',
       'note:note-std-sub1',
@@ -695,7 +673,7 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
     assert.equal(ctrl.getIngestionStateKind({ id: 'file-nostatus', subjectId: 'sub-1', type: 'FILE', name: 'legacy', fileType: 'pdf' }), null)
     assert.equal(ctrl.getIngestionStateKind(mockSources.value[1]), 'processing')
     assert.equal(ctrl.getIngestionStateKind(mockSources.value[2]), 'failed')
-    assert.deepEqual(ctrl.queueStats.value, { active: 1, failed: 1, total: 2 })
+    assert.deepEqual(plain(ctrl.queueStats.value), { active: 1, failed: 1, total: 2 })
 
     // READY sources ignore stale non-READY local jobs (A-F6), while non-READY sources surface FAILED_LOCAL
     mockDocJobs.value = [
@@ -718,7 +696,7 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
 
     // Single click selects without opening preview; double-click opens preview drawer
     ctrl.handleItemClick({ ctrlKey: false, metaKey: false, shiftKey: false }, ctrl.wrapFileItem(mockSources.value[0]))
-    assert.deepEqual(ctrl.selectedItemKeys.value, ['file:file-ready'])
+    assert.deepEqual(plain(ctrl.selectedItemKeys.value), ['file:file-ready'])
     assert.equal(ctrl.previewFile.value, null)
 
     ctrl.openFilePreview(mockSources.value[0])
@@ -746,7 +724,7 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
     assert.match(ctrl.renderedPreviewNoteHtml.value, /注意边界值/)
 
     ctrl.openNoteInWorkspace(ctrl.previewNote.value)
-    assert.deepEqual(routePushes.at(-1), { path: '/subject/sub-1', query: { noteId: 'note-std-sub1' } })
+    assert.deepEqual(plain(routePushes.at(-1)), { path: '/subject/sub-1', query: { noteId: 'note-std-sub1' } })
 
     await ctrl.runCtxRename({ kind: 'note', id: 'note-std-sub1', title: '期中错题整理' })
     ctrl.renameDraft.value = '期末重点公式'
@@ -855,7 +833,7 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
 
     ctrl.toggleQueueDrawer()
     assert.equal(ctrl.isQueueDrawerOpen.value, true)
-    assert.deepEqual(ctrl.activeNav.value, { kind: 'subject', subjectId: 'sub-1' })
+    assert.deepEqual(plain(ctrl.activeNav.value), { kind: 'subject', subjectId: 'sub-1' })
     assert.ok(ctrl.previewTarget.value, 'opening queue drawer must preserve active preview drawer')
     assert.equal(ctrl.showSortMenu.value, false)
     assert.equal(ctrl.contextMenu.value, null)
@@ -897,7 +875,7 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
     assert.equal(ctrl.isQueueDrawerOpen.value, false)
 
     // Canonical label, orphan subject exclusion, alias source dedup, and 3-way queue parity
-    assert.match(assetSource, /<span class="nav-label">\{\{ t\(\{ 'zh-CN': '全部资料'/)
+    assert.match(assetSidebarSource, /<span class="nav-label">\{\{ t\(\{ 'zh-CN': '全部资料'/)
     const cleanSourcesCountBefore = ctrl.activeSources.value.length
     const cleanNotesCountBefore = ctrl.activeNotes.value.length
     mockSources.value.push(
@@ -1051,7 +1029,7 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
     await ctrl.handleStageDrop({ dataTransfer: { files: [file1] } })
     await ctrl.handleDropOnSubject({ dataTransfer: { files: [file1] } }, 'sub-1')
     assert.equal(ctrl.showRegisterModal.value, false)
-    assert.deepEqual(ctrl.importQueue.value, [])
+    assert.deepEqual(plain(ctrl.importQueue.value), [])
 
     ctrl.isRenaming.value = true
     ctrl.isDeleting.value = true
@@ -1074,15 +1052,15 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
     for (const hook of mountedHooks) await hook()
     ctrl.enterSubjectFolder('sub-1')
     ctrl.showRegisterModal.value = true
-    assert.deepEqual(ctrl.activeNav.value, { kind: 'subject', subjectId: 'sub-1' })
+    assert.deepEqual(plain(ctrl.activeNav.value), { kind: 'subject', subjectId: 'sub-1' })
 
     mockSubjects.value = mockSubjects.value.filter((subject) => subject.id !== 'sub-1')
     await nextTick()
-    assert.deepEqual(ctrl.activeNav.value, { kind: 'all' })
+    assert.deepEqual(plain(ctrl.activeNav.value), { kind: 'all' })
 
     ctrl.enterSubjectFolder('sub-2')
     publishProjectionChange({ origin: 'reset', resourceTypes: new Set(['SOURCE']) })
-    assert.deepEqual(ctrl.activeNav.value, { kind: 'all' })
+    assert.deepEqual(plain(ctrl.activeNav.value), { kind: 'all' })
     assert.equal(ctrl.showRegisterModal.value, false)
 
     // Verify modal guards block Escape & Ctrl+A, external drag highlights folder, partial delete prunes deleted items, and active export survives unmount until 60s timer
@@ -1091,7 +1069,7 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
     ctrl.handleWindowKeydown({ key: 'Escape' })
     assert.equal(ctrl.isQueueDrawerOpen.value, true)
     ctrl.handleWindowKeydown({ key: 'a', ctrlKey: true, preventDefault: () => {} })
-    assert.deepEqual(ctrl.selectedItemKeys.value, [])
+    assert.deepEqual(plain(ctrl.selectedItemKeys.value), [])
     openModalFlag = false
     ctrl.toggleQueueDrawer()
 
@@ -1133,7 +1111,7 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
     ctrl.runCtxRequestDelete([partialItem1, partialItem2])
     await ctrl.confirmDeleteItems()
     sourceStoreMock.deleteSourceFile = origDeleteSourceFile
-    assert.deepEqual(ctrl.selectedItemKeys.value, [partialItem2.key])
+    assert.deepEqual(plain(ctrl.selectedItemKeys.value), [partialItem2.key])
     assert.equal(ctrl.isDeleting.value, false)
 
     // Re-trigger export before unmount and ensure unmount preserves active export URL until 60s timer
@@ -1158,6 +1136,7 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
     assert.equal(exportRevokedUrls.length, revokesAtUnmount + 1)
     assert.equal(dotCalls.at(-1)?.active, false)
   } finally {
+    scope.stop()
     loader.deregister()
   }
 })

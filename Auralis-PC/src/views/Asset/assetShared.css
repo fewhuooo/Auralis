@@ -1,0 +1,98 @@
+:where(.asset-shell) .import-btn {
+  height: 32px;
+  padding: 0 13px;
+  border-radius: 8px;
+  border: none;
+  background: var(--asset-accent);
+  color: #FFFFFF;
+  font-size: 12.5px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  transition: opacity 0.15s ease, transform 0.12s ease;
+}
+
+:where(.asset-shell) .import-btn:hover:not(:disabled) {
+  opacity: 0.92;
+}
+
+:where(.asset-shell) .import-btn:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+:where(.asset-shell) .import-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+:where(.asset-shell) .secondary-btn {
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 8px;
+  border: 1px solid var(--asset-border);
+  background: transparent;
+  color: var(--asset-text);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+:where(.asset-shell) .secondary-btn:hover:not(:disabled) {
+  background: var(--asset-hover);
+}
+
+:where(.asset-shell) .queue-badge {
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: #D97706;
+  color: #FFFFFF;
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+:where(.asset-shell) .queue-badge.is-failed {
+  background: #B91C1C;
+}
+
+:where(.asset-shell) .drawer-workspace-btn {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid var(--asset-accent-ring);
+  background: var(--asset-accent-soft);
+  color: var(--asset-accent);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.14s ease;
+}
+
+:where(.asset-shell) .drawer-workspace-btn:hover {
+  background: rgba(107, 123, 92, 0.22);
+}
+
+:where(.asset-shell) .drawer-close-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  border: 1px solid var(--asset-border);
+  background: transparent;
+  color: var(--asset-text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+:where(.asset-shell) .drawer-close-btn:hover {
+  background: var(--asset-hover);
+  color: var(--asset-text);
+}

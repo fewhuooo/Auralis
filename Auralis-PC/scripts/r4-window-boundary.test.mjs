@@ -69,15 +69,36 @@ test('SubjectWorkspace has dedicated 960px breakpoint avoiding horizontal overfl
 })
 
 test('Core views maintain 960px narrow window responsive adaptations', async () => {
-  const [statsPane, assetView, pomodoroView, hallView] = await Promise.all([
+  const [
+    statsPane,
+    assetTopbar,
+    assetSidebar,
+    assetGrid,
+    assetPreviewDrawer,
+    assetProcessingDrawer,
+    pomodoroView,
+    hallView,
+  ] = await Promise.all([
     source('src/components/subject/SubjectStatsPane.vue'),
-    source('src/views/Asset/index.vue'),
+    source('src/views/Asset/components/AssetTopbar.vue'),
+    source('src/views/Asset/components/AssetSidebar.vue'),
+    source('src/views/Asset/components/AssetExplorerGrid.vue'),
+    source('src/views/Asset/components/AssetPreviewDrawer.vue'),
+    source('src/views/Asset/components/AssetProcessingDrawer.vue'),
     source('src/views/Pomodoro/index.vue'),
     source('src/views/SubjectHall/index.vue'),
   ])
 
   assert.match(statsPane, /@media\s*\(max-width:\s*960px\)/, 'SubjectStatsPane must support 960px breakpoint')
-  assert.match(assetView, /@media\s*\(max-width:\s*960px\)/, 'Asset view must support 960px breakpoint')
+  for (const [name, view] of [
+    ['AssetTopbar', assetTopbar],
+    ['AssetSidebar', assetSidebar],
+    ['AssetExplorerGrid', assetGrid],
+    ['AssetPreviewDrawer', assetPreviewDrawer],
+    ['AssetProcessingDrawer', assetProcessingDrawer],
+  ]) {
+    assert.match(view, /@media\s*\(max-width:\s*960px\)/, `${name} must support 960px breakpoint`)
+  }
   assert.match(pomodoroView, /@media\s*\(max-width:\s*960px\)/, 'Pomodoro view must support 960px breakpoint')
   assert.match(hallView, /@media\s*\(max-width:\s*960px\)/, 'SubjectHall view must support 960px breakpoint')
 })
