@@ -1,5 +1,17 @@
 # Auralis 数据库与端侧数据契约
 
+### 2026-12-21 V55 FSRS-6 复习系统 Clean-Break 重构与端侧 `@auralis/local-core` Schema v18
+
+- **服务端 Flyway `V55__fsrs_review_redesign.sql`**：
+  - 删除旧复习表：`review_lifecycle_commands`、`review_lifecycle_reviews`、`review_events`、`review_states`、`review_parameter_sets`；重置 `review_sync_high_water.seq = 0`。
+  - 新建 3 张表（兼容 H2 与 PostgreSQL 17，用户/资源级联 `ON DELETE CASCADE`）：
+    1. `review_subject_settings`（`user_id`, `subject_id`, `course_end_date`, `concluded`, `concluded_at`, `sync_seq`, `version`, `updated_at`）；
+    2. `review_states`（`state` ∈ `NEW | LEARNING | REVIEW | ARCHIVED`, `difficulty`, `stability`, `due_at`, `last_reviewed_at`, `reps`, `lapses`, `last_event_id`, `content_hash`, `knowledge_block_version`, `sync_seq`, `version`, `created_at`, `updated_at`）；
+    3. `review_events`（`client_event_id` 幂等键, `action` ∈ `REVIEW | ARCHIVE | REOPEN`, `rating` ∈ `AGAIN | HARD | GOOD | EASY`, `reviewed_at`, `elapsed_days`, `scheduled_days`, `duration_seconds`, `content_hash`, `undone_at`, `sync_seq`）。
+- **端侧 `@auralis/local-core` Schema v18（`LOCAL_CORE_SCHEMA_VERSION = 18`）**：
+  - 替换旧复习表为 `review_subject_settings`、`review_states`、`review_events`、`local_review_intents`（`kind` ∈ `RECORD | UNDO | SUBJECT_SETTINGS`，每次变更生成独立 `intent_id` 防并发覆盖）。
+  - 旧 `< v18` 本地 `auralis.db` 拒绝初始化并抛出 `LOCAL_SCHEMA_REBUILD_REQUIRED`，重建后由云端同步恢复。
+
 ### 2026-12-04 V47–V54 统一同步序列、跨模块外键解耦、`Relation`/`colorOverride` 彻底移除与端侧 `@auralis/local-core` Schema v17
 
 - **服务端 Flyway V47–V54 与 PG17 并发控制**：

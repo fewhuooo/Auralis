@@ -25,6 +25,22 @@
 | Mobile / Tablet | Vue 3.5 + Vite 8 + Pinia 3 + vue-router 4 + Tauri 2 双目标 Android 原生客户端（竖屏手机 **Auralis** `com.auralis.mobile` 7 路由 + 横屏平板 **Auralis HD** `com.auralis.hd` 8 路由）；2026-12-04 随 `V54` 清理 `RELATION` 同步映射与知识块选色/`color` 字段（`2ad2514d`）；12-07 在 `d445282a` 补齐 `toServerMutation` 严格状态校验 | 12-07 基于 `deedc2d3`（Mobile 源码在 `d445282a` 后未改）通过 `check:r4-mobile`（138 个生产文件）、`test:r4-mobile`（**153/153**）与 `test:tablet`；`npm run type-check` 仅剩既有 `P1-Mobile-Unified-Sync-Lag` 接口滞后错误，**0 项由本次加固或移除 `RELATION`/`color` 引入的类型错误**；Mobile/Tablet 统一同步流适配与真机验收仍开放 |
 | 基础设施 | Compose 使用 PostgreSQL/pgvector、MinIO、backend；PC 已停止作为生产浏览器目标，仅保留 Tauri 桌面运行时 | 12-07 Docker Desktop 运行中：`auralis` Compose 栈已按 `V54`/`v17` Clean-Break 清空旧卷重建（`auralis-db` PG17、`auralis-minio`、`auralis-backend:local-dev` 均 `healthy`）；桌面端 `< v17` 旧库已备份后初始化全新 `v17` `auralis.db`；因本机直连 `docker.io` 解析 `dockerfile:1.7` 超时，后端容器以本机 JDK 21 编译 JAR 结合缓存运行时层离线重打包启动 |
 
+## FSRS-6 复习系统 Clean-Break 重构（2026-12-21，`refactor/review-fsrs6-redesign`）
+
+基于 `main`（`3cfcadd3`）分 6 个本地原子提交完成前后端全栈 FSRS-6 复习系统重构（保留 `KnowledgeBlock`、`Subject`、`Source`、`Task`、`Note` 数据结构与 Core Sync 不变；未修改 `Auralis-Mobile` 业务代码、`components.d.ts` 与 `RoadmapAndGates.md`，未推送或合并 `main`）：
+1. **分步本地提交**：
+   - `793b2b79`（Phase 1 Server）：全局 `ObjectMapper` 移至 `shared/config/JacksonConfiguration.java`；新增 `V55__fsrs_review_redesign.sql` 重建 `review_subject_settings`/`review_states`/`review_events`；实现 `Fsrs6Scheduler`（官方 21 权重 + 同日短期公式 + Cepeda `courseEndDate` 间隔上限 + `round6`）、`ReviewService`、`ReviewController`（4 个新路由）。
+   - `e88e0093`（Phase 2 OpenAPI & SDK）：重生成 `docs/contracts/openapi/auralis-openapi.json` 及双端 `generated/schema.ts`。
+   - `82d6b341`（Phase 3 `@auralis/local-core` v18）：`LOCAL_CORE_SCHEMA_VERSION = 18`；新增 `fsrs6.ts`，重写 `reviewRepository.ts`、`localReviewService.ts`、`reviewSyncService.ts`、`queryService.ts`。
+   - `a33b596d`（Phase 4 PC 集成）：替换 `reviewLifecycleEngine.ts` 为 `fsrs6.ts`，重写精简 `useReviewStore.ts`，适配 `useReviewApi.ts`/`reviewSyncService.ts`/`useStatsStore.ts`/`useSyncStore.ts`/`SubjectCreateModal.vue`（可选结课日期）/`SubjectHall/index.vue`（结课/恢复学习按钮与提醒静音）/`SubjectWorkspace/index.vue`。
+   - `c15534b1`（Phase 5 复习视图与测试）：拆分为 `components/subject/review/`（`reviewMessages.ts`、`useReviewSession.ts`、`ReviewDashboard.vue`、`ReviewSessionView.vue`、`ReviewSessionSummary.vue`）与薄编排 `SubjectReviewPane.vue`（单步翻卡、连续无队列流、`AGAIN`/`HARD` 回炉、`practiceOnly`、`Ctrl+Z` 撤销、10 卡里程碑）；删除旧 parity fixture，重写/更新 15 份测试脚本。
+   - `242290c8`（Reviewer 收口）：修复单一只读 Reviewer 发现的全部 6 项 `IMPORTANT` 同步竞态与统计问题（`SUBJECT_SETTINGS` 独立 `intentId` 与在途防覆盖、缺失本地 KB 停推 `review_sync_seq` 并置 `needsCoreSync`、`RECORD`/`UNDO` 防覆盖与乱序 `lastClientEventId`、`UNDO` 409 重置 `review_sync_seq`、`learningCompletionCount`/首学/复习计数按事件时间序归类、`SubjectHall` 编辑结课日保留 `concluded`），并补齐行为回归测试。
+2. **四级验证状态严格分离**：
+   - **Server 自动验证（`793b2b79`）**：`scripts\test-server.ps1`（PG17 + MinIO Testcontainers）退出码 `0`：**931/931**（0 失败/0 错误/0 跳过，耗时 `03:40 min`）。
+   - **OpenAPI 契约（`e88e0093`）**：`scripts\export-openapi.ps1`（`OpenApiArtifactTests` **18/18**）与 `fc /b` 双端 `schema.ts` 字节一致检查通过。
+   - **PC 类型、静态、测试与构建（`242290c8`）**：`npm run type-check`（`vue-tsc -b`）通过；`npm run check:r4-pc`（**273** 生产文件）通过；`npm run test:r4-pc`（**1154/1154**，0 失败/0 跳过）通过；`npx vite build`（`6.99s`，`47/47` renderer assets）通过；`git diff --check` 通过。
+   - **真实运行环境 / GUI 验收**：**待执行**（需按 `V55` 重建 PG 数据卷并重建/清空 `< v18` 本地 `auralis.db` 后进行桌面端实机连续复习走查）。
+
 ## PC 页面层非 AI 解耦重构（2026-12-21，`refactor/pc-page-decoupling`）
 
 在用户确认「AI 功能暂不拆分」边界后，基于 `f184735a` 分 7 个本地原子提交完成 PC 非 AI 页面层解耦与复检收口（未修改 `components.d.ts`、`SubjectReviewPane.vue`、`.env`、`Auralis-Server`、`Auralis-Mobile` 或 AI Chat/Overview/BYOK 逻辑）：

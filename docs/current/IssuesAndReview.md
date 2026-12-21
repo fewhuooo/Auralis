@@ -16,9 +16,14 @@
 
 ## 代码问题与自动检查状态
 
+### P1-Review-FSRS6-Live-Gate：FSRS-6 复习系统重构待真机与数据库重建验收（2026-12-21，分支 `refactor/review-fsrs6-redesign`）
+
+- **状态**：Server（`793b2b79`，`931/931`）、OpenAPI（`e88e0093`，`18/18`）、`@auralis/local-core` v18（`82d6b341`）、PC 集成与视图模块化（`a33b596d`、`c15534b1`）及单一只读 Reviewer 6 项 `IMPORTANT` 收口（`242290c8`，PC `1154/1154`）已通过自动验证与构建；8 项 `OPTIONAL` 依 `AGENTS.md §6` 登记保留不改（`SubjectReviewPane` 跨学科切换时 `finally` 重置 `isSubmitting`、`canUndo` 同卡二次回炉限制、`upsertCachedState` 标记 `loaded`、`adoptCloudReviewProgress` 重复拉取、`pullChanges` 非离线错误早退、TS/Java 时区与微秒微小误差、`ReviewService` 并发跨块复用 `clientEventId`、级联删学科时未删本地 `review_events`）。
+- **关闭条件**：合并前或合并后重建 PostgreSQL `V55` 与桌面 `< v18` `auralis.db`，完成真机连续复习、结课/恢复学习、考前间隔上限、离线重连同步与多端冲突采用验收。
+
 ### P1-Mobile-Unified-Sync-Lag：`Auralis-Mobile` 滞后于 2026-12-01 后端统一同步流重构（按用户授权延后单独修复）
 
-- **证据与影响**：`Auralis-Server` 提交 `2d526e0` 已下线移除 `/api/stats/*`、`Subject`/`Task`/`Note`/`Relation` REST 控制器、`GET /api/reviews/states`、`GET /api/reviews/queue` 与整库 `GET /api/sync/snapshot`；`Auralis-Mobile` 在 `refactor/unified-sync-and-sqlite` 分支上仅同步了 `api/generated/schema.ts` 而有意未改业务代码，移动端统计、复习列表/队列及资源同步页面调用当前与新后端不兼容。
+- **证据与影响**：`Auralis-Server` 提交 `2d526e0` 已下线移除 `/api/stats/*`、`Subject`/`Task`/`Note`/`Relation` REST 控制器、`GET /api/reviews/states`、`GET /api/reviews/queue` 与整库 `GET /api/sync/snapshot`；2026-12-21 `V55` 进一步替换 `/api/reviews/lifecycle/*` 为 FSRS-6 4 路由并更新了 `Auralis-Mobile/src/api/generated/schema.ts`（未改业务代码）。
 - **处理与关闭条件**：在独立 Mobile 适配任务中接入 `packages/local-core`（`@auralis/local-core` schema v17 + `LocalQueryService` + 已抽离的 `LocalRepository`/`runSyncCycle`/`FocusSessionSyncService`/`CoreReviewSyncService`/`CoreOverviewResultsSyncService`/`CoreRealtimeController`/`FreezableSqlDatabase`/`UserSessionRuntime`/`SyncCoordinator`）及分页同步流（`GET /api/sync/snapshot/pages`、`GET /api/focus-sessions`、`GET /api/reviews/lifecycle/changes`），并通过 Mobile/Tablet `vue-tsc`、`test:r4-mobile`、`test:tablet` 与真机联调后关闭（`RELATION` 与知识块选色字段已于 2026-12-04 随 `V54`/`2ad2514d` 提前在 Mobile 同步清理）。
 
 ### P1-Unified-Sync-PG17-And-GUI-Gate：统一同步与纯 Tauri SQLite 的桌面实测门禁（PG17/MinIO、删库重建与单机桌面常规试测已通过；仅余极端并发/双设备、Android 真机及正式远程镜像构建）

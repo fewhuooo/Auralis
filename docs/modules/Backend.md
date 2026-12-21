@@ -1,6 +1,6 @@
 # Spring Boot 后端模块
 
-更新时间：2026-12-08
+更新时间：2026-12-21
 
 文档状态：现行模块说明
 
@@ -18,7 +18,7 @@
 
 - Java 21、Spring Boot 4.1.0、Spring Modulith 2.1.0，Maven Wrapper 为仓库构建入口。
 - Spring MVC、Bean Validation、Actuator、springdoc OpenAPI；生产 profile 关闭 API docs 和 Swagger UI。
-- Spring Data JPA 与 Flyway；迁移目录当前包含 V1–V54（`V51` 移除 `subjects.is_default` 并完成活跃学科大小写不敏感去重与部分唯一索引，`V52` 增加 `assets.object_deleted_at` 与清理索引，`V53` 扩宽 AI 模型列，`V54` 移除 `relations` 表、`'RELATION'` 同步类型及 `knowledge_blocks.color_override` 列）。PostgreSQL 17 / pgvector 使用 JDBC 向量仓储，向量维度为 1024；测试环境另有 H2 路径。
+- Spring Data JPA 与 Flyway；迁移目录当前包含 V1–V55（`V51` 移除 `subjects.is_default` 并完成活跃学科大小写不敏感去重与部分唯一索引，`V52` 增加 `assets.object_deleted_at` 与清理索引，`V53` 扩宽 AI 模型列，`V54` 移除 `relations` 表、`'RELATION'` 同步类型及 `knowledge_blocks.color_override` 列，`V55` Clean-Break 重建 FSRS-6 复习表 `review_subject_settings`/`review_states`/`review_events`）。PostgreSQL 17 / pgvector 使用 JDBC 向量仓储，向量维度为 1024；测试环境另有 H2 路径。
 - JSON 使用 Jackson 3 `tools.jackson`；注解允许 `com.fasterxml.jackson.annotation`，命名空间守卫防止其它 Jackson 2 类型混入。
 - 公共配置关闭 JPA Open-in-View；服务层完成事务与 DTO 映射；只读 `GET` 接口不持有写锁且消除 N+1 查询。
 
@@ -32,12 +32,12 @@
 | `knowledge` | 知识块领域写入、单查冲突回查（`GET /api/knowledge-blocks/{id}`）、批量版本只读查询与正文变更事件 |
 | `task` | 任务领域写入、排期冲突、原子换位和插入顺延（统一经 Sync `push`/`pull`） |
 | `note` | 笔记领域写入与同步持久化（统一经 Sync `push`/`pull`） |
-| `review` | 学习与复习生命周期、冻结回执、状态递增 `sync_seq` 变更流（经 `KnowledgeBlockService` 批量查版本）与有效历史（`states`/`queue` 路由已下线） |
+| `review` | FSRS-6（21 权重）调度内核 `Fsrs6Scheduler`、单步 `records`/`undo`/学科 `settings` 写入、统一递增 `sync_seq` 变更流 `GET /api/reviews/changes`（`lifecycle/*` 路由已于 `V55` 下线） |
 | `focus` | 用户范围幂等专注会话（`POST` 写入 + 递增 `user_seq` 分页 `GET /api/focus-sessions`） |
 | `sync` | mutation、change log、cursor、`GET /api/sync/snapshot/pages` 分页快照、墓碑和保留清理 |
 | `ai` | Provider/BYOK、Chat、用量治理、摄入/检索、Overview 与正式结果 |
 | `realtime` | 一次性 WebSocket ticket 与用户级变更通知（含 `FOCUS_UPDATED`、`REVIEW_UPDATED`、`SYNC_CHANGED`、`OVERVIEW_UPDATED` 等） |
-| `shared` | 错误、认证主体、领域事件和最小公共设施 |
+| `shared` | 错误、认证主体、领域事件、全局 Jackson 3 `ObjectMapper`（`JacksonConfiguration`）和最小公共设施 |
 
 注意：原 `stats` 模块（`/api/stats/*`）及 `Subject` / `Task` / `Note` / `Relation` 独立 REST 控制器已于 2026-12-01 下线移除，且原 `relation` 模块已于 2026-12-04 随 `V54` 彻底下线移除；服务端专注统一作为权威同步账本、资产、实时与 AI 服务中心。
 

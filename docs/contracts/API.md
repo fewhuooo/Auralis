@@ -318,7 +318,24 @@ PC 任务日期输入约束（2026-10-09）：日期选择器的 `YYYY-MM-DD` �
 - 2026-11-03 源码候选：新生命周期命令在状态 flush 后从数据库 refresh，再冻结完整 `state` 回执，使 `createdAt/updatedAt` 使用数据库实际保存的时间精度，与后续独立事务的 history 一致。旧冻结回执和请求指纹保持原样，不迁移历史命令；PC 对既有纳秒锚点及未发送误冲突的处理见 [PC 修复交接](../archive/design-and-plans/plans/learning/2026-11-03-pc-review-unschedule-handoff.md)，尚待 PC 实施。
 - 旧五档事件读取与 firstLearning 派生曾用于迁移统计，相关 HTTP 路由于 2026-10-11 移除；生命周期审计仍由本节的 lifecycle/history 提供。
 
-### 学科复习生命周期（2026-10-08，代码、相关自动验证及只读审查通过；真实联调待验收）
+### FSRS-6 复习系统现行契约（2026-12-21，`refactor/review-fsrs6-redesign`，代码与自动测试通过，真实联调待验收）
+
+原 `/api/reviews/lifecycle/*` 全部 6 个路由已按 Clean-Break 移除，统一替换为以下 4 个 FSRS-6 路由（沿用 owner Bearer 鉴权）：
+
+| Method | Path | 说明 |
+| --- | --- | --- |
+| POST | `/api/reviews/records` | 提交单条 `REVIEW`（必填 `rating`: `AGAIN \| HARD \| GOOD \| EASY`）、`ARCHIVE` 或 `REOPEN` 事件；必填 `clientEventId, knowledgeBlockId, action, contentHash`；可选 `reviewedAt, clientLocalDate, durationSeconds`。幂等键为 `(userId, clientEventId)`，异载荷返回 `409 MUTATION_REJECTED`，已删/无权返回 `404`。 |
+| POST | `/api/reviews/undo` | 撤销指定知识块的最新一条未撤销事件；必填 `clientUndoId, knowledgeBlockId, targetClientEventId`。并发覆盖导致无法撤销时返回 `409 RESOURCE_VERSION_CONFLICT`。 |
+| PUT | `/api/reviews/subjects/{subjectId}/settings` | 更新学科可选结课日期 `courseEndDate`（`YYYY-MM-DD \| null`）与手动结课开关 `concluded`（boolean）。 |
+| GET | `/api/reviews/changes?afterSeq=<long>&limit=<1..100>` | 按统一递增 `sync_seq` 返回 `{states, subjectSettings, events, nextSeq, hasMore}`。 |
+
+- **统一调度算法**：全部学科共用 **FSRS-6 官方 21 权重公式**（`desired_retention = 0.90`，`round6` 精度，`AGAIN` 固定 600s 回炉，`MAX_INTERVAL_DAYS = 36500`；同日重复走 `w17/w18/w19` 短期公式防止假毕业）。`mastered` 定义为 `state === 'ARCHIVED'` 或（`state === 'REVIEW' && stability >= 14.0`）。
+- **结课日期与手动结课**：若 `courseEndDate` 非空且 `today <= courseEndDate`，多日间隔受 Cepeda 有限期限上限 `max(1, floor(remainingDays / 2))` 约束；超过 `courseEndDate` 或 `concluded = true` 时自动静音提醒（不删除数据与进度），手动恢复学习时清空已过期 `courseEndDate`。
+- **内容漂移与乱序保护**：正文 `contentHash` 变更自动重置为 `NEW`；迟到旧时间戳事件按乱序保护保留较新状态。
+
+---
+
+### 学科复习生命周期（2026-10-08 历史契约，已于 2026-12-21 由上方 FSRS-6 契约 Clean-Break 替代）
 
 新PC流程使用独立生命周期命令，沿用 `/api/reviews` 与原owner鉴权。未提供操作时间时日期由服务端Clock决定；离线时间补传按上方 2026-10-09 扩展。下方先前events/states/stats交付记录保留原证明范围，原轮次进度见 [实施记录](../archive/design-and-plans/plans/learning/2026-10-08-review-learning-mastery-implementation.md)。
 

@@ -31,7 +31,7 @@
 | `src/auth/`、`src/router/` | 会话边界、公开/受保护路由 |
 | `src/store/` | Pinia 页面投影与操作入口 |
 | `src/services/` | 本地仓储、同步、复习、专注、Overview 与文档处理 |
-| `src/components/`、`src/composables/`、`src/views/` | 共享组件、跨页面组合式（`useZenTooltip.ts`、`useFileRegistration.ts`）与正式页面（`Profile`、`Dashboard`、`Asset`、`SubjectWorkspace` 的非 AI UI 与状态已拆入各页面私有 `components/` 与局部组合式/辅助模块；`Profile`/`SubjectWorkspace` 的 AI 区块与 `SubjectReviewPane.vue` 按既定边界暂缓拆分） |
+| `src/components/`、`src/composables/`、`src/views/` | 共享组件、跨页面组合式（`useZenTooltip.ts`、`useFileRegistration.ts`）与正式页面（`Profile`、`Dashboard`、`Asset`、`SubjectWorkspace` 的非 AI UI 与状态已拆入各页面私有 `components/` 与局部组合式/辅助模块；`SubjectReviewPane.vue` 已按 FSRS-6 连续复习拆入 `components/subject/review/`（`reviewMessages.ts`、`useReviewSession.ts`、`ReviewDashboard.vue`、`ReviewSessionView.vue`、`ReviewSessionSummary.vue`），仅 `Profile`/`SubjectWorkspace` 的 AI 区块按既定边界暂缓拆分） |
 | `src/styles/` | 全局设计令牌和样式，入口为 `index.css` |
 | `src-tauri/` | Rust、本地文件、OCR、权限和桌面配置 |
 | `scripts/` | 协议、行为与静态检查 |
