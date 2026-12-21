@@ -1,175 +1,38 @@
 <template>
   <div class="workspace-container">
-    <div
-      v-if="tier2Open && !drawerPinned && !drawerOpenedByHover"
-      class="tier2-backdrop"
-      @click="closeUnpinnedDrawer"
+    <WorkspaceTier2Drawer
+      :tier2-open="tier2Open"
+      :drawer-pinned="drawerPinned"
+      :drawer-opened-by-hover="drawerOpenedByHover"
+      :tier2-mode="tier2Mode"
+      :tier2-width="tier2Width"
+      :is-resizing="isResizing"
+      :center-view="centerView"
+      :active-source-files="activeSourceFiles"
+      :selected-file-id="selectedFileId"
+      :deleting-file-id="deletingFileId"
+      :active-subject-name="activeSubject?.name || ''"
+      :subject-ai-note="subjectAiNote"
+      :subject-overview-generating="subjectOverviewGenerating"
+      :subject-overview-has-pending="Boolean(subjectAiNote && noteStore.pendingAiUpdates[subjectAiNote.id])"
+      :subject-overview-stale="isSubjectOverviewStale"
+      :subject-overview-error="subjectOverviewError"
+      :drawer-user-notes="drawerUserNotes"
+      :active-editor-note-id="activeEditorNote?.id ?? null"
+      :note-scope-context-kind="noteScopeContext?.kind ?? null"
+      @close-unpinned="closeUnpinnedDrawer"
+      @hover-enter="handleDrawerMouseEnter"
+      @hover-leave="handleDrawerMouseLeave"
+      @toggle-pin="toggleDrawerPin"
+      @open-register-modal="openRegisterModal"
+      @select-file="selectFile"
+      @open-file-ai-note="openFileAiNote"
+      @delete-file="handleDeleteFile"
+      @create-standalone-note="createStandaloneNote"
+      @open-subject-ai-note="openSubjectAiNote"
+      @open-note="openNoteInEditor"
+      @delete-note="handleDeleteNote"
     />
-
-    <div
-      v-if="tier2Open && !drawerPinned && drawerOpenedByHover"
-      class="tier2-hover-bridge"
-      @mouseenter="handleDrawerMouseEnter"
-      @mouseleave="handleDrawerMouseLeave"
-    />
-
-    <!-- ===== TIER-2: Expandable / Floating Drawer ===== -->
-    <aside
-      class="tier2-drawer"
-      :class="{ 'is-open': tier2Open, 'is-pinned': drawerPinned, 'is-resizing': isResizing }"
-      :style="drawerPinned && tier2Open ? { width: tier2Width + '%' } : undefined"
-      @mouseenter="handleDrawerMouseEnter"
-      @mouseleave="handleDrawerMouseLeave"
-    >
-      <!-- Files Mode -->
-      <div v-if="tier2Mode === 'files'" class="drawer-content">
-        <div class="drawer-header">
-          <h3 class="drawer-title">{{ t(messages.learningFiles) }}</h3>
-          <div class="drawer-header-actions">
-            <button
-              type="button"
-              class="drawer-pin-btn"
-              :class="{ 'is-pinned': drawerPinned }"
-              :title="drawerPinned ? t(messages.unpinDrawer) : t(messages.pinDrawer)"
-              :aria-label="drawerPinned ? t(messages.unpinDrawer) : t(messages.pinDrawer)"
-              @click="toggleDrawerPin"
-            >
-              <IconPin :size="14" :stroke-width="2" />
-            </button>
-            <button class="drawer-action" @click="openRegisterModal" :title="t(messages.addFile)" :aria-label="t(messages.addFile)">
-              <IconPlus :size="15" :stroke-width="2.4" />
-            </button>
-          </div>
-        </div>
-
-        <div class="drawer-list" v-if="activeSourceFiles.length > 0">
-          <div
-            v-for="file in activeSourceFiles"
-            :key="file.id"
-            class="drawer-item"
-            :class="{ 'is-active': selectedFileId === file.id }"
-            @click="selectFile(file.id); closeUnpinnedDrawer()"
-          >
-            <div class="drawer-item-body">
-              <span class="drawer-item-name">{{ file.name }}<DocumentProcessingDot :source-id="file.id" /></span>
-              <span class="drawer-item-meta">{{ (file.fileSize / (1024 * 1024)).toFixed(1) }} MB</span>
-            </div>
-            <button
-              v-if="file.ingestionStatus === 'READY'"
-              class="drawer-item-note"
-              type="button"
-              :title="t(messages.materialNoteTooltip)"
-              :aria-label="t(messages.openMaterialNote)"
-              @click.stop="openFileAiNote(file.id)"
-            >
-              <IconNotes :size="14" :stroke-width="1.9" />
-            </button>
-            <button
-              class="drawer-item-delete"
-              type="button"
-              :disabled="deletingFileId === file.id"
-              :aria-label="t(messages.deleteNamedFile, { name: file.name })"
-              :title="t(messages.deleteFile)"
-              @click.stop="handleDeleteFile(file)"
-            >
-              <IconX :size="14" :stroke-width="2" />
-            </button>
-          </div>
-        </div>
-        <div class="drawer-empty" v-else>
-          <span>{{ t(messages.noFiles) }}</span>
-        </div>
-      </div>
-
-      <!-- Notes Mode -->
-      <div v-else-if="tier2Mode === 'notes'" class="drawer-content">
-        <div class="drawer-header">
-          <h3 class="drawer-title">{{ t(messages.notes) }}</h3>
-          <div class="drawer-header-actions">
-            <button
-              type="button"
-              class="drawer-pin-btn"
-              :class="{ 'is-pinned': drawerPinned }"
-              :title="drawerPinned ? t(messages.unpinDrawer) : t(messages.pinDrawer)"
-              :aria-label="drawerPinned ? t(messages.unpinDrawer) : t(messages.pinDrawer)"
-              @click="toggleDrawerPin"
-            >
-              <IconPin :size="14" :stroke-width="2" />
-            </button>
-            <button
-              type="button"
-              class="drawer-action"
-              :title="t(messages.createStandaloneNote)"
-              :aria-label="t(messages.createStandaloneNote)"
-              @click="createStandaloneNote"
-            >
-              <IconPlus :size="15" :stroke-width="2.4" />
-            </button>
-          </div>
-        </div>
-
-        <div class="notes-drawer-list">
-          <section class="note-drawer-section">
-            <div class="drawer-section-label">{{ t(messages.subjectOverview) }}</div>
-            <div
-              class="note-drawer-card"
-              :class="{
-                'is-active': centerView === 'note'
-                  && ((subjectAiNote && activeEditorNote?.id === subjectAiNote.id)
-                    || (!activeEditorNote && noteScopeContext?.kind === 'subject')),
-              }"
-              @click="openSubjectAiNote"
-            >
-              <div class="note-drawer-card-main">
-                <div class="note-drawer-card-title">
-                  {{ subjectAiNote?.title || t(messages.subjectOverviewNoteTitle, { name: activeSubject?.name || t(messages.thisSubject) }) }}
-                </div>
-                <div class="note-drawer-card-meta">
-                  <span v-if="subjectOverviewGenerating" class="note-drawer-badge is-generating">{{ t(messages.noteStatusGenerating) }}</span>
-                  <span v-else-if="subjectAiNote && noteStore.pendingAiUpdates[subjectAiNote.id]" class="note-drawer-badge is-pending">{{ t(messages.noteStatusPendingUpdate) }}</span>
-                  <span v-else-if="subjectAiNote && isSubjectOverviewStale" class="note-drawer-badge is-stale">{{ t(messages.noteStatusStale) }}</span>
-                  <span v-else-if="subjectAiNote" class="note-drawer-badge is-ready">{{ t(messages.noteStatusReady) }}</span>
-                  <span v-else-if="subjectOverviewError" class="note-drawer-badge is-error">{{ t(messages.noteStatusFailed) }}</span>
-                  <span v-else class="note-drawer-badge">{{ t(messages.noteStatusNotGenerated) }}</span>
-                </div>
-              </div>
-            </div>
-          </section>
-
-          <section class="note-drawer-section">
-            <div class="drawer-section-label">{{ t(messages.myNotesCount, { count: drawerUserNotes.length }) }}</div>
-            <div v-if="drawerUserNotes.length === 0" class="note-drawer-empty">
-              {{ t(messages.emptyNotesHint) }}
-            </div>
-            <div
-              v-for="note in drawerUserNotes"
-              :key="note.id"
-              class="note-drawer-card"
-              :class="{ 'is-active': centerView === 'note' && activeEditorNote?.id === note.id }"
-              @click="openNoteInEditor(note.id)"
-            >
-              <div class="note-drawer-card-main">
-                <div class="note-drawer-card-title">{{ note.title }}</div>
-                <div class="note-drawer-card-meta">
-                  <span v-if="note.noteKind === 'FILE_AI'" class="note-drawer-badge is-ready">{{ t(messages.materialNote) }}</span>
-                  <span class="note-drawer-time">{{ timeAgo(note.updatedAt || note.createdAt || '') }}</span>
-                </div>
-              </div>
-              <button
-                v-if="note.noteKind === 'STANDALONE'"
-                type="button"
-                class="note-drawer-delete"
-                :title="t(messages.deleteNote)"
-                :aria-label="t(messages.deleteNote)"
-                @click.stop="handleDeleteNote(note.id)"
-              >
-                <IconTrash :size="13" :stroke-width="1.9" />
-              </button>
-            </div>
-          </section>
-        </div>
-      </div>
-    </aside>
 
     <!-- Splitter 1 -->
     <div class="resizer" v-show="tier2Open && drawerPinned" @mousedown="startResizeLeft"></div>
@@ -177,48 +40,22 @@
     <!-- ===== CENTER: Main Workspace ===== -->
     <main class="workspace-center">
       <!-- Micro Status Bar (Hidden in Note view so WorkspaceNoteEditor toolbar owns the unified header) -->
-      <header v-if="centerView !== 'note'" class="center-status-bar">
-        <div class="status-left">
-          <span v-if="centerView === 'preview' && selectedFile" class="status-file">
-            <IconFileText :size="14" :stroke-width="1.6" class="status-icon" /> {{ selectedFile.name }}
-          </span>
-          <span v-else-if="centerView === 'blocks'" class="status-file">
-            <IconNotes :size="14" :stroke-width="1.6" class="status-icon" /> {{ t(messages.blocksCount, { count: subjectBlocks.length }) }}
-          </span>
-          <span v-else-if="centerView === 'review'" class="status-file">{{ t(messages.reviewFor, { name: activeSubject?.name ?? '' }) }}</span>
-          <span v-else-if="centerView === 'stats'" class="status-file">{{ t(messages.statsFor, { name: activeSubject?.name ?? '' }) }}</span>
-          <span v-else class="status-file">{{ activeSubject?.name }}</span>
-        </div>
-        <div class="status-right">
-          <div v-if="centerView === 'preview' && selectedFile" class="preview-status-controls" :aria-label="t(messages.previewControls)">
-            <div class="preview-control-group preview-zoom-controls" :aria-label="t(messages.zoomControls)">
-              <button type="button" class="preview-status-button preview-status-button-icon" :title="t(messages.zoomOut)" @click="filePreviewRef?.zoomOut()">−</button>
-              <span class="preview-zoom-value" aria-live="polite">{{ previewZoomLabel }}</span>
-              <button type="button" class="preview-status-button preview-status-button-icon" :title="t(messages.zoomIn)" @click="filePreviewRef?.zoomIn()">＋</button>
-              <button type="button" class="preview-status-button preview-status-button-wide" :title="t(messages.resetZoom)" @click="filePreviewRef?.resetZoom()">{{ t(messages.reset) }}</button>
-              <button type="button" class="preview-status-button preview-status-button-wide" :title="t({ 'zh-CN': '适应宽度', en: 'Fit width', ja: '幅に合わせる' })" @click="filePreviewRef?.fitWidth()">{{ t({ 'zh-CN': '适宽', en: 'Fit W', ja: '幅' }) }}</button>
-              <button type="button" class="preview-status-button preview-status-button-wide" :title="t({ 'zh-CN': '适应整页', en: 'Fit page', ja: 'ページ全体' })" @click="filePreviewRef?.fitPage()">{{ t({ 'zh-CN': '整页', en: 'Fit P', ja: '全体' }) }}</button>
-            </div>
-            <div class="preview-control-group preview-rotation-controls" :aria-label="t(messages.rotationControls)">
-              <button type="button" class="preview-status-button preview-status-button-icon" :title="t(messages.rotateLeft)" :aria-label="t(messages.rotateLeft)" @click="filePreviewRef?.rotateLeft()">
-                <IconArrowBackUp :size="14" :stroke-width="1.9" aria-hidden="true" />
-              </button>
-              <span class="preview-rotation-value" aria-live="polite">{{ previewRotation }}°</span>
-              <button type="button" class="preview-status-button preview-status-button-icon" :title="t(messages.rotateRight)" :aria-label="t(messages.rotateRight)" @click="filePreviewRef?.rotateRight()">
-                <IconArrowForwardUp :size="14" :stroke-width="1.9" aria-hidden="true" />
-              </button>
-            </div>
-          </div>
-          <button
-            v-if="centerView === 'preview' && selectedFile && selectedFile.ingestionStatus === 'READY'"
-            type="button"
-            class="preview-status-button preview-status-button-wide"
-            :title="t(messages.openMaterialNoteWithOverview)"
-            @click="openFileAiNote(selectedFile.id)"
-          >{{ t(messages.materialNote) }}</button>
-          <span class="status-page" v-if="centerView === 'preview'">{{ t(messages.filePreview) }}</span>
-        </div>
-      </header>
+      <WorkspaceCenterHeader
+        :center-view="centerView"
+        :active-subject-name="activeSubject?.name ?? ''"
+        :subject-blocks-count="subjectBlocks.length"
+        :selected-file="selectedFile"
+        :preview-zoom-label="previewZoomLabel"
+        :preview-rotation="previewRotation"
+        @zoom-out="filePreviewRef?.zoomOut()"
+        @zoom-in="filePreviewRef?.zoomIn()"
+        @reset-zoom="filePreviewRef?.resetZoom()"
+        @fit-width="filePreviewRef?.fitWidth()"
+        @fit-page="filePreviewRef?.fitPage()"
+        @rotate-left="filePreviewRef?.rotateLeft()"
+        @rotate-right="filePreviewRef?.rotateRight()"
+        @open-file-ai-note="openFileAiNote"
+      />
 
       <!-- Center Content -->
       <div class="center-body">
@@ -268,225 +105,60 @@
             @resolve-conflict="handleResolveNoteConflict"
           />
 
-          <div
+          <WorkspaceFilePreviewPane
             v-else-if="centerView === 'preview' && selectedFile"
             :key="'preview-' + selectedFile.id"
-            ref="previewPaneWrapperRef"
-            class="preview-pane-wrapper"
-            @mouseup="updateSelectionPosition('preview')"
-            @keyup="updateSelectionPosition('preview')"
-            @scroll.passive="updateSelectionPosition('preview')"
-          >
-            <div v-if="selectedFile.ingestionStatus === 'FAILED'" class="file-processing-alert-banner">
-              <div class="file-processing-alert-text">
-                <span class="file-processing-alert-badge">{{ t(messages.processingFailed) }}</span>
-                <span class="file-processing-alert-msg">{{ selectedFile.safeErrorDetail || t(messages.processingIncomplete) }}</span>
-              </div>
-              <button
-                type="button"
-                class="file-processing-alert-btn"
-                :disabled="retryingSourceId === selectedFile.id"
-                @click="handleRetryFileProcessing(selectedFile.id)"
-              >
-                {{ retryingSourceId === selectedFile.id ? t(messages.retrying) : t(messages.retryProcessing) }}
-              </button>
-            </div>
+            :selected-file="selectedFile"
+            :retrying-source-id="retryingSourceId"
+            :preview-page="previewPage"
+            :preview-page-count="previewPageCount"
+            :preview-page-input="previewPageInput"
+            :bind-preview-pane-wrapper="setPreviewPaneWrapperRef"
+            :bind-file-preview="setFilePreviewRef"
+            @update-selection="updateSelectionPosition('preview')"
+            @retry-processing="handleRetryFileProcessing"
+            @preview-error="handlePreviewError"
+            @control-ready="previewControlsReady = $event"
+            @zoom-change="handlePreviewZoomChange"
+            @rotation-change="previewRotation = $event"
+            @page-change="handlePreviewPageChange"
+            @text-selected="handleTextSelected"
+            @prev-page="filePreviewRef?.prevPage()"
+            @next-page="filePreviewRef?.nextPage()"
+            @update:preview-page-input="previewPageInput = $event"
+            @commit-page-jump="commitWorkspacePageJump"
+          />
 
-            <FilePreview
-              ref="filePreviewRef"
-              :file="selectedFile"
-              :bare="true"
-              @preview-error="handlePreviewError"
-              @control-ready="previewControlsReady = $event"
-              @zoom-change="handlePreviewZoomChange"
-              @rotation-change="previewRotation = $event"
-              @page-change="handlePreviewPageChange"
-              @text-selected="handleTextSelected"
-            />
+          <WorkspaceBlocksPane
+            v-else-if="centerView === 'blocks'"
+            key="blocks-view"
+            :block-search-query="blockSearchQuery"
+            :filtered-blocks="filteredBlocks"
+            :selected-block-id="selectedBlock?.id ?? null"
+            :copied-block-id="copiedBlockId"
+            :block-review-state-by-id="blockReviewStateById"
+            :block-review-state-label="blockReviewStateLabel"
+            :has-conflict="(id) => Boolean(blockStore.knowledgeBlockConflicts[id])"
+            :has-pending-update="(id) => Boolean(blockStore.pendingKnowledgeBlockUpdates[id])"
+            @update:block-search-query="blockSearchQuery = $event"
+            @open-create-dialog="openCreateDialog"
+            @block-click="handleBlockClick"
+            @copy-block="handleCopyCardContent"
+            @delete-block="handleDeleteBlockCard"
+            @switch-to-files-drawer="tier2Mode = 'files'; tier2Open = true; centerView = 'overview'"
+          />
 
-            <footer class="preview-page-footer" :aria-label="t(messages.documentPages)">
-              <button type="button" class="preview-page-button" :disabled="previewPage <= 1" @click="filePreviewRef?.prevPage()">{{ t(messages.previousPage) }}</button>
-              <label class="preview-page-count">
-                <input
-                  v-model="previewPageInput"
-                  type="text"
-                  inputmode="numeric"
-                  class="preview-page-input"
-                  :aria-label="t(messages.documentPages)"
-                  @keydown.enter.prevent="commitWorkspacePageJump"
-                  @blur="commitWorkspacePageJump"
-                />
-                <span>/ {{ previewPageCount }}</span>
-              </label>
-              <button type="button" class="preview-page-button" :disabled="previewPage >= previewPageCount" @click="filePreviewRef?.nextPage()">{{ t(messages.nextPage) }}</button>
-            </footer>
-          </div>
-
-          <!-- Knowledge Blocks Grid -->
-          <div v-else-if="centerView === 'blocks'" key="blocks-view" class="blocks-workspace">
-            <div class="blocks-top-bar">
-              <div class="blocks-search-wrapper">
-                <IconSearch :size="14" :stroke-width="1.8" class="search-icon" />
-                <input
-                  v-model="blockSearchQuery"
-                  class="blocks-search-input"
-                  :placeholder="t(messages.searchBlocks)"
-                />
-                <button
-                  v-if="blockSearchQuery"
-                  class="search-clear-btn"
-                  :title="t(messages.clearSearch)"
-                  @click="blockSearchQuery = ''"
-                >
-                  <IconX :size="12" />
-                </button>
-              </div>
-
-              <div class="blocks-bar-actions">
-                <span class="blocks-count-badge">
-                  {{ t(messages.resultsCount, { count: filteredBlocks.length }) }}
-                </span>
-                <button class="blocks-add-btn" @click="openCreateDialog">
-                  <IconPlus :size="14" :stroke-width="2.2" class="blocks-add-icon" />
-                  <span>{{ t(messages.addBlock) }}</span>
-                </button>
-              </div>
-            </div>
-
-            <div class="blocks-grid" v-if="filteredBlocks.length > 0">
-              <div
-                v-for="block in filteredBlocks"
-                :key="block.id"
-                class="block-card"
-                :class="{ 'is-selected': selectedBlock?.id === block.id }"
-                role="button"
-                tabindex="0"
-                :aria-label="t(messages.viewNamedBlock, { name: block.title || t(messages.untitledBlock) })"
-                @click="handleBlockClick(block)"
-                @keydown.enter="handleBlockClick(block)"
-              >
-                <div class="block-card-header">
-                  <div class="block-title-row">
-                    <IconNotes :size="14" :stroke-width="1.8" class="block-title-badge-icon" />
-                    <h4 class="block-title" :title="block.title">{{ block.title || t(messages.untitledBlock) }}</h4>
-                    <span v-if="blockStore.knowledgeBlockConflicts[block.id]" class="block-time">{{ t(messages.updateNotSynced) }}</span>
-                    <span v-else-if="blockStore.pendingKnowledgeBlockUpdates[block.id]" class="block-time">{{ t(messages.pendingSync) }}</span>
-                  </div>
-                  <div class="block-card-hover-actions">
-                    <button
-                      type="button"
-                      class="card-action-btn"
-                      :class="{ 'is-copied': copiedBlockId === block.id }"
-                      :title="copiedBlockId === block.id ? t(messages.copied) : t(messages.copyBlock)"
-                      :aria-label="copiedBlockId === block.id ? t(messages.copied) : t(messages.copyBlock)"
-                      @click.stop="handleCopyCardContent(block)"
-                    >
-                      <IconCheck v-if="copiedBlockId === block.id" :size="13" :stroke-width="2.2" class="copy-success-icon" />
-                      <IconCopy v-else :size="13" :stroke-width="1.8" />
-                    </button>
-                    <button
-                      type="button"
-                      class="card-action-btn danger"
-                      :title="t(messages.deleteBlock)"
-                      :aria-label="t(messages.deleteBlock)"
-                      @click.stop="handleDeleteBlockCard(block.id, block.version)"
-                    >
-                      <IconTrash :size="13" :stroke-width="1.8" />
-                    </button>
-                  </div>
-                </div>
-
-                <div class="block-card-body">
-                  <div
-                    class="block-preview modal-markdown-body"
-                    v-if="block.content"
-                    v-html="renderMarkdown(block.content)"
-                  ></div>
-                  <p class="block-preview empty" v-else>{{ t(messages.noDetails) }}</p>
-                </div>
-
-                <div class="block-footer">
-                  <div class="block-source-wrapper" v-if="block.source" :title="t(messages.sourceName, { name: block.source })">
-                    <IconFileText :size="11.5" :stroke-width="1.6" />
-                    <span class="block-source-text">{{ block.source }}</span>
-                  </div>
-                  <span
-                    v-if="blockReviewStateById[block.id]"
-                    class="block-review-badge"
-                    :class="`is-${blockReviewStateById[block.id]}`"
-                  >
-                    {{ blockReviewStateLabel(blockReviewStateById[block.id]) }}
-                  </span>
-                  <div class="block-time-wrapper" :title="block.time">
-                    <IconHistory :size="11.5" :stroke-width="1.6" />
-                    <span>{{ timeAgo(block.time) }}</span>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <!-- Empty Knowledge Blocks Onboarding -->
-            <div class="onboarding-workspace blocks-empty-workspace" v-else>
-              <div class="onboarding-header" style="margin-bottom: 28px;">
-                <div class="empty-icon-halo">
-                  <IconNotes :size="36" :stroke-width="1.6" class="empty-halo-svg" />
-                </div>
-                <h3 style="font-size: 17px; font-weight: 750; color: var(--text-primary); letter-spacing: -0.015em; margin-bottom: 8px;">{{ t(messages.emptyKnowledge) }}</h3>
-                <p style="font-size: 13px; color: var(--text-muted); line-height: 1.6;">{{ t(messages.emptyKnowledgeHint) }}</p>
-              </div>
-              <div class="onboarding-grid" style="max-width: 640px; margin: 0 auto;">
-                <div class="onboarding-card" @click="openCreateDialog">
-                  <div class="onboarding-card-icon">
-                    <IconPlus :size="24" :stroke-width="2" />
-                  </div>
-                  <div class="onboarding-card-body">
-                    <h4>{{ t(messages.createBlock) }}</h4>
-                    <p>{{ t(messages.createBlockHint) }}</p>
-                    <button class="onboarding-card-btn">{{ t(messages.createManually) }}</button>
-                  </div>
-                </div>
-                <div class="onboarding-card" @click="tier2Mode = 'files'; tier2Open = true; centerView = 'overview'">
-                  <div class="onboarding-card-icon">
-                    <IconFileText :size="24" :stroke-width="2" />
-                  </div>
-                  <div class="onboarding-card-body">
-                    <h4>{{ t(messages.linkMaterials) }}</h4>
-                    <p>{{ t(messages.linkMaterialsHint) }}</p>
-                    <button class="onboarding-card-btn">{{ t(messages.viewMaterials) }}</button>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <!-- Default: Subject Onboarding Overview -->
-          <div v-else key="onboarding-view" class="onboarding-workspace">
-            <div class="onboarding-header">
-              <div class="onboarding-emoji">
-                <ElIcon :size="60">
-                  <component :is="getSubjectIconComponent(activeSubject?.icon)" />
-                </ElIcon>
-              </div>
-              <h2 class="onboarding-title">{{ t(messages.workspaceWelcome, { name: activeSubject?.name ?? '' }) }}</h2>
-              <p class="onboarding-subtitle">{{ activeSubject?.description || t(messages.workspaceDescription) }}</p>
-            </div>
-
-            <div
-              class="onboarding-drag-capsule"
-              :class="{ 'is-dragover': isOnboardingDragOver }"
-              role="button"
-              tabindex="0"
-              @click="openRegisterModal"
-              @keydown.enter.prevent="openRegisterModal"
-              @keydown.space.prevent="openRegisterModal"
-              @dragover.prevent="isOnboardingDragOver = true"
-              @dragleave.prevent="isOnboardingDragOver = false"
-              @drop.prevent="handleOnboardingFileDrop"
-            >
-              <IconUpload :size="16" :stroke-width="2" />
-              <span>{{ t(messages.dropMaterials) }}</span>
-            </div>
-          </div>
+          <WorkspaceOnboardingView
+            v-else
+            key="onboarding-view"
+            :subject-name="activeSubject?.name ?? ''"
+            :subject-description="activeSubject?.description"
+            :subject-icon="activeSubject?.icon"
+            :is-onboarding-drag-over="isOnboardingDragOver"
+            @open-register-modal="openRegisterModal"
+            @update:is-onboarding-drag-over="isOnboardingDragOver = $event"
+            @drop-files="handleOnboardingFileDrop"
+          />
         </Transition>
 
         <!-- Collapse Right Button -->
@@ -986,40 +658,15 @@
       @save="saveKnowledgeBlock"
     />
 
-    <Teleport to="body">
-      <Transition name="selection-bubble-pop">
-        <div
-          v-if="selectedText && selectionPosition"
-          class="selection-actions floating-selection-bubble"
-          :style="{
-            top: `${selectionPosition.top}px`,
-            left: `${selectionPosition.left}px`,
-            transform: selectionPosition.showBelow ? 'translate(-50%, 0)' : 'translate(-50%, -100%)',
-          }"
-          role="toolbar"
-          :aria-label="t(messages.selectionActions)"
-          @mousedown.stop.prevent
-        >
-          <span class="selection-summary">{{ t(messages.selectionLength, { count: selectedText.length }) }}</span>
-          <span class="selection-divider" aria-hidden="true"></span>
-          <button type="button" class="selection-btn action-quote" @click="addSelectionToChat">
-            <IconMessageCircle :size="13" :stroke-width="2" />
-            <span>{{ t(selectionScope === 'chat' ? messages.addToNextQuestion : messages.addToQuestion) }}</span>
-          </button>
-          <button type="button" class="selection-btn action-save" @click="saveSelection">
-            <IconNotes :size="13" :stroke-width="2" />
-            <span>{{ t(messages.saveAsBlock) }}</span>
-          </button>
-          <button type="button" class="selection-btn action-task" @click="createTaskFromSelection">
-            <IconCalendarPlus :size="13" :stroke-width="2" />
-            <span>{{ t(messages.createTaskAction) }}</span>
-          </button>
-          <button type="button" class="selection-dismiss" :aria-label="t(messages.clearSelection)" :title="t(messages.clearSelection)" @click="clearSelection">
-            <IconX :size="13" />
-          </button>
-        </div>
-      </Transition>
-    </Teleport>
+    <WorkspaceSelectionBubble
+      :selected-text="selectedText"
+      :selection-position="selectionPosition"
+      :selection-scope="selectionScope"
+      @add-to-chat="addSelectionToChat"
+      @save-selection="saveSelection"
+      @create-task="createTaskFromSelection"
+      @clear="clearSelection"
+    />
 
     <!-- Register File Modal -->
     <FileRegisterDialog
@@ -1075,26 +722,19 @@ import { useRoute, useRouter } from 'vue-router'
 import { locale, t, type Message } from '@/i18n'
 import { messages } from './workspaceMessages'
 import { storeToRefs } from 'pinia'
-import { renderMarkdown } from '@/utils/markdown'
-import { ElIcon, ElNotification, ElMessage, ElMessageBox } from 'element-plus'
+import { ElNotification, ElMessage, ElMessageBox } from 'element-plus'
 import {
   IconFileText,
   IconX,
-  IconArrowBackUp,
-  IconArrowForwardUp,
   IconChevronLeft,
   IconChevronRight,
   IconChevronDown,
-  IconPin,
-  IconSearch,
-  IconUpload,
   IconRotate,
   IconArrowUp,
   IconPlus,
   IconNotes,
   IconBooks,
   IconFiles,
-  IconMessageCircle,
   IconCheck,
   IconTrash,
   IconHistory,
@@ -1114,7 +754,6 @@ import ChatProcessArea from '@/components/chat/ChatProcessArea.vue'
 import type { ChatProcessTimelineItem, ChatToolActivity } from '@/services/aiStreamReducer'
 import { canFinishStreamSettling } from '@/utils/chatProcessFormat'
 import { evaluatePcScrollEvent, isPcNearBottom, shouldPcAutoScroll } from '@/utils/chatSmartScroll'
-import DocumentProcessingDot from '@/components/documentProcessing/DocumentProcessingDot.vue'
 import DocumentNotReadyDialog from '@/components/documentProcessing/DocumentNotReadyDialog.vue'
 import KnowledgeBlockEditor from '@/components/knowledge/KnowledgeBlockEditor.vue'
 import WorkspaceKnowledgeBlockDialog from '@/components/knowledge/WorkspaceKnowledgeBlockDialog.vue'
@@ -1126,7 +765,6 @@ import TaskCreateDialog from '@/components/task/TaskCreateDialog.vue'
 import { useKnowledgeStore } from '@/store/useKnowledgeStore'
 import { useAuthStore } from '@/store/useAuthStore'
 import { useSubjectStore } from '@/store/useSubjectStore'
-import { useTaskStore } from '@/store/useTaskStore'
 import { useAssetStore } from '@/store/useAssetStore'
 import { useSourceStore } from '@/store/useSourceStore'
 import { useChatStore, type ChatSession } from '@/store/useChatStore'
@@ -1154,11 +792,20 @@ import { subscribeProjectionChange } from '@/services/localProjectionEvents'
 import { autoSyncEnabled } from '@/services/desktopPreferences'
 import type { FileOverviewRecord, OverviewOperationHandle, OverviewRegenerationResult, SubjectOverviewRecord } from '@/types/overview'
 import type { KnowledgeBlockModel, SourceFileModel } from '@/services/domainMappers'
-import { getSubjectIconComponent } from '@/utils/subjectIcon'
 import { hasOpenModals, hasVisibleExternalOverlay } from '@/components/modal/modalManager'
 import { uploadAndRegisterFileSource } from '@/composables/useFileRegistration'
 import { SUPPORTED_UPLOAD_EXTENSIONS, validateUploadFile } from '@/utils/filePreview'
 import { recordRecentFileVisit, recordRecentSubjectVisit } from '@/services/recentLearningTracker'
+import { timeAgo } from './workspaceTime'
+import { useWorkspacePaneResize } from './useWorkspacePaneResize'
+import { useWorkspaceTaskCreation } from './useWorkspaceTaskCreation'
+import { useWorkspaceSelection } from './useWorkspaceSelection'
+import WorkspaceTier2Drawer from './components/WorkspaceTier2Drawer.vue'
+import WorkspaceCenterHeader from './components/WorkspaceCenterHeader.vue'
+import WorkspaceFilePreviewPane from './components/WorkspaceFilePreviewPane.vue'
+import WorkspaceBlocksPane from './components/WorkspaceBlocksPane.vue'
+import WorkspaceOnboardingView from './components/WorkspaceOnboardingView.vue'
+import WorkspaceSelectionBubble from './components/WorkspaceSelectionBubble.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -1182,7 +829,6 @@ const {
   streamingProcessTimeline: storedStreamingProcessTimeline,
   pendingMessage: storedPendingMessage,
 } = storeToRefs(chatStore)
-const taskStore = useTaskStore()
 const noteStore = useNoteStore()
 const reviewStore = useReviewStore()
 const workspaceNavStore = useWorkspaceNavStore()
@@ -1204,16 +850,6 @@ const currentLearningScope = () => (
     ? { userId: authStore.user.id, serverDeviceId: authStore.serverDeviceId }
     : null
 )
-const timeAgo = (iso: string) => {
-  if (!iso) return ''
-  const m = Math.floor((Date.now() - new Date(iso).getTime()) / 60000)
-  if (m < 1) return t(messages.justNow)
-  const formatter = new Intl.RelativeTimeFormat(locale.value, { style: 'short' })
-  if (m < 60) return formatter.format(-m, 'minute')
-  const h = Math.floor(m / 60)
-  if (h < 24) return formatter.format(-h, 'hour')
-  return Number.isFinite(h) ? formatter.format(-Math.floor(h / 24), 'day') : ''
-}
 
 // ===== Tier-1 / Tier-2 State =====
 const tier2Open = ref(false)
@@ -1313,71 +949,46 @@ const toggleTier2 = (mode: 'files' | 'notes') => {
 const toggleTier2Panel = () => { tier2Open.value = !tier2Open.value }
 
 // ===== Left Resizer =====
-const tier2Width = ref(25)
-const rightWidth = ref(25)
-const isResizing = ref(false)
-let activeResizeCleanup: (() => void) | null = null
-
-const stopActiveResize = () => {
-  activeResizeCleanup?.()
-}
-
-const beginPaneResize = (e: MouseEvent, onDrag: (deltaPercent: number) => void) => {
-  e.preventDefault()
-  stopActiveResize()
-  const containerEl = document.querySelector('.workspace-container')
-  const containerWidth = containerEl ? containerEl.getBoundingClientRect().width : window.innerWidth
-  if (containerWidth <= 0) return
-  isResizing.value = true
-  const startX = e.clientX
-  const onMove = (ev: MouseEvent) => {
-    const deltaPercent = ((ev.clientX - startX) / containerWidth) * 100
-    onDrag(deltaPercent)
-  }
-  const cleanup = () => {
-    if (activeResizeCleanup === cleanup) {
-      activeResizeCleanup = null
-    }
-    isResizing.value = false
-    document.removeEventListener('mousemove', onMove)
-    document.removeEventListener('mouseup', cleanup)
-    window.removeEventListener('blur', cleanup)
-    document.body.style.cursor = ''
-    document.body.style.userSelect = ''
-  }
-  activeResizeCleanup = cleanup
-  document.body.style.cursor = 'col-resize'
-  document.body.style.userSelect = 'none'
-  document.addEventListener('mousemove', onMove)
-  document.addEventListener('mouseup', cleanup)
-  window.addEventListener('blur', cleanup)
-}
-
-const startResizeLeft = (e: MouseEvent) => {
-  const startW = tier2Width.value
-  beginPaneResize(e, (deltaPercent) => {
-    tier2Width.value = Math.max(15, Math.min(45, startW + deltaPercent))
-  })
-}
-
-const startResizeRight = (e: MouseEvent) => {
-  const startW = rightWidth.value
-  beginPaneResize(e, (deltaPercent) => {
-    rightWidth.value = Math.max(15, Math.min(45, startW - deltaPercent))
-  })
-}
+const {
+  tier2Width,
+  rightWidth,
+  isResizing,
+  stopActiveResize,
+  startResizeLeft,
+  startResizeRight,
+} = useWorkspacePaneResize()
 
 // ===== File summary =====
 const selectedFileId = ref<string | null>(null)
-const selectedText = ref('')
 const quotedSelection = ref('')
 const previewPaneWrapperRef = ref<HTMLElement | null>(null)
-const selectionScope = ref<'preview' | 'chat' | null>(null)
-const selectionPosition = ref<{ top: number; left: number; showBelow: boolean } | null>(null)
 const showNotReadyDialog = ref(false)
 const showKnowledgeEditor = ref(false)
 const retryingSourceId = ref<string | null>(null)
 const filePreviewRef = ref<InstanceType<typeof FilePreview> | null>(null)
+const setPreviewPaneWrapperRef = (el: HTMLElement | null) => {
+  previewPaneWrapperRef.value = el
+}
+const setFilePreviewRef = (inst: InstanceType<typeof FilePreview> | null) => {
+  filePreviewRef.value = inst
+}
+const {
+  selectedText,
+  selectionScope,
+  selectionPosition,
+  updateSelectionPosition,
+  handleTextSelected,
+  clearSelection,
+  addSelectionToChat,
+  saveSelection,
+  handleDocSelectionChange,
+} = useWorkspaceSelection({
+  previewPaneWrapperRef,
+  getChatScrollEl: () => chatScrollRef.value,
+  getChatInputEl: () => chatInputRef.value,
+  quotedSelection,
+  showKnowledgeEditor,
+})
 const previewPage = ref(1)
 const previewPageCount = ref(1)
 const previewPageInput = ref('1')
@@ -2661,72 +2272,21 @@ const handleRegisterFile = async (data: { file: File; name: string; subjectId: s
 
 
 // ===== Task Creation =====
-const showTaskModal = ref(false)
-const isSavingTask = ref(false)
-const taskDraftTitle = ref('')
-const taskDraftDesc = ref('')
-
-const summarizeTaskTitle = (raw: string, fallback = '跟进学习任务') => {
-  const firstLine = raw
-    .split(/\r?\n/)
-    .map((line) => line.replace(/^[#>*\-\d.\s`]+/, '').trim())
-    .find(Boolean)
-  if (!firstLine) return fallback
-  return firstLine.length > 48 ? `${firstLine.slice(0, 48).trimEnd()}…` : firstLine
-}
-
-const openTaskModalWithDraft = (title: string, desc = '') => {
-  taskDraftTitle.value = title.trim().slice(0, 80)
-  taskDraftDesc.value = desc.trim().slice(0, 500)
-  showTaskModal.value = true
-}
-
-const createTaskFromSelection = () => {
-  const clean = selectedText.value.trim()
-  if (!clean) return
-  selectedText.value = ''
-  selectionPosition.value = null
-  openTaskModalWithDraft(summarizeTaskTitle(clean, '选中内容学习任务'), clean.slice(0, 400))
-}
-
-const createTaskFromAssistantReply = (content: string) => {
-  const clean = content.trim()
-  if (!clean) return
-  openTaskModalWithDraft(summarizeTaskTitle(clean, 'AI 对话学习任务'), clean.slice(0, 400))
-}
-
-const handleAddTask = async (taskData: { name: string; duration: number; due?: string; dueAt?: string; desc?: string }) => {
-  if (isSavingTask.value || !taskData.name.trim() || !activeSubject.value) return
-  const s = activeSubject.value
-  const targetSubjectId = s.id
-  const loginGeneration = authStore.loginGeneration
-  const description = taskData.desc?.trim() || taskDraftDesc.value.trim() || '从学科工作区'
-  isSavingTask.value = true
-  try {
-    await taskStore.addTask({
-      title: taskData.name.trim(),
-      subject: s.name,
-      description,
-      durationMinutes: taskData.duration,
-      status: 'pending',
-      subjectId: s.id,
-      dueAt: taskData.dueAt,
-    })
-    if (!isComponentMounted || subjectId.value !== targetSubjectId || authStore.loginGeneration !== loginGeneration) return
-    showTaskModal.value = false
-    taskDraftTitle.value = ''
-    taskDraftDesc.value = ''
-    ElNotification({ title: '已生成', type: 'success', position: 'top-right' })
-  } catch (error) {
-    if (error instanceof SyncScopeChangedError
-      || !isComponentMounted || subjectId.value !== targetSubjectId || authStore.loginGeneration !== loginGeneration) {
-      return
-    }
-    ElMessage.error(error instanceof Error ? error.message : '创建任务失败，请重试')
-  } finally {
-    isSavingTask.value = false
-  }
-}
+const {
+  showTaskModal,
+  isSavingTask,
+  taskDraftTitle,
+  taskDraftDesc,
+  createTaskFromSelection,
+  createTaskFromAssistantReply,
+  handleAddTask,
+} = useWorkspaceTaskCreation({
+  subjectId,
+  activeSubject,
+  selectedText,
+  selectionPosition,
+  getIsComponentMounted: () => isComponentMounted,
+})
 
 // ===== Block CRUD =====
 const blockDialogVisible = ref(false)
@@ -4300,87 +3860,9 @@ const handleCitationClick = (cite: ChatCitationView) => {
   void selectFile(match.id)
 }
 
-const updateSelectionPosition = (scope: 'preview' | 'chat') => {
-  nextTick(() => {
-    const selection = typeof window !== 'undefined' ? window.getSelection() : null
-    if (!selection || selection.rangeCount === 0 || selection.isCollapsed) {
-      if (!showKnowledgeEditor.value) {
-        selectedText.value = ''
-        selectionScope.value = null
-        selectionPosition.value = null
-      }
-      return
-    }
-    const text = selection.toString().trim().slice(0, 4000)
-    if (!text) {
-      if (!showKnowledgeEditor.value) {
-        selectedText.value = ''
-        selectionScope.value = null
-        selectionPosition.value = null
-      }
-      return
-    }
-    const range = selection.getRangeAt(0)
-    const anchor = range.commonAncestorContainer
-    const anchorElement = anchor.nodeType === Node.ELEMENT_NODE ? anchor as Element : anchor.parentElement
-    const chatSelection = anchorElement?.closest('.chat-message-text-selection')
-    const wrapper = scope === 'chat' ? chatScrollRef.value : previewPaneWrapperRef.value
-    if (!wrapper || (scope === 'chat' && !chatSelection) || (scope === 'preview' && chatSelection)) {
-      selectionScope.value = null
-      selectionPosition.value = null
-      return
-    }
-    const rangeRect = range.getBoundingClientRect()
-    if (!rangeRect || (rangeRect.width === 0 && rangeRect.height === 0)) {
-      selectionPosition.value = null
-      return
-    }
-    selectedText.value = text
-    selectionScope.value = scope
-    const showBelow = rangeRect.top < 56
-    const top = showBelow
-      ? Math.min(rangeRect.bottom + 8, window.innerHeight - 44)
-      : Math.max(8, rangeRect.top - 8)
-    const clampedLeft = Math.max(140, Math.min(rangeRect.left + rangeRect.width / 2, window.innerWidth - 140))
-
-    selectionPosition.value = {
-      top,
-      left: clampedLeft,
-      showBelow,
-    }
-  })
-}
-
-const handleTextSelected = (text: string) => {
-  selectedText.value = text.slice(0, 4000)
-  updateSelectionPosition('preview')
-}
-
-const clearSelection = () => {
-  selectedText.value = ''
-  selectionScope.value = null
-  selectionPosition.value = null
-  if (typeof window !== 'undefined') {
-    window.getSelection()?.removeAllRanges()
-  }
-}
-
-const addSelectionToChat = () => {
-  if (!selectedText.value) return
-  quotedSelection.value = [quotedSelection.value, selectedText.value].filter(Boolean).join('\n\n').slice(0, 4000)
-  clearSelection()
-  nextTick(() => {
-    chatInputRef.value?.focus()
-  })
-}
-
 const goToProcessingCenter = () => {
   showNotReadyDialog.value = false
   router.push('/asset')
-}
-const saveSelection = () => {
-  selectionPosition.value = null
-  showKnowledgeEditor.value = true
 }
 const saveKnowledgeBlock = async (value: { title: string; content: string }) => {
   if (!showKnowledgeEditor.value || !activeSubject.value) return
@@ -4504,17 +3986,6 @@ const stopProcessingRefresh = () => {
     processingRefreshTimer = null
   }
   processingRefreshInFlight = false
-}
-
-const handleDocSelectionChange = () => {
-  const selection = typeof window !== 'undefined' ? window.getSelection() : null
-  if (!selection || selection.rangeCount === 0 || selection.isCollapsed) {
-    if (!showKnowledgeEditor.value) {
-      selectedText.value = ''
-      selectionScope.value = null
-      selectionPosition.value = null
-    }
-  }
 }
 
 const routeSubject = computed(() => subjectStore.subjects.find((item) => item.id === subjectId.value) ?? null)
@@ -4999,61 +4470,6 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
-/* ===== File Processing Alert Banner ===== */
-.file-processing-alert-banner {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 8px 16px;
-  margin: 10px 16px 0 16px;
-  border-radius: 8px;
-  background: rgba(216, 92, 92, 0.08);
-  border: 1px solid rgba(216, 92, 92, 0.22);
-  color: var(--text-primary);
-  font-size: 12px;
-  flex-shrink: 0;
-}
-.file-processing-alert-text {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-.file-processing-alert-badge {
-  padding: 2px 6px;
-  border-radius: 4px;
-  background: rgba(216, 92, 92, 0.16);
-  color: #c0392b;
-  font-size: 11px;
-  font-weight: 600;
-  flex-shrink: 0;
-}
-.file-processing-alert-msg {
-  color: var(--text-secondary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.file-processing-alert-btn {
-  padding: 4px 10px;
-  border-radius: 6px;
-  border: 1px solid rgba(216, 92, 92, 0.35);
-  background: transparent;
-  color: #c0392b;
-  cursor: pointer;
-  font-size: 12px;
-  white-space: nowrap;
-  transition: all 0.2s ease;
-}
-.file-processing-alert-btn:hover:not(:disabled) {
-  background: rgba(216, 92, 92, 0.12);
-}
-.file-processing-alert-btn:disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
-}
-
 /* ===== Root & Themes Overrides ===== */
 .workspace-container {
   position: relative;
@@ -5113,494 +4529,6 @@ html.dark .workspace-container {
   --color-primary-glow: rgba(139, 154, 110, 0.28);
   --accent-gradient: linear-gradient(135deg, #8E9F70 0%, #768758 100%);
   --workspace-card-shadow: var(--card-shadow-minimal);
-}
-
-/* ===== Tier-2 Backdrop & Floating/Pinned Drawer ===== */
-.tier2-backdrop {
-  position: absolute;
-  inset: 0;
-  z-index: 24;
-  background: rgba(24, 24, 22, 0.16);
-  backdrop-filter: blur(2px);
-}
-
-.tier2-hover-bridge {
-  position: absolute;
-  top: 16px;
-  left: 0;
-  bottom: 20px;
-  width: 24px;
-  z-index: 29;
-  background: transparent;
-}
-
-.tier2-drawer {
-  height: 100%;
-  flex-shrink: 0;
-  display: flex;
-  flex-direction: column;
-  background: var(--surface-card);
-  border-radius: 16px;
-  border: 1px solid var(--card-border-subtle);
-  box-shadow: var(--card-shadow-minimal);
-  overflow: hidden;
-  transition: width 0.26s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.22s ease, transform 0.22s ease, border-width 0.22s ease;
-  box-sizing: border-box;
-}
-
-.tier2-drawer:not(.is-pinned) {
-  position: absolute;
-  top: 16px;
-  left: 20px;
-  bottom: 20px;
-  height: auto;
-  width: 320px;
-  max-width: calc(100% - 40px);
-  z-index: 30;
-  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.09), 0 2px 8px rgba(0, 0, 0, 0.04);
-}
-
-.tier2-drawer:not(.is-pinned):not(.is-open) {
-  transform: translateX(-16px);
-  opacity: 0;
-  pointer-events: none;
-  border-width: 0;
-}
-
-.tier2-drawer.is-pinned:not(.is-open) {
-  width: 0 !important;
-  opacity: 0;
-  border-width: 0;
-  pointer-events: none;
-}
-
-html.dark .tier2-drawer {
-  background: var(--surface-card);
-  border-color: var(--card-border-subtle);
-}
-
-html.dark .tier2-drawer:not(.is-pinned) {
-  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.45);
-}
-
-.drawer-header-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.drawer-pin-btn {
-  width: 28px;
-  height: 28px;
-  border: 1px solid var(--border-subtle, rgba(0, 0, 0, 0.08));
-  border-radius: 50%;
-  background: transparent;
-  color: var(--text-muted);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  transition: all 0.16s ease;
-}
-
-.drawer-pin-btn:hover {
-  color: var(--text-primary);
-  border-color: var(--border-default);
-}
-
-.drawer-pin-btn.is-pinned {
-  background: var(--color-primary-light);
-  border-color: rgba(139, 154, 110, 0.4);
-  color: var(--color-primary-accent);
-}
-
-.notes-drawer-list {
-  flex: 1;
-  overflow-y: auto;
-  padding: 0 14px 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  scrollbar-width: none;
-}
-
-.notes-drawer-list::-webkit-scrollbar {
-  display: none;
-}
-
-.note-drawer-section {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.drawer-section-label {
-  font-size: 11px;
-  font-weight: 700;
-  color: var(--text-muted);
-  padding: 4px 4px 2px;
-  letter-spacing: 0.02em;
-}
-
-.note-drawer-card {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 9px 10px;
-  border-radius: 10px;
-  border: 1px solid transparent;
-  background: var(--surface-subtle);
-  cursor: pointer;
-  transition: all 0.15s ease;
-}
-
-.note-drawer-card:hover {
-  border-color: var(--card-border-subtle);
-  background: #EFEDE8;
-}
-
-.note-drawer-card.is-active {
-  border-color: rgba(107, 123, 92, 0.35);
-  background: var(--color-primary-light);
-}
-
-html.dark .note-drawer-card {
-  background: var(--surface-subtle);
-}
-
-html.dark .note-drawer-card:hover {
-  background: rgba(255, 255, 255, 0.08);
-}
-
-html.dark .note-drawer-card.is-active {
-  background: var(--color-primary-light);
-}
-
-.note-drawer-card-main {
-  min-width: 0;
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.note-drawer-card-title {
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--text-primary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.note-drawer-card-meta {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.note-drawer-badge {
-  font-size: 10.5px;
-  padding: 1px 6px;
-  border-radius: 999px;
-  background: rgba(120, 120, 114, 0.12);
-  color: var(--text-muted);
-}
-
-.note-drawer-badge.is-ready {
-  background: rgba(139, 154, 110, 0.18);
-  color: var(--color-primary-accent);
-}
-
-.note-drawer-badge.is-pending,
-.note-drawer-badge.is-stale {
-  background: rgba(200, 155, 109, 0.18);
-  color: #a66f34;
-}
-
-.note-drawer-badge.is-generating {
-  background: rgba(139, 154, 110, 0.22);
-  color: var(--color-primary-accent);
-}
-
-.note-drawer-badge.is-error {
-  background: rgba(208, 92, 92, 0.14);
-  color: #b44343;
-}
-
-.note-drawer-time {
-  font-size: 11px;
-  color: var(--text-muted);
-}
-
-.note-drawer-delete {
-  flex-shrink: 0;
-  width: 24px;
-  height: 24px;
-  border: none;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--text-muted);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-}
-
-.note-drawer-delete:hover {
-  background: rgba(208, 92, 92, 0.14);
-  color: #c24b4b;
-}
-
-.note-drawer-empty {
-  padding: 12px 10px;
-  border-radius: 10px;
-  border: 1px dashed var(--border-subtle);
-  font-size: 12px;
-  color: var(--text-muted);
-  text-align: center;
-}
-
-.drawer-content { display: flex; flex-direction: column; height: 100%; overflow: hidden; }
-
-.drawer-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: calc(20px - var(--card-padding-reduction)) calc(18px - var(--card-padding-reduction)) calc(14px - var(--card-padding-reduction));
-  flex-shrink: 0;
-}
-
-.drawer-title {
-  font-size: calc(13.5px + var(--ui-font-size-adjustment));
-  font-weight: 750;
-  color: var(--text-primary, #1C1C1A);
-  margin: 0;
-  letter-spacing: -0.01em;
-}
-
-html.dark .drawer-title {
-  color: var(--text-primary, #e6dfd8);
-}
-
-.drawer-action {
-  width: 28px;
-  height: 28px;
-  border: 0;
-  border-radius: 50%;
-  background: var(--accent-gradient);
-  color: #ffffff;
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0;
-  box-shadow: 0 2px 8px rgba(139, 154, 110, 0.35);
-  transition: transform 0.24s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.24s ease, opacity 0.2s ease;
-}
-
-.drawer-action:hover {
-  transform: rotate(90deg) scale(1.08);
-  box-shadow: 0 4px 14px rgba(139, 154, 110, 0.5);
-  opacity: 0.95;
-}
-
-.drawer-action:active {
-  transform: scale(0.92);
-  box-shadow: 0 1px 3px rgba(139, 154, 110, 0.25);
-}
-
-html.dark .drawer-action {
-  background: var(--accent-gradient);
-  color: #ffffff;
-  box-shadow: 0 2px 8px rgba(139, 154, 110, 0.4);
-}
-
-.drawer-list {
-  flex: 1;
-  overflow-y: auto;
-  padding: 0 12px 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  scrollbar-width: none;
-  -ms-overflow-style: none;
-}
-.drawer-list::-webkit-scrollbar {
-  display: none;
-}
-
-.drawer-item {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 10px 14px;
-  border-radius: 12px;
-  cursor: pointer;
-  transition: background-color 0.16s ease, color 0.16s ease;
-  position: relative;
-  user-select: none;
-  background: transparent;
-}
-
-.drawer-item:hover {
-  background: var(--surface-subtle);
-}
-
-html.dark .drawer-item:hover {
-  background: rgba(255, 255, 255, 0.06);
-}
-
-.drawer-item.is-active {
-  background: var(--color-primary-light);
-  font-weight: 600;
-  color: var(--accent-text-emphasis);
-  box-shadow: none;
-}
-
-.drawer-item.is-active::before {
-  content: '';
-  position: absolute;
-  left: 0;
-  top: 9px;
-  bottom: 9px;
-  width: 3px;
-  background: var(--color-primary-accent);
-  border-radius: 1.5px;
-}
-
-.drawer-item-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.drawer-item-name { font-size: calc(13.5px + var(--ui-font-size-adjustment)); color: var(--text-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: flex; align-items: center; }
-.drawer-item-meta { font-size: calc(12px + var(--ui-font-size-adjustment)); color: var(--text-muted); font-feature-settings: "tnum"; }
-
-.drawer-item-note,
-.drawer-item-delete {
-  display: flex;
-  flex: none;
-  width: 24px;
-  height: 24px;
-  align-items: center;
-  justify-content: center;
-  padding: 0;
-  border: 0;
-  border-radius: 6px;
-  color: var(--text-muted);
-  background: transparent;
-  cursor: pointer;
-  opacity: 0;
-  transition: opacity var(--transition-fast), background var(--transition-fast), color var(--transition-fast);
-}
-
-.selection-actions.floating-selection-bubble {
-  position: fixed;
-  z-index: 100;
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  padding: 6px 10px;
-  border: 0.5px solid rgba(139, 154, 110, 0.28);
-  border-radius: var(--radius-full, 9999px);
-  background: var(--color-bg-primary, #FFFFFF);
-  box-shadow: 0 12px 32px -4px rgba(0, 0, 0, 0.12), 0 4px 12px rgba(139, 154, 110, 0.18);
-  backdrop-filter: blur(14px) saturate(180%);
-  user-select: none;
-  white-space: nowrap;
-  pointer-events: auto;
-  transition: opacity 0.18s cubic-bezier(0.16, 1, 0.3, 1);
-  animation: bubble-spring-pop 0.24s cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-@keyframes bubble-spring-pop {
-  from { opacity: 0; transform: scale(0.92) translateY(6px); }
-  to { opacity: 1; transform: scale(1) translateY(0); }
-}
-
-html.dark .selection-actions.floating-selection-bubble {
-  background: #1C1E1B;
-  border-color: rgba(163, 177, 155, 0.3);
-  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55), 0 4px 12px rgba(163, 177, 155, 0.15);
-}
-
-.selection-actions .selection-summary {
-  color: var(--text-muted);
-  font-size: 12px;
-  font-weight: 550;
-  padding: 0 4px 0 4px;
-  font-feature-settings: "tnum";
-}
-
-.selection-actions .selection-divider {
-  width: 1px;
-  height: 14px;
-  background: rgba(139, 154, 110, 0.2);
-}
-
-html.dark .selection-actions .selection-divider {
-  background: color-mix(in srgb, var(--color-primary-accent, #8B9A6E) 8%, rgba(0, 0, 0, 0.03));
-  color: var(--text-secondary);
-}
-
-.selection-actions .selection-btn {
-  border: none;
-  border-radius: var(--radius-full, 9999px);
-  padding: 5px 12px;
-  background: rgba(139, 154, 110, 0.12);
-  color: var(--text-primary);
-  cursor: pointer;
-  font-size: 12px;
-  font-weight: 600;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-.selection-actions .selection-btn:hover {
-  background: var(--color-primary-accent, #8B9A6E);
-  color: #FFFFFF;
-  transform: translateY(-0.5px);
-  box-shadow: 0 2px 8px rgba(139, 154, 110, 0.35);
-}
-
-.selection-actions .selection-btn:active {
-  transform: scale(0.95);
-}
-
-.selection-actions .selection-dismiss {
-  border: none;
-  border-radius: 50%;
-  width: 22px;
-  height: 22px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: transparent;
-  color: var(--text-muted);
-  cursor: pointer;
-  padding: 0;
-  transition: all 0.18s cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-.selection-actions .selection-dismiss:hover {
-  background: rgba(0, 0, 0, 0.05);
-  color: var(--text-primary);
-  transform: scale(1.1);
-}
-
-html.dark .selection-actions .selection-dismiss:hover {
-  background: color-mix(in srgb, var(--color-primary-accent, #8B9A6E) 8%, rgba(0, 0, 0, 0.03));
-  color: var(--text-secondary);
-}
-
-.selection-bubble-pop-enter-active,
-.selection-bubble-pop-leave-active {
-  transition: opacity 0.18s cubic-bezier(0.16, 1, 0.3, 1), transform 0.18s cubic-bezier(0.16, 1, 0.3, 1);
-}
-.selection-bubble-pop-enter-from,
-.selection-bubble-pop-leave-to {
-  opacity: 0;
-  transform: translate(-50%, -85%) scale(0.95);
 }
 
 /* ===== Quoted Selection in AI Chat Input ===== */
@@ -5713,127 +4641,6 @@ html.dark .quote-remove-btn:hover {
   word-break: break-all;
 }
 
-.drawer-item:hover .drawer-item-note,
-.drawer-item:hover .drawer-item-delete { opacity: 1; }
-.drawer-item-note:focus-visible,
-.drawer-item-delete:focus-visible { opacity: 1; outline: 2px solid var(--color-primary-accent); outline-offset: 2px; }
-.drawer-item-note:hover { color: var(--color-primary-accent); background: rgba(139, 154, 110, 0.12); }
-.drawer-item-delete:hover:not(:disabled) { color: var(--error, #b4534b); background: rgba(239, 68, 68, 0.1); }
-.drawer-item-delete:disabled { cursor: wait; opacity: 0.5; }
-
-.drawer-item-actions { display: flex; gap: 4px; opacity: 0; transition: opacity var(--transition-fast); }
-.drawer-item:hover .drawer-item-actions { opacity: 1; }
-
-.drawer-item-btn {
-  width: 24px;
-  height: 24px;
-  border: none;
-  background: transparent;
-  border-radius: 4px;
-  cursor: pointer;
-  font-size: 12px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  transition: background var(--transition-fast);
-}
-
-.drawer-item-btn:hover { background: rgba(0, 0, 0, 0.06); }
-.drawer-item-btn.danger:hover { background: rgba(239, 68, 68, 0.12); }
-
-.drawer-empty { padding: 32px 16px; text-align: center; color: var(--text-muted); font-size: 12px; display: flex; flex-direction: column; gap: 12px; align-items: center; }
-
-.drawer-file-select { padding: 0 16px 12px; flex-shrink: 0; }
-.drawer-select {
-  width: 100%;
-  background: rgba(255, 255, 255, 0.6);
-  border: 0.5px solid var(--border-default);
-  border-radius: 6px;
-  padding: 6px 10px;
-  font-size: 12px;
-  color: var(--text-primary);
-  outline: none;
-  cursor: pointer;
-}
-
-.drawer-textarea {
-  width: 100%;
-  background: rgba(255, 255, 255, 0.6);
-  border: 0.5px solid var(--border-default);
-  border-radius: 6px;
-  padding: 10px 12px;
-  font-size: 12px;
-  color: var(--text-primary);
-  resize: none;
-  outline: none;
-}
-
-.drawer-primary-btn {
-  background: var(--accent-gradient);
-  color: white;
-  border: none;
-  padding: 8px 18px;
-  border-radius: var(--radius-md);
-  font-size: 12px;
-  font-weight: 700;
-  cursor: pointer;
-  align-self: flex-start;
-}
-
-.drawer-primary-btn:hover { opacity: 0.9; }
-.drawer-primary-btn:disabled { opacity: 0.5; cursor: not-allowed; }
-
-/* Outline Tree */
-.outline-list { padding: 0 10px 10px; }
-.outline-chapter { margin-bottom: 6px; }
-
-.outline-chapter-title {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 10px;
-  border-radius: var(--radius-sm);
-  cursor: pointer;
-  font-size: 13px;
-  font-weight: 700;
-  color: var(--text-primary);
-  transition: background var(--transition-fast);
-}
-
-.outline-chapter-title:hover { background: rgba(255, 255, 255, 0.6); }
-.outline-arrow { font-size: 12px; color: var(--text-muted); width: 14px; text-align: center; }
-
-.outline-sections { padding: 2px 0 4px 22px; display: flex; flex-direction: column; gap: 2px; }
-
-.outline-section {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 6px 8px;
-  border-radius: var(--radius-sm);
-  transition: background var(--transition-fast);
-}
-
-.outline-section:hover { background: rgba(255, 255, 255, 0.5); }
-.outline-section-name { font-size: 12px; color: var(--text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1; min-width: 0; }
-.outline-section-actions { display: flex; gap: 4px; opacity: 0; transition: opacity var(--transition-fast); }
-.outline-section:hover .outline-section-actions { opacity: 1; }
-
-.outline-btn {
-  width: 24px;
-  height: 24px;
-  border: none;
-  background: transparent;
-  border-radius: 4px;
-  cursor: pointer;
-  font-size: 12px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.outline-btn:hover { background: rgba(0, 0, 0, 0.06); }
-
 /* ===== Resizer (Clean visual spacing gap) ===== */
 .resizer {
   width: 14px;
@@ -5871,159 +4678,6 @@ html.dark .workspace-center {
   border: 1px solid var(--card-border-subtle);
 }
 
-.center-status-bar {
-  height: 48px;
-  flex-shrink: 0;
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 0 24px;
-  border-bottom: 1px solid var(--hairline-divider);
-  background: var(--surface-card);
-  position: relative;
-  z-index: 2;
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.02);
-}
-
-.status-left, .status-right { display: flex; align-items: center; gap: 10px; }
-.status-left { min-width: 0; flex: 1; }
-.status-right { flex: none; }
-.status-file { font-size: calc(13.5px + var(--ui-font-size-adjustment)); font-weight: 600; color: var(--text-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: flex; align-items: center; gap: 6px; }
-.status-left .status-file { min-width: 0; }
-.status-icon { color: var(--text-muted); opacity: 0.7; }
-.status-page { font-size: 12px; color: var(--text-muted); }
-.preview-status-controls {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  box-shadow: none;
-}
-
-.preview-control-group {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 3px 5px;
-  border: 1px solid var(--card-border-subtle);
-  border-radius: var(--radius-full, 9999px);
-  background: var(--surface-subtle);
-  box-shadow: none;
-}
-
-html.dark .preview-control-group {
-  background: var(--surface-subtle);
-  border-color: var(--card-border-subtle);
-  box-shadow: none;
-}
-
-.preview-status-button,
-.preview-page-button {
-  min-width: 28px;
-  height: 28px;
-  padding: 0 10px;
-  border: 1px solid transparent;
-  border-radius: var(--radius-full, 9999px);
-  color: var(--text-secondary);
-  background: transparent;
-  box-shadow: none;
-  font-size: 12px;
-  font-weight: 650;
-  cursor: pointer;
-  transition: all 0.16s cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-.preview-status-button {
-  border-color: transparent;
-  background: transparent;
-  box-shadow: none;
-}
-
-.preview-status-button:hover:not(:disabled) {
-  background: rgba(139, 154, 110, 0.16);
-  color: var(--color-primary-accent, #8B9A6E);
-  transform: translateY(-0.5px);
-}
-
-.preview-status-button:active:not(:disabled) {
-  transform: scale(0.94);
-}
-
-.preview-page-button {
-  border: 1px solid var(--card-border-subtle);
-  background: var(--surface-subtle);
-  box-shadow: none;
-  padding: 0 14px;
-}
-
-html.dark .preview-page-button {
-  background: var(--surface-subtle);
-  border-color: var(--card-border-subtle);
-}
-
-.preview-page-button:hover:not(:disabled) {
-  border-color: var(--color-primary-accent, #8B9A6E);
-  background: rgba(139, 154, 110, 0.14);
-  color: var(--color-primary-accent, #8B9A6E);
-  box-shadow: 0 2px 8px rgba(139, 154, 110, 0.2);
-  transform: translateY(-1px);
-}
-
-.preview-page-button:active:not(:disabled) {
-  transform: scale(0.95);
-}
-.preview-status-button:focus-visible,
-.preview-page-button:focus-visible { outline: 2px solid var(--color-primary-accent, #8B9A6E); outline-offset: 2px; }
-.preview-status-button:disabled,
-.preview-page-button:disabled {
-  cursor: not-allowed;
-  border-color: transparent;
-  color: var(--text-muted);
-  background: transparent;
-  box-shadow: none;
-  opacity: 0.5;
-}
-.preview-status-button:disabled {
-  border-color: transparent;
-  background: transparent;
-  box-shadow: none;
-}
-.preview-status-button-wide {
-  min-width: 42px;
-  color: var(--color-primary-accent, #8B9A6E);
-}
-.preview-status-button-wide:hover:not(:disabled) {
-  color: #76855B;
-  background: rgba(139, 154, 110, 0.18);
-}
-.preview-status-button-icon { width: 30px; padding: 0; }
-.preview-zoom-value,
-.preview-rotation-value {
-  min-width: 42px;
-  color: var(--text-primary);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-  font-weight: 700;
-  line-height: 28px;
-  text-align: center;
-}
-.preview-rotation-controls { display: inline-flex; align-items: center; gap: 4px; }
-.preview-rotation-value { min-width: 34px; color: var(--text-secondary); }
-.status-btn {
-  background: none;
-  border: none;
-  font-size: 12px;
-  font-weight: 700;
-  color: var(--color-primary-accent);
-  cursor: pointer;
-  padding: 4px 10px;
-  border-radius: 6px;
-}
-
-.status-btn:hover { background: var(--color-primary-light); }
-
 .center-body {
   flex: 1;
   position: relative;
@@ -6033,57 +4687,6 @@ html.dark .preview-page-button {
   background: var(--surface-card);
 }
 
-.preview-page-footer {
-  display: flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  gap: 12px;
-  min-height: 48px;
-  padding: 6px 0;
-  border-top: 1px solid var(--hairline-divider);
-  background: var(--surface-card);
-  position: relative;
-  z-index: 2;
-  box-shadow: 0 -2px 10px rgba(0, 0, 0, 0.02);
-}
-.preview-page-count {
-  min-width: 48px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  color: var(--text-secondary);
-  font-size: 12px;
-  text-align: center;
-}
-.preview-page-input {
-  width: 42px;
-  height: 24px;
-  padding: 0 4px;
-  border: 1px solid rgba(17, 17, 15, 0.14);
-  border-radius: 6px;
-  background: rgba(247, 246, 243, 0.9);
-  color: var(--text-primary);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-  text-align: center;
-  outline: none;
-  transition: border-color 0.16s ease, background-color 0.16s ease;
-}
-.preview-page-input:focus {
-  border-color: #6B7B5C;
-  background: #FFFFFF;
-}
-html.dark .preview-page-input {
-  border-color: rgba(255, 255, 255, 0.14);
-  background: #2C2B28;
-  color: #E5E5E0;
-}
-html.dark .preview-page-input:focus {
-  border-color: #8DA17B;
-  background: #22211F;
-}
 
 /* Edge Collapse Buttons */
 .edge-collapse {
@@ -6110,681 +4713,6 @@ html.dark .preview-page-input:focus {
 .edge-left { left: 2px; }
 .edge-right { right: 2px; }
 
-/* Skeleton */
-.skeleton-screen {
-  padding: 24px;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  animation: skeletonPulse 1.5s ease-in-out infinite;
-}
-
-@keyframes skeletonPulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
-
-.skeleton-line { height: 14px; border-radius: 4px; background: rgba(0, 0, 0, 0.06); }
-.skeleton-line.w80 { width: 80%; }
-.skeleton-line.w60 { width: 60%; }
-.skeleton-line.w70 { width: 70%; }
-.skeleton-line.w90 { width: 90%; }
-.skeleton-block { height: 100px; border-radius: 8px; background: rgba(0, 0, 0, 0.04); }
-
-/* PDF Workspace */
-.pdf-workspace {
-  flex: 1;
-  overflow: hidden;
-  background: var(--canvas-bg);
-  display: flex;
-  flex-direction: column;
-}
-
-/* Blocks Workspace */
-.blocks-workspace {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  min-height: 0;
-  padding: 26px 36px 24px;
-  background: var(--surface-card);
-}
-
-.blocks-top-bar {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: 24px;
-  flex-shrink: 0;
-  gap: 16px;
-}
-
-.blocks-search-wrapper {
-  position: relative;
-  display: flex;
-  align-items: center;
-  background: var(--surface-subtle);
-  border: 1px solid var(--card-border-subtle);
-  border-radius: var(--radius-full, 9999px);
-  padding: 8px 16px;
-  width: 340px;
-  transition: all 0.22s cubic-bezier(0.16, 1, 0.3, 1);
-  box-shadow: none;
-  box-sizing: border-box;
-}
-
-html.dark .blocks-search-wrapper {
-  background: var(--surface-subtle);
-  border-color: var(--card-border-subtle);
-}
-
-.blocks-search-wrapper:focus-within {
-  border-color: var(--color-primary-accent);
-  background: var(--surface-card);
-  box-shadow: 0 0 0 3px rgba(107, 123, 92, 0.14);
-}
-
-html.dark .blocks-search-wrapper:focus-within {
-  background: #1f1e1c;
-  box-shadow: 0 0 0 3.5px rgba(163, 177, 155, 0.22), 0 4px 12px rgba(0, 0, 0, 0.3);
-}
-
-.blocks-search-wrapper .search-icon {
-  color: var(--text-muted, #7A7A75);
-  margin-right: 8px;
-  flex-shrink: 0;
-  transition: color 0.2s ease;
-}
-
-.blocks-search-wrapper:focus-within .search-icon {
-  color: var(--color-primary-accent, #8B9A6E);
-}
-
-.blocks-search-input {
-  background: transparent;
-  border: none;
-  outline: none;
-  font-size: 13px;
-  color: var(--text-primary);
-  width: 100%;
-}
-
-.search-clear-btn {
-  background: none;
-  border: none;
-  color: var(--text-muted);
-  cursor: pointer;
-  padding: 3px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 50%;
-  transition: all 0.15s cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-.search-clear-btn:hover {
-  color: var(--text-primary);
-  transform: scale(1.15);
-}
-
-.blocks-bar-actions {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-}
-
-.blocks-count-badge {
-  display: inline-flex;
-  align-items: center;
-  font-size: 11.5px;
-  font-weight: 600;
-  color: var(--color-primary-accent, #8B9A6E);
-  background: rgba(139, 154, 110, 0.12);
-  border: 1px solid rgba(139, 154, 110, 0.24);
-  padding: 3px 12px;
-  border-radius: var(--radius-full, 9999px);
-  box-shadow: 0 1px 3px rgba(139, 154, 110, 0.08);
-}
-
-html.dark .blocks-count-badge {
-  color: #B4C4AA;
-  background: rgba(163, 177, 155, 0.14);
-  border-color: rgba(163, 177, 155, 0.26);
-}
-
-.blocks-add-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  background: var(--btn-primary-bg, linear-gradient(135deg, #9EAD80 0%, #8B9A6E 100%));
-  border: none;
-  font-size: 12.5px;
-  font-weight: 650;
-  color: #FFFFFF;
-  cursor: pointer;
-  padding: 7px 18px;
-  border-radius: var(--radius-full, 9999px);
-  box-shadow: 0 2px 10px -1px rgba(139, 154, 110, 0.35);
-  transition: all 0.22s cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-.blocks-add-btn .blocks-add-icon {
-  transition: transform 0.25s cubic-bezier(0.34, 1.56, 0.64, 1);
-}
-
-.blocks-add-btn:hover {
-  transform: translateY(-1.5px);
-  box-shadow: 0 4px 14px -1px rgba(139, 154, 110, 0.45);
-  color: #FFFFFF;
-}
-
-.blocks-add-btn:hover .blocks-add-icon {
-  transform: rotate(90deg) scale(1.1);
-}
-
-.blocks-add-btn:active {
-  transform: scale(0.95);
-}
-
-.blocks-grid {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  scrollbar-width: none;
-  -ms-overflow-style: none;
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
-  grid-auto-rows: 196px;
-  gap: 20px;
-  align-content: start;
-  padding: 4px 2px 28px 2px;
-}
-.blocks-grid::-webkit-scrollbar {
-  display: none;
-}
-
-.block-card {
-  position: relative;
-  background: var(--canvas-bg);
-  border-radius: 16px;
-  padding: 16px 18px 14px 18px;
-  cursor: pointer;
-  transition: all 0.22s cubic-bezier(0.16, 1, 0.3, 1);
-  display: flex;
-  flex-direction: column;
-  height: 190px;
-  box-sizing: border-box;
-  flex-shrink: 0;
-  border: 1px solid var(--card-border-subtle);
-  box-shadow: none;
-  overflow: hidden;
-}
-
-html.dark .block-card {
-  background: #292825;
-  border-color: var(--card-border-subtle);
-  box-shadow: none;
-}
-
-.block-card.is-selected {
-  border-color: var(--color-primary-accent);
-  box-shadow: 0 0 0 1.5px var(--color-primary-accent), var(--card-shadow-minimal);
-}
-
-html.dark .block-card.is-selected {
-  border-color: rgba(163, 177, 155, 0.7);
-  box-shadow: 0 0 0 1.5px rgba(163, 177, 155, 0.7), var(--card-shadow-minimal);
-}
-
-.block-card:hover {
-  transform: translateY(-2px);
-  background: var(--surface-card);
-  border-color: rgba(107, 123, 92, 0.38);
-  box-shadow: var(--card-shadow-hover);
-  z-index: 2;
-}
-
-html.dark .block-card:hover {
-  background: #2E2D2A;
-  border-color: rgba(163, 177, 155, 0.45);
-  box-shadow: var(--card-shadow-hover);
-}
-
-.block-card-header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 10px;
-  margin-bottom: 8px;
-  flex-shrink: 0;
-}
-
-.block-title-row {
-  display: flex;
-  align-items: flex-start;
-  gap: 7px;
-  flex: 1;
-  min-width: 0;
-}
-
-.block-title-badge-icon {
-  color: var(--text-muted, #7A7A75);
-  margin-top: 2px;
-  flex-shrink: 0;
-  transition: color 0.2s ease, transform 0.2s ease;
-}
-
-.block-card:hover .block-title-badge-icon {
-  color: var(--color-primary-accent, #8B9A6E);
-  transform: scale(1.1);
-}
-
-.block-title {
-  font-size: 15px;
-  font-weight: 650;
-  color: var(--text-primary, #1C1C1A);
-  margin: 0;
-  line-height: 1.35;
-  letter-spacing: -0.015em;
-  flex: 1;
-  min-width: 0;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-  word-break: break-word;
-  transition: color 0.2s ease;
-}
-
-.block-card:hover .block-title {
-  color: var(--color-primary-accent, #8B9A6E);
-}
-
-html.dark .block-card:hover .block-title {
-  color: #B4C4AA;
-}
-
-html.dark .block-title {
-  color: var(--text-primary, #E6DFD8);
-}
-
-.block-card-hover-actions {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  opacity: 0;
-  transform: translateX(4px);
-  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
-  flex-shrink: 0;
-}
-
-.block-card:hover .block-card-hover-actions {
-  opacity: 1;
-  transform: translateX(0);
-}
-
-.card-action-btn {
-  width: 26px;
-  height: 26px;
-  border-radius: 50%;
-  border: 0.5px solid rgba(0, 0, 0, 0.06);
-  background: rgba(0, 0, 0, 0.04);
-  color: var(--text-secondary, #7A7A75);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-html.dark .card-action-btn {
-  background: rgba(255, 255, 255, 0.06);
-  border-color: rgba(255, 255, 255, 0.08);
-  color: #9E9B95;
-}
-
-.card-action-btn:hover {
-  background: var(--color-primary-accent, #8B9A6E);
-  color: #FFFFFF;
-  border-color: var(--color-primary-accent, #8B9A6E);
-  transform: scale(1.08);
-}
-
-.card-action-btn:active {
-  transform: scale(0.92);
-}
-
-.card-action-btn.is-copied {
-  background: rgba(139, 154, 110, 0.18) !important;
-  color: var(--color-primary-accent, #8B9A6E) !important;
-  border-color: var(--color-primary-accent, #8B9A6E) !important;
-}
-
-.copy-success-icon {
-  animation: check-bounce 0.24s cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-@keyframes check-bounce {
-  0% { transform: scale(0.6); }
-  60% { transform: scale(1.2); }
-  100% { transform: scale(1); }
-}
-
-.card-action-btn.danger:hover {
-  background: #D14343;
-  color: #FFFFFF;
-  border-color: #D14343;
-}
-
-.block-card-body {
-  flex: 1;
-  min-height: 0;
-  margin-bottom: 8px;
-  overflow: hidden;
-  position: relative;
-}
-
-.block-preview {
-  font-size: 13px;
-  color: var(--text-secondary, #4A4A45);
-  line-height: 1.62;
-  margin: 0;
-  height: 100%;
-  overflow: hidden;
-  word-break: break-word;
-  position: relative;
-  -webkit-mask-image: linear-gradient(to bottom, black 65%, transparent 100%);
-  mask-image: linear-gradient(to bottom, black 65%, transparent 100%);
-}
-
-.block-preview.empty {
-  color: var(--text-muted);
-  font-style: italic;
-  -webkit-mask-image: none;
-  mask-image: none;
-}
-
-.block-preview :deep(p) {
-  margin: 0 0 4px 0;
-}
-
-.block-preview :deep(p:last-child) {
-  margin-bottom: 0;
-}
-
-.block-preview :deep(strong) {
-  color: var(--text-primary);
-  font-weight: 650;
-}
-
-.block-preview :deep(code) {
-  font-family: inherit;
-  font-size: 12px;
-  padding: 1.5px 5px;
-  border-radius: 4px;
-  background: rgba(139, 154, 110, 0.10);
-  color: var(--color-primary-accent, #8B9A6E);
-}
-
-.block-preview :deep(.katex-display-wrapper) {
-  margin: 4px 0;
-  padding: 2px 6px;
-  background: rgba(139, 154, 110, 0.08);
-  border-radius: 4px;
-  text-align: left;
-}
-
-html.dark .block-preview :deep(.katex-display-wrapper) {
-  background: rgba(139, 154, 110, 0.12);
-}
-
-.block-preview :deep(.katex) {
-  font-size: 1.02em;
-  line-height: 1.2;
-}
-
-html.dark .block-preview {
-  color: var(--text-secondary, #C5BDB5);
-}
-
-.block-footer {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  font-size: 12px;
-  color: var(--text-muted, #7A7A75);
-  padding-top: 8px;
-  border-top: 0.5px solid var(--border-subtle, rgba(0, 0, 0, 0.04));
-  gap: 12px;
-  flex-shrink: 0;
-  margin-top: auto;
-}
-
-.block-source-wrapper,
-.block-time-wrapper {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  flex-shrink: 0;
-}
-
-.block-source-wrapper {
-  flex: 1;
-  min-width: 0;
-  background: transparent;
-  padding: 0;
-  transition: color 0.18s ease;
-}
-
-.block-card:hover .block-source-wrapper {
-  color: var(--text-secondary, #4A4A45);
-}
-
-html.dark .block-card:hover .block-source-wrapper {
-  color: var(--text-secondary, #C5BDB5);
-}
-
-.block-source-text {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* 空状态下的光环 */
-.empty-icon-halo {
-  width: 76px;
-  height: 76px;
-  border-radius: 50%;
-  background: rgba(139, 154, 110, 0.10);
-  border: 0.5px solid rgba(139, 154, 110, 0.22);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  margin: 0 auto 16px;
-  color: var(--color-primary-accent, #8B9A6E);
-  box-shadow: 0 8px 24px -4px rgba(139, 154, 110, 0.20), inset 0 2px 6px rgba(255, 255, 255, 0.5);
-}
-
-html.dark .empty-icon-halo {
-  background: rgba(163, 177, 155, 0.12);
-  border-color: rgba(163, 177, 155, 0.24);
-  color: #B4C4AA;
-  box-shadow: 0 8px 24px -4px rgba(0, 0, 0, 0.4), inset 0 2px 6px rgba(255, 255, 255, 0.05);
-}
-
-/* ===== Onboarding (Getting Started) Workspace ===== */
-.onboarding-workspace {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  padding: 48px 32px;
-  overflow-y: auto;
-  text-align: center;
-  background: var(--surface-card);
-}
-
-.onboarding-header {
-  margin-bottom: 44px;
-  max-width: 640px;
-}
-
-.onboarding-emoji {
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  margin-bottom: 20px;
-}
-
-.onboarding-title {
-  font-size: 24px;
-  font-weight: 850;
-  color: var(--text-primary);
-  margin-bottom: 14px;
-  letter-spacing: -0.025em;
-  line-height: 1.3;
-}
-
-.onboarding-subtitle {
-  font-size: 14px;
-  color: var(--text-secondary);
-  line-height: 1.68;
-}
-
-.onboarding-drag-capsule {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 10px;
-  margin-top: 32px;
-  padding: 13px 28px;
-  border-radius: var(--radius-full, 9999px);
-  background: rgba(139, 154, 110, 0.08);
-  color: var(--color-primary-accent, #8B9A6E);
-  font-size: 13.5px;
-  font-weight: 650;
-  border: 1.5px dashed rgba(139, 154, 110, 0.38);
-  box-shadow: 0 4px 16px -2px rgba(139, 154, 110, 0.08);
-  transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
-  cursor: pointer;
-}
-
-.onboarding-drag-capsule:hover,
-.onboarding-drag-capsule.is-dragover {
-  background: rgba(139, 154, 110, 0.15);
-  border-color: var(--color-primary-accent, #8B9A6E);
-  transform: translateY(-2px);
-  box-shadow: 0 8px 24px -4px rgba(139, 154, 110, 0.20);
-}
-
-.onboarding-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-  gap: 20px;
-  width: 100%;
-  max-width: 840px;
-  margin-top: 10px;
-}
-
-.onboarding-card {
-  background: var(--canvas-bg);
-  border: 1px solid var(--card-border-subtle);
-  border-radius: 16px;
-  padding: 26px 24px;
-  cursor: pointer;
-  transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 16px;
-  box-shadow: var(--card-shadow-minimal);
-}
-
-html.dark .onboarding-card {
-  background: #292825;
-  border-color: var(--card-border-subtle);
-  box-shadow: var(--card-shadow-minimal);
-}
-
-.onboarding-card:hover {
-  transform: translateY(-2.5px);
-  background: var(--surface-card);
-  border-color: rgba(107, 123, 92, 0.38);
-  box-shadow: var(--card-shadow-hover);
-}
-
-html.dark .onboarding-card:hover {
-  background: #2E2D2A;
-}
-
-.onboarding-card-icon {
-  font-size: 28px;
-  width: 56px;
-  height: 56px;
-  background: rgba(139, 154, 110, 0.12);
-  border: 1px solid rgba(139, 154, 110, 0.24);
-  border-radius: 50%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--color-primary-accent, #8B9A6E);
-  box-shadow: 0 4px 12px -2px rgba(139, 154, 110, 0.2);
-  transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-.onboarding-card:hover .onboarding-card-icon {
-  transform: scale(1.08) rotate(3deg);
-  background: rgba(139, 154, 110, 0.18);
-}
-
-.onboarding-card-body {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 10px;
-  flex: 1;
-}
-
-.onboarding-card-body h4 {
-  font-size: 15.5px;
-  font-weight: 700;
-  color: var(--text-primary);
-  margin: 0;
-  letter-spacing: -0.015em;
-}
-
-.onboarding-card-body p {
-  font-size: 13px;
-  color: var(--text-secondary);
-  line-height: 1.6;
-  margin: 0;
-}
-
-.onboarding-card-btn {
-  margin-top: auto;
-  background: rgba(139, 154, 110, 0.12);
-  border: 1px solid rgba(139, 154, 110, 0.25);
-  color: var(--color-primary-accent, #8B9A6E);
-  font-size: 12px;
-  font-weight: 650;
-  padding: 7px 20px;
-  border-radius: var(--radius-full, 9999px);
-  cursor: pointer;
-  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-.onboarding-card:hover .onboarding-card-btn {
-  background: var(--btn-primary-bg, linear-gradient(135deg, #9EAD80 0%, #8B9A6E 100%));
-  color: #FFFFFF;
-  border-color: transparent;
-  box-shadow: 0 2px 8px rgba(139, 154, 110, 0.35);
-  transform: translateY(-1px);
-}
-
-.onboarding-card-btn:active {
-  transform: scale(0.95);
-}
-
 /* ===== Right: AI Assistant (Rounded Card) ===== */
 .workspace-right {
   position: relative;
@@ -6802,8 +4730,7 @@ html.dark .onboarding-card:hover {
   transition: width 0.3s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.3s ease, border-width 0.3s ease;
 }
 
-.workspace-right.is-resizing,
-.tier2-drawer.is-resizing {
+.workspace-right.is-resizing {
   transition: none !important;
 }
 
@@ -7213,387 +5140,6 @@ html.dark .ai-input-wrapper {
   opacity: 0.5;
 }
 
-@keyframes spin { to { transform: rotate(360deg); } }
-.loading-spinner { display: inline-block; width: 12px; height: 12px; border: 2px solid rgba(255,255,255,0.3); border-top-color: white; border-radius: 50%; animation: spin 0.8s linear infinite; }
-
-/* ===== Subject summary & outline prototype ===== */
-.outline-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 16px 14px 12px;
-  flex-shrink: 0;
-  border-bottom: 1px solid var(--border-subtle, rgba(0, 0, 0, 0.05));
-  margin-bottom: 10px;
-}
-.outline-header .drawer-title {
-  font-size: 13.5px;
-  font-weight: 700;
-  color: var(--text-primary);
-  margin: 0;
-  letter-spacing: 0.3px;
-  flex-shrink: 0;
-}
-.outline-header-left {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  flex: 1;
-}
-.outline-header-hint-capsule {
-  display: inline-flex;
-  align-items: center;
-  gap: 4.5px;
-  padding: 1.5px 7.5px;
-  border-radius: 999px;
-  background: rgba(125, 147, 114, 0.1);
-  border: 1px solid rgba(125, 147, 114, 0.25);
-  color: var(--color-primary-accent);
-  font-size: 10px;
-  font-weight: 550;
-  white-space: nowrap;
-  line-height: 1.2;
-  user-select: none;
-  min-width: 0;
-  flex-shrink: 1;
-}
-.hint-dot {
-  width: 4.5px;
-  height: 4.5px;
-  border-radius: 50%;
-  background: var(--color-primary-accent);
-  box-shadow: 0 0 5px rgba(125, 147, 114, 0.55);
-  flex-shrink: 0;
-  animation: hint-dot-pulse 2.2s ease-in-out infinite alternate;
-}
-@keyframes hint-dot-pulse {
-  0% {
-    transform: scale(0.85);
-    opacity: 0.65;
-    box-shadow: 0 0 3px rgba(125, 147, 114, 0.35);
-  }
-  100% {
-    transform: scale(1.18);
-    opacity: 1;
-    box-shadow: 0 0 7px rgba(125, 147, 114, 0.75);
-  }
-}
-.hint-text {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.hint-capsule-fade-enter-active {
-  transition: opacity 0.32s cubic-bezier(0.16, 1, 0.3, 1), transform 0.32s cubic-bezier(0.34, 1.56, 0.64, 1);
-}
-.hint-capsule-fade-leave-active {
-  transition: opacity 0.2s cubic-bezier(0.16, 1, 0.3, 1), transform 0.2s cubic-bezier(0.16, 1, 0.3, 1);
-}
-.hint-capsule-fade-enter-from {
-  opacity: 0;
-  transform: translateX(-6px) scale(0.88);
-}
-.hint-capsule-fade-leave-to {
-  opacity: 0;
-  transform: translateX(-3px) scale(0.94);
-}
-.outline-header-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
-.outline-add-button {
-  position: relative;
-  width: 27px;
-  height: 27px;
-  border: 0;
-  border-radius: 50%;
-  background: var(--bg-modifier-hover, rgba(0, 0, 0, 0.07));
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  overflow: visible;
-  padding: 0;
-  box-shadow: 0 2px 8px rgba(139, 154, 110, 0.35);
-  transition: transform 0.22s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.25s ease, background 0.25s ease;
-}
-.outline-add-button::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  border-radius: 50%;
-  background: var(--btn-primary-bg, linear-gradient(135deg, #9EAD80 0%, #8B9A6E 100%));
-  opacity: 1;
-  transform: scale(1);
-  transition: opacity 0.28s cubic-bezier(0.2, 0, 0, 1), transform 0.28s cubic-bezier(0.2, 0, 0, 1);
-  z-index: 1;
-}
-.outline-add-button::after {
-  content: '';
-  position: absolute;
-  inset: -3px;
-  border-radius: 50%;
-  border: 1.5px solid rgba(139, 154, 110, 0.4);
-  box-shadow: 0 0 10px rgba(139, 154, 110, 0.3);
-  opacity: 0;
-  transform: scale(0.8);
-  pointer-events: none;
-  transition: opacity 0.3s cubic-bezier(0.16, 1, 0.3, 1), transform 0.35s cubic-bezier(0.34, 1.56, 0.64, 1);
-  z-index: 0;
-}
-.outline-add-button:hover {
-  transform: scale(1.06);
-  box-shadow: 0 4px 14px rgba(139, 154, 110, 0.5);
-}
-.outline-add-button:active {
-  transform: scale(0.96);
-}
-.outline-add-icon {
-  position: relative;
-  z-index: 2;
-  color: #ffffff;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  transform: rotate(0deg);
-  transform-origin: 50% 50%;
-  transition: transform 0.32s cubic-bezier(0.34, 1.56, 0.64, 1), color 0.25s ease;
-}
-.outline-add-button.is-active {
-  box-shadow: none;
-  background: var(--bg-modifier-hover, rgba(0, 0, 0, 0.08));
-}
-.outline-add-button.is-active::before {
-  opacity: 0;
-  transform: scale(0.82);
-}
-.outline-add-button.is-active::after {
-  opacity: 1;
-  transform: scale(1);
-  animation: outline-button-pulse 2.6s ease-in-out infinite alternate;
-}
-.outline-add-button.is-active:hover {
-  background: rgba(0, 0, 0, 0.12);
-  box-shadow: none;
-}
-.outline-add-button.is-active .outline-add-icon {
-  transform: rotate(45deg);
-  color: var(--text-muted, #767676);
-}
-@keyframes outline-button-pulse {
-  0% {
-    box-shadow: 0 0 5px rgba(125, 147, 114, 0.25), 0 0 1px rgba(125, 147, 114, 0.3);
-    border-color: rgba(125, 147, 114, 0.3);
-  }
-  100% {
-    box-shadow: 0 0 14px rgba(125, 147, 114, 0.55), 0 0 2px rgba(125, 147, 114, 0.5);
-    border-color: rgba(125, 147, 114, 0.65);
-  }
-}
-.composer-markdown-editor {
-  width: 100%;
-  min-height: 120px;
-  padding: 8px 10px;
-  font-family: inherit;
-  font-size: 11.5px;
-  line-height: 1.6;
-  border: 1px solid var(--border-subtle);
-  border-radius: 6px;
-  background: var(--bg-modifier-hover);
-  color: var(--text-primary);
-  resize: vertical;
-  box-sizing: border-box;
-}
-.composer-markdown-editor:focus {
-  outline: none;
-  border-color: var(--color-primary-accent);
-}
-.outline-composer, .outline-overview-list { padding: 0 0 14px; overflow-y: auto; scrollbar-width: none; -ms-overflow-style: none; }
-.outline-composer::-webkit-scrollbar, .outline-overview-list::-webkit-scrollbar { display: none; }
-
-/* ===== 大纲编排卡片与头部样式 ===== */
-.subject-overview-wrapper {
-  padding: 0 10px;
-  margin-bottom: 10px;
-}
-.file-outline-composer-list {
-  display: grid;
-  gap: 10px;
-  padding: 0 10px 14px;
-}
-.file-overview-wrapper {
-  min-width: 0;
-}
-.file-outline.subject-overview.is-editing,
-.file-outline.file-overview.is-editing {
-  position: relative;
-  border: 1px solid var(--border-subtle);
-  border-radius: 11px;
-  background: var(--color-bg-tertiary, #FAF7F2);
-  overflow: hidden;
-  box-shadow: 0 4px 14px -2px rgba(0, 0, 0, 0.04), 0 2px 6px -1px rgba(0, 0, 0, 0.02);
-  transition: border-color 0.2s ease, box-shadow 0.2s ease;
-}
-.file-outline.subject-overview.is-editing {
-  border-width: 1.5px;
-  border-color: rgba(139, 154, 110, 0.4);
-}
-.file-outline.subject-overview.is-editing:hover,
-.file-outline.file-overview.is-editing:hover {
-  border-color: var(--color-primary-accent, #8B9A6E);
-  box-shadow: 0 8px 20px -3px rgba(0, 0, 0, 0.06), 0 3px 8px -1px rgba(139, 154, 110, 0.12);
-}
-.file-outline.file-overview.is-editing.is-selected {
-  border-color: var(--color-primary-accent, #8B9A6E);
-  box-shadow: 0 0 0 1px rgba(139, 154, 110, 0.35), 0 8px 20px -3px rgba(139, 154, 110, 0.14);
-}
-.composer-file-empty-box {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  padding: 16px 10px;
-  margin: 4px 0;
-  background: var(--color-bg-tertiary, #FAF7F2);
-  border-radius: 8px;
-  border: 1px dashed var(--border-subtle);
-}
-.composer-file-empty-box .empty-hint {
-  font-size: 11px;
-  color: var(--text-muted);
-}
-.file-outline__header {
-  display: flex !important;
-  align-items: center !important;
-  justify-content: space-between !important;
-  gap: 6px !important;
-  padding: 6px 10px !important;
-  background: var(--color-bg-tertiary, #FAF7F2) !important;
-  border-bottom: 1px solid var(--border-subtle) !important;
-  box-sizing: border-box !important;
-  flex-wrap: nowrap !important;
-  min-width: 0 !important;
-  width: 100% !important;
-}
-.file-outline__header.subject-overview__header {
-  background: var(--color-bg-tertiary, #FAF7F2) !important;
-  border-bottom: 1px solid var(--border-subtle) !important;
-}
-.overview-collapse-btn {
-  width: 20px;
-  height: 20px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border: 0;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--text-muted);
-  cursor: pointer;
-  flex-shrink: 0;
-  padding: 0;
-  margin-right: 1px;
-  transition: background 0.15s ease, color 0.15s ease;
-}
-.overview-collapse-btn:hover {
-  background: var(--bg-modifier-hover);
-  color: var(--text-primary);
-}
-.file-outline__name {
-  display: flex !important;
-  align-items: center !important;
-  gap: 6px !important;
-  min-width: 0 !important;
-  flex: 1 !important;
-  overflow: hidden !important;
-  border: 0 !important;
-  background: transparent !important;
-  padding: 2px 4px !important;
-  border-radius: 6px !important;
-  text-align: left !important;
-  cursor: pointer !important;
-  transition: background 0.15s ease, color 0.15s ease !important;
-}
-.file-outline__name:hover {
-  background: rgba(125, 147, 114, 0.08) !important;
-}
-.file-outline.is-selected .file-outline__name {
-  color: var(--color-primary-accent) !important;
-}
-.subject-icon {
-  color: var(--color-primary-accent) !important;
-  flex-shrink: 0 !important;
-}
-.subject-overview-title {
-  font-size: 12px !important;
-  font-weight: 650 !important;
-  color: var(--text-primary) !important;
-  white-space: nowrap !important;
-  overflow: hidden !important;
-  text-overflow: ellipsis !important;
-  line-height: 1.2 !important;
-}
-.composer-mode-badge {
-  flex-shrink: 0 !important;
-  display: inline-flex !important;
-  align-items: center !important;
-  padding: 1px 5px !important;
-  border-radius: 999px !important;
-  background: rgba(125, 147, 114, 0.14) !important;
-  border: 1px solid rgba(125, 147, 114, 0.22) !important;
-  color: var(--color-primary-accent) !important;
-  font-size: 9.5px !important;
-  font-weight: 600 !important;
-  line-height: 1.2 !important;
-  user-select: none !important;
-  white-space: nowrap !important;
-}
-.file-outline__actions {
-  flex-shrink: 0 !important;
-  display: flex !important;
-  align-items: center !important;
-  gap: 4px !important;
-}
-.subject-overview__body {
-  padding: 6px 8px 10px;
-  display: grid;
-  gap: 6px;
-}
-.composer-capsule-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  padding: 2.5px 8px;
-  border: 1px solid var(--border-default);
-  border-radius: 999px;
-  background: var(--bg-secondary);
-  color: var(--text-secondary);
-  font-size: 10.5px;
-  font-weight: 550;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: all 0.15s ease;
-  user-select: none;
-}
-.composer-capsule-btn:hover:not(:disabled) {
-  border-color: var(--color-primary-accent);
-  color: var(--color-primary-accent);
-  background: var(--bg-modifier-hover);
-}
-.composer-capsule-btn.is-primary {
-  background: var(--color-primary-accent);
-  color: #ffffff;
-  border-color: transparent;
-  box-shadow: 0 1px 4px rgba(125, 147, 114, 0.35);
-}
-.composer-capsule-btn.is-primary:hover:not(:disabled) {
-  filter: brightness(1.08);
-  transform: translateY(-1px);
-}
-.composer-capsule-btn:disabled {
-  opacity: 0.55;
-  cursor: wait;
-}
-
 /* ===== Refined Zen Minimalist AI Visual Language (PC) ===== */
 .ai-header { position: relative; justify-content: space-between; background: var(--surface-card); backdrop-filter: none; border-bottom: 1px solid var(--hairline-divider); z-index: 10; height: 48px; padding: 0 16px; }
 .ai-model-switch.ai-file-switch { display: flex; align-items: center; gap: 8px; border: 1px solid var(--card-border-subtle); background: var(--surface-subtle); color: var(--text-secondary); font-weight: 600; cursor: pointer; padding: 6px 14px; border-radius: 999px; transition: all 0.2s; font-size: 12.5px; box-shadow: none; max-width: 210px; }
@@ -7669,113 +5215,11 @@ html.dark .starter-card { background: rgba(255, 255, 255, 0.04); border-color: v
 html.dark .starter-card:hover { background: rgba(139, 154, 110, 0.14); border-color: rgba(139, 154, 110, 0.42); box-shadow: var(--card-shadow-hover); }
 html.dark .welcome-title { color: #FFFFFF; }
 
-html.dark .outline-overview-chapter strong { border-color: rgba(255,255,255,0.04); }
-html.dark .outline-section-title::before { background: rgba(255,255,255,0.15); }
-html.dark .outline-file-link { background: rgba(255,255,255,0.02); }
-html.dark .outline-file-link:hover { background: rgba(125,147,114,0.15); border-color: rgba(125,147,114,0.25); }
-html.dark .composer-chapter { background: rgba(255,255,255,0.02); }
-html.dark .composer-chapter:hover { background: rgba(255,255,255,0.04); border-color: rgba(255,255,255,0.06); }
-html.dark .composer-row { border-color: rgba(255,255,255,0.04); }
-html.dark .composer-link-btn { background: rgba(255,255,255,0.05); }
-html.dark .composer-section-file { background: rgba(125,147,114,0.15); border-color: rgba(125,147,114,0.25); color: #9AB08F; }
-html.dark .composer-unlink-btn:hover { background: rgba(255,255,255,0.1); }
-html.dark .outline-inline-input { background: rgba(255,255,255,0.05); }
-html.dark .outline-inline-input:focus { background: #1C1C1C; border-color: rgba(125, 147, 114, 0.4); box-shadow: 0 4px 12px rgba(0,0,0,0.5); }
-html.dark .chapter-input { background: rgba(255,255,255,0.03); }
-html.dark .onboarding-drag-capsule { background: rgba(125,147,114,0.1); border-color: rgba(125,147,114,0.3); color: #9AB08F; }
-html.dark .onboarding-drag-capsule:hover,
-html.dark .onboarding-drag-capsule.is-dragover { background: rgba(125,147,114,0.2); border-color: rgba(125,147,114,0.5); }
-
-/* Custom Zen Dropdown (Unified for el-dropdown & el-select) */
-.zen-dropdown,
-.zen-dropdown.el-popper { border-radius: 14px !important; padding: 4px !important; background: rgba(255,255,255,0.85) !important; backdrop-filter: blur(12px) !important; -webkit-backdrop-filter: blur(12px) !important; border: 1px solid rgba(0,0,0,0.06) !important; box-shadow: 0 12px 32px rgba(0,0,0,0.12) !important; overflow: hidden !important; }
-.zen-dropdown .el-popper__arrow { display: none !important; }
-.zen-dropdown .el-select-dropdown { background: transparent !important; border: none !important; box-shadow: none !important; border-radius: 14px !important; }
-.zen-dropdown .el-select-dropdown__list,
-.zen-dropdown .el-dropdown-menu { padding: 2px !important; background: transparent !important; border: none !important; }
-.zen-dropdown .el-dropdown-menu__item,
-.zen-dropdown .el-select-dropdown__item { border-radius: 8px !important; margin: 2px !important; font-size: 13px !important; color: var(--text-primary) !important; transition: all 0.2s !important; padding: 8px 12px !important; line-height: 1.4 !important; height: auto !important; }
-.zen-dropdown .el-dropdown-menu__item:hover,
-.zen-dropdown .el-select-dropdown__item.is-hovering,
-.zen-dropdown .el-select-dropdown__item:hover { background: rgba(139, 154, 110, 0.12) !important; color: var(--color-primary-accent, #8B9A6E) !important; }
-.zen-dropdown .el-select-dropdown__item.selected,
-.zen-dropdown .el-select-dropdown__item.is-selected { background: rgba(139, 154, 110, 0.18) !important; color: var(--color-primary-accent, #8B9A6E) !important; font-weight: 700 !important; }
-.zen-dropdown .el-dropdown-menu__item.is-disabled,
-.zen-dropdown .el-select-dropdown__item.is-disabled { opacity: 0.5 !important; background: transparent !important; color: var(--text-muted) !important; cursor: not-allowed !important; }
-.zen-dropdown .el-dropdown-menu__item--divided { border-top: none !important; margin-top: 6px !important; position: relative; }
-.zen-dropdown .el-dropdown-menu__item--divided::before { content: ''; position: absolute; top: -4px; left: 8px; right: 8px; height: 1px; background-color: rgba(0,0,0,0.06) !important; margin: 0 !important; }
-
-html.dark .zen-dropdown,
-html.dark .zen-dropdown.el-popper { background: rgba(30,30,30,0.85) !important; border-color: rgba(255,255,255,0.05) !important; box-shadow: 0 12px 32px rgba(0,0,0,0.4) !important; }
-html.dark .zen-dropdown .el-dropdown-menu__item:hover,
-html.dark .zen-dropdown .el-select-dropdown__item.is-hovering,
-html.dark .zen-dropdown .el-select-dropdown__item:hover { background: rgba(139, 154, 110, 0.2) !important; color: #9AB08F !important; }
-html.dark .zen-dropdown .el-select-dropdown__item.selected,
-html.dark .zen-dropdown .el-select-dropdown__item.is-selected { background: rgba(139, 154, 110, 0.25) !important; color: #9AB08F !important; }
-html.dark .zen-dropdown .el-dropdown-menu__item--divided::before { background-color: rgba(255,255,255,0.08) !important; }
-
-/* ===== 关联文件气泡弹窗 (借鉴移动端卡片化胶囊设计) ===== */
-.zen-popover { border-radius: 14px !important; padding: 16px !important; background: rgba(255,255,255,0.85) !important; backdrop-filter: blur(12px) !important; -webkit-backdrop-filter: blur(12px) !important; border: 1px solid rgba(0,0,0,0.05) !important; box-shadow: 0 12px 32px rgba(0,0,0,0.1) !important; }
-html.dark .zen-popover { background: rgba(30,30,30,0.85) !important; border-color: rgba(255,255,255,0.05) !important; box-shadow: 0 12px 32px rgba(0,0,0,0.4) !important; }
-.subject-capsule-grid { display: flex; flex-wrap: wrap; gap: 8px; }
-.subject-capsule-item { display: inline-flex; align-items: center; gap: 6px; padding: 8px 16px; background: var(--color-bg-tertiary, #FAF7F2); border: 1.5px solid var(--border-default); border-radius: 9999px; font-size: 13px; font-weight: 600; color: var(--text-primary); cursor: pointer; transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1); }
-.subject-capsule-item:hover { transform: translateY(-1px); background: var(--color-bg-tertiary); box-shadow: 0 2px 8px rgba(0, 0, 0, 0.05); border-color: rgba(139, 154, 110, 0.35); color: var(--color-primary-accent, #8B9A6E); }
-.subject-capsule-item.is-active { background: rgba(139, 154, 110, 0.12) !important; border-color: #8B9A6E !important; color: #8B9A6E !important; box-shadow: 0 2px 8px rgba(139, 154, 110, 0.18); }
-html.dark .subject-capsule-item.is-active { background: rgba(154, 176, 143, 0.15) !important; border-color: #9AB08F !important; color: #9AB08F !important; }
-.subj-capsule-icon { font-size: 13px; }
 @keyframes ai-spark-pulse { 0%, 100% { transform: scale(1); opacity: .5; } 50% { transform: scale(1.2); opacity: 1; } }
 @keyframes ai-spark-float { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-6px); } }
 @keyframes ai-dot-bounce { 0%, 80%, 100% { transform: scale(0); opacity: .3; } 40% { transform: scale(1); opacity: 1; } }
 @keyframes ai-fade-in { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
 @keyframes ai-slide-up { from { opacity: 0; transform: translateY(8px) scale(0.98); } to { opacity: 1; transform: translateY(0) scale(1); } }
-
-/* Drag and Drop Zone */
-.drag-drop-zone { border: 2px dashed rgba(0,0,0,0.1); border-radius: 8px; padding: 24px; text-align: center; cursor: pointer; transition: all 0.2s; display: flex; flex-direction: column; align-items: center; justify-content: center; background: rgba(255,255,255,0.4); margin-bottom: 8px; }
-.drag-drop-zone:hover { border-color: rgba(0,0,0,0.2); background: rgba(255,255,255,0.8); }
-.drag-drop-zone.is-active { border-color: #8B9A6E; background: rgba(139, 154, 110, 0.08); }
-.drag-text { font-size: 13px; color: var(--text-muted); font-weight: 500; }
-.drag-hint { margin-top: 6px; color: var(--text-muted); font-size: 12px; }
-html.dark .drag-drop-zone { border-color: rgba(255,255,255,0.1); background: rgba(0,0,0,0.2); }
-html.dark .drag-drop-zone:hover { border-color: rgba(255,255,255,0.2); background: rgba(0,0,0,0.4); }
-html.dark .drag-drop-zone.is-active { border-color: #9AB08F; background: rgba(154, 176, 143, 0.1); }
-
-/* Home Modal Styles for Register Modal */
-.modal-container { width: 90%; max-width: 520px; background: var(--color-bg-primary, #F7F2EB); border-radius: 20px; box-shadow: 0 20px 60px rgba(0, 0, 0, 0.12), 0 4px 16px rgba(0, 0, 0, 0.04); border: 0.5px solid var(--border-subtle); display: flex; flex-direction: column; overflow: hidden; animation: scale-up 0.3s cubic-bezier(0.16, 1, 0.3, 1); }
-html.dark .modal-container { background: var(--color-bg-primary, #1f1e1c); border-color: rgba(163, 177, 155, 0.25); box-shadow: 0 20px 60px rgba(0, 0, 0, 0.4); }
-@keyframes scale-up { from { transform: scale(0.95); opacity: 0; } to { transform: scale(1); opacity: 1; } }
-.modal-container .modal-header { display: flex; justify-content: space-between; align-items: center; padding: 20px 24px; border-bottom: 0.5px solid var(--border-subtle); }
-.modal-container .modal-header h3 { margin: 0; font-size: 16px; font-weight: 700; color: var(--text-primary); letter-spacing: -0.3px; }
-.close-btn { background: none; border: none; font-size: 20px; color: var(--text-muted); cursor: pointer; padding: 4px 8px; border-radius: 4px; transition: all var(--transition-fast); }
-.close-btn:hover { background: rgba(0, 0, 0, 0.04); color: var(--text-primary); }
-html.dark .close-btn:hover { background: rgba(255, 255, 255, 0.06); }
-.modal-container .modal-body { padding: 22px 28px; display: flex; flex-direction: column; gap: 20px; max-height: 70vh; overflow-y: auto; }
-.form-group label { display: block; margin-bottom: 8px; font-size: 13px; font-weight: 600; color: var(--text-secondary); }
-.styled-input, .styled-textarea { width: 100%; padding: 12px 14px; background: var(--color-bg-tertiary, #FAF7F2); border: 0.5px solid var(--border-default); border-radius: 12px; font-size: 13.5px; color: var(--text-primary); transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1); outline: none; box-sizing: border-box; font-family: inherit; }
-.styled-input:focus, .styled-textarea:focus { border-color: #8B9A6E; background: var(--color-bg-tertiary, #FAF7F2); box-shadow: 0 0 0 3px rgba(139, 154, 110, 0.18); }
-html.dark .styled-input:focus, html.dark .styled-textarea:focus { border-color: #9AB08F; background: rgba(255, 255, 255, 0.05); box-shadow: 0 0 0 3px rgba(139, 154, 110, 0.2); }
-.styled-textarea { resize: vertical; line-height: 1.6; min-height: 100px; }
-.styled-el-select { width: 100%; }
-.styled-el-select :deep(.el-input__wrapper) { background: var(--color-bg-tertiary, #FAF7F2); border-radius: 12px; box-shadow: 0 0 0 1px var(--border-default) inset; padding: 4px 14px; transition: all 0.2s; }
-.styled-el-select :deep(.el-input__wrapper.is-focus) { background: var(--color-bg-tertiary, #FAF7F2); box-shadow: 0 0 0 1px #8B9A6E inset, 0 0 0 3px rgba(139, 154, 110, 0.18) !important; }
-html.dark .styled-el-select :deep(.el-input__wrapper.is-focus) { background: rgba(255, 255, 255, 0.05); box-shadow: 0 0 0 1px #9AB08F inset, 0 0 0 3px rgba(139, 154, 110, 0.2) !important; }
-.modal-container .modal-footer { display: flex; justify-content: flex-end; gap: 12px; padding: 16px 28px 22px; border-top: 0.5px solid var(--border-subtle); background: transparent; }
-.btn-secondary { background: var(--color-bg-tertiary, #FAF7F2); border: 0.5px solid var(--border-default); color: var(--text-secondary); padding: 8px 20px; border-radius: 9999px; font-size: 13px; font-weight: 600; cursor: pointer; transition: all 0.2s; }
-.btn-secondary:hover { background: rgba(0, 0, 0, 0.05); color: var(--text-primary); }
-.btn-primary { background: var(--btn-primary-bg, linear-gradient(135deg, #9EAD80 0%, #8B9A6E 100%)); border: none; color: #FFFFFF; padding: 8px 26px; border-radius: 9999px; font-size: 13px; font-weight: 700; cursor: pointer; transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1); box-shadow: 0 2px 8px rgba(139, 154, 110, 0.3); }
-.btn-primary:hover:not(:disabled) { background: #76855B; transform: translateY(-1px); box-shadow: 0 4px 14px rgba(139, 154, 110, 0.45); }
-.btn-primary:disabled { opacity: 0.45; cursor: not-allowed; box-shadow: none; }
-html.dark .btn-primary { background: #9AB08F; color: #1a1a1a; }
-html.dark .btn-primary:hover { background: #b0c2a7; box-shadow: 0 4px 12px rgba(154, 176, 143, 0.2); }
-
-/* Center workspace view transition & preview wrapper */
-.preview-pane-wrapper {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  overflow: hidden;
-  position: relative;
-}
 
 .workspace-view-fade-enter-active,
 .workspace-view-fade-leave-active {
@@ -8233,43 +5677,10 @@ html.dark .chat-footer-btn {
   color: #ffffff;
 }
 
-.block-review-badge {
-  display: inline-flex;
-  align-items: center;
-  padding: 1px 7px;
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 600;
-  background: rgba(139, 154, 110, 0.12);
-  color: var(--color-sage-dark, #5c6b44);
-}
-
-.block-review-badge.is-learning {
-  background: rgba(179, 192, 207, 0.24);
-  color: var(--text-secondary);
-}
-
-.block-review-badge.is-due {
-  background: color-mix(in srgb, var(--color-warning, #d9822b) 15%, transparent);
-  color: #b45d14;
-}
-
-.block-review-badge.is-mastered {
-  background: rgba(139, 154, 110, 0.18);
-  color: var(--color-sage-dark, #4f6038);
-}
-
-html.dark .block-review-badge {
-  color: #b8cca9;
-}
-
 /* ===== Responsive Flex Optimization for Smaller Screens & 125%/150% DPI ===== */
 @media (max-width: 1280px) {
   .workspace-center {
     min-width: 340px;
-  }
-  .tier2-drawer.is-open {
-    max-width: 280px;
   }
   .workspace-right.is-open {
     min-width: 280px;
@@ -8281,17 +5692,11 @@ html.dark .block-review-badge {
   .workspace-center {
     min-width: 320px;
   }
-  .tier2-drawer.is-open {
-    max-width: 240px;
-  }
 }
 
 @media (max-width: 960px) {
   .workspace-center {
     min-width: 280px;
-  }
-  .tier2-drawer.is-open {
-    max-width: 200px;
   }
   .workspace-right.is-open {
     min-width: 260px;

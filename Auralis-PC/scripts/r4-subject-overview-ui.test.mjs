@@ -40,7 +40,8 @@ test('automatic subject-local conflict resolution claims its authenticated scope
 
 test('SubjectWorkspace integrates overview generation into notes drawer and WorkspaceNoteEditor', async () => {
   const source = await read('src/views/SubjectWorkspace/index.vue')
-  assert.match(source, /tier2Mode === 'notes'/)
+  const drawerSource = await read('src/views/SubjectWorkspace/components/WorkspaceTier2Drawer.vue')
+  assert.match(drawerSource, /tier2Mode === 'notes'/)
   assert.match(source, /<WorkspaceNoteEditor/)
   assert.match(source, /centerView === 'note'/)
   assert.match(source, /syncOverviewRecordsToNotes/)
@@ -480,7 +481,7 @@ test('SubjectWorkspace processing refresh polls only when mounted, visible, non-
 })
 
 test('SubjectWorkspace pane resize cleans up document/window listeners and body styles on blur and unmount', async () => {
-  const workspace = (await read('src/views/SubjectWorkspace/index.vue')).replaceAll('\r\n', '\n')
+  const workspace = (await read('src/views/SubjectWorkspace/useWorkspacePaneResize.ts')).replaceAll('\r\n', '\n')
   const startIdx = workspace.indexOf('const tier2Width = ref(25)')
   const rightIdx = workspace.indexOf('const startResizeRight =', startIdx)
   const endIdx = workspace.indexOf('\n}\n', rightIdx) + 3

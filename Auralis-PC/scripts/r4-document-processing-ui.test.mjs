@@ -107,11 +107,14 @@ test('document processing exposes a compact status dot and profile progress cent
   assert.match(center, /grid-template-columns:\s*minmax\(0,\s*1fr\)/)
   assert.match(profile, /\.studio-left\s*\{[\s\S]*?overflow-x:\s*hidden/)
   const workspace = await source('src/views/SubjectWorkspace/index.vue')
-  assert.match(workspace, /DocumentProcessingDot/)
+  const workspaceDrawer = await source('src/views/SubjectWorkspace/components/WorkspaceTier2Drawer.vue')
+  const workspacePreview = await source('src/views/SubjectWorkspace/components/WorkspaceFilePreviewPane.vue')
+  assert.match(workspaceDrawer, /DocumentProcessingDot/)
   assert.match(workspace, /DocumentNotReadyDialog/)
   assert.match(workspace, /showProcessingRequired/)
-  assert.match(workspace, /selectedFile\.ingestionStatus === 'FAILED'/)
-  assert.match(workspace, /handleRetryFileProcessing\(selectedFile\.id\)/)
+  assert.match(workspacePreview, /selectedFile\.ingestionStatus === 'FAILED'/)
+  assert.match(workspacePreview, /emit\('retryProcessing', selectedFile\.id\)/)
+  assert.match(workspace, /@retry-processing="handleRetryFileProcessing"/)
 })
 
 test('processing center shows current server indexing and failures after local READY, and keeps paused drafts actionable', async () => {

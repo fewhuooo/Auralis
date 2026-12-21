@@ -55,12 +55,15 @@ test('App.vue defines fallback min-width and min-height on .app-shell', async ()
 
 test('SubjectWorkspace has dedicated 960px breakpoint avoiding horizontal overflow', async () => {
   const workspaceVue = await source('src/views/SubjectWorkspace/index.vue')
+  const drawerVue = await source('src/views/SubjectWorkspace/components/WorkspaceTier2Drawer.vue')
   assert.match(workspaceVue, /@media\s*\(max-width:\s*960px\)/, 'SubjectWorkspace must include @media (max-width: 960px)')
+  assert.match(drawerVue, /@media\s*\(max-width:\s*960px\)/, 'WorkspaceTier2Drawer must include @media (max-width: 960px)')
 
   // Verify responsive narrowing rules under 960px
   const narrowBlock = workspaceVue.slice(workspaceVue.indexOf('@media (max-width: 960px)'))
+  const drawerNarrowBlock = drawerVue.slice(drawerVue.indexOf('@media (max-width: 960px)'))
   assert.match(narrowBlock, /\.workspace-center\s*\{[\s\S]*?min-width:\s*280px;/)
-  assert.match(narrowBlock, /\.tier2-drawer\.is-open\s*\{[\s\S]*?max-width:\s*200px;/)
+  assert.match(drawerNarrowBlock, /\.tier2-drawer\.is-open\s*\{[\s\S]*?max-width:\s*200px;/)
   assert.match(narrowBlock, /\.workspace-right\.is-open\s*\{[\s\S]*?min-width:\s*260px;/)
 
   // 64 (sidebar) + 64 (tier1) + 200 (tier2) + 280 (center) + 260 (right) = 868px <= 960px
