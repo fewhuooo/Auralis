@@ -137,19 +137,23 @@ test('useReviewSession orders continuous stream by due (lowest R) -> new -> revi
     makeBlock('b-due-low', 'src-a'),
     makeBlock('b-due-high', 'src-a'),
     makeBlock('b-rev', 'src-a'),
+    makeBlock('b-mastered', 'src-a'),
     makeBlock('b-other-src', 'src-b'),
   ]
   const states = [
     makeState('b-due-low', { stability: 1.5, lastReviewedAt: '2026-10-01T00:00:00.000Z' }),
     makeState('b-due-high', { stability: 10.0, lastReviewedAt: '2026-10-09T00:00:00.000Z' }),
     makeState('b-rev', { stability: 6.0, dueAt: '2026-10-20T00:00:00.000Z' }),
+    makeState('b-mastered', { stability: 40.0, dueAt: '2026-11-20T00:00:00.000Z' }),
     makeState('b-other-src', { stability: 2.0 }),
   ]
 
   const metas = buildReviewBlockMetas(blocks, states, null, nowMs)
   const session = useReviewSession()
 
-  assert.equal(session.startSession(metas, { scope: 'smart', sourceId: 'src-a', practiceOnly: false }), true)
+  // continuous mode excludes mastered cards and writes real FSRS-6 schedules
+  assert.equal(session.startSession(metas, { mode: 'continuous', sourceId: 'src-a' }), true)
+  assert.equal(session.practiceOnly.value, false)
   assert.deepEqual(session.queue.value.map((item) => item.blockId), ['b-due-low', 'b-due-high', 'b-new', 'b-rev'])
 
   // AGAIN requeues at index 2 of remaining items
@@ -172,14 +176,16 @@ test('useReviewSession orders continuous stream by due (lowest R) -> new -> revi
   assert.equal(session.revealed.value, true)
 
   // pruneMissingBlocks removes deleted card cleanly
-  session.pruneMissingBlocks(new Set(['b-due-high', 'b-new', 'b-rev']))
+  session.pruneMissingBlocks(new Set(['b-due-high', 'b-new', 'b-rev', 'b-mastered']))
   assert.deepEqual(session.queue.value.map((item) => item.blockId), ['b-due-high', 'b-new', 'b-rev'])
 
-  // scope === 'due' includes reviewing cards after due cards for continuous flow
-  assert.equal(session.startSession(metas, { scope: 'due', sourceId: 'src-a', practiceOnly: true }), true)
-  assert.deepEqual(session.queue.value.map((item) => item.blockId), ['b-due-low', 'b-due-high', 'b-rev'])
-
-  // appendWeakCards respects sourceFilterId
+  // appendWeakCards respects sourceFilterId and re-adds non-mastered cards from src-a only
   assert.equal(session.appendWeakCards(metas), true)
+  assert.ok(session.queue.value.some((item) => item.blockId === 'b-due-low'))
   assert.ok(session.queue.value.every((item) => item.blockId !== 'b-other-src'))
+
+  // practice mode includes all blocks (including mastered) and sets practiceOnly=true
+  assert.equal(session.startSession(metas, { mode: 'practice', sourceId: 'src-a' }), true)
+  assert.equal(session.practiceOnly.value, true)
+  assert.deepEqual(session.queue.value.map((item) => item.blockId), ['b-due-low', 'b-due-high', 'b-new', 'b-rev', 'b-mastered'])
 })

@@ -595,8 +595,8 @@ test('SubjectReviewPane supports FSRS-6 keyboard shortcuts, ignores editable tar
     return reviewStore.isSubjectStatesLoaded(subjectId) && startBtn && !startBtn.props.disabled
   }, 'review dashboard should finish loading due review state')
 
-  const dueTab = findNodes(root, (n) => n.type === 'button' && n.props?.role === 'tab' && collectText(n).includes('到期 / 薄弱'))[0]
-  assert.equal(dueTab?.props?.['aria-selected'], true, 'initialReviewState=due selects the due scope tab')
+  const continuousTab = findNodes(root, (n) => n.type === 'button' && n.props?.role === 'tab' && collectText(n).includes('连续复习'))[0]
+  assert.equal(continuousTab?.props?.['aria-selected'], true, 'initialReviewState=due selects the continuous review mode tab')
 
   await findButton(root, '开始连续复习').props.onClick()
   await settleVue()

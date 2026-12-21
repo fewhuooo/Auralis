@@ -15,7 +15,7 @@ import {
   type ReviewSubjectSetting,
 } from '@/services/localCore'
 import type { KnowledgeBlockModel } from '@/services/domainMappers'
-import type { ReviewScopeFilter } from './reviewMessages'
+import type { ReviewMode } from './reviewMessages'
 
 export interface ReviewSessionItem {
   blockId: string
@@ -46,7 +46,7 @@ export interface ReviewBlockMeta {
 
 export function buildReviewQueue(
   metas: readonly ReviewBlockMeta[],
-  scope: ReviewScopeFilter,
+  mode: ReviewMode,
   sourceId: string | null,
 ): ReviewSessionItem[] {
   const scoped = sourceId
@@ -56,35 +56,16 @@ export function buildReviewQueue(
   const byLowestR = (left: ReviewBlockMeta, right: ReviewBlockMeta) =>
     (left.retrievability ?? 0) - (right.retrievability ?? 0)
 
-  if (scope === 'learning') {
-    return scoped
-      .filter((meta) => meta.bucket === 'learning')
-      .map((meta) => ({ blockId: meta.block.id, isRetry: false }))
-  }
-  if (scope === 'due') {
-    const due = scoped.filter((meta) => meta.bucket === 'due').sort(byLowestR)
-    const reviewing = scoped.filter((meta) => meta.bucket === 'reviewing').sort(byLowestR)
-    return [...due, ...reviewing]
-      .map((meta) => ({ blockId: meta.block.id, isRetry: false }))
-  }
-  if (scope === 'mastered') {
-    return scoped
-      .filter((meta) => meta.bucket === 'mastered')
-      .sort(byLowestR)
-      .map((meta) => ({ blockId: meta.block.id, isRetry: false }))
-  }
-  if (scope === 'all') {
-    const due = scoped.filter((meta) => meta.bucket === 'due').sort(byLowestR)
-    const learning = scoped.filter((meta) => meta.bucket === 'learning')
-    const reviewing = scoped.filter((meta) => meta.bucket === 'reviewing').sort(byLowestR)
+  const due = scoped.filter((meta) => meta.bucket === 'due').sort(byLowestR)
+  const learning = scoped.filter((meta) => meta.bucket === 'learning')
+  const reviewing = scoped.filter((meta) => meta.bucket === 'reviewing').sort(byLowestR)
+
+  if (mode === 'practice') {
     const mastered = scoped.filter((meta) => meta.bucket === 'mastered').sort(byLowestR)
     return [...due, ...learning, ...reviewing, ...mastered]
       .map((meta) => ({ blockId: meta.block.id, isRetry: false }))
   }
-  // smart stream: due (lowest R) -> new learning -> reviewing (lowest R)
-  const due = scoped.filter((meta) => meta.bucket === 'due').sort(byLowestR)
-  const learning = scoped.filter((meta) => meta.bucket === 'learning')
-  const reviewing = scoped.filter((meta) => meta.bucket === 'reviewing').sort(byLowestR)
+
   return [...due, ...learning, ...reviewing]
     .map((meta) => ({ blockId: meta.block.id, isRetry: false }))
 }
@@ -120,8 +101,8 @@ export function buildReviewBlockMetas(
 export function useReviewSession() {
   const active = ref(false)
   const showSummary = ref(false)
-  const practiceOnly = ref(false)
-  const scopeFilter = ref<ReviewScopeFilter>('smart')
+  const mode = ref<ReviewMode>('continuous')
+  const practiceOnly = computed(() => mode.value === 'practice')
   const sourceFilterId = ref<string | null>(null)
   const queue = ref<ReviewSessionItem[]>([])
   const revealed = ref(false)
@@ -149,9 +130,9 @@ export function useReviewSession() {
 
   function startSession(
     metas: readonly ReviewBlockMeta[],
-    options: { scope: ReviewScopeFilter; sourceId: string | null; practiceOnly: boolean; startBlockId?: string },
+    options: { mode: ReviewMode; sourceId: string | null; startBlockId?: string },
   ): boolean {
-    const ordered = buildReviewQueue(metas, options.scope, options.sourceId)
+    const ordered = buildReviewQueue(metas, options.mode, options.sourceId)
     if (ordered.length === 0) return false
     const startIdx = options.startBlockId
       ? ordered.findIndex((item) => item.blockId === options.startBlockId)
@@ -159,9 +140,8 @@ export function useReviewSession() {
     const nextQueue = startIdx > 0
       ? [ordered[startIdx], ...ordered.slice(0, startIdx), ...ordered.slice(startIdx + 1)]
       : ordered
-    scopeFilter.value = options.scope
+    mode.value = options.mode
     sourceFilterId.value = options.sourceId
-    practiceOnly.value = options.practiceOnly
     queue.value = nextQueue
     revealed.value = false
     cardShownAtMs.value = Date.now()
@@ -344,8 +324,8 @@ export function useReviewSession() {
   return {
     active,
     showSummary,
+    mode,
     practiceOnly,
-    scopeFilter,
     sourceFilterId,
     queue,
     revealed,

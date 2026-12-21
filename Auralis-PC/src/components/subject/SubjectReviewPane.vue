@@ -50,11 +50,10 @@
       :course-end-remaining-days="courseEndRemainingDays"
       :course-end-expired="courseEndExpired"
       :is-updating-setting="isUpdatingSetting"
-      :scope-filter="session.scopeFilter.value"
+      :mode="session.mode.value"
       :source-filter-id="session.sourceFilterId.value"
-      :practice-only="session.practiceOnly.value"
       :source-options="sourceOptions"
-      :scope-counts="scopeCounts"
+      :mode-counts="modeCounts"
       :matched-count="matchedCount"
       :preview-items="previewItems"
       :conflict-blocks="conflictBlocks"
@@ -62,9 +61,8 @@
       :sync-error="syncStore.reviewSyncError"
       :state-error="combinedError"
       :is-loading="isLoading"
-      @update:scope-filter="session.scopeFilter.value = $event"
+      @update:mode="session.mode.value = $event"
       @update:source-filter-id="session.sourceFilterId.value = $event"
-      @update:practice-only="session.practiceOnly.value = $event"
       @start="handleStart"
       @start-from-card="handleStartFromCard"
       @toggle-conclude="handleToggleConclude"
@@ -93,7 +91,7 @@ import { useSyncStore } from '@/store/useSyncStore'
 import ReviewDashboard from './review/ReviewDashboard.vue'
 import ReviewSessionSummary from './review/ReviewSessionSummary.vue'
 import ReviewSessionView from './review/ReviewSessionView.vue'
-import { reviewMessages, type ReviewScopeFilter } from './review/reviewMessages'
+import { reviewMessages, type ReviewMode } from './review/reviewMessages'
 import { buildReviewBlockMetas, buildReviewQueue, useReviewSession, type ReviewBlockMeta } from './review/useReviewSession'
 
 const props = defineProps<{
@@ -120,11 +118,8 @@ let isMounted = true
 let loadSeq = 0
 let clockTimer: ReturnType<typeof setInterval> | null = null
 
-function mapInitialScope(value?: 'learning' | 'reviewing' | 'due' | 'mastered' | null): ReviewScopeFilter {
-  if (value === 'learning') return 'learning'
-  if (value === 'due' || value === 'reviewing') return 'due'
-  if (value === 'mastered') return 'mastered'
-  return 'smart'
+function mapInitialMode(value?: 'learning' | 'reviewing' | 'due' | 'mastered' | null): ReviewMode {
+  return value === 'mastered' ? 'practice' : 'continuous'
 }
 
 function parseUtcDayNumber(dateStr: string): number | null {
@@ -216,29 +211,22 @@ const filteredBySource = computed(() => {
   return sourceId ? metas.value.filter((meta) => meta.block.sourceFileId === sourceId) : metas.value
 })
 
-const scopeCounts = computed<Record<ReviewScopeFilter, number>>(() => {
+const modeCounts = computed<Record<ReviewMode, number>>(() => {
   const scoped = filteredBySource.value
-  let learning = 0
-  let dueOrReviewing = 0
-  let mastered = 0
+  let continuous = 0
   for (const meta of scoped) {
-    if (meta.bucket === 'learning') learning += 1
-    else if (meta.bucket === 'due' || meta.bucket === 'reviewing') dueOrReviewing += 1
-    else mastered += 1
+    if (meta.bucket !== 'mastered') continuous += 1
   }
   return {
-    smart: learning + dueOrReviewing,
-    learning,
-    due: dueOrReviewing,
-    mastered,
-    all: scoped.length,
+    continuous,
+    practice: scoped.length,
   }
 })
 
-const matchedCount = computed(() => scopeCounts.value[session.scopeFilter.value])
+const matchedCount = computed(() => modeCounts.value[session.mode.value])
 
 const previewItems = computed(() => {
-  const ordered = buildReviewQueue(metas.value, session.scopeFilter.value, session.sourceFilterId.value)
+  const ordered = buildReviewQueue(metas.value, session.mode.value, session.sourceFilterId.value)
   return ordered.flatMap((item) => {
     const meta = metaById.value.get(item.blockId)
     if (!meta) return []
@@ -324,18 +312,16 @@ async function loadAllData(): Promise<void> {
 function handleStart(): void {
   nowMs.value = Date.now()
   session.startSession(metas.value, {
-    scope: session.scopeFilter.value,
+    mode: session.mode.value,
     sourceId: session.sourceFilterId.value,
-    practiceOnly: session.practiceOnly.value,
   })
 }
 
 function handleStartFromCard(blockId: string): void {
   nowMs.value = Date.now()
   session.startSession(metas.value, {
-    scope: session.scopeFilter.value,
+    mode: session.mode.value,
     sourceId: session.sourceFilterId.value,
-    practiceOnly: session.practiceOnly.value,
     startBlockId: blockId,
   })
 }
@@ -585,7 +571,7 @@ watch(
   () => {
     session.exitToDashboard()
     session.sourceFilterId.value = null
-    session.scopeFilter.value = mapInitialScope(props.initialReviewState)
+    session.mode.value = mapInitialMode(props.initialReviewState)
     localError.value = null
     void loadAllData()
   },
@@ -596,7 +582,7 @@ watch(
   () => props.initialReviewState,
   (next) => {
     if (!session.active.value) {
-      session.scopeFilter.value = mapInitialScope(next)
+      session.mode.value = mapInitialMode(next)
     }
   },
 )
