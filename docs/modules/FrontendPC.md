@@ -1,6 +1,6 @@
 # PC 前端模块
 
-更新时间：2026-12-17
+更新时间：2026-12-21
 
 文档状态：现行模块说明
 
@@ -36,7 +36,7 @@
 | `src-tauri/` | Rust、本地文件、OCR、权限和桌面配置 |
 | `scripts/` | 协议、行为与静态检查 |
 
-UI 使用语义字体、颜色和字重令牌；图标解析集中在 `src/utils/subjectIcon.ts`，使用语义键对应的 Tabler 图标，缺省为书本图标。TypeScript/Vue 源码旁的同名编译输出不是另一份源码，现行配置继承 `noEmit: true`。
+UI 使用语义字体、颜色和字重令牌；`DM Sans Variable`、`Inter Variable` 与 `Fira Code Variable` 经 `@fontsource-variable/*` 在 `src/main.ts` 本地自托管导入（`src/styles/index.css` 禁止远程 Google Fonts `@import`，`tauri.conf.json` 开启严格 `csp` 允许 `'wasm-unsafe-eval'`、本地字体 `font-src 'self' data:`、禁止 `'unsafe-eval'` 与外域脚本/样式/字体）。图标解析集中在 `src/utils/subjectIcon.ts`，使用语义键对应的 Tabler 图标，缺省为书本图标。TypeScript/Vue 源码旁的同名编译输出不是另一份源码，现行配置继承 `noEmit: true`。
 
 桌面语言、自动同步、自动概览分别使用 `auralis.settings.language`、`auralis.settings.autoSync`、`auralis.settings.autoOverview`；新键缺省值为简体中文、开启、开启，不读取或迁移旧键。主题通知统一为 `auralis:theme-change`。本地完整 Overview 缓存形成上传意图时使用 `LOCAL_CACHE_SEED`，正常缓存上传与冲突规则保持。认证状态统一由 `useAuthStore` 管理，请求层复用认证边界工具函数。
 
@@ -67,7 +67,7 @@ UI 使用语义字体、颜色和字重令牌；图标解析集中在 `src/utils
 - 登出使用发起时的凭据，确认、清理、通知和导航绑定同一世代。BYOK 密钥不从浏览器存储读取或作为自定义请求头发送。
 - `main.ts` / `DesktopDatabaseStartup.vue` / `StartupSplashScreen.vue` 在应用渲染前提前同步持久化暗色主题，并在桌面 SQLite 初始化成功、`onReady` 完成异步挂载与 `router.isReady()` 解析初始路由后才卸载启动页；库初始化失败显示「无法打开本地数据库」与「重试」，库就绪后挂载失败先尝试有界的动态分片重载自愈（`recoverFromDynamicImportError` 在 `sessionStorage` 不可用或写入失败时直接返回 `false` 避免死循环重载），否则切至「无法启动应用」可重试态并防止重试并发重入，初始化失败时不启动同步、解析和资产整理。
 - 已登录冷启动在主窗口就绪前通过 `StartupSplashScreen.vue` 与 `startupBootstrap.ts` 并行完成本地投影加载（学科、知识块、任务与专注态）、各受保护路由分片预加载（`routePreload.ts`）与受控初始同步预热（遵守 `autoSyncEnabled` 与在线状态，受最长等待上限与登录世代围栏约束，并在退场后启动文档处理后台运行时）；`router/index.ts` 与 `vite.config.ts`（`strictPort: true` 及正则精确 `/^jszip$/` 别名）预构建 Element Plus 样式子路径、热身核心页面并在动态模块拉取失效时执行限同源路径与冷却上限的单次自愈重载。`filePreview.ts`、`useAssetApi.ts`、`ocrDiagnostics.ts`、`chatProcessFormat.ts` 与 `documentProcessingStatus.ts` 使用 `Object.hasOwn` 规避原型链键查表，上传及 OCR 诊断文案接入 `i18n.ts`，`documentProcessing/runtime.ts` `sha256File` 使用 `sha256Bytes` 纯 JS 回退以兼容非安全局域网 HTTP。
-- Rust Tauri 命令 `local_asset_store`（导入、解析、字节读取、PUT 上传、删除、磁盘对账，建议锁外置至 `asset-locks/`）、`crypto` 密钥检查/生成与 `document_upload_put` 均在 `spawn_blocking` 完成盘片校验、AES 解密/SHA 核对并立即释放文件句柄与建议锁，再经可由 `CancelSignal` 秒级中断的异步 `reqwest::Client` 执行 HTTP PUT（Windows 缓存读同时启用 `FILE_SHARE_DELETE`）；`document_packager` 同步暴露 `document_package_abort` / `document_local_package_abort` 与带租约的明文暂存清理，避免阻塞桌面 WebView 主界面线程或遗留文件锁。
+- Rust Tauri 原生层在 `lib.rs` `.setup()` 最顶部通过 `single_instance.rs` 对 `canonical_app_data_dir/auralis.instance.lock` 持有内核独占文件锁（防止双开竞争 SQLite/缓存/OCR 目录），撞锁时经 `auralis.instance.meta` 记录的 `pid`+`hwnd` 校验归属后还原置前既有窗口并洁净退出；`local_asset_store`（导入、解析、字节读取、PUT 上传、下载、删除、磁盘对账，建议锁外置至 `asset-locks/`）、`crypto` 密钥检查/生成与 `document_upload_put` 均在 `spawn_blocking` 完成盘片校验、AES 解密/SHA 核对并立即释放文件句柄与建议锁，再经统一由 `http_client.rs` 构建的共享异步 `reqwest::Client`（精简为 `rustls` 特性，动态解析环境变量与 Windows 注册表代理，支持 WinINet `http=...;https=...`、`<local>`/CIDR/多段 IPv4 通配符绕过及回环地址防环）配合 `CancelSignal` 执行可秒级中断的 HTTP 传输（Windows 缓存读同时启用 `FILE_SHARE_DELETE`）；`document_packager` 同步暴露 `document_package_abort` / `document_local_package_abort` 与带租约的明文暂存清理，避免阻塞桌面 WebView 主界面线程或遗留文件锁。
 
 ## Store 与 API 边界
 
