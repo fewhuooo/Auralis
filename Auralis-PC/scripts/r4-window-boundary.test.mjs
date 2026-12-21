@@ -19,6 +19,34 @@ test('tauri.conf.json enforces window boundary with minWidth 960 and minHeight 6
   assert.equal(windowConfig.resizable, true, 'window must be resizable')
 })
 
+test('tauri.conf.json enables strict offline CSP without unsafe-eval or Google Fonts', async () => {
+  const confRaw = await source('src-tauri/tauri.conf.json')
+  const conf = JSON.parse(confRaw)
+  const csp = conf.app?.security?.csp
+
+  assert.equal(typeof csp, 'string', 'app.security.csp must be a non-empty string')
+  const directives = new Map(
+    csp
+      .split(';')
+      .map((entry) => entry.trim())
+      .filter(Boolean)
+      .map((entry) => {
+        const parts = entry.split(/\s+/)
+        return [parts[0], parts.slice(1)]
+      }),
+  )
+
+  assert.deepEqual(directives.get('default-src'), ["'self'"])
+  assert.deepEqual(directives.get('font-src'), ["'self'", 'data:'])
+  assert.deepEqual(directives.get('object-src'), ["'none'"])
+  assert.deepEqual(directives.get('frame-ancestors'), ["'none'"])
+  assert.deepEqual(directives.get('base-uri'), ["'self'"])
+  assert.deepEqual(directives.get('form-action'), ["'self'"])
+  assert.ok(directives.get('script-src')?.includes("'wasm-unsafe-eval'"), 'script-src must allow wasm-unsafe-eval for local PDF/viewer WASM')
+  assert.ok(!directives.get('script-src')?.includes("'unsafe-eval'"), 'script-src must not allow unsafe-eval')
+  assert.ok(!/fonts\.(?:googleapis|gstatic)\.com/i.test(csp), 'CSP must not reference Google Fonts')
+})
+
 test('App.vue defines fallback min-width and min-height on .app-shell', async () => {
   const appVue = await source('src/App.vue')
   assert.match(appVue, /\.app-shell\s*\{[\s\S]*?min-width:\s*960px;/, 'app-shell must guard min-width: 960px')

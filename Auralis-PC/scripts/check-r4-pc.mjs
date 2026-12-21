@@ -12,6 +12,7 @@ const scanRoots = [
   'src/router',
   'src/services',
   'src/store',
+  'src/styles',
   'src/utils',
   'src/views',
   'src/App.vue',
@@ -33,6 +34,10 @@ const forbidden = [
     label: 'direct crypto.subtle call (use src/utils/sha256.ts fallback)',
     pattern: /\bcrypto\??\.subtle\b/,
     allowFiles: ['src/utils/sha256.ts'],
+  },
+  {
+    label: 'external Google Fonts URL (use self-hosted @fontsource-variable fonts)',
+    pattern: /fonts\.(?:googleapis|gstatic)\.com/i,
   },
 ];
 
@@ -153,7 +158,7 @@ async function collectFiles(path) {
   for (const entry of entries) {
     const entryPath = join(path, entry.name);
     if (entry.isDirectory()) files.push(...await collectFiles(entryPath));
-    else if (/\.(?:ts|tsx|vue|js|mjs|rs)$/.test(entry.name)) files.push(entryPath);
+    else if (/\.(?:ts|tsx|vue|js|mjs|rs|css)$/.test(entry.name)) files.push(entryPath);
   }
   return files;
 }

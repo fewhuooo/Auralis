@@ -6,6 +6,9 @@ import { applyPersistedThemeEarly } from '@/services/startupTheme'
 import './i18n'
 
 // Global styles
+import '@fontsource-variable/dm-sans'
+import '@fontsource-variable/inter'
+import '@fontsource-variable/fira-code'
 import './styles/index.css'
 import 'katex/dist/katex.min.css'
 import 'element-plus/theme-chalk/el-overlay.css'
