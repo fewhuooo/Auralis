@@ -804,6 +804,7 @@ test('AppSidebar keeps SubjectWorkspace fixed without hover expansion while keep
   }).outputText
 
   const moduleStub = { exports: {} }
+  const modalState = { open: false, external: false }
   const mockedRequire = (specifier) => {
     if (specifier === 'vue') return vue
     if (specifier === 'vue-router') {
@@ -837,6 +838,12 @@ test('AppSidebar keeps SubjectWorkspace fixed without hover expansion while keep
       return { useSubjectStore: () => ({ loadSubjects: async () => [] }) }
     }
     if (specifier === '@/store/useWorkspaceNavStore') return { useWorkspaceNavStore }
+    if (specifier === '@/components/modal/modalManager') {
+      return {
+        hasOpenModals: () => modalState.open,
+        hasVisibleExternalOverlay: () => modalState.external,
+      }
+    }
     throw new Error(`Unexpected module request in AppSidebar test: ${specifier}`)
   }
 
@@ -977,6 +984,21 @@ test('AppSidebar keeps SubjectWorkspace fixed without hover expansion while keep
     sidebarSetup.handleWorkspaceTooltipEnter(makeHoverEvent(240), { type: 'nav', item: 'wsBlocks' })
     assert.equal(sidebarSetup.hoverTooltip.value?.title, '知识块')
     assert.equal(sidebarSetup.hoverTop.value, 264)
+
+    // Escape must be ignored when a modal or external overlay is active
+    modalState.open = true
+    for (const listener of windowListeners.get('keydown') ?? []) {
+      listener({ key: 'Escape' })
+    }
+    assert.equal(sidebarSetup.hoverTooltip.value?.title, '知识块')
+    modalState.open = false
+
+    modalState.external = true
+    for (const listener of windowListeners.get('keydown') ?? []) {
+      listener({ key: 'Escape' })
+    }
+    assert.equal(sidebarSetup.hoverTooltip.value?.title, '知识块')
+    modalState.external = false
 
     for (const listener of windowListeners.get('keydown') ?? []) {
       listener({ key: 'Escape' })

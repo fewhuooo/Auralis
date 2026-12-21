@@ -2,11 +2,17 @@ import { defineStore, getActivePinia, type PiniaPluginContext } from 'pinia'
 import { ref, computed, onScopeDispose, watch } from 'vue'
 import {
   useAuthApi,
+  type AccountDeletionRequest,
+  type AccountDeletionResponse,
   type AuthResult,
-  type UserView,
-  type TokenPair,
+  type EmailCodeRequest,
   type LoginRequest,
+  type PasswordChangeRequest,
+  type PasswordResetRequest,
   type RegisterRequest,
+  type SessionListResponse,
+  type TokenPair,
+  type UserView,
 } from '@/api/useAuthApi'
 import { getDeviceIdentity } from '@/auth/deviceIdentity'
 import { isValidSession } from '@/auth/sessionValidation'
@@ -420,6 +426,34 @@ export const useAuthStore = defineStore(
       await clearAvatar(requestedUserId)
     }
 
+    function sendRegistrationEmailCode(data: EmailCodeRequest): Promise<void> {
+      return useAuthApi.sendRegistrationEmailCode(data)
+    }
+
+    function sendPasswordResetEmailCode(data: EmailCodeRequest): Promise<void> {
+      return useAuthApi.sendPasswordResetEmailCode(data)
+    }
+
+    function resetPassword(data: PasswordResetRequest): Promise<void> {
+      return useAuthApi.resetPassword(data)
+    }
+
+    function changePassword(data: PasswordChangeRequest): Promise<void> {
+      return useAuthApi.changePassword(data)
+    }
+
+    function listSessions(): Promise<SessionListResponse> {
+      return useAuthApi.listSessions()
+    }
+
+    function revokeSession(sessionId: string): Promise<void> {
+      return useAuthApi.revokeSession(sessionId)
+    }
+
+    function deleteAccount(data: AccountDeletionRequest): Promise<AccountDeletionResponse> {
+      return useAuthApi.deleteAccount(data)
+    }
+
     return {
       user,
       credentials,
@@ -441,8 +475,15 @@ export const useAuthStore = defineStore(
       requireReauthentication,
       login,
       register,
+      sendRegistrationEmailCode,
+      sendPasswordResetEmailCode,
+      resetPassword,
       logout,
       fetchMe,
+      changePassword,
+      listSessions,
+      revokeSession,
+      deleteAccount,
       avatarUrl,
       setAvatarUrl,
       loadAvatar,

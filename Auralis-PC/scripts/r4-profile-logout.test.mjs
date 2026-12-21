@@ -169,7 +169,6 @@ test('Profile navigates to /login after deleteAccount clears session and advance
     'isDeletingAccount',
     'authStore',
     'ElMessageBox',
-    'useAuthApi',
     'ElNotification',
     'extractErrorDetail',
     'router',
@@ -185,6 +184,7 @@ test('Profile navigates to /login after deleteAccount clears session and advance
   const authStore = {
     loginGeneration: initialGen,
     isAuthenticated: true,
+    deleteAccount: async () => ({ id: 'req-12345678' }),
     clearSession() {
       authStore.isAuthenticated = false
       authStore.loginGeneration = Symbol('gen-cleared')
@@ -195,7 +195,6 @@ test('Profile navigates to /login after deleteAccount clears session and advance
     deletingLock,
     authStore,
     { prompt: async () => ({ value: 'secret-pass' }) },
-    { deleteAccount: async () => ({ id: 'req-12345678' }) },
     (payload) => notifications.push(payload.title),
     (_err, fallback) => fallback,
     { push: async (path) => pushedRoutes.push(path) },
@@ -218,6 +217,7 @@ test('Profile navigates to /login after deleteAccount clears session and advance
   const scopeAuth = {
     loginGeneration: Symbol('del-gen-1'),
     isAuthenticated: true,
+    deleteAccount: async () => { throw new SyncScopeChangedError() },
     clearSession() {},
   }
   const concurrentHandler = createHandler(
@@ -229,7 +229,6 @@ test('Profile navigates to /login after deleteAccount clears session and advance
         return new Promise((resolve) => { resolvePrompt = resolve })
       },
     },
-    { deleteAccount: async () => { throw new SyncScopeChangedError() } },
     (payload) => notifications.push(payload.title),
     (_err, fallback) => fallback,
     { push: async () => {} },

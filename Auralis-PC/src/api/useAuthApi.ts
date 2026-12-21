@@ -9,8 +9,8 @@ export type LoginRequest = components['schemas']['LoginRequest']
 export type SessionListResponse = components['schemas']['SessionListResponse']
 export type SessionResponse = components['schemas']['SessionResponse']
 
-type EmailCodeRequest = components['schemas']['EmailCodeRequest']
-type PasswordResetRequest = components['schemas']['PasswordResetRequest']
+export type EmailCodeRequest = components['schemas']['EmailCodeRequest']
+export type PasswordResetRequest = components['schemas']['PasswordResetRequest']
 
 export interface ProfileUpdateRequest {
   baseVersion: number

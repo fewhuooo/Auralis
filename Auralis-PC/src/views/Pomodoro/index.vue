@@ -192,6 +192,7 @@ import { useTaskStore } from '@/store/useTaskStore'
 import { useSubjectStore } from '@/store/useSubjectStore'
 import { usePomodoroStore } from '@/store/usePomodoroStore'
 import { comparePendingTasks, isCompletedTask, isOverdueTask } from '@/services/taskViewRules'
+import { hasOpenModals, hasVisibleExternalOverlay } from '@/components/modal/modalManager'
 import type { Task } from '@/store/useTaskStore'
 
 interface FocusTaskOption {
@@ -488,6 +489,7 @@ function handleDocumentMouseDown(event: MouseEvent): void {
 }
 
 function handleDocumentKeyDown(event: KeyboardEvent): void {
+  if (event.isComposing || event.keyCode === 229 || hasOpenModals() || hasVisibleExternalOverlay()) return
   if (event.key === 'Escape') closeTaskPicker()
 }
 

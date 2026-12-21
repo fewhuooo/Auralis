@@ -55,6 +55,7 @@ import { subscribeProjectionChange } from '@/services/localProjectionEvents'
 import { useAuthStore } from '@/store/useAuthStore'
 import { useSubjectStore } from '@/store/useSubjectStore'
 import { useTaskStore, type Task } from '@/store/useTaskStore'
+import { hasOpenModals, hasVisibleExternalOverlay } from '@/components/modal/modalManager'
 
 interface WeekCardEvent {
   id: string
@@ -1167,6 +1168,7 @@ function cancelPointerAction(): void {
 }
 
 function handleGlobalPointerKeyDown(event: KeyboardEvent): void {
+  if (event.isComposing || event.keyCode === 229 || hasOpenModals() || hasVisibleExternalOverlay()) return
   if (event.key === 'Escape' && pointerAction.value) {
     cancelPointerAction()
   }

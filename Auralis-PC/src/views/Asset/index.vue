@@ -3587,7 +3587,7 @@ html.dark .queue-drawer-body :deep(.processing-center) {
 /* Context Menu */
 .ctx-menu {
   position: fixed;
-  z-index: 9999;
+  z-index: var(--z-index-dropdown, 1000);
   min-width: 176px;
   padding: 5px;
   border-radius: 10px;

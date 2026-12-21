@@ -748,7 +748,8 @@ import {
   type Icon,
 } from '@tabler/icons-vue'
 import { isCurrentUsageRequest, nextRequestGeneration } from '@/services/aiUsageGuardHelper.ts'
-import { useAuthApi, type SessionResponse } from '@/api/useAuthApi'
+import type { SessionResponse } from '@/api/useAuthApi'
+import { hasOpenModals, hasVisibleExternalOverlay } from '@/components/modal/modalManager'
 import {
   getAiSettings,
   getAiUsage,
@@ -997,7 +998,7 @@ const submitPasswordChange = async ({ oldPassword, newPassword }: { oldPassword:
   pwdSubmitting.value = true
   try {
     const baseVersion = authStore.user?.version ?? 0
-    await useAuthApi.changePassword({
+    await authStore.changePassword({
       baseVersion,
       currentPassword: oldPassword,
       newPassword: newPassword,
@@ -1046,7 +1047,7 @@ const loadSessions = async () => {
   sessionsLoading.value = true
   sessionsError.value = null
   try {
-    const response = await useAuthApi.listSessions()
+    const response = await authStore.listSessions()
     if (generation !== sessionsLoadGeneration) return
     sessions.value = response?.items ?? []
   } catch (error: unknown) {
@@ -1081,7 +1082,7 @@ const handleRevokeSession = async (session: SessionResponse) => {
     }
     if (authStore.loginGeneration !== generation) return
 
-    await useAuthApi.revokeSession(sessionId)
+    await authStore.revokeSession(sessionId)
     if (authStore.loginGeneration !== generation) return
     sessions.value = sessions.value.filter((item) => item.id !== sessionId)
     ElNotification({ title: t(profileMessages.sessionRevoked), message: t(profileMessages.sessionRevokedDescription), type: 'success', duration: 3000 })
@@ -1687,7 +1688,7 @@ const handleDeleteAccount = async () => {
     }
     if (authStore.loginGeneration !== generation || !inputPwd.trim()) return
 
-    const res = await useAuthApi.deleteAccount({ password: inputPwd })
+    const res = await authStore.deleteAccount({ password: inputPwd })
     if (authStore.loginGeneration !== generation) return
     deleted = true
     authStore.clearSession()
@@ -1835,6 +1836,7 @@ const handleWindowPointerDown = (event: MouseEvent) => {
 }
 
 const handleWindowKeydown = (event: KeyboardEvent) => {
+  if (event.isComposing || event.keyCode === 229 || hasOpenModals() || hasVisibleExternalOverlay()) return
   if (event.key === 'Escape' && showLangMenu.value) {
     showLangMenu.value = false
   }

@@ -178,7 +178,6 @@ import { useAuthStore } from '@/store/useAuthStore'
 import { validateNewPassword } from '@/utils/passwordPolicy'
 import { resolveLoginReturnPath } from '@/auth/authGuard'
 import { clearReauthenticationNotice, hasReauthenticationNotice } from '@/auth/authSessionState'
-import { useAuthApi } from '@/api/useAuthApi'
 import { ApiProblemError } from '@/api/httpError'
 import { normalizeFieldErrors, summarizeFieldErrors } from '@/api/problemFieldErrors'
 import { formatLoginProblem } from './loginProblemPresentation'
@@ -394,9 +393,9 @@ const sendCode = async () => {
   sendingCode.value = true
   try {
     if (emailMode === 'register') {
-      await useAuthApi.sendRegistrationEmailCode({ email })
+      await authStore.sendRegistrationEmailCode({ email })
     } else {
-      await useAuthApi.sendPasswordResetEmailCode({ email })
+      await authStore.sendPasswordResetEmailCode({ email })
     }
     if (isUnmounted) return
     clock.value = Date.now()
@@ -441,7 +440,7 @@ const handleAction = async () => {
   loading.value = true
   try {
     if (mode.value === 'reset') {
-      await useAuthApi.resetPassword({ email, emailCode, newPassword: password })
+      await authStore.resetPassword({ email, emailCode, newPassword: password })
       if (isUnmounted) return
       form.value.username = email
       toggleMode('login')

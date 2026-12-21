@@ -80,7 +80,7 @@ test('Profile connects real identity endpoints for avatar and password change', 
 
   assert.match(passwordDialog, /validateNewPassword\(form\.newPassword\)/, 'The password dialog uses the shared password policy')
   assert.match(passwordDialog, /messages\.passwordRequirements/, 'The password dialog explains the composition requirements')
-  assert.match(profileSource, /useAuthApi\.changePassword\(\{/, 'Must call changePassword')
+  assert.match(profileSource, /authStore\.changePassword\(\{/, 'Must call changePassword through authStore')
 })
 
 test('new passwords require eight characters, uppercase, lowercase, and punctuation or symbols within 72 UTF-8 bytes', async () => {
@@ -151,7 +151,7 @@ test('Profile connects real AI endpoints and keeps device and reset actions in t
   assert.match(accountPanel, /@click="handleDeleteAccount"/, 'Account panel must expose account deletion')
   assert.doesNotMatch(profileSource, /handleExportData|handleClearCache|sc_setting_(?:diagnostic_log|auto_tag|auto_summary)/)
   assert.match(profileSource, /syncStore\.resetOfflineData\(\)/, 'Offline reset handler must call syncStore.resetOfflineData()')
-  assert.match(profileSource, /useAuthApi\.deleteAccount\(\{/, 'Must call deleteAccount on server')
+  assert.match(profileSource, /authStore\.deleteAccount\(\{/, 'Must call deleteAccount through authStore')
   assert.match(profileSource, /syncStatusText/, 'Must bind dynamic sync status text')
 })
 
@@ -616,7 +616,12 @@ test('Profile isolates dashboard stats failure from local subjects, prioritizes 
     reviewSyncError: null,
     resetRequired: false,
   }
-  const authStoreMock = { loginGeneration: 1, serverDeviceId: 'dev-1' }
+  const authStoreMock = {
+    loginGeneration: 1,
+    serverDeviceId: 'dev-1',
+    listSessions: async () => ({ items: sessions.value }),
+    revokeSession: async (id) => { revokedIds.push(id) },
+  }
 
   const { outputText } = ts.transpileModule(`
     ${extractErrorSlice}
@@ -645,10 +650,6 @@ test('Profile isolates dashboard stats failure from local subjects, prioritizes 
     statsError,
     coreStats,
     subjects,
-    useAuthApi: {
-      listSessions: async () => ({ items: sessions.value }),
-      revokeSession: async (id) => { revokedIds.push(id) },
-    },
     useSyncStore: () => syncStoreMock,
     pomodoroStore: { pendingSessions: [] },
     statsStore: {
@@ -711,7 +712,16 @@ test('Profile language dropdown dismisses on outside click/Escape and modal acti
   const resetOfflineCalls = []
   const insideLangNode = { id: 'lang-menu-option' }
   const outsideLangNode = { id: 'settings-backdrop' }
-  const authStoreMock = { loginGeneration: 1, isAuthenticated: true, clearSession: () => clearSessionCalls.push(true) }
+  const overlayState = { open: false, external: false }
+  const authStoreMock = {
+    loginGeneration: 1,
+    isAuthenticated: true,
+    clearSession: () => clearSessionCalls.push(true),
+    deleteAccount: async (payload) => {
+      deleteCalls.push(payload)
+      return { id: 'del-req-1' }
+    },
+  }
 
   const { outputText } = ts.transpileModule(`
     const localeOptions = [{ value: 'zh-CN', label: '简体中文' }]
@@ -733,12 +743,8 @@ test('Profile language dropdown dismisses on outside click/Escape and modal acti
     navigator: { onLine: true },
     authStore: authStoreMock,
     syncStore: { resetOfflineData: async () => { resetOfflineCalls.push(true) } },
-    useAuthApi: {
-      deleteAccount: async (payload) => {
-        deleteCalls.push(payload)
-        return { id: 'del-req-1' }
-      },
-    },
+    hasOpenModals: () => overlayState.open,
+    hasVisibleExternalOverlay: () => overlayState.external,
     router: {
       push: async () => { throw new Error('Navigation cancelled') },
     },
@@ -764,6 +770,10 @@ test('Profile language dropdown dismisses on outside click/Escape and modal acti
   assert.equal(ctrl.showLangMenu.value, false)
 
   ctrl.showLangMenu.value = true
+  overlayState.external = true
+  ctrl.handleWindowKeydown({ key: 'Escape' })
+  assert.equal(ctrl.showLangMenu.value, true, 'Escape must not close language menu when external overlay is visible')
+  overlayState.external = false
   ctrl.handleWindowKeydown({ key: 'Escape' })
   assert.equal(ctrl.showLangMenu.value, false)
 
@@ -842,7 +852,12 @@ test('Profile coreStats reads unified local SQLite overview and weekly metrics w
       navigator: { onLine: true },
       locale: ref('zh-CN'),
       autoSyncEnabled: ref(true),
-      authStore: { loginGeneration: 1, serverDeviceId: 'dev-1' },
+      authStore: {
+        loginGeneration: 1,
+        serverDeviceId: 'dev-1',
+        listSessions: async () => ({ items: [] }),
+        revokeSession: async () => {},
+      },
       sessions,
       sessionsLoading,
       sessionsError,
@@ -851,10 +866,6 @@ test('Profile coreStats reads unified local SQLite overview and weekly metrics w
       statsError,
       coreStats,
       subjects,
-      useAuthApi: {
-        listSessions: async () => ({ items: [] }),
-        revokeSession: async () => {},
-      },
       useSyncStore: () => ({ isSyncing: false, lastSyncError: null, reviewSyncError: null, resetRequired: false }),
       pomodoroStore: pomodoroState,
       statsStore: {
@@ -939,7 +950,12 @@ test('Profile coreStats reads unified local SQLite overview and weekly metrics w
     navigator: { onLine: true },
     locale: ref('zh-CN'),
     autoSyncEnabled: ref(true),
-    authStore: { loginGeneration: 1, serverDeviceId: 'dev-1' },
+    authStore: {
+      loginGeneration: 1,
+      serverDeviceId: 'dev-1',
+      listSessions: async () => ({ items: [] }),
+      revokeSession: async () => {},
+    },
     sessions: ref([]),
     sessionsLoading: ref(false),
     sessionsError: ref(null),
@@ -948,7 +964,6 @@ test('Profile coreStats reads unified local SQLite overview and weekly metrics w
     statsError: seqStatsError,
     coreStats: seqCoreStats,
     subjects: seqSubjects,
-    useAuthApi: { listSessions: async () => ({ items: [] }), revokeSession: async () => {} },
     useSyncStore: () => ({ isSyncing: false, lastSyncError: null, reviewSyncError: null, resetRequired: false }),
     pomodoroStore: { pendingSessions: [] },
     statsStore: seqStatsObj,
@@ -1041,7 +1056,22 @@ test('Profile AI handlers and concurrent session revocations guard loginGenerati
   ])
   const revokingSessionIds = ref(new Set())
   const revokeNotifications = []
-  const sessionAuthStore = { loginGeneration: Symbol('sess-gen-1'), serverDeviceId: 'dev-1' }
+  const sessionAuthStore = {
+    loginGeneration: Symbol('sess-gen-1'),
+    serverDeviceId: 'dev-1',
+    listSessions: async () => ({ items: sessions.value }),
+    revokeSession: (id) => new Promise((resolve) => {
+      if (id === 'sess-a') {
+        resolveSessionsA = resolve
+        enteredA()
+      } else if (id === 'sess-b') {
+        resolveSessionsB = resolve
+        enteredB()
+      } else {
+        resolve()
+      }
+    }),
+  }
   const { outputText } = ts.transpileModule(`
     ${extractErrorSlice}
     ${sessionsSlice}
@@ -1065,20 +1095,6 @@ test('Profile AI handlers and concurrent session revocations guard loginGenerati
     sessionsLoading: ref(false),
     sessionsError: ref(null),
     revokingSessionIds,
-    useAuthApi: {
-      listSessions: async () => ({ items: sessions.value }),
-      revokeSession: (id) => new Promise((resolve) => {
-        if (id === 'sess-a') {
-          resolveSessionsA = resolve
-          enteredA()
-        } else if (id === 'sess-b') {
-          resolveSessionsB = resolve
-          enteredB()
-        } else {
-          resolve()
-        }
-      }),
-    },
     ElMessageBox: { confirm: async () => 'confirm' },
     ElNotification: (n) => revokeNotifications.push(n),
   })
@@ -1101,6 +1117,14 @@ test('Profile AI handlers and concurrent session revocations guard loginGenerati
 
   // Stale loginGeneration during revoke suppresses error/notification
   sessions.value.push({ id: 'sess-c', serverDeviceId: 'dev-4', current: false })
+  const staleAuthStore = {
+    ...sessionAuthStore,
+    listSessions: async () => ({ items: sessions.value }),
+    revokeSession: async () => {
+      staleAuthStore.loginGeneration = Symbol('sess-gen-2')
+      throw new Error('late failure')
+    },
+  }
   const staleCtrl = runInNewContext(outputText, {
     ref,
     t,
@@ -1109,18 +1133,11 @@ test('Profile AI handlers and concurrent session revocations guard loginGenerati
     Set,
     SyncScopeChangedError: TestSyncScopeChangedError,
     locale: ref('zh-CN'),
-    authStore: sessionAuthStore,
+    authStore: staleAuthStore,
     sessions,
     sessionsLoading: ref(false),
     sessionsError: ref(null),
     revokingSessionIds,
-    useAuthApi: {
-      listSessions: async () => ({ items: sessions.value }),
-      revokeSession: async () => {
-        sessionAuthStore.loginGeneration = Symbol('sess-gen-2')
-        throw new Error('late failure')
-      },
-    },
     ElMessageBox: { confirm: async () => 'confirm' },
     ElNotification: (n) => revokeNotifications.push(n),
   })
@@ -1144,15 +1161,16 @@ test('Profile AI handlers and concurrent session revocations guard loginGenerati
     Set,
     SyncScopeChangedError: TestSyncScopeChangedError,
     locale: ref('zh-CN'),
-    authStore: { loginGeneration: Symbol('lock-gen'), serverDeviceId: 'dev-1' },
+    authStore: {
+      loginGeneration: Symbol('lock-gen'),
+      serverDeviceId: 'dev-1',
+      listSessions: async () => ({ items: preLockSessions.value }),
+      revokeSession: async () => {},
+    },
     sessions: preLockSessions,
     sessionsLoading: ref(false),
     sessionsError: ref(null),
     revokingSessionIds: preLockIds,
-    useAuthApi: {
-      listSessions: async () => ({ items: preLockSessions.value }),
-      revokeSession: async () => {},
-    },
     ElMessageBox: {
       confirm: () => {
         confirmRevokeCalls += 1

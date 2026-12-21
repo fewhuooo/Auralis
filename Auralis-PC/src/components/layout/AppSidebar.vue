@@ -288,6 +288,7 @@ import { useAuthStore } from '@/store/useAuthStore'
 import { useSettingsStore } from '@/store/useSettingsStore'
 import { useSubjectStore } from '@/store/useSubjectStore'
 import { useWorkspaceNavStore, type WorkspaceDrawerMode } from '@/store/useWorkspaceNavStore'
+import { hasOpenModals, hasVisibleExternalOverlay } from '@/components/modal/modalManager'
 import type { ConnectionProjection } from '@/services/connectionStatusProjection'
 
 const messages = {
@@ -551,6 +552,7 @@ const handleSidebarFocusOut = (event: FocusEvent) => {
 }
 
 const handleWindowKeydown = (event: KeyboardEvent) => {
+  if (event.isComposing || event.keyCode === 229 || hasOpenModals() || hasVisibleExternalOverlay()) return
   if (event.key !== 'Escape') return
   const wasExpanded = isExpanded.value
   clearTooltipNow()

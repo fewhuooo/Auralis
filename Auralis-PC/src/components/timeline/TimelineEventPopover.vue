@@ -2395,7 +2395,6 @@ function handleDeleteClick(): void {
 }
 
 :global(.timeline-popover-date-popper.el-popper) {
-  z-index: 2700 !important;
   border-radius: 10px !important;
   border: 1px solid var(--border-subtle, #ECE4D7) !important;
   background: var(--color-bg-tertiary, #FAF7F2) !important;

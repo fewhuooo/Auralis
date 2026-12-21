@@ -541,6 +541,7 @@ async function setupTimeline(testContext, storeOverrides) {
     '@/components/timeline/TimelineMonthView.vue': {},
     '@/components/timeline/TimelineEventPopover.vue': {},
     '@/components/timeline/TimelineDragConfirmModal.vue': {},
+    '@/components/modal/modalManager': { hasOpenModals: () => false, hasVisibleExternalOverlay: () => false },
     '@/store/useAuthStore': { useAuthStore: () => authStore },
     '@/store/useSubjectStore': { useSubjectStore: () => reactive({ subjects: ref([]) }) },
     '@/store/useTaskStore': { useTaskStore: () => store },

@@ -1155,6 +1155,7 @@ import { autoSyncEnabled } from '@/services/desktopPreferences'
 import type { FileOverviewRecord, OverviewOperationHandle, OverviewRegenerationResult, SubjectOverviewRecord } from '@/types/overview'
 import type { KnowledgeBlockModel, SourceFileModel } from '@/services/domainMappers'
 import { getSubjectIconComponent } from '@/utils/subjectIcon'
+import { hasOpenModals, hasVisibleExternalOverlay } from '@/components/modal/modalManager'
 import { SUPPORTED_UPLOAD_EXTENSIONS, validateUploadFile } from '@/utils/filePreview'
 import { recordRecentFileVisit, recordRecentSubjectVisit } from '@/services/recentLearningTracker'
 
@@ -4971,6 +4972,7 @@ watch(
 )
 
 const handleWorkspaceKeydown = (event: KeyboardEvent) => {
+  if (event.isComposing || event.keyCode === 229 || hasOpenModals() || hasVisibleExternalOverlay()) return
   if (event.key === 'Escape' && tier2Open.value && !drawerPinned.value) {
     closeUnpinnedDrawer()
   }
@@ -7224,19 +7226,6 @@ html.dark .ai-input-wrapper {
 
 @keyframes spin { to { transform: rotate(360deg); } }
 .loading-spinner { display: inline-block; width: 12px; height: 12px; border: 2px solid rgba(255,255,255,0.3); border-top-color: white; border-radius: 50%; animation: spin 0.8s linear infinite; }
-
-/* ===== Modals ===== */
-.modal-overlay { position: fixed; inset: 0; background: rgba(0,0,0,0.4); backdrop-filter: blur(4px); z-index: 1000; }
-
-.modal-tags { display: flex; align-items: center; gap: 8px; }
-.modal-tag { font-size: 11px; padding: 4px 12px; border-radius: 999px; color: var(--text-primary); font-weight: 600; border: 1px solid var(--border-default); box-shadow: 0 2px 4px rgba(0,0,0,0.02); }
-.modal-source-tag { font-size: 11.5px; color: var(--text-muted); font-weight: 500; }
-.block-read-header { display: flex; flex-direction: column; gap: 12px; }
-.modal-title { font-size: 22px; font-weight: 800; color: var(--text-primary); margin: 0; letter-spacing: -0.5px; line-height: 1.3; }
-.modal-meta-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-.modal-time-badge { display: inline-flex; align-items: center; font-size: 11.5px; font-weight: 600; color: var(--text-secondary); background: var(--color-bg-tertiary, #FAF7F2); padding: 4px 12px; border-radius: 999px; border: 1px solid var(--border-default); }
-.modal-divider { height: 1px; background: linear-gradient(90deg, transparent, var(--border-subtle) 15%, var(--border-subtle) 85%, transparent); margin: 20px 0; border: none; }
-.modal-content { font-size: 14.5px; color: var(--text-secondary); line-height: 1.8; }
 
 /* ===== Subject summary & outline prototype ===== */
 .outline-header {

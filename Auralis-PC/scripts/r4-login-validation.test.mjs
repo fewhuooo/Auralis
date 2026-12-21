@@ -270,7 +270,7 @@ test('Login starts verification cooldown interval on demand and suppresses post-
   };
   Object.defineProperty(globalThis, 'window', { configurable: true, value: mockWindow });
 
-  const createLoginHarness = ({ authApiOverrides = {}, authStoreOverrides = {} } = {}) => {
+  const createLoginHarness = ({ authStoreOverrides = {} } = {}) => {
     const scope = effectScope();
     const mountCallbacks = [];
     const unmountCallbacks = [];
@@ -282,13 +282,10 @@ test('Login starts verification cooldown interval on demand and suppresses post-
       requiresReauthentication: false,
       async login() {},
       async register() {},
-      ...authStoreOverrides,
-    };
-    const authApi = {
       async sendRegistrationEmailCode() {},
       async sendPasswordResetEmailCode() {},
       async resetPassword() {},
-      ...authApiOverrides,
+      ...authStoreOverrides,
     };
 
     const deps = {
@@ -317,7 +314,6 @@ test('Login starts verification cooldown interval on demand and suppresses post-
       resolveLoginReturnPath,
       clearReauthenticationNotice: () => {},
       hasReauthenticationNotice: () => false,
-      useAuthApi: authApi,
       ApiProblemError,
       normalizeFieldErrors,
       summarizeFieldErrors,
@@ -367,7 +363,7 @@ test('Login starts verification cooldown interval on demand and suppresses post-
     // 2. Unmounting while sendCode() or handleAction() is in flight cancels timers and suppresses post-unmount side effects.
     let resolveCodeSend;
     const h2 = createLoginHarness({
-      authApiOverrides: {
+      authStoreOverrides: {
         sendRegistrationEmailCode: () => new Promise((resolve) => { resolveCodeSend = resolve; }),
       },
     });

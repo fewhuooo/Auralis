@@ -479,6 +479,7 @@ import SubjectCreateModal, { type SubjectPopoverAnchor } from '@/components/subj
 import SubjectStatsPane from '@/components/subject/SubjectStatsPane.vue'
 import FileRegisterDialog from '@/components/asset/FileRegisterDialog.vue'
 import ModalShell from '@/components/modal/ModalShell.vue'
+import { hasOpenModals, hasVisibleExternalOverlay } from '@/components/modal/modalManager'
 import { getSubjectIconComponent } from '@/utils/subjectIcon'
 
 export interface SubjectMasteryStats {
@@ -865,6 +866,7 @@ const handleDocumentClick = (event: MouseEvent) => {
 }
 
 const handleKeydown = (event: KeyboardEvent) => {
+  if (event.isComposing || event.keyCode === 229 || hasOpenModals() || hasVisibleExternalOverlay()) return
   if (event.key === 'Escape' && isSortMenuOpen.value) {
     isSortMenuOpen.value = false
   }
