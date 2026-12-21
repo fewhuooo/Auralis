@@ -1,0 +1,111 @@
+:where(.dashboard-container) .zen-panel {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--surface-card);
+  border: 1px solid var(--card-border-subtle);
+  border-radius: 14px;
+  box-shadow: 0 2px 10px rgba(44, 46, 43, 0.025);
+  padding: 20px 22px;
+}
+
+:where(.dashboard-container) .zen-panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+  flex-shrink: 0;
+}
+
+:where(.dashboard-container) .zen-panel-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+:where(.dashboard-container) .zen-panel-title {
+  font-size: calc(15.5px + var(--ui-font-size-adjustment));
+  font-weight: 600;
+  color: var(--ink-primary);
+  margin: 0;
+  letter-spacing: 0.015em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+:where(.dashboard-container) .zen-panel-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+:where(.dashboard-container) .zen-panel-icon-btn {
+  width: 24px;
+  height: 24px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+:where(.dashboard-container) .zen-panel-icon-btn:hover {
+  background: var(--surface-subtle);
+  color: var(--ink-primary);
+}
+
+:where(.dashboard-container) .zen-panel-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 4px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--ink-muted);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  opacity: 0.8;
+  transition: color 0.15s ease, opacity 0.15s ease;
+}
+
+:where(.dashboard-container) .zen-panel-link:hover {
+  color: var(--ink-primary);
+  opacity: 1;
+}
+
+:where(.dashboard-container) .zen-panel-link:focus-visible,
+:where(.dashboard-container) .zen-panel-icon-btn:focus-visible {
+  outline: 2px solid var(--olive-accent);
+  outline-offset: 2px;
+}
+
+@media (max-width: 1120px) {
+  :where(.dashboard-container) .zen-panel {
+    padding: 16px 18px;
+  }
+}
+
+@media (max-width: 900px) {
+  :where(.dashboard-container) .zen-panel {
+    min-height: 260px;
+  }
+}
+
+@media (max-height: 660px) {
+  :where(.dashboard-container) .zen-panel {
+    min-height: 260px;
+  }
+}

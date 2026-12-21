@@ -48,7 +48,7 @@ test('TaskCreateDialog integrates Zen date picker with due date support', async 
 })
 
 test('Dashboard, Timeline and SubjectWorkspace forward dueAt on task creation', async () => {
-  const dashboardSrc = await readFile(new URL('views/Dashboard/index.vue', root), 'utf8')
+  const dashboardSrc = await readFile(new URL('views/Dashboard/useDashboardTaskPopover.ts', root), 'utf8')
   const timelineSrc = await readFile(new URL('views/Timeline/index.vue', root), 'utf8')
   const workspaceSrc = await readFile(new URL('views/SubjectWorkspace/index.vue', root), 'utf8')
 

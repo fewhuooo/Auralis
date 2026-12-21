@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
+import { dirname, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { runInNewContext } from 'node:vm'
 import { compileScript, parse } from 'vue/compiler-sfc'
@@ -9,6 +12,11 @@ import { storeToRefs } from 'pinia'
 import { locale, t } from '../src/i18n.ts'
 
 const dashboard = await readFile(new URL('../src/views/Dashboard/index.vue', import.meta.url), 'utf8')
+const dashboardTodoCard = await readFile(new URL('../src/views/Dashboard/components/DashboardTodoCard.vue', import.meta.url), 'utf8')
+const dashboardScheduleCard = await readFile(new URL('../src/views/Dashboard/components/DashboardScheduleCard.vue', import.meta.url), 'utf8')
+const dashboardScheduleComposable = await readFile(new URL('../src/views/Dashboard/useDashboardSchedule.ts', import.meta.url), 'utf8')
+const dashboardTaskPopoverComposable = await readFile(new URL('../src/views/Dashboard/useDashboardTaskPopover.ts', import.meta.url), 'utf8')
+const dashboardDir = dirname(fileURLToPath(new URL('../src/views/Dashboard/index.vue', import.meta.url)))
 const timeline = await readFile(new URL('../src/views/Timeline/index.vue', import.meta.url), 'utf8')
 const timelineMonthView = await readFile(new URL('../src/components/timeline/TimelineMonthView.vue', import.meta.url), 'utf8')
 const timelineEventPopover = await readFile(new URL('../src/components/timeline/TimelineEventPopover.vue', import.meta.url), 'utf8')
@@ -157,10 +165,10 @@ test('dashboard keeps day selector labels concise and formats time ranges accura
 })
 
 test('dashboard keeps task names visible when the subject label is long', () => {
-  assert.match(dashboard, /\.todo-name[\s\S]*?min-width:\s*0/)
-  assert.match(dashboard, /\.todo-subject[\s\S]*?flex:\s*0\s+1\s+auto/)
-  assert.match(dashboard, /\.todo-subject[\s\S]*?max-width:/)
-  assert.match(dashboard, /\.todo-subject[\s\S]*?text-overflow:\s*ellipsis/)
+  assert.match(dashboardTodoCard, /\.todo-name[\s\S]*?min-width:\s*0/)
+  assert.match(dashboardTodoCard, /\.todo-subject[\s\S]*?flex:\s*0\s+1\s+auto/)
+  assert.match(dashboardTodoCard, /\.todo-subject[\s\S]*?max-width:/)
+  assert.match(dashboardTodoCard, /\.todo-subject[\s\S]*?text-overflow:\s*ellipsis/)
 })
 
 test('pc typography uses the shared font stack and semantic size tokens', () => {
@@ -181,13 +189,16 @@ test('production default durations are multiples of 30 minutes', () => {
 
 test('schedule pages do not expose visible load badges or indicators', () => {
   assert.doesNotMatch(timeline, /<span[^>]*class="[^"]*load-indicator[^"]*"[^>]*>/, 'Timeline must not render load indicator badges')
-  assert.doesNotMatch(dashboard, /<span[^>]*class="[^"]*load-indicator[^"]*"[^>]*>/, 'Dashboard must not render load indicator badges')
+  assert.doesNotMatch(`${dashboard}\n${dashboardScheduleCard}\n${dashboardTodoCard}`, /<span[^>]*class="[^"]*load-indicator[^"]*"[^>]*>/, 'Dashboard must not render load indicator badges')
 })
 
 test('timeline keeps the local task projection when changing days and refreshing remotely', () => {
   const fetchTasksSource = taskStore.slice(taskStore.indexOf('async function fetchTasks()'), taskStore.indexOf('function replaceInMemory('))
   const loadLocalTasksSource = taskStore.slice(taskStore.indexOf('async function loadLocalTasks()'), taskStore.indexOf('async function cache('))
-  const dashboardSelectDaySource = dashboard.slice(dashboard.indexOf('const openDashboardDayView'), dashboard.indexOf('const getScheduledTasksForDateKey'))
+  const dashboardSelectStart = dashboardScheduleComposable.indexOf('const openDashboardDayView')
+  const dashboardSelectEnd = dashboardScheduleComposable.indexOf('const getScheduledTasksForDateKey')
+  assert.ok(dashboardSelectStart >= 0 && dashboardSelectEnd > dashboardSelectStart)
+  const dashboardSelectDaySource = dashboardScheduleComposable.slice(dashboardSelectStart, dashboardSelectEnd)
 
   assert.match(taskStore, /authStore\.serverDeviceId/, 'Task repository scope must use the canonical authenticated device id')
   assert.match(fetchTasksSource, /await loadLocalTasks\(\)/, 'Task loading must hydrate the local projection first')
@@ -198,9 +209,9 @@ test('timeline keeps the local task projection when changing days and refreshing
 })
 
 test('dashboard restores task completion checkbox from the task projection after a failed write', async (t) => {
-  assert.match(dashboard, /class="todo-item"[\s\S]*?<input[\s\S]*?:checked="isCompletedTask\(task\)"/)
-  assert.match(dashboard, /@change="toggleTaskCompletion\(task, \$event\)"/)
-  assert.match(dashboard, /isScheduledCompletionLocked\(currentTask, taskStore\.currentNow\)/)
+  assert.match(dashboardTodoCard, /class="todo-item"[\s\S]*?<input[\s\S]*?:checked="isCompletedTask\(task\)"/)
+  assert.match(dashboardTodoCard, /@change="emit\('toggleComplete', task, \$event\)"/)
+  assert.match(dashboardTaskPopoverComposable, /isScheduledCompletionLocked\(currentTask, taskStore\.currentNow\)/)
 
   const task = { id: 'scheduled', status: 'scheduled', scheduledAt: '2026-11-13T11:00:00Z', durationMinutes: 30 }
   const writes = []
@@ -296,7 +307,7 @@ test('isCompletedTask and isCompletedScheduledTask recognize presentation comple
 test('task store metrics and offline persistence protect completed tasks from past-schedule assertion', () => {
   assert.match(taskStore, /const completedCount = computed\(\(\) => allTasks\.value\.filter\(\(task\) => isCompletedTask\(task\)\)\.length\)/)
   assert.match(taskStore, /model\.status !== 'CANCELLED' && model\.status !== 'DONE'/)
-  assert.match(dashboard, /\.todo-item\.is-completed/)
+  assert.match(dashboardTodoCard, /\.todo-item\.is-completed/)
 })
 
 test('Timeline quick-add creates optional-subject pending tasks once per submit and keeps failed draft', async (t) => {
@@ -1367,13 +1378,46 @@ async function setupDashboard(testContext, storeOverrides) {
     const { outputText } = ts.transpileModule(content, {
       compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
     })
+    const localModuleCache = new Map()
+    const sandboxBase = {
+      Error,
+      console: { error() {}, warn() {} },
+      window: { addEventListener() {}, removeEventListener() {}, innerWidth: 1280 },
+    }
+    const loadLocalModule = (baseDir, specifier) => {
+      const candidate = resolve(baseDir, specifier)
+      const filePath = candidate.endsWith('.ts') ? candidate : `${candidate}.ts`
+      if (localModuleCache.has(filePath)) return localModuleCache.get(filePath)
+      const modSource = readFileSync(filePath, 'utf8')
+      const transpiled = ts.transpileModule(modSource, {
+        compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+      }).outputText
+      const modExports = {}
+      localModuleCache.set(filePath, modExports)
+      runInNewContext(transpiled, {
+        ...sandboxBase,
+        exports: modExports,
+        require: (name) => {
+          if (name.startsWith('./') || name.startsWith('../')) {
+            if (name.endsWith('.vue') || name.endsWith('.css')) return {}
+            return loadLocalModule(dirname(filePath), name)
+          }
+          return modules[name] ?? {}
+        },
+      })
+      return modExports
+    }
     const exports = {}
     runInNewContext(outputText, {
+      ...sandboxBase,
       exports,
-      Error,
-      console: { error() {} },
-      window: { addEventListener() {}, removeEventListener() {}, innerWidth: 1280 },
-      require: (name) => modules[name] ?? {},
+      require: (name) => {
+        if (name.startsWith('./') || name.startsWith('../')) {
+          if (name.endsWith('.vue') || name.endsWith('.css')) return {}
+          return loadLocalModule(dashboardDir, name)
+        }
+        return modules[name] ?? {}
+      },
     })
     return exports.default.setup(props, { expose() {}, emit })
   })

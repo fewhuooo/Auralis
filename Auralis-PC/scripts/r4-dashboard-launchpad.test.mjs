@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
+import { dirname, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { runInNewContext } from 'node:vm'
 import { computed, createRenderer, defineComponent, effectScope, nextTick, reactive, ref, watch } from 'vue'
@@ -22,6 +25,8 @@ import {
 } from '../src/composables/useFileRegistration.ts'
 
 const dashboardSource = await readFile(new URL('../src/views/Dashboard/index.vue', import.meta.url), 'utf8')
+const dashboardTodoCardSource = await readFile(new URL('../src/views/Dashboard/components/DashboardTodoCard.vue', import.meta.url), 'utf8')
+const dashboardDir = dirname(fileURLToPath(new URL('../src/views/Dashboard/index.vue', import.meta.url)))
 const pomodoroSource = await readFile(new URL('../src/views/Pomodoro/index.vue', import.meta.url), 'utf8')
 const timerCoreSource = await readFile(new URL('../src/components/pomodoro/TimerCore.vue', import.meta.url), 'utf8')
 const taskDialogSource = await readFile(new URL('../src/components/task/TaskCreateDialog.vue', import.meta.url), 'utf8')
@@ -208,14 +213,14 @@ function setupDashboardHarness(testContext, options = {}) {
     },
   }
 
+  let formatters = null
   const page = scope.run(() => {
     const { content } = compileScript(parse(dashboardSource).descriptor, { id: 'dashboard-launchpad-test' })
     const { outputText } = ts.transpileModule(content, {
       compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
     })
-    const exports = {}
-    runInNewContext(outputText, {
-      exports,
+    const localModuleCache = new Map()
+    const sandboxBase = {
       Error,
       window: fakeWindow,
       CustomEvent: class {
@@ -225,13 +230,49 @@ function setupDashboardHarness(testContext, options = {}) {
         }
       },
       console: { error() {}, warn() {} },
-      require: (name) => modules[name] ?? {},
+    }
+    const loadLocalModule = (baseDir, specifier) => {
+      const candidate = resolve(baseDir, specifier)
+      const filePath = candidate.endsWith('.ts') ? candidate : `${candidate}.ts`
+      if (localModuleCache.has(filePath)) return localModuleCache.get(filePath)
+      const source = readFileSync(filePath, 'utf8')
+      const transpiled = ts.transpileModule(source, {
+        compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+      }).outputText
+      const modExports = {}
+      localModuleCache.set(filePath, modExports)
+      runInNewContext(transpiled, {
+        ...sandboxBase,
+        exports: modExports,
+        require: (name) => {
+          if (name.startsWith('./') || name.startsWith('../')) {
+            if (name.endsWith('.vue') || name.endsWith('.css')) return {}
+            return loadLocalModule(dirname(filePath), name)
+          }
+          return modules[name] ?? {}
+        },
+      })
+      return modExports
+    }
+    const exports = {}
+    runInNewContext(outputText, {
+      ...sandboxBase,
+      exports,
+      require: (name) => {
+        if (name.startsWith('./') || name.startsWith('../')) {
+          if (name.endsWith('.vue') || name.endsWith('.css')) return {}
+          return loadLocalModule(dashboardDir, name)
+        }
+        return modules[name] ?? {}
+      },
     })
+    formatters = loadLocalModule(dashboardDir, './dashboardFormatters')
     return exports.default.setup({}, { expose() {}, emit: assert.fail })
   })
 
   return {
     page,
+    formatters,
     route,
     authStore,
     knowledgeStore,
@@ -1375,32 +1416,32 @@ test('Dashboard editorial presentation hides email handles, splits extensions, a
   assert.match(withNickname.page.greetingText.value, /Mina/)
 
   assert.deepEqual(
-    plain(withNickname.page.splitContinueItemTitle('现代软件工程导论期末总复习.docx', 'file')),
+    plain(withNickname.formatters.splitContinueItemTitle('现代软件工程导论期末总复习.docx', 'file')),
     { baseTitle: '现代软件工程导论期末总复习', badgeText: 'DOCX' },
   )
   assert.deepEqual(
-    plain(withNickname.page.splitContinueItemTitle('线性代数', 'subject')),
+    plain(withNickname.formatters.splitContinueItemTitle('线性代数', 'subject')),
     { baseTitle: '线性代数', badgeText: t({ 'zh-CN': '学科', en: 'SUBJECT', ja: '科目' }) },
   )
   assert.deepEqual(
-    plain(withNickname.page.splitContinueItemTitle('无扩展名资料', 'file')),
+    plain(withNickname.formatters.splitContinueItemTitle('无扩展名资料', 'file')),
     { baseTitle: '无扩展名资料', badgeText: 'FILE' },
   )
 
   assert.equal(
-    withNickname.page.formatTodoDisplayTitle('编译原理：完成词法分析器实验', '编译原理'),
+    withNickname.formatters.formatTodoDisplayTitle('编译原理：完成词法分析器实验', '编译原理'),
     '完成词法分析器实验',
   )
   assert.equal(
-    withNickname.page.formatTodoDisplayTitle('[操作系统] 复习进程调度算法', '操作系统'),
+    withNickname.formatters.formatTodoDisplayTitle('[操作系统] 复习进程调度算法', '操作系统'),
     '复习进程调度算法',
   )
   assert.equal(
-    withNickname.page.formatTodoDisplayTitle('编译原理', '编译原理'),
+    withNickname.formatters.formatTodoDisplayTitle('编译原理', '编译原理'),
     '编译原理',
   )
   assert.equal(
-    withNickname.page.formatTodoDisplayTitle('完成课后习题', '高等数学'),
+    withNickname.formatters.formatTodoDisplayTitle('完成课后习题', '高等数学'),
     '完成课后习题',
   )
 })
@@ -1429,7 +1470,7 @@ test('Dashboard refreshes due reviews on REVIEW_STATE projection change, cleans 
   assert.equal(harness.page.reviewSubjects.value[0]?.dueCount, callsAfterMount)
 
   // Completed, cancelled, and overdue todos cannot launch Pomodoro focus (UI disabled + handler guard)
-  assert.match(dashboardSource, /class="task-icon-btn is-focus"[\s\S]*?:disabled="isFocusBlockedTask\(task\)"/)
+  assert.match(dashboardTodoCardSource, /class="task-icon-btn is-focus"[\s\S]*?:disabled="isFocusBlockedTask\(task\)"/)
   assert.equal(harness.page.isFocusBlockedTask(completedTodo), true)
   assert.equal(harness.page.isFocusBlockedTask(cancelledTodo), true)
   assert.equal(harness.page.isFocusBlockedTask(pendingTodo), false)
