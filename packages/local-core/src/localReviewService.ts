@@ -297,6 +297,7 @@ export class LocalReviewService {
     const recordIntent = await this.repo.getIntent(input.userId, input.deviceId, input.targetClientEventId)
     if (recordIntent && recordIntent.status === 'pending') {
       await this.repo.deleteIntent(input.userId, input.deviceId, input.targetClientEventId)
+      await this.repo.setReviewSyncSeq(input.userId, input.deviceId, 0)
       return restoredState
     }
 

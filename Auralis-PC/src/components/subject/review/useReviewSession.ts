@@ -299,6 +299,7 @@ export function useReviewSession() {
     showSummary.value = false
     queue.value = []
     revealed.value = false
+    isSubmitting.value = false
     actionError.value = null
   }
 

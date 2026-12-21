@@ -590,6 +590,30 @@ export const useSyncStore = defineStore('sync', () => {
     await runtime.getSyncCoordinator()?.flushBackground(channels)
   }
 
+  async function adoptReviewConflict(knowledgeBlockId: string): Promise<void> {
+    if (!isOnline()) {
+      throw new SyncOfflineError()
+    }
+    const runtime = ensureActiveRuntime()
+    if (!runtime || !runtime.isCurrent()) {
+      throw new SyncScopeChangedError()
+    }
+    const { ReviewSyncService } = await import('@/services/reviewSyncService')
+    if (!runtime.isCurrent()) {
+      throw new SyncScopeChangedError()
+    }
+    await new ReviewSyncService(runtime.db).adoptCloudBlockState(
+      runtime.identity.userId,
+      runtime.identity.serverDeviceId,
+      knowledgeBlockId,
+      runtime.scopeTicket,
+    )
+    if (!runtime.isCurrent()) {
+      throw new SyncScopeChangedError()
+    }
+    await runtime.getSyncCoordinator()?.flushNow(['review'])
+  }
+
   async function getUnfinishedAssetUploadStatus(): Promise<'pending' | 'failed' | null> {
     const runtime = ensureActiveRuntime()
     if (!runtime || !runtime.isCurrent()) return null
@@ -798,6 +822,7 @@ export const useSyncStore = defineStore('sync', () => {
     getUnfinishedAssetUploadStatus,
     flushBackground,
     flushNow,
+    adoptReviewConflict,
     resetOfflineData,
   }
 })

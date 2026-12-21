@@ -878,3 +878,124 @@ test('searchLocal preserves sort_key order for SUBJECT-only search and getSubjec
     sqlite.close()
   }
 })
+
+test('getSubjectStates follows moved KB subject and deleting old subject preserves moved review state', async () => {
+  const sqlite = await createTestSqlDatabase()
+  try {
+    const userId = 'move-kb-user'
+    const deviceId = 'move-kb-dev'
+    const repo = new LocalRepository(userId, deviceId, { sql: sqlite })
+    const reviewRepo = new ReviewRepository(sqlite)
+
+    await repo.upsert('SUBJECT', 'sub-old', { id: 'sub-old', name: 'Old' }, { version: 1 })
+    await repo.upsert('SUBJECT', 'sub-new', { id: 'sub-new', name: 'New' }, { version: 1 })
+    const hash = computeKnowledgeBlockContentHashSync({ content: 'moved content' })
+    await repo.upsert('KNOWLEDGE_BLOCK', 'kb-moved', {
+      id: 'kb-moved',
+      subjectId: 'sub-old',
+      title: 'Moved Card',
+      content: 'moved content',
+    }, { version: 1 })
+    await reviewRepo.upsertState({
+      userId,
+      deviceId,
+      knowledgeBlockId: 'kb-moved',
+      subjectId: 'sub-old',
+      state: 'REVIEW',
+      difficulty: 4.5,
+      stability: 12.0,
+      dueAt: '2026-10-20T00:00:00.000Z',
+      lastReviewedAt: '2026-10-08T00:00:00.000Z',
+      reps: 2,
+      lapses: 0,
+      lastEventId: 'evt-moved',
+      lastClientEventId: null,
+      contentHash: hash,
+      knowledgeBlockVersion: 1,
+      syncSeq: 1,
+      version: 1,
+      updatedAt: '2026-10-08T00:00:00.000Z',
+    })
+
+    // Move KB from sub-old to sub-new without updating denormalized review_states.subject_id
+    await repo.upsert('KNOWLEDGE_BLOCK', 'kb-moved', {
+      id: 'kb-moved',
+      subjectId: 'sub-new',
+      title: 'Moved Card',
+      content: 'moved content',
+    }, { version: 2 })
+
+    assert.equal((await reviewRepo.getSubjectStates(userId, deviceId, 'sub-old')).length, 0)
+    const newStates = await reviewRepo.getSubjectStates(userId, deviceId, 'sub-new')
+    assert.equal(newStates.length, 1)
+    assert.equal(newStates[0].subjectId, 'sub-new')
+    assert.equal(newStates[0].stability, 12.0)
+
+    // Deleting sub-old must NOT wipe the moved block's review state
+    await repo.tombstoneSubjectChildren('sub-old')
+    const preserved = await reviewRepo.getState(userId, deviceId, 'kb-moved')
+    assert.equal(preserved?.stability, 12.0)
+  } finally {
+    sqlite.close()
+  }
+})
+
+test('getDashboardSummary passes resolved timeZone into subject review summary for courseEndDate expiration', async () => {
+  const sqlite = await createTestSqlDatabase()
+  try {
+    const userId = 'tz-dash-user'
+    const deviceId = 'tz-dash-dev'
+    const repo = new LocalRepository(userId, deviceId, { sql: sqlite })
+    const reviewRepo = new ReviewRepository(sqlite)
+    const query = new LocalQueryService(sqlite)
+
+    await repo.upsert('SUBJECT', 'sub-tz', { id: 'sub-tz', name: 'TZ Subject' }, { version: 1 })
+    const hash = computeKnowledgeBlockContentHashSync({ content: 'tz card' })
+    await repo.upsert('KNOWLEDGE_BLOCK', 'kb-tz', {
+      id: 'kb-tz',
+      subjectId: 'sub-tz',
+      title: 'TZ Card',
+      content: 'tz card',
+    }, { version: 1 })
+    await reviewRepo.upsertState({
+      userId,
+      deviceId,
+      knowledgeBlockId: 'kb-tz',
+      subjectId: 'sub-tz',
+      state: 'REVIEW',
+      difficulty: 4.5,
+      stability: 3.0,
+      dueAt: '2026-10-10T00:00:00.000Z',
+      lastReviewedAt: '2026-10-07T00:00:00.000Z',
+      reps: 1,
+      lapses: 0,
+      lastEventId: null,
+      lastClientEventId: null,
+      contentHash: hash,
+      knowledgeBlockVersion: 1,
+      syncSeq: 1,
+      version: 1,
+      updatedAt: '2026-10-07T00:00:00.000Z',
+    })
+    await reviewRepo.upsertSubjectSetting({
+      userId,
+      deviceId,
+      subjectId: 'sub-tz',
+      courseEndDate: '2026-10-10',
+      concluded: false,
+      concludedAt: null,
+      syncSeq: 2,
+      version: 1,
+      updatedAt: '2026-10-07T00:00:00.000Z',
+    })
+
+    // 2026-10-10T20:00:00Z is 2026-10-10 in UTC (not expired -> due) and 2026-10-11 in Asia/Shanghai (expired -> concluded)
+    const nowMs = Date.parse('2026-10-10T20:00:00.000Z')
+    const utcSummary = await query.getDashboardSummary(userId, deviceId, { nowMs, timeZone: 'UTC' })
+    const shanghaiSummary = await query.getDashboardSummary(userId, deviceId, { nowMs, timeZone: 'Asia/Shanghai' })
+    assert.equal(utcSummary.overview.dueReviews, 1)
+    assert.equal(shanghaiSummary.overview.dueReviews, 0)
+  } finally {
+    sqlite.close()
+  }
+})

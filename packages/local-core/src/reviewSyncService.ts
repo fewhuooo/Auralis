@@ -50,10 +50,10 @@ export class CoreReviewSyncService {
       }
     }
 
-    const applyChangesPage = async (response: ReviewChangesResponse, activeTargets: Set<string>): Promise<boolean> => {
+    const applyChangesPage = async (response: ReviewChangesResponse): Promise<boolean> => {
       let skippedMissingKb = false
       for (const setting of response.subjectSettings ?? []) {
-        if (activeTargets.has(setting.subjectId)) continue
+        if (await this.repo.hasActiveIntentForTarget(userId, deviceId, setting.subjectId)) continue
         await this.repo.upsertSubjectSetting({
           userId,
           deviceId,
@@ -70,7 +70,7 @@ export class CoreReviewSyncService {
       const blockIds = (response.states ?? []).map((item) => item.knowledgeBlockId)
       const subjectMap = await this.repo.lookupBlockSubjectMap(userId, blockIds)
       for (const state of response.states ?? []) {
-        if (activeTargets.has(state.knowledgeBlockId)) continue
+        if (await this.repo.hasActiveIntentForTarget(userId, deviceId, state.knowledgeBlockId)) continue
         const subjectId = subjectMap.get(state.knowledgeBlockId)
         if (!subjectId) {
           skippedMissingKb = true
@@ -124,13 +124,12 @@ export class CoreReviewSyncService {
 
     const pullChanges = async () => {
       let afterSeq = await this.repo.getReviewSyncSeq(userId, deviceId)
-      const activeTargets = await this.repo.listActiveTargetIds(userId, deviceId)
       let hasMore = true
       while (hasMore) {
         assertCurrent()
         const page = await this.api.getChanges({ afterSeq, limit: 100 }, scope)
         assertCurrent()
-        const skippedMissingKb = await applyChangesPage(page, activeTargets)
+        const skippedMissingKb = await applyChangesPage(page)
         if (skippedMissingKb) {
           needsCoreSync = true
           break
@@ -155,9 +154,10 @@ export class CoreReviewSyncService {
     }
 
     const pendingIntents = await this.repo.listPendingIntents(userId, deviceId)
-    for (const intent of pendingIntents) {
+    for (const pending of pendingIntents) {
       assertCurrent()
-      await this.repo.markIntentStatus(userId, deviceId, intent.intentId, 'inflight', null)
+      const intent = await this.repo.claimIntentForSync(userId, deviceId, pending.intentId)
+      if (!intent) continue
 
       try {
         if (intent.kind === 'SUBJECT_SETTINGS') {
@@ -340,8 +340,123 @@ export class CoreReviewSyncService {
     knowledgeBlockId: string,
     scope?: SyncRequestScopeTicket,
   ): Promise<void> {
+    const assertCurrent = () => {
+      if (scope && !scope.isCurrent()) {
+        throw new SyncScopeChangedError()
+      }
+    }
+
+    const pages: ReviewChangesResponse[] = []
+    let afterSeq = 0
+    let hasMore = true
+    while (hasMore) {
+      assertCurrent()
+      const page = await this.api.getChanges({ afterSeq, limit: 100 }, scope)
+      assertCurrent()
+      pages.push(page)
+      const nextSeq = Number(page.nextSeq ?? afterSeq)
+      if (nextSeq > afterSeq) {
+        afterSeq = nextSeq
+      }
+      hasMore = Boolean(page.hasMore) && nextSeq > 0
+    }
+
+    assertCurrent()
     await this.repo.archiveConflictsForTarget(userId, deviceId, knowledgeBlockId)
     await this.repo.setReviewSyncSeq(userId, deviceId, 0)
-    await this.syncAllPending(userId, deviceId, scope)
+
+    let targetFoundInCloud = false
+    let skippedMissingKb = false
+    let appliedSeq = 0
+    for (const page of pages) {
+      assertCurrent()
+      for (const setting of page.subjectSettings ?? []) {
+        if (await this.repo.hasActiveIntentForTarget(userId, deviceId, setting.subjectId)) continue
+        await this.repo.upsertSubjectSetting({
+          userId,
+          deviceId,
+          subjectId: setting.subjectId,
+          courseEndDate: setting.courseEndDate ?? null,
+          concluded: Boolean(setting.concluded),
+          concludedAt: setting.concludedAt ?? null,
+          syncSeq: Number(setting.syncSeq ?? 0),
+          version: Number(setting.version ?? 0),
+          updatedAt: setting.updatedAt,
+        })
+      }
+
+      const blockIds = (page.states ?? []).map((item) => item.knowledgeBlockId)
+      const subjectMap = await this.repo.lookupBlockSubjectMap(userId, blockIds)
+      for (const state of page.states ?? []) {
+        if (state.knowledgeBlockId === knowledgeBlockId) {
+          targetFoundInCloud = true
+        }
+        if (await this.repo.hasActiveIntentForTarget(userId, deviceId, state.knowledgeBlockId)) continue
+        const subjectId = subjectMap.get(state.knowledgeBlockId)
+        if (!subjectId) {
+          skippedMissingKb = true
+          continue
+        }
+        await this.repo.upsertState({
+          userId,
+          deviceId,
+          knowledgeBlockId: state.knowledgeBlockId,
+          subjectId,
+          state: state.state,
+          difficulty: Number(state.difficulty),
+          stability: Number(state.stability),
+          dueAt: state.dueAt ?? null,
+          lastReviewedAt: state.lastReviewedAt ?? null,
+          reps: Number(state.reps ?? 0),
+          lapses: Number(state.lapses ?? 0),
+          lastEventId: state.lastEventId ?? null,
+          lastClientEventId: null,
+          contentHash: state.contentHash,
+          knowledgeBlockVersion: Number(state.knowledgeBlockVersion ?? 0),
+          syncSeq: Number(state.syncSeq ?? 0),
+          version: Number(state.version ?? 0),
+          updatedAt: state.updatedAt,
+        })
+      }
+
+      for (const event of page.events ?? []) {
+        await this.repo.insertEvent({
+          userId,
+          deviceId,
+          clientEventId: event.clientEventId,
+          eventId: event.id,
+          knowledgeBlockId: event.knowledgeBlockId,
+          action: event.action,
+          rating: event.rating ?? null,
+          reviewedAt: event.reviewedAt,
+          clientLocalDate: null,
+          elapsedDays: Number(event.elapsedDays ?? 0),
+          scheduledDays: Number(event.scheduledDays ?? 0),
+          durationSeconds: Number(event.durationSeconds ?? 0),
+          contentHash: event.contentHash,
+          beforeStateJson: null,
+          undoneAt: event.undoneAt ?? null,
+          undoClientEventId: null,
+          syncSeq: Number(event.syncSeq ?? 0),
+        })
+      }
+
+      const nextSeq = Number(page.nextSeq ?? appliedSeq)
+      if (!skippedMissingKb && nextSeq > appliedSeq) {
+        appliedSeq = nextSeq
+      }
+    }
+
+    if (
+      !targetFoundInCloud
+      && !skippedMissingKb
+      && !(await this.repo.hasActiveIntentForTarget(userId, deviceId, knowledgeBlockId))
+    ) {
+      await this.repo.deleteState(userId, deviceId, knowledgeBlockId)
+    }
+
+    if (!skippedMissingKb && appliedSeq > 0) {
+      await this.repo.setReviewSyncSeq(userId, deviceId, appliedSeq)
+    }
   }
 }

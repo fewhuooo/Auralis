@@ -355,3 +355,256 @@ test('CoreReviewSyncService preserves newer in-flight SUBJECT_SETTINGS/RECORD ed
     sql.close()
   }
 })
+
+test('CoreReviewSyncService preserves lastClientEventId on own-review pull echo and clears it for remote event', async () => {
+  const sql = await createTestSqlDatabase()
+  try {
+    const userId = 'echo-user'
+    const deviceId = 'echo-dev'
+    const subjectId = 'sub-echo'
+    const blockId = 'kb-echo'
+    const hash = computeKnowledgeBlockContentHashSync({ content: 'echo body' })
+
+    const repo = new LocalRepository(userId, deviceId, { sql })
+    await repo.upsert('SUBJECT', subjectId, { id: subjectId, name: 'Echo' }, { version: 1 })
+    await repo.upsert('KNOWLEDGE_BLOCK', blockId, { id: blockId, subjectId, title: 'Echo KB', content: 'echo body' }, { version: 1 })
+
+    const localReview = new LocalReviewService(sql)
+    const reviewRepo = new ReviewRepository(sql)
+    const rec = await localReview.recordLocalAction({
+      userId, deviceId, subjectId, knowledgeBlockId: blockId, knowledgeBlockVersion: 1,
+      contentHash: hash, action: 'REVIEW', rating: 'GOOD', durationSeconds: 5,
+      reviewedAt: '2026-10-01T08:00:00.000Z', clientLocalDate: '2026-10-01',
+    })
+
+    let pushCount = 0
+    const echoApi = {
+      undoReview: async () => { throw new Error('unused') },
+      updateSubjectSettings: async () => { throw new Error('unused') },
+      recordReview: async (data) => {
+        pushCount += 1
+        return {
+          event: {
+            id: 'srv-echo-1', knowledgeBlockId: blockId, clientEventId: data.clientEventId,
+            action: 'REVIEW', rating: 'GOOD', reviewedAt: data.reviewedAt, elapsedDays: 0,
+            scheduledDays: 2, durationSeconds: 5, contentHash: hash, undoneAt: null, syncSeq: 2,
+          },
+          state: {
+            id: 'srv-state-echo', userId, knowledgeBlockId: blockId, knowledgeBlockVersion: 1,
+            state: 'REVIEW', difficulty: 4.5, stability: 2.3065, dueAt: '2026-10-03T08:00:00.000Z',
+            lastReviewedAt: data.reviewedAt, reps: 1, lapses: 0,
+            lastEventId: 'srv-echo-1', contentHash: hash, syncSeq: 1, version: 1,
+            createdAt: data.reviewedAt, updatedAt: data.reviewedAt,
+          },
+        }
+      },
+      getChanges: async () => ({
+        states: pushCount === 0 ? [] : [{
+          id: 'srv-state-echo', userId, knowledgeBlockId: blockId, knowledgeBlockVersion: 1,
+          state: 'REVIEW', difficulty: 4.5, stability: 2.3065, dueAt: '2026-10-03T08:00:00.000Z',
+          lastReviewedAt: '2026-10-01T08:00:00.000Z', reps: 1, lapses: 0,
+          lastEventId: 'srv-echo-1', contentHash: hash, syncSeq: 1, version: 1,
+          createdAt: '2026-10-01T08:00:00.000Z', updatedAt: '2026-10-01T08:00:00.000Z',
+        }],
+        subjectSettings: [],
+        events: [],
+        nextSeq: pushCount === 0 ? 0 : 2,
+        hasMore: false,
+      }),
+    }
+
+    const syncService = new CoreReviewSyncService(sql, echoApi)
+    // First pass pushes record; second pass pulls own echo from server
+    await syncService.syncAllPending(userId, deviceId)
+    await syncService.syncAllPending(userId, deviceId)
+
+    const afterEcho = await reviewRepo.getState(userId, deviceId, blockId)
+    assert.equal(afterEcho?.lastEventId, 'srv-echo-1')
+    assert.equal(afterEcho?.lastClientEventId, rec.event.clientEventId)
+
+    // Undo after own echo must succeed
+    const undone = await localReview.undoLocalAction({
+      userId, deviceId, knowledgeBlockId: blockId, targetClientEventId: rec.event.clientEventId,
+    })
+    assert.equal(undone.state, 'NEW')
+    // Clear the queued UNDO intent to simulate it already having synced before the next remote review arrives
+    const pendingUndos = await reviewRepo.listPendingIntents(userId, deviceId)
+    for (const pendingUndo of pendingUndos) {
+      await reviewRepo.deleteIntent(userId, deviceId, pendingUndo.intentId)
+    }
+
+    // Remote update from another device with different lastEventId clears lastClientEventId
+    const rec2 = await localReview.recordLocalAction({
+      userId, deviceId, subjectId, knowledgeBlockId: blockId, knowledgeBlockVersion: 1,
+      contentHash: hash, action: 'REVIEW', rating: 'GOOD', durationSeconds: 5,
+      reviewedAt: '2026-10-02T08:00:00.000Z', clientLocalDate: '2026-10-02',
+    })
+    await reviewRepo.deleteIntent(userId, deviceId, rec2.event.clientEventId)
+    const remoteSync = new CoreReviewSyncService(sql, {
+      recordReview: async () => { throw new Error('unused') },
+      undoReview: async () => { throw new Error('unused') },
+      updateSubjectSettings: async () => { throw new Error('unused') },
+      getChanges: async () => ({
+        states: [{
+          id: 'srv-state-echo', userId, knowledgeBlockId: blockId, knowledgeBlockVersion: 1,
+          state: 'REVIEW', difficulty: 3.0, stability: 10.0, dueAt: '2026-10-12T08:00:00.000Z',
+          lastReviewedAt: '2026-10-02T09:00:00.000Z', reps: 2, lapses: 0,
+          lastEventId: 'srv-other-device-evt', contentHash: hash, syncSeq: 10, version: 3,
+          createdAt: '2026-10-01T08:00:00.000Z', updatedAt: '2026-10-02T09:00:00.000Z',
+        }],
+        subjectSettings: [],
+        events: [],
+        nextSeq: 10,
+        hasMore: false,
+      }),
+    })
+    await remoteSync.syncAllPending(userId, deviceId)
+    const afterRemote = await reviewRepo.getState(userId, deviceId, blockId)
+    assert.equal(afterRemote?.lastEventId, 'srv-other-device-evt')
+    assert.equal(afterRemote?.lastClientEventId, null)
+  } finally {
+    sql.close()
+  }
+})
+
+test('CoreReviewSyncService skips locally undone pending intent during push loop and protects concurrent writes during pull', async () => {
+  const sql = await createTestSqlDatabase()
+  try {
+    const userId = 'race-push-user'
+    const deviceId = 'race-push-dev'
+    const subjectId = 'sub-rp'
+    const blockA = 'kb-rp-a'
+    const blockB = 'kb-rp-b'
+    const hashA = computeKnowledgeBlockContentHashSync({ content: 'body a' })
+    const hashB = computeKnowledgeBlockContentHashSync({ content: 'body b' })
+
+    const repo = new LocalRepository(userId, deviceId, { sql })
+    await repo.upsert('SUBJECT', subjectId, { id: subjectId, name: 'Race Push' }, { version: 1 })
+    await repo.upsert('KNOWLEDGE_BLOCK', blockA, { id: blockA, subjectId, title: 'A', content: 'body a' }, { version: 1 })
+    await repo.upsert('KNOWLEDGE_BLOCK', blockB, { id: blockB, subjectId, title: 'B', content: 'body b' }, { version: 1 })
+
+    const localReview = new LocalReviewService(sql)
+    const reviewRepo = new ReviewRepository(sql)
+    await localReview.recordLocalAction({
+      userId, deviceId, subjectId, knowledgeBlockId: blockA, knowledgeBlockVersion: 1,
+      contentHash: hashA, action: 'REVIEW', rating: 'GOOD', reviewedAt: '2026-10-01T08:00:00.000Z', clientLocalDate: '2026-10-01',
+    })
+    const recB = await localReview.recordLocalAction({
+      userId, deviceId, subjectId, knowledgeBlockId: blockB, knowledgeBlockVersion: 1,
+      contentHash: hashB, action: 'REVIEW', rating: 'EASY', reviewedAt: '2026-10-01T08:00:01.000Z', clientLocalDate: '2026-10-01',
+    })
+    await reviewRepo.setReviewSyncSeq(userId, deviceId, 40)
+
+    const pushedBlocks = []
+    const syncService = new CoreReviewSyncService(sql, {
+      undoReview: async () => { throw new Error('unused') },
+      updateSubjectSettings: async () => { throw new Error('unused') },
+      getChanges: async () => ({ states: [], subjectSettings: [], events: [], nextSeq: 40, hasMore: false }),
+      recordReview: async (data) => {
+        pushedBlocks.push(data.knowledgeBlockId)
+        if (data.knowledgeBlockId === blockA) {
+          // While A is in flight, user undoes pending B locally
+          await localReview.undoLocalAction({
+            userId, deviceId, knowledgeBlockId: blockB, targetClientEventId: recB.event.clientEventId,
+          })
+        }
+        return {
+          event: {
+            id: `srv-${data.knowledgeBlockId}`, knowledgeBlockId: data.knowledgeBlockId, clientEventId: data.clientEventId,
+            action: 'REVIEW', rating: data.rating, reviewedAt: data.reviewedAt, elapsedDays: 0,
+            scheduledDays: 2, durationSeconds: 0, contentHash: data.contentHash, undoneAt: null, syncSeq: 41,
+          },
+          state: {
+            id: `st-${data.knowledgeBlockId}`, userId, knowledgeBlockId: data.knowledgeBlockId, knowledgeBlockVersion: 1,
+            state: 'REVIEW', difficulty: 4.5, stability: 2.3065, dueAt: '2026-10-03T08:00:00.000Z',
+            lastReviewedAt: data.reviewedAt, reps: 1, lapses: 0,
+            lastEventId: `srv-${data.knowledgeBlockId}`, contentHash: data.contentHash, syncSeq: 41, version: 1,
+            createdAt: data.reviewedAt, updatedAt: data.reviewedAt,
+          },
+        }
+      },
+    })
+
+    await syncService.syncAllPending(userId, deviceId)
+    assert.deepEqual(pushedBlocks, [blockA], 'locally undone pending blockB must never be pushed')
+    assert.equal((await reviewRepo.getState(userId, deviceId, blockB))?.state, 'NEW')
+    assert.equal(await reviewRepo.getReviewSyncSeq(userId, deviceId), 0, 'cancelling pending intent must reset review_sync_seq to 0')
+
+    // Local write executed while api.getChanges() is awaiting must NOT be overwritten by stale cloud state
+    const pullRaceSync = new CoreReviewSyncService(sql, {
+      recordReview: async () => { throw new Error('unused') },
+      undoReview: async () => { throw new Error('unused') },
+      updateSubjectSettings: async () => { throw new Error('unused') },
+      getChanges: async () => {
+        await localReview.recordLocalAction({
+          userId, deviceId, subjectId, knowledgeBlockId: blockB, knowledgeBlockVersion: 1,
+          contentHash: hashB, action: 'REVIEW', rating: 'GOOD', reviewedAt: '2026-10-01T09:00:00.000Z', clientLocalDate: '2026-10-01',
+        })
+        return {
+          states: [{
+            id: 'st-old', userId, knowledgeBlockId: blockB, knowledgeBlockVersion: 1,
+            state: 'REVIEW', difficulty: 9.0, stability: 0.5, dueAt: '2026-10-01T08:10:00.000Z',
+            lastReviewedAt: '2026-10-01T08:00:00.000Z', reps: 1, lapses: 2,
+            lastEventId: 'srv-old', contentHash: hashB, syncSeq: 50, version: 1,
+            createdAt: '2026-10-01T08:00:00.000Z', updatedAt: '2026-10-01T08:00:00.000Z',
+          }],
+          subjectSettings: [],
+          events: [],
+          nextSeq: 50,
+          hasMore: false,
+        }
+      },
+    })
+    await pullRaceSync.syncAllPending(userId, deviceId)
+    const freshLocal = await reviewRepo.getState(userId, deviceId, blockB)
+    assert.equal(freshLocal?.lapses, 0, 'in-flight pullChanges must not overwrite fresh local review state')
+  } finally {
+    sql.close()
+  }
+})
+
+test('adoptCloudBlockState preserves conflict on offline failure and deletes stale optimistic state absent on server', async () => {
+  const sql = await createTestSqlDatabase()
+  try {
+    const userId = 'adopt-edge-user'
+    const deviceId = 'adopt-edge-dev'
+    const subjectId = 'sub-ae'
+    const blockId = 'kb-ae'
+    const hash = computeKnowledgeBlockContentHashSync({ content: 'ae body' })
+
+    const repo = new LocalRepository(userId, deviceId, { sql })
+    await repo.upsert('SUBJECT', subjectId, { id: subjectId, name: 'Adopt Edge' }, { version: 1 })
+    await repo.upsert('KNOWLEDGE_BLOCK', blockId, { id: blockId, subjectId, title: 'AE', content: 'ae body' }, { version: 1 })
+
+    const localReview = new LocalReviewService(sql)
+    const reviewRepo = new ReviewRepository(sql)
+    const rec = await localReview.recordLocalAction({
+      userId, deviceId, subjectId, knowledgeBlockId: blockId, knowledgeBlockVersion: 1,
+      contentHash: hash, action: 'REVIEW', rating: 'GOOD', reviewedAt: '2026-10-01T08:00:00.000Z', clientLocalDate: '2026-10-01',
+    })
+    await reviewRepo.markIntentStatus(userId, deviceId, rec.event.clientEventId, 'conflict', 'RESOURCE_VERSION_CONFLICT')
+
+    // Offline failure must rethrow and keep conflict intact
+    const offlineSync = new CoreReviewSyncService(sql, {
+      recordReview: async () => { throw new Error('unused') },
+      undoReview: async () => { throw new Error('unused') },
+      updateSubjectSettings: async () => { throw new Error('unused') },
+      getChanges: async () => { throw new Error('network down') },
+    })
+    await assert.rejects(() => offlineSync.adoptCloudBlockState(userId, deviceId, blockId), /network down/)
+    assert.deepEqual(await reviewRepo.listConflictTargetIds(userId, deviceId, 'RECORD'), [blockId])
+
+    // Server returning no state row must archive conflict and delete stale local optimistic row
+    const emptyCloudSync = new CoreReviewSyncService(sql, {
+      recordReview: async () => { throw new Error('unused') },
+      undoReview: async () => { throw new Error('unused') },
+      updateSubjectSettings: async () => { throw new Error('unused') },
+      getChanges: async () => ({ states: [], subjectSettings: [], events: [], nextSeq: 0, hasMore: false }),
+    })
+    await emptyCloudSync.adoptCloudBlockState(userId, deviceId, blockId)
+    assert.deepEqual(await reviewRepo.listConflictTargetIds(userId, deviceId, 'RECORD'), [])
+    assert.equal(await reviewRepo.getState(userId, deviceId, blockId), null)
+  } finally {
+    sql.close()
+  }
+})

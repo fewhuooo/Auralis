@@ -175,12 +175,23 @@ export class ReviewRepository {
   }
 
   async getSubjectStates(userId: string, deviceId: string, subjectId: string): Promise<ReviewStateRecord[]> {
-    const rows = await this.db.select<ReviewStateRow>(
-      `SELECT * FROM review_states
-       WHERE user_id = $1 AND device_id = $2 AND subject_id = $3`,
+    const rows = await this.db.select<ReviewStateRow & { resolved_subject_id?: string | null }>(
+       `SELECT rs.*, COALESCE(kb.subject_id, rs.subject_id) AS resolved_subject_id
+        FROM review_states rs
+        LEFT JOIN knowledge_blocks kb
+          ON kb.user_id = rs.user_id
+         AND kb.knowledge_block_id = rs.knowledge_block_id
+        WHERE rs.user_id = $1 AND rs.device_id = $2
+          AND (
+            (kb.knowledge_block_id IS NOT NULL AND kb.deleted_at IS NULL AND kb.subject_id = $3)
+            OR (kb.knowledge_block_id IS NULL AND rs.subject_id = $3)
+          )`,
       [userId, deviceId, subjectId],
     )
-    return rows.map(mapStateRow)
+    return rows.map((row) => ({
+      ...mapStateRow(row),
+      subjectId: row.resolved_subject_id ?? row.subject_id,
+    }))
   }
 
   async upsertState(record: ReviewStateRecord): Promise<void> {
@@ -200,7 +211,11 @@ export class ReviewRepository {
          reps = excluded.reps,
          lapses = excluded.lapses,
          last_event_id = excluded.last_event_id,
-         last_client_event_id = excluded.last_client_event_id,
+         last_client_event_id = CASE
+           WHEN excluded.last_client_event_id IS NOT NULL THEN excluded.last_client_event_id
+           WHEN excluded.last_event_id IS NOT NULL AND excluded.last_event_id = review_states.last_event_id THEN review_states.last_client_event_id
+           ELSE NULL
+         END,
          content_hash = excluded.content_hash,
          knowledge_block_version = excluded.knowledge_block_version,
          sync_seq = excluded.sync_seq,
@@ -380,6 +395,34 @@ export class ReviewRepository {
     )
   }
 
+  async deleteState(userId: string, deviceId: string, knowledgeBlockId: string): Promise<void> {
+    await this.db.execute(
+      `DELETE FROM review_states
+       WHERE user_id = $1 AND device_id = $2 AND knowledge_block_id = $3`,
+      [userId, deviceId, knowledgeBlockId],
+    )
+  }
+
+  async claimIntentForSync(
+    userId: string,
+    deviceId: string,
+    intentId: string,
+  ): Promise<LocalReviewIntentRecord | null> {
+    await this.db.execute(
+      `UPDATE local_review_intents
+       SET status = 'inflight', error_code = NULL
+       WHERE user_id = $1 AND device_id = $2 AND intent_id = $3
+         AND status IN ('pending', 'inflight')`,
+      [userId, deviceId, intentId],
+    )
+    const rows = await this.db.select<LocalReviewIntentRow>(
+      `SELECT * FROM local_review_intents
+       WHERE user_id = $1 AND device_id = $2 AND intent_id = $3 AND status = 'inflight'`,
+      [userId, deviceId, intentId],
+    )
+    return rows[0] ? mapIntentRow(rows[0]) : null
+  }
+
   async listPendingIntents(userId: string, deviceId: string): Promise<LocalReviewIntentRecord[]> {
     const rows = await this.db.select<LocalReviewIntentRow>(
       `SELECT * FROM local_review_intents
@@ -388,15 +431,6 @@ export class ReviewRepository {
       [userId, deviceId],
     )
     return rows.map(mapIntentRow)
-  }
-
-  async listActiveTargetIds(userId: string, deviceId: string): Promise<Set<string>> {
-    const rows = await this.db.select<{ target_id: string }>(
-      `SELECT DISTINCT target_id FROM local_review_intents
-       WHERE user_id = $1 AND device_id = $2 AND status IN ('pending', 'inflight', 'conflict')`,
-      [userId, deviceId],
-    )
-    return new Set(rows.map((row) => row.target_id))
   }
 
   async hasActiveIntentForTarget(

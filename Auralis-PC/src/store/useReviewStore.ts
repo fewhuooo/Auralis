@@ -356,14 +356,19 @@ export const useReviewStore = defineStore('review', () => {
 
   async function adoptCloudReviewProgress(subjectId: string, knowledgeBlockId: string): Promise<void> {
     const ticket = createScopeTicket()
-    const db = await getScopedSqlDatabase(ticket.userId, ticket.deviceId)
-    assertCurrent(ticket)
-    await new ReviewSyncService(db).adoptCloudBlockState(
-      ticket.userId,
-      ticket.deviceId,
-      knowledgeBlockId,
-      ticket,
-    )
+    const syncStore = useSyncStore()
+    if (typeof syncStore.adoptReviewConflict === 'function') {
+      await syncStore.adoptReviewConflict(knowledgeBlockId)
+    } else {
+      const db = await getScopedSqlDatabase(ticket.userId, ticket.deviceId)
+      assertCurrent(ticket)
+      await new ReviewSyncService(db).adoptCloudBlockState(
+        ticket.userId,
+        ticket.deviceId,
+        knowledgeBlockId,
+        ticket,
+      )
+    }
     assertCurrent(ticket)
     await loadSubjectStates(subjectId)
     publishProjectionChange({

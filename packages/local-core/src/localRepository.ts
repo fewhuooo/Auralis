@@ -882,7 +882,16 @@ export class CoreLocalRepository {
         resourceType: entity.resourceType as LocalSubjectCascadeResource['resourceType'],
       }))
       const reviewStateRows = await database.select<{ knowledge_block_id: string }>(
-        `SELECT knowledge_block_id FROM review_states WHERE user_id = $1 AND device_id = $2 AND subject_id = $3`,
+        `SELECT rs.knowledge_block_id
+         FROM review_states rs
+         LEFT JOIN knowledge_blocks kb
+           ON kb.user_id = rs.user_id
+          AND kb.knowledge_block_id = rs.knowledge_block_id
+         WHERE rs.user_id = $1 AND rs.device_id = $2
+           AND (
+             (kb.knowledge_block_id IS NOT NULL AND kb.subject_id = $3)
+             OR (kb.knowledge_block_id IS NULL AND rs.subject_id = $3)
+           )`,
         [this.userId, this.serverDeviceId, subjectId],
       )
       const blockIds = Array.from(new Set([
@@ -979,10 +988,6 @@ export class CoreLocalRepository {
          SET status = 'archived'
          WHERE user_id = $1 AND device_id = $2 AND target_id = $3
            AND kind = 'SUBJECT_SETTINGS' AND status IN ('pending', 'inflight', 'conflict')`,
-        [this.userId, this.serverDeviceId, subjectId],
-      )
-      await database.execute(
-        `DELETE FROM review_states WHERE user_id = $1 AND device_id = $2 AND subject_id = $3`,
         [this.userId, this.serverDeviceId, subjectId],
       )
       for (const blockId of blockIds) {

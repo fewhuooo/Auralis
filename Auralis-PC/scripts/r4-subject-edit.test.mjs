@@ -151,6 +151,8 @@ function createSaveHarness({ subjectStore, subject, formSubjectData = subject, d
     authStore: useAuthStore(),
     subjectStore,
     reviewStore: useReviewStore(),
+    subjectMasteryMap: ref({}),
+    formatLocalDate: (ms) => new Date(ms).toISOString().slice(0, 10),
     loadSubjectMasteryData: async () => undefined,
     selectedSubjectForEdit,
     selectedSubjectId,

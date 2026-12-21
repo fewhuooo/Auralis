@@ -112,6 +112,7 @@ const localError = ref<string | null>(null)
 
 let isMounted = true
 let loadSeq = 0
+let actionGen = 0
 let clockTimer: ReturnType<typeof setInterval> | null = null
 
 function mapInitialMode(value?: 'learning' | 'reviewing' | 'due' | 'mastered' | null): ReviewMode {
@@ -257,9 +258,6 @@ const currentSourceName = computed(() => {
   return (sourceId && sourceNameById.value.get(sourceId))
     || (raw && raw !== '未分类材料' ? raw : '')
 })
-const currentPreviews = computed(() =>
-  session.computePreviews(currentMeta.value, courseEndDate.value, nowMs.value),
-)
 const upcomingSessionItems = computed(() =>
   session.queue.value.slice(1, 6).flatMap((item) => {
     const meta = metaById.value.get(item.blockId)
@@ -341,18 +339,18 @@ async function handleRate(rating: ReviewRating): Promise<void> {
   const durationSeconds = session.elapsedDurationSeconds()
 
   if (session.practiceOnly.value) {
-    const previewDays = currentPreviews.value?.[rating]?.scheduledDays ?? 0
     session.advanceAfterAction({
       item,
       meta,
       rating,
       eventId: null,
-      scheduledDays: previewDays,
+      scheduledDays: 0,
       nextState: meta.state,
     })
     return
   }
 
+  const gen = actionGen
   session.isSubmitting.value = true
   session.actionError.value = null
   try {
@@ -365,7 +363,7 @@ async function handleRate(rating: ReviewRating): Promise<void> {
       rating,
       durationSeconds,
     })
-    if (!sameScope(targetSubjectId, loginGeneration)) return
+    if (!sameScope(targetSubjectId, loginGeneration) || gen !== actionGen) return
     nowMs.value = Date.now()
     session.advanceAfterAction({
       item,
@@ -376,10 +374,12 @@ async function handleRate(rating: ReviewRating): Promise<void> {
       nextState: result.state,
     })
   } catch (error) {
-    if (error instanceof SyncScopeChangedError || !sameScope(targetSubjectId, loginGeneration)) return
+    if (error instanceof SyncScopeChangedError || !sameScope(targetSubjectId, loginGeneration) || gen !== actionGen) return
     session.actionError.value = error instanceof Error ? error.message : t(reviewMessages.actionFailed)
   } finally {
-    session.isSubmitting.value = false
+    if (gen === actionGen && sameScope(targetSubjectId, loginGeneration)) {
+      session.isSubmitting.value = false
+    }
   }
 }
 
@@ -396,6 +396,7 @@ async function handleUndo(): Promise<void> {
     return
   }
 
+  const gen = actionGen
   session.isSubmitting.value = true
   session.actionError.value = null
   try {
@@ -404,14 +405,16 @@ async function handleUndo(): Promise<void> {
       knowledgeBlockId: entry.blockId,
       targetClientEventId: entry.eventId,
     })
-    if (!sameScope(targetSubjectId, loginGeneration)) return
+    if (!sameScope(targetSubjectId, loginGeneration) || gen !== actionGen) return
     nowMs.value = Date.now()
     session.popUndoEntry()
   } catch (error) {
-    if (error instanceof SyncScopeChangedError || !sameScope(targetSubjectId, loginGeneration)) return
+    if (error instanceof SyncScopeChangedError || !sameScope(targetSubjectId, loginGeneration) || gen !== actionGen) return
     session.actionError.value = error instanceof Error ? error.message : t(reviewMessages.undoFailed)
   } finally {
-    session.isSubmitting.value = false
+    if (gen === actionGen && sameScope(targetSubjectId, loginGeneration)) {
+      session.isSubmitting.value = false
+    }
   }
 }
 
@@ -517,6 +520,7 @@ function handleKeydown(event: KeyboardEvent): void {
 watch(
   () => props.subjectId,
   () => {
+    actionGen += 1
     session.exitToDashboard()
     session.sourceFilterId.value = null
     session.mode.value = mapInitialMode(props.initialReviewState)
@@ -572,14 +576,11 @@ onUnmounted(() => {
   background: transparent;
   color: var(--ink-primary);
 
-  --canvas-bg: #F7F6F3;
   --surface-card: #FFFFFF;
   --surface-subtle: #F4F3EF;
   --surface-paper: #FAF9F6;
   --card-border-subtle: #ECEAE4;
   --hairline-divider: #F2F1EC;
-  --card-shadow-minimal: 0 1px 3px rgba(0, 0, 0, 0.025);
-  --card-shadow-hover: 0 4px 12px rgba(0, 0, 0, 0.05);
   --ink-primary: #2C2E2B;
   --ink-secondary: #5C5B56;
   --ink-muted: #8A8882;
@@ -597,20 +598,16 @@ onUnmounted(() => {
   --tone-hard: #B88042;
   --tone-hard-tint: rgba(196, 154, 108, 0.12);
   --tone-good: #6B7B5C;
-  --tone-good-tint: rgba(107, 123, 92, 0.10);
   --tone-easy: #467C6E;
   --tone-easy-tint: rgba(70, 124, 110, 0.10);
 }
 
 :global(html.dark) .subject-review-pane {
-  --canvas-bg: #181816;
   --surface-card: #22211F;
   --surface-subtle: rgba(255, 255, 255, 0.06);
   --surface-paper: #272623;
   --card-border-subtle: rgba(255, 255, 255, 0.07);
   --hairline-divider: rgba(255, 255, 255, 0.06);
-  --card-shadow-minimal: 0 1px 3px rgba(0, 0, 0, 0.22);
-  --card-shadow-hover: 0 6px 16px rgba(0, 0, 0, 0.34);
   --ink-primary: #ECEAE4;
   --ink-secondary: #C4C1B8;
   --ink-muted: #8E8B83;
@@ -628,7 +625,6 @@ onUnmounted(() => {
   --tone-hard: #D7AE7E;
   --tone-hard-tint: rgba(215, 174, 126, 0.15);
   --tone-good: #8B9A6E;
-  --tone-good-tint: rgba(139, 154, 110, 0.15);
   --tone-easy: #6DB3A1;
   --tone-easy-tint: rgba(109, 179, 161, 0.14);
 }

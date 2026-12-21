@@ -1153,12 +1153,14 @@ const handleSaveSubject = async (formData: SubjectFormSubmission) => {
       if (authStore.loginGeneration !== loginGeneration) return
       if (formData.courseEndDate !== undefined && typeof reviewStore.updateSubjectSettings === 'function') {
         const currentSetting = reviewStore.subjectSettingsBySubjectId[existing.id]
-        const prevDate = currentSetting?.courseEndDate ?? null
+        const prevDate = currentSetting?.courseEndDate ?? subjectMasteryMap.value[existing.id]?.courseEndDate ?? null
         const nextDate = formData.courseEndDate ?? null
         if (nextDate !== prevDate) {
+          const todayLocalDate = formatLocalDate(Date.now())
+          const wasExpiredOnly = !currentSetting?.concluded && Boolean(prevDate && todayLocalDate > prevDate)
           await reviewStore.updateSubjectSettings(existing.id, {
             courseEndDate: nextDate,
-            concluded: currentSetting?.concluded ?? subjectMasteryMap.value[existing.id]?.concluded ?? false,
+            concluded: currentSetting?.concluded ?? (wasExpiredOnly ? false : (subjectMasteryMap.value[existing.id]?.concluded ?? false)),
           })
           if (authStore.loginGeneration !== loginGeneration) return
         }
@@ -1232,7 +1234,9 @@ const toggleSubjectConcluded = async (subjectId: string) => {
       position: 'top-right',
     })
   } finally {
-    isUpdatingReviewSetting.value = false
+    if (loginGeneration === authStore.loginGeneration) {
+      isUpdatingReviewSetting.value = false
+    }
   }
 }
 

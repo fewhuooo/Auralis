@@ -834,7 +834,7 @@ export class LocalQueryService {
       pendingReviewIntentRows,
       pendingFocusRows,
     ] = await Promise.all([
-      this.getAllSubjectsReviewSummary(userId, deviceId, nowMs),
+      this.getAllSubjectsReviewSummary(userId, deviceId, nowMs, resolvedZone),
       this.getTodayFocusStats(userId, deviceId, resolvedZone, {
         nowMs,
         ...(options.activeRunningSeconds !== undefined ? { activeRunningSeconds: options.activeRunningSeconds } : {}),
