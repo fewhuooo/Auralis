@@ -421,14 +421,22 @@ fn matches_ip_rule(ip: IpAddr, pattern: &str) -> bool {
     if let Ok(exact) = pattern.parse::<IpAddr>() {
         return ip == exact;
     }
-    // Support Windows WinINet IPv4 prefix wildcards such as "192.168.*" or "10.*".
-    if let (IpAddr::V4(addr), Some(prefix)) = (ip, pattern.strip_suffix(".*")) {
-        let prefix_parts: Vec<&str> = prefix.split('.').collect();
-        let addr_octets = addr.octets();
-        if !prefix_parts.is_empty() && prefix_parts.len() <= 3 {
-            return prefix_parts.iter().enumerate().all(|(idx, part)| {
-                part.parse::<u8>().ok() == Some(addr_octets[idx])
-            });
+    // Support Windows WinINet IPv4 prefix wildcards such as "192.168.*", "192.168.*.*", or "10.*.*.*".
+    if let IpAddr::V4(addr) = ip {
+        let mut prefix = pattern;
+        let mut stripped_wildcard = false;
+        while let Some(rest) = prefix.strip_suffix(".*") {
+            prefix = rest;
+            stripped_wildcard = true;
+        }
+        if stripped_wildcard && !prefix.is_empty() {
+            let prefix_parts: Vec<&str> = prefix.split('.').collect();
+            let addr_octets = addr.octets();
+            if prefix_parts.len() <= 3 {
+                return prefix_parts.iter().enumerate().all(|(idx, part)| {
+                    part.parse::<u8>().ok() == Some(addr_octets[idx])
+                });
+            }
         }
     }
     false
@@ -510,7 +518,7 @@ mod tests {
             http: Some("http://proxy.example:8080".to_owned()),
             https: Some("http://proxy.example:8080".to_owned()),
             all: None,
-            no_proxy: ".corp.local, exact.test:9000, 10.0.0.0/8, 192.168.*, [::1], 2001:db8::/32".to_owned(),
+            no_proxy: ".corp.local, exact.test:9000, 10.0.0.0/8, 192.168.*, 172.16.*.*, 127.*.*.*, [::1], 2001:db8::/32".to_owned(),
         };
         assert_eq!(
             resolve_proxy_with_config(&target("https://api.corp.local/v1"), &config),
@@ -539,6 +547,30 @@ mod tests {
         assert_eq!(
             resolve_proxy_with_config(&target("http://192.168.12.34:9000/x"), &config),
             None
+        );
+        assert_eq!(
+            resolve_proxy_with_config(&target("http://172.16.5.9:9000/x"), &config),
+            None
+        );
+        assert_eq!(
+            resolve_proxy_with_config(&target("http://127.0.0.1:9000/x"), &config),
+            None
+        );
+        assert_eq!(
+            resolve_proxy_with_config(&target("http://172.17.5.9:9000/x"), &config)
+                .as_ref()
+                .map(Url::as_str),
+            Some("http://proxy.example:8080/")
+        );
+        let non_prefix_wildcard = ProxyConfig {
+            no_proxy: "192.168.*.1, *.*.*.*".to_owned(),
+            ..config.clone()
+        };
+        assert_eq!(
+            resolve_proxy_with_config(&target("http://192.168.12.1:9000/x"), &non_prefix_wildcard)
+                .as_ref()
+                .map(Url::as_str),
+            Some("http://proxy.example:8080/")
         );
         assert_eq!(
             resolve_proxy_with_config(&target("http://[::1]:9000/x"), &config),
