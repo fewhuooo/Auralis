@@ -971,6 +971,17 @@ export class CoreLocalRepository {
         }
       }
       await database.execute(
+        `DELETE FROM review_subject_settings WHERE user_id = $1 AND device_id = $2 AND subject_id = $3`,
+        [this.userId, this.serverDeviceId, subjectId],
+      )
+      await database.execute(
+        `UPDATE local_review_intents
+         SET status = 'archived'
+         WHERE user_id = $1 AND device_id = $2 AND target_id = $3
+           AND kind = 'SUBJECT_SETTINGS' AND status IN ('pending', 'inflight', 'conflict')`,
+        [this.userId, this.serverDeviceId, subjectId],
+      )
+      await database.execute(
         `DELETE FROM review_states WHERE user_id = $1 AND device_id = $2 AND subject_id = $3`,
         [this.userId, this.serverDeviceId, subjectId],
       )
@@ -982,8 +993,8 @@ export class CoreLocalRepository {
         await database.execute(
           `UPDATE local_review_intents
            SET status = 'archived'
-           WHERE user_id = $1 AND device_id = $2 AND knowledge_block_id = $3
-             AND status IN ('pending', 'inflight', 'error', 'conflict')`,
+           WHERE user_id = $1 AND device_id = $2 AND target_id = $3
+             AND status IN ('pending', 'inflight', 'conflict')`,
           [this.userId, this.serverDeviceId, blockId],
         )
       }
@@ -1658,9 +1669,9 @@ export class CoreLocalRepository {
     await this.runSqlTransaction(async (database) => {
       await database.execute('DELETE FROM local_mutations WHERE user_id = $1', [this.userId])
       await clearAllStructuredResources(database, this.userId)
+      await database.execute('DELETE FROM review_subject_settings WHERE user_id = $1', [this.userId])
       await database.execute('DELETE FROM review_states WHERE user_id = $1', [this.userId])
-      await database.execute('DELETE FROM review_lifecycle_reviews WHERE user_id = $1', [this.userId])
-      await database.execute('DELETE FROM review_lifecycle_commands WHERE user_id = $1', [this.userId])
+      await database.execute('DELETE FROM review_events WHERE user_id = $1', [this.userId])
       await database.execute('DELETE FROM local_review_intents WHERE user_id = $1', [this.userId])
       await database.execute('DELETE FROM focus_sessions WHERE user_id = $1', [this.userId])
       await database.execute('DELETE FROM ai_overview_cache WHERE user_id = $1 AND device_id = $2', [this.userId, this.serverDeviceId])

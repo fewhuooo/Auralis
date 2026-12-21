@@ -20,29 +20,33 @@ import {
   computeSubjectInputFingerprintSync,
   type SubjectFingerprintFileInput,
 } from './contentHash.ts'
+import {
+  classifyReviewCard,
+  formatLocalDate,
+  isSubjectConcluded,
+  type ReviewCardState,
+} from './fsrs6.ts'
 
-interface SubjectReviewAggregateRow {
+interface SubjectReviewSummaryRow {
   subject_id: string
-  pending_learning_count: number
-  due_count: number
-  scheduled_count: number
-  mastered_count: number
-  total_count: number
+  content_hash: string | null
+  rs_state: string | null
+  rs_stability: number | null
+  rs_due_at: string | null
+  rs_content_hash: string | null
+  course_end_date: string | null
+  concluded: number | null
 }
 
 interface SubjectBlockStatsRow {
   knowledge_block_id: string
+  deleted_at: string | null
   content_hash: string | null
   created_at: string | null
-  rs_subject_id: string | null
+  rs_state: string | null
+  rs_stability: number | null
+  rs_due_at: string | null
   rs_content_hash: string | null
-  has_state: number | null
-  needs_learning: number | null
-  mastered: number | null
-  due_at: string | null
-  pending_has_valid_selection: number | null
-  history_imported: number | null
-  has_local_create: number
 }
 
 interface SourceRow {
@@ -63,19 +67,11 @@ interface TaskRow {
   payload: string
 }
 
-interface ReviewLifecycleReviewStatsRow {
+interface ReviewEventStatsRow {
   knowledge_block_id: string
-  selected_at: string
-  effective_rating: string | null
-  resolution: string | null
-  resolved_at: string | null
-}
-
-interface ReviewLifecycleCommandStatsRow {
-  knowledge_block_id: string
-  client_command_id: string
-  action: string
-  occurred_at: string
+  reviewed_at: string
+  rating: string | null
+  before_state_json: string | null
 }
 
 interface FocusSessionWindowRow {
@@ -116,22 +112,6 @@ const VALID_SEARCH_TYPES: readonly LocalSearchResourceType[] = [
   'TASK',
   'NOTE',
 ]
-
-function sqlDueAtIsDueExpression(alias: string, nowParam: string): string {
-  return `(${alias}.due_at IS NOT NULL AND CASE
-    WHEN ${alias}.due_at LIKE '%Z' THEN ${alias}.due_at <= ${nowParam}
-    ELSE julianday(${alias}.due_at) IS NOT NULL AND julianday(${alias}.due_at) <= julianday(${nowParam})
-  END)`
-}
-
-function sqlUnlearnedCondition(kbAlias: string, rsAlias: string): string {
-  return `(${rsAlias}.knowledge_block_id IS NULL
-    OR COALESCE(${rsAlias}.has_state, 0) = 0
-    OR ${rsAlias}.needs_learning = 1
-    OR ${kbAlias}.content_hash IS NULL
-    OR ${kbAlias}.content_hash = ''
-    OR COALESCE(${rsAlias}.content_hash, '') <> ${kbAlias}.content_hash)`
-}
 
 function nonEmptyString(value: unknown): string | null {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null
@@ -313,42 +293,68 @@ export class LocalQueryService {
     userId: string,
     deviceId: string,
     nowMs = Date.now(),
+    timeZone?: string,
   ): Promise<Record<string, SubjectReviewSummaryCounts>> {
-    const nowIso = new Date(nowMs).toISOString()
-    const unlearned = sqlUnlearnedCondition('kb', 'rs')
-    const dueExpr = sqlDueAtIsDueExpression('rs', '$3')
-    const dueReviewCond = `NOT ${unlearned} AND rs.mastered = 0 AND ((rs.pending_has_valid_selection = 1 AND rs.subject_id = kb.subject_id) OR ${dueExpr})`
-
-    const rows = await this.db.select<SubjectReviewAggregateRow>(
+    const todayLocalDate = formatLocalDate(nowMs, resolveTimeZone(timeZone))
+    const rows = await this.db.select<SubjectReviewSummaryRow>(
       `SELECT kb.subject_id AS subject_id,
-         SUM(CASE WHEN ${unlearned} THEN 1 ELSE 0 END) AS pending_learning_count,
-         SUM(CASE WHEN ${dueReviewCond} THEN 1 ELSE 0 END) AS due_count,
-         SUM(CASE WHEN NOT ${unlearned} AND rs.mastered = 0 AND NOT (${dueReviewCond}) THEN 1 ELSE 0 END) AS scheduled_count,
-         SUM(CASE WHEN NOT ${unlearned} AND rs.mastered = 1 THEN 1 ELSE 0 END) AS mastered_count,
-         COUNT(*) AS total_count
+         kb.content_hash AS content_hash,
+         rs.state AS rs_state,
+         rs.stability AS rs_stability,
+         rs.due_at AS rs_due_at,
+         rs.content_hash AS rs_content_hash,
+         rss.course_end_date AS course_end_date,
+         rss.concluded AS concluded
        FROM knowledge_blocks kb
        INNER JOIN subjects s
          ON s.user_id = kb.user_id AND s.subject_id = kb.subject_id AND s.deleted_at IS NULL
        LEFT JOIN review_states rs
          ON rs.user_id = kb.user_id AND rs.device_id = $2 AND rs.knowledge_block_id = kb.knowledge_block_id
-       WHERE kb.user_id = $1 AND kb.deleted_at IS NULL
-       GROUP BY kb.subject_id`,
-      [userId, deviceId, nowIso],
+       LEFT JOIN review_subject_settings rss
+         ON rss.user_id = kb.user_id AND rss.device_id = $2 AND rss.subject_id = kb.subject_id
+       WHERE kb.user_id = $1 AND kb.deleted_at IS NULL`,
+      [userId, deviceId],
     )
 
     const result: Record<string, SubjectReviewSummaryCounts> = {}
     for (const row of rows) {
-      const pendingLearningCount = Number(row.pending_learning_count ?? 0)
-      const dueCount = Number(row.due_count ?? 0)
-      const scheduledCount = Number(row.scheduled_count ?? 0)
-      const masteredCount = Number(row.mastered_count ?? 0)
-      result[row.subject_id] = {
-        dueCount,
-        pendingLearningCount,
-        reviewingCount: dueCount + scheduledCount,
-        masteredCount,
-        totalCount: Number(row.total_count ?? 0),
+      const concluded = isSubjectConcluded(
+        { courseEndDate: row.course_end_date ?? null, concluded: Number(row.concluded ?? 0) === 1 },
+        todayLocalDate,
+      )
+      const current = result[row.subject_id] ?? {
+        dueCount: 0,
+        pendingLearningCount: 0,
+        reviewingCount: 0,
+        masteredCount: 0,
+        totalCount: 0,
+        concluded,
+        courseEndDate: row.course_end_date ?? null,
       }
+      const bucket = classifyReviewCard(
+        row.rs_state
+          ? {
+              state: row.rs_state as ReviewCardState,
+              stability: Number(row.rs_stability ?? 0),
+              dueAt: row.rs_due_at ?? null,
+              contentHash: row.rs_content_hash ?? '',
+            }
+          : null,
+        row.content_hash ?? '',
+        nowMs,
+        concluded,
+      )
+      current.totalCount += 1
+      if (bucket === 'learning') current.pendingLearningCount += 1
+      else if (bucket === 'due') {
+        current.dueCount += 1
+        current.reviewingCount += 1
+      } else if (bucket === 'reviewing') {
+        current.reviewingCount += 1
+      } else {
+        current.masteredCount += 1
+      }
+      result[row.subject_id] = current
     }
     return result
   }
@@ -357,10 +363,12 @@ export class LocalQueryService {
     userId: string,
     deviceId: string,
     nowMs = Date.now(),
+    timeZone?: string,
   ): Promise<Record<string, SubjectDueSummaryCounts>> {
-    const summary = await this.getAllSubjectsReviewSummary(userId, deviceId, nowMs)
+    const summary = await this.getAllSubjectsReviewSummary(userId, deviceId, nowMs, timeZone)
     const dueSummary: Record<string, SubjectDueSummaryCounts> = {}
     for (const [subjectId, counts] of Object.entries(summary)) {
+      if (counts.concluded) continue
       if (counts.dueCount > 0 || counts.pendingLearningCount > 0) {
         dueSummary[subjectId] = {
           dueCount: counts.dueCount,
@@ -392,45 +400,19 @@ export class LocalQueryService {
       allBlockRows,
       allSourceRows,
       allTaskRows,
-      reviewRows,
-      commandRows,
+      reviewEventRows,
+      subjectSettingRows,
       pendingIntentCountRows,
     ] = await Promise.all([
-      this.db.select<{
-        knowledge_block_id: string
-        deleted_at: string | null
-        content_hash: string | null
-        created_at: string | null
-        rs_subject_id: string | null
-        rs_content_hash: string | null
-        has_state: number | null
-        needs_learning: number | null
-        mastered: number | null
-        due_at: string | null
-        pending_has_valid_selection: number | null
-        history_imported: number | null
-        has_local_create: number
-      }>(
+      this.db.select<SubjectBlockStatsRow>(
         `SELECT kb.knowledge_block_id,
            kb.deleted_at,
            kb.content_hash,
            kb.created_at,
-           rs.subject_id AS rs_subject_id,
-           rs.content_hash AS rs_content_hash,
-           rs.has_state,
-           rs.needs_learning,
-           rs.mastered,
-           rs.due_at,
-           rs.pending_has_valid_selection,
-           rs.history_imported,
-           CASE WHEN EXISTS (
-             SELECT 1 FROM local_mutations lm
-             WHERE lm.user_id = kb.user_id
-               AND lm.resource_type = 'KNOWLEDGE_BLOCK'
-               AND lm.resource_id = kb.knowledge_block_id
-               AND lm.mutation_type = 'CREATE'
-               AND lm.status IN ('pending', 'inflight', 'conflict', 'error')
-           ) THEN 1 ELSE 0 END AS has_local_create
+           rs.state AS rs_state,
+           rs.stability AS rs_stability,
+           rs.due_at AS rs_due_at,
+           rs.content_hash AS rs_content_hash
          FROM knowledge_blocks kb
          LEFT JOIN review_states rs
            ON rs.user_id = kb.user_id AND rs.device_id = $2 AND rs.knowledge_block_id = kb.knowledge_block_id
@@ -451,37 +433,43 @@ export class LocalQueryService {
          WHERE user_id = $1 AND subject_id = $2 AND deleted_at IS NULL`,
         [userId, subjectId],
       ),
-      this.db.select<ReviewLifecycleReviewStatsRow>(
-        `SELECT r.knowledge_block_id, r.selected_at, r.effective_rating, r.resolution, r.resolved_at
-         FROM review_lifecycle_reviews r
-         INNER JOIN review_states rs
-           ON rs.user_id = r.user_id AND rs.device_id = r.device_id AND rs.knowledge_block_id = r.knowledge_block_id
-         WHERE r.user_id = $1 AND r.device_id = $2 AND rs.subject_id = $3`,
+      this.db.select<ReviewEventStatsRow>(
+        `SELECT e.knowledge_block_id, e.reviewed_at, e.rating, e.before_state_json
+         FROM review_events e
+         INNER JOIN knowledge_blocks kb
+           ON kb.user_id = e.user_id AND kb.knowledge_block_id = e.knowledge_block_id
+         WHERE e.user_id = $1 AND e.device_id = $2 AND kb.subject_id = $3
+           AND e.action = 'REVIEW' AND e.undone_at IS NULL`,
         [userId, deviceId, subjectId],
       ),
-      this.db.select<ReviewLifecycleCommandStatsRow>(
-        `SELECT c.knowledge_block_id, c.client_command_id, c.action, c.occurred_at
-         FROM review_lifecycle_commands c
-         INNER JOIN review_states rs
-           ON rs.user_id = c.user_id AND rs.device_id = c.device_id AND rs.knowledge_block_id = c.knowledge_block_id
-         WHERE c.user_id = $1 AND c.device_id = $2 AND rs.subject_id = $3 AND c.action = 'LEARNING_COMPLETED'`,
+      this.db.select<{ course_end_date: string | null; concluded: number }>(
+        `SELECT course_end_date, concluded
+         FROM review_subject_settings
+         WHERE user_id = $1 AND device_id = $2 AND subject_id = $3`,
         [userId, deviceId, subjectId],
       ),
       this.db.select<CountRow>(
         `SELECT COUNT(*) AS count
          FROM local_review_intents i
          INNER JOIN knowledge_blocks kb
-           ON kb.user_id = i.user_id AND kb.knowledge_block_id = i.knowledge_block_id
+           ON kb.user_id = i.user_id AND kb.knowledge_block_id = i.target_id
          WHERE i.user_id = $1
            AND i.device_id = $2
+           AND i.kind IN ('RECORD', 'UNDO')
            AND kb.subject_id = $3
            AND kb.deleted_at IS NULL
-           AND i.status IN ('pending', 'inflight', 'conflict', 'error')`,
+           AND i.status IN ('pending', 'inflight', 'conflict')`,
         [userId, deviceId, subjectId],
       ),
     ])
 
-    const activeBlocks: SubjectBlockStatsRow[] = allBlockRows.filter((row) => !row.deleted_at)
+    const activeBlocks = allBlockRows.filter((row) => !row.deleted_at)
+    const todayLocalDate = formatLocalDate(nowMs, resolvedZone)
+    const settingRow = subjectSettingRows[0]
+    const concluded = isSubjectConcluded(
+      settingRow ? { courseEndDate: settingRow.course_end_date, concluded: Number(settingRow.concluded) === 1 } : null,
+      todayLocalDate,
+    )
 
     const canonicalSources = dedupeSources(allSourceRows)
     let fileSourceCount = 0
@@ -502,29 +490,30 @@ export class LocalQueryService {
     let newLearningCount = 0
 
     for (const block of activeBlocks) {
-      const unlearned = Number(block.has_state ?? 0) === 0
-        || Number(block.needs_learning ?? 1) === 1
-        || !block.content_hash
-        || block.rs_content_hash !== block.content_hash
-      if (unlearned) {
+      const bucket = classifyReviewCard(
+        block.rs_state
+          ? {
+              state: block.rs_state as ReviewCardState,
+              stability: Number(block.rs_stability ?? 0),
+              dueAt: block.rs_due_at ?? null,
+              contentHash: block.rs_content_hash ?? '',
+            }
+          : null,
+        block.content_hash ?? '',
+        nowMs,
+        concluded,
+      )
+      if (bucket === 'learning') {
         pendingLearningCount += 1
-        const persistedPresent = Number(block.has_state ?? 0) === 1
-        const statePresenceKnown = Number(block.history_imported ?? 0) === 1 || Number(block.has_local_create) === 1
-        if (!persistedPresent && statePresenceKnown) {
-          newLearningCount += 1
-        }
-        continue
-      }
-      if (Number(block.mastered ?? 0) === 1) {
-        masteredCount += 1
-        continue
-      }
-      reviewingCount += 1
-      const hasPendingSelection = Number(block.pending_has_valid_selection ?? 0) === 1 && block.rs_subject_id === subjectId
-      if (hasPendingSelection || isDueInstant(block.due_at, nowMs)) {
+        newLearningCount += 1
+      } else if (bucket === 'due') {
+        reviewingCount += 1
         dueReviewCount += 1
-      } else {
+      } else if (bucket === 'reviewing') {
+        reviewingCount += 1
         scheduledReviewCount += 1
+      } else {
+        masteredCount += 1
       }
     }
 
@@ -532,7 +521,7 @@ export class LocalQueryService {
     let inProgressTaskCount = 0
     let doneTaskCount = 0
     let cancelledTaskCount = 0
-    let historyComplete = activeBlocks.every((block) => Number(block.history_imported ?? 0) === 1)
+    let historyComplete = true
 
     for (const task of allTaskRows) {
       const payload = safeParseObject(task.payload)
@@ -589,34 +578,24 @@ export class LocalQueryService {
       if (day) day.completedTaskCount += 1
     }
 
-    const seenLearningCommands = new Set<string>()
-    for (const command of commandRows) {
-      const dedupeKey = `${command.knowledge_block_id}:${command.client_command_id}`
-      if (seenLearningCommands.has(dedupeKey)) continue
-      seenLearningCommands.add(dedupeKey)
-      const date = dateOnlyInZone(command.occurred_at, resolvedZone)
-      const day = date ? dailyByDate.get(date) : null
-      if (!day) continue
-      day.learningCompletionCount += 1
-      day.studiedIds.add(command.knowledge_block_id)
-    }
-
     const ratingCounts: SubjectStatsRatingCounts = {
       againCount: 0,
       hardCount: 0,
       goodCount: 0,
       easyCount: 0,
     }
-    for (const review of reviewRows) {
-      if (!review.resolved_at || !review.effective_rating || review.resolution === 'SUPERSEDED') continue
-      const date = dateOnlyInZone(review.selected_at, resolvedZone)
+    for (const review of reviewEventRows) {
+      const date = dateOnlyInZone(review.reviewed_at, resolvedZone)
       const day = date ? dailyByDate.get(date) : null
       if (!day) continue
       day.nonSkipReviewEventCount += 1
-      if (review.effective_rating === 'AGAIN') ratingCounts.againCount += 1
-      else if (review.effective_rating === 'HARD') ratingCounts.hardCount += 1
-      else if (review.effective_rating === 'GOOD') ratingCounts.goodCount += 1
-      else if (review.effective_rating === 'EASY') ratingCounts.easyCount += 1
+      if (!review.before_state_json) {
+        day.learningCompletionCount += 1
+      }
+      if (review.rating === 'AGAIN') ratingCounts.againCount += 1
+      else if (review.rating === 'HARD') ratingCounts.hardCount += 1
+      else if (review.rating === 'GOOD') ratingCounts.goodCount += 1
+      else if (review.rating === 'EASY') ratingCounts.easyCount += 1
       day.studiedIds.add(review.knowledge_block_id)
       day.reviewedIds.add(review.knowledge_block_id)
     }
@@ -751,14 +730,13 @@ export class LocalQueryService {
          WHERE user_id = $1 AND ended_at >= $2 AND ended_at <= $3`,
         [userId, fromUtc, toUtc],
       ),
-      this.db.select<{ selected_at: string; resolved_at: string | null; effective_rating: string | null; resolution: string | null }>(
-        `SELECT r.selected_at, r.resolved_at, r.effective_rating, r.resolution
-         FROM review_lifecycle_reviews r
-         WHERE r.user_id = $1 AND r.device_id = $2
-           AND r.resolved_at IS NOT NULL
-           AND r.effective_rating IS NOT NULL
-           AND (r.resolution IS NULL OR r.resolution <> 'SUPERSEDED')
-           AND r.selected_at >= $3 AND r.selected_at <= $4`,
+      this.db.select<{ reviewed_at: string }>(
+        `SELECT e.reviewed_at
+         FROM review_events e
+         WHERE e.user_id = $1 AND e.device_id = $2
+           AND e.action = 'REVIEW'
+           AND e.undone_at IS NULL
+           AND e.reviewed_at >= $3 AND e.reviewed_at <= $4`,
         [userId, deviceId, fromUtc, toUtc],
       ),
       this.db.select<{ completed_at: string | null; status: string | null; payload: string }>(
@@ -786,7 +764,7 @@ export class LocalQueryService {
     }
 
     for (const row of reviewRows) {
-      const date = dateOnlyInZone(row.selected_at, resolvedZone)
+      const date = dateOnlyInZone(row.reviewed_at, resolvedZone)
       const bucket = date ? buckets.get(date) : null
       if (!bucket) continue
       bucket.reviewedCount += 1
@@ -889,11 +867,10 @@ export class LocalQueryService {
       ),
       this.db.select<CountRow>(
         `SELECT COUNT(*) AS count
-         FROM review_lifecycle_reviews r
-         WHERE r.user_id = $1 AND r.device_id = $2
-           AND r.resolved_at IS NOT NULL
-           AND r.effective_rating IS NOT NULL
-           AND (r.resolution IS NULL OR r.resolution <> 'SUPERSEDED')`,
+         FROM review_events e
+         WHERE e.user_id = $1 AND e.device_id = $2
+           AND e.action = 'REVIEW'
+           AND e.undone_at IS NULL`,
         [userId, deviceId],
       ),
       this.db.select<CountRow>(
@@ -905,7 +882,7 @@ export class LocalQueryService {
       this.db.select<CountRow>(
         `SELECT COUNT(*) AS count
          FROM local_review_intents
-         WHERE user_id = $1 AND device_id = $2 AND status IN ('pending', 'inflight', 'conflict', 'error')`,
+         WHERE user_id = $1 AND device_id = $2 AND status IN ('pending', 'inflight', 'conflict')`,
         [userId, deviceId],
       ),
       this.db.select<CountRow>(
@@ -922,7 +899,7 @@ export class LocalQueryService {
     for (const [subjectId, counts] of Object.entries(reviewSummaryBySubject)) {
       activeKnowledgeBlocks += counts.totalCount
       dueReviews += counts.dueCount
-      if (counts.dueCount > 0 || counts.pendingLearningCount > 0) {
+      if (!counts.concluded && (counts.dueCount > 0 || counts.pendingLearningCount > 0)) {
         dueBySubject[subjectId] = {
           dueCount: counts.dueCount,
           pendingLearningCount: counts.pendingLearningCount,

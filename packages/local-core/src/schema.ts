@@ -1,6 +1,6 @@
 import type { LocalSqlDatabase } from './types.ts'
 
-export const LOCAL_CORE_SCHEMA_VERSION = 17
+export const LOCAL_CORE_SCHEMA_VERSION = 18
 
 const LOCAL_CORE_SCHEMA_SQL: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS local_schema_migrations (
@@ -213,97 +213,79 @@ const LOCAL_CORE_SCHEMA_SQL: readonly string[] = [
   )`,
   `CREATE INDEX IF NOT EXISTS idx_overview_sync_outbox_scope
     ON overview_sync_outbox (user_id, device_id, scope_type, scope_id, revision_key, state, created_at, client_write_id)`,
+  `CREATE TABLE IF NOT EXISTS review_subject_settings (
+    user_id TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    subject_id TEXT NOT NULL,
+    course_end_date TEXT,
+    concluded INTEGER NOT NULL DEFAULT 0 CHECK (concluded IN (0, 1)),
+    concluded_at TEXT,
+    sync_seq INTEGER NOT NULL DEFAULT 0,
+    version INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (user_id, device_id, subject_id)
+  )`,
   `CREATE TABLE IF NOT EXISTS review_states (
     user_id TEXT NOT NULL,
     device_id TEXT NOT NULL,
     knowledge_block_id TEXT NOT NULL,
     subject_id TEXT NOT NULL,
-    local_revision INTEGER NOT NULL DEFAULT 0,
-    server_knowledge_block_version INTEGER NOT NULL DEFAULT 0,
-    content_hash TEXT NOT NULL,
-    state_version INTEGER NOT NULL DEFAULT 0,
-    knowledge_block_version INTEGER NOT NULL DEFAULT 0,
-    last_review_id TEXT,
-    pending_review_id TEXT,
-    pending_has_valid_selection INTEGER NOT NULL DEFAULT 0 CHECK (pending_has_valid_selection IN (0, 1)),
+    state TEXT NOT NULL DEFAULT 'NEW' CHECK (state IN ('NEW', 'LEARNING', 'REVIEW', 'ARCHIVED')),
+    difficulty REAL NOT NULL DEFAULT 5.0,
+    stability REAL NOT NULL DEFAULT 0.0,
     due_at TEXT,
-    state_due_at TEXT,
-    interval_seconds INTEGER NOT NULL DEFAULT 0,
-    next_review_stage TEXT,
-    stable_success_count INTEGER NOT NULL DEFAULT 0,
-    last_practice_at TEXT,
-    mastered INTEGER NOT NULL DEFAULT 0 CHECK (mastered IN (0, 1)),
-    needs_learning INTEGER NOT NULL DEFAULT 1 CHECK (needs_learning IN (0, 1)),
-    state_content_hash TEXT,
-    canonical_version INTEGER,
-    state_extra_json TEXT,
-    history_imported INTEGER NOT NULL DEFAULT 0 CHECK (history_imported IN (0, 1)),
-    is_presence_marker INTEGER NOT NULL DEFAULT 0 CHECK (is_presence_marker IN (0, 1)),
-    has_state INTEGER NOT NULL DEFAULT 0 CHECK (has_state IN (0, 1)),
-    canonical_anchor_json TEXT,
-    state_updated_at TEXT,
+    last_reviewed_at TEXT,
+    reps INTEGER NOT NULL DEFAULT 0,
+    lapses INTEGER NOT NULL DEFAULT 0,
+    last_event_id TEXT,
+    last_client_event_id TEXT,
+    content_hash TEXT NOT NULL,
+    knowledge_block_version INTEGER NOT NULL DEFAULT 0,
+    sync_seq INTEGER NOT NULL DEFAULT 0,
+    version INTEGER NOT NULL DEFAULT 0,
     updated_at TEXT NOT NULL,
     PRIMARY KEY (user_id, device_id, knowledge_block_id)
   )`,
   `CREATE INDEX IF NOT EXISTS idx_review_states_subject
-    ON review_states (user_id, device_id, subject_id, updated_at)`,
-  `CREATE TABLE IF NOT EXISTS review_lifecycle_reviews (
+    ON review_states (user_id, device_id, subject_id, state, due_at)`,
+  `CREATE TABLE IF NOT EXISTS review_events (
     user_id TEXT NOT NULL,
     device_id TEXT NOT NULL,
+    client_event_id TEXT NOT NULL,
+    event_id TEXT,
     knowledge_block_id TEXT NOT NULL,
-    review_id TEXT NOT NULL,
-    knowledge_block_version INTEGER NOT NULL DEFAULT 0,
-    content_hash TEXT,
-    selected_rating TEXT CHECK (selected_rating IS NULL OR selected_rating IN ('AGAIN', 'HARD', 'GOOD', 'EASY')),
-    selected_at TEXT NOT NULL,
-    effective_rating TEXT CHECK (effective_rating IS NULL OR effective_rating IN ('AGAIN', 'HARD', 'GOOD', 'EASY')),
-    resolution TEXT,
-    scheduling_baseline_json TEXT,
-    resolved_at TEXT,
-    is_pending INTEGER NOT NULL DEFAULT 0 CHECK (is_pending IN (0, 1)),
-    extra_json TEXT,
-    sort_order INTEGER NOT NULL DEFAULT 0,
-    PRIMARY KEY (user_id, device_id, knowledge_block_id, review_id)
+    action TEXT NOT NULL CHECK (action IN ('REVIEW', 'ARCHIVE', 'REOPEN')),
+    rating TEXT CHECK (rating IS NULL OR rating IN ('AGAIN', 'HARD', 'GOOD', 'EASY')),
+    reviewed_at TEXT NOT NULL,
+    client_local_date TEXT,
+    elapsed_days REAL NOT NULL DEFAULT 0.0,
+    scheduled_days INTEGER NOT NULL DEFAULT 0,
+    duration_seconds INTEGER NOT NULL DEFAULT 0,
+    content_hash TEXT NOT NULL,
+    before_state_json TEXT,
+    undone_at TEXT,
+    undo_client_event_id TEXT,
+    sync_seq INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (user_id, device_id, client_event_id)
   )`,
-  `CREATE INDEX IF NOT EXISTS idx_review_lifecycle_reviews_kb
-    ON review_lifecycle_reviews (user_id, device_id, knowledge_block_id, sort_order)`,
-  `CREATE TABLE IF NOT EXISTS review_lifecycle_commands (
-    user_id TEXT NOT NULL,
-    device_id TEXT NOT NULL,
-    knowledge_block_id TEXT NOT NULL,
-    command_id TEXT NOT NULL DEFAULT '',
-    client_command_id TEXT NOT NULL,
-    action TEXT NOT NULL,
-    occurred_at TEXT NOT NULL,
-    base_version INTEGER NOT NULL DEFAULT 0,
-    knowledge_block_version INTEGER NOT NULL DEFAULT 0,
-    review_id TEXT,
-    rating TEXT,
-    duration_seconds INTEGER,
-    base_updated_at TEXT,
-    content_hash TEXT,
-    extra_json TEXT,
-    sort_order INTEGER NOT NULL DEFAULT 0,
-    PRIMARY KEY (user_id, device_id, knowledge_block_id, client_command_id)
-  )`,
-  `CREATE INDEX IF NOT EXISTS idx_review_lifecycle_commands_kb
-    ON review_lifecycle_commands (user_id, device_id, knowledge_block_id, sort_order)`,
+  `CREATE INDEX IF NOT EXISTS idx_review_events_kb
+    ON review_events (user_id, device_id, knowledge_block_id, reviewed_at)`,
+  `CREATE INDEX IF NOT EXISTS idx_review_events_reviewed
+    ON review_events (user_id, device_id, reviewed_at)`,
   `CREATE TABLE IF NOT EXISTS local_review_intents (
-    client_command_id TEXT NOT NULL,
+    intent_id TEXT NOT NULL,
     user_id TEXT NOT NULL,
     device_id TEXT NOT NULL,
-    knowledge_block_id TEXT NOT NULL,
-    action TEXT NOT NULL,
-    occurred_at TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('RECORD', 'UNDO', 'SUBJECT_SETTINGS')),
+    target_id TEXT NOT NULL,
     payload_json TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'pending',
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'inflight', 'synced', 'conflict', 'archived')),
+    error_code TEXT,
     created_at TEXT NOT NULL,
-    prepared INTEGER NOT NULL DEFAULT 1 CHECK (prepared IN (0, 1)),
-    preparation_json TEXT NOT NULL DEFAULT '{}',
-    PRIMARY KEY (user_id, device_id, client_command_id)
+    PRIMARY KEY (user_id, device_id, intent_id)
   )`,
-  `CREATE INDEX IF NOT EXISTS idx_local_review_intents_kb
-    ON local_review_intents (user_id, device_id, knowledge_block_id, created_at, status)`,
+  `CREATE INDEX IF NOT EXISTS idx_local_review_intents_status
+    ON local_review_intents (user_id, device_id, status, created_at)`,
 ]
 
 export async function createStructuredLocalSchema(

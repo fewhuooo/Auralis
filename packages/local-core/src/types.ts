@@ -45,168 +45,83 @@ export interface LocalMutation {
   remoteVersion?: number
 }
 
-export type ReviewRating = 'AGAIN' | 'HARD' | 'GOOD' | 'EASY'
-export type LifecycleRating = 'GOOD' | 'HARD' | 'AGAIN'
-export type NextReviewStage = 'EARLY_RECALL' | 'CROSS_DAY' | 'FINAL_VERIFICATION' | null
-export type ReviewCommandAction =
-  | 'LEARNING_COMPLETED'
-  | 'REVIEW_SELECTED'
-  | 'REVIEW_CONFIRMED'
-  | 'REVIEW_CORRECTED'
-  | 'LEARNING_REOPENED'
-export type LifecycleAction = ReviewCommandAction
-export type ReviewResolution = 'CONFIRMED' | 'CORRECTED_AGAIN' | 'AGAIN_SELECTED' | 'SUPERSEDED'
-export type ReviewIntentStatus = 'pending' | 'inflight' | 'applied' | 'conflict' | 'archived' | 'error'
+export type {
+  Fsrs6IntervalPreview,
+  Fsrs6ScheduleResult,
+  Fsrs6Snapshot,
+  ReviewAction,
+  ReviewCardBucket,
+  ReviewCardState,
+  ReviewRating,
+} from './fsrs6.ts'
 
-export interface SchedulingBaseline {
-  dueAt?: string | null
-  mastered?: boolean
-  stableSuccessCount?: number
-  nextReviewStage?: NextReviewStage
-  lastPracticeAt?: string | null
-  stability?: number
-}
+export type ReviewIntentKind = 'RECORD' | 'UNDO' | 'SUBJECT_SETTINGS'
+export type ReviewIntentStatus = 'pending' | 'inflight' | 'synced' | 'conflict' | 'archived'
 
-export interface EffectiveReview {
-  reviewId: string
-  knowledgeBlockVersion?: number
-  contentHash?: string | null
-  selectedRating: LifecycleRating
-  selectedAt: string
-  effectiveRating: LifecycleRating | null
-  resolution: ReviewResolution | null
-  schedulingBaseline?: SchedulingBaseline
-  resolvedAt: string | null
-  pending?: boolean
-}
-
-export type EffectiveReviewView = EffectiveReview
-
-export interface CommandHistory {
-  commandId: string
-  clientCommandId: string
-  action: ReviewCommandAction
-  occurredAt: string
-  baseVersion: number
-  knowledgeBlockVersion: number
-  reviewId: string | null
-  rating: LifecycleRating | null
-  durationSeconds: number | null
-  baseUpdatedAt?: string | null
-  contentHash?: string | null
-}
-
-export type LifecycleHistoryCommandView = CommandHistory
-
-export interface LifecycleStateView {
-  id?: string
-  userId?: string
-  parameterSetId?: string
-  difficulty?: number
-  stability?: number
-  knowledgeBlockId: string
-  contentHash: string | null
-  knowledgeBlockVersion: number
-  lastReviewId: string | null
-  pendingReviewId: string | null
-  dueAt: string
-  lastReviewedAt?: string
-  reps?: number
-  lapses?: number
-  intervalSeconds?: number
-  nextReviewStage: NextReviewStage
-  stableSuccessCount: number
-  lastPracticeAt: string | null
-  mastered: boolean
-  needsLearning: boolean
-  createdAt?: string
-  updatedAt?: string
-  version: number
-  canonicalVersion?: number | null
-  pendingReviewRating?: ReviewRating | null
-  pendingReviewSelectedAt?: string | null
-  pendingReviewBaseline?: SchedulingBaseline | null
-  historyImported?: boolean
-  persistedStatePresent?: boolean
-  statePresenceKnown?: boolean
-}
-
-export interface CanonicalAnchor {
-  knowledgeBlockVersion: number
-  subjectId: string
-  contentHash: string
-  state: LifecycleStateView | null
-  commands: CommandHistory[]
-  effectiveReviews: EffectiveReview[]
-}
-
-export type LocalReviewCanonicalAnchor = CanonicalAnchor
-
-export interface LocalReviewPreparation {
-  anchorFingerprint: string | null
-  anchorSubjectId: string | null
-  anchorContentHash: string | null
-  anchorCommandIds: string[]
-  predecessorClientCommandIds: string[]
-  knownLocalCreate: boolean
-  allowContentInvalidation: boolean
-  sequence: number
-}
-
-export interface LocalReviewIntent {
-  clientCommandId: string
+export interface ReviewSubjectSetting {
   userId: string
   deviceId: string
-  knowledgeBlockId: string
-  action: LifecycleAction
-  occurredAt: string
-  payload: Record<string, unknown>
-  status: ReviewIntentStatus
-  createdAt: string
-  prepared: boolean
-  preparation: LocalReviewPreparation
-}
-
-export interface LocalReviewIntentRow {
-  client_command_id: string
-  user_id: string
-  device_id: string
-  knowledge_block_id: string
-  action: string
-  occurred_at: string
-  payload_json: string
-  status: string
-  created_at: string
-  prepared: number
-  preparation_json: string
-}
-
-export interface LocalReviewRecord {
-  userId?: string
-  deviceId?: string
-  knowledgeBlockId: string
   subjectId: string
-  localRevision: number
-  serverKnowledgeBlockVersion: number
-  contentHash: string
-  state: LifecycleStateView | null
-  history: CommandHistory[] | null
-  effectiveReviews: EffectiveReview[]
-  historyImported: boolean
-  canonicalAnchor: CanonicalAnchor | null
-  isPresenceMarker: boolean
+  courseEndDate: string | null
+  concluded: boolean
+  concludedAt: string | null
+  syncSeq: number
+  version: number
   updatedAt: string
 }
 
-export interface ReviewStateSummary {
+export interface ReviewStateRecord {
+  userId: string
+  deviceId: string
   knowledgeBlockId: string
   subjectId: string
+  state: import('./fsrs6.ts').ReviewCardState
+  difficulty: number
+  stability: number
+  dueAt: string | null
+  lastReviewedAt: string | null
+  reps: number
+  lapses: number
+  lastEventId: string | null
+  lastClientEventId: string | null
   contentHash: string
-  state: LifecycleStateView | null
-  hasValidPendingSelection: boolean
+  knowledgeBlockVersion: number
+  syncSeq: number
+  version: number
+  updatedAt: string
 }
 
-export type LocalReviewStateSummary = ReviewStateSummary
+export interface ReviewEventRecord {
+  userId: string
+  deviceId: string
+  clientEventId: string
+  eventId: string | null
+  knowledgeBlockId: string
+  action: import('./fsrs6.ts').ReviewAction
+  rating: import('./fsrs6.ts').ReviewRating | null
+  reviewedAt: string
+  clientLocalDate: string | null
+  elapsedDays: number
+  scheduledDays: number
+  durationSeconds: number
+  contentHash: string
+  beforeStateJson: string | null
+  undoneAt: string | null
+  undoClientEventId: string | null
+  syncSeq: number
+}
+
+export interface LocalReviewIntentRecord {
+  intentId: string
+  userId: string
+  deviceId: string
+  kind: ReviewIntentKind
+  targetId: string
+  payload: Record<string, unknown>
+  status: ReviewIntentStatus
+  errorCode: string | null
+  createdAt: string
+}
 
 export interface FocusSessionRecord {
   userId: string
@@ -269,6 +184,8 @@ export interface SubjectReviewSummaryCounts extends SubjectDueSummaryCounts {
   reviewingCount: number
   masteredCount: number
   totalCount: number
+  concluded: boolean
+  courseEndDate: string | null
 }
 
 export interface DashboardSummary {

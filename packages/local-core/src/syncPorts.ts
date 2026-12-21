@@ -1,10 +1,8 @@
 import type {
-  CommandHistory,
-  EffectiveReview,
-  LifecycleAction,
-  LifecycleRating,
-  LifecycleStateView,
   LocalMutation,
+  ReviewAction,
+  ReviewCardState,
+  ReviewRating,
 } from './types.ts'
 import type {
   OverviewResultCommand,
@@ -177,112 +175,101 @@ export interface FocusSessionApiPort {
   list(query?: FocusSessionListQuery, scope?: SyncRequestScopeTicket): Promise<FocusSessionListPage>
 }
 
-export interface ReviewStateView extends Omit<
-  LifecycleStateView,
-  | 'knowledgeBlockId'
-  | 'dueAt'
-  | 'version'
-  | 'knowledgeBlockVersion'
-  | 'needsLearning'
-  | 'mastered'
-  | 'stableSuccessCount'
-  | 'nextReviewStage'
-  | 'lastPracticeAt'
-  | 'lastReviewId'
-  | 'pendingReviewId'
-  | 'contentHash'
-> {
-  knowledgeBlockId?: string
-  dueAt?: string
-  version?: number
-  knowledgeBlockVersion?: number
-  needsLearning?: boolean
-  mastered?: boolean
-  stableSuccessCount?: number
-  nextReviewStage?: string | null
-  lastPracticeAt?: string | null
-  lastReviewId?: string | null
-  pendingReviewId?: string | null
-  contentHash?: string | null
-}
-
-export interface CursorPageReviewStateView {
-  items?: ReviewStateView[]
-  nextCursor?: string
-  hasMore?: boolean
-}
-
-export interface LifecycleCommandBase {
-  clientCommandId: string
+export interface ReviewStateView {
+  id: string
+  userId: string
   knowledgeBlockId: string
   knowledgeBlockVersion: number
-  baseVersion: number
+  state: ReviewCardState
+  difficulty: number
+  stability: number
+  dueAt: string | null
+  lastReviewedAt: string | null
+  reps: number
+  lapses: number
+  lastEventId: string | null
   contentHash: string
-  expectedStateAbsent: boolean
-  occurredAt?: string | null
+  syncSeq: number
+  version: number
+  createdAt: string
+  updatedAt: string
 }
 
-export interface LearningCompletionRequest extends LifecycleCommandBase {
-  reviewId?: string
-}
-
-export interface ReviewAttemptRequest extends LifecycleCommandBase {
-  reviewId: string
-  rating: LifecycleRating
-  durationSeconds?: number
-}
-
-export interface LearningReopenRequest extends LifecycleCommandBase {
-  reviewId?: string
-}
-
-export interface LifecycleCommandResponse {
-  commandId: string
-  clientCommandId: string
-  action: LifecycleAction
-  occurredAt: string
-  knowledgeBlockVersion: number
-  state: LifecycleStateView
-  effectiveReview: EffectiveReview | null
-}
-
-export interface LifecycleHistoryQuery {
+export interface ReviewEventView {
+  id: string
   knowledgeBlockId: string
+  clientEventId: string
+  action: ReviewAction
+  rating: ReviewRating | null
+  reviewedAt: string
+  elapsedDays: number
+  scheduledDays: number
+  durationSeconds: number
+  contentHash: string
+  undoneAt: string | null
+  syncSeq: number
 }
 
-export interface LifecycleHistoryResponse {
+export interface ReviewRecordRequest {
+  clientEventId: string
   knowledgeBlockId: string
-  knowledgeBlockVersion: number
-  protocolVersion?: number
-  state: LifecycleStateView | null
-  commands: CommandHistory[]
-  effectiveReviews: EffectiveReview[]
+  action: ReviewAction
+  rating?: ReviewRating | null
+  reviewedAt?: string | null
+  clientLocalDate?: string | null
+  durationSeconds?: number | null
+  contentHash: string
 }
 
-export interface LifecycleChangesQuery {
+export interface ReviewRecordResponse {
+  event: ReviewEventView
+  state: ReviewStateView
+}
+
+export interface ReviewUndoRequest {
+  clientUndoId: string
+  knowledgeBlockId: string
+  targetClientEventId: string
+}
+
+export interface ReviewUndoResponse {
+  event: ReviewEventView
+  state: ReviewStateView
+}
+
+export interface ReviewSubjectSettingRequest {
+  courseEndDate: string | null
+  concluded: boolean
+}
+
+export interface ReviewSubjectSettingView {
+  subjectId: string
+  courseEndDate: string | null
+  concluded: boolean
+  concludedAt: string | null
+  syncSeq: number
+  version: number
+  updatedAt: string
+}
+
+export interface ReviewChangesQuery {
   afterSeq?: number
   limit?: number
 }
 
-export interface LifecycleChangeItem {
-  seq: number
-  history: LifecycleHistoryResponse
-}
-
-export interface LifecycleChangesResponse {
-  items: LifecycleChangeItem[]
+export interface ReviewChangesResponse {
+  states: ReviewStateView[]
+  subjectSettings: ReviewSubjectSettingView[]
+  events: ReviewEventView[]
   nextSeq: number
   hasMore: boolean
 }
 
 export interface ReviewSyncApiPort {
-  selectReview(data: ReviewAttemptRequest, scope?: SyncRequestScopeTicket): Promise<LifecycleCommandResponse>
-  confirmReview(reviewId: string, data: LifecycleCommandBase, scope?: SyncRequestScopeTicket): Promise<LifecycleCommandResponse>
-  correctReview(reviewId: string, data: LifecycleCommandBase, scope?: SyncRequestScopeTicket): Promise<LifecycleCommandResponse>
-  completeLearning(data: LearningCompletionRequest, scope?: SyncRequestScopeTicket): Promise<LifecycleCommandResponse>
-  reopenLearning(data: LearningReopenRequest, scope?: SyncRequestScopeTicket): Promise<LifecycleCommandResponse>
-  getLifecycleHistory(params: LifecycleHistoryQuery, scope?: SyncRequestScopeTicket): Promise<LifecycleHistoryResponse>
-  getLifecycleChanges(params?: LifecycleChangesQuery, scope?: SyncRequestScopeTicket): Promise<LifecycleChangesResponse>
+  recordReview(data: ReviewRecordRequest, scope?: SyncRequestScopeTicket): Promise<ReviewRecordResponse>
+  undoReview(data: ReviewUndoRequest, scope?: SyncRequestScopeTicket): Promise<ReviewUndoResponse>
+  updateSubjectSettings(subjectId: string, data: ReviewSubjectSettingRequest, scope?: SyncRequestScopeTicket): Promise<ReviewSubjectSettingView>
+  getChanges(params?: ReviewChangesQuery, scope?: SyncRequestScopeTicket): Promise<ReviewChangesResponse>
 }
 
 export interface OverviewResultsApiPort {
