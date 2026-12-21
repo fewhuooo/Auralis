@@ -399,6 +399,31 @@ export class ReviewRepository {
     return new Set(rows.map((row) => row.target_id))
   }
 
+  async hasActiveIntentForTarget(
+    userId: string,
+    deviceId: string,
+    targetId: string,
+    excludeIntentId?: string,
+  ): Promise<boolean> {
+    const rows = excludeIntentId
+      ? await this.db.select<{ intent_id: string }>(
+          `SELECT intent_id FROM local_review_intents
+           WHERE user_id = $1 AND device_id = $2 AND target_id = $3
+             AND intent_id <> $4
+             AND status IN ('pending', 'inflight', 'conflict')
+           LIMIT 1`,
+          [userId, deviceId, targetId, excludeIntentId],
+        )
+      : await this.db.select<{ intent_id: string }>(
+          `SELECT intent_id FROM local_review_intents
+           WHERE user_id = $1 AND device_id = $2 AND target_id = $3
+             AND status IN ('pending', 'inflight', 'conflict')
+           LIMIT 1`,
+          [userId, deviceId, targetId],
+        )
+    return rows.length > 0
+  }
+
   async listConflictTargetIds(userId: string, deviceId: string, kind?: ReviewIntentKind): Promise<string[]> {
     const rows = kind
       ? await this.db.select<{ target_id: string }>(

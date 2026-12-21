@@ -339,7 +339,7 @@ export class LocalReviewService {
 
     await this.repo.upsertSubjectSetting(setting)
     await this.repo.enqueueIntent({
-      intentId: `subject-settings:${input.subjectId}`,
+      intentId: uuidv7(),
       userId: input.userId,
       deviceId: input.deviceId,
       kind: 'SUBJECT_SETTINGS',

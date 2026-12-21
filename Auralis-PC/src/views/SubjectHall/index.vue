@@ -1145,7 +1145,7 @@ const handleSaveSubject = async (formData: SubjectFormSubmission) => {
         if (nextDate !== prevDate) {
           await reviewStore.updateSubjectSettings(existing.id, {
             courseEndDate: nextDate,
-            concluded: currentSetting?.concluded ?? false,
+            concluded: currentSetting?.concluded ?? subjectMasteryMap.value[existing.id]?.concluded ?? false,
           })
           if (authStore.loginGeneration !== loginGeneration) return
         }

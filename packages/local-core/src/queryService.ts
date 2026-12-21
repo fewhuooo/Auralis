@@ -433,7 +433,8 @@ export class LocalQueryService {
          INNER JOIN knowledge_blocks kb
            ON kb.user_id = e.user_id AND kb.knowledge_block_id = e.knowledge_block_id
          WHERE e.user_id = $1 AND e.device_id = $2 AND kb.subject_id = $3
-           AND e.action = 'REVIEW' AND e.undone_at IS NULL`,
+           AND e.action = 'REVIEW' AND e.undone_at IS NULL
+         ORDER BY e.reviewed_at ASC, e.client_event_id ASC`,
         [userId, deviceId, subjectId],
       ),
       this.db.select<{ course_end_date: string | null; concluded: number }>(
@@ -578,13 +579,19 @@ export class LocalQueryService {
       goodCount: 0,
       easyCount: 0,
     }
+    const seenReviewBlockIds = new Set<string>()
     for (const review of reviewEventRows) {
+      const isFirstLearning = !seenReviewBlockIds.has(review.knowledge_block_id)
+      seenReviewBlockIds.add(review.knowledge_block_id)
       const date = dateOnlyInZone(review.reviewed_at, resolvedZone)
       const day = date ? dailyByDate.get(date) : null
       if (!day) continue
       day.nonSkipReviewEventCount += 1
-      if (!review.before_state_json) {
+      if (isFirstLearning) {
         day.learningCompletionCount += 1
+        day.firstLearningKnowledgeBlockCount += 1
+      } else {
+        day.subsequentReviewKnowledgeBlockCount += 1
       }
       if (review.rating === 'AGAIN') ratingCounts.againCount += 1
       else if (review.rating === 'HARD') ratingCounts.hardCount += 1

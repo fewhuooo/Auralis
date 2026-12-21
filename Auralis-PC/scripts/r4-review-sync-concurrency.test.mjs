@@ -250,3 +250,108 @@ test('CoreReviewSyncService marks 409 conflict and adoptCloudBlockState archives
     sql.close()
   }
 })
+
+test('CoreReviewSyncService preserves newer in-flight SUBJECT_SETTINGS/RECORD edits, halts seq on missing local KB, and resets seq on UNDO 409', async () => {
+  const sql = await createTestSqlDatabase()
+  try {
+    const userId = 'sync-guards-user'
+    const deviceId = 'sync-guards-dev'
+    const subjectId = 'sub-g1'
+    const blockId = 'kb-g1'
+    const hash = computeKnowledgeBlockContentHashSync({ content: 'guard body' })
+
+    const repo = new LocalRepository(userId, deviceId, { sql })
+    await repo.upsert('SUBJECT', subjectId, { id: subjectId, name: 'Guards' }, { version: 1 })
+    await repo.upsert('KNOWLEDGE_BLOCK', blockId, { id: blockId, subjectId, title: 'G1', content: 'guard body' }, { version: 1 })
+
+    const localReview = new LocalReviewService(sql)
+    const reviewRepo = new ReviewRepository(sql)
+
+    // 1. Missing local KB on pull must set needsCoreSync and NOT advance review_sync_seq
+    const missingKbSync = new CoreReviewSyncService(sql, {
+      recordReview: async () => { throw new Error('unused') },
+      undoReview: async () => { throw new Error('unused') },
+      updateSubjectSettings: async () => { throw new Error('unused') },
+      getChanges: async () => ({
+        states: [{
+          id: 'srv-missing', userId, knowledgeBlockId: 'kb-not-pulled-yet', knowledgeBlockVersion: 1,
+          state: 'REVIEW', difficulty: 4, stability: 5, dueAt: '2026-10-10T00:00:00.000Z',
+          lastReviewedAt: '2026-10-05T00:00:00.000Z', reps: 1, lapses: 0, lastEventId: null,
+          contentHash: hash, syncSeq: 99, version: 1, createdAt: '2026-10-05T00:00:00.000Z', updatedAt: '2026-10-05T00:00:00.000Z',
+        }],
+        subjectSettings: [],
+        events: [],
+        nextSeq: 99,
+        hasMore: false,
+      }),
+    })
+    const missingRes = await missingKbSync.syncAllPending(userId, deviceId)
+    assert.equal(missingRes.needsCoreSync, true)
+    assert.equal(await reviewRepo.getReviewSyncSeq(userId, deviceId), 0)
+
+    // 2. In-flight SUBJECT_SETTINGS edit must NOT overwrite a newer local edit
+    await localReview.updateSubjectSettingsLocal({ userId, deviceId, subjectId, courseEndDate: '2026-11-01', concluded: false, updatedAt: '2026-10-01T08:00:00.000Z' })
+    const settingsRaceSync = new CoreReviewSyncService(sql, {
+      recordReview: async () => { throw new Error('unused') },
+      undoReview: async () => { throw new Error('unused') },
+      getChanges: async () => ({ states: [], subjectSettings: [], events: [], nextSeq: 0, hasMore: false }),
+      updateSubjectSettings: async () => {
+        await localReview.updateSubjectSettingsLocal({ userId, deviceId, subjectId, courseEndDate: '2026-12-31', concluded: true, updatedAt: '2026-10-01T08:01:00.000Z' })
+        return { subjectId, courseEndDate: '2026-11-01', concluded: false, concludedAt: null, syncSeq: 1, version: 1, updatedAt: '2026-10-01T08:00:00.000Z' }
+      },
+    })
+    await settingsRaceSync.syncAllPending(userId, deviceId)
+    const afterRaceSetting = await reviewRepo.getSubjectSetting(userId, deviceId, subjectId)
+    assert.equal(afterRaceSetting?.courseEndDate, '2026-12-31')
+    assert.equal(afterRaceSetting?.concluded, true)
+    assert.equal((await reviewRepo.listPendingIntents(userId, deviceId)).length, 1)
+
+    // 3. Out-of-order RECORD response must keep lastClientEventId null when lastEventId !== event.id
+    const rec = await localReview.recordLocalAction({
+      userId, deviceId, subjectId, knowledgeBlockId: blockId, knowledgeBlockVersion: 1,
+      contentHash: hash, action: 'REVIEW', rating: 'GOOD', durationSeconds: 3,
+      reviewedAt: '2026-10-01T08:02:00.000Z', clientLocalDate: '2026-10-01',
+    })
+    const oooSync = new CoreReviewSyncService(sql, {
+      getChanges: async () => ({ states: [], subjectSettings: [], events: [], nextSeq: 0, hasMore: false }),
+      updateSubjectSettings: async () => ({ subjectId, courseEndDate: '2026-12-31', concluded: true, concludedAt: '2026-10-01T08:01:00.000Z', syncSeq: 2, version: 2, updatedAt: '2026-10-01T08:01:00.000Z' }),
+      undoReview: async () => { throw new Error('unused') },
+      recordReview: async (data) => ({
+        event: {
+          id: 'evt-old', knowledgeBlockId: blockId, clientEventId: data.clientEventId,
+          action: 'REVIEW', rating: 'GOOD', reviewedAt: data.reviewedAt, elapsedDays: 0,
+          scheduledDays: 1, durationSeconds: 3, contentHash: hash, undoneAt: null, syncSeq: 3,
+        },
+        state: {
+          id: 'st-newer', userId, knowledgeBlockId: blockId, knowledgeBlockVersion: 1,
+          state: 'REVIEW', difficulty: 4, stability: 15, dueAt: '2026-10-20T00:00:00.000Z',
+          lastReviewedAt: '2026-10-05T00:00:00.000Z', reps: 3, lapses: 0,
+          lastEventId: 'evt-other-device', contentHash: hash, syncSeq: 4, version: 3,
+          createdAt: '2026-10-05T00:00:00.000Z', updatedAt: '2026-10-05T00:00:00.000Z',
+        },
+      }),
+    })
+    await oooSync.syncAllPending(userId, deviceId)
+    const oooState = await reviewRepo.getState(userId, deviceId, blockId)
+    assert.equal(oooState?.lastEventId, 'evt-other-device')
+    assert.equal(oooState?.lastClientEventId, null)
+
+    // 4. Archived UNDO 409 must reset review_sync_seq to 0
+    await reviewRepo.setReviewSyncSeq(userId, deviceId, 50)
+    await reviewRepo.enqueueIntent({
+      intentId: 'undo-409-1', userId, deviceId, kind: 'UNDO', targetId: blockId,
+      payload: { clientUndoId: 'undo-409-1', knowledgeBlockId: blockId, targetClientEventId: rec.event.clientEventId },
+      status: 'pending', errorCode: null, createdAt: '2026-10-01T08:03:00.000Z',
+    })
+    const undo409Sync = new CoreReviewSyncService(sql, {
+      getChanges: async () => ({ states: [], subjectSettings: [], events: [], nextSeq: 50, hasMore: false }),
+      updateSubjectSettings: async () => { throw new Error('unused') },
+      recordReview: async () => { throw new Error('unused') },
+      undoReview: async () => { throw Object.assign(new Error('Conflict'), { status: 409, code: 'RESOURCE_VERSION_CONFLICT' }) },
+    })
+    await undo409Sync.syncAllPending(userId, deviceId)
+    assert.equal(await reviewRepo.getReviewSyncSeq(userId, deviceId), 0)
+  } finally {
+    sql.close()
+  }
+})

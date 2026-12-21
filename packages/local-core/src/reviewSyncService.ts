@@ -50,7 +50,8 @@ export class CoreReviewSyncService {
       }
     }
 
-    const applyChangesPage = async (response: ReviewChangesResponse, activeTargets: Set<string>) => {
+    const applyChangesPage = async (response: ReviewChangesResponse, activeTargets: Set<string>): Promise<boolean> => {
+      let skippedMissingKb = false
       for (const setting of response.subjectSettings ?? []) {
         if (activeTargets.has(setting.subjectId)) continue
         await this.repo.upsertSubjectSetting({
@@ -71,7 +72,10 @@ export class CoreReviewSyncService {
       for (const state of response.states ?? []) {
         if (activeTargets.has(state.knowledgeBlockId)) continue
         const subjectId = subjectMap.get(state.knowledgeBlockId)
-        if (!subjectId) continue
+        if (!subjectId) {
+          skippedMissingKb = true
+          continue
+        }
         await this.repo.upsertState({
           userId,
           deviceId,
@@ -115,6 +119,7 @@ export class CoreReviewSyncService {
           syncSeq: Number(event.syncSeq ?? 0),
         })
       }
+      return skippedMissingKb
     }
 
     const pullChanges = async () => {
@@ -125,7 +130,11 @@ export class CoreReviewSyncService {
         assertCurrent()
         const page = await this.api.getChanges({ afterSeq, limit: 100 }, scope)
         assertCurrent()
-        await applyChangesPage(page, activeTargets)
+        const skippedMissingKb = await applyChangesPage(page, activeTargets)
+        if (skippedMissingKb) {
+          needsCoreSync = true
+          break
+        }
         const nextSeq = Number(page.nextSeq ?? afterSeq)
         if (nextSeq > afterSeq) {
           afterSeq = nextSeq
@@ -159,17 +168,25 @@ export class CoreReviewSyncService {
             scope,
           )
           assertCurrent()
-          await this.repo.upsertSubjectSetting({
+          const hasNewerSettingIntent = await this.repo.hasActiveIntentForTarget(
             userId,
             deviceId,
-            subjectId: response.subjectId,
-            courseEndDate: response.courseEndDate ?? null,
-            concluded: Boolean(response.concluded),
-            concludedAt: response.concludedAt ?? null,
-            syncSeq: Number(response.syncSeq ?? 0),
-            version: Number(response.version ?? 0),
-            updatedAt: response.updatedAt,
-          })
+            response.subjectId,
+            intent.intentId,
+          )
+          if (!hasNewerSettingIntent) {
+            await this.repo.upsertSubjectSetting({
+              userId,
+              deviceId,
+              subjectId: response.subjectId,
+              courseEndDate: response.courseEndDate ?? null,
+              concluded: Boolean(response.concluded),
+              concludedAt: response.concludedAt ?? null,
+              syncSeq: Number(response.syncSeq ?? 0),
+              version: Number(response.version ?? 0),
+              updatedAt: response.updatedAt,
+            })
+          }
           await this.repo.deleteIntent(userId, deviceId, intent.intentId)
           syncedCommandCount += 1
           continue
@@ -181,7 +198,13 @@ export class CoreReviewSyncService {
           assertCurrent()
           const subjectMap = await this.repo.lookupBlockSubjectMap(userId, [response.state.knowledgeBlockId])
           const subjectId = subjectMap.get(response.state.knowledgeBlockId)
-          if (subjectId) {
+          const hasNewerBlockIntent = await this.repo.hasActiveIntentForTarget(
+            userId,
+            deviceId,
+            response.state.knowledgeBlockId,
+            intent.intentId,
+          )
+          if (subjectId && !hasNewerBlockIntent) {
             await this.repo.upsertState({
               userId,
               deviceId,
@@ -195,7 +218,9 @@ export class CoreReviewSyncService {
               reps: Number(response.state.reps ?? 0),
               lapses: Number(response.state.lapses ?? 0),
               lastEventId: response.state.lastEventId ?? null,
-              lastClientEventId: response.event.clientEventId,
+              lastClientEventId: response.state.lastEventId === response.event.id
+                ? response.event.clientEventId
+                : null,
               contentHash: response.state.contentHash,
               knowledgeBlockVersion: Number(response.state.knowledgeBlockVersion ?? 0),
               syncSeq: Number(response.state.syncSeq ?? 0),
@@ -233,7 +258,13 @@ export class CoreReviewSyncService {
           assertCurrent()
           const subjectMap = await this.repo.lookupBlockSubjectMap(userId, [response.state.knowledgeBlockId])
           const subjectId = subjectMap.get(response.state.knowledgeBlockId)
-          if (subjectId) {
+          const hasNewerBlockIntent = await this.repo.hasActiveIntentForTarget(
+            userId,
+            deviceId,
+            response.state.knowledgeBlockId,
+            intent.intentId,
+          )
+          if (subjectId && !hasNewerBlockIntent) {
             await this.repo.upsertState({
               userId,
               deviceId,
@@ -275,6 +306,7 @@ export class CoreReviewSyncService {
         }
         if (intent.kind === 'UNDO' && info.status === 409) {
           await this.repo.markIntentStatus(userId, deviceId, intent.intentId, 'archived', info.code ?? 'RESOURCE_VERSION_CONFLICT')
+          await this.repo.setReviewSyncSeq(userId, deviceId, 0)
           continue
         }
         if (intent.kind === 'RECORD' && info.code === 'RESOURCE_VERSION_CONFLICT' && options.deferOnStaleCoreVersion) {
