@@ -60,6 +60,19 @@ export const reviewMessages = {
   masteredAlreadyNotice: { 'zh-CN': '已全部掌握', en: 'All mastered', ja: 'すべて習得済み' },
   concludeSuccess: { 'zh-CN': '已标记结课，首页提醒已暂停。', en: 'Course concluded. Reminders paused.', ja: '修了済みにし、通知を停止しました。' },
   resumeSuccess: { 'zh-CN': '已恢复该学科复习提醒。', en: 'Review reminders resumed.', ja: '復習通知を再開しました。' },
+  heroEyebrow: { 'zh-CN': 'FSRS-6 间隔重复', en: 'FSRS-6 Spaced Repetition', ja: 'FSRS-6 間隔反復' },
+  longTermBadge: { 'zh-CN': '长期记忆', en: 'Long-term', ja: '長期記憶' },
+  launchpadCue: { 'zh-CN': '当前筛选匹配 {count} 张知识块 · 按遗忘风险优先出题', en: '{count} cards ready · ordered by forgetting risk', ja: '一致する {count} 枚 · 忘却リスク順に出題' },
+  queuePreviewTitle: { 'zh-CN': '即将出题', en: 'Up next', ja: '次に出題予定' },
+  queuePreviewCount: { 'zh-CN': '{count} 张待过', en: '{count} queued', ja: '{count} 枚' },
+  queuePreviewMore: { 'zh-CN': '另有 {count} 张知识块在后续连续队列中', en: '+{count} more cards in the continuous stream', ja: 'ほか {count} 枚が連続キューに続きます' },
+  queueStartHere: { 'zh-CN': '从此卡开始', en: 'Start here', ja: 'ここから開始' },
+  recallRateLabel: { 'zh-CN': '本轮回忆率', en: 'Recall rate', ja: '想起率' },
+  practiceModeDesc: { 'zh-CN': '自由刷题，不影响长期记忆曲线', en: 'Cram freely without updating schedules', ja: '長期スケジュールを変えずに確認' },
+  allSourcesShort: { 'zh-CN': '全部来源', en: 'All', ja: 'すべて' },
+  summaryEmptyTitle: { 'zh-CN': '本次尚未评分', en: 'No ratings yet', ja: '評価なし' },
+  cardCountUnit: { 'zh-CN': '{count} 张', en: '{count}', ja: '{count} 枚' },
+  masteredRatioCaption: { 'zh-CN': '{done}/{total} 已掌握', en: '{done}/{total} mastered', ja: '{done}/{total} 習得' },
 } satisfies Record<string, Message>
 
 export type ReviewScopeFilter = 'smart' | 'learning' | 'due' | 'mastered' | 'all'

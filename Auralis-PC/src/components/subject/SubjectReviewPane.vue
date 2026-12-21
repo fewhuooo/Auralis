@@ -2,6 +2,7 @@
   <section class="subject-review-pane">
     <ReviewSessionView
       v-if="session.active.value && !session.showSummary.value && currentMeta && currentItem"
+      :subject-name="currentSubjectName"
       :meta="currentMeta"
       :source-name="currentSourceName"
       :is-retry="currentItem.isRetry"
@@ -55,6 +56,7 @@
       :source-options="sourceOptions"
       :scope-counts="scopeCounts"
       :matched-count="matchedCount"
+      :preview-items="previewItems"
       :conflict-blocks="conflictBlocks"
       :adopting-conflict-ids="adoptingConflictIds"
       :sync-error="syncStore.reviewSyncError"
@@ -64,6 +66,7 @@
       @update:source-filter-id="session.sourceFilterId.value = $event"
       @update:practice-only="session.practiceOnly.value = $event"
       @start="handleStart"
+      @start-from-card="handleStartFromCard"
       @toggle-conclude="handleToggleConclude"
       @adopt-conflict="handleAdoptConflict"
       @retry="loadAllData"
@@ -91,7 +94,7 @@ import ReviewDashboard from './review/ReviewDashboard.vue'
 import ReviewSessionSummary from './review/ReviewSessionSummary.vue'
 import ReviewSessionView from './review/ReviewSessionView.vue'
 import { reviewMessages, type ReviewScopeFilter } from './review/reviewMessages'
-import { buildReviewBlockMetas, useReviewSession, type ReviewBlockMeta } from './review/useReviewSession'
+import { buildReviewBlockMetas, buildReviewQueue, useReviewSession, type ReviewBlockMeta } from './review/useReviewSession'
 
 const props = defineProps<{
   subjectId: string
@@ -234,6 +237,25 @@ const scopeCounts = computed<Record<ReviewScopeFilter, number>>(() => {
 
 const matchedCount = computed(() => scopeCounts.value[session.scopeFilter.value])
 
+const previewItems = computed(() => {
+  const ordered = buildReviewQueue(metas.value, session.scopeFilter.value, session.sourceFilterId.value)
+  return ordered.flatMap((item) => {
+    const meta = metaById.value.get(item.blockId)
+    if (!meta) return []
+    const sourceId = meta.block.sourceFileId
+    const sourceName = (sourceId && sourceNameById.value.get(sourceId))
+      || meta.block.source
+      || t(reviewMessages.unclassifiedSource)
+    return [{
+      id: meta.block.id,
+      title: meta.block.title,
+      sourceName,
+      bucket: meta.bucket,
+      retrievability: meta.retrievability,
+    }]
+  })
+})
+
 const conflictBlocks = computed(() => {
   const blockMap = new Map(activeBlocks.value.map((block) => [block.id, block]))
   return reviewStore.conflictBlockIds
@@ -307,6 +329,16 @@ function handleStart(): void {
     scope: session.scopeFilter.value,
     sourceId: session.sourceFilterId.value,
     practiceOnly: session.practiceOnly.value,
+  })
+}
+
+function handleStartFromCard(blockId: string): void {
+  nowMs.value = Date.now()
+  session.startSession(metas.value, {
+    scope: session.scopeFilter.value,
+    sourceId: session.sourceFilterId.value,
+    practiceOnly: session.practiceOnly.value,
+    startBlockId: blockId,
   })
 }
 
@@ -602,7 +634,66 @@ onUnmounted(() => {
   width: 100%;
   height: 100%;
   overflow-y: auto;
+  overflow-x: hidden;
   display: flex;
   flex-direction: column;
+  background: var(--canvas-bg);
+  color: var(--ink-primary);
+
+  --canvas-bg: #F7F6F3;
+  --surface-card: #FFFFFF;
+  --surface-subtle: #F3F1EC;
+  --surface-hover: #EDEAE3;
+  --card-border-subtle: #E8E4DC;
+  --hairline-divider: #EFECE5;
+  --ink-primary: #242622;
+  --ink-secondary: #585752;
+  --ink-muted: #86847D;
+  --olive-accent: #6B7B5C;
+  --olive-accent-hover: #5A694C;
+  --accent-text-emphasis: #4A5D39;
+  --color-primary-light: rgba(107, 123, 92, 0.12);
+  --due-accent: #A9753E;
+  --due-tint: rgba(169, 117, 62, 0.12);
+  --mastery-new-fill: #CFCBC0;
+  --tone-again: #B84A45;
+  --tone-again-bg: rgba(184, 74, 69, 0.09);
+  --tone-hard: #B07635;
+  --tone-hard-bg: rgba(176, 118, 53, 0.10);
+  --tone-good: #5A6E49;
+  --tone-good-bg: rgba(107, 123, 92, 0.12);
+  --tone-easy: #3E7B6B;
+  --tone-easy-bg: rgba(62, 123, 107, 0.11);
+  --shadow-card: 0 2px 8px -2px rgba(40, 44, 34, 0.04), 0 10px 28px -8px rgba(40, 44, 34, 0.06);
+  --shadow-paper: 0 4px 14px -4px rgba(40, 44, 34, 0.06), 0 18px 42px -12px rgba(40, 44, 34, 0.09);
+}
+
+:global(html.dark) .subject-review-pane {
+  --canvas-bg: #171715;
+  --surface-card: #21201E;
+  --surface-subtle: #2A2926;
+  --surface-hover: #32302C;
+  --card-border-subtle: rgba(255, 255, 255, 0.08);
+  --hairline-divider: rgba(255, 255, 255, 0.06);
+  --ink-primary: #ECEAE3;
+  --ink-secondary: #C0BDB4;
+  --ink-muted: #8B8880;
+  --olive-accent: #85966A;
+  --olive-accent-hover: #94A678;
+  --accent-text-emphasis: #C3D4AC;
+  --color-primary-light: rgba(133, 150, 106, 0.16);
+  --due-accent: #D9A76E;
+  --due-tint: rgba(217, 167, 110, 0.16);
+  --mastery-new-fill: rgba(255, 255, 255, 0.22);
+  --tone-again: #E07A74;
+  --tone-again-bg: rgba(224, 122, 116, 0.14);
+  --tone-hard: #DCA360;
+  --tone-hard-bg: rgba(220, 163, 96, 0.14);
+  --tone-good: #9CB27F;
+  --tone-good-bg: rgba(156, 178, 127, 0.16);
+  --tone-easy: #6DB8A4;
+  --tone-easy-bg: rgba(109, 184, 164, 0.15);
+  --shadow-card: 0 2px 10px rgba(0, 0, 0, 0.25);
+  --shadow-paper: 0 8px 32px rgba(0, 0, 0, 0.42);
 }
 </style>

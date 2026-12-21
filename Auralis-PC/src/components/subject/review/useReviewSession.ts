@@ -44,7 +44,7 @@ export interface ReviewBlockMeta {
   retrievability: number | null
 }
 
-function buildQueue(
+export function buildReviewQueue(
   metas: readonly ReviewBlockMeta[],
   scope: ReviewScopeFilter,
   sourceId: string | null,
@@ -149,10 +149,16 @@ export function useReviewSession() {
 
   function startSession(
     metas: readonly ReviewBlockMeta[],
-    options: { scope: ReviewScopeFilter; sourceId: string | null; practiceOnly: boolean },
+    options: { scope: ReviewScopeFilter; sourceId: string | null; practiceOnly: boolean; startBlockId?: string },
   ): boolean {
-    const nextQueue = buildQueue(metas, options.scope, options.sourceId)
-    if (nextQueue.length === 0) return false
+    const ordered = buildReviewQueue(metas, options.scope, options.sourceId)
+    if (ordered.length === 0) return false
+    const startIdx = options.startBlockId
+      ? ordered.findIndex((item) => item.blockId === options.startBlockId)
+      : -1
+    const nextQueue = startIdx > 0
+      ? [ordered[startIdx], ...ordered.slice(0, startIdx), ...ordered.slice(startIdx + 1)]
+      : ordered
     scopeFilter.value = options.scope
     sourceFilterId.value = options.sourceId
     practiceOnly.value = options.practiceOnly
