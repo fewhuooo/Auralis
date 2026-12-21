@@ -117,14 +117,19 @@ export interface NoteModel {
 export interface ReviewStateModel {
   id?: string
   knowledgeBlockId: string
-  dueAt?: string
+  state?: 'NEW' | 'LEARNING' | 'REVIEW' | 'ARCHIVED'
+  dueAt?: string | null
   difficulty?: number
   stability?: number
-  lastReviewedAt?: string
+  lastReviewedAt?: string | null
   reps: number
   lapses: number
+  lastEventId?: string | null
+  contentHash?: string
+  syncSeq?: number
   version: number
   createdAt?: string
+  updatedAt?: string
 }
 
 export interface StatsOverviewModel {
@@ -228,14 +233,19 @@ export interface NoteDtoLike {
 export interface ReviewStateDtoLike {
   id?: string
   knowledgeBlockId?: string
-  dueAt?: string
+  state?: 'NEW' | 'LEARNING' | 'REVIEW' | 'ARCHIVED'
+  dueAt?: string | null
   difficulty?: number
   stability?: number
-  lastReviewedAt?: string
+  lastReviewedAt?: string | null
   reps?: number
   lapses?: number
+  lastEventId?: string | null
+  contentHash?: string
+  syncSeq?: number
   version?: number
   createdAt?: string
+  updatedAt?: string
 }
 
 export interface StatsOverviewDtoLike {
@@ -402,14 +412,19 @@ export function mapReviewStateView(view: ReviewStateDtoLike): ReviewStateModel {
   return {
     id: view.id,
     knowledgeBlockId: view.knowledgeBlockId || '',
-    dueAt: view.dueAt,
+    state: view.state,
+    dueAt: view.dueAt ?? null,
     difficulty: view.difficulty,
     stability: view.stability,
-    lastReviewedAt: view.lastReviewedAt,
+    lastReviewedAt: view.lastReviewedAt ?? null,
     reps: view.reps ?? 0,
     lapses: view.lapses ?? 0,
+    lastEventId: view.lastEventId ?? null,
+    contentHash: view.contentHash,
+    syncSeq: view.syncSeq,
     version: view.version ?? 0,
     createdAt: view.createdAt,
+    updatedAt: view.updatedAt,
   }
 }
 

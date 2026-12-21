@@ -1,2 +1,7 @@
-export type { SubjectDueSummaryCounts, SubjectReviewSummaryCounts } from './localCore.ts'
-export { LocalReviewService, computeKnowledgeBlockContentHash } from './localCore.ts'
+export { LocalReviewService } from './localCore.ts'
+export type {
+  RecordLocalReviewInput,
+  RecordLocalReviewOutput,
+  UndoLocalReviewInput,
+  UpdateSubjectSettingInput,
+} from './localCore.ts'

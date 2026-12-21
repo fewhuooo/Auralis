@@ -774,7 +774,7 @@ import { useWorkspaceNavStore } from '@/store/useWorkspaceNavStore'
 import { useDocumentProcessingStore } from '@/store/useDocumentProcessingStore'
 import type { ChatCitationView } from '@/types/chatProtocol'
 import { copyTextSafely } from '@/utils/clipboard'
-import { LocalQueryService } from '@/services/localCore'
+import { classifyReviewCard, computeKnowledgeBlockContentHashSync, formatLocalDate, isSubjectConcluded, LocalQueryService } from '@/services/localCore'
 import { getLocalRepository, getOverviewRepository, getScopedSqlDatabase } from '@/services/localDb'
 import { LocalConflictError } from '@/services/localRepository'
 import { OverviewGenerationService, hasUsableOverview } from '@/services/overviewGenerationService'
@@ -2055,22 +2055,14 @@ const blockReviewStateById = computed<Record<string, BlockReviewStateTag>>(() =>
     (reviewStore.subjectStatesBySubjectId[subjectId.value] ?? []).map((state) => [state.knowledgeBlockId, state]),
   )
   const nowMs = blockReviewClockNow.value
+  const concluded = isSubjectConcluded(
+    reviewStore.subjectSettingsBySubjectId[subjectId.value],
+    formatLocalDate(nowMs),
+  )
   for (const block of subjectBlocks.value) {
     const state = stateMap.get(block.id)
-    if (!state || state.needsLearning) {
-      result[block.id] = 'learning'
-      continue
-    }
-    if (state.mastered) {
-      result[block.id] = 'mastered'
-      continue
-    }
-    if (state.pendingReviewId && state.pendingReviewRating && state.pendingReviewBaseline) {
-      result[block.id] = 'due'
-      continue
-    }
-    const dueAt = Date.parse(state.dueAt ?? '')
-    result[block.id] = Number.isFinite(dueAt) && dueAt <= nowMs ? 'due' : 'reviewing'
+    const contentHash = computeKnowledgeBlockContentHashSync({ content: block.content ?? '' }) ?? ''
+    result[block.id] = classifyReviewCard(state, contentHash, nowMs, concluded)
   }
   return result
 })

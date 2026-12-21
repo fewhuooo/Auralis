@@ -21,7 +21,6 @@ import {
 import {
   createStructuredLocalSchema,
   type LocalMutationRow,
-  type LocalReviewIntentRow,
   type LocalSqlDatabase,
 } from '@/services/localCore'
 
@@ -144,7 +143,7 @@ export const PC_EXTENSION_SCHEMA_SQL: readonly string[] = [
 
 export const createVersionedLocalSchema = (db: LocalSqlDatabase): Promise<void> =>
   createStructuredLocalSchema(db, { extraStatements: PC_EXTENSION_SCHEMA_SQL })
-export type { LocalMutationRow, LocalReviewIntentRow, LocalSqlDatabase }
+export type { LocalMutationRow, LocalSqlDatabase }
 
 export interface DocumentProcessingJobRow {
   job_id: string

@@ -62,6 +62,34 @@
           </div>
 
           <div class="popover-field">
+            <div class="course-end-head">
+              <label for="subj-course-end" class="icon-tray-label">
+                {{ t({ 'zh-CN': '结课时间（可选）', en: 'Course end date (optional)', ja: '終了日（任意）' }) }}
+              </label>
+              <button
+                v-if="form.courseEndDate"
+                type="button"
+                class="course-end-clear"
+                :disabled="saving"
+                @click="form.courseEndDate = null"
+              >
+                {{ t({ 'zh-CN': '清空', en: 'Clear', ja: 'クリア' }) }}
+              </button>
+            </div>
+            <input
+              id="subj-course-end"
+              :value="form.courseEndDate ?? ''"
+              type="date"
+              :disabled="saving"
+              class="popover-date-input"
+              @input="handleCourseEndInput"
+            />
+            <span class="course-end-hint">
+              {{ t({ 'zh-CN': '设置后考前自动收紧间隔，到期后自动暂停提醒；留空则长期复习。', en: 'Compresses intervals before the date and pauses reminders afterward; leave blank for long-term review.', ja: '期日前に間隔を調整し、終了後は通知を停止します。空欄なら長期復習。' }) }}
+            </span>
+          </div>
+
+          <div class="popover-field">
             <div class="icon-tray-head">
               <span class="icon-tray-label">{{ t({ 'zh-CN': '图标', en: 'Icon', ja: 'アイコン' }) }}</span>
               <span class="icon-tray-selected">{{ t(selectedIconLabel) }}</span>
@@ -132,6 +160,7 @@ export interface SubjectFormInput {
   icon?: string
   iconKey?: string
   version?: number
+  courseEndDate?: string | null
 }
 
 export interface SubjectFormPayload {
@@ -140,6 +169,7 @@ export interface SubjectFormPayload {
   description: string
   icon: string
   version: number
+  courseEndDate: string | null
 }
 
 interface SubjectProps {
@@ -150,7 +180,7 @@ interface SubjectProps {
 }
 
 const POPOVER_WIDTH = 356
-const ESTIMATED_POPOVER_HEIGHT = 318
+const ESTIMATED_POPOVER_HEIGHT = 396
 const VIEWPORT_PADDING = 16
 const ANCHOR_GAP = 10
 
@@ -201,7 +231,8 @@ const form = ref<SubjectFormPayload>({
   name: '',
   description: '',
   icon: 'book',
-  version: 0
+  version: 0,
+  courseEndDate: null,
 })
 
 const popoverTitle = computed(() => (
@@ -315,7 +346,8 @@ const initForm = () => {
       name: props.subjectData.name || '',
       description: props.subjectData.description || '',
       icon: props.subjectData.iconKey || props.subjectData.icon || 'book',
-      version: props.subjectData.version || 0
+      version: props.subjectData.version || 0,
+      courseEndDate: props.subjectData.courseEndDate ?? null,
     }
     return
   }
@@ -325,7 +357,15 @@ const initForm = () => {
     name: '',
     description: '',
     icon: 'book',
-    version: 0
+    version: 0,
+    courseEndDate: null,
+  }
+}
+
+const handleCourseEndInput = (event: Event) => {
+  const target = event.target
+  if (target instanceof HTMLInputElement) {
+    form.value.courseEndDate = target.value.trim() ? target.value.trim() : null
   }
 }
 
@@ -663,6 +703,52 @@ html.dark .subject-popover {
 .icon-btn:disabled {
   opacity: 0.55;
   cursor: not-allowed;
+}
+
+.course-end-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.course-end-clear {
+  border: none;
+  background: transparent;
+  padding: 0 2px;
+  font-size: 11.5px;
+  font-family: inherit;
+  color: var(--sp-ink-muted);
+  cursor: pointer;
+}
+
+.course-end-clear:hover:not(:disabled) {
+  color: var(--sp-accent-ink);
+}
+
+.popover-date-input {
+  height: 34px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  padding: 0 10px;
+  font-size: 12.5px;
+  font-family: inherit;
+  color: var(--sp-ink);
+  background: var(--sp-field-bg);
+  outline: none;
+  transition: border-color 0.16s ease, background-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.popover-date-input:focus {
+  background: var(--sp-field-focus-bg);
+  border-color: var(--sp-accent);
+  box-shadow: 0 0 0 3px var(--sp-focus-ring);
+}
+
+.course-end-hint {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--sp-ink-muted);
 }
 
 .popover-footer {

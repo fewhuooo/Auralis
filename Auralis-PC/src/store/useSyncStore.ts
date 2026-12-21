@@ -409,7 +409,7 @@ export const useSyncStore = defineStore('sync', () => {
         if (!context.canContinue()) {
           return { protocolBlocked: false, conflictCount: 0, syncedCommandCount: 0, needsCoreSync: false }
         }
-        const reviewSync = new ReviewSyncService(runtime.db, runtime.localRepository)
+        const reviewSync = new ReviewSyncService(runtime.db)
         const reviewResult = await reviewSync.syncAllPending(
           runtime.identity.userId,
           runtime.identity.serverDeviceId,

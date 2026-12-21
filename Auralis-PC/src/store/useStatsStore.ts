@@ -127,8 +127,8 @@ function normalizeSubjectStats(
   if (overview.pendingLearningCount + overview.reviewingCount + overview.masteredCount !== overview.activeKnowledgeBlockCount) {
     throw new Error('学科统计的三类复习状态未覆盖全部活动知识块。')
   }
-  if (overview.dueReviewCount > overview.reviewingCount) {
-    throw new Error('学科统计的今日到期数量不能超过待复习数量。')
+  if (overview.dueReviewCount > overview.reviewingCount + overview.masteredCount) {
+    throw new Error('学科统计的今日到期数量不能超过可复习知识块数量。')
   }
   const ratingSource = requiredObject(source.ratingCounts, '评分分布')
   const ratingCounts = Object.fromEntries(ratingCountFields.map((field) => [field, requiredCount(ratingSource[field], field)])) as SubjectStatsRatingsModel
@@ -414,12 +414,11 @@ export const useStatsStore = defineStore('stats', () => {
     subjectStatsError.value = null
 
     try {
-      const { localDb, getScopedSqlDatabase, getLocalRepository } = await import('@/services/localDb')
+      const { localDb, getScopedSqlDatabase } = await import('@/services/localDb')
       const { LocalSubjectStats } = await import('@/services/localSubjectStats')
       await localDb.init()
-      const localRepository = await getLocalRepository(ticket.userId, ticket.deviceId)
       const view = await LocalSubjectStats.compute(
-        getScopedSqlDatabase(ticket.userId, ticket.deviceId), ticket.userId, ticket.deviceId, subjectId, query.days, query.timeZone, localRepository,
+        getScopedSqlDatabase(ticket.userId, ticket.deviceId), ticket.userId, ticket.deviceId, subjectId, query.days, query.timeZone,
       )
       if (!ticket.isCurrent()) throw new SyncScopeChangedError()
       if (subjectStatsRequestVersions.get(key) !== requestVersion) throw new SyncScopeChangedError()
@@ -505,7 +504,11 @@ export const useStatsStore = defineStore('stats', () => {
         invalidateAllSubjectStats()
       }
     }
-    if ((affectsCoreStats || change.resourceTypes.has('STATS')) && hasLoadedDashboard) {
+    if (
+      (affectsCoreStats || change.resourceTypes.has('STATS'))
+      && !(change.origin === 'review' && change.resourceTypes.has('REVIEW_STATE'))
+      && hasLoadedDashboard
+    ) {
       void loadDashboard().catch(() => undefined)
     }
   })

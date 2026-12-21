@@ -136,8 +136,14 @@
               </div>
 
               <div class="subject-row-right">
+                <span
+                  v-if="getSubjectProportions(subj).concluded"
+                  class="concluded-badge"
+                >
+                  {{ t({ 'zh-CN': '已结课', en: 'Concluded', ja: '修了済み' }) }}
+                </span>
                 <button
-                  v-if="getSubjectProportions(subj).dueCount > 0"
+                  v-else-if="getSubjectProportions(subj).dueCount > 0"
                   type="button"
                   class="due-badge"
                   :aria-label="t({ 'zh-CN': '立即复习 {name}，当前有 {count} 条到期', en: 'Review {count} due items in {name}', ja: '{name}の期限切れ{count}件を復習' }, { name: subj.name, count: getSubjectProportions(subj).dueCount })"
@@ -225,6 +231,12 @@
                       </ElIcon>
                     </span>
                     <h2 class="detail-title">{{ selectedSubject.name }}</h2>
+                    <span v-if="getSubjectProportions(selectedSubject).concluded" class="concluded-badge is-detail">
+                      {{ t({ 'zh-CN': '已结课', en: 'Concluded', ja: '修了済み' }) }}
+                    </span>
+                    <span v-else-if="getSubjectProportions(selectedSubject).courseEndDate" class="course-end-pill">
+                      {{ t({ 'zh-CN': '结课 {date}', en: 'Ends {date}', ja: '終了 {date}' }, { date: getSubjectProportions(selectedSubject).courseEndDate ?? '' }) }}
+                    </span>
                   </div>
                   <p v-if="selectedSubject.description?.trim()" class="detail-desc">
                     {{ selectedSubject.description.trim() }}
@@ -234,6 +246,16 @@
             </div>
 
             <div class="detail-actions">
+              <button
+                type="button"
+                class="detail-conclude-btn"
+                :disabled="isUpdatingReviewSetting"
+                @click="toggleSubjectConcluded(selectedSubject.id)"
+              >
+                {{ getSubjectProportions(selectedSubject).concluded
+                  ? t({ 'zh-CN': '恢复学习', en: 'Resume', ja: '再開' })
+                  : t({ 'zh-CN': '结课', en: 'Conclude', ja: '修了' }) }}
+              </button>
               <button
                 type="button"
                 class="detail-icon-btn"
@@ -335,7 +357,7 @@
       v-model="showSubjectModal"
       :anchor="subjectPopoverAnchor"
       :saving="isSavingSubject"
-      :subject-data="selectedSubjectForEdit || undefined"
+      :subject-data="selectedSubjectForEditPayload"
       @close="closeCreateSubject"
       @save="handleSaveSubject"
     />
@@ -480,6 +502,7 @@ import {
   sanitizeRegistrationTitle,
   uploadAndRegisterFileSource,
 } from '@/composables/useFileRegistration'
+import { formatLocalDate, isSubjectConcluded, SyncScopeChangedError, type ReviewSubjectSetting } from '@/services/localCore'
 import { computeMasteryDistribution } from '@/utils/statsMetrics'
 import SubjectCreateModal, { type SubjectPopoverAnchor } from '@/components/subject/SubjectCreateModal.vue'
 import SubjectStatsPane from '@/components/subject/SubjectStatsPane.vue'
@@ -498,6 +521,8 @@ export interface SubjectMasteryStats {
   masteredCount: number
   dueCount: number
   total: number
+  concluded: boolean
+  courseEndDate: string | null
 }
 
 interface SubjectFormSubmission {
@@ -506,6 +531,7 @@ interface SubjectFormSubmission {
   description: string
   icon: string
   version?: number
+  courseEndDate?: string | null
 }
 
 interface SubjectDeleteImpactCounts {
@@ -528,6 +554,8 @@ const defaultMasteryStats: SubjectMasteryStats = {
   masteredCount: 0,
   dueCount: 0,
   total: 0,
+  concluded: false,
+  courseEndDate: null,
 }
 
 const router = useRouter()
@@ -544,6 +572,16 @@ const showSubjectModal = ref(false)
 const subjectPopoverAnchor = ref<SubjectPopoverAnchor | null>(null)
 const selectedSubjectForEdit = ref<Subject | null>(null)
 const isSavingSubject = ref(false)
+const isUpdatingReviewSetting = ref(false)
+
+const selectedSubjectForEditPayload = computed(() => {
+  if (!selectedSubjectForEdit.value) return undefined
+  const setting = reviewStore.subjectSettingsBySubjectId[selectedSubjectForEdit.value.id]
+  return {
+    ...selectedSubjectForEdit.value,
+    courseEndDate: setting?.courseEndDate ?? subjectMasteryMap.value[selectedSubjectForEdit.value.id]?.courseEndDate ?? null,
+  }
+})
 
 const searchQuery = ref('')
 const activeFilter = ref<SubjectFilterMode>('all')
@@ -614,7 +652,10 @@ const getMasteryPercent = (subj: Subject): number => {
 }
 
 const dueSubjectsCount = computed(() => {
-  return subjectStore.subjects.filter((subj) => getSubjectProportions(subj).dueCount > 0).length
+  return subjectStore.subjects.filter((subj) => {
+    const props = getSubjectProportions(subj)
+    return !props.concluded && props.dueCount > 0
+  }).length
 })
 
 const filteredSubjects = computed(() => {
@@ -627,8 +668,9 @@ const filteredSubjects = computed(() => {
         const descMatch = (subject.description || '').toLowerCase().includes(q)
         if (!nameMatch && !descMatch) return false
       }
-      if (activeFilter.value === 'due' && getSubjectProportions(subject).dueCount <= 0) {
-        return false
+      if (activeFilter.value === 'due') {
+        const props = getSubjectProportions(subject)
+        if (props.concluded || props.dueCount <= 0) return false
       }
       return true
     })
@@ -826,13 +868,25 @@ const loadSubjectMasteryData = async () => {
       return
     }
 
-    const summaryMap = await reviewStore.loadAllSubjectsReviewSummary()
+    const [summaryMap, settingsMap] = await Promise.all([
+      reviewStore.loadAllSubjectsReviewSummary(),
+      typeof reviewStore.loadAllSubjectSettings === 'function'
+        ? reviewStore.loadAllSubjectSettings().catch((): Record<string, ReviewSubjectSetting> => ({}))
+        : Promise.resolve<Record<string, ReviewSubjectSetting>>({}),
+    ])
+    const todayLocalDate = formatLocalDate(Date.now())
 
     const nextMap: Record<string, SubjectMasteryStats> = {}
     for (const subj of list) {
       const s = summaryMap[subj.id]
+      const setting = settingsMap[subj.id] ?? null
+      const courseEndDate = setting?.courseEndDate ?? s?.courseEndDate ?? null
+      const concluded = isSubjectConcluded(
+        { courseEndDate, concluded: setting?.concluded ?? s?.concluded ?? false },
+        todayLocalDate,
+      )
       if (!s || s.totalCount === 0) {
-        nextMap[subj.id] = { ...defaultMasteryStats, dueCount: 0 }
+        nextMap[subj.id] = { ...defaultMasteryStats, dueCount: 0, concluded, courseEndDate }
         continue
       }
       const total = s.totalCount
@@ -845,8 +899,10 @@ const loadSubjectMasteryData = async () => {
         pendingCount: s.pendingLearningCount,
         reviewingCount: s.reviewingCount,
         masteredCount: s.masteredCount,
-        dueCount: s.dueCount,
+        dueCount: concluded ? 0 : s.dueCount,
         total,
+        concluded,
+        courseEndDate,
       }
     }
     if (disposed || generation !== masteryGeneration || loginGeneration !== authStore.loginGeneration
@@ -1082,10 +1138,29 @@ const handleSaveSubject = async (formData: SubjectFormSubmission) => {
         version: existing.version,
       })
       if (authStore.loginGeneration !== loginGeneration) return
+      if (formData.courseEndDate !== undefined && typeof reviewStore.updateSubjectSettings === 'function') {
+        const currentSetting = reviewStore.subjectSettingsBySubjectId[existing.id]
+        const prevDate = currentSetting?.courseEndDate ?? null
+        const nextDate = formData.courseEndDate ?? null
+        if (nextDate !== prevDate) {
+          await reviewStore.updateSubjectSettings(existing.id, {
+            courseEndDate: nextDate,
+            concluded: currentSetting?.concluded ?? false,
+          })
+          if (authStore.loginGeneration !== loginGeneration) return
+        }
+      }
       closeAfterSave = true
     } else {
       createdSubjectId = await subjectStore.addSubject(formData.name, formData.description, formData.icon)
       if (authStore.loginGeneration !== loginGeneration) return
+      if (createdSubjectId && formData.courseEndDate && typeof reviewStore.updateSubjectSettings === 'function') {
+        await reviewStore.updateSubjectSettings(createdSubjectId, {
+          courseEndDate: formData.courseEndDate,
+          concluded: false,
+        })
+        if (authStore.loginGeneration !== loginGeneration) return
+      }
       closeAfterSave = true
     }
   } catch (e) {
@@ -1110,6 +1185,41 @@ const handleSaveSubject = async (formData: SubjectFormSubmission) => {
       searchQuery.value = ''
       selectedSubjectId.value = createdSubjectId
     }
+    void loadSubjectMasteryData()
+  }
+}
+
+const toggleSubjectConcluded = async (subjectId: string) => {
+  if (isUpdatingReviewSetting.value || !subjectId) return
+  const current = subjectMasteryMap.value[subjectId]
+  const setting = reviewStore.subjectSettingsBySubjectId[subjectId]
+  const todayLocalDate = formatLocalDate(Date.now())
+  const currentlyConcluded = current?.concluded ?? isSubjectConcluded(setting, todayLocalDate)
+  const existingEndDate = setting?.courseEndDate ?? current?.courseEndDate ?? null
+  const nextConcluded = !currentlyConcluded
+  const nextCourseEndDate = nextConcluded
+    ? existingEndDate
+    : (existingEndDate && todayLocalDate > existingEndDate ? null : existingEndDate)
+  const loginGeneration = authStore.loginGeneration
+  isUpdatingReviewSetting.value = true
+  try {
+    await reviewStore.updateSubjectSettings(subjectId, {
+      courseEndDate: nextCourseEndDate,
+      concluded: nextConcluded,
+    })
+    if (disposed || loginGeneration !== authStore.loginGeneration) return
+    await loadSubjectMasteryData()
+  } catch (error) {
+    if (error instanceof SyncScopeChangedError || disposed || loginGeneration !== authStore.loginGeneration) return
+    console.error('Failed to update subject review settings:', error)
+    ElNotification({
+      title: t({ 'zh-CN': '结课状态更新失败', en: 'Could not update course status', ja: '修了状態を更新できませんでした' }),
+      message: error instanceof Error ? error.message : t({ 'zh-CN': '请稍后重试。', en: 'Please try again later.', ja: '後でもう一度お試しください。' }),
+      type: 'error',
+      position: 'top-right',
+    })
+  } finally {
+    isUpdatingReviewSetting.value = false
   }
 }
 
@@ -2148,6 +2258,62 @@ html.dark .subject-card.is-selected {
   align-items: center;
   gap: 8px;
   flex-shrink: 0;
+}
+
+.concluded-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ink-muted);
+  background: var(--color-bg-secondary, rgba(17, 17, 15, 0.06));
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.concluded-badge.is-detail {
+  padding: 3px 9px;
+  font-size: 11.5px;
+}
+
+.course-end-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--accent-text-emphasis);
+  background: var(--color-primary-light);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.detail-conclude-btn {
+  height: 34px;
+  padding: 0 12px;
+  border-radius: 9px;
+  border: 1px solid var(--card-border-subtle);
+  background: var(--surface-card);
+  color: var(--ink-secondary);
+  font-size: 12.5px;
+  font-weight: 500;
+  font-family: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.detail-conclude-btn:hover:not(:disabled) {
+  border-color: rgba(107, 123, 92, 0.42);
+  color: var(--ink-primary);
+}
+
+.detail-conclude-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
 }
 
 .detail-icon-btn {

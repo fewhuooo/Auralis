@@ -1,10 +1,7 @@
+export { ReviewRepository } from './localCore.ts'
 export type {
-  LocalReviewCanonicalAnchor,
-  LocalReviewIntent,
-  LocalReviewPreparation,
-  LocalReviewRecord,
-  LocalReviewStateSummary,
-  ReviewKbResourceRow,
-  ReviewSubjectResourceRow,
+  LocalReviewIntentRecord,
+  ReviewEventRecord,
+  ReviewStateRecord,
+  ReviewSubjectSetting,
 } from './localCore.ts'
-export { parseLocalReviewIntentRow, ReviewRepository } from './localCore.ts'

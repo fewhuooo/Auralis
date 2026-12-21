@@ -257,12 +257,6 @@ function escapeSqlLike(pattern: string): string {
   return pattern.replace(/\\/g, '\\\\').replace(/%/g, '\\%').replace(/_/g, '\\_')
 }
 
-function isDueInstant(dueAt: string | null, nowMs: number): boolean {
-  if (!dueAt) return false
-  const parsed = Date.parse(dueAt)
-  return Number.isFinite(parsed) && parsed <= nowMs
-}
-
 function computeActiveRunningFocusSecondsFromJson(stateJson: string, nowMs: number): number {
   const parsed = safeParseObject(stateJson)
   if (parsed.phase !== 'focus' || !parsed.activeSession || typeof parsed.activeSession !== 'object') {
