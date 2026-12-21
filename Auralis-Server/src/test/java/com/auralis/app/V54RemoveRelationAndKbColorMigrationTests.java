@@ -65,7 +65,7 @@ class V54RemoveRelationAndKbColorMigrationTests {
         Flyway flyway = Flyway.configure().dataSource(dataSource).load();
         flyway.migrate();
 
-        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("54");
+        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("55");
         assertThat(jdbc.queryForObject(
                 "SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_NAME = 'RELATIONS'",
                 Integer.class)).isZero();

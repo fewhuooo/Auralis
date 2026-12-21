@@ -81,8 +81,10 @@ class OpenApiArtifactTests {
         assertThat(document.at("/paths/~1api~1focus-sessions/post/responses/200").isObject()).isTrue();
         assertThat(document.at("/components/schemas/FocusSessionCommand/required").toString())
                 .contains("durationSeconds");
-        assertThat(document.at("/paths/~1api~1reviews~1lifecycle~1changes/get/responses/200").isObject()).isTrue();
-        assertThat(document.at("/paths/~1api~1reviews~1lifecycle~1history/get/responses/200").isObject()).isTrue();
+        assertThat(document.at("/paths/~1api~1reviews~1records/post/responses/200").isObject()).isTrue();
+        assertThat(document.at("/paths/~1api~1reviews~1undo/post/responses/200").isObject()).isTrue();
+        assertThat(document.at("/paths/~1api~1reviews~1subjects~1{subjectId}~1settings/put/responses/200").isObject()).isTrue();
+        assertThat(document.at("/paths/~1api~1reviews~1changes/get/responses/200").isObject()).isTrue();
         assertThat(document.at("/paths/~1api~1sources~1{id}/get/responses/200").isObject()).isTrue();
         assertThat(document.at("/paths/~1api~1sources~1{id}~1reingest/post/responses/200").isObject()).isTrue();
         assertThat(document.at("/paths/~1api~1knowledge-blocks~1{id}/get/responses/200").isObject()).isTrue();
@@ -97,7 +99,14 @@ class OpenApiArtifactTests {
                 "/api/stats/overview", "/api/stats/weekly", "/api/stats/subjects/{subjectId}",
                 "/api/sync/snapshot",
                 "/api/subjects", "/api/tasks", "/api/notes", "/api/relations",
-                "/api/reviews/states", "/api/reviews/queue"}) {
+                "/api/reviews/states", "/api/reviews/queue",
+                "/api/reviews/lifecycle/learning-completions",
+                "/api/reviews/lifecycle/attempts",
+                "/api/reviews/lifecycle/attempts/{reviewId}/confirmations",
+                "/api/reviews/lifecycle/attempts/{reviewId}/corrections",
+                "/api/reviews/lifecycle/learning-reopens",
+                "/api/reviews/lifecycle/history",
+                "/api/reviews/lifecycle/changes"}) {
             assertThat(document.at("/paths/" + removedPath.replace("/", "~1")).isMissingNode())
                     .as("Removed route should not be exposed in OpenAPI: %s", removedPath)
                     .isTrue();
@@ -255,60 +264,44 @@ class OpenApiArtifactTests {
     }
 
     @Test
-    void documentsLifecycleVersionFieldsAsRequiredAndOnlyThreeRatings() throws Exception {
+    void documentsFsrsReviewRoutesAndSchemas() throws Exception {
         JsonNode document = openApiDocument();
 
-        JsonNode completion = document.at("/components/schemas/LearningCompletionRequest");
-        assertThat(completion.at("/required").toString())
-                .contains("knowledgeBlockVersion", "baseVersion", "contentHash");
-        assertThat(completion.at("/required").toString())
-                .doesNotContain("occurredAt", "expectedStateAbsent");
-        assertThat(completion.at("/properties/occurredAt/type").toString()).contains("string");
-        assertThat(allowsNull(completion.at("/properties/occurredAt"))).isTrue();
-        assertThat(allowsNull(completion.at("/properties/expectedStateAbsent"))).isTrue();
-        JsonNode attempt = document.at("/components/schemas/ReviewAttemptRequest");
-        assertThat(attempt.at("/required").toString())
-                .contains("knowledgeBlockVersion", "baseVersion", "contentHash");
-        assertThat(attempt.at("/required").toString())
-                .doesNotContain("occurredAt", "expectedStateAbsent");
-        assertThat(attempt.at("/properties/rating/enum").toString())
-                .isEqualTo("[\"GOOD\",\"HARD\",\"AGAIN\"]");
-        for (String schemaName : new String[]{"ReviewResolutionRequest", "LearningReopenRequest"}) {
-            JsonNode request = document.at("/components/schemas/" + schemaName);
-            assertThat(request.at("/required").toString()).doesNotContain("occurredAt", "expectedStateAbsent");
-            assertThat(request.at("/properties/occurredAt").isObject()).isTrue();
-            assertThat(request.at("/properties/expectedStateAbsent").isObject()).isTrue();
-        }
+        JsonNode recordReq = document.at("/components/schemas/RecordRequest");
+        assertThat(recordReq.at("/required").toString())
+                .contains("clientEventId", "knowledgeBlockId", "action", "contentHash");
+        assertThat(recordReq.at("/required").toString())
+                .doesNotContain("rating", "reviewedAt", "clientLocalDate", "durationSeconds");
+        assertThat(recordReq.at("/properties/rating/enum").toString())
+                .isEqualTo("[\"AGAIN\",\"HARD\",\"GOOD\",\"EASY\"]");
+        assertThat(recordReq.at("/properties/action/enum").toString())
+                .isEqualTo("[\"REVIEW\",\"ARCHIVE\",\"REOPEN\"]");
 
-        JsonNode effectiveReview = document.at("/components/schemas/EffectiveReview");
-        assertThat(effectiveReview.at("/properties/selectedRating/enum").toString())
-                .isEqualTo("[\"GOOD\",\"HARD\",\"AGAIN\"]");
-        assertThat(effectiveReview.at("/properties/effectiveRating/enum").toString())
-                .isEqualTo("[\"GOOD\",\"HARD\",\"AGAIN\"]");
-        assertThat(allowsNull(effectiveReview.at("/properties/effectiveRating"))).isTrue();
-        assertThat(allowsNull(effectiveReview.at("/properties/resolvedAt"))).isTrue();
-        assertThat(allowsNull(effectiveReview.at("/properties/resolution"))).isTrue();
-        JsonNode baseline = effectiveReview.at("/properties/schedulingBaseline");
-        assertThat(baseline.isObject()).isTrue();
-        assertThat(allowsNull(baseline)).isTrue();
-        JsonNode baselineSchema = document.at("/components/schemas/SchedulingBaseline");
-        assertThat(baselineSchema.at("/properties/stableSuccessCount/type").toString()).contains("integer");
-        assertThat(baselineSchema.at("/properties/stability/type").toString()).contains("number");
+        JsonNode stateView = document.at("/components/schemas/ReviewStateView");
+        assertThat(stateView.at("/properties/state/enum").toString())
+                .isEqualTo("[\"NEW\",\"LEARNING\",\"REVIEW\",\"ARCHIVED\"]");
+        assertThat(allowsNull(stateView.at("/properties/dueAt"))).isTrue();
+        assertThat(allowsNull(stateView.at("/properties/lastReviewedAt"))).isTrue();
+        assertThat(allowsNull(stateView.at("/properties/lastEventId"))).isTrue();
 
-        String lifecycleActions = "[\"LEARNING_COMPLETED\",\"REVIEW_SELECTED\",\"REVIEW_CONFIRMED\","
-                + "\"REVIEW_CORRECTED\",\"LEARNING_REOPENED\"]";
-        assertThat(document.at("/components/schemas/CommandResponse/properties/action/enum").toString())
-                .isEqualTo(lifecycleActions);
-        assertThat(document.at("/components/schemas/CommandHistory/properties/action/enum").toString())
-                .isEqualTo(lifecycleActions);
-        JsonNode resolution = effectiveReview.at("/properties/resolution");
-        assertThat(resolution.at("/enum").toString())
-                .isEqualTo("[\"AGAIN_SELECTED\",\"CONFIRMED\",\"CORRECTED_AGAIN\",\"SUPERSEDED\"]");
+        JsonNode settingReq = document.at("/components/schemas/SubjectSettingRequest");
+        assertThat(settingReq.at("/required").toString()).contains("concluded");
+        assertThat(allowsNull(settingReq.at("/properties/courseEndDate"))).isTrue();
 
-        JsonNode history = document.at("/components/schemas/LifecycleHistory");
-        assertThat(allowsNull(history.at("/properties/state"))).isTrue();
-        assertThat(history.at("/properties/protocolVersion/type").asText()).isEqualTo("integer");
-        assertThat(allowsNull(document.at("/components/schemas/ReviewStateView/properties/contentHash"))).isTrue();
+        JsonNode settingView = document.at("/components/schemas/SubjectSettingView");
+        assertThat(allowsNull(settingView.at("/properties/courseEndDate"))).isTrue();
+        assertThat(allowsNull(settingView.at("/properties/concludedAt"))).isTrue();
+
+        JsonNode changes = document.at("/components/schemas/ChangesResponse");
+        assertThat(changes.at("/properties/states/type").asText()).isEqualTo("array");
+        assertThat(changes.at("/properties/subjectSettings/type").asText()).isEqualTo("array");
+        assertThat(changes.at("/properties/events/type").asText()).isEqualTo("array");
+        assertThat(changes.at("/properties/nextSeq/type").asText()).isEqualTo("integer");
+        assertThat(changes.at("/properties/hasMore/type").asText()).isEqualTo("boolean");
+
+        assertThat(document.at("/components/schemas/LearningCompletionRequest").isMissingNode()).isTrue();
+        assertThat(document.at("/components/schemas/ReviewAttemptRequest").isMissingNode()).isTrue();
+        assertThat(document.at("/components/schemas/LifecycleHistory").isMissingNode()).isTrue();
     }
 
     @Test

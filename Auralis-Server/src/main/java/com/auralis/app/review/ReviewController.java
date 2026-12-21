@@ -8,6 +8,7 @@ import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -18,61 +19,40 @@ import java.util.UUID;
 @RestController
 @RequestMapping("/api/reviews")
 public class ReviewController {
-    private final ReviewLifecycleService lifecycleService;
 
-    public ReviewController(ReviewLifecycleService lifecycleService) {
-        this.lifecycleService = lifecycleService;
+    private final ReviewService reviewService;
+
+    public ReviewController(ReviewService reviewService) {
+        this.reviewService = reviewService;
     }
 
-    @PostMapping("/lifecycle/learning-completions")
-    public ReviewLifecycleDtos.CommandResponse learningCompletion(
+    @PostMapping("/records")
+    public ReviewDtos.RecordResponse record(
             @AuthenticationPrincipal AuthenticatedUser user,
-            @Valid @RequestBody ReviewLifecycleDtos.LearningCompletionRequest request) {
-        return lifecycleService.completeLearning(user.userId(), request);
+            @Valid @RequestBody ReviewDtos.RecordRequest request) {
+        return reviewService.recordReview(user.userId(), request);
     }
 
-    @PostMapping("/lifecycle/attempts")
-    public ReviewLifecycleDtos.CommandResponse reviewAttempt(
+    @PostMapping("/undo")
+    public ReviewDtos.UndoResponse undo(
             @AuthenticationPrincipal AuthenticatedUser user,
-            @Valid @RequestBody ReviewLifecycleDtos.ReviewAttemptRequest request) {
-        return lifecycleService.startAttempt(user.userId(), request);
+            @Valid @RequestBody ReviewDtos.UndoRequest request) {
+        return reviewService.undoReview(user.userId(), request);
     }
 
-    @PostMapping("/lifecycle/attempts/{reviewId}/confirmations")
-    public ReviewLifecycleDtos.CommandResponse confirmReview(
+    @PutMapping("/subjects/{subjectId}/settings")
+    public ReviewDtos.SubjectSettingView updateSubjectSettings(
             @AuthenticationPrincipal AuthenticatedUser user,
-            @PathVariable UUID reviewId,
-            @Valid @RequestBody ReviewLifecycleDtos.ReviewResolutionRequest request) {
-        return lifecycleService.confirm(user.userId(), reviewId, request);
+            @PathVariable UUID subjectId,
+            @Valid @RequestBody ReviewDtos.SubjectSettingRequest request) {
+        return reviewService.updateSubjectSettings(user.userId(), subjectId, request);
     }
 
-    @PostMapping("/lifecycle/attempts/{reviewId}/corrections")
-    public ReviewLifecycleDtos.CommandResponse correctReview(
-            @AuthenticationPrincipal AuthenticatedUser user,
-            @PathVariable UUID reviewId,
-            @Valid @RequestBody ReviewLifecycleDtos.ReviewResolutionRequest request) {
-        return lifecycleService.correctAgain(user.userId(), reviewId, request);
-    }
-
-    @PostMapping("/lifecycle/learning-reopens")
-    public ReviewLifecycleDtos.CommandResponse learningReopen(
-            @AuthenticationPrincipal AuthenticatedUser user,
-            @Valid @RequestBody ReviewLifecycleDtos.LearningReopenRequest request) {
-        return lifecycleService.reopenLearning(user.userId(), request);
-    }
-
-    @GetMapping("/lifecycle/history")
-    public ReviewLifecycleDtos.LifecycleHistory lifecycleHistory(
-            @AuthenticationPrincipal AuthenticatedUser user,
-            @RequestParam UUID knowledgeBlockId) {
-        return lifecycleService.history(user.userId(), knowledgeBlockId);
-    }
-
-    @GetMapping("/lifecycle/changes")
-    public ReviewLifecycleDtos.LifecycleChangesResponse lifecycleChanges(
+    @GetMapping("/changes")
+    public ReviewDtos.ChangesResponse changes(
             @AuthenticationPrincipal AuthenticatedUser user,
             @RequestParam(defaultValue = "0") @Min(0) long afterSeq,
-            @RequestParam(defaultValue = "50") @Min(1) @Max(100) int limit) {
-        return lifecycleService.changes(user.userId(), afterSeq, limit);
+            @RequestParam(defaultValue = "100") @Min(1) @Max(200) int limit) {
+        return reviewService.changes(user.userId(), afterSeq, limit);
     }
 }

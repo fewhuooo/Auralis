@@ -20,7 +20,7 @@ class ReviewControllerTests {
     private RequestMappingHandlerMapping handlerMapping;
 
     @Test
-    void deprecatedReviewRoutesAreNotMapped() {
+    void deprecatedReviewRoutesAreNotMappedAndFsrsRoutesAreExposed() {
         var routePatterns = handlerMapping.getHandlerMethods().keySet().stream()
                 .flatMap(mapping -> mapping.getPatternValues().stream())
                 .collect(Collectors.toSet());
@@ -30,9 +30,18 @@ class ReviewControllerTests {
                 "/api/reviews/events",
                 "/api/reviews/history",
                 "/api/reviews/states",
-                "/api/reviews/queue");
-        assertThat(routePatterns).contains(
+                "/api/reviews/queue",
+                "/api/reviews/lifecycle/learning-completions",
+                "/api/reviews/lifecycle/attempts",
+                "/api/reviews/lifecycle/attempts/{reviewId}/confirmations",
+                "/api/reviews/lifecycle/attempts/{reviewId}/corrections",
+                "/api/reviews/lifecycle/learning-reopens",
                 "/api/reviews/lifecycle/history",
                 "/api/reviews/lifecycle/changes");
+        assertThat(routePatterns).contains(
+                "/api/reviews/records",
+                "/api/reviews/undo",
+                "/api/reviews/subjects/{subjectId}/settings",
+                "/api/reviews/changes");
     }
 }

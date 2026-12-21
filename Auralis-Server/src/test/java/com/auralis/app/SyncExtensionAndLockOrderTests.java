@@ -15,9 +15,11 @@ import com.auralis.app.note.NoteView;
 import com.auralis.app.realtime.RealtimeEventPublisher;
 import com.auralis.app.realtime.RealtimeEventType;
 import com.auralis.app.realtime.RealtimeEventView;
-import com.auralis.app.review.ReviewLifecycleDtos;
-import com.auralis.app.review.ReviewLifecycleRating;
-import com.auralis.app.review.ReviewLifecycleService;
+import com.auralis.app.review.ReviewAction;
+import com.auralis.app.review.ReviewCardState;
+import com.auralis.app.review.ReviewDtos;
+import com.auralis.app.review.ReviewRating;
+import com.auralis.app.review.ReviewService;
 import com.auralis.app.shared.error.DomainException;
 import com.auralis.app.source.AssetUploadStatus;
 import com.auralis.app.source.SourceCommand;
@@ -82,7 +84,7 @@ class SyncExtensionAndLockOrderTests {
     @Autowired private KnowledgeBlockService knowledgeBlockService;
     @Autowired private TaskService taskService;
     @Autowired private NoteService noteService;
-    @Autowired private ReviewLifecycleService reviewLifecycleService;
+    @Autowired private ReviewService reviewService;
     @Autowired private RealtimeEventPublisher realtimeEventPublisher;
 
     @Test
@@ -291,7 +293,7 @@ class SyncExtensionAndLockOrderTests {
     }
 
     @Test
-    void reviewLifecycleChangesBatchHistoryPaginateAndIncludeSoftDeletedBlocks() throws Exception {
+    void reviewChangesPaginateAndIncludeSoftDeletedBlocks() throws Exception {
         Owner owner = registerOwner("review-changes-owner");
         Owner otherOwner = registerOwner("review-changes-other");
 
@@ -314,20 +316,16 @@ class SyncExtensionAndLockOrderTests {
         String hash3 = KnowledgeBlockContentHash.sha256(block3.content());
         String otherHash = KnowledgeBlockContentHash.sha256(otherBlock.content());
 
-        var learn1 = reviewLifecycleService.completeLearning(owner.userId(), new ReviewLifecycleDtos.LearningCompletionRequest(
-                UUID.randomUUID(), block1.id(), block1.version(), 0L, hash1, null, baseTime, true));
-        UUID reviewId1 = UUID.randomUUID();
-        var attempt1 = reviewLifecycleService.startAttempt(owner.userId(), new ReviewLifecycleDtos.ReviewAttemptRequest(
-                UUID.randomUUID(), block1.id(), block1.version(), learn1.state().version(), hash1,
-                reviewId1, ReviewLifecycleRating.GOOD, 25, baseTime.plusSeconds(5), false));
-        var learn2 = reviewLifecycleService.completeLearning(owner.userId(), new ReviewLifecycleDtos.LearningCompletionRequest(
-                UUID.randomUUID(), block2.id(), block2.version(), 0L, hash2, null, baseTime.plusSeconds(10), true));
-        reviewLifecycleService.completeLearning(owner.userId(), new ReviewLifecycleDtos.LearningCompletionRequest(
-                UUID.randomUUID(), block3.id(), block3.version(), 0L, hash3, null, baseTime.plusSeconds(15), true));
-        reviewLifecycleService.completeLearning(otherOwner.userId(), new ReviewLifecycleDtos.LearningCompletionRequest(
-                UUID.randomUUID(), otherBlock.id(), otherBlock.version(), 0L, otherHash, null, baseTime, true));
+        reviewService.recordReview(owner.userId(), new ReviewDtos.RecordRequest(
+                UUID.randomUUID(), block1.id(), ReviewAction.REVIEW, ReviewRating.GOOD, baseTime, null, 10, hash1));
+        reviewService.recordReview(owner.userId(), new ReviewDtos.RecordRequest(
+                UUID.randomUUID(), block2.id(), ReviewAction.REVIEW, ReviewRating.HARD, baseTime.plusSeconds(10), null, 10, hash2));
+        reviewService.recordReview(owner.userId(), new ReviewDtos.RecordRequest(
+                UUID.randomUUID(), block3.id(), ReviewAction.REVIEW, ReviewRating.EASY, baseTime.plusSeconds(15), null, 10, hash3));
+        reviewService.recordReview(otherOwner.userId(), new ReviewDtos.RecordRequest(
+                UUID.randomUUID(), otherBlock.id(), ReviewAction.REVIEW, ReviewRating.GOOD, baseTime, null, 5, otherHash));
 
-        // Update block2 content -> triggers onContentChanged & advances sync_seq after block3.
+        // Update block2 content -> resets state to NEW & advances sync_seq.
         KnowledgeBlockView updatedBlock2 = knowledgeBlockService.update(owner.userId(), block2.id(), block2.version(),
                 new KnowledgeBlockCommand(subject1.id(), null, "KB 2", "Body 2 revised"));
 
@@ -335,60 +333,50 @@ class SyncExtensionAndLockOrderTests {
         knowledgeBlockService.delete(owner.userId(), block1.id(), block1.version());
         subjectService.delete(owner.userId(), subject2.id(), subject2.version());
 
-        // Confirm attempt1 is on deleted block1 via pre-delete sequence; changes endpoint still returns block1, block3, block2.
-        String page1Raw = mockMvc.perform(get("/api/reviews/lifecycle/changes")
+        String page1Raw = mockMvc.perform(get("/api/reviews/changes")
                         .header(HttpHeaders.AUTHORIZATION, owner.authorization())
                         .param("afterSeq", "0")
-                        .param("limit", "2"))
+                        .param("limit", "3"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.items.length()").value(2))
                 .andExpect(jsonPath("$.hasMore").value(true))
                 .andReturn().getResponse().getContentAsString();
         JsonNode page1 = objectMapper.readTree(page1Raw);
         long nextSeq = page1.path("nextSeq").asLong();
         assertThat(nextSeq).isGreaterThan(0L);
 
-        String page2Raw = mockMvc.perform(get("/api/reviews/lifecycle/changes")
+        String page2Raw = mockMvc.perform(get("/api/reviews/changes")
                         .header(HttpHeaders.AUTHORIZATION, owner.authorization())
                         .param("afterSeq", Long.toString(nextSeq))
-                        .param("limit", "10"))
+                        .param("limit", "50"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.items.length()").value(1))
                 .andExpect(jsonPath("$.hasMore").value(false))
                 .andReturn().getResponse().getContentAsString();
         JsonNode page2 = objectMapper.readTree(page2Raw);
 
-        List<JsonNode> allItems = new ArrayList<>();
-        page1.path("items").forEach(allItems::add);
-        page2.path("items").forEach(allItems::add);
+        List<JsonNode> allStates = new ArrayList<>();
+        page1.path("states").forEach(allStates::add);
+        page2.path("states").forEach(allStates::add);
 
-        assertThat(allItems)
-                .extracting(item -> item.path("history").path("knowledgeBlockId").asText())
+        assertThat(allStates)
+                .extracting(item -> item.path("knowledgeBlockId").asText())
                 .containsExactly(block1.id().toString(), block3.id().toString(), updatedBlock2.id().toString());
-        assertThat(allItems.get(0).path("history").path("commands").size()).isEqualTo(2);
-        assertThat(allItems.get(0).path("history").path("effectiveReviews").size()).isEqualTo(1);
-        assertThat(allItems.get(0).path("history").path("knowledgeBlockVersion").asLong())
-                .isEqualTo(block1.version() + 1L);
-        assertThat(allItems.get(0).path("history").path("state").path("pendingReviewId").asText())
-                .isEqualTo(attempt1.state().pendingReviewId().toString());
-        assertThat(allItems.get(1).path("history").path("knowledgeBlockVersion").asLong())
-                .isEqualTo(block3.version() + 1L);
-        assertThat(allItems.get(2).path("history").path("state").path("needsLearning").asBoolean()).isTrue();
-        assertThat(allItems.get(2).path("history").path("knowledgeBlockVersion").asLong())
-                .isEqualTo(updatedBlock2.version());
+        assertThat(allStates.get(0).path("knowledgeBlockVersion").asLong()).isEqualTo(block1.version() + 1L);
+        assertThat(allStates.get(1).path("knowledgeBlockVersion").asLong()).isEqualTo(block3.version() + 1L);
+        assertThat(allStates.get(2).path("state").asText()).isEqualTo(ReviewCardState.NEW.name());
+        assertThat(allStates.get(2).path("knowledgeBlockVersion").asLong()).isEqualTo(updatedBlock2.version());
 
         // Cross-user isolation: otherOwner only sees their own 1 block.
-        mockMvc.perform(get("/api/reviews/lifecycle/changes")
+        mockMvc.perform(get("/api/reviews/changes")
                         .header(HttpHeaders.AUTHORIZATION, otherOwner.authorization())
                         .param("afterSeq", "0")
-                        .param("limit", "10"))
+                        .param("limit", "50"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.items.length()").value(1))
-                .andExpect(jsonPath("$.items[0].history.knowledgeBlockId").value(otherBlock.id().toString()));
+                .andExpect(jsonPath("$.states.length()").value(1))
+                .andExpect(jsonPath("$.states[0].knowledgeBlockId").value(otherBlock.id().toString()));
     }
 
     @Test
-    void concurrentContentUpdatesAndReviewLifecycleMutationsRespectGlobalLockDagWithoutDeadlocks() throws Exception {
+    void concurrentContentUpdatesAndReviewMutationsRespectGlobalLockDagWithoutDeadlocks() throws Exception {
         Owner owner = registerOwner("lock-dag-owner");
         SubjectView subject = subjectService.create(owner.userId(), new SubjectCommand("DAG Subject", null, null, "001"));
         List<UUID> blockIds = new ArrayList<>();
@@ -396,9 +384,9 @@ class SyncExtensionAndLockOrderTests {
             KnowledgeBlockView created = knowledgeBlockService.create(owner.userId(),
                     new KnowledgeBlockCommand(subject.id(), null, "KB " + index, "Initial body " + index));
             String hash = KnowledgeBlockContentHash.sha256(created.content());
-            reviewLifecycleService.completeLearning(owner.userId(), new ReviewLifecycleDtos.LearningCompletionRequest(
-                    UUID.randomUUID(), created.id(), created.version(), 0L, hash, null,
-                    Instant.now().minusSeconds(60), true));
+            reviewService.recordReview(owner.userId(), new ReviewDtos.RecordRequest(
+                    UUID.randomUUID(), created.id(), ReviewAction.REVIEW, ReviewRating.GOOD,
+                    Instant.now().minusSeconds(60), null, 5, hash));
             blockIds.add(created.id());
         }
 
@@ -426,24 +414,12 @@ class SyncExtensionAndLockOrderTests {
                                 }
                             } else {
                                 String hash = KnowledgeBlockContentHash.sha256(latest.content());
-                                var hist = reviewLifecycleService.history(owner.userId(), blockId);
-                                long baseVersion = hist.state() == null ? 0L : hist.state().version();
-                                boolean stateAbsent = hist.state() == null;
                                 try {
-                                    if (stateAbsent || hist.state().needsLearning()) {
-                                        reviewLifecycleService.completeLearning(owner.userId(),
-                                                new ReviewLifecycleDtos.LearningCompletionRequest(
-                                                        UUID.randomUUID(), blockId, latest.version(), baseVersion, hash,
-                                                        null, Instant.now(), stateAbsent));
-                                    } else {
-                                        reviewLifecycleService.startAttempt(owner.userId(),
-                                                new ReviewLifecycleDtos.ReviewAttemptRequest(
-                                                        UUID.randomUUID(), blockId, latest.version(), baseVersion, hash,
-                                                        UUID.randomUUID(), ReviewLifecycleRating.AGAIN, 10,
-                                                        Instant.now(), false));
-                                    }
+                                    reviewService.recordReview(owner.userId(), new ReviewDtos.RecordRequest(
+                                            UUID.randomUUID(), blockId, ReviewAction.REVIEW, ReviewRating.AGAIN,
+                                            Instant.now(), null, 5, hash));
                                 } catch (DomainException expectedConflict) {
-                                    // Expected optimistic/causal conflict under concurrent edits.
+                                    // Expected content-hash conflict under concurrent edits.
                                 }
                             }
                         }
@@ -461,12 +437,12 @@ class SyncExtensionAndLockOrderTests {
             }
         }
 
-        var page = reviewLifecycleService.changes(owner.userId(), 0L, 50);
+        var page = reviewService.changes(owner.userId(), 0L, 200);
         Set<Long> seenSeqs = new HashSet<>();
-        for (var item : page.items()) {
-            assertThat(seenSeqs.add(item.seq())).isTrue();
+        for (var item : page.states()) {
+            assertThat(seenSeqs.add(item.syncSeq())).isTrue();
         }
-        assertThat(page.items().size()).isEqualTo(blockIds.size());
+        assertThat(page.states().size()).isEqualTo(blockIds.size());
     }
 
     @Test
@@ -477,8 +453,8 @@ class SyncExtensionAndLockOrderTests {
         for (var req : List.of(
                 get("/api/focus-sessions").param("afterSeq", "-1"),
                 get("/api/focus-sessions").param("limit", "501"),
-                get("/api/reviews/lifecycle/changes").param("afterSeq", "-1"),
-                get("/api/reviews/lifecycle/changes").param("limit", "101"),
+                get("/api/reviews/changes").param("afterSeq", "-1"),
+                get("/api/reviews/changes").param("limit", "201"),
                 get("/api/sync/snapshot/pages"),
                 get("/api/sync/snapshot/pages").param("resourceType", "UNKNOWN_TYPE"),
                 get("/api/sync/snapshot/pages").param("resourceType", "TASK").param("limit", "501"))) {

@@ -9,9 +9,11 @@ import com.auralis.app.identity.IdentityService;
 import com.auralis.app.knowledge.KnowledgeBlockCommand;
 import com.auralis.app.knowledge.KnowledgeBlockContentHash;
 import com.auralis.app.knowledge.KnowledgeBlockService;
-import com.auralis.app.review.ReviewLifecycleDtos;
-import com.auralis.app.review.ReviewLifecycleRating;
-import com.auralis.app.review.ReviewLifecycleService;
+import com.auralis.app.review.ReviewAction;
+import com.auralis.app.review.ReviewCardState;
+import com.auralis.app.review.ReviewDtos;
+import com.auralis.app.review.ReviewRating;
+import com.auralis.app.review.ReviewService;
 import com.auralis.app.subject.SubjectCommand;
 import com.auralis.app.subject.SubjectService;
 import org.junit.jupiter.api.BeforeEach;
@@ -66,7 +68,7 @@ class PcAcceptancePostgresIntegrationTests {
     @Autowired IdentityService identity;
     @Autowired SubjectService subjects;
     @Autowired KnowledgeBlockService blocks;
-    @Autowired ReviewLifecycleService review;
+    @Autowired ReviewService review;
     @Autowired AiUsageGuard guard;
 
     @BeforeEach
@@ -78,47 +80,52 @@ class PcAcceptancePostgresIntegrationTests {
     }
 
     @Test
-    void everyFrozenReviewStateMatchesHistoryFromIndependentTransactionsAndReplayStaysExact() {
+    void everyFrozenReviewStateMatchesChangesFromIndependentTransactionsAndReplayStaysExact() {
         UUID user = user();
         UUID subject = subjects.create(user, new SubjectCommand("Review precision", null, null, "001")).id();
         var block = blocks.create(user, new KnowledgeBlockCommand(subject, null, "Precision", "body"));
         String hash = KnowledgeBlockContentHash.sha256(block.content());
-        var firstRequest = new ReviewLifecycleDtos.LearningCompletionRequest(UUID.randomUUID(), block.id(),
-                block.version(), 0L, hash, null, null, true);
-        var first = review.completeLearning(user, firstRequest);
-        assertState(user, block.id(), first);
-        String frozen = jdbc.queryForObject("select response_payload from review_lifecycle_commands "
-                + "where user_id=? and client_command_id=?", String.class, user, firstRequest.clientCommandId());
-        assertThat(review.completeLearning(user, firstRequest)).isEqualTo(first);
+        var firstRequest = new ReviewDtos.RecordRequest(
+                UUID.randomUUID(), block.id(), ReviewAction.REVIEW, ReviewRating.GOOD, null, null, 10, hash);
+        var first = review.recordReview(user, firstRequest);
+        assertState(user, block.id(), first.state());
+        String frozen = jdbc.queryForObject("select response_payload from review_events "
+                + "where user_id=? and client_event_id=?", String.class, user, firstRequest.clientEventId());
+        assertThat(review.recordReview(user, firstRequest)).isEqualTo(first);
 
-        UUID reviewId = UUID.randomUUID();
-        var selected = review.startAttempt(user, new ReviewLifecycleDtos.ReviewAttemptRequest(UUID.randomUUID(),
-                block.id(), block.version(), first.state().version(), hash, reviewId,
-                ReviewLifecycleRating.GOOD, 10, null, false));
-        assertState(user, block.id(), selected);
-        var confirmed = review.confirm(user, reviewId, new ReviewLifecycleDtos.ReviewResolutionRequest(
-                UUID.randomUUID(), block.id(), block.version(), selected.state().version(), hash, null, false));
-        assertState(user, block.id(), confirmed);
-        var corrected = review.correctAgain(user, reviewId, new ReviewLifecycleDtos.ReviewResolutionRequest(
-                UUID.randomUUID(), block.id(), block.version(), confirmed.state().version(), hash, null, false));
-        assertState(user, block.id(), corrected);
-        var learnedAgain = review.completeLearning(user, new ReviewLifecycleDtos.LearningCompletionRequest(
-                UUID.randomUUID(), block.id(), block.version(), corrected.state().version(), hash, reviewId, null, false));
-        assertState(user, block.id(), learnedAgain);
-        var reopened = review.reopenLearning(user, new ReviewLifecycleDtos.LearningReopenRequest(
-                UUID.randomUUID(), block.id(), block.version(), learnedAgain.state().version(), hash, null, null, false));
-        assertState(user, block.id(), reopened);
-        assertThat(review.completeLearning(user, firstRequest)).isEqualTo(first);
-        assertThat(jdbc.queryForObject("select response_payload from review_lifecycle_commands "
-                + "where user_id=? and client_command_id=?", String.class, user, firstRequest.clientCommandId()))
+        var secondRequest = new ReviewDtos.RecordRequest(
+                UUID.randomUUID(), block.id(), ReviewAction.REVIEW, ReviewRating.EASY, null, null, 8, hash);
+        var second = review.recordReview(user, secondRequest);
+        assertState(user, block.id(), second.state());
+
+        var undone = review.undoReview(user, new ReviewDtos.UndoRequest(
+                UUID.randomUUID(), block.id(), secondRequest.clientEventId()));
+        assertState(user, block.id(), undone.state());
+        assertThat(undone.state().state()).isEqualTo(ReviewCardState.REVIEW);
+        assertThat(undone.state().reps()).isEqualTo(1);
+
+        var archived = review.recordReview(user, new ReviewDtos.RecordRequest(
+                UUID.randomUUID(), block.id(), ReviewAction.ARCHIVE, null, null, null, 2, hash));
+        assertState(user, block.id(), archived.state());
+        var reopened = review.recordReview(user, new ReviewDtos.RecordRequest(
+                UUID.randomUUID(), block.id(), ReviewAction.REOPEN, null, null, null, 2, hash));
+        assertState(user, block.id(), reopened.state());
+
+        assertThat(review.recordReview(user, firstRequest)).isEqualTo(first);
+        assertThat(jdbc.queryForObject("select response_payload from review_events "
+                + "where user_id=? and client_event_id=?", String.class, user, firstRequest.clientEventId()))
                 .isEqualTo(frozen);
     }
 
-    private void assertState(UUID user, UUID block, ReviewLifecycleDtos.CommandResponse receipt) {
-        // The test has no outer transaction, so history cannot reuse the write's persistence context.
-        assertThat(review.history(user, block).state()).isEqualTo(receipt.state());
-        assertThat(receipt.state().createdAt().getNano() % 1_000).isZero();
-        assertThat(receipt.state().updatedAt().getNano() % 1_000).isZero();
+    private void assertState(UUID user, UUID block, com.auralis.app.review.ReviewStateView expected) {
+        // The test has no outer transaction, so changes() cannot reuse the write's persistence context.
+        var latest = review.changes(user, 0L, 200).states().stream()
+                .filter(item -> item.knowledgeBlockId().equals(block))
+                .findFirst()
+                .orElseThrow();
+        assertThat(latest).isEqualTo(expected);
+        assertThat(expected.createdAt().getNano() % 1_000).isZero();
+        assertThat(expected.updatedAt().getNano() % 1_000).isZero();
     }
 
     @Test

@@ -3,10 +3,11 @@ package com.auralis.app;
 import com.auralis.app.identity.IdentityService;
 import com.auralis.app.subject.SubjectLockCoordinator;
 import com.auralis.app.knowledge.KnowledgeBlockContentHash;
-import com.auralis.app.review.ReviewLifecycleDtos;
-import com.auralis.app.review.ReviewLifecycleService;
-import com.auralis.app.review.internal.persistence.ReviewParameterSetEntity;
-import com.auralis.app.review.internal.persistence.ReviewParameterSetRepository;
+import com.auralis.app.review.ReviewAction;
+import com.auralis.app.review.ReviewCardState;
+import com.auralis.app.review.ReviewDtos;
+import com.auralis.app.review.ReviewRating;
+import com.auralis.app.review.ReviewService;
 import com.auralis.app.shared.error.DomainException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
@@ -19,16 +20,12 @@ import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
-import org.flywaydb.core.Flyway;
-import org.flywaydb.core.api.MigrationVersion;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.utility.DockerImageName;
 
 import java.util.List;
-import java.util.ArrayList;
-import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -70,8 +67,7 @@ class SubjectLockCoordinatorPostgresIntegrationTests {
     @Autowired private JdbcTemplate jdbcTemplate;
     @Autowired private IdentityService identityService;
     @Autowired private PlatformTransactionManager transactionManager;
-    @Autowired private ReviewLifecycleService reviewLifecycleService;
-    @MockitoSpyBean private ReviewParameterSetRepository reviewParameterSetRepository;
+    @Autowired private ReviewService reviewService;
     @MockitoSpyBean private SubjectLockCoordinator coordinator;
 
     @Test
@@ -115,17 +111,17 @@ class SubjectLockCoordinatorPostgresIntegrationTests {
     }
 
     @Test
-    void concurrentFirstLearningCompletionsSerializeOnPostgresAfterV29Migration() throws Exception {
+    void concurrentFirstReviewsSerializeOnPostgres() throws Exception {
         UUID userId = UUID.randomUUID();
         UUID subjectId = UUID.randomUUID();
         UUID blockId = UUID.randomUUID();
-        String content = "PostgreSQL lifecycle lock body";
+        String content = "PostgreSQL FSRS lock body";
         String contentHash = KnowledgeBlockContentHash.sha256(content);
         insertUser(userId);
-        insertSubject(userId, subjectId, "Lifecycle first learning subject");
+        insertSubject(userId, subjectId, "FSRS first review subject");
         jdbcTemplate.update("insert into knowledge_blocks (id, user_id, subject_id, title, content) "
                         + "values (?, ?, ?, ?, ?)",
-                blockId, userId, subjectId, "Lifecycle first learning block", content);
+                blockId, userId, subjectId, "FSRS first review block", content);
         assertThat(jdbcTemplate.queryForObject(
                 "select count(*) from review_states where user_id = ? and knowledge_block_id = ?",
                 Long.class, userId, blockId)).isZero();
@@ -135,14 +131,13 @@ class SubjectLockCoordinatorPostgresIntegrationTests {
         CountDownLatch releaseFirst = new CountDownLatch(1);
         AtomicReference<Integer> firstBackendPid = new AtomicReference<>();
         AtomicReference<Integer> secondBackendPid = new AtomicReference<>();
-        AtomicReference<String> secondDomainCode = new AtomicReference<>();
         ExecutorService executor = Executors.newFixedThreadPool(2);
         try {
             TransactionTemplate template = new TransactionTemplate(transactionManager);
-            Future<ReviewLifecycleDtos.CommandResponse> first = executor.submit(() -> template.execute(status -> {
-                ReviewLifecycleDtos.CommandResponse response = reviewLifecycleService.completeLearning(userId,
-                        new ReviewLifecycleDtos.LearningCompletionRequest(UUID.randomUUID(), blockId,
-                                0L, 0L, contentHash, null, null, null));
+            Future<ReviewDtos.RecordResponse> first = executor.submit(() -> template.execute(status -> {
+                ReviewDtos.RecordResponse response = reviewService.recordReview(userId,
+                        new ReviewDtos.RecordRequest(UUID.randomUUID(), blockId, ReviewAction.REVIEW,
+                                ReviewRating.GOOD, null, null, 10, contentHash));
                 firstBackendPid.set(jdbcTemplate.queryForObject("select pg_backend_pid()", Integer.class));
                 firstCompletedAndHoldsParentLock.countDown();
                 await(releaseFirst);
@@ -150,59 +145,45 @@ class SubjectLockCoordinatorPostgresIntegrationTests {
             }));
 
             assertThat(firstCompletedAndHoldsParentLock.await(5, TimeUnit.SECONDS)).isTrue();
-            Future<String> second = executor.submit(() -> {
-                try {
-                    template.execute(status -> {
-                        secondBackendPid.set(jdbcTemplate.queryForObject("select pg_backend_pid()", Integer.class));
-                        secondWillAttempt.countDown();
-                        try {
-                            reviewLifecycleService.completeLearning(userId,
-                                    new ReviewLifecycleDtos.LearningCompletionRequest(UUID.randomUUID(), blockId,
-                                            0L, 0L, contentHash, null, null, null));
-                        } catch (DomainException exception) {
-                            secondDomainCode.set(exception.code());
-                            throw exception;
-                        }
-                        return null;
-                    });
-                    return "ACCEPTED";
-                } catch (RuntimeException exception) {
-                    if (secondDomainCode.get() != null) return secondDomainCode.get();
-                    throw exception;
-                }
-            });
+            Future<ReviewDtos.RecordResponse> second = executor.submit(() -> template.execute(status -> {
+                secondBackendPid.set(jdbcTemplate.queryForObject("select pg_backend_pid()", Integer.class));
+                secondWillAttempt.countDown();
+                return reviewService.recordReview(userId,
+                        new ReviewDtos.RecordRequest(UUID.randomUUID(), blockId, ReviewAction.REVIEW,
+                                ReviewRating.EASY, null, null, 8, contentHash));
+            }));
 
             assertThat(secondWillAttempt.await(5, TimeUnit.SECONDS)).isTrue();
             awaitPostgresLockWait(firstBackendPid.get(), secondBackendPid.get(), second);
-            assertThat(second.isDone()).as("second first-learning command must wait for the KB parent lock").isFalse();
+            assertThat(second.isDone()).as("second review command must wait for the KB parent lock").isFalse();
             releaseFirst.countDown();
-            ReviewLifecycleDtos.CommandResponse response = first.get(5, TimeUnit.SECONDS);
-            assertThat(response.action()).isEqualTo("LEARNING_COMPLETED");
-            assertThat(response.state()).isNotNull();
-            assertThat(second.get(5, TimeUnit.SECONDS)).isEqualTo("MUTATION_REJECTED");
+            ReviewDtos.RecordResponse firstRes = first.get(5, TimeUnit.SECONDS);
+            ReviewDtos.RecordResponse secondRes = second.get(5, TimeUnit.SECONDS);
+            assertThat(firstRes.state().reps()).isEqualTo(1);
+            assertThat(secondRes.state().reps()).isEqualTo(2);
+            assertThat(secondRes.state().state()).isEqualTo(ReviewCardState.REVIEW);
             assertThat(jdbcTemplate.queryForObject(
                     "select count(*) from review_states where user_id = ? and knowledge_block_id = ?",
                     Long.class, userId, blockId)).isEqualTo(1L);
             assertThat(jdbcTemplate.queryForObject(
-                    "select count(*) from review_lifecycle_commands where user_id = ? and knowledge_block_id = ? "
-                            + "and action = 'LEARNING_COMPLETED'",
-                    Long.class, userId, blockId)).isEqualTo(1L);
+                    "select count(*) from review_events where user_id = ? and knowledge_block_id = ?",
+                    Long.class, userId, blockId)).isEqualTo(2L);
         } finally {
             releaseFirst.countDown();
             executor.shutdownNow();
             assertThat(executor.awaitTermination(5, TimeUnit.SECONDS))
-                    .as("PostgreSQL lifecycle lock workers must terminate")
+                    .as("PostgreSQL review lock workers must terminate")
                     .isTrue();
         }
     }
 
     @Test
-    void lifecycleRejectsKnowledgeBlockMovedAfterInitialSubjectRead() throws Exception {
+    void recordReviewRejectsKnowledgeBlockMovedAfterInitialSubjectRead() throws Exception {
         UUID userId = UUID.randomUUID();
         UUID oldSubjectId = UUID.randomUUID();
         UUID newSubjectId = UUID.randomUUID();
         UUID blockId = UUID.randomUUID();
-        String content = "Lifecycle move-race content";
+        String content = "Review move-race content";
         String contentHash = KnowledgeBlockContentHash.sha256(content);
         insertUser(userId);
         insertSubject(userId, oldSubjectId, "Move-race old subject");
@@ -231,10 +212,9 @@ class SubjectLockCoordinatorPostgresIntegrationTests {
 
             DomainException failure = null;
             try {
-                // Version 1 represents a caller that already knows the move's next version.
-                reviewLifecycleService.completeLearning(userId,
-                        new ReviewLifecycleDtos.LearningCompletionRequest(UUID.randomUUID(), blockId,
-                                1L, 0L, contentHash, null, null, null));
+                reviewService.recordReview(userId,
+                        new ReviewDtos.RecordRequest(UUID.randomUUID(), blockId, ReviewAction.REVIEW,
+                                ReviewRating.GOOD, null, null, 5, contentHash));
             } catch (DomainException exception) {
                 failure = exception;
             }
@@ -244,7 +224,7 @@ class SubjectLockCoordinatorPostgresIntegrationTests {
                     "select count(*) from review_states where user_id = ? and knowledge_block_id = ?",
                     Long.class, userId, blockId)).isZero();
             assertThat(jdbcTemplate.queryForObject(
-                    "select count(*) from review_lifecycle_commands where user_id = ? and knowledge_block_id = ?",
+                    "select count(*) from review_events where user_id = ? and knowledge_block_id = ?",
                     Long.class, userId, blockId)).isZero();
             assertThat(failure).isNotNull();
             assertThat(failure.code()).isEqualTo("RESOURCE_VERSION_CONFLICT");
@@ -254,139 +234,6 @@ class SubjectLockCoordinatorPostgresIntegrationTests {
                     .as("KnowledgeBlock move worker must terminate")
                     .isTrue();
         }
-    }
-
-    @Test
-    void independentFirstLearningCommandsSharePreseededParameterSetOnPostgres() throws Exception {
-        UUID userId = UUID.randomUUID();
-        UUID firstSubjectId = UUID.randomUUID();
-        UUID secondSubjectId = UUID.randomUUID();
-        UUID firstBlockId = UUID.randomUUID();
-        UUID secondBlockId = UUID.randomUUID();
-        String firstContent = "First independent lifecycle block";
-        String secondContent = "Second independent lifecycle block";
-        insertUser(userId);
-        insertSubject(userId, firstSubjectId, "First independent subject");
-        insertSubject(userId, secondSubjectId, "Second independent subject");
-        jdbcTemplate.update("insert into knowledge_blocks (id, user_id, subject_id, title, content) "
-                        + "values (?, ?, ?, ?, ?)",
-                firstBlockId, userId, firstSubjectId, "First independent block", firstContent);
-        jdbcTemplate.update("insert into knowledge_blocks (id, user_id, subject_id, title, content) "
-                        + "values (?, ?, ?, ?, ?)",
-                secondBlockId, userId, secondSubjectId, "Second independent block", secondContent);
-
-        CountDownLatch bothParameterLookupsCompleted = new CountDownLatch(2);
-        CountDownLatch releaseParameterLookups = new CountDownLatch(1);
-        AtomicInteger parameterLookupCalls = new AtomicInteger();
-        AtomicInteger parameterLookupMisses = new AtomicInteger();
-        ExecutorService executor = Executors.newFixedThreadPool(2);
-        try {
-            doAnswer(invocation -> {
-                parameterLookupCalls.incrementAndGet();
-                String scheduler = invocation.getArgument(0);
-                int version = invocation.getArgument(1);
-                Optional<ReviewParameterSetEntity> result = jdbcTemplate.query(
-                        "select id, scheduler, version, parameters from review_parameter_sets "
-                                + "where scheduler = ? and version = ?",
-                        rs -> rs.next()
-                                ? Optional.of(new ReviewParameterSetEntity(UUID.fromString(rs.getString("id")),
-                                        rs.getString("scheduler"), rs.getInt("version"), rs.getString("parameters")))
-                                : Optional.empty(),
-                        scheduler, version);
-                if (result.isEmpty()) parameterLookupMisses.incrementAndGet();
-                bothParameterLookupsCompleted.countDown();
-                await(releaseParameterLookups);
-                return result;
-            }).when(reviewParameterSetRepository).findBySchedulerAndVersion("FSRS_LITE", 1);
-
-            Future<ReviewLifecycleDtos.CommandResponse> first = executor.submit(() ->
-                    reviewLifecycleService.completeLearning(userId,
-                            new ReviewLifecycleDtos.LearningCompletionRequest(UUID.randomUUID(), firstBlockId,
-                                    0L, 0L, KnowledgeBlockContentHash.sha256(firstContent), null, null, null)));
-            Future<ReviewLifecycleDtos.CommandResponse> second = executor.submit(() ->
-                    reviewLifecycleService.completeLearning(userId,
-                            new ReviewLifecycleDtos.LearningCompletionRequest(UUID.randomUUID(), secondBlockId,
-                                    0L, 0L, KnowledgeBlockContentHash.sha256(secondContent), null, null, null)));
-
-            boolean bothLookupsReachedBarrier = bothParameterLookupsCompleted.await(5, TimeUnit.SECONDS);
-            releaseParameterLookups.countDown();
-            List<ReviewLifecycleDtos.CommandResponse> responses = new ArrayList<>();
-            List<Throwable> failures = new ArrayList<>();
-            for (Future<ReviewLifecycleDtos.CommandResponse> request : List.of(first, second)) {
-                try {
-                    responses.add(request.get(10, TimeUnit.SECONDS));
-                } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException exception) {
-                    failures.add(exception instanceof java.util.concurrent.ExecutionException
-                            ? ((java.util.concurrent.ExecutionException) exception).getCause() : exception);
-                }
-            }
-
-            assertThat(bothLookupsReachedBarrier)
-                    .as("both requests should reach the parameter lookup; invocations=%s, misses=%s, failures=%s",
-                            parameterLookupCalls.get(), parameterLookupMisses.get(), failures)
-                    .isTrue();
-            assertThat(failures)
-                    .as("independent first-learning commands should not race default parameter creation; "
-                            + "empty lookups=%s", parameterLookupMisses.get())
-                    .isEmpty();
-            assertThat(responses).hasSize(2)
-                    .allSatisfy(response -> {
-                        assertThat(response.action()).isEqualTo("LEARNING_COMPLETED");
-                        assertThat(response.state()).isNotNull();
-                    });
-            assertThat(parameterLookupMisses).hasValue(0);
-            assertThat(jdbcTemplate.queryForObject(
-                    "select count(*) from review_parameter_sets where scheduler = 'FSRS_LITE' and version = 1",
-                    Long.class)).isEqualTo(1L);
-            assertLifecycleCompletionCounts(userId, firstBlockId, secondBlockId);
-        } finally {
-            releaseParameterLookups.countDown();
-            executor.shutdownNow();
-            assertThat(executor.awaitTermination(5, TimeUnit.SECONDS))
-                    .as("independent first-learning workers must terminate")
-                    .isTrue();
-        }
-    }
-
-    @Test
-    void reviewLifecycleMigrationPreservesExistingSchedulerParameters() {
-        String upgradeSchema = "lifecycle_upgrade_" + UUID.randomUUID().toString().replace("-", "").substring(0, 8);
-        String jdbcUrl = POSTGRES.getJdbcUrl();
-        String username = POSTGRES.getUsername();
-        String password = POSTGRES.getPassword();
-        Flyway.configure()
-                .dataSource(jdbcUrl, username, password)
-                .schemas(upgradeSchema, "public")
-                .defaultSchema(upgradeSchema)
-                .target(MigrationVersion.fromVersion("28"))
-                .load()
-                .migrate();
-
-        UUID existingParameterId = UUID.randomUUID();
-        String existingParameters = "{\"againMinutes\":7,\"hardFactor\":1.1,\"goodFactor\":1.8,\"easyFactor\":2.8}";
-        jdbcTemplate.update("insert into " + upgradeSchema
-                        + ".review_parameter_sets (id, scheduler, version, parameters) values (?, 'FSRS_LITE', 1, ?)",
-                existingParameterId, existingParameters);
-
-        Flyway.configure()
-                .dataSource(jdbcUrl, username, password)
-                .schemas(upgradeSchema, "public")
-                .defaultSchema(upgradeSchema)
-                .load()
-                .migrate();
-
-        assertThat(jdbcTemplate.queryForObject(
-                "select count(*) from " + upgradeSchema
-                        + ".review_parameter_sets where scheduler = 'FSRS_LITE' and version = 1",
-                Long.class)).isEqualTo(1L);
-        assertThat(jdbcTemplate.queryForObject(
-                "select id from " + upgradeSchema
-                        + ".review_parameter_sets where scheduler = 'FSRS_LITE' and version = 1",
-                UUID.class)).isEqualTo(existingParameterId);
-        assertThat(jdbcTemplate.queryForObject(
-                "select parameters from " + upgradeSchema
-                        + ".review_parameter_sets where scheduler = 'FSRS_LITE' and version = 1",
-                String.class)).isEqualTo(existingParameters);
     }
 
     @Test
@@ -415,11 +262,11 @@ class SubjectLockCoordinatorPostgresIntegrationTests {
         TransactionTemplate template = new TransactionTemplate(transactionManager);
         ExecutorService executor = Executors.newFixedThreadPool(2);
         try {
-            // Tx B acquires subject lock first, then waits before inserting into review_sync_high_water/review_* (FK FOR KEY SHARE on users).
             Future<Throwable> txB = executor.submit(() -> {
                 try {
-                    reviewLifecycleService.completeLearning(userId, new ReviewLifecycleDtos.LearningCompletionRequest(
-                            UUID.randomUUID(), blockId, 0L, 0L, contentHash, null, java.time.Instant.now(), true));
+                    reviewService.recordReview(userId, new ReviewDtos.RecordRequest(
+                            UUID.randomUUID(), blockId, ReviewAction.REVIEW, ReviewRating.GOOD,
+                            null, null, 5, contentHash));
                     return null;
                 } catch (Throwable error) {
                     return error;
@@ -428,7 +275,6 @@ class SubjectLockCoordinatorPostgresIntegrationTests {
 
             assertThat(txBHasSubjectLock.await(5, TimeUnit.SECONDS)).isTrue();
 
-            // Tx A holds FOR NO KEY UPDATE on users(userId) BEFORE releasing Tx B, then waits for subjects(subjectId).
             CountDownLatch txAHasUserLock = new CountDownLatch(1);
             Future<Throwable> txA = executor.submit(() -> {
                 try {
@@ -452,18 +298,6 @@ class SubjectLockCoordinatorPostgresIntegrationTests {
         } finally {
             releaseTxB.countDown();
             executor.shutdownNow();
-        }
-    }
-
-    private void assertLifecycleCompletionCounts(UUID userId, UUID firstBlockId, UUID secondBlockId) {
-        for (UUID blockId : List.of(firstBlockId, secondBlockId)) {
-            assertThat(jdbcTemplate.queryForObject(
-                    "select count(*) from review_states where user_id = ? and knowledge_block_id = ?",
-                    Long.class, userId, blockId)).isEqualTo(1L);
-            assertThat(jdbcTemplate.queryForObject(
-                    "select count(*) from review_lifecycle_commands where user_id = ? and knowledge_block_id = ? "
-                            + "and action = 'LEARNING_COMPLETED'",
-                    Long.class, userId, blockId)).isEqualTo(1L);
         }
     }
 

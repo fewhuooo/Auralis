@@ -266,7 +266,7 @@ class AccountDeletionCleanupPostgresIntegrationTests {
                 "select table_name from information_schema.columns "
                         + "where table_schema = ? and column_name = 'user_id' order by table_name",
                 String.class, TEST_SCHEMA);
-        assertThat(userIdTables.size()).isGreaterThanOrEqualTo(35);
+        assertThat(userIdTables.size()).isGreaterThanOrEqualTo(34);
         for (String table : userIdTables) {
             if ("account_deletion_jobs".equals(table)) {
                 continue;
@@ -379,19 +379,17 @@ class AccountDeletionCleanupPostgresIntegrationTests {
                         + "values (?, ?, ?, ?, 'FILE_AI', ?, 'note body', ?, ?)",
                 UUID.randomUUID(), userId, subjectId, sourceId, "Note " + marker, ts, ts);
 
-        UUID paramSetId = appJdbc.queryForObject("select id from review_parameter_sets limit 1", UUID.class);
-        appJdbc.update("insert into review_states (id, user_id, knowledge_block_id, parameter_set_id, due_at, sync_seq) "
-                        + "values (?, ?, ?, ?, ?, 1)",
-                UUID.randomUUID(), userId, blockId, paramSetId, ts);
-        appJdbc.update("insert into review_lifecycle_commands (id, user_id, knowledge_block_id, client_command_id, action, "
-                        + "occurred_at, knowledge_block_version, base_version, content_hash, request_payload, response_payload) "
-                        + "values (?, ?, ?, ?, 'LEARNING_COMPLETED', ?, 0, 0, ?, '{}', '{}')",
+        appJdbc.update("insert into review_subject_settings (subject_id, user_id, concluded, sync_seq) "
+                        + "values (?, ?, false, 1)",
+                subjectId, userId);
+        appJdbc.update("insert into review_states (id, user_id, knowledge_block_id, state, difficulty, stability, content_hash, sync_seq) "
+                        + "values (?, ?, ?, 'REVIEW', 5.0, 2.3, ?, 2)",
+                UUID.randomUUID(), userId, blockId, HASH_A);
+        appJdbc.update("insert into review_events (id, user_id, knowledge_block_id, client_event_id, action, rating, "
+                        + "reviewed_at, elapsed_days, scheduled_days, duration_seconds, content_hash, after_state_json, response_payload, sync_seq) "
+                        + "values (?, ?, ?, ?, 'REVIEW', 'GOOD', ?, 0.0, 2, 10, ?, '{}', '{}', 3)",
                 UUID.randomUUID(), userId, blockId, UUID.randomUUID(), ts, HASH_A);
-        appJdbc.update("insert into review_lifecycle_reviews (review_id, user_id, knowledge_block_id, selected_rating, "
-                        + "selected_at, duration_seconds, knowledge_block_version, content_hash, before_state) "
-                        + "values (?, ?, ?, 'GOOD', ?, 10, 0, ?, '{}')",
-                UUID.randomUUID(), userId, blockId, ts, HASH_A);
-        appJdbc.update("insert into review_sync_high_water (user_id, seq) values (?, 1)", userId);
+        appJdbc.update("insert into review_sync_high_water (user_id, seq) values (?, 3)", userId);
 
         appJdbc.update("insert into focus_sessions (id, user_id, user_seq, client_session_id, task_id, started_at, ended_at, duration_seconds, completed) "
                         + "values (?, ?, 1, ?, null, ?, ?, 60, true)",
