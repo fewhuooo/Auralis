@@ -1156,6 +1156,7 @@ import type { FileOverviewRecord, OverviewOperationHandle, OverviewRegenerationR
 import type { KnowledgeBlockModel, SourceFileModel } from '@/services/domainMappers'
 import { getSubjectIconComponent } from '@/utils/subjectIcon'
 import { hasOpenModals, hasVisibleExternalOverlay } from '@/components/modal/modalManager'
+import { uploadAndRegisterFileSource } from '@/composables/useFileRegistration'
 import { SUPPORTED_UPLOAD_EXTENSIONS, validateUploadFile } from '@/utils/filePreview'
 import { recordRecentFileVisit, recordRecentSubjectVisit } from '@/services/recentLearningTracker'
 
@@ -2584,47 +2585,35 @@ const handleRegisterFile = async (data: { file: File; name: string; subjectId: s
   const isCurrentUiScope = () => isComponentMounted && isCurrentAuthScope() && attemptGen === uploadAttemptGeneration
   if (!isCurrentUiScope()) return
 
-  const cleanupOrphan = async (assetId: string | null) => {
-    if (!assetId) return
-    const scope = userId && serverDeviceId ? { userId, serverDeviceId } : undefined
-    await assetStore.cleanupUnreferencedAsset?.(assetId, scope).catch(() => undefined)
-  }
-
-  let uploadedAssetId: string | null = null
+  const cleanupScope = userId && serverDeviceId ? { userId, serverDeviceId } : undefined
   droppedFile.value = currentFile
   isUploading.value = true
   uploadProgress.value = 0
   uploadStage.value = '准备上传'
 
   try {
-    const asset = await assetStore.upload(currentFile, (percent, stage) => {
-      if (!isCurrentUiScope()) return
-      uploadProgress.value = percent < 100 ? Math.round(percent * 0.7) : 70 // uploadProgress.value = percent
-      uploadStage.value = stage
+    const result = await uploadAndRegisterFileSource({
+      file: currentFile,
+      subjectId: targetSubjectId,
+      title: targetName,
+      assetStore,
+      sourceStore,
+      cleanupScope,
+      isScopeActive: isCurrentAuthScope,
+      awaitStaleCleanup: true,
+      onUploadProgress: (percent, stage) => {
+        if (!isCurrentUiScope()) return
+        uploadProgress.value = percent < 100 ? Math.round(percent * 0.7) : 70
+        uploadStage.value = stage
+      },
+      onBeforeCreateSource: () => {
+        if (!isCurrentUiScope()) return
+        uploadProgress.value = 75
+        uploadStage.value = '正在关联学科资料...'
+      },
     })
-    uploadedAssetId = asset.id
-    if (!isCurrentAuthScope()) {
-      await cleanupOrphan(uploadedAssetId)
-      return
-    }
-    if (isCurrentUiScope()) {
-      uploadProgress.value = 75
-      uploadStage.value = '正在关联学科资料...'
-    }
-    let newId: string
-    try {
-      newId = await sourceStore.createFileSource(
-        targetSubjectId,
-        targetName,
-        asset.id,
-        '[]',
-        asset.sizeBytes,
-      )
-    } catch (error) {
-      await cleanupOrphan(uploadedAssetId)
-      throw error
-    }
-    if (!isCurrentUiScope()) return
+    if (result.status === 'stale' || !isCurrentUiScope()) return
+    const newId = result.sourceId
 
     if (targetSubjectId === subjectId.value && !selectedFileId.value) {
       selectedFileId.value = newId

@@ -230,6 +230,11 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
     const { isSafeExternalHttpUrl } = await import('../src/utils/externalLink.ts')
     const { renderMarkdown } = await import('../src/utils/markdown.ts')
     const { dedupeActiveSubjectSources } = await import('../src/utils/statsMetrics.ts')
+    const {
+      isValidRegistrationTitle,
+      sanitizeRegistrationTitle,
+      uploadAndRegisterFileSource,
+    } = await import('../src/composables/useFileRegistration.ts')
     const { subscribeProjectionChange, publishProjectionChange } = await import('../src/services/localProjectionEvents.ts')
     const { t, locale } = await import('../src/i18n.ts')
 
@@ -500,6 +505,9 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
       'validateUploadFile',
       'renderMarkdown',
       'dedupeActiveSubjectSources',
+      'isValidRegistrationTitle',
+      'sanitizeRegistrationTitle',
+      'uploadAndRegisterFileSource',
       'getSubjectIconComponent',
       'window',
       'document',
@@ -631,6 +639,9 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
       validateUploadFile,
       renderMarkdown,
       dedupeActiveSubjectSources,
+      isValidRegistrationTitle,
+      sanitizeRegistrationTitle,
+      uploadAndRegisterFileSource,
       () => 'IconMock',
       mockWindow,
       mockDocument,

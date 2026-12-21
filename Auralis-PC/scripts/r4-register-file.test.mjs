@@ -5,19 +5,22 @@ import ts from 'typescript'
 import { parse } from '@vue/compiler-sfc'
 import { reactive, ref, watch } from 'vue'
 import { validateUploadFile } from '../src/utils/filePreview.ts'
+import { uploadAndRegisterFileSource } from '../src/composables/useFileRegistration.ts'
 
 const sourceSchedulingPolicy = import('../src/utils/sourceSchedulingPolicy.ts')
 
 test('subject file registration validates prerequisites and exposes upload state', async () => {
   const source = await readFile(new URL('../src/views/SubjectWorkspace/index.vue', import.meta.url), 'utf8')
   const sourceStore = await readFile(new URL('../src/store/useSourceStore.ts', import.meta.url), 'utf8')
+  const fileRegistration = await readFile(new URL('../src/composables/useFileRegistration.ts', import.meta.url), 'utf8')
 
   assert.match(source, /const isUploading = ref\(false\)/)
   assert.match(source, /isUploading\.value = true/)
   assert.match(source, /finally\s*\{[\s\S]*?isUploading\.value = false/)
-  assert.match(source, /const asset = await assetStore\.upload\(currentFile, \(percent, stage\) =>/)
-  assert.match(source, /uploadProgress\.value = percent/)
-  assert.match(source, /await sourceStore\.createFileSource\(\s*targetSubjectId,\s*targetName,\s*asset\.id,\s*'\[\]',\s*asset\.sizeBytes,\s*\)/)
+  assert.match(source, /await uploadAndRegisterFileSource\(/)
+  assert.match(source, /percent < 100 \? Math\.round\(percent \* 0\.7\) : 70/)
+  assert.match(fileRegistration, /const asset = await params\.assetStore\.upload\(params\.file, params\.onUploadProgress\)/)
+  assert.match(fileRegistration, /await params\.sourceStore\.createFileSource\(\s*params\.subjectId,\s*params\.title,\s*asset\.id,\s*'\[\]',\s*asset\.sizeBytes,\s*\)/)
   assert.match(sourceStore, /async function createFileSource\([\s\S]*assetSizeBytes\?: number,?\s*\)/)
   assert.match(sourceStore, /assetSizeBytes: normalizedAssetSizeBytes/)
   assert.match(sourceStore, /function scheduleSync\(\): void/)
@@ -151,6 +154,7 @@ test('SubjectWorkspace handleRegisterFile guards re-entrancy, fences auth transi
 
   const factory = new Function(
     'ref', 'watch', 'ElMessage', 'ElNotification', 'validateUploadFile',
+    'uploadAndRegisterFileSource',
     'authStore', 'assetStore', 'sourceStore', 'subjectId', 'selectedFileId',
     'centerView', 'isScopeLocked', 'aiReferenceScope', 'selectedAiSourceIds',
     'getIsComponentMounted',
@@ -215,6 +219,7 @@ test('SubjectWorkspace handleRegisterFile guards re-entrancy, fences auth transi
       { warning: (m) => messages.warning.push(m), error: (m) => messages.error.push(m) },
       (n) => notifications.push(n),
       validateUploadFile,
+      uploadAndRegisterFileSource,
       authStore,
       assetStore,
       sourceStore,

@@ -474,6 +474,12 @@ import {
   type RecentLearningEntry,
 } from '@/services/recentLearningTracker'
 import { validateUploadFile } from '@/utils/filePreview'
+import { useZenTooltip } from '@/composables/useZenTooltip'
+import {
+  isValidRegistrationTitle,
+  sanitizeRegistrationTitle,
+  uploadAndRegisterFileSource,
+} from '@/composables/useFileRegistration'
 import { computeMasteryDistribution } from '@/utils/statsMetrics'
 import SubjectCreateModal, { type SubjectPopoverAnchor } from '@/components/subject/SubjectCreateModal.vue'
 import SubjectStatsPane from '@/components/subject/SubjectStatsPane.vue'
@@ -1229,9 +1235,8 @@ const handleImportFileCancel = () => {
 }
 
 const handleImportFileSubmit = async (payload: { file: File; name: string; subjectId: string }) => {
-  const createdTitle = payload.name.replace(/^[\u0000-\u0020\s]+|[\u0000-\u0020\s]+$/g, '')
-  if (!payload.file || !payload.subjectId || !createdTitle || payload.name.includes('\0')
-    || createdTitle.length > 240 || isImportingFile.value) return
+  const createdTitle = sanitizeRegistrationTitle(payload.name)
+  if (!payload.file || !payload.subjectId || !isValidRegistrationTitle(payload.name, createdTitle) || isImportingFile.value) return
   const loginGeneration = authStore.loginGeneration
   const submitUserId = authStore.user?.id
   const submitDeviceId = authStore.serverDeviceId
@@ -1239,11 +1244,7 @@ const handleImportFileSubmit = async (payload: { file: File; name: string; subje
   const isCurrentSubmitScope = () => !disposed
     && authStore.loginGeneration === loginGeneration
     && attemptGen === importAttemptGeneration
-  const cleanupOrphan = async (assetId: string | null) => {
-    if (!assetId) return
-    const scope = submitUserId && submitDeviceId ? { userId: submitUserId, serverDeviceId: submitDeviceId } : undefined
-    await assetStore.cleanupUnreferencedAsset?.(assetId, scope).catch(() => undefined)
-  }
+  const cleanupScope = submitUserId && submitDeviceId ? { userId: submitUserId, serverDeviceId: submitDeviceId } : undefined
   try {
     validateUploadFile(payload.file)
   } catch (error: unknown) {
@@ -1256,46 +1257,35 @@ const handleImportFileSubmit = async (payload: { file: File; name: string; subje
     return
   }
 
-  let uploadedAssetId: string | null = null
   isImportingFile.value = true
   importProgress.value = 5
   importStage.value = t({ 'zh-CN': '正在保存本地文件…', en: 'Saving local file…', ja: 'ローカルファイルを保存中…' })
   try {
-    const asset = await assetStore.upload(payload.file, (percent, stage) => {
-      if (!isCurrentSubmitScope()) return
-      importProgress.value = percent < 100 ? Math.round(percent * 0.7) : 70
-      importStage.value = stage
+    const result = await uploadAndRegisterFileSource({
+      file: payload.file,
+      subjectId: payload.subjectId,
+      title: createdTitle,
+      assetStore,
+      sourceStore,
+      cleanupScope,
+      isScopeActive: isCurrentSubmitScope,
+      onUploadProgress: (percent, stage) => {
+        if (!isCurrentSubmitScope()) return
+        importProgress.value = percent < 100 ? Math.round(percent * 0.7) : 70
+        importStage.value = stage
+      },
+      onBeforeCreateSource: () => {
+        importProgress.value = 80
+        importStage.value = t({ 'zh-CN': '正在关联学科资料…', en: 'Linking file to subject…', ja: '科目に関連付け中…' })
+      },
     })
-    uploadedAssetId = asset.id
-    if (!isCurrentSubmitScope()) {
-      void cleanupOrphan(uploadedAssetId)
+    if (result.status === 'stale' || !isCurrentSubmitScope()) {
       if (!disposed && authStore.loginGeneration !== loginGeneration) {
         showFileImportModal.value = false
       }
       return
     }
-
-    importProgress.value = 80
-    importStage.value = t({ 'zh-CN': '正在关联学科资料…', en: 'Linking file to subject…', ja: '科目に関連付け中…' })
-    let sourceId: string
-    try {
-      sourceId = await sourceStore.createFileSource(
-        payload.subjectId,
-        createdTitle,
-        asset.id,
-        '[]',
-        asset.sizeBytes,
-      )
-    } catch (error) {
-      await cleanupOrphan(uploadedAssetId)
-      throw error
-    }
-    if (!isCurrentSubmitScope()) {
-      if (!disposed && authStore.loginGeneration !== loginGeneration) {
-        showFileImportModal.value = false
-      }
-      return
-    }
+    const sourceId = result.sourceId
 
     const scope = submitUserId && submitDeviceId
       ? { userId: submitUserId, serverDeviceId: submitDeviceId }
@@ -1350,53 +1340,7 @@ const handleImportFileSubmit = async (payload: { file: File; name: string; subje
 }
 
 // ===== 自定义浅色悬浮提示 =====
-interface ZenTooltipState {
-  key: string
-  text: string
-  left: number
-  top: number
-  placement: 'top' | 'bottom'
-}
-
-const zenTooltip = ref<ZenTooltipState | null>(null)
-
-const hideZenTooltip = () => {
-  zenTooltip.value = null
-}
-
-const showZenTooltip = (
-  event: Event,
-  key: string,
-  text: string,
-  preferredPlacement: 'top' | 'bottom' = 'top',
-) => {
-  const el = event.currentTarget as HTMLElement | null
-  if (!el || typeof el.getBoundingClientRect !== 'function' || typeof window === 'undefined') return
-  const rect = el.getBoundingClientRect()
-  const maxWidth = 240
-  const halfWidth = maxWidth / 2
-  const viewportWidth = window.innerWidth || 1280
-  const clampedCenter = Math.min(
-    Math.max(rect.left + rect.width / 2, halfWidth + 12),
-    Math.max(halfWidth + 12, viewportWidth - halfWidth - 12),
-  )
-  const placement: 'top' | 'bottom' = preferredPlacement === 'top' && rect.top < 72 ? 'bottom' : preferredPlacement
-  zenTooltip.value = {
-    key,
-    text,
-    left: clampedCenter,
-    top: placement === 'bottom' ? rect.bottom + 8 : rect.top - 8,
-    placement,
-  }
-}
-
-const zenTooltipStyle = computed(() => {
-  if (!zenTooltip.value) return undefined
-  return {
-    left: `${zenTooltip.value.left}px`,
-    top: `${zenTooltip.value.top}px`,
-  }
-})
+const { zenTooltip, zenTooltipStyle, hideZenTooltip, showZenTooltip } = useZenTooltip({ maxWidth: 240 })
 
 const resetHallTransientState = () => {
   if (closeSubjectModalTimer !== null) {

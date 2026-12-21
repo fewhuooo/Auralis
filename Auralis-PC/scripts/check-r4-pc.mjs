@@ -8,6 +8,7 @@ const scanRoots = [
   'src/api',
   'src/auth',
   'src/components',
+  'src/composables',
   'src/config',
   'src/router',
   'src/services',

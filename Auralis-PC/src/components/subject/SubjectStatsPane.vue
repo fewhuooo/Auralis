@@ -533,6 +533,7 @@ import {
   isScheduledCompletionLocked,
 } from '@/services/taskViewRules'
 import { computeMasteryDistribution, dedupeActiveSubjectSources } from '@/utils/statsMetrics'
+import { useZenTooltip } from '@/composables/useZenTooltip'
 
 const props = withDefaults(defineProps<{
   subjectId: string
@@ -1011,53 +1012,7 @@ function openTimeline(): void {
   void router.push('/timeline')
 }
 
-interface ZenTooltipState {
-  key: string
-  text: string
-  left: number
-  top: number
-  placement: 'top' | 'bottom'
-}
-
-const zenTooltip = ref<ZenTooltipState | null>(null)
-
-function hideZenTooltip(): void {
-  zenTooltip.value = null
-}
-
-function showZenTooltip(
-  event: Event,
-  key: string,
-  text: string,
-  preferredPlacement: 'top' | 'bottom' = 'top',
-): void {
-  const el = event.currentTarget as HTMLElement | null
-  if (!el || typeof el.getBoundingClientRect !== 'function' || typeof window === 'undefined') return
-  const rect = el.getBoundingClientRect()
-  const maxWidth = 260
-  const halfWidth = maxWidth / 2
-  const viewportWidth = window.innerWidth || 1280
-  const clampedCenter = Math.min(
-    Math.max(rect.left + rect.width / 2, halfWidth + 12),
-    Math.max(halfWidth + 12, viewportWidth - halfWidth - 12),
-  )
-  const placement: 'top' | 'bottom' = preferredPlacement === 'top' && rect.top < 72 ? 'bottom' : preferredPlacement
-  zenTooltip.value = {
-    key,
-    text,
-    left: clampedCenter,
-    top: placement === 'bottom' ? rect.bottom + 8 : rect.top - 8,
-    placement,
-  }
-}
-
-const zenTooltipStyle = computed(() => {
-  if (!zenTooltip.value) return undefined
-  return {
-    left: `${zenTooltip.value.left}px`,
-    top: `${zenTooltip.value.top}px`,
-  }
-})
+const { zenTooltip, zenTooltipStyle, hideZenTooltip, showZenTooltip } = useZenTooltip({ maxWidth: 260 })
 
 async function hydrateLocalCollections(): Promise<void> {
   const userId = authStore.user?.id

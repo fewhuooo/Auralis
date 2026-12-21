@@ -14,6 +14,12 @@ import * as taskSchedulePlanner from '../src/services/taskSchedulePlanner.ts'
 import * as taskViewRules from '../src/services/taskViewRules.ts'
 import * as filePreview from '../src/utils/filePreview.ts'
 import * as statsMetrics from '../src/utils/statsMetrics.ts'
+import { useZenTooltip } from '../src/composables/useZenTooltip.ts'
+import {
+  isValidRegistrationTitle,
+  sanitizeRegistrationTitle,
+  uploadAndRegisterFileSource,
+} from '../src/composables/useFileRegistration.ts'
 
 const dashboardSource = await readFile(new URL('../src/views/Dashboard/index.vue', import.meta.url), 'utf8')
 const pomodoroSource = await readFile(new URL('../src/views/Pomodoro/index.vue', import.meta.url), 'utf8')
@@ -179,6 +185,12 @@ function setupDashboardHarness(testContext, options = {}) {
     '@/services/recentLearningTracker': recentTracker,
     '@/services/localProjectionEvents': localProjectionEvents,
     '@/utils/filePreview': filePreview,
+    '@/composables/useZenTooltip': { useZenTooltip },
+    '@/composables/useFileRegistration': {
+      isValidRegistrationTitle,
+      sanitizeRegistrationTitle,
+      uploadAndRegisterFileSource,
+    },
     '@/utils/statsMetrics': statsMetrics,
     '@/utils/subjectIcon': { getSubjectIconComponent: () => ({}) },
     '@/components/timeline/TimelineMonthView.vue': {},

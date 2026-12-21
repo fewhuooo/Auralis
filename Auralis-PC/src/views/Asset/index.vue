@@ -855,6 +855,11 @@ import {
 import { renderMarkdown } from '@/utils/markdown'
 import { dedupeActiveSubjectSources } from '@/utils/statsMetrics'
 import { getSubjectIconComponent } from '@/utils/subjectIcon'
+import {
+  isValidRegistrationTitle,
+  sanitizeRegistrationTitle,
+  uploadAndRegisterFileSource,
+} from '@/composables/useFileRegistration'
 
 type SourceFileModel = ReturnType<typeof useSourceStore>['sources'][number]
 type SubjectModel = ReturnType<typeof useSubjectStore>['subjects'][number]
@@ -1694,9 +1699,8 @@ async function enqueueImportFiles(rawFiles: File[], preferredSubjectId?: string)
 }
 
 async function handleRegisterSubmit(payload: RegisterSubmitPayload) {
-  const createdTitle = payload.name.replace(/^[\u0000-\u0020\s]+|[\u0000-\u0020\s]+$/g, '')
-  if (!payload.file || !payload.subjectId || !createdTitle || payload.name.includes('\0')
-    || createdTitle.length > 240 || isUploading.value) return
+  const createdTitle = sanitizeRegistrationTitle(payload.name)
+  if (!payload.file || !payload.subjectId || !isValidRegistrationTitle(payload.name, createdTitle) || isUploading.value) return
 
   const submitGeneration = authStore.loginGeneration
   const submitResetEpoch = localResetEpoch
@@ -1705,46 +1709,32 @@ async function handleRegisterSubmit(payload: RegisterSubmitPayload) {
   const isCurrentSubmitScope = () => isComponentMounted.value
     && authStore.loginGeneration === submitGeneration
     && localResetEpoch === submitResetEpoch
-  const cleanupOrphan = async (assetId: string | null) => {
-    if (!assetId) return
-    const scope = submitUserId && submitDeviceId ? { userId: submitUserId, serverDeviceId: submitDeviceId } : undefined
-    await assetStore.cleanupUnreferencedAsset?.(assetId, scope).catch(() => undefined)
-  }
-  let uploadedAssetId: string | null = null
+  const cleanupScope = submitUserId && submitDeviceId ? { userId: submitUserId, serverDeviceId: submitDeviceId } : undefined
   isUploading.value = true
   uploadProgress.value = 0
   uploadStatusText.value = t({ 'zh-CN': '正在准备文件...', en: 'Preparing file…', ja: 'ファイルを準備中…' })
 
   try {
     validateUploadFile(payload.file)
-    const asset = await assetStore.upload(payload.file, (percent, stage) => {
-      if (!isCurrentSubmitScope()) return
-      uploadProgress.value = percent
-      if (stage) uploadStatusText.value = stage
+    const result = await uploadAndRegisterFileSource({
+      file: payload.file,
+      subjectId: payload.subjectId,
+      title: createdTitle,
+      assetStore,
+      sourceStore,
+      cleanupScope,
+      isScopeActive: isCurrentSubmitScope,
+      onUploadProgress: (percent, stage) => {
+        if (!isCurrentSubmitScope()) return
+        uploadProgress.value = percent
+        if (stage) uploadStatusText.value = stage
+      },
+      onBeforeCreateSource: () => {
+        uploadStatusText.value = t({ 'zh-CN': '正在保存资料记录...', en: 'Saving material record…', ja: '資料レコードを保存中…' })
+      },
     })
-    uploadedAssetId = asset.id
-
-    if (!isCurrentSubmitScope()) {
-      void cleanupOrphan(uploadedAssetId)
-      return
-    }
-
-    uploadStatusText.value = t({ 'zh-CN': '正在保存资料记录...', en: 'Saving material record…', ja: '資料レコードを保存中…' })
-    let createdId: string
-    try {
-      createdId = await sourceStore.createFileSource(
-        payload.subjectId,
-        createdTitle,
-        asset.id,
-        '[]',
-        asset.sizeBytes,
-      )
-    } catch (error) {
-      await cleanupOrphan(uploadedAssetId)
-      throw error
-    }
-
-    if (!isCurrentSubmitScope()) return
+    if (result.status === 'stale' || !isCurrentSubmitScope()) return
+    const createdId = result.sourceId
 
     const hasNext = importIndex.value + 1 < importQueue.value.length
     showRegisterModal.value = false
