@@ -757,7 +757,7 @@ function handleWindowPointerDown(event: MouseEvent) {
 
 function handleWindowKeydown(event: KeyboardEvent) {
   if (event.key === 'Escape') {
-    if (hasOpenModals() || hasVisibleExternalOverlay()) return
+    if (event.isComposing || event.keyCode === 229 || hasOpenModals() || hasVisibleExternalOverlay()) return
     if (showSortMenu.value) {
       showSortMenu.value = false
       return

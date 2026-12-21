@@ -135,7 +135,7 @@ const handleRenameInput = (event: Event) => {
 .dialog-label {
   font-size: 12.5px;
   font-weight: 500;
-  color: var(--asset-text-muted);
+  color: var(--text-muted, #686862);
 }
 
 .dialog-input {
@@ -167,7 +167,7 @@ html.dark .dialog-input:focus {
   margin: 0;
   font-size: 13.5px;
   line-height: 1.6;
-  color: var(--asset-text);
+  color: var(--text-primary, #1A1A18);
 }
 
 .dialog-footer {

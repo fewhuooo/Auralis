@@ -853,6 +853,10 @@ test('Asset desktop file manager drives selection, preview reactivity, status ba
 
     ctrl.toggleQueueDrawer()
     assert.equal(ctrl.isQueueDrawerOpen.value, true)
+    ctrl.handleWindowKeydown({ key: 'Escape', isComposing: true })
+    assert.equal(ctrl.isQueueDrawerOpen.value, true, 'IME composing Escape must not close queue drawer')
+    ctrl.handleWindowKeydown({ key: 'Escape', keyCode: 229 })
+    assert.equal(ctrl.isQueueDrawerOpen.value, true, 'IME keyCode 229 Escape must not close queue drawer')
     ctrl.handleWindowKeydown({ key: 'Escape' })
     assert.equal(ctrl.isQueueDrawerOpen.value, false)
     assert.ok(ctrl.previewTarget.value, 'Escape closes queue drawer first without closing preview underneath')
