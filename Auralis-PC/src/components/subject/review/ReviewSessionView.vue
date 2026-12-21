@@ -718,7 +718,7 @@ function intervalText(rating: ReviewRating): string {
 }
 
 .review-session__card-footer--ratings {
-  padding: 0;
+  padding: 14px 20px 16px;
 }
 
 .review-session__footer-cue {
@@ -773,7 +773,7 @@ function intervalText(rating: ReviewRating): string {
 .review-session__ratings {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 0;
+  gap: 10px;
 }
 
 .review-session__rate-btn {
@@ -782,29 +782,27 @@ function intervalText(rating: ReviewRating): string {
   align-items: center;
   justify-content: center;
   gap: 3px;
-  height: 64px;
+  height: 54px;
   padding: 0 12px;
   border: none;
-  border-left: 1px solid var(--hairline-divider);
-  border-radius: 0;
-  background: transparent;
+  border-radius: 10px;
   font-family: inherit;
   text-align: center;
   cursor: pointer;
-  transition: background-color 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
-}
-
-.review-session__rate-btn:first-child {
-  border-left: none;
+  transition: background-color 0.16s ease, transform 0.12s ease, opacity 0.15s ease;
 }
 
 .review-session__rate-btn.is-compact {
-  height: 52px;
+  height: 44px;
+}
+
+.review-session__rate-btn:active:not(:disabled) {
+  transform: scale(0.985);
 }
 
 .review-session__rate-btn:focus-visible {
-  outline: none;
-  box-shadow: inset 0 0 0 2px var(--olive-accent);
+  outline: 2px solid var(--olive-accent);
+  outline-offset: 2px;
 }
 
 .review-session__rate-btn:disabled {
@@ -814,58 +812,69 @@ function intervalText(rating: ReviewRating): string {
 
 .review-session__rate-label {
   font-size: 14px;
-  font-weight: 500;
+  font-weight: 600;
   line-height: 1.25;
-  color: var(--ink-primary);
-  transition: color 0.16s ease;
+  color: currentColor;
 }
 
 .review-session__rate-interval {
   font-size: 11.5px;
   line-height: 1.2;
-  color: var(--ink-muted);
+  color: currentColor;
+  opacity: 0.72;
   font-variant-numeric: tabular-nums;
-  transition: color 0.16s ease;
 }
 
-.review-session__rate-btn--again:hover:not(:disabled) {
+.review-session__rate-btn--again {
   background: var(--tone-again-tint);
-  box-shadow: inset 0 2px 0 var(--tone-again);
-}
-
-.review-session__rate-btn--again:hover:not(:disabled) .review-session__rate-label,
-.review-session__rate-btn--again:hover:not(:disabled) .review-session__rate-interval {
   color: var(--tone-again);
 }
 
-.review-session__rate-btn--hard:hover:not(:disabled) {
-  background: var(--tone-hard-tint);
-  box-shadow: inset 0 2px 0 var(--tone-hard);
+.review-session__rate-btn--again:hover:not(:disabled) {
+  background: rgba(200, 85, 80, 0.16);
 }
 
-.review-session__rate-btn--hard:hover:not(:disabled) .review-session__rate-label,
-.review-session__rate-btn--hard:hover:not(:disabled) .review-session__rate-interval {
+.review-session__rate-btn--hard {
+  background: var(--tone-hard-tint);
   color: var(--tone-hard);
 }
 
-.review-session__rate-btn--good:hover:not(:disabled) {
-  background: var(--tone-good-tint);
-  box-shadow: inset 0 2px 0 var(--tone-good);
+.review-session__rate-btn--hard:hover:not(:disabled) {
+  background: rgba(196, 154, 108, 0.22);
 }
 
-.review-session__rate-btn--good:hover:not(:disabled) .review-session__rate-label,
-.review-session__rate-btn--good:hover:not(:disabled) .review-session__rate-interval {
+.review-session__rate-btn--good {
+  background: var(--color-primary-light);
   color: var(--accent-text-emphasis);
 }
 
-.review-session__rate-btn--easy:hover:not(:disabled) {
-  background: var(--tone-easy-tint);
-  box-shadow: inset 0 2px 0 var(--tone-easy);
+.review-session__rate-btn--good:hover:not(:disabled) {
+  background: rgba(107, 123, 92, 0.21);
 }
 
-.review-session__rate-btn--easy:hover:not(:disabled) .review-session__rate-label,
-.review-session__rate-btn--easy:hover:not(:disabled) .review-session__rate-interval {
+.review-session__rate-btn--easy {
+  background: var(--tone-easy-tint);
   color: var(--tone-easy);
+}
+
+.review-session__rate-btn--easy:hover:not(:disabled) {
+  background: rgba(70, 124, 110, 0.19);
+}
+
+:global(html.dark) .review-session__rate-btn--again:hover:not(:disabled) {
+  background: rgba(224, 122, 116, 0.24);
+}
+
+:global(html.dark) .review-session__rate-btn--hard:hover:not(:disabled) {
+  background: rgba(215, 174, 126, 0.25);
+}
+
+:global(html.dark) .review-session__rate-btn--good:hover:not(:disabled) {
+  background: rgba(139, 154, 110, 0.26);
+}
+
+:global(html.dark) .review-session__rate-btn--easy:hover:not(:disabled) {
+  background: rgba(109, 179, 161, 0.24);
 }
 
 /* Right: Calm context rail */
@@ -1138,20 +1147,12 @@ function intervalText(rating: ReviewRating): string {
   }
 
   .review-session__card-footer--ratings {
-    padding: 0;
+    padding: 12px 16px 14px;
   }
 
   .review-session__ratings {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .review-session__rate-btn:nth-child(3) {
-    border-left: none;
-  }
-
-  .review-session__rate-btn:nth-child(1),
-  .review-session__rate-btn:nth-child(2) {
-    border-bottom: 1px solid var(--hairline-divider);
+    gap: 8px;
   }
 
   .review-session__aside {
