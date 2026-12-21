@@ -129,11 +129,7 @@
                   :disabled="isSubmitting"
                   @click="emit('rate', option.rating)"
                 >
-                  <span class="review-session__rate-key" aria-hidden="true">{{ option.key }}</span>
-                  <span class="review-session__rate-main">
-                    <i class="review-session__rate-dot" aria-hidden="true"></i>
-                    <span class="review-session__rate-label">{{ t(option.label) }}</span>
-                  </span>
+                  <span class="review-session__rate-label">{{ t(option.label) }}</span>
                   <span v-if="!practiceOnly" class="review-session__rate-interval">{{ intervalText(option.rating) }}</span>
                 </button>
               </div>
@@ -259,14 +255,13 @@ const emit = defineEmits<{
 
 const ratingOptions: Array<{
   rating: ReviewRating
-  key: string
   label: Message
   tone: 'again' | 'hard' | 'good' | 'easy'
 }> = [
-  { rating: 'AGAIN', key: '1', label: reviewMessages.ratingAgain, tone: 'again' },
-  { rating: 'HARD', key: '2', label: reviewMessages.ratingHard, tone: 'hard' },
-  { rating: 'GOOD', key: '3', label: reviewMessages.ratingGood, tone: 'good' },
-  { rating: 'EASY', key: '4', label: reviewMessages.ratingEasy, tone: 'easy' },
+  { rating: 'AGAIN', label: reviewMessages.ratingAgain, tone: 'again' },
+  { rating: 'HARD', label: reviewMessages.ratingHard, tone: 'hard' },
+  { rating: 'GOOD', label: reviewMessages.ratingGood, tone: 'good' },
+  { rating: 'EASY', label: reviewMessages.ratingEasy, tone: 'easy' },
 ]
 
 const hasContent = computed(() => Boolean(props.meta.block.content?.trim()))
@@ -709,11 +704,13 @@ function intervalText(rating: ReviewRating): string {
 .review-session__card-footer {
   flex-shrink: 0;
   border-top: 1px solid var(--hairline-divider);
-  background: var(--surface-paper);
+  background: var(--surface-card);
 }
 
 .review-session__card-footer--front {
-  padding: 14px 30px;
+  min-height: 64px;
+  padding: 12px 28px;
+  box-sizing: border-box;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -721,7 +718,7 @@ function intervalText(rating: ReviewRating): string {
 }
 
 .review-session__card-footer--ratings {
-  padding: 14px 22px 16px;
+  padding: 0;
 }
 
 .review-session__footer-cue {
@@ -776,82 +773,51 @@ function intervalText(rating: ReviewRating): string {
 .review-session__ratings {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 8px;
+  gap: 0;
 }
 
 .review-session__rate-btn {
-  position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 3px;
-  min-height: 54px;
-  padding: 9px 12px;
-  border-radius: 9px;
-  border: 1px solid var(--card-border-subtle);
-  background: var(--surface-card);
-  box-shadow: none;
+  height: 64px;
+  padding: 0 12px;
+  border: none;
+  border-left: 1px solid var(--hairline-divider);
+  border-radius: 0;
+  background: transparent;
   font-family: inherit;
   text-align: center;
   cursor: pointer;
-  transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+  transition: background-color 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.review-session__rate-btn:first-child {
+  border-left: none;
 }
 
 .review-session__rate-btn.is-compact {
-  min-height: 42px;
-  padding: 0 12px;
+  height: 52px;
 }
 
-.review-session__rate-btn:active:not(:disabled) {
-  transform: scale(0.985);
+.review-session__rate-btn:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 2px var(--olive-accent);
 }
 
 .review-session__rate-btn:disabled {
-  opacity: 0.48;
+  opacity: 0.45;
   cursor: not-allowed;
 }
 
-.review-session__rate-main {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-}
-
-.review-session__rate-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  flex-shrink: 0;
-}
-
 .review-session__rate-label {
-  font-size: 13.5px;
+  font-size: 14px;
   font-weight: 500;
-  color: var(--ink-primary);
   line-height: 1.25;
-}
-
-.review-session__rate-key {
-  position: absolute;
-  top: 6px;
-  right: 9px;
-  font-family: var(--font-family-mono, monospace);
-  font-size: 10.5px;
-  line-height: 1;
-  color: var(--ink-muted);
-  opacity: 0.38;
-  transition: opacity 0.15s ease;
-}
-
-.review-session__rate-btn.is-compact .review-session__rate-key {
-  top: 50%;
-  transform: translateY(-50%);
-}
-
-.review-session__rate-btn:hover:not(:disabled) .review-session__rate-key {
-  opacity: 0.72;
+  color: var(--ink-primary);
+  transition: color 0.16s ease;
 }
 
 .review-session__rate-interval {
@@ -859,75 +825,47 @@ function intervalText(rating: ReviewRating): string {
   line-height: 1.2;
   color: var(--ink-muted);
   font-variant-numeric: tabular-nums;
-  transition: color 0.15s ease;
-}
-
-.review-session__rate-btn--again .review-session__rate-dot {
-  background: var(--tone-again);
+  transition: color 0.16s ease;
 }
 
 .review-session__rate-btn--again:hover:not(:disabled) {
-  border-color: rgba(200, 85, 80, 0.45);
   background: var(--tone-again-tint);
+  box-shadow: inset 0 2px 0 var(--tone-again);
 }
 
+.review-session__rate-btn--again:hover:not(:disabled) .review-session__rate-label,
 .review-session__rate-btn--again:hover:not(:disabled) .review-session__rate-interval {
   color: var(--tone-again);
 }
 
-.review-session__rate-btn--hard .review-session__rate-dot {
-  background: var(--tone-hard);
-}
-
 .review-session__rate-btn--hard:hover:not(:disabled) {
-  border-color: rgba(184, 128, 66, 0.45);
   background: var(--tone-hard-tint);
+  box-shadow: inset 0 2px 0 var(--tone-hard);
 }
 
+.review-session__rate-btn--hard:hover:not(:disabled) .review-session__rate-label,
 .review-session__rate-btn--hard:hover:not(:disabled) .review-session__rate-interval {
   color: var(--tone-hard);
 }
 
-.review-session__rate-btn--good .review-session__rate-dot {
-  background: var(--tone-good);
-}
-
 .review-session__rate-btn--good:hover:not(:disabled) {
-  border-color: rgba(107, 123, 92, 0.48);
   background: var(--tone-good-tint);
+  box-shadow: inset 0 2px 0 var(--tone-good);
 }
 
+.review-session__rate-btn--good:hover:not(:disabled) .review-session__rate-label,
 .review-session__rate-btn--good:hover:not(:disabled) .review-session__rate-interval {
   color: var(--accent-text-emphasis);
 }
 
-.review-session__rate-btn--easy .review-session__rate-dot {
-  background: var(--tone-easy);
-}
-
 .review-session__rate-btn--easy:hover:not(:disabled) {
-  border-color: rgba(70, 124, 110, 0.46);
   background: var(--tone-easy-tint);
+  box-shadow: inset 0 2px 0 var(--tone-easy);
 }
 
+.review-session__rate-btn--easy:hover:not(:disabled) .review-session__rate-label,
 .review-session__rate-btn--easy:hover:not(:disabled) .review-session__rate-interval {
   color: var(--tone-easy);
-}
-
-:global(html.dark) .review-session__rate-btn--again:hover:not(:disabled) {
-  border-color: rgba(224, 122, 116, 0.48);
-}
-
-:global(html.dark) .review-session__rate-btn--hard:hover:not(:disabled) {
-  border-color: rgba(215, 174, 126, 0.48);
-}
-
-:global(html.dark) .review-session__rate-btn--good:hover:not(:disabled) {
-  border-color: rgba(139, 154, 110, 0.5);
-}
-
-:global(html.dark) .review-session__rate-btn--easy:hover:not(:disabled) {
-  border-color: rgba(109, 179, 161, 0.48);
 }
 
 /* Right: Calm context rail */
@@ -1200,11 +1138,20 @@ function intervalText(rating: ReviewRating): string {
   }
 
   .review-session__card-footer--ratings {
-    padding: 12px 16px 14px;
+    padding: 0;
   }
 
   .review-session__ratings {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .review-session__rate-btn:nth-child(3) {
+    border-left: none;
+  }
+
+  .review-session__rate-btn:nth-child(1),
+  .review-session__rate-btn:nth-child(2) {
+    border-bottom: 1px solid var(--hairline-divider);
   }
 
   .review-session__aside {
