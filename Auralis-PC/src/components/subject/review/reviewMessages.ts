@@ -73,6 +73,15 @@ export const reviewMessages = {
   summaryEmptyTitle: { 'zh-CN': '本次尚未评分', en: 'No ratings yet', ja: '評価なし' },
   cardCountUnit: { 'zh-CN': '{count} 张', en: '{count}', ja: '{count} 枚' },
   masteredRatioCaption: { 'zh-CN': '{done}/{total} 已掌握', en: '{done}/{total} mastered', ja: '{done}/{total} 習得' },
+  subjectSummaryMeta: { 'zh-CN': '共 {total} 个知识块 · 今日到期 {due}', en: '{total} blocks · {due} due today', ja: '全 {total} 件 · 本日期限 {due}' },
+  readyQueueUnit: { 'zh-CN': '张待过', en: 'ready', ja: '枚予定' },
+  practiceShortLabel: { 'zh-CN': '仅自测', en: 'Practice only', ja: '確認のみ' },
+  recallHint: { 'zh-CN': '先在脑中回想核心要点，再点击或按 Space 展开核对', en: 'Recall the key idea first, then click or press Space to check', ja: 'まず要点を思い出し、クリックまたは Space で確認' },
+  emptyCardContent: { 'zh-CN': '此知识块暂无详细正文', en: 'No detailed content in this block', ja: '本文がありません' },
+  expandQueueBtn: { 'zh-CN': '展开全部 {count} 张', en: 'Show all {count}', ja: '全 {count} 枚を表示' },
+  collapseQueueBtn: { 'zh-CN': '收起列表', en: 'Show fewer', ja: '折りたたむ' },
+  switchToSmartBtn: { 'zh-CN': '切到智能连续', en: 'Switch to Smart', ja: 'スマート連続へ' },
+  switchToAllBtn: { 'zh-CN': '全科连刷', en: 'Study all', ja: '全件連続へ' },
 } satisfies Record<string, Message>
 
 export type ReviewScopeFilter = 'smart' | 'learning' | 'due' | 'mastered' | 'all'

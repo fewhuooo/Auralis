@@ -6,9 +6,17 @@
 
     <div class="review-session__inner">
       <header class="review-session__topbar">
-        <div class="review-session__breadcrumb">
-          <span v-if="subjectName" class="review-session__subject">{{ subjectName }}</span>
-          <span v-if="subjectName" class="review-session__sep">·</span>
+        <div class="review-session__left">
+          <button
+            type="button"
+            class="review-session__top-btn"
+            :disabled="isSubmitting"
+            @click="emit('finish')"
+          >
+            <IconArrowLeft :size="14" :stroke-width="1.9" />
+            <span>{{ t(reviewMessages.endBtn) }}</span>
+          </button>
+          <span class="review-session__sep" aria-hidden="true">·</span>
           <span class="review-session__counter">
             {{ t(reviewMessages.progressLabel, { done: passedCount, remaining: remainingCount }) }}
           </span>
@@ -48,15 +56,6 @@
             <IconArchive :size="14" :stroke-width="1.9" />
             <span>{{ t(reviewMessages.archiveBtn) }}</span>
           </button>
-
-          <button
-            type="button"
-            class="review-session__top-btn review-session__top-btn--finish"
-            :disabled="isSubmitting"
-            @click="emit('finish')"
-          >
-            <span>{{ t(reviewMessages.endBtn) }}</span>
-          </button>
         </div>
       </header>
 
@@ -74,42 +73,68 @@
         </button>
       </div>
 
-      <article class="review-session__card" :class="{ 'is-revealed': revealed }">
-        <div class="review-session__card-meta">
-          <span class="review-session__source">
-            {{ t(reviewMessages.cardSourcePrefix) }} · {{ sourceName }}
-          </span>
-          <div class="review-session__tags">
-            <span v-if="isRetry" class="review-session__tag review-session__tag--retry">
-              {{ t(reviewMessages.requeueTag) }}
+      <article class="review-session__card">
+        <header class="review-session__card-head">
+          <div class="review-session__card-meta">
+            <span class="review-session__source">
+              {{ t(reviewMessages.cardSourcePrefix) }} · {{ sourceName }}
             </span>
-            <span v-if="retentionPercent !== null" class="review-session__tag">
-              {{ t(reviewMessages.retentionLabel, { pct: retentionPercent }) }}
-            </span>
-            <span v-else class="review-session__tag review-session__tag--new">
-              {{ t(reviewMessages.newCardTag) }}
-            </span>
+            <div class="review-session__tags">
+              <span v-if="isRetry" class="review-session__tag review-session__tag--retry">
+                {{ t(reviewMessages.requeueTag) }}
+              </span>
+              <span v-if="retentionPercent !== null" class="review-session__tag">
+                {{ t(reviewMessages.retentionLabel, { pct: retentionPercent }) }}
+              </span>
+              <span v-else class="review-session__tag review-session__tag--new">
+                {{ t(reviewMessages.newCardTag) }}
+              </span>
+            </div>
           </div>
-        </div>
 
-        <h2 class="review-session__card-title">{{ meta.block.title }}</h2>
+          <h2 class="review-session__card-title">{{ meta.block.title }}</h2>
+        </header>
 
-        <div v-if="!revealed" class="review-session__front-stage">
-          <button
-            type="button"
-            class="review-session__reveal-btn"
-            :disabled="isSubmitting"
-            @click="emit('reveal')"
+        <template v-if="!revealed">
+          <div
+            class="review-session__frosted"
+            @click="!isSubmitting && emit('reveal')"
           >
-            <IconEye :size="16" :stroke-width="1.9" />
-            <span>{{ t(reviewMessages.revealBtn) }}</span>
-          </button>
-        </div>
+            <!-- eslint-disable-next-line vue/no-v-html -->
+            <div
+              v-if="hasContent"
+              class="review-session__frosted-body markdown-body"
+              aria-hidden="true"
+              v-html="renderedContent"
+            ></div>
+            <div v-else class="review-session__frosted-empty">
+              {{ t(reviewMessages.emptyCardContent) }}
+            </div>
+            <div class="review-session__frosted-veil" aria-hidden="true"></div>
+          </div>
 
-        <template v-else>
-          <div class="review-session__divider"></div>
+          <div class="review-session__recall-bar">
+            <span class="review-session__recall-hint">
+              <i class="review-session__recall-dot" aria-hidden="true"></i>
+              <span>{{ t(reviewMessages.recallHint) }}</span>
+            </span>
+
+            <button
+              type="button"
+              class="review-session__reveal-btn"
+              :disabled="isSubmitting"
+              @click="emit('reveal')"
+            >
+              <IconEye :size="15" :stroke-width="1.9" />
+              <span>{{ t(reviewMessages.revealBtn) }}</span>
+            </button>
+          </div>
+        </template>
+
+        <div v-else class="review-session__revealed">
           <!-- eslint-disable-next-line vue/no-v-html -->
-          <div class="review-session__content markdown-body" v-html="renderedContent"></div>
+          <div v-if="hasContent" class="review-session__content markdown-body" v-html="renderedContent"></div>
+          <p v-else class="review-session__empty-body">{{ t(reviewMessages.emptyCardContent) }}</p>
 
           <div class="review-session__ratings">
             <button
@@ -121,12 +146,15 @@
               :disabled="isSubmitting"
               @click="emit('rate', option.rating)"
             >
-              <kbd class="review-session__rate-key">{{ option.key }}</kbd>
-              <span class="review-session__rate-label">{{ t(option.label) }}</span>
+              <span class="review-session__rate-top">
+                <i class="review-session__rate-dot" aria-hidden="true"></i>
+                <span class="review-session__rate-label">{{ t(option.label) }}</span>
+                <kbd class="review-session__rate-key">{{ option.key }}</kbd>
+              </span>
               <span class="review-session__rate-interval">{{ intervalText(option.rating) }}</span>
             </button>
           </div>
-        </template>
+        </div>
       </article>
 
       <footer class="review-session__hint">
@@ -141,7 +169,7 @@
 
 <script setup lang="ts">
 import { computed } from 'vue'
-import { IconArchive, IconArrowBackUp, IconEye, IconRotate } from '@tabler/icons-vue'
+import { IconArchive, IconArrowBackUp, IconArrowLeft, IconEye, IconRotate } from '@tabler/icons-vue'
 import { t, type Message } from '@/i18n'
 import type { Fsrs6IntervalPreview, ReviewRating } from '@/services/localCore'
 import { renderMarkdown } from '@/utils/markdown'
@@ -189,6 +217,7 @@ const ratingOptions: Array<{
 ]
 
 const isArchived = computed(() => props.meta.state?.state === 'ARCHIVED')
+const hasContent = computed(() => Boolean(props.meta.block.content?.trim()))
 
 const progressPercent = computed(() => {
   const total = props.passedCount + props.remainingCount
@@ -234,14 +263,15 @@ function intervalText(rating: ReviewRating): string {
 }
 
 .review-session__inner {
-  max-width: 780px;
+  max-width: 880px;
   width: 100%;
   margin: 0 auto;
-  padding: 20px 28px 44px;
+  padding: 20px 32px 32px;
   display: flex;
   flex-direction: column;
   gap: 16px;
   flex: 1;
+  box-sizing: border-box;
 }
 
 .review-session__topbar {
@@ -252,23 +282,22 @@ function intervalText(rating: ReviewRating): string {
   gap: 12px;
 }
 
-.review-session__breadcrumb {
+.review-session__left {
   display: inline-flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
-  font-size: 12.5px;
-  color: var(--ink-muted);
-  font-variant-numeric: tabular-nums;
-}
-
-.review-session__subject {
-  color: var(--ink-secondary);
-  font-weight: 500;
+  gap: 10px;
 }
 
 .review-session__sep {
-  opacity: 0.45;
+  color: var(--ink-muted);
+  opacity: 0.5;
+}
+
+.review-session__counter {
+  font-size: 12.5px;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
 }
 
 .review-session__top-actions {
@@ -297,22 +326,12 @@ function intervalText(rating: ReviewRating): string {
 }
 
 .review-session__top-btn:hover:not(:disabled) {
-  border-color: var(--olive-accent);
+  border-color: rgba(107, 123, 92, 0.42);
   color: var(--ink-primary);
 }
 
-.review-session__top-btn--finish {
-  color: var(--accent-text-emphasis);
-  background: var(--color-primary-light);
-  border-color: transparent;
-}
-
-.review-session__top-btn--finish:hover:not(:disabled) {
-  border-color: var(--olive-accent);
-}
-
 .review-session__top-btn:disabled {
-  opacity: 0.42;
+  opacity: 0.45;
   cursor: not-allowed;
 }
 
@@ -326,16 +345,18 @@ function intervalText(rating: ReviewRating): string {
   border-radius: 12px;
   font-size: 12.5px;
   line-height: 1.45;
+  box-shadow: var(--card-shadow-minimal);
 }
 
 .review-session__milestone {
+  border: 1px solid rgba(107, 123, 92, 0.25);
   background: var(--color-primary-light);
   color: var(--accent-text-emphasis);
 }
 
 .review-session__error {
-  border: 1px solid var(--tone-again);
-  background: var(--tone-again-bg);
+  border: 1px solid rgba(200, 85, 80, 0.35);
+  background: var(--tone-again-tint);
   color: var(--tone-again);
 }
 
@@ -350,17 +371,30 @@ function intervalText(rating: ReviewRating): string {
   white-space: nowrap;
 }
 
-/* Elevated Paper Card */
+/* 宣纸闪卡主体 */
 .review-session__card {
   display: flex;
   flex-direction: column;
-  gap: 20px;
-  padding: 34px 38px 30px;
-  border-radius: 20px;
+  gap: 22px;
+  padding: 36px 44px 30px;
+  border-radius: 16px;
   border: 1px solid var(--card-border-subtle);
   background: var(--surface-card);
-  box-shadow: var(--shadow-paper);
-  min-height: 390px;
+  box-shadow: var(--card-shadow-minimal), 0 6px 24px -12px rgba(0, 0, 0, 0.06);
+  min-height: 440px;
+  flex: 1;
+}
+
+:global(html.dark) .review-session__card {
+  box-shadow: var(--card-shadow-minimal), 0 10px 28px rgba(0, 0, 0, 0.34);
+}
+
+.review-session__card-head {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-bottom: 20px;
+  border-bottom: 1px solid var(--hairline-divider);
 }
 
 .review-session__card-meta {
@@ -374,9 +408,6 @@ function intervalText(rating: ReviewRating): string {
 .review-session__source {
   font-size: 12px;
   color: var(--ink-muted);
-  padding: 2px 9px;
-  border-radius: 999px;
-  background: var(--surface-subtle);
 }
 
 .review-session__tags {
@@ -390,11 +421,12 @@ function intervalText(rating: ReviewRating): string {
   display: inline-flex;
   align-items: center;
   padding: 2px 9px;
-  border-radius: 999px;
-  font-size: 11px;
+  border-radius: 6px;
+  font-size: 11.5px;
   font-weight: 500;
   color: var(--ink-secondary);
   background: var(--surface-subtle);
+  font-variant-numeric: tabular-nums;
 }
 
 .review-session__tag--new,
@@ -409,46 +441,111 @@ function intervalText(rating: ReviewRating): string {
 }
 
 .review-session__card-title {
-  margin: 4px 0 0;
-  font-size: 24px;
+  margin: 0;
+  font-size: 26px;
   font-weight: 700;
   letter-spacing: -0.015em;
   color: var(--ink-primary);
   line-height: 1.38;
 }
 
-.review-session__front-stage {
-  margin-top: auto;
-  padding-top: 48px;
+/* 正面：毛玻璃防剧透宣纸区 */
+.review-session__frosted {
+  position: relative;
+  flex: 1;
+  min-height: 220px;
+  max-height: 340px;
+  border-radius: 12px;
+  border: 1px solid var(--card-border-subtle);
+  background: var(--surface-paper);
+  overflow: hidden;
+  cursor: pointer;
+  user-select: none;
   display: flex;
+  flex-direction: column;
+}
+
+.review-session__frosted-body {
+  padding: 24px 28px;
+  font-size: 15px;
+  line-height: 1.85;
+  color: var(--ink-secondary);
+  filter: blur(7px);
+  opacity: 0.42;
+  pointer-events: none;
+  user-select: none;
+  overflow: hidden;
+}
+
+.review-session__frosted-empty {
+  flex: 1;
+  display: flex;
+  align-items: center;
   justify-content: center;
+  font-size: 13px;
+  color: var(--ink-muted);
+}
+
+.review-session__frosted-veil {
+  position: absolute;
+  inset: 0;
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  background: rgba(250, 249, 246, 0.32);
+  pointer-events: none;
+}
+
+:global(html.dark) .review-session__frosted-veil {
+  background: rgba(34, 33, 31, 0.38);
+}
+
+.review-session__recall-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 16px;
+  padding-top: 4px;
+}
+
+.review-session__recall-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--ink-muted);
+  line-height: 1.5;
+}
+
+.review-session__recall-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--ink-muted);
+  opacity: 0.5;
+  flex-shrink: 0;
 }
 
 .review-session__reveal-btn {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  height: 46px;
-  padding: 0 32px;
-  border-radius: 13px;
+  gap: 7px;
+  height: 42px;
+  padding: 0 24px;
+  border-radius: 10px;
   border: none;
-  background: var(--olive-accent);
+  background: var(--olive-solid-bg);
   color: #FFFFFF;
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 600;
   font-family: inherit;
   cursor: pointer;
-  box-shadow: 0 4px 16px -2px rgba(107, 123, 92, 0.4);
-  transition: background-color 0.16s ease, transform 0.12s ease, box-shadow 0.16s ease;
+  white-space: nowrap;
+  transition: background-color 0.15s ease, opacity 0.15s ease;
 }
 
 .review-session__reveal-btn:hover:not(:disabled) {
-  background: var(--olive-accent-hover);
-  transform: translateY(-1px);
-}
-
-.review-session__reveal-btn:active:not(:disabled) {
-  transform: scale(0.98);
+  background: var(--olive-solid-hover);
 }
 
 .review-session__reveal-btn:disabled {
@@ -456,16 +553,34 @@ function intervalText(rating: ReviewRating): string {
   cursor: not-allowed;
 }
 
-.review-session__divider {
-  height: 1px;
-  background: var(--hairline-divider);
+/* 背面：编辑式阅读正文 + 宣纸圆点评分栏 */
+.review-session__revealed {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  gap: 22px;
+  animation: review-content-in 0.2s ease-out;
+}
+
+@keyframes review-content-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 
 .review-session__content {
-  font-size: 15px;
-  line-height: 1.78;
+  font-size: 15.5px;
+  line-height: 1.85;
   color: var(--ink-primary);
   word-break: break-word;
+  flex: 1;
+  overflow-y: auto;
+  max-height: 52vh;
 }
 
 .review-session__content :deep(p:first-child) {
@@ -474,6 +589,29 @@ function intervalText(rating: ReviewRating): string {
 
 .review-session__content :deep(p:last-child) {
   margin-bottom: 0;
+}
+
+.review-session__content :deep(p) {
+  margin-bottom: 0.9em;
+}
+
+.review-session__content :deep(ul),
+.review-session__content :deep(ol) {
+  margin: 0.6em 0 0.9em;
+  padding-left: 1.4em;
+}
+
+.review-session__content :deep(li) {
+  margin-bottom: 0.35em;
+}
+
+.review-session__content :deep(h1),
+.review-session__content :deep(h2),
+.review-session__content :deep(h3),
+.review-session__content :deep(h4) {
+  margin: 1.1em 0 0.5em;
+  font-weight: 600;
+  color: var(--ink-primary);
 }
 
 .review-session__content :deep(code) {
@@ -485,8 +623,9 @@ function intervalText(rating: ReviewRating): string {
 
 .review-session__content :deep(pre) {
   padding: 14px 16px;
-  border-radius: 12px;
+  border-radius: 10px;
   background: var(--surface-subtle);
+  border: 1px solid var(--card-border-subtle);
   overflow-x: auto;
 }
 
@@ -495,111 +634,167 @@ function intervalText(rating: ReviewRating): string {
   padding: 6px 14px;
   border-left: 3px solid var(--olive-accent);
   color: var(--ink-secondary);
-  background: var(--surface-subtle);
+  background: var(--surface-paper);
   border-radius: 0 8px 8px 0;
 }
 
-/* Tactile FSRS Rating Dock */
+.review-session__content :deep(table) {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 12px 0;
+  font-size: 14px;
+}
+
+.review-session__content :deep(th),
+.review-session__content :deep(td) {
+  padding: 7px 10px;
+  border: 1px solid var(--card-border-subtle);
+  text-align: left;
+}
+
+.review-session__content :deep(th) {
+  background: var(--surface-paper);
+  font-weight: 600;
+}
+
+.review-session__empty-body {
+  margin: 0;
+  flex: 1;
+  font-size: 14px;
+  color: var(--ink-muted);
+}
+
+/* 白底/深底语义圆点微卡片评分栏 */
 .review-session__ratings {
   margin-top: auto;
   padding-top: 18px;
+  border-top: 1px solid var(--hairline-divider);
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 10px;
 }
 
 .review-session__rate-btn {
-  position: relative;
   display: flex;
   flex-direction: column;
-  align-items: center;
-  gap: 4px;
-  padding: 14px 10px 12px;
-  border-radius: 13px;
-  border: 1px solid transparent;
+  align-items: flex-start;
+  gap: 5px;
+  padding: 12px 14px;
+  border-radius: 11px;
+  border: 1px solid var(--card-border-subtle);
+  background: var(--surface-card);
+  box-shadow: var(--card-shadow-minimal);
   font-family: inherit;
+  text-align: left;
   cursor: pointer;
-  transition: transform 0.14s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+  transition: transform 0.14s ease, border-color 0.15s ease, background-color 0.15s ease;
 }
 
 .review-session__rate-btn:hover:not(:disabled) {
-  transform: translateY(-2px);
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.06);
+  transform: translateY(-1px);
 }
 
 .review-session__rate-btn:active:not(:disabled) {
-  transform: scale(0.97);
+  transform: scale(0.985);
 }
 
 .review-session__rate-btn:disabled {
-  opacity: 0.5;
+  opacity: 0.48;
   cursor: not-allowed;
 }
 
-.review-session__rate-btn--again {
-  background: var(--tone-again-bg);
-  color: var(--tone-again);
+.review-session__rate-top {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.review-session__rate-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.review-session__rate-label {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.review-session__rate-key {
+  margin-left: auto;
+  font-family: var(--font-family-mono, monospace);
+  font-size: 10.5px;
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid var(--card-border-subtle);
+  background: var(--surface-paper);
+  color: var(--ink-muted);
+}
+
+.review-session__rate-interval {
+  padding-left: 14px;
+  font-size: 12px;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+  transition: color 0.15s ease;
+}
+
+.review-session__rate-btn--again .review-session__rate-dot {
+  background: var(--tone-again);
 }
 
 .review-session__rate-btn--again:hover:not(:disabled) {
   border-color: var(--tone-again);
+  background: var(--tone-again-tint);
 }
 
-.review-session__rate-btn--hard {
-  background: var(--tone-hard-bg);
-  color: var(--tone-hard);
+.review-session__rate-btn--again:hover:not(:disabled) .review-session__rate-interval {
+  color: var(--tone-again);
+}
+
+.review-session__rate-btn--hard .review-session__rate-dot {
+  background: var(--tone-hard);
 }
 
 .review-session__rate-btn--hard:hover:not(:disabled) {
   border-color: var(--tone-hard);
+  background: var(--tone-hard-tint);
 }
 
-.review-session__rate-btn--good {
-  background: var(--tone-good-bg);
-  color: var(--tone-good);
+.review-session__rate-btn--hard:hover:not(:disabled) .review-session__rate-interval {
+  color: var(--tone-hard);
+}
+
+.review-session__rate-btn--good .review-session__rate-dot {
+  background: var(--tone-good);
 }
 
 .review-session__rate-btn--good:hover:not(:disabled) {
   border-color: var(--tone-good);
+  background: var(--tone-good-tint);
 }
 
-.review-session__rate-btn--easy {
-  background: var(--tone-easy-bg);
-  color: var(--tone-easy);
+.review-session__rate-btn--good:hover:not(:disabled) .review-session__rate-interval {
+  color: var(--tone-good);
+}
+
+.review-session__rate-btn--easy .review-session__rate-dot {
+  background: var(--tone-easy);
 }
 
 .review-session__rate-btn--easy:hover:not(:disabled) {
   border-color: var(--tone-easy);
+  background: var(--tone-easy-tint);
 }
 
-.review-session__rate-key {
-  position: absolute;
-  top: 7px;
-  left: 9px;
-  font-size: 10px;
-  font-family: var(--font-family-mono, monospace);
-  opacity: 0.65;
-  padding: 0 4px;
-  border-radius: 4px;
-  background: rgba(255, 255, 255, 0.45);
+.review-session__rate-btn--easy:hover:not(:disabled) .review-session__rate-interval {
+  color: var(--tone-easy);
 }
 
-:global(html.dark) .review-session__rate-key {
-  background: rgba(0, 0, 0, 0.28);
-}
-
-.review-session__rate-label {
-  font-size: 14.5px;
-  font-weight: 600;
-}
-
-.review-session__rate-interval {
-  font-size: 11.5px;
-  opacity: 0.82;
-  font-variant-numeric: tabular-nums;
-}
-
-/* Shortcuts Footer */
+/* 快捷键提示栏 */
 .review-session__hint {
   display: flex;
   align-items: center;
@@ -608,7 +803,6 @@ function intervalText(rating: ReviewRating): string {
   gap: 16px;
   font-size: 11.5px;
   color: var(--ink-muted);
-  padding-top: 2px;
 }
 
 .review-session__hint-item {
@@ -627,13 +821,17 @@ function intervalText(rating: ReviewRating): string {
   color: var(--ink-secondary);
 }
 
-@media (max-width: 640px) {
+@media (max-width: 720px) {
   .review-session__inner {
-    padding: 16px 16px 32px;
+    padding: 16px 16px 28px;
   }
 
   .review-session__card {
     padding: 24px 20px 22px;
+  }
+
+  .review-session__card-title {
+    font-size: 22px;
   }
 
   .review-session__ratings {

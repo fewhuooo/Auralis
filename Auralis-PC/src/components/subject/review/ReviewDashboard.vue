@@ -1,32 +1,29 @@
 <template>
   <div class="review-dashboard">
     <header class="review-dashboard__header">
-      <div class="review-dashboard__title-group">
-        <span class="review-dashboard__eyebrow">{{ t(reviewMessages.heroEyebrow) }}</span>
-        <div class="review-dashboard__title-row">
-          <h2 class="review-dashboard__title">{{ subjectName }}</h2>
-          <span v-if="concluded" class="review-dashboard__badge review-dashboard__badge--muted">
-            {{ t(reviewMessages.concludedBadge) }}
-          </span>
-          <span
-            v-else-if="courseEndDate && courseEndExpired"
-            class="review-dashboard__badge review-dashboard__badge--muted"
-          >
-            {{ t(reviewMessages.courseEndExpired) }}
-          </span>
-          <span
-            v-else-if="courseEndDate && courseEndRemainingDays !== null"
-            class="review-dashboard__badge review-dashboard__badge--due"
-          >
-            {{ t(reviewMessages.courseEndCountdown, { days: courseEndRemainingDays }) }}
-          </span>
-          <span v-else-if="courseEndDate" class="review-dashboard__badge review-dashboard__badge--sage">
-            {{ t(reviewMessages.courseEndLabel, { date: courseEndDate }) }}
-          </span>
-          <span v-else class="review-dashboard__badge review-dashboard__badge--sage">
-            {{ t(reviewMessages.longTermBadge) }}
-          </span>
-        </div>
+      <div class="review-dashboard__title-row">
+        <h2 class="review-dashboard__title">{{ t(reviewMessages.title) }}</h2>
+        <span v-if="concluded" class="review-dashboard__badge review-dashboard__badge--muted">
+          {{ t(reviewMessages.concludedBadge) }}
+        </span>
+        <span
+          v-else-if="courseEndDate && courseEndExpired"
+          class="review-dashboard__badge review-dashboard__badge--muted"
+        >
+          {{ t(reviewMessages.courseEndExpired) }}
+        </span>
+        <span
+          v-else-if="courseEndDate && courseEndRemainingDays !== null"
+          class="review-dashboard__badge review-dashboard__badge--due"
+        >
+          {{ t(reviewMessages.courseEndCountdown, { days: courseEndRemainingDays }) }}
+        </span>
+        <span v-else-if="courseEndDate" class="review-dashboard__badge review-dashboard__badge--sage">
+          {{ t(reviewMessages.courseEndLabel, { date: courseEndDate }) }}
+        </span>
+        <span v-else class="review-dashboard__badge review-dashboard__badge--sage">
+          {{ t(reviewMessages.longTermBadge) }}
+        </span>
       </div>
 
       <button
@@ -84,25 +81,162 @@
 
     <div v-else-if="totalCount === 0" class="review-dashboard__empty">
       <div class="review-dashboard__empty-badge">
-        <IconBook :size="26" :stroke-width="1.6" />
+        <IconBook :size="22" :stroke-width="1.7" />
       </div>
       <h3>{{ t(reviewMessages.emptyTitle) }}</h3>
       <p>{{ t(reviewMessages.emptyHint) }}</p>
     </div>
 
     <template v-else>
-      <div class="review-dashboard__hero">
-        <!-- Left: Launchpad -->
-        <section class="review-dashboard__launchpad">
-          <div class="review-dashboard__launchpad-head">
-            <h3 class="review-dashboard__section-title">{{ t(reviewMessages.title) }}</h3>
-            <p class="review-dashboard__launchpad-cue">
-              {{ t(reviewMessages.launchpadCue, { count: matchedCount }) }}
-            </p>
+      <!-- 第一级：一体化掌握度与启动卡（对齐 SubjectStatsPane Hero Card） -->
+      <section class="review-dashboard__hero-card">
+        <div class="review-dashboard__hero-mastery">
+          <div class="review-dashboard__subject-header">
+            <div class="review-dashboard__subject-icon-box">
+              <IconBook :size="18" :stroke-width="1.8" />
+            </div>
+            <div class="review-dashboard__subject-info">
+              <strong class="review-dashboard__subject-name">{{ subjectName }}</strong>
+              <span class="review-dashboard__subject-meta">
+                {{ t(reviewMessages.subjectSummaryMeta, { total: totalCount, due: dueCount }) }}
+              </span>
+            </div>
           </div>
 
-          <!-- Inset segmented scope tray -->
-          <div class="review-dashboard__scope-tray" role="tablist">
+          <div class="review-dashboard__mastery-display">
+            <span class="review-dashboard__mastery-val">{{ masteredPercent }}<small>%</small></span>
+            <span class="review-dashboard__mastery-fraction">
+              {{ t(reviewMessages.masteredLabel) }} <strong>{{ masteredCount }}</strong> / {{ totalCount }}
+            </span>
+          </div>
+
+          <div class="review-dashboard__bar-wrap">
+            <div
+              class="review-dashboard__bar-track"
+              role="progressbar"
+              :aria-valuenow="masteredCount"
+              :aria-valuemin="0"
+              :aria-valuemax="totalCount"
+            >
+              <div
+                v-if="distribution.pendingPct > 0"
+                class="review-dashboard__bar-seg review-dashboard__bar-seg--learning"
+                :style="{ width: `${distribution.pendingPct}%` }"
+              ></div>
+              <div
+                v-if="distribution.reviewingPct > 0"
+                class="review-dashboard__bar-seg review-dashboard__bar-seg--reviewing"
+                :style="{ width: `${distribution.reviewingPct}%` }"
+              ></div>
+              <div
+                v-if="distribution.masteredPct > 0"
+                class="review-dashboard__bar-seg review-dashboard__bar-seg--mastered"
+                :style="{ width: `${distribution.masteredPct}%` }"
+              ></div>
+            </div>
+            <div class="review-dashboard__bar-legend">
+              <span class="review-dashboard__legend-item">
+                <i class="review-dashboard__dot review-dashboard__dot--learning"></i>
+                {{ t(reviewMessages.learningLabel) }} {{ learningCount }}
+              </span>
+              <span class="review-dashboard__legend-item">
+                <i class="review-dashboard__dot review-dashboard__dot--reviewing"></i>
+                {{ t(reviewMessages.reviewingLabel) }} {{ reviewingCount }}
+              </span>
+              <span class="review-dashboard__legend-item">
+                <i class="review-dashboard__dot review-dashboard__dot--mastered"></i>
+                {{ t(reviewMessages.masteredLabel) }} {{ masteredCount }}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <div class="review-dashboard__hero-launch">
+          <div class="review-dashboard__launch-top">
+            <span class="review-dashboard__launch-cue">
+              {{ matchedCount > 0
+                ? t(reviewMessages.launchpadCue, { count: matchedCount })
+                : t(reviewMessages.noMatchTitle) }}
+            </span>
+
+            <button
+              type="button"
+              role="switch"
+              :aria-checked="practiceOnly"
+              :title="t(reviewMessages.practiceModeDesc)"
+              class="review-dashboard__practice-toggle"
+              :class="{ 'is-on': practiceOnly }"
+              @click="emit('update:practiceOnly', !practiceOnly)"
+            >
+              <span class="review-dashboard__practice-check" aria-hidden="true">
+                <IconCheck v-if="practiceOnly" :size="11" :stroke-width="2.6" />
+              </span>
+              <span>{{ t(reviewMessages.practiceShortLabel) }}</span>
+            </button>
+          </div>
+
+          <div class="review-dashboard__launch-main">
+            <div class="review-dashboard__ready-metric">
+              <strong>{{ matchedCount }}</strong>
+              <span>{{ t(reviewMessages.readyQueueUnit) }}</span>
+            </div>
+
+            <button
+              type="button"
+              class="review-dashboard__start-btn"
+              :disabled="isLoading || matchedCount === 0"
+              @click="emit('start')"
+            >
+              <IconPlayerPlay :size="14" :stroke-width="2.1" class="review-dashboard__start-icon" />
+              <span>{{ startButtonLabel }}</span>
+            </button>
+          </div>
+
+          <div class="review-dashboard__stat-strip">
+            <button
+              type="button"
+              class="review-dashboard__stat-btn"
+              :class="{ 'is-due-active': dueCount > 0 }"
+              @click="emit('update:scopeFilter', 'due')"
+            >
+              <span class="review-dashboard__stat-label">
+                <i class="review-dashboard__dot review-dashboard__dot--due"></i>
+                {{ t(reviewMessages.dueLabel) }}
+              </span>
+              <strong>{{ dueCount }}</strong>
+            </button>
+
+            <button
+              type="button"
+              class="review-dashboard__stat-btn"
+              @click="emit('update:scopeFilter', 'learning')"
+            >
+              <span class="review-dashboard__stat-label">
+                <i class="review-dashboard__dot review-dashboard__dot--learning"></i>
+                {{ t(reviewMessages.learningLabel) }}
+              </span>
+              <strong>{{ learningCount }}</strong>
+            </button>
+
+            <button
+              type="button"
+              class="review-dashboard__stat-btn"
+              @click="emit('update:scopeFilter', 'due')"
+            >
+              <span class="review-dashboard__stat-label">
+                <i class="review-dashboard__dot review-dashboard__dot--reviewing"></i>
+                {{ t(reviewMessages.reviewingLabel) }}
+              </span>
+              <strong>{{ reviewingCount }}</strong>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 第二级：筛选与即将出题队列卡 -->
+      <section class="review-dashboard__queue-card">
+        <div class="review-dashboard__queue-toolbar">
+          <div class="review-dashboard__scope-tabs" role="tablist">
             <button
               v-for="item in scopeItems"
               :key="item.value"
@@ -118,187 +252,129 @@
             </button>
           </div>
 
-          <!-- Source chip strip -->
-          <div v-if="sourceOptions.length > 0" class="review-dashboard__source-strip">
-            <button
-              type="button"
-              class="review-dashboard__source-chip"
-              :class="{ 'is-active': sourceFilterId === null }"
-              @click="emit('update:sourceFilterId', null)"
-            >
-              {{ t(reviewMessages.allSourcesShort) }}
-            </button>
-            <button
-              v-for="src in sourceOptions"
-              :key="src.id"
-              type="button"
-              class="review-dashboard__source-chip"
-              :class="{ 'is-active': sourceFilterId === src.id }"
-              :title="src.name"
-              @click="emit('update:sourceFilterId', src.id)"
-            >
-              {{ src.name }}
-            </button>
-          </div>
-
-          <!-- Practice switch + Primary CTA -->
-          <div class="review-dashboard__launch-footer">
-            <button
-              type="button"
-              role="switch"
-              :aria-checked="practiceOnly"
-              class="review-dashboard__switch-row"
-              @click="emit('update:practiceOnly', !practiceOnly)"
-            >
-              <span class="review-dashboard__switch-track" :class="{ 'is-on': practiceOnly }">
-                <span class="review-dashboard__switch-thumb"></span>
-              </span>
-              <span class="review-dashboard__switch-copy">
-                <strong>{{ t(reviewMessages.practiceOnlyLabel) }}</strong>
-                <small>{{ t(reviewMessages.practiceModeDesc) }}</small>
-              </span>
-            </button>
-
-            <button
-              type="button"
-              class="review-dashboard__start-btn"
-              :disabled="isLoading || matchedCount === 0"
-              @click="emit('start')"
-            >
-              <IconPlayerPlay :size="15" :stroke-width="2.1" class="review-dashboard__start-icon" />
-              <span>{{ startButtonLabel }}</span>
-              <span v-if="matchedCount > 0" class="review-dashboard__start-count">{{ matchedCount }}</span>
-            </button>
-          </div>
-
-          <div v-if="matchedCount === 0" class="review-dashboard__no-match">
-            <strong>{{ t(reviewMessages.noMatchTitle) }}</strong>
-            <span>{{ t(reviewMessages.noMatchHint) }}</span>
-          </div>
-        </section>
-
-        <!-- Right: Mastery card -->
-        <section class="review-dashboard__mastery">
-          <div class="review-dashboard__ring-wrap">
-            <svg class="review-dashboard__ring-svg" viewBox="0 0 120 120" aria-hidden="true">
-              <circle cx="60" cy="60" :r="RING_RADIUS" fill="none" class="review-dashboard__ring-track" />
-              <circle
-                cx="60"
-                cy="60"
-                :r="RING_RADIUS"
-                fill="none"
-                class="review-dashboard__ring-progress"
-                :stroke-dasharray="RING_CIRCUMFERENCE"
-                :stroke-dashoffset="ringDashOffset"
-              />
-            </svg>
-            <div class="review-dashboard__ring-center">
-              <strong>{{ masteredPercent }}<small>%</small></strong>
-              <span>{{ t(reviewMessages.masteredRatioCaption, { done: masteredCount, total: totalCount }) }}</span>
-            </div>
-          </div>
-
           <div
-            class="review-dashboard__bar-track"
-            role="progressbar"
-            :aria-valuenow="masteredCount"
-            :aria-valuemin="0"
-            :aria-valuemax="totalCount"
+            v-if="sourceOptions.length > 0"
+            ref="sourceDropdownRef"
+            class="review-dashboard__source-dropdown"
           >
-            <div
-              v-if="distribution.pendingPct > 0"
-              class="review-dashboard__bar-seg review-dashboard__bar-seg--learning"
-              :style="{ width: `${distribution.pendingPct}%` }"
-            ></div>
-            <div
-              v-if="distribution.reviewingPct > 0"
-              class="review-dashboard__bar-seg review-dashboard__bar-seg--reviewing"
-              :style="{ width: `${distribution.reviewingPct}%` }"
-            ></div>
-            <div
-              v-if="distribution.masteredPct > 0"
-              class="review-dashboard__bar-seg review-dashboard__bar-seg--mastered"
-              :style="{ width: `${distribution.masteredPct}%` }"
-            ></div>
-          </div>
+            <button
+              type="button"
+              class="review-dashboard__source-trigger"
+              aria-haspopup="listbox"
+              :aria-expanded="isSourceMenuOpen"
+              @click="isSourceMenuOpen = !isSourceMenuOpen"
+            >
+              <span class="review-dashboard__source-label">{{ selectedSourceLabel }}</span>
+              <IconChevronDown
+                :size="13"
+                :stroke-width="2"
+                class="review-dashboard__source-chevron"
+                :class="{ 'is-open': isSourceMenuOpen }"
+              />
+            </button>
 
-          <div class="review-dashboard__tiles">
-            <div class="review-dashboard__tile" :class="{ 'is-due-active': dueCount > 0 }">
-              <span class="review-dashboard__tile-label">
-                <i class="review-dashboard__dot review-dashboard__dot--due"></i>
-                {{ t(reviewMessages.dueLabel) }}
-              </span>
-              <strong>{{ dueCount }}</strong>
-            </div>
-            <div class="review-dashboard__tile">
-              <span class="review-dashboard__tile-label">
-                <i class="review-dashboard__dot review-dashboard__dot--learning"></i>
-                {{ t(reviewMessages.learningLabel) }}
-              </span>
-              <strong>{{ learningCount }}</strong>
-            </div>
-            <div class="review-dashboard__tile">
-              <span class="review-dashboard__tile-label">
-                <i class="review-dashboard__dot review-dashboard__dot--reviewing"></i>
-                {{ t(reviewMessages.reviewingLabel) }}
-              </span>
-              <strong>{{ reviewingCount }}</strong>
-            </div>
-            <div class="review-dashboard__tile">
-              <span class="review-dashboard__tile-label">
-                <i class="review-dashboard__dot review-dashboard__dot--mastered"></i>
-                {{ t(reviewMessages.masteredLabel) }}
-              </span>
-              <strong>{{ masteredCount }}</strong>
+            <div v-if="isSourceMenuOpen" class="review-dashboard__source-menu" role="listbox">
+              <button
+                type="button"
+                role="option"
+                class="review-dashboard__source-option"
+                :class="{ 'is-selected': sourceFilterId === null }"
+                :aria-selected="sourceFilterId === null"
+                @click="selectSource(null)"
+              >
+                {{ t(reviewMessages.sourceFilterAll) }}
+              </button>
+              <button
+                v-for="src in sourceOptions"
+                :key="src.id"
+                type="button"
+                role="option"
+                class="review-dashboard__source-option"
+                :class="{ 'is-selected': sourceFilterId === src.id }"
+                :aria-selected="sourceFilterId === src.id"
+                :title="src.name"
+                @click="selectSource(src.id)"
+              >
+                {{ src.name }}
+              </button>
             </div>
           </div>
-        </section>
-      </div>
-
-      <!-- Bottom: Live Queue Preview -->
-      <section v-if="previewItems.length > 0" class="review-dashboard__queue">
-        <div class="review-dashboard__queue-head">
-          <h3 class="review-dashboard__queue-title">{{ t(reviewMessages.queuePreviewTitle) }}</h3>
-          <span class="review-dashboard__queue-meta">
-            {{ t(reviewMessages.queuePreviewCount, { count: previewItems.length }) }}
-          </span>
         </div>
 
-        <ul class="review-dashboard__queue-list">
-          <li v-for="(item, index) in visiblePreviewItems" :key="item.id">
-            <button
-              type="button"
-              class="review-dashboard__queue-row"
-              :title="t(reviewMessages.queueStartHere)"
-              @click="emit('start-from-card', item.id)"
-            >
-              <span class="review-dashboard__queue-index">{{ String(index + 1).padStart(2, '0') }}</span>
-              <span class="review-dashboard__queue-main">
+        <template v-if="previewItems.length > 0">
+          <ul class="review-dashboard__queue-list">
+            <li v-for="(item, index) in visiblePreviewItems" :key="item.id">
+              <button
+                type="button"
+                class="review-dashboard__queue-row"
+                :title="t(reviewMessages.queueStartHere)"
+                @click="emit('start-from-card', item.id)"
+              >
+                <span class="review-dashboard__queue-index">{{ String(index + 1).padStart(2, '0') }}</span>
                 <span class="review-dashboard__queue-name">{{ item.title }}</span>
                 <span class="review-dashboard__queue-source">{{ item.sourceName }}</span>
-              </span>
-              <span
-                class="review-dashboard__queue-pill"
-                :class="`review-dashboard__queue-pill--${item.bucket}`"
-              >
-                {{ previewBadgeText(item) }}
-              </span>
-              <IconChevronRight :size="14" :stroke-width="2" class="review-dashboard__queue-arrow" />
-            </button>
-          </li>
-        </ul>
+                <span
+                  class="review-dashboard__queue-status"
+                  :class="`review-dashboard__queue-status--${item.bucket}`"
+                >
+                  <i class="review-dashboard__status-dot"></i>
+                  <span>{{ previewBadgeText(item) }}</span>
+                </span>
+                <IconArrowRight :size="14" :stroke-width="1.9" class="review-dashboard__queue-arrow" aria-hidden="true" />
+              </button>
+            </li>
+          </ul>
 
-        <p v-if="remainingPreviewCount > 0" class="review-dashboard__queue-more">
-          {{ t(reviewMessages.queuePreviewMore, { count: remainingPreviewCount }) }}
-        </p>
+          <div v-if="previewItems.length > DEFAULT_VISIBLE_PREVIEW" class="review-dashboard__queue-footer">
+            <button
+              type="button"
+              class="review-dashboard__expand-btn"
+              @click="showAllQueue = !showAllQueue"
+            >
+              {{ showAllQueue
+                ? t(reviewMessages.collapseQueueBtn)
+                : t(reviewMessages.expandQueueBtn, { count: previewItems.length }) }}
+            </button>
+          </div>
+        </template>
+
+        <div v-else class="review-dashboard__queue-empty">
+          <strong>{{ t(reviewMessages.noMatchTitle) }}</strong>
+          <p>{{ t(reviewMessages.noMatchHint) }}</p>
+          <div class="review-dashboard__queue-empty-actions">
+            <button
+              v-if="scopeFilter !== 'smart' && scopeCounts.smart > 0"
+              type="button"
+              class="review-dashboard__link-btn"
+              @click="emit('update:scopeFilter', 'smart')"
+            >
+              {{ t(reviewMessages.switchToSmartBtn) }}
+            </button>
+            <button
+              v-if="scopeFilter !== 'all' && scopeCounts.all > 0"
+              type="button"
+              class="review-dashboard__link-btn"
+              @click="emit('update:scopeFilter', 'all')"
+            >
+              {{ t(reviewMessages.switchToAllBtn) }}
+            </button>
+          </div>
+        </div>
       </section>
     </template>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
-import { IconBook, IconCheck, IconChevronRight, IconPlayerPlay, IconRotate } from '@tabler/icons-vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import {
+  IconArrowRight,
+  IconBook,
+  IconCheck,
+  IconChevronDown,
+  IconPlayerPlay,
+  IconRotate,
+} from '@tabler/icons-vue'
 import { t, type Message } from '@/i18n'
 import type { ReviewCardBucket } from '@/services/localCore'
 import { computeMasteryDistribution } from '@/utils/statsMetrics'
@@ -312,9 +388,7 @@ export interface ReviewPreviewItem {
   retrievability: number | null
 }
 
-const RING_RADIUS = 50
-const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS
-const MAX_VISIBLE_PREVIEW = 8
+const DEFAULT_VISIBLE_PREVIEW = 8
 
 const props = defineProps<{
   subjectName: string
@@ -361,6 +435,10 @@ const scopeItems: Array<{ value: ReviewScopeFilter; label: Message }> = [
   { value: 'all', label: reviewMessages.scopeAll },
 ]
 
+const showAllQueue = ref(false)
+const isSourceMenuOpen = ref(false)
+const sourceDropdownRef = ref<HTMLElement | null>(null)
+
 const distribution = computed(() =>
   computeMasteryDistribution(props.learningCount, props.reviewingCount, props.masteredCount),
 )
@@ -370,8 +448,6 @@ const masteredPercent = computed(() => {
   return Math.round((props.masteredCount / props.totalCount) * 100)
 })
 
-const ringDashOffset = computed(() => RING_CIRCUMFERENCE * (1 - masteredPercent.value / 100))
-
 const startButtonLabel = computed(() => {
   if (props.scopeFilter === 'due' && props.dueCount === 0 && props.reviewingCount > 0) {
     return t(reviewMessages.continueWeakBtn)
@@ -379,8 +455,20 @@ const startButtonLabel = computed(() => {
   return t(reviewMessages.startBtn)
 })
 
-const visiblePreviewItems = computed(() => props.previewItems.slice(0, MAX_VISIBLE_PREVIEW))
-const remainingPreviewCount = computed(() => Math.max(0, props.previewItems.length - MAX_VISIBLE_PREVIEW))
+const selectedSourceLabel = computed(() => {
+  if (!props.sourceFilterId) return t(reviewMessages.sourceFilterAll)
+  return props.sourceOptions.find((src) => src.id === props.sourceFilterId)?.name
+    ?? t(reviewMessages.sourceFilterAll)
+})
+
+const visiblePreviewItems = computed(() => (
+  showAllQueue.value ? props.previewItems : props.previewItems.slice(0, DEFAULT_VISIBLE_PREVIEW)
+))
+
+function selectSource(sourceId: string | null): void {
+  isSourceMenuOpen.value = false
+  emit('update:sourceFilterId', sourceId)
+}
 
 function previewBadgeText(item: ReviewPreviewItem): string {
   if (item.bucket === 'learning') return t(reviewMessages.newCardTag)
@@ -393,62 +481,86 @@ function previewBadgeText(item: ReviewPreviewItem): string {
   }
   return t(reviewMessages.reviewingLabel)
 }
+
+function handleDocumentClick(event: MouseEvent): void {
+  if (!isSourceMenuOpen.value) return
+  const root = sourceDropdownRef.value
+  const target = event.target
+  if (root && target instanceof Node && root.contains(target)) return
+  isSourceMenuOpen.value = false
+}
+
+function handleDocumentKeydown(event: KeyboardEvent): void {
+  if (isSourceMenuOpen.value && event.key === 'Escape') {
+    isSourceMenuOpen.value = false
+  }
+}
+
+watch(
+  () => [props.scopeFilter, props.sourceFilterId],
+  () => {
+    showAllQueue.value = false
+  },
+)
+
+onMounted(() => {
+  if (typeof document !== 'undefined') {
+    document.addEventListener('click', handleDocumentClick)
+    document.addEventListener('keydown', handleDocumentKeydown)
+  }
+})
+
+onUnmounted(() => {
+  if (typeof document !== 'undefined') {
+    document.removeEventListener('click', handleDocumentClick)
+    document.removeEventListener('keydown', handleDocumentKeydown)
+  }
+})
 </script>
 
 <style scoped>
 .review-dashboard {
-  max-width: 960px;
+  max-width: 1120px;
   width: 100%;
   margin: 0 auto;
-  padding: 32px 32px 56px;
+  padding: 28px 36px 48px;
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: 24px;
+  box-sizing: border-box;
 }
 
+/* 顶部标题栏（对齐 SubjectStatsPane / SubjectHall） */
 .review-dashboard__header {
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   justify-content: space-between;
   gap: 16px;
-}
-
-.review-dashboard__title-group {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  min-width: 0;
-}
-
-.review-dashboard__eyebrow {
-  font-size: 11.5px;
-  font-weight: 600;
-  color: var(--accent-text-emphasis);
-  letter-spacing: 0.04em;
 }
 
 .review-dashboard__title-row {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 10px;
+  gap: 12px;
+  min-width: 0;
 }
 
 .review-dashboard__title {
   margin: 0;
-  font-size: 24px;
-  font-weight: 700;
-  letter-spacing: -0.015em;
-  color: var(--ink-primary);
+  font-size: calc(24px + var(--ui-font-size-adjustment, 0px));
+  font-weight: 600;
+  letter-spacing: 0.015em;
   line-height: 1.25;
+  color: var(--ink-primary);
 }
 
 .review-dashboard__badge {
   display: inline-flex;
   align-items: center;
-  padding: 3px 10px;
-  border-radius: 999px;
-  font-size: 11.5px;
+  padding: 2px 9px;
+  border-radius: 6px;
+  font-size: 12px;
   font-weight: 500;
   white-space: nowrap;
 }
@@ -473,8 +585,8 @@ function previewBadgeText(item: ReviewPreviewItem): string {
   align-items: center;
   gap: 6px;
   height: 34px;
-  padding: 0 14px;
-  border-radius: 10px;
+  padding: 0 12px;
+  border-radius: 9px;
   border: 1px solid var(--card-border-subtle);
   background: var(--surface-card);
   color: var(--ink-secondary);
@@ -484,21 +596,20 @@ function previewBadgeText(item: ReviewPreviewItem): string {
   cursor: pointer;
   white-space: nowrap;
   flex-shrink: 0;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
-  transition: border-color 0.16s ease, color 0.16s ease, background-color 0.16s ease;
+  transition: border-color 0.15s ease, color 0.15s ease, background-color 0.15s ease;
 }
 
 .review-dashboard__conclude-btn:hover:not(:disabled) {
-  border-color: var(--olive-accent);
+  border-color: rgba(107, 123, 92, 0.42);
   color: var(--ink-primary);
 }
 
 .review-dashboard__conclude-btn:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
+  opacity: 0.55;
+  cursor: default;
 }
 
-/* Notices */
+/* 状态与异常提示 */
 .review-dashboard__notice {
   display: flex;
   align-items: center;
@@ -508,20 +619,19 @@ function previewBadgeText(item: ReviewPreviewItem): string {
   border-radius: 12px;
   border: 1px solid var(--card-border-subtle);
   background: var(--surface-card);
+  box-shadow: var(--card-shadow-minimal);
   color: var(--ink-secondary);
   font-size: 13px;
   line-height: 1.45;
 }
 
 .review-dashboard__notice--warn {
-  border-color: var(--due-accent);
-  background: var(--due-tint);
+  border-color: rgba(196, 154, 108, 0.42);
   color: var(--due-accent);
 }
 
 .review-dashboard__notice--error {
-  border-color: var(--tone-again);
-  background: var(--tone-again-bg);
+  border-color: rgba(200, 85, 80, 0.35);
   color: var(--tone-again);
 }
 
@@ -571,37 +681,37 @@ function previewBadgeText(item: ReviewPreviewItem): string {
   white-space: nowrap;
 }
 
-/* Empty & Loading */
+/* 空态与加载态 */
 .review-dashboard__empty {
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 10px;
-  padding: 72px 24px;
-  border-radius: 18px;
+  padding: 64px 24px;
+  border-radius: 14px;
   border: 1px solid var(--card-border-subtle);
   background: var(--surface-card);
-  box-shadow: var(--shadow-card);
+  box-shadow: var(--card-shadow-minimal);
   text-align: center;
   color: var(--ink-muted);
 }
 
 .review-dashboard__empty-badge {
-  width: 52px;
-  height: 52px;
-  border-radius: 16px;
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
   background: var(--color-primary-light);
   color: var(--accent-text-emphasis);
   display: flex;
   align-items: center;
   justify-content: center;
-  margin-bottom: 4px;
+  margin-bottom: 2px;
 }
 
 .review-dashboard__empty h3 {
   margin: 0;
-  font-size: 16px;
+  font-size: 15px;
   font-weight: 600;
   color: var(--ink-primary);
 }
@@ -614,10 +724,10 @@ function previewBadgeText(item: ReviewPreviewItem): string {
 }
 
 .review-dashboard__spinner {
-  width: 24px;
-  height: 24px;
+  width: 20px;
+  height: 20px;
   border-radius: 50%;
-  border: 2.5px solid var(--hairline-divider);
+  border: 2px solid var(--card-border-subtle);
   border-top-color: var(--olive-accent);
   animation: review-spin 0.8s linear infinite;
 }
@@ -628,344 +738,115 @@ function previewBadgeText(item: ReviewPreviewItem): string {
   }
 }
 
-/* Hero Split Grid */
-.review-dashboard__hero {
+/* 第一级：一体化 Hero Card */
+.review-dashboard__hero-card {
   display: grid;
-  grid-template-columns: minmax(0, 1.45fr) minmax(260px, 1fr);
-  gap: 18px;
-  align-items: stretch;
-}
-
-.review-dashboard__launchpad,
-.review-dashboard__mastery,
-.review-dashboard__queue {
-  border-radius: 18px;
+  grid-template-columns: 1.08fr 0.92fr;
+  gap: 32px;
+  background: var(--surface-card);
   border: 1px solid var(--card-border-subtle);
-  background: var(--surface-card);
-  box-shadow: var(--shadow-card);
+  border-radius: 14px;
+  padding: 24px 28px;
+  box-shadow: var(--card-shadow-minimal);
 }
 
-.review-dashboard__launchpad {
-  padding: 24px 26px;
+.review-dashboard__hero-mastery {
   display: flex;
   flex-direction: column;
+  justify-content: space-between;
   gap: 18px;
+  padding-right: 28px;
+  border-right: 1px solid var(--hairline-divider);
+  min-width: 0;
 }
 
-.review-dashboard__launchpad-head {
+.review-dashboard__subject-header {
   display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.review-dashboard__section-title {
-  margin: 0;
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--ink-primary);
-}
-
-.review-dashboard__launchpad-cue {
-  margin: 0;
-  font-size: 12.5px;
-  color: var(--ink-muted);
-}
-
-/* Segmented Scope Tray */
-.review-dashboard__scope-tray {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  padding: 4px;
-  border-radius: 12px;
-  background: var(--surface-subtle);
-}
-
-.review-dashboard__scope-tab {
-  display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 6px 11px;
-  border-radius: 9px;
-  border: none;
-  background: transparent;
-  color: var(--ink-secondary);
-  font-size: 12.5px;
-  font-weight: 500;
-  font-family: inherit;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: background-color 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
+  gap: 12px;
 }
 
-.review-dashboard__scope-tab:hover:not(.is-active) {
-  color: var(--ink-primary);
-}
-
-.review-dashboard__scope-tab.is-active {
-  background: var(--surface-card);
-  color: var(--accent-text-emphasis);
-  font-weight: 600;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
-}
-
-.review-dashboard__scope-count {
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-  padding: 1px 5px;
-  border-radius: 6px;
-  background: var(--surface-hover);
-  color: var(--ink-muted);
-}
-
-.review-dashboard__scope-tab.is-active .review-dashboard__scope-count {
+.review-dashboard__subject-icon-box {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   background: var(--color-primary-light);
   color: var(--accent-text-emphasis);
-}
-
-/* Source Chips */
-.review-dashboard__source-strip {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  overflow-x: auto;
-  padding-bottom: 2px;
-}
-
-.review-dashboard__source-chip {
   flex-shrink: 0;
-  max-width: 180px;
+}
+
+.review-dashboard__subject-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.review-dashboard__subject-name {
+  font-size: 15.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--ink-primary);
+  white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
-  padding: 4px 11px;
-  border-radius: 999px;
-  border: 1px solid var(--card-border-subtle);
-  background: transparent;
-  color: var(--ink-secondary);
+}
+
+.review-dashboard__subject-meta {
   font-size: 12px;
-  font-family: inherit;
-  cursor: pointer;
-  transition: border-color 0.15s ease, color 0.15s ease, background-color 0.15s ease;
+  line-height: 1.4;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
 }
 
-.review-dashboard__source-chip:hover {
-  border-color: var(--olive-accent);
-  color: var(--ink-primary);
-}
-
-.review-dashboard__source-chip.is-active {
-  border-color: var(--olive-accent);
-  background: var(--color-primary-light);
-  color: var(--accent-text-emphasis);
-  font-weight: 500;
-}
-
-/* Switch & Primary CTA */
-.review-dashboard__launch-footer {
-  margin-top: auto;
-  padding-top: 14px;
-  border-top: 1px solid var(--hairline-divider);
+.review-dashboard__mastery-display {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
+  align-items: baseline;
   gap: 14px;
 }
 
-.review-dashboard__switch-row {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  padding: 0;
-  border: none;
-  background: transparent;
-  cursor: pointer;
-  text-align: left;
-  font-family: inherit;
-}
-
-.review-dashboard__switch-track {
-  position: relative;
-  width: 34px;
-  height: 20px;
-  border-radius: 999px;
-  background: var(--surface-hover);
-  border: 1px solid var(--card-border-subtle);
-  flex-shrink: 0;
-  transition: background-color 0.18s ease, border-color 0.18s ease;
-}
-
-.review-dashboard__switch-track.is-on {
-  background: var(--olive-accent);
-  border-color: var(--olive-accent);
-}
-
-.review-dashboard__switch-thumb {
-  position: absolute;
-  top: 2px;
-  left: 2px;
-  width: 14px;
-  height: 14px;
-  border-radius: 50%;
-  background: #FFFFFF;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18);
-  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.review-dashboard__switch-track.is-on .review-dashboard__switch-thumb {
-  transform: translateX(14px);
-}
-
-.review-dashboard__switch-copy {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-}
-
-.review-dashboard__switch-copy strong {
-  font-size: 12.5px;
-  font-weight: 500;
-  color: var(--ink-primary);
-}
-
-.review-dashboard__switch-copy small {
-  font-size: 11px;
-  color: var(--ink-muted);
-}
-
-.review-dashboard__start-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  height: 44px;
-  padding: 0 22px;
-  border-radius: 12px;
-  border: none;
-  background: var(--olive-accent);
-  color: #FFFFFF;
-  font-size: 14px;
+.review-dashboard__mastery-val {
+  font-size: 40px;
   font-weight: 600;
-  font-family: inherit;
-  cursor: pointer;
-  white-space: nowrap;
-  box-shadow: 0 4px 14px -2px rgba(107, 123, 92, 0.38);
-  transition: background-color 0.16s ease, transform 0.12s ease, box-shadow 0.16s ease, opacity 0.16s ease;
-}
-
-.review-dashboard__start-btn:hover:not(:disabled) {
-  background: var(--olive-accent-hover);
-  transform: translateY(-1px);
-  box-shadow: 0 6px 18px -2px rgba(107, 123, 92, 0.45);
-}
-
-.review-dashboard__start-btn:active:not(:disabled) {
-  transform: scale(0.98);
-}
-
-.review-dashboard__start-btn:disabled {
-  background: var(--surface-hover);
-  color: var(--ink-muted);
-  box-shadow: none;
-  cursor: not-allowed;
-}
-
-.review-dashboard__start-icon {
-  flex-shrink: 0;
-}
-
-.review-dashboard__start-count {
-  padding: 1px 7px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.22);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-}
-
-.review-dashboard__no-match {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 10px 14px;
-  border-radius: 10px;
-  background: var(--surface-subtle);
-  color: var(--ink-muted);
-  font-size: 12.5px;
-}
-
-.review-dashboard__no-match strong {
-  color: var(--ink-secondary);
-  font-weight: 600;
-}
-
-/* Right Mastery Card */
-.review-dashboard__mastery {
-  padding: 24px 22px 22px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 16px;
-}
-
-.review-dashboard__ring-wrap {
-  position: relative;
-  width: 124px;
-  height: 124px;
-}
-
-.review-dashboard__ring-svg {
-  width: 100%;
-  height: 100%;
-  transform: rotate(-90deg);
-}
-
-.review-dashboard__ring-track {
-  stroke: var(--hairline-divider);
-  stroke-width: 9;
-}
-
-.review-dashboard__ring-progress {
-  stroke: var(--olive-accent);
-  stroke-width: 9;
-  stroke-linecap: round;
-  transition: stroke-dashoffset 0.4s cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.review-dashboard__ring-center {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 2px;
-  font-variant-numeric: tabular-nums;
-}
-
-.review-dashboard__ring-center strong {
-  font-size: 26px;
-  font-weight: 700;
-  color: var(--ink-primary);
   line-height: 1;
+  letter-spacing: -0.025em;
+  color: var(--ink-primary);
+  font-variant-numeric: tabular-nums;
 }
 
-.review-dashboard__ring-center strong small {
+.review-dashboard__mastery-val small {
+  font-size: 17px;
+  font-weight: 500;
+  color: var(--ink-muted);
+  margin-left: 2px;
+}
+
+.review-dashboard__mastery-fraction {
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.review-dashboard__mastery-fraction strong {
   font-size: 13px;
   font-weight: 600;
-  color: var(--ink-muted);
-  margin-left: 1px;
+  color: var(--accent-text-emphasis);
 }
 
-.review-dashboard__ring-center span {
-  font-size: 11px;
-  color: var(--ink-muted);
+.review-dashboard__bar-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 
 .review-dashboard__bar-track {
   display: flex;
+  height: 6px;
   width: 100%;
-  height: 7px;
   border-radius: 999px;
   overflow: hidden;
   background: var(--hairline-divider);
@@ -973,7 +854,7 @@ function previewBadgeText(item: ReviewPreviewItem): string {
 
 .review-dashboard__bar-seg {
   height: 100%;
-  transition: width 0.3s ease;
+  transition: width 0.36s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .review-dashboard__bar-seg--learning {
@@ -981,62 +862,35 @@ function previewBadgeText(item: ReviewPreviewItem): string {
 }
 
 .review-dashboard__bar-seg--reviewing {
-  background: rgba(107, 123, 92, 0.48);
+  background: var(--mastery-reviewing-fill);
 }
 
 .review-dashboard__bar-seg--mastered {
   background: var(--olive-accent);
 }
 
-.review-dashboard__tiles {
-  width: 100%;
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-}
-
-.review-dashboard__tile {
-  padding: 10px 12px;
-  border-radius: 11px;
-  background: var(--surface-subtle);
+.review-dashboard__bar-legend {
   display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.review-dashboard__tile.is-due-active {
-  background: var(--due-tint);
-}
-
-.review-dashboard__tile-label {
-  display: inline-flex;
   align-items: center;
-  gap: 6px;
+  flex-wrap: wrap;
+  gap: 14px;
   font-size: 11.5px;
   color: var(--ink-muted);
-}
-
-.review-dashboard__tile strong {
-  font-size: 19px;
-  font-weight: 700;
-  color: var(--ink-primary);
   font-variant-numeric: tabular-nums;
-  line-height: 1.1;
 }
 
-.review-dashboard__tile.is-due-active strong {
-  color: var(--due-accent);
+.review-dashboard__legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
 }
 
 .review-dashboard__dot {
+  display: inline-block;
   width: 6px;
   height: 6px;
-  border-radius: 50%;
+  border-radius: 999px;
   flex-shrink: 0;
-}
-
-.review-dashboard__dot--due {
-  background: var(--due-accent);
 }
 
 .review-dashboard__dot--learning {
@@ -1044,90 +898,425 @@ function previewBadgeText(item: ReviewPreviewItem): string {
 }
 
 .review-dashboard__dot--reviewing {
-  background: rgba(107, 123, 92, 0.55);
+  background: var(--mastery-reviewing-fill);
+}
+
+.review-dashboard__dot--due {
+  background: var(--due-accent);
 }
 
 .review-dashboard__dot--mastered {
   background: var(--olive-accent);
 }
 
-/* Queue Preview */
-.review-dashboard__queue {
-  padding: 20px 22px 14px;
+/* 右列：本轮启动区 */
+.review-dashboard__hero-launch {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  justify-content: space-between;
+  gap: 18px;
+  min-width: 0;
 }
 
-.review-dashboard__queue-head {
+.review-dashboard__launch-top {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 0 4px 4px;
 }
 
-.review-dashboard__queue-title {
-  margin: 0;
-  font-size: 14px;
-  font-weight: 600;
+.review-dashboard__launch-cue {
+  font-size: 12px;
+  color: var(--ink-muted);
+  line-height: 1.4;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.review-dashboard__practice-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--card-border-subtle);
+  background: var(--surface-subtle);
+  color: var(--ink-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  font-family: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+}
+
+.review-dashboard__practice-toggle:hover {
+  border-color: rgba(107, 123, 92, 0.36);
   color: var(--ink-primary);
 }
 
-.review-dashboard__queue-meta {
-  font-size: 12px;
+.review-dashboard__practice-toggle.is-on {
+  border-color: rgba(107, 123, 92, 0.42);
+  background: var(--color-primary-light);
+  color: var(--accent-text-emphasis);
+}
+
+.review-dashboard__practice-check {
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  border: 1px solid var(--card-border-subtle);
+  background: var(--surface-card);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.review-dashboard__practice-toggle.is-on .review-dashboard__practice-check {
+  border-color: var(--olive-accent);
+  background: var(--olive-accent);
+  color: #FFFFFF;
+}
+
+.review-dashboard__launch-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.review-dashboard__ready-metric {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  font-variant-numeric: tabular-nums;
+}
+
+.review-dashboard__ready-metric strong {
+  font-size: 34px;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: -0.02em;
+  color: var(--ink-primary);
+}
+
+.review-dashboard__ready-metric span {
+  font-size: 13px;
+  color: var(--ink-muted);
+}
+
+.review-dashboard__start-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  height: 40px;
+  padding: 0 20px;
+  border: none;
+  border-radius: 9px;
+  background: var(--olive-solid-bg);
+  color: #FFFFFF;
+  font-size: 13.5px;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background-color 0.15s ease, opacity 0.15s ease;
+}
+
+.review-dashboard__start-btn:hover:not(:disabled) {
+  background: var(--olive-solid-hover);
+}
+
+.review-dashboard__start-btn:disabled {
+  background: var(--surface-subtle);
+  color: var(--ink-muted);
+  cursor: not-allowed;
+}
+
+.review-dashboard__start-icon {
+  flex-shrink: 0;
+}
+
+.review-dashboard__stat-strip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  padding-top: 14px;
+  border-top: 1px solid var(--hairline-divider);
+}
+
+.review-dashboard__stat-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 7px 9px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  font-family: inherit;
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+
+.review-dashboard__stat-btn:hover {
+  background: rgba(0, 0, 0, 0.025);
+}
+
+:global(html.dark) .review-dashboard__stat-btn:hover {
+  background: rgba(255, 255, 255, 0.035);
+}
+
+.review-dashboard__stat-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+
+.review-dashboard__stat-btn strong {
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.1;
+  color: var(--ink-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.review-dashboard__stat-btn.is-due-active strong {
+  color: var(--due-accent);
+}
+
+/* 第二级：队列与筛选卡 */
+.review-dashboard__queue-card {
+  display: flex;
+  flex-direction: column;
+  background: var(--surface-card);
+  border: 1px solid var(--card-border-subtle);
+  border-radius: 14px;
+  padding: 18px 26px 14px;
+  box-shadow: var(--card-shadow-minimal);
+}
+
+.review-dashboard__queue-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 16px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--hairline-divider);
+}
+
+.review-dashboard__scope-tabs {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 18px;
+}
+
+.review-dashboard__scope-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: none;
+  border: none;
+  border-bottom: 2px solid transparent;
+  padding: 4px 0 6px;
+  margin-bottom: -13px;
+  color: var(--ink-muted);
+  font-size: 13px;
+  font-weight: 500;
+  font-family: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 0.15s ease, border-color 0.15s ease;
+}
+
+.review-dashboard__scope-tab:hover {
+  color: var(--ink-primary);
+}
+
+.review-dashboard__scope-tab.is-active {
+  color: var(--ink-primary);
+  font-weight: 600;
+  border-bottom-color: var(--olive-accent);
+}
+
+.review-dashboard__scope-count {
+  font-size: 11.5px;
+  font-weight: 500;
   color: var(--ink-muted);
   font-variant-numeric: tabular-nums;
 }
 
+.review-dashboard__scope-tab.is-active .review-dashboard__scope-count {
+  color: var(--accent-text-emphasis);
+}
+
+/* 扁平来源筛选下拉（对齐 SubjectHall sort-dropdown） */
+.review-dashboard__source-dropdown {
+  position: relative;
+  flex-shrink: 0;
+}
+
+.review-dashboard__source-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  max-width: 220px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  font-family: inherit;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.review-dashboard__source-trigger:hover {
+  background: var(--surface-subtle);
+  border-color: var(--card-border-subtle);
+  color: var(--ink-primary);
+}
+
+.review-dashboard__source-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.review-dashboard__source-chevron {
+  flex-shrink: 0;
+  transition: transform 0.16s ease;
+}
+
+.review-dashboard__source-chevron.is-open {
+  transform: rotate(180deg);
+}
+
+.review-dashboard__source-menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 4px);
+  min-width: 156px;
+  max-width: 260px;
+  max-height: 260px;
+  overflow-y: auto;
+  padding: 4px;
+  border-radius: 10px;
+  background: var(--surface-card);
+  border: 1px solid var(--card-border-subtle);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  z-index: 30;
+}
+
+:global(html.dark) .review-dashboard__source-menu {
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.42);
+}
+
+.review-dashboard__source-option {
+  width: 100%;
+  text-align: left;
+  padding: 6px 10px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  font-family: inherit;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.review-dashboard__source-option:hover {
+  background: var(--surface-subtle);
+  color: var(--ink-primary);
+}
+
+.review-dashboard__source-option.is-selected {
+  background: var(--color-primary-light);
+  color: var(--accent-text-emphasis);
+  font-weight: 600;
+}
+
+/* 即将出题队列行 */
 .review-dashboard__queue-list {
   list-style: none;
-  margin: 0;
+  margin: 4px 0 0;
   padding: 0;
   display: flex;
   flex-direction: column;
 }
 
+.review-dashboard__queue-list li {
+  border-bottom: 1px solid var(--hairline-divider);
+}
+
+.review-dashboard__queue-list li:last-child {
+  border-bottom: none;
+}
+
 .review-dashboard__queue-row {
   width: 100%;
+  height: 46px;
   display: flex;
   align-items: center;
   gap: 14px;
-  padding: 11px 10px;
+  padding: 0 8px;
   border: none;
-  border-top: 1px solid var(--hairline-divider);
+  border-radius: 7px;
   background: transparent;
   color: var(--ink-primary);
   text-align: left;
   font-family: inherit;
   cursor: pointer;
-  border-radius: 9px;
   transition: background-color 0.14s ease;
 }
 
 .review-dashboard__queue-row:hover {
-  background: var(--surface-subtle);
+  background: rgba(0, 0, 0, 0.025);
+}
+
+:global(html.dark) .review-dashboard__queue-row:hover {
+  background: rgba(255, 255, 255, 0.035);
 }
 
 .review-dashboard__queue-index {
   width: 24px;
   font-size: 11.5px;
-  font-weight: 600;
+  font-weight: 500;
   color: var(--ink-muted);
   font-family: var(--font-family-mono, monospace);
   font-variant-numeric: tabular-nums;
   flex-shrink: 0;
 }
 
-.review-dashboard__queue-main {
+.review-dashboard__queue-name {
   flex: 1;
   min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.review-dashboard__queue-name {
   font-size: 13.5px;
   font-weight: 500;
   color: var(--ink-primary);
@@ -1142,66 +1331,161 @@ function previewBadgeText(item: ReviewPreviewItem): string {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--ink-muted);
 }
 
-.review-dashboard__queue-pill {
+.review-dashboard__queue-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   flex-shrink: 0;
-  padding: 2px 9px;
-  border-radius: 999px;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
+  color: var(--ink-muted);
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
-.review-dashboard__queue-pill--learning {
-  background: var(--surface-subtle);
-  color: var(--ink-secondary);
+.review-dashboard__status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--mastery-new-fill);
+  flex-shrink: 0;
 }
 
-.review-dashboard__queue-pill--due {
-  background: var(--due-tint);
+.review-dashboard__queue-status--due {
   color: var(--due-accent);
 }
 
-.review-dashboard__queue-pill--reviewing {
-  background: var(--color-primary-light);
+.review-dashboard__queue-status--due .review-dashboard__status-dot {
+  background: var(--due-accent);
+}
+
+.review-dashboard__queue-status--reviewing {
+  color: var(--ink-secondary);
+}
+
+.review-dashboard__queue-status--reviewing .review-dashboard__status-dot {
+  background: var(--mastery-reviewing-fill);
+}
+
+.review-dashboard__queue-status--mastered {
   color: var(--accent-text-emphasis);
 }
 
-.review-dashboard__queue-pill--mastered {
-  background: var(--tone-easy-bg);
-  color: var(--tone-easy);
+.review-dashboard__queue-status--mastered .review-dashboard__status-dot {
+  background: var(--olive-accent);
 }
 
 .review-dashboard__queue-arrow {
   color: var(--ink-muted);
-  opacity: 0;
-  transform: translateX(-3px);
-  transition: opacity 0.14s ease, transform 0.14s ease;
   flex-shrink: 0;
+  transition: color 0.15s ease, transform 0.15s ease;
 }
 
 .review-dashboard__queue-row:hover .review-dashboard__queue-arrow {
-  opacity: 1;
-  transform: translateX(0);
+  color: var(--accent-text-emphasis);
+  transform: translateX(2px);
 }
 
-.review-dashboard__queue-more {
-  margin: 4px 4px 2px;
+.review-dashboard__queue-footer {
+  display: flex;
+  justify-content: center;
+  padding-top: 8px;
+  border-top: 1px solid var(--hairline-divider);
+}
+
+.review-dashboard__expand-btn {
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  padding: 5px 14px;
   font-size: 12px;
+  font-weight: 500;
+  font-family: inherit;
   color: var(--ink-muted);
-  text-align: center;
+  cursor: pointer;
+  transition: color 0.15s ease, background-color 0.15s ease;
 }
 
-@media (max-width: 780px) {
+.review-dashboard__expand-btn:hover {
+  color: var(--ink-primary);
+  background: var(--surface-subtle);
+}
+
+/* 筛选空态 */
+.review-dashboard__queue-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 6px;
+  padding: 40px 16px 32px;
+}
+
+.review-dashboard__queue-empty strong {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.review-dashboard__queue-empty p {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--ink-muted);
+}
+
+.review-dashboard__queue-empty-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 6px;
+}
+
+.review-dashboard__link-btn {
+  border: 1px solid var(--card-border-subtle);
+  border-radius: 8px;
+  background: var(--surface-card);
+  color: var(--accent-text-emphasis);
+  padding: 5px 12px;
+  font-size: 12px;
+  font-weight: 500;
+  font-family: inherit;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.review-dashboard__link-btn:hover {
+  border-color: rgba(107, 123, 92, 0.42);
+  background: var(--color-primary-light);
+}
+
+@media (max-width: 960px) {
   .review-dashboard {
-    padding: 24px 18px 40px;
+    padding: 22px 20px 40px;
   }
 
-  .review-dashboard__hero {
+  .review-dashboard__hero-card {
     grid-template-columns: 1fr;
+    gap: 20px;
+    padding: 20px;
+  }
+
+  .review-dashboard__hero-mastery {
+    padding-right: 0;
+    padding-bottom: 18px;
+    border-right: none;
+    border-bottom: 1px solid var(--hairline-divider);
+  }
+
+  .review-dashboard__queue-card {
+    padding: 16px 18px 12px;
+  }
+
+  .review-dashboard__scope-tab {
+    margin-bottom: 0;
   }
 
   .review-dashboard__queue-source {
