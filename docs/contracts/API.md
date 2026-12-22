@@ -103,7 +103,7 @@
 | 方法与路径 | 鉴权 | 状态码 / 媒体 | 契约要点 |
 | --- | --- | --- | --- |
 | `POST /api/ai/source-overviews` | Bearer | `200` (`json` / `sse`) | 可选头 `X-Overview-Request-Id`、`Accept: text/event-stream`。体 `{sourceId, mode(ALL\|OUTLINE\|SUMMARY), instruction?(<=2000), retryOfRequestId?}`。返回 `OverviewResponse {schemaVersion:2, title, outlineMarkdown, summaryMarkdown}`（SSE 含 750ms `:heartbeat` 与 `result`/`error` 终态）；不直接写入 `overview_results`。 |
-| `POST /api/ai/subject-overviews` | Bearer | `200` (`json` / `sse`) | 同头与 SSE 包装。体 `{subjectId, mode, instruction?, sources[](非空), retryOfRequestId?}`。 |
+| `POST /api/ai/subject-overviews` | Bearer | `200` (`json` / `sse`) | 同头与 SSE 包装。体 `{subjectId, mode, instruction?, sources[]（非空）, retryOfRequestId?}`。 |
 | `GET /api/overview-results/sources/{sourceId}` | Bearer | `200` | 可选 `?ingestionRevision=<UUID>`；`REPEATABLE_READ` 只读返回当前 `READY` 来源的 v2 `OverviewResultView`；缺失或过期 `404`。 |
 | `PUT /api/overview-results/sources/{sourceId}` | Bearer | `200` | `OverviewResultCommand {baseVersion, clientWriteId, mode, ingestionRevision, sourceManifest(空), inputFingerprint?, outlineGeneratedAt?, summaryGeneratedAt?, result(v2)}`；CAS + `(userId, clientWriteId)` 幂等（失配 `409`）；首次建档须 `baseVersion=0` 且 `mode=ALL`。 |
 | `GET /api/overview-results/subjects/{subjectId}` | Bearer | `200` | `REPEATABLE_READ` 重算并核对 `READY` `FILE` 来源 `SOURCE_OVERVIEW_PARTS` manifest 与指纹。 |

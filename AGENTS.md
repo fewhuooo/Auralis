@@ -2,12 +2,12 @@
 
 本文件就是仓库根目录的 Agent 指令入口，文件名为 `AGENTS.md`；当前没有另行维护的 `agent.md`。
 
-本仓库的唯一现行文档入口是 `docs/README.md`，任务必读矩阵、验证节奏表、回写矩阵、Git 提交清单与标准交接模板见 `docs/agent/BeforeCoding.md`。
+本仓库的唯一现行文档入口是 `docs/README.md`，任务必读矩阵、验证节奏表、回写矩阵、Git 提交清单与标准交接模板见 `docs/Workflow.md`。
 
 ## 1. 入口、角色分工与开始前门禁
 
 - **开始修改前必做三步**：
-  1. 按 `docs/agent/BeforeCoding.md` 必读矩阵阅读 `docs/current/Status.md`、`docs/current/IssuesAndReview.md` 与本次任务对应的模块/契约文档（符合小改动条件时可按关键词检索，确认不触碰 frozen 区域与已知冲突）。
+  1. 按 `docs/Workflow.md` 必读矩阵阅读 `docs/current/Status.md`、`docs/current/Issues.md` 与本次任务对应的架构/契约文档（符合小改动条件时可按关键词检索，确认不触碰 frozen 区域与已知冲突）。
   2. 运行 `git status --short` 与 `git branch --show-current`，识别当前分支与未提交修改。
   3. 对照当前源码、配置与测试核实真实实现，禁止仅凭聊天摘要或 `docs/archive/`（含历史设计、快照、实验与展示材料）推断现状，禁止依据归档恢复旧页面、旧路由、旧接口、旧配置或 StudyCore 命名。
 - **需求默认补全与停下确认边界**：
@@ -43,13 +43,13 @@
   - **鉴权与用户隔离**：服务端所有读写查询必须绑定当前认证 `userId`，严禁信任客户端传入的 owner、对象路径或未经核验的来源参数；普通受保护 API 禁止接受 refresh token。
   - **跨异步世代与状态围栏**：前端任何跨越 `await` 的 Store、本地仓储或网络回调在更新共享投影前，必须重验当前登录世代（session/account generation）、`userId/serverDeviceId` scope 与目标资源当前选中/修订版本，严禁旧会话或已切换/已删除资源的迟到结果污染当前状态；提交期间必须防重复触发，失败时必须复位加载锁并保留用户未保存草稿。
   - **事务、锁序与 I/O 隔离**：跨资源写操作严格遵守固定锁序（如多 Subject 按 UUID 排序，`user → subject → 具体资源`）与 `baseVersion` CAS 校验；数据库事务内严禁执行外部 HTTP、AI Provider 或对象存储网络调用；JPA Open-in-View 已关闭，DTO 映射必须在事务内完成；用于幂等回执或锚点比对的持久化时间与状态必须以数据库 flush/refresh 后的真实精度为准。
-  - **契约同源同步**：后端接口或 DTO 变化必须在同一任务内通过 `scripts/generate-openapi-sdk.ps1` / `scripts/check-openapi.ps1` 同步 `docs/contracts/openapi/auralis-openapi.json` 与双端 `generated/schema.ts`（严禁手改生成文件），并按 `docs/agent/BeforeCoding.md` 同步权威文档。
+  - **契约同源同步**：后端接口或 DTO 变化必须在同一任务内通过 `scripts/generate-openapi-sdk.ps1` / `scripts/check-openapi.ps1` 同步 `docs/contracts/openapi/auralis-openapi.json` 与双端 `generated/schema.ts`（严禁手改生成文件），并按 `docs/Workflow.md` 同步权威文档。
 - **拒绝过度防御**：禁止在已由入口 Schema、构造函数或强类型保证的内部函数中重复写 `typeof value === "object"` 或冗余存在性判空；在为“理论上极低概率的竞态或边缘情况”增加额外架构层、复杂状态机或额外代码复杂度之前，必须先向用户说明具体的故障模式、发生概率和复杂度代价，经确认后再实现。
 
 ## 5. 验证、测试与完成判定铁律
 
-- **最终落盘代码验证铁律**：编辑过程中不反复跑检查，改动完成后按 `docs/agent/BeforeCoding.md`「验证节奏」由快到慢统一验证一次。**验证通过后只要对任何源码或测试做了哪怕一行的补充修改，前次验证结果立即作废，必须基于最终落盘代码重新执行对应验证**。
-- **基线差量核对**：验证失败时必须完整阅读输出并准确定位，严格区分“本轮引入的回归”（必须在本轮清零）与“已在 `docs/current/IssuesAndReview.md` 登记的既有基线/环境限制”，严禁把新增破坏归咎于旧基线。
+- **最终落盘代码验证铁律**：编辑过程中不反复跑检查，改动完成后按 `docs/Workflow.md`「验证节奏」由快到慢统一验证一次。**验证通过后只要对任何源码或测试做了哪怕一行的补充修改，前次验证结果立即作废，必须基于最终落盘代码重新执行对应验证**。
+- **基线差量核对**：验证失败时必须完整阅读输出并准确定位，严格区分“本轮引入的回归”（必须在本轮清零）与“已在 `docs/current/Issues.md` 登记的既有基线/环境限制”，严禁把新增破坏归咎于旧基线。
 - **四级状态严格分离**：严禁把「代码存在」「编译/类型检查通过」「自动测试通过」「真实运行环境 / GUI / 真机业务验收通过」混写为同一“已完成”状态，禁止声称运行过未实际执行的命令。
 - **测试准则**：
   - **值回维护成本**：新增任何测试前必须能回答：① 它保护哪个可观测契约？② 哪种真实回归会导致其失败？③ 为什么现有测试未捕捉到该回归？任一答不出则不加；确定性 Bug 修复必须补充锁定该故障根因的行为回归测试。
