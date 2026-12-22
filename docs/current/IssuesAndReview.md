@@ -1,6 +1,6 @@
 # Auralis 当前问题与审查登记
 
-更新时间：2026-12-21
+更新时间：2026-12-22
 
 文档状态：现行风险登记
 
@@ -16,10 +16,10 @@
 
 ## 代码问题与自动检查状态
 
-### P1-Review-FSRS6-Live-Gate：FSRS-6 复习系统重构待服务端重建容器与多端并发实测验收（2026-12-22，分支 `refactor/review-fsrs6-redesign`）
+### P1-Review-FSRS6-Live-Gate：FSRS-6 复习系统重构单机实测已通过并合入 `main`（仅余真实双设备并发冲突实测，2026-12-22）
 
-- **状态**：已完成 Server（`793b2b79`、`a8e0c36b`）、OpenAPI（`e88e0093`，`18/18`）、`@auralis/local-core` v18（`82d6b341`）、PC 集成与双模式 UI 定型（`计划复习` / `自由自测`，`a33b596d..6c3d91e2`：移除里程碑提示条、`不再复习`/`重学此卡` 顶栏按钮与评分间隔副文案，采用温润画布双栏学习台与莫兰迪无边框单行四色评分按钮），以及两轮只读 Reviewer 收口（`242290c8` 修复 6 项 `IMPORTANT`；`a8e0c36b`、`a040bda9` 修复 3 项 `BLOCKER`：在线撤销回声清零 `last_client_event_id`、推送循环复活已撤销 `pending` 意图、`changes()` `READ COMMITTED` 漏同步，以及 8 项 `IMPORTANT`：锁序、`pullChanges` 陈旧快照、`adoptCloud` 吞错且绕过协调器、跨学科移动删旧学科误删进度、`getDashboardSummary` 漏传时区、`pending` 撤销后游标漏拉、Mobile 滞后说明与权威文档漂移，并清理零引用 `src/services/fsrs6.ts`、`currentPreviews` 与未用 CSS 变量）。PC `type-check`、`check:r4-pc`（`272` 文件）、`test:r4-pc`（`1159/1159`）、`vite build` 与 Server 定向 PG17 测试（`18/18`）均已通过；单机 `V55` 数据卷与桌面端 `v18` 常规刷卡已跑通。
-- **关闭条件**：重建运行中的 `auralis-backend` 容器以包含 `a8e0c36b`（`REPEATABLE_READ` 与锁序），并在桌面端完成浅/深色最终 UI 目视复核、在线立即 `Ctrl+Z` 撤销、跨学科移动知识块、离线重连同步与双端冲突采用实测。
+- **状态**：已完成 Server（`793b2b79`、`a8e0c36b`）、OpenAPI（`e88e0093`，`18/18`）、`@auralis/local-core` v18（`82d6b341`）、PC 集成与双模式 UI 定型（`计划复习` / `自由自测`，`a33b596d..6c3d91e2`：移除里程碑提示条、`不再复习`/`重学此卡` 顶栏按钮与评分间隔副文案，采用温润画布双栏学习台与莫兰迪无边框单行四色评分按钮），以及两轮只读 Reviewer 收口（`242290c8` 修复 6 项 `IMPORTANT`；`a8e0c36b`、`a040bda9` 修复 3 项 `BLOCKER`：在线撤销回声清零 `last_client_event_id`、推送循环复活已撤销 `pending` 意图、`changes()` `READ COMMITTED` 漏同步，以及 8 项 `IMPORTANT`：锁序、`pullChanges` 陈旧快照、`adoptCloud` 吞错且绕过协调器、跨学科移动删旧学科误删进度、`getDashboardSummary` 漏传时区、`pending` 撤销后游标漏拉、Mobile 滞后说明与权威文档漂移，并清理零引用 `src/services/fsrs6.ts`、`currentPreviews` 与未用 CSS 变量）。PC `type-check`、`check:r4-pc`（`272` 文件）、`test:r4-pc`（`1159/1159`）、`vite build` 与 Server 定向 PG17 测试（`18/18`）均已通过；2026-12-22 已离线重建 `auralis-backend` 容器（`4d36eefb2262`，含 `a8e0c36b`，`readiness: UP`、保留 `V55`/MinIO 数据卷）并启动最新 `Auralis-PC`（`tauri dev`），已由用户完成单机桌面实测并反馈无问题（实测期间双端 0 `ERROR`），已 `--ff-only` 合入本地 `main`。
+- **关闭条件**：完成真实多设备并发同步（在线立即 `Ctrl+Z` 撤销回声、跨学科移动知识块、离线重连与双端冲突采用）实测后关闭（可随 `P1-Unified-Sync-PG17-And-GUI-Gate` 双设备实测一并关闭）。
 
 ### P1-Mobile-Unified-Sync-Lag：`Auralis-Mobile` 滞后于 2026-12-01 后端统一同步流重构（按用户授权延后单独修复）
 
