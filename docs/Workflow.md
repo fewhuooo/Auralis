@@ -1,15 +1,15 @@
 ---
 updated: 2026-12-22
 status: active
-scope: 协作协议、必读与验证矩阵、文档规范及提交清单
+scope: 协作流程、必读与验证矩阵、文档规范及提交清单
 ---
 
-# Agent 编码前协议与检查清单
+# 协作流程、验证规范与提交检查清单
 
-本文件维护任务执行前的速查矩阵、验证节奏、文档规范与交接模板。
+本文件维护任务执行前的必读矩阵、验证节奏、文档格式规范、回写要求与交接模板。
 
 > [!NOTE]
-> 工程红线、分支隔离、根因先查与代码风格约束统一维护在根目录 [AGENTS.md](../AGENTS.md)。
+> 工程红线、分支隔离、根因定位先行与代码风格约束统一维护在根目录 [AGENTS.md](../AGENTS.md)。
 
 ## 规范用语与优先级
 
@@ -25,9 +25,9 @@ scope: 协作协议、必读与验证矩阵、文档规范及提交清单
 1. 用户在当前任务中的最新明确要求。
 2. 根目录 `AGENTS.md`。
 3. 本文件（`docs/Workflow.md`）。
-4. `architecture/`、`contracts/` 中的对应权威文档。
-5. `current/Roadmap.md` 中的工作优先级与发布门禁。
-6. `docs/archive/`（仅作历史追溯，不作现行依据）。
+4. 现状与开放风险以 `current/Status.md`、`current/Issues.md` 为准；设计与接口规范以 `architecture/`、`contracts/` 为准。
+5. 排期与发布门禁以 `current/Roadmap.md` 为准。
+6. `docs/archive/`（仅作历史追溯，不作为现行依据）。
 
 ## 任务必读矩阵
 
@@ -35,30 +35,30 @@ scope: 协作协议、必读与验证矩阵、文档规范及提交清单
 
 | 任务领域 | 额外必读文档 |
 | :--- | :--- |
-| PC 客户端 | `architecture/PC.md`、`architecture/FrontendDesign.md` |
-| Mobile / Tablet | `architecture/MobileTablet.md`、`architecture/FrontendDesign.md` |
-| 后端服务 | `architecture/Server.md`、`contracts/API.md` |
-| Chat 流式与工具协议 | `contracts/ChatRuntime.md` |
-| 数据、同步与核心机制 | `contracts/Database.md`、`architecture/Server.md`、`architecture/PC.md` |
-| 基础设施与运维 | `ops/Deployment.md`、`ops/Runbook.md` |
-| 产品或总体架构 | `architecture/Overview.md`、`architecture/Product.md` |
-| 仅文档维护 | `docs/README.md` 与所有受影响权威文档 |
+| PC 客户端 | [PC.md](architecture/PC.md)、[FrontendDesign.md](architecture/FrontendDesign.md) |
+| Mobile / Tablet | [MobileTablet.md](architecture/MobileTablet.md)、[FrontendDesign.md](architecture/FrontendDesign.md) |
+| 后端服务 | [Server.md](architecture/Server.md)、[API.md](contracts/API.md) |
+| Chat 流式与工具协议 | [ChatRuntime.md](contracts/ChatRuntime.md) |
+| 数据、同步与核心机制 | [Database.md](contracts/Database.md)、[Server.md](architecture/Server.md)、[PC.md](architecture/PC.md) |
+| 基础设施与运维 | [Deployment.md](ops/Deployment.md)、[Runbook.md](ops/Runbook.md) |
+| 产品或总体架构 | [Overview.md](architecture/Overview.md)、[Product.md](architecture/Product.md) |
+| 仅文档维护 | [README.md](README.md) 与所有受影响权威文档 |
 
-**小改动读法**：仅限单一模块、不涉接口/数据结构/同步字段/路由/Store/鉴权，且不改变 `Status.md` 或 `Issues.md` 状态时，可按任务关键词检索确认不触碰 frozen 区域与已知冲突。
+**小改动快速读法**：当改动仅限单一模块、不涉及接口、数据结构、同步字段、路由、Store 或鉴权，且不改变 `Status.md` 与 `Issues.md` 状态时，可按关键词检索上述文档，确认不触碰 `frozen` 区域（已通过测试、审查或人工验收的稳定代码）及已知冲突。
 
 ## 验证节奏
 
 编辑完成后统一验证一次；验证通过后只要补充修改任何源码或测试，前次结果立即作废，必须基于最终落盘代码重跑对应验证。
 
-执行顺序由快到慢：类型/静态检查 → 对应行为测试 → OpenAPI/SDK 一致性 → 构建。下表定义各类改动的最小检查范围：
+执行顺序由快到慢：类型检查 / 静态检查 → 对应行为测试 → OpenAPI / SDK 一致性 → 构建。下表定义各类改动的最小检查范围：
 
 | 改动类型 | 必跑检查 |
 | :--- | :--- |
-| 纯文档、注释、文案 | 目录结构、相对链接、markdownlint 与 `git diff --check` |
-| 前端局部（单组件/单 Store） | 对应端 `type-check` / 静态检查 + 行为回归测试 |
-| 后端单模块 | 编译检查 + 对应单元/集成测试 |
-| API / DTO / OpenAPI 契约 | `check-openapi.ps1` + 双端 `type-check` + 消费者测试 |
-| 公共模块、配置、数据库、鉴权 | 定向回归 + 全量测试（核对基线差量）+ 构建 |
+| 纯文档、注释、文案 | 目录结构、相对链接、markdownlint 与 `git diff --cached --check` |
+| 前端局部（单组件/单 Store） | 对应端 `type-check` / 静态检查 + 对应行为回归测试 |
+| 后端单模块 | 编译检查 + 对应单元测试与集成测试 |
+| API / DTO / OpenAPI 契约 | `scripts/check-openapi.ps1` + 双端 `type-check` + 受影响双端接口与协议行为测试（如 `test:r4-pc` / `test:r4-mobile`） |
+| 公共模块、配置、数据库、鉴权 | 定向回归 + 全量测试（核对基线差量：区分本轮新增回归与 `Issues.md` 中既有问题）+ 构建 |
 
 同一失败最多重试 3 次，之后停止并汇报根因、已尝试修复与阻塞点。
 
@@ -69,38 +69,38 @@ scope: 协作协议、必读与验证矩阵、文档规范及提交清单
 - 顶部统一使用 YAML Frontmatter（`updated`、`status`、`scope`），后接唯一 `#` 标题。
 - `##` 与 `###` 标题不加手工编号，避免混用中文数字与阿拉伯数字；不跳级。
 - 标题、列表、表格、代码块与警示块上下均须留空行。
-- 表格仅用于短字段对照（禁止 `<br>` 换行），复杂说明改为 `###` 小节与短列表。
+- 表格仅用于结构化对照（禁止 `<br>` 换行），复杂说明改为 `###` 小节与短列表。
 - 可执行命令统一放入带语言标识的代码块（不带 `$` 提示符），便于复制。
-- 中西文及数字混排时加半角空格，中文正文统一全角标点。
+- 中英文及数字与中文之间加半角空格（如 `2026-12-22 实测`）；常见英文单位紧随数值（如 `500 ms` 或 `8.19s`，同一文档保持一致）；中文正文统一使用全角标点。
 
 ## 完成前必须回写
 
-仅当下表对应事实发生变化时回写；新增现行文档须落入 `current/`、`architecture/`、`contracts/` 或 `ops/` 并登记到 `docs/README.md`：
+仅当下表对应事实发生变化时回写；新增现行文档须落入 `current/`、`architecture/`、`contracts/` 或 `ops/` 并登记到 [README.md](README.md)：
 
 | 变化类型 | 回写目标 |
 | :--- | :--- |
 | 总体架构、目录边界 | `architecture/Overview.md` |
 | 产品范围、PC 页面逻辑 | `architecture/Product.md` |
 | 画面风格、视觉令牌、路由 | `architecture/FrontendDesign.md` |
-| 后端实现、FSRS-6 与 Overview 调优 | `architecture/Server.md` |
-| PC 实现、同步协调、加密缓存与 OCR | `architecture/PC.md` |
-| Mobile / Tablet 实现与滞后边界 | `architecture/MobileTablet.md` |
+| 后端实现、FSRS-6（间隔重复复习算法）与 Overview（AI 总览生成流水线） | `architecture/Server.md` |
+| PC 实现、同步协调、加密缓存与 OCR（离线文字识别） | `architecture/PC.md` |
+| Mobile / Tablet 实现现状与同步层滞后范围 | `architecture/MobileTablet.md` |
 | API / Chat 协议 | `contracts/API.md`、`contracts/ChatRuntime.md` |
 | 数据库结构与同步字段 | `contracts/Database.md` |
 | 状态、风险或路线门禁 | `current/Status.md`、`current/Issues.md`、`current/Roadmap.md` |
-| 部署、排障与造数流程 | `ops/Deployment.md`、`ops/Runbook.md` |
+| 部署、排障与测试数据初始化流程 | `ops/Deployment.md`、`ops/Runbook.md` |
 
 ## 分支与提交检查表
 
 - 分支命名：`<type>/<topic>`（常用 `feat/`、`fix/`、`refactor/`、`docs/`、`chore/`）。
-- Commit 格式：`<type>(<scope>): <summary>`，单一可独立回退的原子结果。
+- Commit 格式：`<type>(<scope>): <summary>`，每次提交只包含一个完整、可独立验证且可单步回退的改动。
 
 提交前依次核对以下 6 项：
 
 1. 当前步对应检查与测试已基于最终落盘代码通过。
 2. 仅通过 `git add -- <paths>` 精确暂存（禁止 `git add -A` 或 `git add .`）。
 3. 核对 `git diff --cached --name-status` 无无关改动或死代码。
-4. `git diff --cached --check` 无空白错误。
+4. 运行 `git diff --cached --check` 确认暂存区无空白错误。
 5. 受影响契约、SDK 与权威文档已同步。
 6. 仅做本地 `git commit`，未获明确指令禁止 `git push`。
 
@@ -111,7 +111,7 @@ scope: 协作协议、必读与验证矩阵、文档规范及提交清单
 修改文件：按领域列出文件
 提交基线：分支名与本地 commit 哈希/消息
 验证命令：实际执行的命令
-验证结果：通过/失败/受限与关键输出（区分基线差量）
+验证结果：通过/失败/受限与关键输出（区分本轮新增回归与既有基线）
 未运行的检查：检查项 + 原因
 文档回写：已同步的权威文档
 剩余风险：未关闭问题与关闭条件

@@ -19,6 +19,6 @@
 
 先阅读 [AGENTS.md](AGENTS.md) 和[协作协议](docs/Workflow.md)，再按目标进入 [PC](docs/architecture/PC.md)、[Mobile / Tablet](docs/architecture/MobileTablet.md)或[后端](docs/architecture/Server.md)。
 
-环境配置与启动步骤见[部署指南](docs/ops/Deployment.md)，常见故障与造数见[排障手册](docs/ops/Runbook.md)。系统总览与画面风格设计见[项目总览](docs/architecture/Overview.md)和[前端设计](docs/architecture/FrontendDesign.md)。
+环境配置与启动步骤见[部署指南](docs/ops/Deployment.md)，常见故障与测试数据初始化见[排障手册](docs/ops/Runbook.md)。系统总览与画面风格设计见[项目总览](docs/architecture/Overview.md)和[前端设计](docs/architecture/FrontendDesign.md)。
 
 本页是仓库导航，现行文档统一由 docs/README.md 索引。验证结果和待验收范围以当前状态、问题登记为准。

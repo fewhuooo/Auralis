@@ -9,55 +9,55 @@ scope: 各模块现行实现摘要、最新验证基线与当前焦点
 本页记录各模块最新有效状态与验证基线。开放问题见 [Issues.md](Issues.md)，优先级与门禁见 [Roadmap.md](Roadmap.md)。
 
 > [!NOTE]
-> 源码存在、自动检查通过、运行环境健康与人工业务验收四级状态严格分离，不混写为同一“已完成”状态。
+> 源码存在、自动检查通过、运行环境健康与人工业务验收四级状态严格分离，不得混同为统一的“已完成”。
 
 ## 模块总览
 
-下表概括各模块当前所处阶段与核心载体：
+下表概括各模块当前载体与标准状态（状态词严格遵循 [README.md](../README.md#状态词典)）：
 
-| 模块 | 当前载体与基线版本 | 状态 |
-| :--- | :--- | :--- |
-| PC | Vue 3 / Tauri 2 原生 SQLite 客户端（schema `v18`） | 已构建待多端实测 |
-| Server | Java 21 / Spring Boot 4.1 / PG17（Flyway `V55`） | 已构建待远程镜像构建 |
-| Overview | `overview-markdown-v2`（`CLEAN → OUTLINE → SUMMARY`） | 已构建待长文验收 |
-| Chat | 协议 1 原生 `tool_calls` + 公开 `parts` / `citations` | 已构建待真实流式验收 |
-| Mobile / Tablet | Vue 3 / Tauri 2 Android 双包（`Auralis` / `Auralis HD`） | 同步层滞后待重构 |
-| 基础设施 | Compose 4 服务 + 可选 Caddy / Trace Overlay | 本地健康待演练 |
+| 模块 | 当前载体与基线版本 | 状态 | 待闭环说明 |
+| :--- | :--- | :--- | :--- |
+| PC | Vue 3 / Tauri 2 原生 SQLite 客户端（本地结构版本 `v18`） | 已构建待验收 | 待双设备并发、MSI 安装与桌面专项人工验收 |
+| Server | Java 21 / Spring Boot 4.1 / PG17（迁移版本 `V55`） | 已构建待验收 | 待联网环境下完成官方 `Dockerfile` 完整构建 |
+| Overview | 三阶段总览 `overview-markdown-v2`（清洗 → 大纲 → 摘要） | 已构建待验收 | 待复杂长文质量与断连归因验收 |
+| Chat | 协议 1（原生工具调用 + 对外输出结构化 `parts`/`citations`） | 已构建待验收 | 待真实 Provider 流式/恢复与 LLM 建议验收 |
+| Mobile / Tablet | Vue 3 / Tauri 2 Android 双包（`Auralis` / `Auralis HD`） | 进行中 | 业务层滞后于统一同步流程与后端 `V55` |
+| 基础设施 | Compose 4 服务 + 可选 Caddy / 诊断轨迹叠加配置 | 已构建待验收 | 待备份恢复演练、监控告警与扩展 CI |
 
 ## 最新验证基线
 
 ### PC 客户端
 
-- **自动检查**（2026-12-22，`a040bda9`）：`type-check`、`check:r4-pc`（272 文件）、`test:r4-pc`（**1159/1159**）与 `vite build`（8.19s，47 assets）通过。
-- **专项基线**：根仓 `r4-ai-usage-guard-ui.test.mjs` **8/8**（`22b0b619`）；Rust `cargo test` **124/124**（`409efd83`）；OCR Python **18/18** 与 exe 冒烟（12-17）。
-- **实机验收**（2026-12-22）：新后端（`4d36eefb2262`）配合 `tauri dev` 单机实测通过（双端 0 `ERROR`）。
-- **待验收**：双设备并发、MSI 安装/升级/卸载，以及 CSP/字体/单实例/代理热切换专项点验。
+- **自动检查**（2026-12-22，`commit a040bda9`）：`type-check`、`check:r4-pc`（272 个生产文件）、`test:r4-pc`（**1159/1159**）与 `vite build`（8.19s，47 个资源）均通过。
+- **专项基线**：仓库根目录脚本测试 `scripts/r4-ai-usage-guard-ui.test.mjs` **8/8**（`commit 22b0b619`）；Rust `cargo test` **124/124**（`commit 409efd83`）；OCR Python 单元测试 **18/18** 与打包后独立 OCR 可执行文件冒烟验证（2026-12-17）。
+- **实机验收**（2026-12-22）：新后端容器（镜像 ID `4d36eefb2262`）配合 `tauri dev` 单机实测通过，运行期间双端日志 0 `ERROR`。
+- **待验收**：双设备并发同步、MSI 安装/升级/卸载，以及 CSP（内容安全策略）、自托管字体、单实例聚焦和系统代理动态切换（无需重启客户端）的专项人工验收。
 
 ### Server 与契约
 
-- **自动检查**（2026-12-21～22）：全量 PG17 + MinIO（`793b2b79`）**931/931**；二轮收口定向 5 类（`a8e0c36b`）**18/18**；OpenAPI 校验（`e88e0093`）**18/18** 且双端 `schema.ts` 一致。
-- **运行健康**（2026-12-22）：`auralis-backend`（`4d36eefb2262`，离线重打包）`readiness: UP`，`V55` 校验通过，0 `ERROR`。
-- **待验收**：官方远程 `Auralis-Server/Dockerfile` 构建。
+- **自动检查**（2026-12-21～22）：PG17 + MinIO 集成测试全集（`commit 793b2b79`）**931/931** 条 JUnit 用例通过；FSRS-6 复习与同步二轮修复后的 5 个定向测试类（`commit a8e0c36b`）**18/18** 通过；OpenAPI 契约校验（`commit e88e0093`）**18/18** 通过且双端 `schema.ts` 字节一致。
+- **运行健康**（2026-12-22）：`auralis-backend` 容器（镜像 ID `4d36eefb2262`，因直连 `docker.io` 解析 `dockerfile:1.7` 超时而采用本地预打包镜像）`/actuator/health/readiness` 返回 `UP`，Flyway `V55` 校验通过且 0 `ERROR`。
+- **待验收**：在联网或代理环境下拉取远端基础镜像与 BuildKit 前端，完成官方 `Auralis-Server/Dockerfile` 完整构建。
 
 ### Overview 与 Chat
 
-- **Overview**：11-13 定向回归与 32K 分批实测通过；12-21 快测 2 份 `SOURCE` v2 总览通过；长文语义质量、取消归因与多副本去重仍开放。
-- **Chat**：11-19 定向 8 类通过；12-21 快测 `chat_runs`/`chat_attempts` `COMPLETED`；默认上限为 **20 轮 / 40 次工具**（硬帽 30 / 60）；真实 Provider 流式与 LLM 建议仍开放。
+- **Overview**：2026-11-13 定向回归与 32K 字符分批实测通过；2026-12-21 快速冒烟测试完成 2 份 `SOURCE` v2 总览生成；复杂长文语义质量、断连/取消归因与多实例部署下的并发去重仍待验收。
+- **Chat**：2026-11-19 定向 8 个测试类通过；2026-12-21 快速冒烟测试中单轮执行与尝试记录（`chat_runs` / `chat_attempts`）均正常收口为 `COMPLETED`；默认上限为 **20 轮 / 40 次工具**（系统配置硬上限为 **30 轮 / 60 次工具**）；真实 Provider 流式与 LLM 建议仍待验收。
 
 ### Mobile / Tablet
 
-- **自动检查**（12-07，`deedc2d3`）：`check:r4-mobile`（138 文件）、`test:r4-mobile`（**153/153**）与 `test:tablet` 通过。
-- **已知差异**：`schema.ts` 已同步 `V55`，`type-check` 仅剩既定 `P1-Mobile-Unified-Sync-Lag` 错误。
-- **待验收**：接入 `@auralis/local-core` v18、Release Keystore 签名与物理真机验收。
+- **自动检查**（2026-12-07，`commit deedc2d3`）：`check:r4-mobile`（138 个文件）、`test:r4-mobile`（**153/153**）与 `test:tablet` 通过。
+- **已知差异**：`src/api/generated/schema.ts` 已随 `V55` 同步，但 `type-check` 仍存在既定 `P1-Mobile-Unified-Sync-Lag` 类型错误。
+- **待验收**：接入 `@auralis/local-core` v18、Android 正式发布签名密钥库（Release Keystore）与物理真机验收。
 
 ### 基础设施
 
 - **运行健康**（2026-12-22）：本机 `auralis-db`（PG17 `V55`）、`auralis-minio` 与 `auralis-backend` 均处于 `healthy`。
-- **待验收**：生产备份恢复演练、监控告警送达与扩展 CI。
+- **待验收**：生产备份恢复演练、监控告警送达与扩展 CI（当前仅启用 OpenAPI 契约漂移检查 CI，尚缺构建、测试与安全扫描）。
 
 ## 当前焦点与下一步
 
-1. **已完成**：PC 非 AI 页面层解耦（`refactor/pc-page-decoupling`）、FSRS-6 全栈重构与单机实测合入 `main`（`281e539f`）。
-2. **进行中**：文档体系精简与格式标准化（分支 `docs/restructure-and-sync`，16 份现行文档）。
-3. **下一专题**：[Roadmap.md](Roadmap.md) 待办 **AI 功能解耦**（抽离 `SubjectWorkspace` 中的 Chat/Overview 运行时与 `Profile` 中的 BYOK/用量逻辑）。
-4. **关键门禁**：真实多设备并发同步与冲突采用实测、`Auralis-Mobile` 统一同步接入、Android 正式签名与真机验收、远程镜像与备份演练。
+1. **已合入 `main`（待补全多端与 GUI 验收）**：PC 非 AI 页面层解耦（`refactor/pc-page-decoupling`）以及 FSRS-6 全栈重构与单机实测（`commit 281e539f`，剩余门禁见 [Issues.md](Issues.md)）。
+2. **进行中**：文档体系精简、内容核校与格式标准化（分支 `docs/restructure-and-sync`，16 份现行文档）。
+3. **下一专题**：[Roadmap.md](Roadmap.md) 待办 **AI 功能解耦**（抽离 `SubjectWorkspace` 中的 Chat/Overview 运行时与 `Profile` 中的自定义模型密钥/用量逻辑）。
+4. **关键待闭环门禁**：真实多设备并发同步与冲突采用云端最新状态的实测、`Auralis-Mobile` 统一同步接入、Android 正式签名与真机验收、官方 `Dockerfile` 完整构建及备份演练。
