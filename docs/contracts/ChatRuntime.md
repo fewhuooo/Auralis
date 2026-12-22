@@ -1,94 +1,103 @@
+---
+updated: 2026-12-22
+status: active
+scope: Chat 协议 1 范围绑定、工具契约、SSE 事件与 UNKNOWN 恢复
+---
+
 # Chat Runtime 协议契约
 
-更新时间：2026-12-22
+本页是 `POST /api/ai/messages/stream`（`protocolVersion: 1`）的字段级契约。外层 HTTP/鉴权/取消接口见 [API.md](API.md#chat-运行时与会话)。
 
-文档状态：现行
-
-权威范围：Chat 协议 1 的会话范围绑定、模型历史构建、原生工具契约、流式 SSE 事件、公开 `parts`/`citations`、`UNKNOWN` 恢复与可选本地诊断
-
-事实来源：`Auralis-Server` `internal/chat/`、`ChatRuntimeController`、`ChatAgentOrchestrator`、`ChatReadTools`、`DisplayToolRegistry`、`ChatToolPresentation` 与 `ChatAgentProperties`
-
-## 1. 运行时边界与会话范围
-
-Chat 流式入口为 `POST /api/ai/messages/stream`（`protocolVersion: 1`），请求/取消/重试/恢复包络见 [API.md](API.md#7-chat-运行时与会话11-ops)。所有模型与 Embedding 调用均经 `AiInvocationGateway` 与 `AiUsageGuard` 执行。
+## 运行时边界与会话范围
 
 ### 会话阅读范围绑定
-- 新建会话初始为 `chatScopeState = "UNBOUND"`。首轮成功接纳的 `turn` 在同一事务内绑定归一化后的 `chatScope`（包含 `retrievalMode`、`subjectId`、`currentSourceId`、`sourceIds`，不含 `selectionText` 或 `ingestionRevision`）；若首轮未传标题，服务端在该准入事务内自动派生会话标题。
-- 即使首轮后续失败或取消，绑定依然保持。后续轮次省略 `readingContext` 时继承会话绑定；显式传入且与绑定不一致（忽略 `sourceIds` 顺序）返回 `409 CHAT_SCOPE_CONFLICT`。首轮不带 `readingContext` 绑定为全局范围（`BOUND` 且 `chatScope: null`）。
-- 每轮支持顶层 `selectionText`（最多 `4000` 字符）作为该轮不可信引用上下文。活动提交（`activity_submission`）继承并校验会话范围一致性。
 
-### 模型历史构建与空 `STOP` 续写
-- 请求与历史重建均将每轮问题与持久化的 `selectionText` 合并入该轮的 `USER` 消息；历史轮次按 `USER` 序号对齐其 `run` 的 `current_reply_message_id` 与 `current_attempt_id`，重试旧问题时替代回答保留在原轮次，旧尝试记录不混入历史。
-- 有效的提供商 `STOP` 若无非空公开文本且无 `READY` 非活动展示块，在迭代额度允许时执行至多 1 次 continuation 请求；纯思考或无效预览不算公开回答。若仍无公开内容则输出简短完成说明。
+- 新建会话初始为 `chatScopeState = "UNBOUND"`。
+- 首轮成功接纳的 `turn` 在同事务内绑定归一化 `chatScope`（`retrievalMode`、`subjectId`、`currentSourceId`、`sourceIds`）；未传标题时自动派生会话标题。
+- 首轮失败或取消不影响已绑定范围；后续轮次省略 `readingContext` 即继承，传入不一致（忽略 `sourceIds` 顺序）返回 `409 CHAT_SCOPE_CONFLICT`。
+- 首轮不带 `readingContext` 绑定为全局范围（`BOUND` 且 `chatScope: null`）。
+- 每轮支持顶层 `selectionText`（最多 `4000` 字符）作为不可信引用上下文；`activity_submission` 继承并校验范围一致。
 
-### 显式 `UNKNOWN` 恢复
-- `POST /api/ai/conversations/{conversationId}/runs/{runId}/attempts/{attemptId}/recover`（无请求体）仅作用于活跃运行的当前 `UNKNOWN` 尝试，从不自动重发模型。
-- 若无已提交的 `READY`/`SUBMITTED` 活动，围栏结算运行与尝试为 `FAILED`（`CHAT_UNKNOWN_ABANDONED`），保留已输出文本与校验行，未完成块标 `INVALID`，保留用量账本；若存在已提交活动则结算为 `COMPLETED` 并释放槽位。已结算目标幂等返回；其余情况返回 `409 CHAT_RECOVERY_NOT_ALLOWED`。
+### 模型历史构建与空 STOP 续写
 
-## 2. 有界资料发现与容量投影
+- 请求与历史重建均将每轮问题与持久化 `selectionText` 合并入该轮 `USER` 消息。
+- 历史按 `USER` 序号对齐其 `run` 的 `current_reply_message_id` 与 `current_attempt_id`，重试旧问题时替代回答保留原位。
+- 有效 `STOP` 若无非空公开文本且无 `READY` 非活动展示块，在迭代允许时执行至多 1 次 continuation；纯思考或无效预览不算回答。
 
-- **来源范围校验**：`retrievalMode = SUBJECT` 时客户端 `currentSourceId` 必须为 null、`sourceIds` 必须为空；工具 `search.sourceIds` 为单次调用收窄选择器（最多 100 个唯一 UUID，均须落于本尝试捕获的 `READY` 范围内，越界返回可修复 `CHAT_TOOL_ARGUMENT_INVALID`）。
-- **只读总览（`read_source_overview`）**：在 `@Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)` 下仅读取当前 `READY` 来源且修订匹配的正式 `SOURCE_REVISION` schemaVersion 2 总览，按 `"# " + title + "\n\n" + summaryMarkdown + "\n\n" + outlineMarkdown` 渲染后按 Unicode 码点分页（`offset`/`limit` 默认及上限 `8192`）；续页必传上次 `overviewVersion`，版本变化返回 `STALE`，缺失返回 `UNAVAILABLE`。
-- **当前轮证据投影与容量诊断**：发请求前先对完整映射请求执行与 Gateway 一致的容量检查；超限按确定性顺序对旧历史及当前轮成功只读结果去重（仅同源/块/修订/全文）与截断，保留最新结果、系统指令、用户问题与活动上下文。最终仍超限返回 `AI_REQUEST_BUDGET_EXCEEDED` 并仅输出不含正文内容的分角色字节诊断日志。
+### 显式 UNKNOWN 恢复
 
-## 3. 工具目录与参数契约
+- `POST .../attempts/{attemptId}/recover`（无请求体）仅作用于活跃运行的当前 `UNKNOWN` 尝试，从不自动重发模型。
+- 无已提交活动时围栏结算为 `FAILED`（`CHAT_UNKNOWN_ABANDONED`），保留已输出文本与用量账本，未完成块标 `INVALID`。
+- 存在已提交 `READY`/`SUBMITTED` 活动时结算为 `COMPLETED` 并释放槽位；已结算目标幂等返回，其余返回 `409 CHAT_RECOVERY_NOT_ALLOWED`。
 
-所有工具 schema 均声明 `additionalProperties: false`；单个序列化 Chat 请求与完整展示工具参数受 `maxSerializedRequestUtf8Bytes`（默认 `524,288` B）限制，单条工具结果受 `maxToolResultUtf8Bytes`（默认 `65,536` B）限制。
+## 有界资料发现与容量投影
 
-### 4 个只读数据工具
-| 工具 | 参数 | 作用域与返回 |
-| --- | --- | --- |
-| `search` | `query`（去空白 1–1000 字符），可选 `sourceIds`（1–100 唯一 UUID） | 检索当前尝试捕获范围内的 `READY` 来源（空快照不调 Embedding），返回最多 5 条含真实 `sourceId`/`chunkId`/`ordinal`/`title`/`excerpt` 的证据。 |
-| `list_sources` | 可选 `offset`（默认 `0`）、`limit`（默认及上限 `20`） | 按本尝试捕获快照分页返回 `{items:[{sourceId,title,revision,hasOverview}],total,hasMore,nextOffset}`；`hasOverview` 批量核验当前 `SOURCE_REVISION` v2 正式总览可读性。 |
-| `read_source_excerpt` | `sourceId`、`chunkId`（UUID） | 读取授权范围内指定分片原文，返回来源/分片 ID、序号、标题与摘录。 |
-| `read_source_overview` | `sourceId`，可选 `offset`、`limit`（上限 `8192`）、`overviewVersion`（`offset > 0` 必填） | 返回当前正式 `SOURCE` Markdown v2 总览分页及 `AVAILABLE`/`UNAVAILABLE`/`STALE` 状态与版本元数据。 |
+- **范围校验**：`SUBJECT` 模式下客户端 `currentSourceId` 须为 null、`sourceIds` 须为空；工具 `search.sourceIds` 仅在捕获范围内收窄（最多 100 个唯一 UUID）。
+- **只读总览**：`read_source_overview` 在 `REPEATABLE_READ` 只读事务下读取 `SOURCE_REVISION` schemaVersion 2 正式总览。
+- **渲染与分页**：按 `"# " + title + "\n\n" + summaryMarkdown + "\n\n" + outlineMarkdown` 渲染后按 Unicode 码点分页（上限 `8192`）；续页必传 `overviewVersion`。
+- **当前轮证据投影**：超限时按确定性顺序对旧历史与当前轮只读结果去重与截断，保留最新结果、系统指令、用户问题与活动上下文。
+- **容量诊断**：最终仍超限返回 `AI_REQUEST_BUDGET_EXCEEDED`，仅记录不含正文的分角色字节统计日志。
 
-### 6 个本地展示与互动工具
-服务端最终校验拒绝重复键、尾随 token、未知字段、类型错误与语义不合法载荷；`reference` 若存在则仅服务端私有存储，绝不下发客户端。
+## 工具目录与参数契约
 
-| 工具 | 必填与关键字段 | 约束 |
-| --- | --- | --- |
-| `render_steps` | `title`、`items[]`（每项 `title`，可选 `description`）；根可选 `description` | `items` 非空，必填文本非空白。 |
-| `render_compare` | `title`、`items[]`（每项 `title`、`entries[]` 含 `label`/`text`）；根可选 `description` | 至少 1 维度，每维度至少 2 个 `entries`。 |
-| `render_roadmap` | `title`、`items[]`（每项 `title`，可选 `description`/`tag`/`current`）；根可选 `description` | `items` 非空。 |
-| `render_chart` | `title`、`chartType`（`bar`/`proportion`）、`items[]`（`label`、`value >= 0` 有限数）；根可选 `description`/`unit` | `proportion` 总和须为正数。 |
-| `render_quiz` | `question`、`questionType`（`single`/`multiple`）、`options[]`（至少 2 个，唯一 `key` + `text`）；可选私有 `reference {answer[], explanation?}` | `single` 仅 1 个答案，`multiple >= 1`；**`explanation` 若出现须为非空白字符串**。 |
-| `render_question` | `question`；可选 `placeholder`；可选私有 `reference {points[] \| answer, explanation?}` | `points` 与 `answer` 二选一；**`explanation` 若出现须为非空白字符串**。 |
+所有工具 schema 声明 `additionalProperties: false`。单次序列化请求与展示工具参数上限 `524,288` B，单条工具结果上限 `65,536` B。
 
-## 4. 流式工具执行与限额
+### 只读数据工具
 
-- **限额默认与硬帽（`ChatAgentProperties`）**：`maxIterations` 默认 **`20`**（范围 `1..30`）；`maxToolCalls` 默认 **`40`**（范围 `1..60`）；`maxModelCalls = 0`；`maxEmbeddingCalls = 0`；`attemptDeadlineSeconds` 默认 **`300`**（范围 `1..300`）。
-- **预览与终态门禁**：流式分片按 `(responseId, index)` 隔离；识别展示工具名后即建 `GENERATING` 块并逐行预览白名单字段，但仅在提供商正常 `tool_calls` 终态且完整参数复验通过后才正式执行/落库。异常终态、EOF、取消或参数错均将已开始预览标 `INVALID`。
-- **修复与收尾规则**：
-  - 展示工具参数可修复错误每尝试最多获 1 次修正迭代（同批后续调用记为 `not_executed`）。
-  - 已知读工具 `CHAT_TOOL_ARGUMENT_INVALID` 与 `read_source_excerpt` `RESOURCE_NOT_FOUND` 每尝试最多返回 1 次私有 `tool_error` 引导修正；第二次触发关闭读取并强制进入最终收尾轮。
-  - 最后一个允许迭代禁止执行任何新工具，强制基于现有证据回答或提示材料不足。
-- **活动提交原子性**：执行序首个合法互动工具通过 `readyActivity` 事务原子提交 `READY`、证据与私有 `reference` 后才广播 `activity.ready` 并立即结束本轮循环（同批后续调用不执行）。程序不自动判分或写入掌握度。
-- **工具展示标签（`ChatToolPresentation`）**：`tool.*` 事件与 `toolTrace` 省略原始参数、chunk ID 与私有答案；`name` 映射中文名（`检索资料`、`查看资料目录`、`阅读资料摘录`、`查看资料总览`、`生成流程卡片`、`生成对比卡片`、`生成路线图`、`生成数据图表`、`生成自测选择题`、`生成开放问答`，兜底 `检索与分析`），**`label` 始终存在非空**（安全摘要或回退为 `name`）。
+下表列出 4 个受授权范围约束的只读数据工具：
 
-## 5. 公开 SSE 事件与组件形状
+| 工具 | 关键参数 | 返回内容 |
+| :--- | :--- | :--- |
+| `search` | `query`（1–1000 字符），可选 `sourceIds`（<=100 UUID） | 最多 5 条含 `sourceId`/`chunkId`/`ordinal`/`title`/`excerpt` 的证据 |
+| `list_sources` | 可选 `offset`（0）、`limit`（<=20） | 快照内 `{items:[{sourceId,title,revision,hasOverview}],total,hasMore,nextOffset}` |
+| `read_source_excerpt` | `sourceId`、`chunkId` | 授权范围内指定分片原文与元数据 |
+| `read_source_overview` | `sourceId`，可选 `offset`/`limit`（<=8192）/`overviewVersion` | 当前正式 Markdown v2 总览分页与 `AVAILABLE`/`UNAVAILABLE`/`STALE` |
 
-每条 SSE `data:` 为 `ChatSseEnvelope`（`protocolVersion: 1`、`conversationId`、`requestId`、`runId`、`attemptId`、`userMessageId`、`replyMessageId`、`iterationId`、`blockId`、`sequence`、`event`、`payload`）：
+### 展示与互动工具
 
-| 事件 | `payload` |
-| --- | --- |
-| `run.started` | `{status:"RUNNING"}`（活跃回放时附带 `replayed:true, executionActive:true`）。 |
-| `text.delta` | `{text, publicTextDelta}`。 |
-| `reasoning.delta` | `{text}`（仅显式提供商思考增量）。 |
-| `block.started` | `{componentId, component, publicTextDelta}`（`component` 为 `steps`/`compare`/`roadmap`/`chart`/`quiz`/`question`）。 |
-| `block.item` | `{componentId, component, row, publicTextDelta}`。 |
-| `block.completed` | `{componentId, part, publicTextDelta}`。 |
-| `block.error` | `{componentId, safeErrorCode, publicTextDelta}`（保留已验证行）。 |
-| `activity.ready` | `{activityId, questionId, questionVersion, componentId, publicTextDelta:""}`（仅在 `READY` 事务提交后发出）。 |
-| `activity.submitted` | `{activityId, submissionId, questionId, part, publicTextDelta:""}`。 |
-| `tool.started` / `tool.completed` | `{toolCallId, name, label}`（`label` 必选非空）。 |
-| `tool.error` | `{toolCallId, name, label, safeErrorCode}`。 |
-| `run.completed` | `{replyMessageId, executionActive:false, citations:[{sourceId, title}, ...]}`（最多 `12` 条来源级引用，不含 chunk ID/摘录；回放含 `replayed:true`）。 |
-| `run.failed` | `{replyMessageId, executionActive:false, safeErrorCode}`。 |
-| `run.cancelled` | `{replyMessageId, executionActive:false}`。 |
-| `run.unknown` | `{replyMessageId, executionActive:true, safeErrorCode:"CHAT_WORKER_OWNERSHIP_UNKNOWN"}`（槽位保持占用）。 |
+服务端最终校验拒绝重复键、尾随 token 与未知字段；`reference` 若存在仅留存服务端私有存储，绝不下发客户端：
 
-### `row` 与公开 `part` 形状
+| 工具 | 必填与关键字段 | 核心约束 |
+| :--- | :--- | :--- |
+| `render_steps` | `title`、`items[]`（含 `title`） | `items` 非空，必填文本非空白 |
+| `render_compare` | `title`、`items[]`（含 `title`、`entries[]`） | 至少 1 维度，每维度至少 2 项 |
+| `render_roadmap` | `title`、`items[]`（含 `title`） | 可选 `description`/`tag`/`current` |
+| `render_chart` | `title`、`chartType`、`items[]`（`label`/`value`） | `bar`/`proportion`，`proportion` 和须为正 |
+| `render_quiz` | `question`、`questionType`、`options[]`（>=2） | 可选 `reference`；`explanation` 若出现须非空白 |
+| `render_question` | `question`，可选 `placeholder` | `points` 与 `answer` 二选一；`explanation` 须非空白 |
+
+## 流式执行与限额
+
+- **限额默认与硬帽**（`ChatAgentProperties`）：`maxIterations` 默认 `20`（`1..30`）、`maxToolCalls` 默认 `40`（`1..60`）、`attemptDeadlineSeconds` 默认 `300`（`1..300`）。
+- **终态门禁**：分片按 `(responseId, index)` 隔离预览，仅正常 `tool_calls` 终态且完整复验通过后才执行；异常终态/EOF/取消将预览标 `INVALID`。
+- **修复与收尾**：展示参数错与读工具参数错/未找到每尝试各最多获 1 次私有修正引导；最后允许轮禁调新工具强制收尾。
+- **活动提交**：首个合法互动工具经 `readyActivity` 事务原子提交 `READY` 后才发出 `activity.ready` 并终止本轮循环，程序不自动判分。
+- **中文工具名**（`ChatToolPresentation`）：`tool.*` 的 `name` 映射中文名（`检索资料`/`查看资料目录`/`阅读资料摘录`/`查看资料总览`/各类卡片，兜底 `检索与分析`），`label` 始终存在且非空。
+
+## 公开 SSE 事件与组件形状
+
+每条 SSE `data:` 为 `ChatSseEnvelope`（含 `protocolVersion: 1`、`conversationId`、`requestId`、`runId`、`attemptId`、`userMessageId`、`replyMessageId`、`iterationId`、`blockId`、`sequence`、`event`、`payload`）：
+
+| 事件 | `payload` 字段 |
+| :--- | :--- |
+| `run.started` | `{status:"RUNNING"}`（活跃回放含 `replayed:true, executionActive:true`） |
+| `text.delta` | `{text, publicTextDelta}` |
+| `reasoning.delta` | `{text}`（仅显式提供商思考增量） |
+| `block.started` | `{componentId, component, publicTextDelta}` |
+| `block.item` | `{componentId, component, row, publicTextDelta}` |
+| `block.completed` | `{componentId, part, publicTextDelta}` |
+| `block.error` | `{componentId, safeErrorCode, publicTextDelta}` |
+| `activity.ready` | `{activityId, questionId, questionVersion, componentId, publicTextDelta:""}` |
+| `activity.submitted` | `{activityId, submissionId, questionId, part, publicTextDelta:""}` |
+| `tool.started` / `tool.completed` | `{toolCallId, name, label}`（`label` 必选非空） |
+| `tool.error` | `{toolCallId, name, label, safeErrorCode}` |
+| `run.completed` | `{replyMessageId, executionActive:false, citations[]}`（最多 12 条来源级引用） |
+| `run.failed` | `{replyMessageId, executionActive:false, safeErrorCode}` |
+| `run.cancelled` | `{replyMessageId, executionActive:false}` |
+| `run.unknown` | `{replyMessageId, executionActive:true, safeErrorCode:"CHAT_WORKER_OWNERSHIP_UNKNOWN"}` |
+
+### 规范 `part` 与 `row` 结构
+
 - `steps`：`meta {title, description?}` / `item {title, description?}`
 - `compare`：`meta {title, description?}` / `item {title, entries:[{label, text}]}`
 - `roadmap`：`meta {title, description?}` / `item {title, description?, tag?, current?}`
@@ -96,10 +105,10 @@ Chat 流式入口为 `POST /api/ai/messages/stream`（`protocolVersion: 1`），
 - `quiz`：`stem {question, questionType}` / `option {key, text}`
 - `question`：`stem {question, placeholder?}`（无 item 行）
 
-规范 `part` 为 `{id, componentId, kind:"block", component, state, meta, items, questionId?}`（`state`：`GENERATING`/`READY`/`SUBMITTED`/`INVALID`）。`MessageView` 返回 `parts`、`citations`（最多 12 条来源级 `{sourceId, title}`）与确定性 Markdown 投影 `content`。预览按分片到达顺序占槽，终态工具执行按提供商 index 顺序处理。
+规范 `part` 为 `{id, componentId, kind:"block", component, state, meta, items, questionId?}`（`state` ∈ `GENERATING`/`READY`/`SUBMITTED`/`INVALID`）。`MessageView` 同时返回 `parts`、`citations`（最多 12 条 `{sourceId, title}`）与确定性 Markdown 投影 `content`。
 
-## 6. 取消、槽位归属与可选本地诊断
+## 取消、槽位归属与可选诊断
 
-- **拒绝与取消**：MVC 执行器在启动前拒收的新请求结算为 `FAILED / CHAT_ATTEMPT_NOT_DISPATCHED` 并释放槽位（HTTP 503）；取消会中断读流并阻止后续工具，但在执行线程退出并经围栏落库前不释放会话槽位。断开 SSE 不代表上游执行已结束。
-- **可选本地诊断落盘**：仅当 `AURALIS_AI_CHAT_DIAGNOSTIC_RAW_CONTENT_ENABLED=true`（默认 `false`）时写入 `/tmp/auralis-chat-diagnostics`（`...-tool-<index>.json`，受单次响应字节上限约束）；诊断文件不含于 SSE、公开 `parts` 或模型上下文，生产环境保持关闭。
+- **拒绝与取消**：MVC 执行器启动前拒收的新请求结算为 `FAILED / CHAT_ATTEMPT_NOT_DISPATCHED` 并释放槽位（`503`）；执行线程退出并经围栏落库前不释放槽位。
+- **可选诊断抓包**：仅当 `AURALIS_AI_CHAT_DIAGNOSTIC_RAW_CONTENT_ENABLED=true`（默认 `false`）时写入 `/tmp/auralis-chat-diagnostics`，不含于 SSE 或公开消息，生产环境保持关闭。
 - **单一协议边界**：仅接受原生 `tool_calls` 分片与本契约公开 `parts`，不存在正文内嵌标记或 NDJSON 兼容解析路径。
