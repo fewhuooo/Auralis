@@ -1,0 +1,8 @@
+docs/archive/**
+node_modules/**
+**/node_modules/**
+**/target/**
+**/dist/**
+**/dist-phone/**
+**/dist-tablet/**
+**/gen/**
