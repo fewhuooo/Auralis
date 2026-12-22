@@ -82,7 +82,6 @@ flowchart LR
 ## 继续阅读
 
 - 产品规则与 PC 页面使用逻辑：[Product.md](Product.md)
-- 五大核心机制技术设计：[Design.md](Design.md)
-- 视觉令牌、交互栈与三端路由：[FrontendDesign.md](FrontendDesign.md)
+- 画面风格、视觉令牌、交互栈与三端路由：[FrontendDesign.md](FrontendDesign.md)
 - 各端实现细节：[Server.md](Server.md) · [PC.md](PC.md) · [MobileTablet.md](MobileTablet.md)
 - 权威接口与数据契约：[API.md](../contracts/API.md) · [ChatRuntime.md](../contracts/ChatRuntime.md) · [Database.md](../contracts/Database.md)

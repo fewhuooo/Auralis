@@ -20,8 +20,7 @@
 | **协作流程与提交/回写速查** | [Workflow.md](Workflow.md) · [AGENTS.md](../AGENTS.md) |
 | **总体架构与核心数据流** | [Overview.md](architecture/Overview.md) |
 | **产品范围与 PC 页面使用逻辑** | [Product.md](architecture/Product.md) |
-| **核心机制技术设计（同步/FSRS-6/加密/OCR/AI）** | [Design.md](architecture/Design.md) |
-| **视觉令牌、交互与三端路由** | [FrontendDesign.md](architecture/FrontendDesign.md) |
+| **画面风格、视觉令牌、交互与三端路由** | [FrontendDesign.md](architecture/FrontendDesign.md) |
 | **各端实现细节** | [Server.md](architecture/Server.md) · [PC.md](architecture/PC.md) · [MobileTablet.md](architecture/MobileTablet.md) |
 | **接口与数据契约** | [API.md](contracts/API.md) · [ChatRuntime.md](contracts/ChatRuntime.md) · [Database.md](contracts/Database.md) · [auralis-openapi.json](contracts/openapi/auralis-openapi.json) |
 | **部署、发布脚本与排障造数** | [Deployment.md](ops/Deployment.md) · [Runbook.md](ops/Runbook.md) |
@@ -32,7 +31,7 @@
 | --- | --- | --- |
 | `docs/` 根 | 从哪开始、怎么协作 | `README.md` · `Workflow.md` |
 | `current/` | 现在状态如何、有什么坑、下一步做什么 | `Status.md` · `Issues.md` · `Roadmap.md` |
-| `architecture/` | 产品、架构、核心机制与各端如何设计和实现 | `Overview.md` · `Product.md` · `Design.md` · `FrontendDesign.md` · `Server.md` · `PC.md` · `MobileTablet.md` |
+| `architecture/` | 产品、架构、视觉设计与各端如何实现 | `Overview.md` · `Product.md` · `FrontendDesign.md` · `Server.md` · `PC.md` · `MobileTablet.md` |
 | `contracts/` | HTTP / SSE / WS 与数据库现行契约是什么 | `API.md` · `ChatRuntime.md` · `Database.md`（另含 `openapi/` 与 `fixtures/` 机器产物） |
 | `ops/` | 怎么部署发布、怎么排障恢复和重置造数 | `Deployment.md` · `Runbook.md` |
 | `archive/` | 历史快照与方案（只读，禁止作为现行依据） | [归档总入口](archive/README.md)（含 [2026-12-22 重构快照](archive/snapshots/maintenance-2026-12-22/README.md)） |

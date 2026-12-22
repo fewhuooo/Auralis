@@ -64,7 +64,15 @@ Auralis-PC/
 
 - **Schema v18（23 张表）**：通过 `packages/local-core/src/schema.ts` 创建 18 张核心表，经 `src/services/localSchema.ts` 附加 5 张 PC 扩展表（`document_processing_jobs`、`local_asset_files`、`local_asset_sync_jobs`、`local_source_drafts`、`local_parsed_documents`）。详见 [Database.md](../contracts/Database.md)。
 - **单连接池与串行化**：Rust `initialize_local_database_pool` 将 SQLx 连接池固定为 `max_connections = 1`（`WAL`、`synchronous = NORMAL`、`busy_timeout = 5000ms`），确保裸 SQL 事务落于同一连接；JS 侧再经 `LocalSqlQueue` 串行化访问。
-- **单轨会话与 5 通道同步**：`PcSessionRuntime` 继承 `UserSessionRuntime`，统一持有 `FreezableSqlDatabase`、7 个作用域仓储与 `focusSyncService`。`SyncCoordinator` 统筹 `asset` / `core` / `review` / `overview` / `focus` 五通道（机制详述见 [Design.md](Design.md#1-离线优先统一同步与会话冻结)）。
+- **单轨会话与 `FreezableSqlDatabase`**：`PcSessionRuntime` 继承 `UserSessionRuntime`，统一持有独立 `Symbol` 键、`AbortController`、`SyncRequestScopeTicket`、`FreezableSqlDatabase`（`active → draining → frozen` 三态；已冻结仅放行 `ROLLBACK`，其余抛 `SessionDatabaseFrozenError`）、7 个作用域仓储与 `focusSyncService`。`dispose(reason)` 依次执行 `beforeFreeze` → 中止信号 → 取消调度器 → `db.disposeAndDrain()` → 停扩展 → `syncCoordinator.disposeAndWait()`；`beginLocalDatabaseResetBarrier` 阻断重置期裸库回退。
+- **5 通道 `SyncCoordinator`**：统筹 `asset` / `core` / `review` / `overview` / `focus`（错误暴露优先级 `core > asset > review > overview > focus`；`SyncScheduler` 默认 500 ms 去抖单飞，手动触发可升级在途后台 pass）。
+  - 依赖自动升级：`focus`/`review`/`overview` 存在依赖变更时先补跑 `core`。
+  - 级联与单次升级：`core` 触发 `hadSnapshotReset` 级联 `overview`+`review`+`focus (push_pull)`；`SUBJECT`/`SOURCE` 变更级联 `overview`；`SUBJECT`/`KNOWLEDGE_BLOCK` 变更级联 `review`；`review` 单独遇 `RESOURCE_VERSION_CONFLICT`（`deferReviewOnStaleCoreVersion`）时触发一次 `core + review` 补跑。
+  - 实时路由：`FOCUS_UPDATED` → `focus (pull_only)`；`REVIEW_UPDATED` → `review`；`OVERVIEW_UPDATED` → `overview`；其余 → `core`。
+  - 复习撤销与冲突保护：`pending` 本地 `RECORD` 撤销直接删意图并重置 `review_sync_seq = 0`；拉取 `/api/reviews/changes` 跳过活跃本地意图目标，推送前重新认领防复活已撤销意图；`adoptCloudBlockState` 先拉满云端页再归档目标冲突。
+- **双轨流式吐字调速（`smoothStreamBuffer.ts`）**：`performance.now()` 驱动，单帧 `deltaSeconds <= 80ms`，5 段连续单调目标速率函数，排空公式 `min(maxSpeed, max(finishSpeed, baseSpeed + remaining * 0.55))`，空池/`flush`/`reset` 强制复位 `currentSpeed = minSpeed`：
+  - **正文轨道**：`min=14 / base=28 / max=105 / finish=58` 字/秒，`damping=3.8`。
+  - **思考轨道**：`min=18 / base=38 / max=125 / finish=76` 字/秒，`damping=4.2`。
 
 ## Tauri 原生层（12 个 Rust 模块）与 CSP
 
@@ -75,12 +83,12 @@ Auralis-PC/
 | `http_client.rs` | 共享 `reqwest::Client`（`rustls`，禁重定向），动态读取环境变量与 Windows 注册表代理（含多段通配符绕过） |
 | `window_theme.rs` | 原生窗口明暗主题同步 |
 | `local_database.rs` | `initialize_local_database_pool` 单连接 SQLite 池初始化 |
-| `crypto.rs` | OS Keyring 32B AES-256-GCM 主密钥存取与易失性零化擦除 |
-| `local_asset_store.rs` | 内容寻址本地原始资产库（50 MiB 上限、Raw Binary IPC、共享读锁、隔离与崩溃对账） |
-| `document_cache.rs` | 4 MiB 分块 gzip + AES-256-GCM 缓存（`AURL1`/`AURC1`） |
-| `document_packager.rs` | 生成 `parsed-document-v1` 上传包与免重解析重绑 |
+| `crypto.rs` | OS Keyring（`service="auralis"`, `user="master_key"`）32B AES-256-GCM 主密钥存取与易失性写 + `SeqCst` 零化擦除 |
+| `local_asset_store.rs` | 原始文件以**未加密**内容寻址写入 `{app_data_dir}/assets/...`（50 MiB 上限、SHA-256 校验、Raw Binary IPC、共享读锁、staging/7 天 quarantine 与崩溃对账） |
+| `document_cache.rs` | 解析块（`<= 100k` 字符/块，gzip）经 4 MiB 分块 + AES-256-GCM（12B nonce + 作用域 AAD）加密缓存为 `AURL1`（本地 512 MiB/200x 限）与 `AURC1`（上传包）；启动清理超 1h 孤立 `.tmp` |
+| `document_packager.rs` | 生成 `parsed-document-v1` 上传包并支持 `document_local_cache_bind` 免重解析重绑 |
 | `document_upload.rs` | 支持 `CancelSignal` 取消的预签名直传 PUT |
-| `ocr_sidecar.rs` | 受管 Python OCR 进程（Job Object 必杀、独立 `TEMP/TMP`、有界 stdout/stderr、UTF-8 帧协议） |
+| `ocr_sidecar.rs` | 受管 Python OCR 进程（Windows Job Object 必杀、独立 `TEMP/TMP` 并在启动清理旧 `_MEI*`/`launch-*`、`MAX_IMAGE_BYTES=20 MiB`、`MAX_TIMEOUT_MS=120s`、`MAX_QUEUE_DEPTH=1`、`MAX_RESTARTS=2`、`MAX_STDOUT_LINE_BYTES=512 KiB`、20 行 stderr 环形缓存、UTF-8 帧协议与 `fd 1 → stderr` 重定向） |
 
 **严格 CSP（`src-tauri/tauri.conf.json`）**：
 

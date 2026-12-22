@@ -19,11 +19,22 @@
 | 主文字 `--text-primary` | `#1C1C1A`（Graphite） | `#e6dfd8`（Light Oatmeal） |
 | 次文字 / 弱文字 | `#2C2C28` / `#7A7A75` | `#b0aca5` / `#8a867e` |
 | 品牌强调 `--color-zen-sage` | `#8B9A6E`（悬停 `#76855B`） | `#8B9A6E`（渐变 `#9EAD80 → #8B9A6E`） |
+| 状态色（成功 / 警告 / 危险 / 信息） | `#8B9A6E` / `#d9c5b2` / `#d4a3a3` / `#b3c0cf` | 同语义色系（按对比度适配） |
 | 分割线 / 边框 | `#DDD5C7` / `rgba(0,0,0,0.06/0.10/0.18)` | 对应暗色弱透明度边框 |
 
+> **视觉使用红线**：按语义角色（而非近似色值）选用主题变量；禁止在组件中硬编码字体族名称；禁止引入外部 Google Fonts CDN；禁止滥用高饱和渐变与厚重阴影。
+
 ### Editorial 扁平画布（Dashboard / Review / SubjectHall 局部令牌）
-- 画布底色：`#F7F6F3`（深色 `#181816`）；卡片：`#FFFFFF`（深色 `#22211F`）；弱表面：`#F4F3EF`；细边框：`#ECEAE4`。
-- 橄榄绿实心主色：`#6B7B5C`（深色 `#5E6E4F`）；文字梯度：`#2C2E2B` / `#5C5B56` / `#8A8882`（深色 `#ECEAE4` / `#C4C1B8` / `#8E8B83`）。
+- 画布底色：`#F7F6F3`（深色 `#181816`）；卡片：`#FFFFFF`（深色 `#22211F`）；弱表面：`#F4F3EF`；纸感底：`#FAF9F6`（深色 `#272623`）；细边框：`#ECEAE4`。
+- 橄榄绿实心主色：`#6B7B5C`（悬停 `#5B6B4D`，深色 `#5E6E4F`）；文字梯度：`#2C2E2B` / `#5C5B56` / `#8A8882`（深色 `#ECEAE4` / `#C4C1B8` / `#8E8B83`）。
+- 复习状态与莫兰迪四档评分色（浅色 / 深色）：`忘记` `#C85550` / `#E07A74`、`模糊` `#B88042` / `#D7AE7E`、`熟悉` `#6B7B5C` / `#8B9A6E`、`极熟` `#467C6E` / `#6DB3A1`；待复习强调 `--due-accent` `#A97B48` / `#D7AE7E`。
+
+### 间距、圆角、阴影、Z-Index 与布局常量（`index.css`）
+- **4px 间距阶梯**：`--spacing-1`（4px）、`-2`（8px）、`-3`（12px）、`-4`（16px）、`-5`（20px）、`-6`（24px）、`-8`（32px）、`-10`（40px）、`-12`（48px）。
+- **圆角**：`sm` `6px`、`md` `10px`、`lg` `16px`、`xl` `20px`、`full` `9999px`。
+- **轻投影（Zen Minimalist）**：`--shadow-sm` `0 1px 2px rgba(0,0,0,0.03)`、`--shadow-md`、`--shadow-lg`、`--shadow-xl`（深色模式同步提高透明度）。
+- **Z-Index 阶梯**：`base: 0`、`dropdown: 1000`、`sticky: 1020`、`fixed: 1030`、`modal-backdrop: 1040`、`modal: 1050`、`popover: 1060`、`tooltip: 1070`（动态模态栈自 `1100` 起按 `+10` 递增）。
+- **导航与动效常量**：`--sidebar-width: 68px`、`--sidebar-expanded-width: 216px`、`--header-height: 64px`；过渡 `--transition-fast: 0.15s`、`--transition-normal: 0.25s`、`--transition-smooth: 0.4s cubic-bezier(0.16, 1, 0.3, 1)`。
 
 ### 紧凑模式、主题过渡与滚动条
 - `html.compact-layout` 收紧间距与内边距（`--layout-gap-reduction: 4px`、`--card-padding-reduction: 4px`、`--panel-padding-reduction: 8px`）。

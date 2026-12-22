@@ -52,7 +52,20 @@
 
 ### 同步与 FSRS-6 复习
 - Core 推送逐条在 `REQUIRES_NEW` 事务内执行，以 `(user_id, server_device_id, client_mutation_id)` + `request_hash` 幂等重放回执；变更日志保留 30 天，过期游标返回 `resetRequired = true` 引导分页快照重建。
+- **FSRS-6 调度器（`Fsrs6Scheduler.java`）**：与共享内核 `packages/local-core/src/fsrs6.ts` 保持比特级一致的官方 **21 权重向量 `W[0..20]`** 与 `round6`（`1e-6`）精度：`DECAY = -W[20] (-0.1542)`、`FACTOR = 0.9^(1/DECAY) - 1`、`DESIRED_RETENTION = 0.90`、`AGAIN_LEARNING_SECONDS = 600`、`MAX_INTERVAL_DAYS = 36500`、`MIN_STABILITY = 0.01`、`DEFAULT_DIFFICULTY = 5.0`（范围 `[1.0, 10.0]`），已掌握阈值 `stability >= 14.0` 天。
+  - 同日复评（`elapsedDays < 1.0`）走短期稳定性公式 $S' = S \cdot e^{W_{17}(g-3+W_{18})} \cdot S^{-W_{19}}$（`g >= 3` 时 `>= 1.0`）；跨日复评按阻尼均值回归更新难度与召回/遗忘稳定性。
+  - **结课上限与静音**：设置 `courseEndDate` 且 `todayLocalDate <= courseEndDate` 时按 `capDays = remainingDays >= 2 ? max(1, floor(remainingDays / 2)) : 1` 截断间隔（`clientLocalDate` 须落在 `reviewedAt` UTC `±1` 天内）；`concluded === true` 或已过结课日则抑制到期提醒。
+  - **内容耦合、乱序与撤销**：知识块正文变动触发 `KnowledgeBlockContentChangedEvent` 重置 `review_states` 并推进 `sync_seq`，提交陈旧 `contentHash` 返回 `409 RESOURCE_VERSION_CONFLICT`；乱序较早 `REVIEW`（`reviewedAt < lastReviewedAt`）仅追加审计事件不回退状态；单步撤销仅允许作用于最新未撤销事件（`state.lastEventId == target.id`）。
 - FSRS-6 复习三表（`review_subject_settings`、`review_states`、`review_events`）共享用户级单调 `sync_seq`，由 `GET /api/reviews/changes` 在 `REPEATABLE_READ` 快照中按序合并返回并动态附带 `knowledgeBlockVersion`。
+
+### Overview 3 阶段流水线与 Token 预算规划
+- **流水线（`overview-markdown-v2`，`schemaVersion = 2`）**：由直接同步入口驱动（进程内合并 + `OverviewGenerationCoordinator` 租约与 `overview_cache_capacity_guard` 容量驱逐）：
+  1. **`CLEAN` / `CLEAN_BATCH`**：对物理行编号 `[L1]..[Ln]`，仅允许 5 类白名单闭区间排除（`COVER_COPYRIGHT`、`PREFACE_REVISION`、`TOC`、`COURSE_ADMIN`、`CONTENT_PREVIEW`），程序逐字切片保留原文；超容按核心窗口 `32,000` 字符、重叠 `300` 字符（单行切分阈值 `4,000`）分批。
+  2. **`OUTLINE` / `OUTLINE_MAP → OUTLINE_MERGE`**：单次直出 `# 主题` + 上位 `## 话题` + 1–2 条 `-` 短语；超容走带行号窗口 Map 与收敛守卫（`>= 0.9` 收缩检查）的层级 Merge。
+  3. **`SUMMARY` / `SUMMARY_MAP → SUMMARY_MERGE`**：清理后 `<= 10,000` 字符软目标 `1200–1600`（预算锚点 `1,800`），`> 10,000` 字符软目标 `3000–4000`（预算锚点 `5,000`）；首段保留限定对象/条件并禁止脑补因果。
+- **输入 Token 估算器（`AiInputTokenEstimator`，`unicode-category-v1`）**：每 100 码点权重为 CJK `125`、拉丁 `60`、数字 `70`、空白 `40`、常见标点 `95`；围栏代码块、结构符号密集行（`>= 4` 且占比 `>= 1/8`）、长度 `>= 24` 不透明串与补充平面/ZWJ/VS16 局部回退至 UTF-8 字节；附加裕量（每请求 `+64`、每消息 `+8`、`structuredJson` `+32`）。16 条跨模型回放估算/实际比 `1.47–2.12x`（中位 `1.91x`，0 低估）。
+- **动态输出预算（`OverviewBudgetPlanner`）**：`target = min + ceil(min / 2)`，受 `min(contextHeadroom, configuredOutputCap, modelOutput)` 封顶；最低输出：`CLEAN*` `256 + 64 * ceil(lines/32)`、`OUTLINE` `512 + 256 * ceil(chars/2000)`、`OUTLINE_MAP/MERGE` `min(4096, 768 + 256 * ceil(chars/4000))`、`SUMMARY_MAP` `min(4096, 1024 + 256 * ceil(chars/4000))`、`SUMMARY` `512 + 2 * min(chars, 1800|5000)`、`SUMMARY_MERGE` `min(6144, 1024 + chars/2)`。
+- **已知调优边界**：避免以单供应商系数拟合跨模型预算或把 HTTP 200/`stop` 当作质量通过；CLEAN 混合行误删与制度/手册例外条款保护、大纲条数稳定性及估算器代码/OCR 噪声长尾仍待留出验证。
 
 ### 资料摄入、MinIO 与 pgvector
 - `FILE` 来源初始为 `AWAITING_CLIENT`；PC 端上传 `parsed-document-v1`（`application/gzip`，单块 `<= 100k` 字符、最多 `10k` 块、总文本 `<= 2M` 字符、压缩比 `<= 100x`）。`complete` 事务外校验通过后，短事务原子采纳唯一赢家、切 `INDEXING` 并入队摄入任务。

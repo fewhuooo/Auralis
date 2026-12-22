@@ -25,6 +25,6 @@
 
 ## 当前焦点与下一步
 
-1. **已完成**：PC 非 AI 页面层解耦（`refactor/pc-page-decoupling`）、FSRS-6 全栈重构与单机实测合入 `main`（`281e539f`）、文档体系精简与 `Design.md` 建立（当前分支 `docs/restructure-and-sync`）。
+1. **已完成**：PC 非 AI 页面层解耦（`refactor/pc-page-decoupling`）、FSRS-6 全栈重构与单机实测合入 `main`（`281e539f`）、文档体系精简与现行对齐（当前分支 `docs/restructure-and-sync`，16 份现行文档）。
 2. **下一专题**：`Roadmap.md` 待办 **#3 AI 功能解耦**（抽离 `SubjectWorkspace/index.vue` 中 Chat 状态机/Overview 运行时与 `Profile/index.vue` 中 BYOK/用量逻辑）。
 3. **关键未闭环门禁**：真实多设备并发同步与冲突采用实测、`Auralis-Mobile` 统一同步/FSRS-6 接入、Android 正式签名与真机验收、官方远程 `Dockerfile` 构建与生产备份恢复演练。

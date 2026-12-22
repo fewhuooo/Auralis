@@ -34,7 +34,7 @@
 | PC | `architecture/PC.md`、`architecture/FrontendDesign.md` |
 | Mobile / Tablet | `architecture/MobileTablet.md`、`architecture/FrontendDesign.md` |
 | 后端 | `architecture/Server.md`、`contracts/API.md`（涉 Chat 流式/工具协议时读 `contracts/ChatRuntime.md`） |
-| 数据、同步与核心机制 | `contracts/Database.md`、`architecture/Design.md` |
+| 数据、同步与核心机制 | `contracts/Database.md`、`architecture/Server.md`、`architecture/PC.md` |
 | 基础设施与运维 | `ops/Deployment.md`、`ops/Runbook.md` |
 | 产品或总体架构 | `architecture/Overview.md`、`architecture/Product.md` |
 | 仅文档 | `docs/README.md` 与所有受影响权威文档 |
@@ -63,10 +63,9 @@
 | --- | --- |
 | 总体架构、目录边界 | `architecture/Overview.md` |
 | 产品范围、PC 页面使用逻辑 | `architecture/Product.md` |
-| 同步/FSRS-6/加密缓存/OCR/AI 调优核心机制 | `architecture/Design.md` |
-| 视觉令牌、交互、三端路由 | `architecture/FrontendDesign.md` |
-| 后端实现 | `architecture/Server.md` |
-| PC 实现 | `architecture/PC.md` |
+| 画面风格、视觉令牌、交互、三端路由 | `architecture/FrontendDesign.md` |
+| 后端实现、FSRS-6 与 Overview/AI 调优 | `architecture/Server.md` |
+| PC 实现、同步协调、加密缓存、OCR 与流式调速 | `architecture/PC.md` |
 | Mobile / Tablet 实现与滞后边界 | `architecture/MobileTablet.md` |
 | API / Chat 协议 | `contracts/API.md`、`contracts/ChatRuntime.md` |
 | 数据库结构与同步字段 | `contracts/Database.md` |
