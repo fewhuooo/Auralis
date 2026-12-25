@@ -1,7 +1,7 @@
 ---
-updated: 2026-12-22
+updated: 2026-12-25
 status: active
-scope: 协作流程、必读与验证矩阵、文档规范及提交清单
+scope: 协作流程、必读与验证矩阵、文档规范及提交与 PR/CI 门禁清单
 ---
 
 # 协作流程、验证规范与提交检查清单
@@ -89,6 +89,7 @@ scope: 协作流程、必读与验证矩阵、文档规范及提交清单
 | 数据库结构与同步字段 | `contracts/Database.md` |
 | 状态、风险或路线门禁 | `current/Status.md`、`current/Issues.md`、`current/Roadmap.md` |
 | 部署、排障与测试数据初始化流程 | `ops/Deployment.md`、`ops/Runbook.md` |
+| CI / PR 工作流与分支保护策略 | `docs/Workflow.md`、`docs/ops/Deployment.md`、`docs/current/Status.md` |
 
 ## 分支与提交检查表
 
@@ -103,6 +104,26 @@ scope: 协作流程、必读与验证矩阵、文档规范及提交清单
 4. 运行 `git diff --cached --check` 确认暂存区无空白错误。
 5. 受影响契约、SDK 与权威文档已同步。
 6. 仅做本地 `git commit`，未获明确指令禁止 `git push`。
+
+## PR 与 CI 门禁合入流程
+
+- **受保护主干约束**：远端 `main` 已启用 GitHub Repository Ruleset（`Protect main (CI & PR Gate)`，无管理员绕过），**禁止向 `main` 直接推送、强推或删除分支**；所有修改必须经独立分支提交 Pull Request 合入。
+- **PR 标题与正文要求**：
+  - 标题必须符合 Conventional Commits 格式 `<type>(<scope>): <summary>`（允许省略 `scope`，允许类型为 `feat`、`fix`、`refactor`、`docs`、`chore`、`test`、`ci`、`perf`、`style`、`build`、`revert`）。
+  - 正文须按 [PULL_REQUEST_TEMPLATE.md](../.github/PULL_REQUEST_TEMPLATE.md) 如实填写变更摘要、涉及模块、四级状态分离验证记录、文档回写与合并前自检清单。
+  - 若改动涉及 `.github/workflows/*`，本地推送凭据须具备 `workflow` scope（使用 GitHub CLI 凭据助手时执行 `gh auth refresh -h github.com -s workflow` 补权）。
+- **远端必选检查（Required Status Checks）**：PR 合并前须全部通过以下 3 项 GitHub Actions 必选检查（`0` 人审批，`strict=false`，不强制合并前先同步最新 `main`）：
+  1. `CI Gate`（`.github/workflows/ci.yml`）：PR 经 `changes` 路径过滤仅运行受影响模块；修改 `ci.yml`、`.gitattributes` 或合入 `main` 触发 `push` 时执行全量检查。
+  2. `Conventional PR Title`（`.github/workflows/pr-checks.yml`）：校验 PR 标题格式。
+  3. `PR Diff & Security Hygiene`（`.github/workflows/pr-checks.yml`）：校验空白与冲突标记，并扫描 PR 差异及全部提交历史拦截 `.env`、签名密钥、`ai_config_backup.json` 与禁止入库的构建产物（含 `node_modules/`、`target/`、`dist/`、`file-viewer/` 等）。
+- **自动合并与分支清理**：仓库已启用 `allow_auto_merge`、`delete_branch_on_merge` 与 `allow_update_branch`（允许 `Squash`、`Merge` 与 `Rebase`）。推荐常规 PR 在提单后开启自动合并（如 `Squash`），3 项必选检查全绿后自动合入 `main` 并删除远端源分支。合入后本地按需同步主干并清理旧特性分支：
+
+```bash
+git fetch origin main:main --prune
+git branch -D <branch>
+```
+
+- **CI 失败排障与测试纪律**：远端作业失败时必须拉取失败日志定位根因，严禁通过绕过检查或屏蔽核心断言强行合入。所有自动化测试必须能在干净的远端 Runner 上独立复现，禁止依赖 `.gitignore` 忽略的本机私有目录（如 `docs/test/`）或本机残留容器缓存。
 
 ## 最终交接模板
 
