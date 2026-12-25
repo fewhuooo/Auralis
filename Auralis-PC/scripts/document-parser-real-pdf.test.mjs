@@ -1,10 +1,40 @@
 import assert from 'node:assert/strict'
-import fs from 'node:fs/promises'
-import path from 'node:path'
 import { test } from 'node:test'
 import { openPdfDocument } from '../src/services/documentParser/PdfTextAdapter.ts'
 
-const workspace = path.resolve(import.meta.dirname, '..', '..')
+function buildMinimalPdf(pageStreams) {
+  const objects = []
+  const addObject = (body) => {
+    objects.push(body)
+    return objects.length
+  }
+
+  const catalogId = addObject('')
+  const pagesId = addObject('')
+  const fontId = addObject('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>')
+  const pageIds = pageStreams.map((stream) => {
+    const contentId = addObject(`<< /Length ${Buffer.byteLength(stream, 'utf8')} >>\nstream\n${stream}\nendstream`)
+    return addObject(
+      `<< /Type /Page /Parent ${pagesId} 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 ${fontId} 0 R >> >> /Contents ${contentId} 0 R >>`,
+    )
+  })
+  objects[catalogId - 1] = `<< /Type /Catalog /Pages ${pagesId} 0 R >>`
+  objects[pagesId - 1] = `<< /Type /Pages /Kids [${pageIds.map((id) => `${id} 0 R`).join(' ')}] /Count ${pageIds.length} >>`
+
+  let pdf = '%PDF-1.4\n'
+  const offsets = [0]
+  objects.forEach((body, index) => {
+    offsets.push(Buffer.byteLength(pdf, 'utf8'))
+    pdf += `${index + 1} 0 obj\n${body}\nendobj\n`
+  })
+  const xrefOffset = Buffer.byteLength(pdf, 'utf8')
+  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`
+  for (let i = 1; i < offsets.length; i += 1) {
+    pdf += `${String(offsets[i]).padStart(10, '0')} 00000 n \n`
+  }
+  pdf += `trailer\n<< /Size ${objects.length + 1} /Root ${catalogId} 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`
+  return new Uint8Array(Buffer.from(pdf, 'utf8'))
+}
 
 async function textCharCount(pdf) {
   let chars = 0
@@ -14,18 +44,30 @@ async function textCharCount(pdf) {
   return chars
 }
 
-test('classifies the supplied text-layer PDF as extractable text', async () => {
-  const bytes = new Uint8Array(await fs.readFile(path.join(workspace, 'docs', 'test', '学生操作手册2026.pdf')))
+test('classifies a text-layer PDF as extractable text', async () => {
+  const bytes = buildMinimalPdf([
+    'BT /F1 12 Tf 72 720 Td (Auralis text layer page 1) Tj ET',
+    'BT /F1 12 Tf 72 720 Td (Auralis text layer page 2) Tj ET',
+  ])
   const pdf = await openPdfDocument(bytes)
-
-  assert.equal(pdf.pageCount, 51)
-  assert.ok(await textCharCount(pdf) > 0)
+  try {
+    assert.equal(pdf.pageCount, 2)
+    assert.ok(await textCharCount(pdf) > 0)
+  } finally {
+    await pdf.destroy()
+  }
 })
 
-test('classifies the supplied scanned PDF as having no text layer', async () => {
-  const bytes = new Uint8Array(await fs.readFile(path.join(workspace, 'docs', 'test', '数据库系统概论(第6版) (王珊,杜小勇,陈红) (Z-Library).pdf')))
+test('classifies an image-only PDF without text operators as having no text layer', async () => {
+  const bytes = buildMinimalPdf([
+    'q 1 0 0 1 0 0 cm Q',
+    'q 1 0 0 1 0 0 cm Q',
+  ])
   const pdf = await openPdfDocument(bytes)
-
-  assert.equal(pdf.pageCount, 500)
-  assert.equal(await textCharCount(pdf), 0)
+  try {
+    assert.equal(pdf.pageCount, 2)
+    assert.equal(await textCharCount(pdf), 0)
+  } finally {
+    await pdf.destroy()
+  }
 })

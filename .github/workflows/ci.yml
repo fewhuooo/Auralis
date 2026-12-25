@@ -237,9 +237,11 @@ jobs:
         run: |
           set -euo pipefail
           chmod +x mvnw
+          # Docker Hub removed official minio/minio images; defer MinIO container IT until an alternative S3 image is selected.
           ./mvnw -B -ntp \
             -Dauralis.usage.postgres.url=jdbc:postgresql://127.0.0.1:55432/auralis_test \
             -Dauralis.test.tls.keystore="${RUNNER_TEMP}/localhost-test.p12" \
+            -Dauralis.minio.it=false \
             package
 
       - name: Upload Surefire reports on failure

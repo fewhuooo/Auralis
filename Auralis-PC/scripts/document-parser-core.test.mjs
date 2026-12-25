@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { test } from 'node:test'
+import JSZip from 'jszip/dist/jszip.min.js'
 import { parseDocument } from '../src/services/documentParser/DocumentParser.ts'
 import { FileViewerParserBridge } from '../src/services/documentParser/fileViewerBridge.ts'
 import { openPptxDocument } from '../src/services/documentParser/PptxTextAdapter.ts'
@@ -339,12 +340,46 @@ test('rejects a block that exceeds the bounded parser limit', async () => {
   )
 })
 
-test('reads the real PPTX fixture in presentation slide order', async () => {
-  const fixture = path.resolve(import.meta.dirname, '..', '..', 'docs', 'test', '编译原理课件chap01(陈火旺)-v9.pptx')
-  const pptx = await openPptxDocument(new Uint8Array(await fs.readFile(fixture)))
-  assert.equal(pptx.slideCount, 49)
-  assert.match(await (await pptx.getSlide(1)).getText(), /编译原理/)
-  assert.match(await (await pptx.getSlide(2)).getText(), /Self Introduction/)
+async function buildPptxFixture() {
+  const zip = new JSZip()
+  zip.file(
+    'ppt/presentation.xml',
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <p:sldIdLst>
+    <p:sldId id="257" r:id="rId2"/>
+    <p:sldId id="256" r:id="rId1"/>
+  </p:sldIdLst>
+</p:presentation>`,
+  )
+  zip.file(
+    'ppt/_rels/presentation.xml.rels',
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide2.xml"/>
+</Relationships>`,
+  )
+  zip.file(
+    'ppt/slides/slide1.xml',
+    `<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>Self Introduction &amp; Overview</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>`,
+  )
+  zip.file(
+    'ppt/slides/slide2.xml',
+    `<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>编译原理</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>`,
+  )
+  return zip.generateAsync({ type: 'uint8array' })
+}
+
+test('reads a PPTX package in presentation slide order', async () => {
+  const pptx = await openPptxDocument(await buildPptxFixture())
+  try {
+    assert.equal(pptx.slideCount, 2)
+    assert.match(await (await pptx.getSlide(1)).getText(), /编译原理/)
+    assert.match(await (await pptx.getSlide(2)).getText(), /Self Introduction & Overview/)
+  } finally {
+    await pptx.destroy()
+  }
 })
 
 test('PPTX parser imports the browser-safe JSZip bundle instead of the Node stream entry', async () => {
@@ -354,21 +389,24 @@ test('PPTX parser imports the browser-safe JSZip bundle instead of the Node stre
 })
 
 test('streams PPTX OOXML text as deterministic slide blocks', async () => {
-  const fixture = path.resolve(import.meta.dirname, '..', '..', 'docs', 'test', '编译原理课件chap01(陈火旺)-v9.pptx')
-  const pptx = await openPptxDocument(new Uint8Array(await fs.readFile(fixture)))
-  const blocks = []
-  const result = await parseDocument({ file: file('lecture.pptx'), pptx }, async (block) => blocks.push(block))
-  assert.equal(result.blockCount, blocks.length)
-  assert.ok(blocks.length > 1)
-  assert.deepEqual(blocks.slice(0, 2).map(({ ordinal, kind, pageNumber }) => ({ ordinal, kind, pageNumber })), [
-    { ordinal: 0, kind: 'slide', pageNumber: 1 },
-    { ordinal: 1, kind: 'slide', pageNumber: 2 },
-  ])
+  const pptx = await openPptxDocument(await buildPptxFixture())
+  try {
+    const blocks = []
+    const result = await parseDocument({ file: file('lecture.pptx'), pptx }, async (block) => blocks.push(block))
+    assert.equal(result.blockCount, blocks.length)
+    assert.equal(blocks.length, 2)
+    assert.deepEqual(blocks.slice(0, 2).map(({ ordinal, kind, pageNumber }) => ({ ordinal, kind, pageNumber })), [
+      { ordinal: 0, kind: 'slide', pageNumber: 1 },
+      { ordinal: 1, kind: 'slide', pageNumber: 2 },
+    ])
+  } finally {
+    await pptx.destroy()
+  }
 })
 
 test('rejects legacy PPT bytes instead of treating them as PPTX', async () => {
-  const fixture = path.resolve(import.meta.dirname, '..', '..', 'docs', 'test', 'auralis-generated-legacy.ppt')
-  const bytes = new Uint8Array(await fs.readFile(fixture))
+  const bytes = new Uint8Array(512)
+  bytes.set([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1])
   await assert.rejects(
     () => openPptxDocument(bytes),
     /PPTX_LEGACY_UNSUPPORTED/,

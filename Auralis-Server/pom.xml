@@ -24,6 +24,7 @@
         <h2.version>2.2.224</h2.version>
         <mockito.version>5.23.0</mockito.version>
         <testcontainers.version>2.0.5</testcontainers.version>
+        <auralis.minio.it>true</auralis.minio.it>
     </properties>
 
     <dependencyManagement>
@@ -165,7 +166,7 @@
                     <argLine>-javaagent:${settings.localRepository}/org/mockito/mockito-core/${mockito.version}/mockito-core-${mockito.version}.jar</argLine>
                     <systemPropertyVariables>
                         <auralis.postgres.it>true</auralis.postgres.it>
-                        <auralis.minio.it>true</auralis.minio.it>
+                        <auralis.minio.it>${auralis.minio.it}</auralis.minio.it>
                     </systemPropertyVariables>
                 </configuration>
             </plugin>
