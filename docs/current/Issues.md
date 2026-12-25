@@ -76,6 +76,7 @@ scope: 未关闭问题、验收缺口、开放 P2 跟进项与关闭条件
 - **Android 发布合规（P1）**：待配置正式发布签名密钥库（Release Keystore），并在切换 HTTPS/WSS 后收紧 `network_security_config.xml`（移除开发期明文 HTTP 放行项）与 CORS 来源白名单。
 - **Server 异常收敛（P1）**：进程崩溃、因租约过期而失效的工作线程（stale worker，须被版本号拦下迟到写入）与重连补传终态，以及 `SyncRetentionService` 定时清理任务生产日志仍待核验。
 - **运维演练（P1/P2）**：PG + MinIO + 密钥一致性备份恢复（实测最大可接受数据丢失窗口 RPO 与业务恢复耗时 RTO）、监控告警与扩展 CI 覆盖仍待演练建设。
+- **MinIO 官方 Docker Hub 镜像下架（P1）**：Docker Hub 已删除 `minio/minio` 与 `minio/mc` 公共仓库（CI 拉取返回 HTTP 404），`ci.yml` 的 `server-test` 暂以 `-Dauralis.minio.it=false` 跳过 `MinioAssetStorageIntegrationTests`；新环境部署 `docker-compose.yml` 与恢复 CI 对象存储集成测试前须迁移至兼容 S3 镜像源。
 
 ## 开放 P2 跟进汇总
 

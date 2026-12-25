@@ -1,16 +1,15 @@
 $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $serverRoot = Join-Path $repoRoot 'Auralis-Server'
-$artifact = Join-Path $repoRoot 'docs\contracts\openapi\auralis-openapi.json'
-$mavenCommand = if ($env:OS -eq 'Windows_NT') {
-    Join-Path $serverRoot 'mvnw.cmd'
-} else {
-    'mvn'
-}
+$artifact = Join-Path $repoRoot 'docs/contracts/openapi/auralis-openapi.json'
 
 Push-Location $serverRoot
 try {
-    & $mavenCommand -B -ntp "-Dtest=OpenApiArtifactTests" test
+    if ($env:OS -eq 'Windows_NT') {
+        & (Join-Path $serverRoot 'mvnw.cmd') -B -ntp "-Dtest=OpenApiArtifactTests" test
+    } else {
+        & sh ./mvnw -B -ntp "-Dtest=OpenApiArtifactTests" test
+    }
     if ($LASTEXITCODE -ne 0) {
         throw "Runtime OpenAPI artifact comparison failed with exit code $LASTEXITCODE."
     }
@@ -31,19 +30,19 @@ $previousCache = $env:NPM_CONFIG_CACHE
 $env:NPM_CONFIG_CACHE = $cachePath
 
 try {
-    foreach ($target in @('Auralis-PC', 'Auralis-Mobile')) {
-        $generated = Join-Path $outputRoot "$target-schema.ts"
-        & npx --yes "openapi-typescript@$generatorVersion" $artifact -o $generated
-        if ($LASTEXITCODE -ne 0) {
-            throw "openapi-typescript check generation failed for $target with exit code $LASTEXITCODE."
-        }
+    $generated = Join-Path $outputRoot 'expected-schema.ts'
+    & npx --yes "openapi-typescript@$generatorVersion" $artifact -o $generated
+    if ($LASTEXITCODE -ne 0) {
+        throw "openapi-typescript check generation failed with exit code $LASTEXITCODE."
+    }
 
-        $tracked = Join-Path $repoRoot "$target\src\api\generated\schema.ts"
+    $generatedContent = (Get-Content -LiteralPath $generated -Raw) -replace "`r`n", "`n"
+    foreach ($target in @('Auralis-PC', 'Auralis-Mobile')) {
+        $tracked = Join-Path $repoRoot "$target/src/api/generated/schema.ts"
         if (-not (Test-Path -LiteralPath $tracked)) {
             throw "Tracked generated schema not found: $tracked"
         }
 
-        $generatedContent = (Get-Content -LiteralPath $generated -Raw) -replace "`r`n", "`n"
         $trackedContent = (Get-Content -LiteralPath $tracked -Raw) -replace "`r`n", "`n"
         if ($generatedContent -cne $trackedContent) {
             throw "Generated OpenAPI schema is stale for $target. Run scripts/generate-openapi-sdk.ps1."

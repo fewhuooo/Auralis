@@ -1,7 +1,7 @@
 package com.auralis.app.ai.diagnostics;
 
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
@@ -18,11 +18,8 @@ import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class OverviewTraceFileCollectorTests {
-    private final Path temp = Path.of("D:/Temp/auralis-overview-trace-20261023/collector-tests")
-            .resolve(UUID.randomUUID().toString());
-
-    @BeforeEach
-    void createEvidenceRoot() throws Exception { Files.createDirectories(temp); }
+    @TempDir
+    Path temp;
 
     @Test
     void writesIsolatedRunWithInertReportAndImmutableEventSnapshot() throws Exception {

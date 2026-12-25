@@ -1,0 +1,162 @@
+name: PR Checks
+
+on:
+  pull_request:
+    types:
+      - opened
+      - edited
+      - reopened
+      - synchronize
+      - ready_for_review
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: pr-checks-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  pr-title:
+    name: Conventional PR Title
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Validate PR title format
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          node -e '
+            const title = (process.env.PR_TITLE || "").trim();
+            const pattern = /^(feat|fix|refactor|docs|chore|test|ci|perf|style|build|revert)(\([a-zA-Z0-9._/,-]+\))?!?: \S/;
+            if (!pattern.test(title)) {
+              console.error(`Invalid PR title: "${title}"`);
+              console.error("Expected Conventional Commits format: <type>(<scope>): <summary>");
+              console.error("Allowed types: feat, fix, refactor, docs, chore, test, ci, perf, style, build, revert");
+              process.exit(1);
+            }
+            console.log(`PR title OK: ${title}`);
+          '
+
+  pr-hygiene:
+    name: PR Diff & Security Hygiene
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          filter: blob:none
+
+      - name: Check whitespace and conflict markers
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! git rev-parse --verify HEAD^1 >/dev/null 2>&1; then
+            echo "::error::Base commit HEAD^1 unavailable; cannot run PR diff hygiene check."
+            exit 1
+          fi
+          git diff --check HEAD^1 HEAD -- . ':!docs/archive/**'
+
+      - name: Block committed secrets and build artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          PR_TIP="HEAD"
+          if git rev-parse --verify HEAD^2 >/dev/null 2>&1; then
+            PR_TIP="HEAD^2"
+          fi
+          NET_FILE_LIST="${RUNNER_TEMP}/pr-net-files.z"
+          HISTORY_FILE_LIST="${RUNNER_TEMP}/pr-history-files.z"
+          git -c core.quotepath=false diff -z --name-only --diff-filter=ACMR HEAD^1 HEAD > "$NET_FILE_LIST"
+          git -c core.quotepath=false log -z --diff-filter=ACMR --pretty=format: --name-only "HEAD^1..${PR_TIP}" > "$HISTORY_FILE_LIST"
+          NET_FILE_LIST="$NET_FILE_LIST" HISTORY_FILE_LIST="$HISTORY_FILE_LIST" node -e '
+            const fs = require("node:fs");
+            const parseZList = (filePath) => Array.from(new Set(fs.readFileSync(filePath, "utf8").split("\0").filter(Boolean)));
+            const netFiles = parseZList(process.env.NET_FILE_LIST);
+            const historyFiles = parseZList(process.env.HISTORY_FILE_LIST);
+            const isSecret = (f) => !/(^|\/)\.env\.example$/i.test(f) && (
+              /(^|\/)\.env(\.[^/]+)?$/i.test(f) ||
+              /\.env$/i.test(f) ||
+              /\.(keystore|jks|p12|pfx|pem|key)$/i.test(f) ||
+              /(^|\/)keystore\.properties$/i.test(f) ||
+              /(^|\/)ai_config_backup\.json$/i.test(f)
+            );
+            const isArtifact = (f) =>
+              /^Auralis-PC\/src-tauri\/binaries\/.*\.exe$/i.test(f) ||
+              /(^|\/)node_modules\//.test(f) ||
+              /(^|\/)target\//.test(f) ||
+              /^Auralis-PC\/dist\//.test(f) ||
+              /^Auralis-Mobile\/dist-(phone|tablet)\//.test(f) ||
+              /^Auralis-PC\/public\/file-viewer\//.test(f) ||
+              /^Auralis-Mobile\/public-tablet\/file-viewer\//.test(f) ||
+              /^Auralis-Mobile\/src-tauri\/gen\/android\/(?:.+\/)?build\//.test(f);
+            const violations = [];
+            const netSet = new Set(netFiles);
+            for (const file of netFiles) {
+              if (isSecret(file)) {
+                violations.push(`${file} (secret/env file in PR diff)`);
+              }
+              if (isArtifact(file)) {
+                violations.push(`${file} (forbidden build artifact or binary)`);
+              }
+            }
+            for (const file of historyFiles) {
+              if (!netSet.has(file) && isSecret(file)) {
+                violations.push(`${file} (secret/env file in PR commit history — rewrite/squash history and rotate credential)`);
+              }
+            }
+            if (violations.length > 0) {
+              console.error("Blocked files detected in PR:");
+              for (const v of violations) console.error(`  - ${v}`);
+              process.exit(1);
+            }
+            console.log(`Scanned ${netFiles.length} net diff files and ${historyFiles.length} commit-history files; no forbidden secrets or build artifacts detected.`);
+          '
+
+      - name: Write PR scope summary
+        shell: bash
+        run: |
+          set -euo pipefail
+          FILES="$(git diff --name-only HEAD^1 HEAD)"
+          CHANGED_FILES="$FILES" node -e '
+            const fs = require("node:fs");
+            const files = (process.env.CHANGED_FILES || "").split(/\r?\n/).map((f) => f.trim()).filter(Boolean);
+            const areas = [
+              ["Auralis-Server", (f) => f.startsWith("Auralis-Server/")],
+              ["Auralis-PC", (f) => f.startsWith("Auralis-PC/")],
+              ["Auralis-Mobile", (f) => f.startsWith("Auralis-Mobile/")],
+              ["packages/local-core", (f) => f.startsWith("packages/local-core/")],
+              ["scripts / infra", (f) => f.startsWith("scripts/") || f.startsWith("deploy/") || /^docker-compose.*\.yml$/.test(f)],
+              ["docs", (f) => f.startsWith("docs/") || f === "README.md" || f === "AGENTS.md"],
+              [".github", (f) => f.startsWith(".github/")],
+            ].filter(([, fn]) => files.some(fn)).map(([label]) => label);
+            const hasMigration = files.some((f) => f.startsWith("Auralis-Server/src/main/resources/db/migration/"));
+            const hasApiCode = files.some((f) => f.startsWith("Auralis-Server/src/main/java/"));
+            const hasOpenApi = files.some((f) => f.startsWith("docs/contracts/openapi/") || f.endsWith("/src/api/generated/schema.ts"));
+            const hasDocs = files.some((f) => f.startsWith("docs/"));
+            const reminders = [];
+            if (hasMigration && !files.includes("docs/contracts/Database.md")) {
+              reminders.push("检测到 Flyway 迁移变更，请确认是否需同步 `docs/contracts/Database.md`。");
+            }
+            if (hasApiCode && !hasOpenApi) {
+              reminders.push("检测到后端源码变更但未修改 OpenAPI/SDK 产物；如涉及接口或 DTO，请运行 `scripts/generate-openapi-sdk.ps1`。");
+            }
+            if ((hasApiCode || areas.includes("Auralis-PC") || areas.includes("Auralis-Mobile")) && !hasDocs) {
+              reminders.push("本 PR 未修改 `docs/`，请确认是否需按 `docs/Workflow.md` 回写权威文档。");
+            }
+            const lines = [
+              "### PR Scope Summary",
+              "",
+              `- 变更文件数：${files.length}`,
+              `- 涉及模块：${areas.length > 0 ? areas.join(", ") : "无"}`,
+              ...(reminders.length > 0 ? ["", "#### 文档与契约提醒（非阻塞）", "", ...reminders.map((r) => `- ${r}`)] : []),
+            ];
+            if (process.env.GITHUB_STEP_SUMMARY) {
+              fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n");
+            }
+            console.log(lines.join("\n"));
+          '

@@ -1,5 +1,5 @@
 ---
-updated: 2026-12-22
+updated: 2026-12-25
 status: active
 scope: 各模块现行实现摘要、最新验证基线与当前焦点
 ---
@@ -22,7 +22,7 @@ scope: 各模块现行实现摘要、最新验证基线与当前焦点
 | Overview | 三阶段总览 `overview-markdown-v2`（清洗 → 大纲 → 摘要） | 已构建待验收 | 待复杂长文质量与断连归因验收 |
 | Chat | 协议 1（原生工具调用 + 对外输出结构化 `parts`/`citations`） | 已构建待验收 | 待真实 Provider 流式/恢复与 LLM 建议验收 |
 | Mobile / Tablet | Vue 3 / Tauri 2 Android 双包（`Auralis` / `Auralis HD`） | 进行中 | 业务层滞后于统一同步流程与后端 `V55` |
-| 基础设施 | Compose 4 服务 + 可选 Caddy / 诊断轨迹叠加配置 | 已构建待验收 | 待备份恢复演练、监控告警与扩展 CI |
+| 基础设施 | Compose 4 服务 + 可选 Caddy / 诊断轨迹叠加配置 + CI/PR 工作流（无 CD） | 已构建待验收 | 待备份恢复演练、监控告警与远端 GitHub Actions 首次实跑核验 |
 
 ## 最新验证基线
 
@@ -52,8 +52,9 @@ scope: 各模块现行实现摘要、最新验证基线与当前焦点
 
 ### 基础设施
 
+- **自动检查**（2026-12-25）：已完成单仓 CI/PR 工作流配置（`.github/workflows/ci.yml`、`.github/workflows/pr-checks.yml`、`.github/PULL_REQUEST_TEMPLATE.md`，无 CD）并替代原单一 OpenAPI 工作流；本地 YAML 解析、PR 规则断言、3 套 Compose 配置校验、跨平台临时目录修复测试与全量 `markdownlint` 均通过，**远端 GitHub Actions 尚未实跑**。
 - **运行健康**（2026-12-22）：本机 `auralis-db`（PG17 `V55`）、`auralis-minio` 与 `auralis-backend` 均处于 `healthy`。
-- **待验收**：生产备份恢复演练、监控告警送达与扩展 CI（当前仅启用 OpenAPI 契约漂移检查 CI，尚缺构建、测试与安全扫描）。
+- **待验收**：远端 GitHub Actions 首次运行（含 `server-test` PG17/MinIO、`server-docker-build` 与 `pc-rust` Windows runner）、生产备份恢复演练与监控告警送达。
 
 ## 当前焦点与下一步
 

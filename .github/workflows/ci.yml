@@ -1,0 +1,489 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      run_all:
+        description: Run all CI jobs regardless of path changes
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  changes:
+    name: Detect Changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      server: ${{ steps.filter.outputs.server }}
+      server_docker: ${{ steps.filter.outputs.server_docker }}
+      openapi: ${{ steps.filter.outputs.openapi }}
+      pc_web: ${{ steps.filter.outputs.pc_web }}
+      pc_rust: ${{ steps.filter.outputs.pc_rust }}
+      pc_ocr: ${{ steps.filter.outputs.pc_ocr }}
+      mobile: ${{ steps.filter.outputs.mobile }}
+      root_scripts: ${{ steps.filter.outputs.root_scripts }}
+      infra_compose: ${{ steps.filter.outputs.infra_compose }}
+      docs: ${{ steps.filter.outputs.docs }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: ${{ (github.event_name != 'workflow_dispatch' || inputs.run_all != false) && 2 || 0 }}
+          filter: blob:none
+
+      - name: Classify changed paths
+        id: filter
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          RUN_ALL: ${{ inputs.run_all }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+
+          all_true() {
+            for key in server server_docker openapi pc_web pc_rust pc_ocr mobile root_scripts infra_compose docs; do
+              echo "${key}=true" >> "$GITHUB_OUTPUT"
+              echo "${key}=true"
+            done
+            exit 0
+          }
+
+          if [[ "$EVENT_NAME" == "push" ]]; then
+            echo "Running full CI on push event."
+            all_true
+          fi
+
+          if [[ "$EVENT_NAME" == "workflow_dispatch" && "$RUN_ALL" != "false" ]]; then
+            echo "Running full CI on manual dispatch."
+            all_true
+          fi
+
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            BASE_BRANCH="${DEFAULT_BRANCH:-main}"
+            if [[ "${GITHUB_REF:-}" == "refs/heads/${BASE_BRANCH}" ]]; then
+              echo "Manual dispatch on ${BASE_BRANCH}; running full CI."
+              all_true
+            fi
+            if git rev-parse --verify "refs/remotes/origin/${BASE_BRANCH}" >/dev/null 2>&1 \
+              && BASE_COMMIT="$(git merge-base "refs/remotes/origin/${BASE_BRANCH}" HEAD 2>/dev/null)" \
+              && [[ -n "$BASE_COMMIT" ]]; then
+              CHANGED="$(git diff --name-only "$BASE_COMMIT" HEAD)"
+            else
+              echo "Could not resolve merge-base against origin/${BASE_BRANCH}; falling back to full CI."
+              all_true
+            fi
+          else
+            if ! git rev-parse --verify HEAD^1 >/dev/null 2>&1; then
+              echo "Base commit HEAD^1 unavailable; falling back to full CI."
+              all_true
+            fi
+            CHANGED="$(git diff --name-only HEAD^1 HEAD)"
+          fi
+
+          echo "Changed files:"
+          echo "$CHANGED"
+
+          if [[ -n "$CHANGED" ]] && grep -Eq '^(\.github/workflows/ci\.yml|\.gitattributes)$' <<< "$CHANGED"; then
+            echo "CI workflow or .gitattributes modified; running full CI."
+            all_true
+          fi
+
+          match_flag() {
+            local key="$1"
+            local pattern="$2"
+            local value="false"
+            if [[ -n "$CHANGED" ]] && grep -Eq "$pattern" <<< "$CHANGED"; then
+              value="true"
+            fi
+            echo "${key}=${value}" >> "$GITHUB_OUTPUT"
+            echo "${key}=${value}"
+          }
+
+          match_flag server '^(Auralis-Server/|scripts/test-server\.ps1$)'
+          match_flag server_docker '^Auralis-Server/(Dockerfile$|\.dockerignore$|pom\.xml$|mvnw$|\.mvn/|src/)'
+          match_flag openapi '^(Auralis-Server/|docs/contracts/openapi/|Auralis-PC/src/api/generated/|Auralis-Mobile/src/api/generated/|scripts/(check|export|generate)-openapi)'
+
+          CHANGED_NON_OCR="$(grep -v '^Auralis-PC/ocr-sidecar/' <<< "$CHANGED" || true)"
+          pc_web="false"
+          if [[ -n "$CHANGED_NON_OCR" ]] && grep -Eq '^(Auralis-PC/|packages/local-core/)' <<< "$CHANGED_NON_OCR"; then
+            pc_web="true"
+          fi
+          echo "pc_web=${pc_web}" >> "$GITHUB_OUTPUT"
+          echo "pc_web=${pc_web}"
+
+          match_flag pc_rust '^(Auralis-PC/src-tauri/|Auralis-PC/ocr-sidecar/(model_manifest\.json$|resources/)|docs/contracts/fixtures/parsed-document-v1\.json$)'
+          match_flag pc_ocr '^Auralis-PC/ocr-sidecar/'
+          match_flag mobile '^(Auralis-Mobile/|packages/local-core/)'
+          match_flag root_scripts '^(scripts/|docker-compose\.yml$|packages/local-core/|Auralis-PC/(package(-lock)?\.json$|src/(api|services|views/Profile)/)|Auralis-Mobile/(package(-lock)?\.json$|src/(api|utils|pages/(mobile|tablet)/profile)/))'
+          match_flag infra_compose '^(docker-compose\.yml$|docker-compose\.overview-trace\.yml$|deploy/|\.env\.example$)'
+
+          CHANGED_ACTIVE_DOCS="$(grep -v '^docs/archive/' <<< "$CHANGED" || true)"
+          docs="false"
+          if [[ -n "$CHANGED_ACTIVE_DOCS" ]] && grep -Eq '^(docs/|README\.md$|AGENTS\.md$|\.markdownlint\.json$|\.markdownlintignore$|\.github/PULL_REQUEST_TEMPLATE\.md$)' <<< "$CHANGED_ACTIVE_DOCS"; then
+            docs="true"
+          fi
+          echo "docs=${docs}" >> "$GITHUB_OUTPUT"
+          echo "docs=${docs}"
+
+  docs-lint:
+    name: Docs Lint
+    needs: changes
+    if: needs.changes.outputs.docs == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Run markdownlint
+        run: npx --yes markdownlint-cli@0.44.0 "docs/**/*.md" README.md AGENTS.md .github/PULL_REQUEST_TEMPLATE.md
+
+  openapi-contract:
+    name: OpenAPI Contract
+    needs: changes
+    if: needs.changes.outputs.openapi == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Compare runtime OpenAPI and generated SDKs
+        shell: pwsh
+        run: ./scripts/check-openapi.ps1
+
+  server-test:
+    name: Server Tests & Package
+    needs: changes
+    if: needs.changes.outputs.server == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.6-pg17-bookworm
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_DB: auralis_test
+        ports:
+          - 55432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d auralis_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: Generate ephemeral TLS test keystore
+        shell: bash
+        run: |
+          set -euo pipefail
+          "${JAVA_HOME}/bin/keytool" -genkeypair \
+            -alias auralis-test \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 2 \
+            -dname 'CN=localhost, OU=Auralis Test, O=Auralis, L=Test, ST=Test, C=US' \
+            -ext 'SAN=dns:localhost,ip:127.0.0.1' \
+            -storetype PKCS12 \
+            -keystore "${RUNNER_TEMP}/localhost-test.p12" \
+            -storepass changeit \
+            -keypass changeit \
+            -noprompt
+
+      - name: Run Maven tests and package JAR
+        working-directory: Auralis-Server
+        shell: bash
+        env:
+          AURALIS_TEST_POSTGRES_URL: jdbc:postgresql://127.0.0.1:55432/auralis_test
+        run: |
+          set -euo pipefail
+          chmod +x mvnw
+          # Docker Hub removed official minio/minio images; defer MinIO container IT until an alternative S3 image is selected.
+          ./mvnw -B -ntp \
+            -Dauralis.usage.postgres.url=jdbc:postgresql://127.0.0.1:55432/auralis_test \
+            -Dauralis.test.tls.keystore="${RUNNER_TEMP}/localhost-test.p12" \
+            -Dauralis.minio.it=false \
+            package
+
+      - name: Upload Surefire reports on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: server-surefire-reports
+          path: Auralis-Server/target/surefire-reports
+          retention-days: 7
+          if-no-files-found: ignore
+
+  server-docker-build:
+    name: Server Docker Build
+    needs: changes
+    if: needs.changes.outputs.server_docker == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build server Docker image (no push)
+        uses: docker/build-push-action@v6
+        with:
+          context: ./Auralis-Server
+          file: ./Auralis-Server/Dockerfile
+          push: false
+          load: false
+          cache-from: type=gha,scope=server-docker
+          cache-to: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'type=gha,scope=server-docker,mode=max' || '' }}
+
+  pc-web:
+    name: PC Web Check & Build
+    needs: changes
+    if: needs.changes.outputs.pc_web == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: Auralis-PC/package-lock.json
+
+      - name: Install dependencies
+        working-directory: Auralis-PC
+        run: npm ci
+
+      - name: Type-check, static check, test, and build
+        working-directory: Auralis-PC
+        run: |
+          npm run type-check
+          npm run check:r4-pc
+          npm run test:r4-pc
+          npx vite build
+
+  pc-rust:
+    name: PC Tauri Rust Tests
+    needs: changes
+    if: needs.changes.outputs.pc_rust == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: Auralis-PC/src-tauri
+
+      - name: Prepare Tauri build-time placeholders
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path Auralis-PC/dist, Auralis-PC/src-tauri/binaries | Out-Null
+          $placeholder = 'Auralis-PC/src-tauri/binaries/auralis-ocr-x86_64-pc-windows-msvc.exe'
+          if (-not (Test-Path -LiteralPath $placeholder)) {
+            New-Item -ItemType File -Path $placeholder | Out-Null
+          }
+
+      - name: Run Rust unit tests
+        working-directory: Auralis-PC/src-tauri
+        run: cargo test --locked
+
+  pc-ocr:
+    name: PC OCR Sidecar Tests
+    needs: changes
+    if: needs.changes.outputs.pc_ocr == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: Auralis-PC/ocr-sidecar/requirements-lock.txt
+
+      - name: Install pinned OCR test dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          grep -E '^(numpy|pillow)==' Auralis-PC/ocr-sidecar/requirements-lock.txt > "${RUNNER_TEMP}/ocr-test-reqs.txt"
+          test "$(wc -l < "${RUNNER_TEMP}/ocr-test-reqs.txt" | tr -d ' ')" = "2"
+          python -m pip install -r "${RUNNER_TEMP}/ocr-test-reqs.txt"
+
+      - name: Run OCR unit tests
+        run: python -m unittest discover -s Auralis-PC/ocr-sidecar/tests -p "test_*.py" -v
+
+      - name: Verify OCR model manifest digests
+        run: python -c "import sys; sys.path.insert(0, 'Auralis-PC/ocr-sidecar'); from engine import verify_model_assets; assets = verify_model_assets('Auralis-PC/ocr-sidecar/model_manifest.json', 'Auralis-PC/ocr-sidecar/resources'); print(f'Verified {len(assets.model_paths)} models + {assets.dictionary_path.name}')"
+
+  mobile-web:
+    name: Mobile & Tablet Check & Build
+    needs: changes
+    if: needs.changes.outputs.mobile == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: Auralis-Mobile/package-lock.json
+
+      - name: Install dependencies
+        working-directory: Auralis-Mobile
+        run: npm ci
+
+      - name: Run checks, tests, and dual-target Vite builds
+        working-directory: Auralis-Mobile
+        run: |
+          # npm run type-check is deferred while P1-Mobile-Unified-Sync-Lag remains open in docs/current/Issues.md.
+          npm run check:r4-mobile
+          npm run test:r4-mobile
+          npm run test:tablet
+          node scripts/check-tablet-sidebar-transition.mjs
+          node --experimental-strip-types scripts/study-metrics.test.ts
+          npm run build:phone
+          npm run build:tablet
+
+  scripts-and-infra:
+    name: Root Scripts & Compose Validation
+    needs: changes
+    if: needs.changes.outputs.root_scripts == 'true' || needs.changes.outputs.infra_compose == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        if: needs.changes.outputs.root_scripts == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: |
+            Auralis-Mobile/package-lock.json
+            Auralis-PC/package-lock.json
+
+      - name: Validate Docker Compose configurations
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker compose --env-file .env.example config --quiet
+          docker compose --env-file .env.example -f docker-compose.yml -f docker-compose.overview-trace.yml config --quiet
+          AURALIS_API_DOMAIN=api.example.test AURALIS_STORAGE_DOMAIN=storage.example.test \
+            docker compose --env-file .env.example -f docker-compose.yml -f deploy/docker-compose.caddy.yml config --quiet
+
+      - name: Run root script tests
+        if: needs.changes.outputs.root_scripts == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci --prefix Auralis-Mobile
+          npm ci --prefix Auralis-PC
+          node --test scripts/minio-healthcheck.test.mjs
+          node --test scripts/aggregate-ai-token-shadow.test.mjs
+          node --experimental-strip-types --test scripts/r4-ai-usage-guard-ui.test.mjs
+
+  ci-gate:
+    name: CI Gate
+    needs:
+      - changes
+      - docs-lint
+      - openapi-contract
+      - server-test
+      - server-docker-build
+      - pc-web
+      - pc-rust
+      - pc-ocr
+      - mobile-web
+      - scripts-and-infra
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Evaluate CI job results
+        shell: bash
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const needs = JSON.parse(process.env.NEEDS_JSON || "{}");
+            const entries = Object.entries(needs);
+            const lines = [
+              "### CI Gate Summary",
+              "",
+              "| Job | Result |",
+              "| :--- | :--- |",
+              ...entries.map(([name, info]) => `| ${name} | ${info.result} |`),
+            ];
+            if (process.env.GITHUB_STEP_SUMMARY) {
+              fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n");
+            }
+            console.log(lines.join("\n"));
+            const failed = entries.filter(([name, info]) =>
+              name === "changes"
+                ? info.result !== "success"
+                : info.result !== "success" && info.result !== "skipped"
+            );
+            if (failed.length > 0) {
+              console.error(`CI Gate failed for: ${failed.map(([n, i]) => `${n}(${i.result})`).join(", ")}`);
+              process.exit(1);
+            }
+          '
