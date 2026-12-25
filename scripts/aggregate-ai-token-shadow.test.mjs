@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import os from 'node:os'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
@@ -13,7 +14,7 @@ import {
 } from './aggregate-ai-token-shadow.mjs'
 
 const scriptPath = fileURLToPath(new URL('./aggregate-ai-token-shadow.mjs', import.meta.url))
-const tempRoot = 'D:/Temp/auralis-ai-observability-step2-20261015/offline/test-tmp'
+const tempRoot = path.join(os.tmpdir(), 'auralis-ai-token-shadow-test')
 
 const eventFields = {
   requestId: '00000000-0000-4000-8000-000000000001',

@@ -1,6 +1,7 @@
 package com.auralis.app.ai.diagnostics;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.springframework.core.env.SystemEnvironmentPropertySource;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import tools.jackson.databind.ObjectMapper;
@@ -16,8 +17,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 class OverviewTraceConfigurationTests {
     @Test
-    void bindsUppercaseContainerEnvironmentVariablesToOptInCollector() throws Exception {
-        Path directory = Path.of("D:/Temp/auralis-overview-trace-20261023/config-env")
+    void bindsUppercaseContainerEnvironmentVariablesToOptInCollector(@TempDir Path tempRoot) throws Exception {
+        Path directory = tempRoot.resolve("config-env")
                 .resolve(UUID.randomUUID().toString());
         UUID owner = UUID.randomUUID();
         try (AnnotationConfigApplicationContext context = context(Map.of(
