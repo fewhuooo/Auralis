@@ -39,7 +39,8 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v4
         with:
-          fetch-depth: 2
+          fetch-depth: ${{ (github.event_name != 'workflow_dispatch' || inputs.run_all != false) && 2 || 0 }}
+          filter: blob:none
 
       - name: Classify changed paths
         id: filter
@@ -47,6 +48,7 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           RUN_ALL: ${{ inputs.run_all }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
 
@@ -68,17 +70,33 @@ jobs:
             all_true
           fi
 
-          if ! git rev-parse --verify HEAD^1 >/dev/null 2>&1; then
-            echo "Base commit HEAD^1 unavailable; falling back to full CI."
-            all_true
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            BASE_BRANCH="${DEFAULT_BRANCH:-main}"
+            if [[ "${GITHUB_REF:-}" == "refs/heads/${BASE_BRANCH}" ]]; then
+              echo "Manual dispatch on ${BASE_BRANCH}; running full CI."
+              all_true
+            fi
+            if git rev-parse --verify "refs/remotes/origin/${BASE_BRANCH}" >/dev/null 2>&1 \
+              && BASE_COMMIT="$(git merge-base "refs/remotes/origin/${BASE_BRANCH}" HEAD 2>/dev/null)" \
+              && [[ -n "$BASE_COMMIT" ]]; then
+              CHANGED="$(git diff --name-only "$BASE_COMMIT" HEAD)"
+            else
+              echo "Could not resolve merge-base against origin/${BASE_BRANCH}; falling back to full CI."
+              all_true
+            fi
+          else
+            if ! git rev-parse --verify HEAD^1 >/dev/null 2>&1; then
+              echo "Base commit HEAD^1 unavailable; falling back to full CI."
+              all_true
+            fi
+            CHANGED="$(git diff --name-only HEAD^1 HEAD)"
           fi
 
-          CHANGED="$(git diff --name-only HEAD^1 HEAD)"
           echo "Changed files:"
           echo "$CHANGED"
 
-          if echo "$CHANGED" | grep -Eq '^\.github/workflows/ci\.yml$'; then
-            echo "CI workflow modified; running full CI."
+          if [[ -n "$CHANGED" ]] && grep -Eq '^(\.github/workflows/ci\.yml|\.gitattributes)$' <<< "$CHANGED"; then
+            echo "CI workflow or .gitattributes modified; running full CI."
             all_true
           fi
 
@@ -86,7 +104,7 @@ jobs:
             local key="$1"
             local pattern="$2"
             local value="false"
-            if echo "$CHANGED" | grep -Eq "$pattern"; then
+            if [[ -n "$CHANGED" ]] && grep -Eq "$pattern" <<< "$CHANGED"; then
               value="true"
             fi
             echo "${key}=${value}" >> "$GITHUB_OUTPUT"
@@ -94,24 +112,26 @@ jobs:
           }
 
           match_flag server '^(Auralis-Server/|scripts/test-server\.ps1$)'
-          match_flag server_docker '^Auralis-Server/(Dockerfile|\.dockerignore|pom\.xml|mvnw|\.mvn/|src/)'
+          match_flag server_docker '^Auralis-Server/(Dockerfile$|\.dockerignore$|pom\.xml$|mvnw$|\.mvn/|src/)'
           match_flag openapi '^(Auralis-Server/|docs/contracts/openapi/|Auralis-PC/src/api/generated/|Auralis-Mobile/src/api/generated/|scripts/(check|export|generate)-openapi)'
 
+          CHANGED_NON_OCR="$(grep -v '^Auralis-PC/ocr-sidecar/' <<< "$CHANGED" || true)"
           pc_web="false"
-          if echo "$CHANGED" | grep -v '^Auralis-PC/ocr-sidecar/' | grep -Eq '^(Auralis-PC/|packages/local-core/)'; then
+          if [[ -n "$CHANGED_NON_OCR" ]] && grep -Eq '^(Auralis-PC/|packages/local-core/)' <<< "$CHANGED_NON_OCR"; then
             pc_web="true"
           fi
           echo "pc_web=${pc_web}" >> "$GITHUB_OUTPUT"
           echo "pc_web=${pc_web}"
 
-          match_flag pc_rust '^(Auralis-PC/src-tauri/|Auralis-PC/ocr-sidecar/model_manifest\.json$)'
+          match_flag pc_rust '^(Auralis-PC/src-tauri/|Auralis-PC/ocr-sidecar/(model_manifest\.json$|resources/)|docs/contracts/fixtures/parsed-document-v1\.json$)'
           match_flag pc_ocr '^Auralis-PC/ocr-sidecar/'
           match_flag mobile '^(Auralis-Mobile/|packages/local-core/)'
-          match_flag root_scripts '^(scripts/|docker-compose\.yml$|docker-compose\.overview-trace\.yml$|deploy/|Auralis-PC/|Auralis-Mobile/|packages/local-core/)'
+          match_flag root_scripts '^(scripts/|docker-compose\.yml$|packages/local-core/|Auralis-PC/(package(-lock)?\.json$|src/(api|services|views/Profile)/)|Auralis-Mobile/(package(-lock)?\.json$|src/(api|utils|pages/(mobile|tablet)/profile)/))'
           match_flag infra_compose '^(docker-compose\.yml$|docker-compose\.overview-trace\.yml$|deploy/|\.env\.example$)'
 
+          CHANGED_ACTIVE_DOCS="$(grep -v '^docs/archive/' <<< "$CHANGED" || true)"
           docs="false"
-          if echo "$CHANGED" | grep -v '^docs/archive/' | grep -Eq '^(docs/|README\.md$|AGENTS\.md$|\.markdownlint\.json$|\.markdownlintignore$|\.github/PULL_REQUEST_TEMPLATE\.md$)'; then
+          if [[ -n "$CHANGED_ACTIVE_DOCS" ]] && grep -Eq '^(docs/|README\.md$|AGENTS\.md$|\.markdownlint\.json$|\.markdownlintignore$|\.github/PULL_REQUEST_TEMPLATE\.md$)' <<< "$CHANGED_ACTIVE_DOCS"; then
             docs="true"
           fi
           echo "docs=${docs}" >> "$GITHUB_OUTPUT"
@@ -332,7 +352,12 @@ jobs:
           cache-dependency-path: Auralis-PC/ocr-sidecar/requirements-lock.txt
 
       - name: Install pinned OCR test dependencies
-        run: python -m pip install --no-cache-dir numpy==2.2.1 pillow==11.0.0
+        shell: bash
+        run: |
+          set -euo pipefail
+          grep -E '^(numpy|pillow)==' Auralis-PC/ocr-sidecar/requirements-lock.txt > "${RUNNER_TEMP}/ocr-test-reqs.txt"
+          test "$(wc -l < "${RUNNER_TEMP}/ocr-test-reqs.txt" | tr -d ' ')" = "2"
+          python -m pip install -r "${RUNNER_TEMP}/ocr-test-reqs.txt"
 
       - name: Run OCR unit tests
         run: python -m unittest discover -s Auralis-PC/ocr-sidecar/tests -p "test_*.py" -v
@@ -384,6 +409,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up Node.js
+        if: needs.changes.outputs.root_scripts == 'true'
         uses: actions/setup-node@v4
         with:
           node-version: '24'

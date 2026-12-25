@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
@@ -14,7 +14,6 @@ import {
 } from './aggregate-ai-token-shadow.mjs'
 
 const scriptPath = fileURLToPath(new URL('./aggregate-ai-token-shadow.mjs', import.meta.url))
-const tempRoot = path.join(os.tmpdir(), 'auralis-ai-token-shadow-test')
 
 const eventFields = {
   requestId: '00000000-0000-4000-8000-000000000001',
@@ -523,8 +522,7 @@ test('CSV serialization prevents formula injection in every emitted string cell'
 })
 
 test('CLI writes only to a new output directory and refuses overwrite', async () => {
-  await mkdir(tempRoot, { recursive: true })
-  const dir = await mkdtemp(path.join(tempRoot, 'auralis-shadow-test-'))
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'auralis-shadow-test-'))
   try {
     const logs = path.join(dir, 'logs.txt')
     const ledger = path.join(dir, 'reservations.json')
@@ -533,7 +531,7 @@ test('CLI writes only to a new output directory and refuses overwrite', async ()
       writeFile(logs, shadowLine(), 'utf8'),
       writeFile(ledger, JSON.stringify([reservation()]), 'utf8'),
     ])
-    const env = { ...process.env, TEMP: tempRoot, TMP: tempRoot, TMPDIR: tempRoot }
+    const env = { ...process.env, TEMP: dir, TMP: dir, TMPDIR: dir }
     const first = spawnSync(process.execPath, [scriptPath, '--logs', logs, '--reservations', ledger, '--out-dir', output], { encoding: 'utf8', env })
     assert.equal(first.status, 0, `${first.stdout}\n${first.stderr}`)
     assert.match(first.stdout, /actual_usage_complete=1\/1 actual_usage_unknown=0 shadow_event_missing=0 shadow_usage_unknown=0/)
@@ -548,8 +546,7 @@ test('CLI writes only to a new output directory and refuses overwrite', async ()
 })
 
 test('CLI persists partial aggregates as INCOMPLETE and exits 2 on unmatched records', async () => {
-  await mkdir(tempRoot, { recursive: true })
-  const dir = await mkdtemp(path.join(tempRoot, 'auralis-shadow-incomplete-'))
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'auralis-shadow-incomplete-'))
   try {
     const logs = path.join(dir, 'logs.txt')
     const ledger = path.join(dir, 'reservations.json')
@@ -558,7 +555,7 @@ test('CLI persists partial aggregates as INCOMPLETE and exits 2 on unmatched rec
       writeFile(logs, shadowLine(), 'utf8'),
       writeFile(ledger, JSON.stringify([reservation({ id: '00000000-0000-4000-8000-000000000051', charged_tokens: 33 })]), 'utf8'),
     ])
-    const env = { ...process.env, TEMP: tempRoot, TMP: tempRoot, TMPDIR: tempRoot }
+    const env = { ...process.env, TEMP: dir, TMP: dir, TMPDIR: dir }
     const run = spawnSync(process.execPath, [scriptPath, '--logs', logs, '--reservations', ledger, '--out-dir', output], { encoding: 'utf8', env })
     assert.equal(run.status, 2)
     const summary = JSON.parse(await readFile(path.join(output, 'summary.json'), 'utf8'))
