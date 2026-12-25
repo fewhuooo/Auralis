@@ -18,11 +18,11 @@ scope: 各模块现行实现摘要、最新验证基线与当前焦点
 | 模块 | 当前载体与基线版本 | 状态 | 待闭环说明 |
 | :--- | :--- | :--- | :--- |
 | PC | Vue 3 / Tauri 2 原生 SQLite 客户端（本地结构版本 `v18`） | 已构建待验收 | 待双设备并发、MSI 安装与桌面专项人工验收 |
-| Server | Java 21 / Spring Boot 4.1 / PG17（迁移版本 `V55`） | 已构建待验收 | 待联网环境下完成官方 `Dockerfile` 完整构建 |
+| Server | Java 21 / Spring Boot 4.1 / PG17（迁移版本 `V55`） | 已构建待验收 | 已于远端 CI 通过官方 `Dockerfile` 构建；待 MinIO 替代 S3 镜像迁移与生产联调 |
 | Overview | 三阶段总览 `overview-markdown-v2`（清洗 → 大纲 → 摘要） | 已构建待验收 | 待复杂长文质量与断连归因验收 |
 | Chat | 协议 1（原生工具调用 + 对外输出结构化 `parts`/`citations`） | 已构建待验收 | 待真实 Provider 流式/恢复与 LLM 建议验收 |
 | Mobile / Tablet | Vue 3 / Tauri 2 Android 双包（`Auralis` / `Auralis HD`） | 进行中 | 业务层滞后于统一同步流程与后端 `V55` |
-| 基础设施 | Compose 4 服务 + 可选 Caddy / 诊断轨迹叠加配置 + CI/PR 工作流（无 CD） | 已构建待验收 | 待备份恢复演练、监控告警与远端 GitHub Actions 首次实跑核验 |
+| 基础设施 | Compose 4 服务 + 可选 Caddy / 诊断轨迹叠加配置 + CI/PR 工作流（无 CD） | 已构建待验收 | 待备份恢复演练、监控告警与替代 S3 镜像迁移 |
 
 ## 最新验证基线
 
@@ -37,7 +37,7 @@ scope: 各模块现行实现摘要、最新验证基线与当前焦点
 
 - **自动检查**（2026-12-21～22）：PG17 + MinIO 集成测试全集（`commit 793b2b79`）**931/931** 条 JUnit 用例通过；FSRS-6 复习与同步二轮修复后的 5 个定向测试类（`commit a8e0c36b`）**18/18** 通过；OpenAPI 契约校验（`commit e88e0093`）**18/18** 通过且双端 `schema.ts` 字节一致。
 - **运行健康**（2026-12-22）：`auralis-backend` 容器（镜像 ID `4d36eefb2262`，因直连 `docker.io` 解析 `dockerfile:1.7` 超时而采用本地预打包镜像）`/actuator/health/readiness` 返回 `UP`，Flyway `V55` 校验通过且 0 `ERROR`。
-- **待验收**：在联网或代理环境下拉取远端基础镜像与 BuildKit 前端，完成官方 `Auralis-Server/Dockerfile` 完整构建。
+- **待验收**：官方 `Auralis-Server/Dockerfile` 已于 2026-12-25 在 GitHub Actions `server-docker-build` 完成联网完整构建；待 MinIO 替代 S3 镜像迁移与多实例部署验证。
 
 ### Overview 与 Chat
 
@@ -52,13 +52,12 @@ scope: 各模块现行实现摘要、最新验证基线与当前焦点
 
 ### 基础设施
 
-- **自动检查**（2026-12-25）：已完成单仓 CI/PR 工作流配置（`.github/workflows/ci.yml`、`.github/workflows/pr-checks.yml`、`.github/PULL_REQUEST_TEMPLATE.md`，无 CD）并替代原单一 OpenAPI 工作流；本地 YAML 解析、PR 规则断言、3 套 Compose 配置校验、跨平台临时目录修复测试与全量 `markdownlint` 均通过，**远端 GitHub Actions 尚未实跑**。
+- **自动检查**（2026-12-25）：PR #1（`commit 3f7e89ad`）与合入 `main` 后全量 `CI`（run `51794418734`）全部通过，覆盖 PG17 集成测试（929 条）、官方 `Dockerfile` 构建、PC Web（1159/1159）、PC Tauri Rust（Windows runner）、PC OCR、Mobile & Tablet、OpenAPI（18/18）、Docs Lint 及 Root Scripts & Compose（`MinioAssetStorageIntegrationTests` 因 Docker Hub 下架 `minio/minio` 暂以 `-Dauralis.minio.it=false` 跳过）。远端 `main` 已激活 `Protect main (CI & PR Gate)` Ruleset 与自动合并。
 - **运行健康**（2026-12-22）：本机 `auralis-db`（PG17 `V55`）、`auralis-minio` 与 `auralis-backend` 均处于 `healthy`。
-- **待验收**：远端 GitHub Actions 首次运行（含 `server-test` PG17/MinIO、`server-docker-build` 与 `pc-rust` Windows runner）、生产备份恢复演练与监控告警送达。
+- **待验收**：MinIO 替代 S3 镜像迁移、生产备份恢复演练与监控告警送达。
 
 ## 当前焦点与下一步
 
-1. **已合入 `main`（待补全多端与 GUI 验收）**：PC 非 AI 页面层解耦（`refactor/pc-page-decoupling`）以及 FSRS-6 全栈重构与单机实测（`commit 281e539f`，剩余门禁见 [Issues.md](Issues.md)）。
-2. **进行中**：文档体系精简、内容核校与格式标准化（分支 `docs/restructure-and-sync`，16 份现行文档）。
-3. **下一专题**：[Roadmap.md](Roadmap.md) 待办 **AI 功能解耦**（抽离 `SubjectWorkspace` 中的 Chat/Overview 运行时与 `Profile` 中的自定义模型密钥/用量逻辑）。
-4. **关键待闭环门禁**：真实多设备并发同步与冲突采用云端最新状态的实测、`Auralis-Mobile` 统一同步接入、Android 正式签名与真机验收、官方 `Dockerfile` 完整构建及备份演练。
+1. **已合入 `main`（待补全多端与 GUI 验收）**：PC 非 AI 页面层解耦（`refactor/pc-page-decoupling`）、FSRS-6 全栈重构与单机实测（`commit 281e539f`）、文档体系精简与核校（`docs/restructure-and-sync`，`commit 9e0936af`）以及单仓 CI/PR 治理工作流与分支保护（PR #1，`commit 3f7e89ad`，剩余门禁见 [Issues.md](Issues.md)）。
+2. **下一专题**：[Roadmap.md](Roadmap.md) 待办 **AI 功能解耦**（抽离 `SubjectWorkspace` 中的 Chat/Overview 运行时与 `Profile` 中的自定义模型密钥/用量逻辑）与后续专项。
+3. **关键待闭环门禁**：真实多设备并发同步与冲突采用云端最新状态的实测、`Auralis-Mobile` 统一同步接入、Android 正式签名与真机验收、MinIO 替代 S3 镜像迁移及备份演练。

@@ -110,7 +110,7 @@ pwsh -File scripts/check-openapi.ps1
 - **`.github/workflows/ci.yml`（`CI`）**：`push` 到 `main`、所有 `pull_request` 及手动 `workflow_dispatch`（默认 `run_all=true`）触发。PR 场景下先经 `changes` 作业按路径过滤，仅运行受影响模块；修改 `ci.yml` / `.gitattributes` 或 `push` 到 `main` 时执行全量检查。包含 10 个校验作业：`docs-lint`、`openapi-contract`、`server-test`（PG17 + 临时 TLS 证书 + JAR 打包；因 Docker Hub 已下架 `minio/minio`，CI 暂以 `-Dauralis.minio.it=false` 跳过容器拉取，待后续迁移替代 S3 镜像后恢复）、`server-docker-build`（仅构建不推送）、`pc-web`、`pc-rust`（`windows-latest` + 占位 `auralis-ocr` 二进制）、`pc-ocr`（Python 3.12 单测与模型清单 SHA-256 校验）、`mobile-web`（`type-check` 暂因 `P1-Mobile-Unified-Sync-Lag` 延后）、`scripts-and-infra`（3 套 Compose 配置校验 + 根目录测试脚本）以及汇总门禁 `ci-gate`（`CI Gate`）。
 - **`.github/workflows/pr-checks.yml`（`PR Checks`）**：`pull_request` 触发，最小只读权限（兼容 Fork PR）。包含 `pr-title`（`Conventional PR Title`，校验 `<type>(<scope>): <summary>`）与 `pr-hygiene`（`PR Diff & Security Hygiene`，检查空白/冲突标记、拦截 PR 差异及提交历史中的 `.env`/密钥与构建产物，并在 Summary 输出非阻塞的契约与文档同步提醒）。
 - **`.github/PULL_REQUEST_TEMPLATE.md`**：统一 PR 变更摘要、涉及模块、四级状态分离验证记录、文档回写与合并前自检清单。
-- **建议的分支保护必选检查**：在 GitHub 仓库设置中启用 `main` 分支保护时，将 `CI Gate`、`Conventional PR Title`、`PR Diff & Security Hygiene` 设为 required status checks。
+- **已启用的分支保护与自动合并配置**：`main` 已激活 GitHub Ruleset（`Protect main (CI & PR Gate)`，禁止直推、强推与删除且无管理员绕过，0 人审批，`strict=false`），必选 3 项 GitHub Actions 检查为 `CI Gate`、`Conventional PR Title`、`PR Diff & Security Hygiene`；仓库已开启 `allow_auto_merge`、`delete_branch_on_merge` 与 `allow_update_branch`，完整提单与合入规范见 [Workflow.md](../Workflow.md)。
 
 ## 上线冒烟与回滚
 

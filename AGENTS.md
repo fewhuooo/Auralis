@@ -28,6 +28,7 @@
   2. 暂存必须使用精确路径 `git add -- <paths>`（禁止无检查执行 `git add -A` 或 `git add .`），提交前核对 `git diff --cached --name-status` 与 `git diff --check`。
   3. 未经用户明确指令，只做本地提交，**禁止执行 `git push`**。
   4. 必须保护现有工作树，禁止未经用户针对具体路径的明确指令执行 `git reset --hard`、`git checkout --`、`git restore`、`git clean` 等覆盖或丢弃用户修改的命令。
+  5. **受保护主干与 PR/CI 门禁**：远端 `main` 已启用强制 PR 与 3 项必选检查 Ruleset（`CI Gate`、`Conventional PR Title`、`PR Diff & Security Hygiene`，无管理员直推绕过）；严禁尝试向 `main` 直接推送，PR 创建、自动合并与 CI 失败处理须遵循 `docs/Workflow.md`「PR 与 CI 门禁合入流程」。
 
 ## 3. 根因先行、影响闭包与反脏补丁纪律
 
