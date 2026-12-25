@@ -1,0 +1,148 @@
+name: PR Checks
+
+on:
+  pull_request:
+    types:
+      - opened
+      - edited
+      - reopened
+      - synchronize
+      - ready_for_review
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: pr-checks-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  pr-title:
+    name: Conventional PR Title
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Validate PR title format
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          node -e '
+            const title = (process.env.PR_TITLE || "").trim();
+            const pattern = /^(feat|fix|refactor|docs|chore|test|ci|perf|style|build|revert)(\([a-zA-Z0-9._/,-]+\))?!?: \S/;
+            if (!pattern.test(title)) {
+              console.error(`Invalid PR title: "${title}"`);
+              console.error("Expected Conventional Commits format: <type>(<scope>): <summary>");
+              console.error("Allowed types: feat, fix, refactor, docs, chore, test, ci, perf, style, build, revert");
+              process.exit(1);
+            }
+            console.log(`PR title OK: ${title}`);
+          '
+
+  pr-hygiene:
+    name: PR Diff & Security Hygiene
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Check whitespace and conflict markers
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! git rev-parse --verify HEAD^1 >/dev/null 2>&1; then
+            echo "::error::Base commit HEAD^1 unavailable; cannot run PR diff hygiene check."
+            exit 1
+          fi
+          git diff --check HEAD^1 HEAD -- . ':!docs/archive/**'
+
+      - name: Block committed secrets and build artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          FILES="$(git diff --name-only --diff-filter=ACMR HEAD^1 HEAD)"
+          CHANGED_FILES="$FILES" node -e '
+            const files = (process.env.CHANGED_FILES || "").split(/\r?\n/).map((f) => f.trim()).filter(Boolean);
+            const rules = [
+              {
+                label: "secret/env file",
+                test: (f) => !/(^|\/)\.env\.example$/.test(f) && (
+                  /(^|\/)\.env(\.[^/]+)?$/.test(f) ||
+                  /\.env$/.test(f) ||
+                  /\.(keystore|jks|p12|pem|key)$/.test(f) ||
+                  /(^|\/)keystore\.properties$/.test(f)
+                ),
+              },
+              {
+                label: "forbidden build artifact or binary",
+                test: (f) =>
+                  /^Auralis-PC\/src-tauri\/binaries\/.*\.exe$/i.test(f) ||
+                  /(^|\/)node_modules\//.test(f) ||
+                  /(^|\/)target\//.test(f) ||
+                  /^Auralis-PC\/dist\//.test(f) ||
+                  /^Auralis-Mobile\/dist-(phone|tablet)\//.test(f),
+              },
+            ];
+            const violations = [];
+            for (const file of files) {
+              for (const rule of rules) {
+                if (rule.test(file)) {
+                  violations.push(`${file} (${rule.label})`);
+                }
+              }
+            }
+            if (violations.length > 0) {
+              console.error("Blocked files detected in PR diff:");
+              for (const v of violations) console.error(`  - ${v}`);
+              process.exit(1);
+            }
+            console.log(`Scanned ${files.length} changed files; no forbidden secrets or build artifacts detected.`);
+          '
+
+      - name: Write PR scope summary
+        shell: bash
+        run: |
+          set -euo pipefail
+          FILES="$(git diff --name-only HEAD^1 HEAD)"
+          CHANGED_FILES="$FILES" node -e '
+            const fs = require("node:fs");
+            const files = (process.env.CHANGED_FILES || "").split(/\r?\n/).map((f) => f.trim()).filter(Boolean);
+            const areas = [
+              ["Auralis-Server", (f) => f.startsWith("Auralis-Server/")],
+              ["Auralis-PC", (f) => f.startsWith("Auralis-PC/")],
+              ["Auralis-Mobile", (f) => f.startsWith("Auralis-Mobile/")],
+              ["packages/local-core", (f) => f.startsWith("packages/local-core/")],
+              ["scripts / infra", (f) => f.startsWith("scripts/") || f.startsWith("deploy/") || /^docker-compose.*\.yml$/.test(f)],
+              ["docs", (f) => f.startsWith("docs/") || f === "README.md" || f === "AGENTS.md"],
+              [".github", (f) => f.startsWith(".github/")],
+            ].filter(([, fn]) => files.some(fn)).map(([label]) => label);
+            const hasMigration = files.some((f) => f.startsWith("Auralis-Server/src/main/resources/db/migration/"));
+            const hasApiCode = files.some((f) => f.startsWith("Auralis-Server/src/main/java/"));
+            const hasOpenApi = files.some((f) => f.startsWith("docs/contracts/openapi/") || f.endsWith("/src/api/generated/schema.ts"));
+            const hasDocs = files.some((f) => f.startsWith("docs/"));
+            const reminders = [];
+            if (hasMigration && !files.includes("docs/contracts/Database.md")) {
+              reminders.push("检测到 Flyway 迁移变更，请确认是否需同步 `docs/contracts/Database.md`。");
+            }
+            if (hasApiCode && !hasOpenApi) {
+              reminders.push("检测到后端源码变更但未修改 OpenAPI/SDK 产物；如涉及接口或 DTO，请运行 `scripts/generate-openapi-sdk.ps1`。");
+            }
+            if ((hasApiCode || areas.includes("Auralis-PC") || areas.includes("Auralis-Mobile")) && !hasDocs) {
+              reminders.push("本 PR 未修改 `docs/`，请确认是否需按 `docs/Workflow.md` 回写权威文档。");
+            }
+            const lines = [
+              "### PR Scope Summary",
+              "",
+              `- 变更文件数：${files.length}`,
+              `- 涉及模块：${areas.length > 0 ? areas.join(", ") : "无"}`,
+              ...(reminders.length > 0 ? ["", "#### 文档与契约提醒（非阻塞）", "", ...reminders.map((r) => `- ${r}`)] : []),
+            ];
+            if (process.env.GITHUB_STEP_SUMMARY) {
+              fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n");
+            }
+            console.log(lines.join("\n"));
+          '
