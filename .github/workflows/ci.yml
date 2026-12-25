@@ -107,7 +107,7 @@ jobs:
           match_flag pc_rust '^(Auralis-PC/src-tauri/|Auralis-PC/ocr-sidecar/model_manifest\.json$)'
           match_flag pc_ocr '^Auralis-PC/ocr-sidecar/'
           match_flag mobile '^(Auralis-Mobile/|packages/local-core/)'
-          match_flag root_scripts '^(scripts/|docker-compose\.yml$|docker-compose\.overview-trace\.yml$|deploy/|Auralis-PC/|Auralis-Mobile/)'
+          match_flag root_scripts '^(scripts/|docker-compose\.yml$|docker-compose\.overview-trace\.yml$|deploy/|Auralis-PC/|Auralis-Mobile/|packages/local-core/)'
           match_flag infra_compose '^(docker-compose\.yml$|docker-compose\.overview-trace\.yml$|deploy/|\.env\.example$)'
 
           docs="false"
@@ -388,7 +388,9 @@ jobs:
         with:
           node-version: '24'
           cache: npm
-          cache-dependency-path: Auralis-Mobile/package-lock.json
+          cache-dependency-path: |
+            Auralis-Mobile/package-lock.json
+            Auralis-PC/package-lock.json
 
       - name: Validate Docker Compose configurations
         shell: bash
@@ -405,6 +407,7 @@ jobs:
         run: |
           set -euo pipefail
           npm ci --prefix Auralis-Mobile
+          npm ci --prefix Auralis-PC
           node --test scripts/minio-healthcheck.test.mjs
           node --test scripts/aggregate-ai-token-shadow.test.mjs
           node --experimental-strip-types --test scripts/r4-ai-usage-guard-ui.test.mjs
